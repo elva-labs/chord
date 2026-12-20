@@ -3119,6 +3119,7 @@ export interface GoingOnOptions {
     briefing then holds the notes alone; a core that does not say is taken
     as finding it. */
 export interface GoingOn {
+  model?: string;
   context: number | null;
   idle: number | null;
   goesOn: boolean;
@@ -3609,6 +3610,7 @@ export interface SessionSyncRow {
 /** A session the window holds, as it tells the core: what the account's
     sync writes, and what another device that follows it is told. */
 export interface SessionHereRow extends SessionSyncRow {
+  seenTurn?: number;
   /** The id of its run while one is up: the pty's, or the integrated
       session's. */
   run: string | null;
@@ -4045,6 +4047,7 @@ export interface SessionContinuation {
 }
 
 export interface SessionStoreData {
+  desktop?: { rows: unknown; waiting: unknown; models?: unknown };
   continuations?: Record<string, SessionContinuation>;
   sessionLogins?: Record<string, SessionLogin>;
   version?: number;
@@ -4918,7 +4921,7 @@ export interface Core {
       the conversation's current entry otherwise. */
   sessionStoreUpdate(
     project: string,
-    change: SessionStoreChange,
+    change: SessionStoreChange | { op: "desktop"; snapshot: NonNullable<SessionStoreData["desktop"]> },
     baseVersion?: number,
   ): Promise<SessionStoreUpdateOutcome>;
   /** The session store changed on a local or remote core. */

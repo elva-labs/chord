@@ -195,7 +195,7 @@ test("a terminal row goes on from its notes in its first prompt, and its menu re
   await page.addInitScript(
     ({ project, briefing }) => {
       localStorage.setItem("chord.mine", JSON.stringify({ [project]: ["past-1"] }));
-      (window as unknown as { __goingOn: unknown }).__goingOn = { context: 412_000, idle: 7200, goesOn: true, briefing };
+      (window as unknown as { __goingOn: unknown }).__goingOn = { model: "claude-opus", context: 412_000, idle: 7200, goesOn: true, briefing };
     },
     { project: PROJECT, briefing },
   );
@@ -208,6 +208,7 @@ test("a terminal row goes on from its notes in its first prompt, and its menu re
   await expect.poll(async () => (await spawns()).length).toBe(1);
   const [fresh] = await spawns();
   expect(fresh.session).toBeUndefined();
+  expect(fresh).toMatchObject({ model: "claude-opus" });
   expect(fresh.prompt).toBe(`${briefing}\n\nTake in the above, say in one line that you have it, and wait for the user.`);
   // The same name, and the old conversation is the row's, not listed beside it.
   await expect(row(page, "Count things")).toHaveCount(1);

@@ -1,0 +1,67 @@
+import { describe, expect, it, vi } from "vitest";
+import { desktopWriter, type DesktopIO, type Snapshot } from "$lib/desktopSnapshot";
+
+function snapshot(run: string, savedAt?: number): Snapshot {
+  return {
+    rows: { run, savedAt, open: [{ id: run, project: "/p" }] },
+    waiting: { [run]: { unread: true } },
+    models: [[run, "claude-code", "opus", null]],
+  };
+}
+
+function storage() {
+  const desktop = snapshot("installed", 20);
+  const read = vi.fn(async () => ({
+    desktop, version: 1, mine: {}, names: {}, tokens: {}, ownNames: [], placeholderNames: [],
+  }));
+  const write = vi.fn(async (_next: Snapshot) => {});
+  const mirror = vi.fn((_next: Snapshot) => {});
+  const valid = (value: unknown): value is Snapshot => value != null;
+  return { read, write, mirror, valid } satisfies DesktopIO;
+}
+
+describe("desktop recovery", () => {
+  it("uses the newer complete copy and recognizes an intervening downgrade", async () => {
+    const io = storage();
+    expect((await desktopWriter(io, snapshot("lost", 10), "lost")).initial?.rows.run).toBe("installed");
+    expect((await desktopWriter(io, snapshot("latest", 30), "latest")).initial?.rows.run).toBe("latest");
+    expect((await desktopWriter(io, snapshot("older-release"), "installed")).initial?.rows.run).toBe("older-release");
+  });
+
+  it("preserves unloaded rows and their marks after a failed read, even when the window starts empty", async () => {
+    const io = storage();
+    io.read.mockRejectedValueOnce(new Error("unreadable"));
+    const writer = await desktopWriter(io, undefined, null);
+    await writer.save({ rows: { open: [] }, waiting: {} });
+    expect(io.write.mock.calls[0][0].rows.open.map(row => row.id)).toEqual(["installed"]);
+    await writer.save(snapshot("new"));
+    const saved = io.write.mock.calls[1][0];
+    expect(saved.rows.open.map(row => row.id)).toEqual(["new", "installed"]);
+    expect(Object.keys(saved.waiting).sort()).toEqual(["installed", "new"]);
+    expect(saved.models).toHaveLength(2);
+  });
+
+  it("recovers a failed write from the same stamped window copy", async () => {
+    const io = storage();
+    io.write.mockRejectedValueOnce(new Error("unavailable"));
+    const writer = await desktopWriter(io, undefined, null);
+    await writer.save(snapshot("new"));
+    const saved = io.mirror.mock.calls[0][0];
+    expect(saved).toEqual(io.write.mock.calls[0][0]);
+    expect((await desktopWriter(io, saved, "new")).initial?.rows.run).toBe("new");
+  });
+
+  it("writes just the latest change behind a slow write", async () => {
+    const io = storage();
+    let finish!: () => void;
+    io.write.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    const writer = await desktopWriter(io, undefined, null);
+    const done = writer.save(snapshot("one"));
+    await Promise.resolve();
+    writer.save(snapshot("two"));
+    writer.save(snapshot("three"));
+    finish();
+    await done;
+    expect(io.write.mock.calls.map(([copy]) => copy.rows.run)).toEqual(["one", "three"]);
+  });
+});

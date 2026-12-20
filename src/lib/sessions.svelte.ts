@@ -70,7 +70,7 @@ import { isReady } from "$lib/harness.svelte";
 import { claim, resetExits } from "$lib/exits";
 import { canIntegrate, kindFor, type SessionKind } from "$lib/sessionKind.svelte";
 import { hearsTurns } from "$lib/hook.svelte";
-import { keepRun, ranOn } from "$lib/sessionModels";
+import { keepRun, ranOn, pruneModels, choseDefault } from "$lib/sessionModels";
 import { holdMode, modeOf, terminalEnded } from "$lib/sessionModes";
 import { chosenFor, modelOffered, modelToStart, narrowTo } from "$lib/lastChosen.svelte";
 import { carriedOver } from "$lib/modeFit";
@@ -231,6 +231,7 @@ export interface Session {
   /** The agent stopped, or asked for attention, while nobody was looking.
       Cleared by looking. */
   unread: boolean;
+  seenTurn?: number;
   /** A line the agent left for the row, through its notify tool. Cleared
       by looking. */
   note: string | null;
@@ -352,6 +353,7 @@ const OPEN_KEY = "chord.open";
     made on it, and when the record last saw the row. A row that is read
     has no record, and none of its lines is kept. */
 export interface KeptWaiting {
+  project?: string;
   unread: boolean;
   note: string | null;
   notice: string | null;
@@ -365,13 +367,6 @@ export interface KeptWaiting {
   /** Core row version represented by this mark, where known. */
   version?: number;
 }
-
-/** How many records are kept, the latest last. */
-const WAITING_KEPT = 200;
-
-/** How long a record waits for its row to come back: a project that does
-    not open again takes its rows' records with it after this. */
-export const WAITING_FOR = 7 * 24 * 60 * 60 * 1000;
 
 /** What is kept of the workflow a session follows: the workflow as its
     last run started on it, as it was written, since it may no longer read,
@@ -663,7 +658,7 @@ export function aged(transcript: { modified: number; active?: number | null }): 
 }
 
 /** A row left from the last quit, with nothing running behind it, is a
-    past session that happens to be drawn as a row. One whose transcript has
+    past session that happens to be drawn as a row. A read one whose transcript has
     aged past the limit goes behind the fold like the rest; the row goes,
     and nothing is stopped, since nothing was running. */
 function pruneDormant(project: string | null = null) {
@@ -673,7 +668,7 @@ function pruneDormant(project: string | null = null) {
     const transcript = (sessions.history[session.project] ?? []).find(
       (entry) => entry.id === session.id,
     );
-    if (transcript !== undefined && aged(transcript)) close(session.key, false, true);
+    if (!session.unread && transcript !== undefined && aged(transcript)) close(session.key, false, true);
   }
 }
 
@@ -1208,6 +1203,20 @@ function pruneKept(project: string) {
   if (listed.size === 0) return;
   const rows = new Set(sessions.all.map((session) => session.id));
   const gone = (id: string, of: string | null) => of === project && !listed.has(id) && !rows.has(id);
+  const protectedIds = new Set([
+    ...Object.values(sessions.history).flatMap(history => history.map(entry => entry.id)),
+    ...sessions.all.map(row => row.resumedFrom),
+    ...restoringRows,
+  ]);
+  const expired = (id: string, owner?: string) =>
+    !protectedIds.has(id) && gone(id, owner ?? sessions.tokens[id]?.project ?? sessions.workflows[id]?.project ?? null);
+  pruneModels(expired);
+  for (const [id, mark] of waitingBack) {
+    if (expired(id, mark.project)) {
+      waitingBack.delete(id);
+      marksChanged();
+    }
+  }
   const workflows = Object.entries(sessions.workflows)
     .filter(([id, kept]) => gone(id, kept.project))
     .map(([id]) => id);
@@ -2208,6 +2217,7 @@ export function identified(
   if (session === undefined) return;
   earlierIdChanged(session.key, session.id, sessionId);
   session.id = sessionId;
+  keepRanOn(session, sessionId, ranOn(sessionId, session.agent)?.effort ?? null);
   keepToken(session);
   identifiedZoom(session.key, sessionId);
   adopt(session.project, sessionId);
@@ -2504,8 +2514,10 @@ function takeUp(session: Session, id: string) {
 /** Keeps what the row's conversation `id` runs on, for it taken up again.
     One that follows a workflow keeps no model: its workflow names it again
     when it is taken up. */
-export function keepRanOn(session: Session, id: string, effort: string | null) {
-  keepRun(id, session.agent, session.workflow === null ? session.model : null, effort);
+export function keepRanOn(session: Session, id: string, effort: string | null, chosen = false) {
+  const explicit = session.workflow === null && (chosen || session.resumedFrom === null ||
+    choseDefault(session.resumedFrom, session.agent) || choseDefault(id, session.agent));
+  keepRun(id, session.agent, session.workflow === null ? session.model : null, effort, session.project, explicit);
 }
 
 /** What a start tells the agent of the workflow its session follows. */
@@ -2920,6 +2932,7 @@ export function reopened(
   /** It ran its own way, whatever its agent's setting says. */
   ownWay = false,
 ): Session {
+  if (model === null && id !== null) model = ranOn(id, agent)?.model ?? null;
   const live = added(
     row(project, id, agent, startIn, null, model, account, "dormant", workflow, kind, running),
   );
@@ -3160,6 +3173,8 @@ function added(session: Session): Session {
     yet, by the session's id: a project still on its way, or one that did
     not open again and whose session may still be resumed by hand. */
 const waitingBack = new Map<string, KeptWaiting>();
+// History can finish before the project has brought its saved rows back.
+const restoringRows = new Set<string>();
 
 /** Bumped when a mark changes, which the record follows. */
 const markEpoch = $state({ n: 0 });
@@ -3192,19 +3207,22 @@ function isKeptWaiting(value: unknown): value is KeptWaiting {
     rows says whether the version that last wrote it kept this too: one
     from a version before keeps only the rows, so what is here is older
     than what that version did and is not taken. */
-function loadWaiting() {
+export function loadWaiting(snapshot?: SessionStoreData["desktop"]) {
   waitingBack.clear();
+  restoringRows.clear();
   restoredWaiting.clear();
   try {
-    const open: unknown = JSON.parse(localStorage.getItem(OPEN_KEY) ?? "null");
+    const open: unknown = snapshot?.rows ?? JSON.parse(localStorage.getItem(OPEN_KEY) ?? "null");
     if (typeof open !== "object" || open === null || (open as Record<string, unknown>).waiting !== true) return;
-    const stored: unknown = JSON.parse(localStorage.getItem(WAITING_KEY) ?? "null");
+    const rows = (open as Record<string, unknown>).open;
+    if (Array.isArray(rows)) for (const row of rows)
+      if (typeof row?.id === "string") restoringRows.add(row.id);
+    const stored: unknown = snapshot?.waiting ?? JSON.parse(localStorage.getItem(WAITING_KEY) ?? "null");
     if (typeof stored !== "object" || stored === null) return;
     const now = Date.now();
     for (const [id, kept] of Object.entries(stored)) {
       if (!isKeptWaiting(kept) || !kept.unread) continue;
       const seen = kept.seen ?? now;
-      if (now - seen > WAITING_FOR) continue;
       waitingBack.set(id, { ...kept, seen });
     }
     if (waitingBack.size > 1) console.info("Restored waiting marks", { source: WAITING_KEY, rows: OPEN_KEY, count: waitingBack.size });
@@ -3218,6 +3236,7 @@ function loadWaiting() {
     it: it is not news. */
 function backAsItWas(session: Session) {
   if (session.id === null) return;
+  restoringRows.delete(session.id);
   const kept = waitingBack.get(session.id);
   if (kept === undefined) return;
   waitingBack.delete(session.id);
@@ -3262,29 +3281,39 @@ export function checkWaitingStore(data: SessionStoreData) {
 /** Compare the activity covered by a saved mark with the core's last turn.
     A read covering that turn supersedes the mark. An older read cannot
     clear a later unseen turn, and an unanswered question always waits. */
-export function checkRestoredWaiting(session: Session, turn: number | null, unread: boolean, asking: boolean) {
+export function checkRestoredWaiting(
+  session: Session,
+  turn: number | null,
+  unread: boolean,
+  asking: boolean,
+  onRead: (row: Session) => void = (row) => markRead(row.key),
+) {
   const saved = restoredWaiting.get(session.key);
-  if (saved === undefined || unread || asking || waitingOn(session) !== null) return;
-  // A change since restoration belongs to this run, not the saved mark.
-  if (session.changedAt !== saved.at || turn === null || turn < saved.turn) return;
+  if (unread || asking || waitingOn(session) !== null) return;
+  if (saved === undefined) {
+    if (turn !== null && (turn < lastActive(session) || (marks.has(session.key) && turn === lastActive(session)))) return;
+    return onRead(session);
+  }
+  // Waking or renaming a row changes its display time without a new turn.
+  if (turn === null || turn < Math.max(saved.turn, knownActive(session) ?? 0)) return;
   // A manual mark was made after reading this turn. A read of the same
   // turn predates that choice; a later turn's read supersedes it.
   if (saved.manual && turn === saved.turn) return;
-  restoredWaiting.delete(session.key);
-  markRead(session.key);
+  onRead(session);
+  session.seenTurn = turn;
 }
 
 /** Whether a row is one that comes back after a restart: one whose
     process runs, or one left from the last quit. */
 function comesBack(session: Session): boolean {
-  return session.id !== null && (session.status === "dormant" || session.status === "starting" || session.status === "running");
+  return session.id !== null && (session.unread || session.status === "dormant" || session.status === "starting" || session.status === "running");
 }
 
 /** What is kept now: each row that comes back and waits on the user, and
     what is still waiting to come back. */
 export function waitingRecord(): Record<string, KeptWaiting> {
+  void markEpoch.n;
   const record = new Map(waitingBack);
-  const now = Date.now();
   for (const session of sessions.all) {
     if (!comesBack(session)) continue;
     const id = session.id!;
@@ -3292,17 +3321,18 @@ export function waitingRecord(): Record<string, KeptWaiting> {
     if (!session.unread) continue;
     const mark = marks.get(session.key);
     record.set(id, {
+      project: session.project,
       unread: true,
       note: session.note,
       notice: session.notice,
       at: session.changedAt,
       ...(mark === undefined ? {} : { mark: { restored: mark.restored, heard: mark.heard } }),
-      seen: now,
+      seen: session.changedAt,
       turn: lastActive(session),
       version: waitingVersions.get(id),
     });
   }
-  return Object.fromEntries([...record].slice(-WAITING_KEPT));
+  return Object.fromEntries(record);
 }
 
 /** Keeps the record of what waits on the user current as rows change, so
@@ -3311,7 +3341,6 @@ export function waitingRecord(): Record<string, KeptWaiting> {
 export function followWaiting(): () => void {
   return $effect.root(() => {
     $effect(() => {
-      void markEpoch.n;
       const record = waitingRecord();
       try {
         localStorage.setItem(WAITING_KEY, JSON.stringify(record));
@@ -3361,7 +3390,6 @@ export function startAfter(key: string, decided: Promise<unknown>) {
 
 /** What each terminal row's last process was started with to say. */
 const startPrompts = new Map<string, string | null>();
-
 /** What the terminal row's last process was started with to say, or null
     for nothing. */
 export function startedWith(key: string): string | null {
@@ -4310,6 +4338,7 @@ export function typed(ptyId: string, data: string) {
   if (session === undefined) return;
   if (REPORT.test(data) || REPLY.test(data)) return;
   if (data.includes("\r") || data.includes("\n")) {
+    userWrote(session.key);
     session.engaged = true;
     spoke(session.key);
     stirred(session);
@@ -4637,7 +4666,12 @@ export function viewed(key: string) {
 /** The session is read: by a look, by Mark as read, or by the user
     writing to it. A mark on it ends, and so does its hold. */
 function read(session: Session) {
-  if (session.unread) changed(session);
+  const saved = restoredWaiting.get(session.key);
+  restoredWaiting.delete(session.key);
+  if (session.unread) {
+    session.seenTurn = knownActive(session) ?? saved?.turn ?? session.changedAt;
+    changed(session);
+  }
   session.unread = false;
   session.note = null;
   if (marks.delete(session.key)) marksChanged();
@@ -4845,14 +4879,9 @@ export function exact(
       session.delegated = false;
       session.turnEnd = null;
       stirred(session);
-      // A prompt typed by the user, who is looking at the session, reads
-      // it. One that comes from elsewhere, as a director's does, leaves a
-      // mark the user made as it is.
-      if (isViewed(session)) read(session);
-      else if (!marks.has(session.key)) {
-        session.unread = false;
-        letGo(session.key);
-      } else newsOverMark(session);
+      // Hooks also report prompts sent by Chord and by directors.
+      // Only the input that sent a user's line reads the row.
+      if (marks.has(session.key)) newsOverMark(session);
       // A new turn: whatever line the last one left is stale.
       newTurnLine(session);
       tookLine(session.key);
@@ -5037,6 +5066,7 @@ export function reset() {
   rested.clear();
   marks.clear();
   waitingBack.clear();
+  restoringRows.clear();
   restoredWaiting.clear();
   waitingVersions.clear();
   markedOnScreen = null;

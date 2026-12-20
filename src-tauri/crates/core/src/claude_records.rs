@@ -325,20 +325,12 @@ fn judged(
     let line = match held {
         Some(at) => match crate::claude_history::held_line(transcript, at) {
             Some(line) => Some(line),
-            None => {
-                return GoingOn {
-                    context: None,
-                    idle: None,
-                    goes_on: false,
-                    briefing: None,
-                    missing: false,
-                }
-            }
+            None => return crate::going_on::whole(),
         },
         None => None,
     };
-    let standing = crate::claude_history::standing(transcript, line.as_ref());
-    decided(
+    let (standing, model) = crate::claude_history::standing_and_model(transcript, line.as_ref());
+    let mut going = decided(
         transcript,
         standing,
         notes,
@@ -351,7 +343,9 @@ fn judged(
                 crate::claude_history::last_said(transcript, EXCHANGES, line.as_ref()),
             )
         },
-    )
+    );
+    going.model = model;
+    going
 }
 
 /// Claude Code's directory name for a project: the working directory path with

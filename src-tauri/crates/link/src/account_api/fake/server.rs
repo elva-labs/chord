@@ -612,6 +612,7 @@ impl State {
                 json(
                     200,
                     &crate::account_crypto::wire::Account {
+                        notifications: None,
                         id: Id::from([1; 16]),
                         created: 1,
                         terms_version: "1".into(),

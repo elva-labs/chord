@@ -1009,6 +1009,7 @@ export async function installFakeCore(
         quarantined: [] as string[],
         tombstones: {} as Record<string, Record<string, number>>,
         goalChecks: {} as Record<string, Record<string, unknown>[]>,
+        desktop: undefined as unknown,
         continuations: {} as Record<string, { from: string | null; back: string | null; took: string | null }>,
       });
       const versionOf = (data: ReturnType<typeof emptySessions>, id: string) =>
@@ -4932,7 +4933,10 @@ export async function installFakeCore(
           const toggle = (list: string[], id: string, on: boolean) =>
             on ? (list.includes(id) ? list : [...list, id]) : list.filter((x) => x !== id);
           let changed = false;
-          if (change.op === "continuation") {
+          if (change.op === "desktop") {
+            data.desktop = change.snapshot;
+            changed = true;
+          } else if (change.op === "continuation") {
             const entries = { ...(change.also as typeof data.continuations ?? {}), [change.id as string]: { from: change.from as string | null, back: change.back as string | null, took: change.took as string | null } };
             for (const [id, entry] of Object.entries(entries)) {
               if (change.legacy && data.continuations[id] !== undefined) continue;

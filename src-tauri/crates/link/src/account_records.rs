@@ -728,3 +728,23 @@ fn project(identity: ProjectIdentity, group: Group) -> Project {
 #[cfg(test)]
 #[path = "account_records/tests.rs"]
 pub(crate) mod tests;
+
+/// Opens a host's project listing with the same identity checks and merge
+/// rules as a follower. No record or opened field is cached here.
+pub fn listed_projects(
+    account: Id,
+    keys: &EpochKeys,
+    ids: &Ids,
+    records: Vec<Record>,
+) -> Vec<Project> {
+    let mut listing = Kept {
+        format: FORMAT,
+        account,
+        feed: 0,
+        records: BTreeMap::new(),
+    };
+    for record in records.into_iter().filter(|r| r.kind == PROJECT) {
+        listing.take(record);
+    }
+    opened(&listing, keys, Some(ids)).projects
+}

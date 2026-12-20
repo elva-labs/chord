@@ -63,6 +63,11 @@ test("brings an unread row back unread, with its line, and says nothing of it", 
   const first = row(page, "Alpha");
   await expect(first.locator(".dot")).toHaveClass(/unread/);
 
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem("fake.sessions") ?? "{}").desktop?.waiting?.["session-1"]);
+  await page.evaluate(() => {
+    localStorage.removeItem("chord.waiting");
+    localStorage.removeItem("chord.open");
+  });
   await page.reload();
   await expect(page.locator(ROW)).toHaveCount(2);
   await expect(first.locator(".dot")).toHaveClass(/unread/);

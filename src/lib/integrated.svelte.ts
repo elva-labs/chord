@@ -53,7 +53,7 @@ import { reservedName, shown } from "$lib/unseen";
 import { failureOf } from "$lib/turnFailure";
 import { leftOut, leftOutOf, senderFor, senderOf, sentAt, sentBy, sentFrom, starterOf, typedAs, typedOf, WORKBENCH } from "$lib/senders.svelte";
 import { pluginMarkFor } from "$lib/pluginStarts.svelte";
-import { keepRunSettings, ranOn } from "$lib/sessionModels";
+import { choseDefault, keepRunSettings, ranOn } from "$lib/sessionModels";
 import { keepMode, modeOf } from "$lib/sessionModes";
 import { asksUserInSandbox, modeName as nameOfMode, nextNarrower } from "$lib/modeFit";
 import { chosenFor, heardOffers, modelToStart } from "$lib/lastChosen.svelte";
@@ -810,7 +810,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
         if (body.model !== session.runsOn) session.model = body.model;
         session.runsOn = body.model;
       }
-      if (session.id !== null) keepRanOn(session, session.id, body.effort);
+      if (session.id !== null) keepRanOn(session, session.id, body.effort, link.modelChosen);
       keepRunMode(session, link);
       break;
     case "agentSettings":
@@ -3111,6 +3111,8 @@ async function startFresh(
   handle: string,
   afterLimit: number | null,
 ): Promise<boolean> {
+  if (row.workflow === null && row.profile === null && !choseDefault(id, row.agent))
+    row.model ??= ranOn(id, row.agent)?.model ?? wentOn(key)?.model ?? null;
   row.title ??= knownName({ ...row, resumedFrom: id });
   row.resumedFrom = id;
   link.conversation.wentOn = true;

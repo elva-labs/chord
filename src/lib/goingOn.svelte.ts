@@ -18,6 +18,7 @@
  * restart too, and what the window keeps by the old id follows it.
  */
 import { SvelteSet } from "svelte/reactivity";
+import { choseDefault } from "$lib/sessionModels";
 import { dirFor, known } from "$lib/accounts.svelte";
 import { writeContinuation, onContinuationSnapshot } from "$lib/continuationStore";
 import { hiddenAncestors } from "$lib/continuationVisibility";
@@ -41,6 +42,7 @@ import type { Session } from "$lib/sessions.svelte";
     kept by the id until the message has gone, so a reload meanwhile
     still briefs the run. */
 export interface Went {
+  model?: string;
   from: string;
   context: number | null;
   briefing: string | null;
@@ -475,6 +477,8 @@ async function judge(session: Session, id: string, always: boolean): Promise<Goi
 
 /** Acts on the judgement of a conversation that is stored. */
 function took(session: Session, from: string, judged: GoingOn, always: boolean, extra: Record<string, unknown> = {}) {
+  if (session.model === null && session.workflow === null && session.profile === null && judged.model && !choseDefault(from, session.agent))
+    session.model = judged.model;
   const goes = judged.goesOn && judged.briefing !== null;
   logUsage(session, "resume", {
     from,
@@ -485,7 +489,7 @@ function took(session: Session, from: string, judged: GoingOn, always: boolean, 
     ...extra,
   });
   if (!goes) return from;
-  going.runs[session.key] = { from, context: judged.context, briefing: judged.briefing, spoken: false };
+  keepBriefing(session, from, judged);
   return null;
 }
 
@@ -506,7 +510,14 @@ export async function judgeAtFigure(session: Session, id: string): Promise<{ jud
     whose context reached its figure, with what the core judged of it. */
 export function goOnAtFigure(session: Session, from: string, judged: GoingOn) {
   projects.set(from, session.project);
-  going.runs[session.key] = { from, context: judged.context, briefing: judged.briefing, spoken: false };
+  keepBriefing(session, from, judged);
+}
+
+function keepBriefing(session: Session, from: string, judged: GoingOn) {
+  going.runs[session.key] = {
+    from, context: judged.context, briefing: judged.briefing, spoken: false,
+    ...(judged.model ? { model: judged.model } : {}),
+  };
 }
 
 /** A fresh local session goes on from another machine's known conversation.

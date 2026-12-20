@@ -168,10 +168,15 @@ test("ends the mark on screen when the user writes to it, and announces news wit
   await page.getByTestId("session-menu-unread").click();
   await expect(second.getByTestId("session-note")).toHaveText("First turn line.");
 
-  // The user's own prompt reads it; the turn that ends in the background is
-  // news, and the window coming back to it reads that.
-  await hook(page, "session-2", "prompt");
+  // A prompt hook can also come from a director. Submitting a line in
+  // the terminal reads the session even before its hook arrives.
+  const input = page.locator("section[data-pane='agent'] [data-testid='terminal']:not(.hidden) .xterm-helper-textarea");
+  await input.focus();
+  await expect(second.locator(".dot")).toHaveClass(/unread/);
+  await page.keyboard.type("Continue");
+  await page.keyboard.press("Enter");
   await expect(second.locator(".dot")).not.toHaveClass(/unread/);
+  await hook(page, "session-2", "prompt");
   await focus(page, false);
   await hook(page, "session-2", "stop", "Done.");
   await expect(second.locator(".dot")).toHaveClass(/unread/);

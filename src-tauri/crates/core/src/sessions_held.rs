@@ -67,6 +67,16 @@ pub struct HeldRow {
     /// In milliseconds.
     pub started: Option<u64>,
     pub last_turn: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requests: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seen_requests: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_turn: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_event_turn: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_turn: Option<u64>,
     /// A turn runs; null where that is not known, as for a terminal on a
     /// machine with no window.
     pub running: Option<bool>,
@@ -192,6 +202,10 @@ pub fn headless(
                 .and_then(|id| store.names.get(id))
                 .cloned();
             Some(HeldRow {
+                requests: vec![],
+                seen_requests: vec![],
+                event_turn: None,
+                seen_event_turn: None,
                 token,
                 project,
                 title,
@@ -200,6 +214,7 @@ pub fn headless(
                 harness_account: run.account,
                 started: run.started,
                 last_turn: None,
+                seen_turn: None,
                 running: (!run.terminal).then_some(run.working),
                 cwd: run.cwd,
                 starter: None,
@@ -231,6 +246,10 @@ pub fn headless(
                 continue;
             }
             rows.push(HeldRow {
+                requests: vec![],
+                seen_requests: vec![],
+                event_turn: None,
+                seen_event_turn: None,
                 token: kept.token.clone(),
                 project: project.clone(),
                 title: store.names.get(id).cloned(),
@@ -239,6 +258,7 @@ pub fn headless(
                 harness_account: conversation.account.clone(),
                 started: None,
                 last_turn: conversation.last_turn,
+                seen_turn: None,
                 running: Some(false),
                 cwd: conversation.cwd.clone(),
                 starter: None,
@@ -353,7 +373,7 @@ type StoredRead = (SessionData, BTreeMap<String, StoredConversation>);
 /// each with the thread that starts it.
 #[derive(Default)]
 pub struct Kept {
-    unread: Mutex<BTreeMap<String, bool>>,
+    marks: Mutex<BTreeMap<String, Mark>>,
     window: Mutex<Option<Vec<HeldRow>>>,
     told: Mutex<Option<Vec<HeldRow>>>,
     stored: Mutex<Option<(StoredKey, StoredRead)>>,
@@ -380,6 +400,11 @@ impl Drop for Resuming<'_> {
 /// When the session store or settings were last written, and the ids of
 /// what ran, as a read of the store was made.
 pub type StoredKey = (Option<SystemTime>, Vec<String>);
+
+enum Mark {
+    Unread { acknowledged: bool },
+    Seen(u64),
+}
 
 impl Kept {
     /// Holds the session `token` as being started again until the guard
@@ -426,20 +451,24 @@ impl Kept {
 
     /// Takes the rows the window holds.
     pub fn window(&self, rows: Vec<HeldRow>) {
-        self.unread
-            .lock()
-            .expect("unread lock")
-            .retain(|token, acknowledged| {
-                let Some(row) = rows.iter().find(|row| row.token == *token) else {
-                    return false;
-                };
-                if row.unread {
-                    *acknowledged = true;
-                    true
-                } else {
-                    !*acknowledged
+        let mut marks = self.marks.lock().expect("marks lock");
+        marks.retain(|token, mark| {
+            let Some(row) = rows.iter().find(|row| row.token == *token) else {
+                return false;
+            };
+            match mark {
+                Mark::Seen(_) => !row.unread,
+                Mark::Unread { acknowledged } => {
+                    *acknowledged |= row.unread;
+                    row.unread || !*acknowledged
                 }
-            });
+            }
+        });
+        for row in &rows {
+            if let Some(turn) = row.seen_turn.filter(|_| !row.unread) {
+                marks.insert(row.token.clone(), Mark::Seen(turn));
+            }
+        }
         *self.window.lock().expect("held lock") = Some(rows);
     }
 
@@ -453,11 +482,17 @@ impl Kept {
     /// of its turn at `turn`: a row whose last turn came after stays
     /// unread. With no `turn`, whatever its last turn.
     pub fn mark_read(&self, token: &str, turn: Option<u64>) {
-        self.unread.lock().expect("unread lock").remove(token);
+        let mut marks = self.marks.lock().expect("marks lock");
+        if let Some(turn) = turn {
+            marks.insert(token.to_owned(), Mark::Seen(turn));
+        } else {
+            marks.remove(token);
+        }
         if let Some(rows) = self.window.lock().expect("held lock").as_mut() {
             for row in rows.iter_mut().filter(|row| row.token == token) {
                 if covers(turn, row.last_turn) {
                     row.unread = false;
+                    row.seen_turn = turn.or(row.last_turn);
                 }
             }
         }
@@ -465,17 +500,24 @@ impl Kept {
 
     /// Keeps unread marks even on a machine without a window.
     pub fn mark_unread(&self, token: &str) {
-        self.unread
-            .lock()
-            .expect("unread lock")
-            .insert(token.to_string(), false);
+        self.marks.lock().expect("marks lock").insert(
+            token.to_string(),
+            Mark::Unread {
+                acknowledged: false,
+            },
+        );
     }
 
     pub fn with_marks(&self, mut rows: Vec<HeldRow>) -> Vec<HeldRow> {
-        let unread = self.unread.lock().expect("unread lock");
+        let marks = self.marks.lock().expect("marks lock");
         for row in &mut rows {
-            if unread.contains_key(&row.token) {
-                row.unread = true;
+            match marks.get(&row.token) {
+                Some(Mark::Unread { .. }) => {
+                    row.unread = true;
+                    row.seen_turn = None;
+                }
+                Some(Mark::Seen(turn)) => row.seen_turn = Some(*turn),
+                None => {}
             }
         }
         rows
@@ -511,6 +553,10 @@ mod tests {
 
     fn row(token: &str, project: &str) -> HeldRow {
         HeldRow {
+            requests: vec![],
+            seen_requests: vec![],
+            event_turn: None,
+            seen_event_turn: None,
             token: token.into(),
             project: project.into(),
             title: None,
@@ -519,6 +565,7 @@ mod tests {
             harness_account: None,
             started: None,
             last_turn: None,
+            seen_turn: None,
             running: Some(false),
             cwd: None,
             starter: None,
@@ -842,6 +889,17 @@ mod tests {
         assert!(changes.rows.is_empty());
         assert_eq!(changes.gone, vec!["a".to_string()]);
     }
+    #[test]
+    fn only_a_read_reports_a_seen_turn() {
+        let kept = Kept::default();
+        let held = || kept.with_marks(vec![row("a", "/p")])[0].seen_turn;
+        assert_eq!(held(), None);
+        kept.mark_read("a", Some(42));
+        assert_eq!(held(), Some(42));
+        kept.mark_unread("a");
+        assert_eq!(held(), None);
+    }
+
     #[test]
     fn unread_marks_survive_headless_rebuilds_and_clear_on_read() {
         let kept = Kept::default();

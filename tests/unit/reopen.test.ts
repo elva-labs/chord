@@ -7,7 +7,7 @@ import { conductor, PUT_AWAY_AFTER, resetConductor, startedFor, unheard, watchSt
 import { childrenOf } from "$lib/orchestrator.svelte";
 import { pluginStarted, pluginStartOf, resetPluginStarts } from "$lib/pluginStarts.svelte";
 import { keepFork, resetForkStore, startedForks, takeStoredForks } from "$lib/forkStore.svelte";
-import { appEnding, decided, newerVersion, reopen, settleWhen, startup } from "$lib/reopen.svelte";
+import { restoreDesktop, appEnding, decided, newerVersion, reopen, settleWhen, startup } from "$lib/reopen.svelte";
 import { conversationOf, resetIntegrated } from "$lib/integrated.svelte";
 import { relay, resetRelay } from "$lib/relay.svelte";
 import { GO_ON, resetCutTurns } from "$lib/cutTurn.svelte";
@@ -18,6 +18,8 @@ import {
   close,
   create,
   ended,
+  exact,
+  markUnread,
   forProject,
   identified,
   isLive,
@@ -66,6 +68,7 @@ const snapshots = vi.hoisted(() => ({
     ended for an update. */
 const app = vi.hoisted(() => ({ version: "0.9.4", run: "run-1", updateRun: null as string | null }));
 
+const installed = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn() }));
 const spawned: SpawnOptions[] = [];
 /** The ptys on other machines taken up again, and the ones a machine no
     longer runs. */
@@ -78,6 +81,8 @@ const takenUp = vi.hoisted(() => ({
 
 vi.mock("$lib/core", () => ({
   core: () => withLoginCore({
+    sessionStoreGet: installed.read,
+    sessionStoreUpdate: installed.write,
     spawn: async (options: SpawnOptions) => {
       spawned.push(options);
       return { ptyId: `pty-${spawned.length + 10}`, sessionId: options.session ?? null };
@@ -156,6 +161,20 @@ describe("settling the start", () => {
     expect(startup.settled).toBe(true);
   });
 
+  it("a dev window beside the installed app uses only its own rows", async () => {
+    localStorage.setItem(KEY, JSON.stringify({ open: [{ project: A, id: "dev", agent: "claude-code", startIn: null, model: null }] }));
+    installed.read.mockResolvedValue({ stored: true, data: { desktop: {
+      rows: { open: [{ project: A, id: "installed", agent: "claude-code", startIn: null, model: null, ran: true }] },
+      waiting: {},
+    } } });
+    await restoreDesktop();
+    stop = reopen();
+    await decided();
+    expect(forProject(A).map(row => row.id)).toEqual(["dev"]);
+    expect(installed.read).not.toHaveBeenCalled();
+    expect(installed.write).not.toHaveBeenCalled();
+  });
+
   it("is settled by bringing the sessions back", () => {
     startup.settled = false;
     stop = reopen();
@@ -195,7 +214,16 @@ describe("keeping the record", () => {
     expect(record().open.map((entry) => entry.id)).toEqual(["two"]);
   });
 
-  it("takes a session that ended off the record", () => {
+  it("keeps an unread row when its process ends", () => {
+    stop = reopen();
+    const row = live(A, "one");
+    markUnread(row.key);
+    ended({ id: "pty-one", code: 0, clean: true });
+    flushSync();
+    expect(record().open.map(entry => entry.id)).toEqual(["one"]);
+  });
+
+  it("takes a read session that ended off the record", () => {
     stop = reopen();
     live(A, "one");
     ended({ id: "pty-one", code: 0, clean: true });
@@ -1267,6 +1295,22 @@ describe("after the app restarts", () => {
     expect(spawned).toHaveLength(before + 1);
     return { key: busy.key, prompt: spawned[before].prompt ?? null };
   }
+
+  it("keeps an unread row through an update that resumes its turn", async () => {
+    app.version = "0.9.5";
+    onRecord([entry(A, "busy", { ran: true, cut: true, goes: true })], "busy");
+    localStorage.setItem(KEY, JSON.stringify({ ...record(), waiting: true }));
+    localStorage.setItem("chord.waiting", JSON.stringify({ busy: { unread: true, at: 1, note: null, notice: null } }));
+    loadRemembered();
+    stop = reopen();
+    await decided();
+    const [busy] = forProject(A);
+    expect(busy.status).toBe("starting");
+    await launch(busy.key, 80, 24, () => {});
+    expect(spawned.at(-1)?.prompt).toContain(GO_ON);
+    exact("busy", "prompt");
+    expect(busy.unread).toBe(true);
+  });
 
   it("has a turn an update cut go on by itself, and the row says so", async () => {
     app.version = "0.9.5";

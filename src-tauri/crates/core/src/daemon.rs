@@ -738,7 +738,12 @@ pub fn run_with(registry: crate::adapter::Registry, service: bool, host: Option<
     }
 
     let hub = Hub::new(crate::hub::Limits::default());
-    let core = Arc::new(Core::with_registry(hub.clone(), registry));
+    let core = Arc::new(Core::with_store(
+        hub.clone(),
+        crate::api::home_directory(),
+        registry,
+        true,
+    ));
     hub.know_core(&core);
     if let Err(error) = core.start() {
         eprintln!("session log: {error}");

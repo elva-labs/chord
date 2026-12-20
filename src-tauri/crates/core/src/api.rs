@@ -408,6 +408,7 @@ type Followed = HashMap<(String, String), Option<(String, Option<String>)>>;
 /// the window as it would, and the three events the plugins follow reach
 /// them on the way past.
 struct Overheard {
+    notifications: Option<Arc<crate::notifications::Host>>,
     inner: Arc<dyn Sink>,
     plugins: crate::plugins::Plugins,
     /// The secrets the sessions hold, which go when a terminal session ends.
@@ -476,6 +477,14 @@ impl Overheard {
 impl Sink for Overheard {
     fn emit(&self, event: &str, payload: serde_json::Value) {
         let text = |key: &str| payload.get(key).and_then(|value| value.as_str());
+        if matches!(
+            event,
+            SESSION_IDENTIFIED | pty::SESSION_ENDED | activity::SESSION_EVENT
+        ) {
+            if let Some(host) = &self.notifications {
+                let _ = host.terminal(event, &payload);
+            }
+        }
         match event {
             watch::GIT_CHANGED => {
                 if let Some(root) = payload.as_str() {
@@ -602,6 +611,15 @@ impl Core {
         home: Option<PathBuf>,
         registry: adapter::Registry,
     ) -> Self {
+        Self::with_store(sink, home, registry, false)
+    }
+
+    pub(crate) fn with_store(
+        sink: Arc<dyn Sink>,
+        home: Option<PathBuf>,
+        registry: adapter::Registry,
+        daemon: bool,
+    ) -> Self {
         let registry = adapter::SharedRegistry::new(registry);
         let plugins = home
             .as_deref()
@@ -615,8 +633,12 @@ impl Core {
         let secrets = home
             .as_deref()
             .map(|home| Arc::new(crate::secrets::Secrets::new(home, Arc::clone(&sink))));
+        let notifications = home
+            .as_deref()
+            .and_then(|home| crate::notifications::Host::new(home, daemon));
         let sink: Arc<dyn Sink> = match plugins.clone().zip(secrets.clone()) {
             Some((plugins, secrets)) => Arc::new(Overheard {
+                notifications: notifications.clone(),
                 inner: sink,
                 plugins,
                 secrets,
@@ -659,7 +681,9 @@ impl Core {
                 let _ = tree_watcher.set(account.tree_watcher());
                 account
             });
-        let integrated = Arc::new(crate::integrated::Sessions::default());
+        let mut integrated = crate::integrated::Sessions::default();
+        integrated.notifications = notifications;
+        let integrated = Arc::new(integrated);
         #[cfg(all(
             any(target_os = "macos", target_os = "windows", target_os = "linux"),
             not(target_env = "musl")
@@ -2331,6 +2355,17 @@ impl Core {
         // they go to the window.
         let watched = registry.adapter_for(agent).zip(self.home.clone());
         let output = |pty_id: &str| -> Output {
+            if let (Some(host), Some(token)) = (&self.integrated.notifications, token) {
+                host.start(
+                    pty_id,
+                    token,
+                    &opened,
+                    name,
+                    starter,
+                    session_id.as_deref(),
+                    true,
+                );
+            }
             let mut window = output(pty_id);
             let sessions = Arc::clone(&self.sessions);
             let owned = pty_id.to_string();
@@ -3317,6 +3352,7 @@ impl Core {
             ..run.clone()
         };
         let (runs, gone) = (Arc::clone(&self.runs), Arc::clone(&self.runs));
+        let notifications = self.integrated.notifications.clone();
         let (binding, unbinding) = (self.secrets.clone(), self.secrets.clone());
         crate::integrated::start(
             sink,
@@ -3324,6 +3360,17 @@ impl Core {
             protocol,
             &launch,
             Box::new(move |started| {
+                if let (Some(host), Some(token)) = (&notifications, &named) {
+                    host.start(
+                        &started.id,
+                        token,
+                        &folder,
+                        name.as_deref(),
+                        starter.as_deref(),
+                        started.session_id.as_deref(),
+                        false,
+                    );
+                }
                 runs.lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .insert(started.id.clone(), kept);
@@ -4889,6 +4936,10 @@ impl Core {
     /// Takes every session row the window holds, and tells other devices
     /// of this machine's when they changed.
     pub fn sessions_held_here(&self, rows: Vec<crate::sessions_held::HeldRow>) {
+        if let Some(host) = &self.integrated.notifications {
+            host.names(&rows);
+            let _ = host.reconcile(&crate::sessions_held::here(&rows));
+        }
         self.sessions_held.window(rows);
         self.tell_sessions_held();
     }
@@ -4897,11 +4948,62 @@ impl Core {
     /// the rows of its own projects the window last told, or with no
     /// window, what runs here and the conversations its store keeps.
     pub fn sessions_held(&self) -> Vec<crate::sessions_held::HeldRow> {
-        self.sessions_held
-            .with_marks(match self.sessions_held.told_by_window() {
-                Some(rows) => rows,
-                None => self.sessions_held_headless(),
+        let mut rows = match self.sessions_held.told_by_window() {
+            Some(rows) => rows,
+            None => self.sessions_held_headless(),
+        };
+        if let Some(host) = &self.integrated.notifications {
+            if host.daemon {
+                let _ = host.reconcile(&rows);
+            }
+            let _ = host.annotate(&mut rows);
+        }
+        self.sessions_held.with_marks(rows)
+    }
+
+    fn notification_host(&self, token: &str) -> Result<&crate::notifications::Host, String> {
+        if !self.sessions_held().iter().any(|r| r.token == token) {
+            return Err("no such held session".into());
+        }
+        self.integrated
+            .notifications
+            .as_deref()
+            .ok_or_else(|| "notification store unavailable".into())
+    }
+
+    pub fn sessions_held_seen(
+        &self,
+        token: &str,
+        turn: Option<u64>,
+        requests: &[String],
+    ) -> Result<(), String> {
+        self.notification_host(token)?
+            .seen(token, turn, requests)
+            .map_err(|e| e.to_string())?;
+        if let Some(activity) = self
+            .sessions_held()
+            .into_iter()
+            .filter(|r| {
+                r.token == token
+                    && r.event_turn
+                        .zip(turn)
+                        .is_some_and(|(last, read)| read >= last)
             })
+            .filter_map(|row| row.last_turn)
+            .max()
+        {
+            self.sessions_held_read(token, Some(activity))?;
+        } else {
+            self.tell_sessions_held();
+        }
+        Ok(())
+    }
+
+    pub fn sessions_held_open(&self, token: &str, open: bool) -> Result<(), String> {
+        let client = crate::caller::current().unwrap_or_default().client;
+        self.notification_host(token)?
+            .report_open(token, client, open)
+            .map_err(|e| e.to_string())
     }
 
     /// Marks a held session unread and tells its windows and followers.
@@ -4922,17 +5024,16 @@ impl Core {
     /// `turn`, in milliseconds: every window that holds it is told to mark
     /// it read unless it had a turn since, and the rows say so at once.
     pub fn sessions_held_read(&self, token: &str, turn: Option<u64>) -> Result<(), String> {
-        if !self.sessions_held().iter().any(|row| row.token == token) {
+        let rows = self.sessions_held();
+        let mut held = rows.iter().filter(|row| row.token == token).peekable();
+        if held.peek().is_none() {
             return Err(format!("no session held here has the token {token}"));
         }
-        if turn.is_some_and(|turn| {
-            self.sessions_held()
-                .iter()
-                .any(|row| row.token == token && row.last_turn.is_some_and(|last| last > turn))
-        }) {
+        let last = held.filter_map(|row| row.last_turn).max();
+        if !crate::sessions_held::covers(turn, last) {
             return Ok(());
         }
-        self.sessions_held.mark_read(token, turn);
+        self.sessions_held.mark_read(token, turn.or(last));
         self.sink.emit(
             crate::sessions_held::SESSIONS_HELD_READ,
             serde_json::json!({ "token": token, "turn": turn }),

@@ -3898,6 +3898,46 @@ async fn sessions_held_read(
 }
 
 #[tauri::command]
+async fn sessions_held_seen(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    token: String,
+    turn: Option<u64>,
+    requests: Vec<String>,
+) -> Result<Value, String> {
+    let params = json!({"token":token,"turn":turn,"requests":requests});
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "sessions_held_seen",
+        move |_| params,
+        move |core, _| core.sessions_held_seen(&token, turn, &requests),
+    )
+    .await
+}
+#[tauri::command]
+async fn sessions_held_open(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    token: String,
+    open: bool,
+) -> Result<Value, String> {
+    let params = json!({"token":token,"open":open});
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "sessions_held_open",
+        move |_| params,
+        move |core, _| core.sessions_held_open(&token, open),
+    )
+    .await
+}
+
+#[tauri::command]
 async fn account_sessions_here(
     core: State<'_, Arc<Core>>,
     rows: Vec<chord_core::sessions_held::HeldRow>,
@@ -5022,6 +5062,16 @@ fn move_failed(
         .kind(MessageDialogKind::Warning)
 }
 
+#[tauri::command]
+async fn needs_notification_input() -> Result<bool, String> {
+    blocking(|| Ok(Core::needs_notification_input())).await
+}
+
+#[tauri::command]
+fn notification_input(core: State<'_, Arc<Core>>) {
+    core.notification_input();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if let Some(answer) = launch::answer(std::env::args()) {
@@ -5092,7 +5142,10 @@ pub fn run() {
                 eprintln!("settings: {error}");
             }
             match core.account() {
-                Ok(account) => account.launch(),
+                Ok(account) => {
+                    account.launch();
+                    core.start_desktop_notifications();
+                }
                 Err(error) => eprintln!("account: {error}"),
             }
             power::install(&core);
@@ -5293,6 +5346,8 @@ pub fn run() {
             integrated_rewind_undo,
             integrated_held,
             integrated_stop,
+            needs_notification_input,
+            notification_input,
             settings_get,
             settings_set,
             settings_hand_over,
@@ -5317,6 +5372,8 @@ pub fn run() {
             account_storage_evict,
             account_sessions_here,
             sessions_held_read,
+            sessions_held_seen,
+            sessions_held_open,
             account_sessions_gone,
             account_elsewhere_briefing,
             account_continue_checks,

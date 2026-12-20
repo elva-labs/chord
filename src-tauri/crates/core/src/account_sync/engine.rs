@@ -487,6 +487,7 @@ pub struct Engine {
     /// How many `device` changes the feed has carried since the engine was
     /// made, for the service to read the machines' names when it moves.
     device_changes: AtomicU64,
+    pub(crate) notification_changes: AtomicU64,
     /// Held through setting up the records, by the runner's start and the
     /// user's choice alike, so the runner does not finish a setup a
     /// choice is in the middle of.
@@ -1105,6 +1106,7 @@ impl Engine {
             pairing_changes: AtomicU64::new(0),
             storage_changes: AtomicU64::new(0),
             device_changes: AtomicU64::new(0),
+            notification_changes: AtomicU64::new(0),
             setting_up: Mutex::new(()),
             rewriting: Mutex::new(None),
             harnesses_removed: Mutex::new(BTreeMap::new()),
@@ -2590,6 +2592,10 @@ impl Engine {
             for change in page.changes {
                 match change {
                     Change::Record { record, .. } => {
+                        if record.kind == "notifications" {
+                            self.notification_changes.fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        }
                         let Some(kind) = kinds::find(&record.kind) else {
                             continue;
                         };
@@ -2808,6 +2814,7 @@ impl Engine {
         let listing = self.list(parts, &mut pulled.skipped)?;
         self.merge_listing(&listing, now, pulled)?;
         if move_feed {
+            self.notification_changes.fetch_add(1, Ordering::Relaxed);
             let mut locked = self.folder.lock()?;
             locked.state.listed_to(listing.feed);
             locked.save()?;
@@ -3331,4 +3338,24 @@ pub(super) struct Listing {
     /// The kinds listed to the end.
     pub(super) whole: Vec<&'static Kind>,
     pub(super) feed: u64,
+}
+
+impl Engine {
+    pub(crate) fn notification_project(
+        &self,
+        ids: &Ids,
+        identity: &ProjectIdentity,
+    ) -> Option<Vec<String>> {
+        let state = self.folder.peek().ok()?;
+        if !state.switches.sessions {
+            return None;
+        }
+        let project = project_in(&state, ids, identity)?;
+        if !project.sync {
+            return None;
+        }
+        let mut aliases = projects::written_to(&state, ids, identity);
+        aliases.insert(0, project.id);
+        Some(aliases)
+    }
 }

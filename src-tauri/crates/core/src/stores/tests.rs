@@ -68,6 +68,13 @@ const RELEASED: &[(&Store, &str, &str)] = &[
 /// [`digests`] gives.
 const WRITTEN: &[(&str, i64, &str, &str, &str)] = &[
     (
+        "notifications",
+        1,
+        "waits",
+        "c1619a5d4a6d0865",
+        "3cb172cf48473215",
+    ),
+    (
         "runs",
         5,
         "review attempts",
@@ -120,7 +127,11 @@ fn beta_22() -> &'static str {
         .2
 }
 
-const ALL: [(&str, &Store); 2] = [("runs", &RUNS), ("notes", &NOTES)];
+const ALL: [(&str, &Store); 3] = [
+    ("notifications", &NOTIFICATIONS),
+    ("runs", &RUNS),
+    ("notes", &NOTES),
+];
 
 /// Allowances kept with no grant, as a build from before grants were named
 /// made the table.

@@ -38,6 +38,17 @@ use std::time::Duration;
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 
 mod notes_0001_as_released;
+mod notifications_0001_waits;
+pub static NOTIFICATIONS: Store = Store::new(
+    "notifications",
+    "notifications could not be read or written",
+    &[Migration {
+        number: 1,
+        name: "waits",
+        breaking: false,
+        run: notifications_0001_waits::run,
+    }],
+);
 mod runs_0001_as_released;
 mod runs_0002_followed_branch;
 mod runs_0003_turn_starts;

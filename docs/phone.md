@@ -33,3 +33,6 @@ desktop. Text size follows Android's font size setting.
 
 The [account settings reference](reference/phone.md#account-settings)
 explains device names, appearance and signing out.
+
+[Host notifications](reference/phone.md#host-notifications) explains
+which waits the machine records and what it shares with the account.

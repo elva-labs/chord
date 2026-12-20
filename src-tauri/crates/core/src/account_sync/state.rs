@@ -78,12 +78,7 @@ impl std::error::Error for Error {}
 
 /// The folder kept for an account.
 pub fn folder(home: &Path, account: &Id) -> PathBuf {
-    let hex: String = account
-        .as_bytes()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    home::dir(home).join("account").join(hex)
+    home::account_folder(home, account)
 }
 
 /// Whether the machine has set its single records up with the account.

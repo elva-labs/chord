@@ -262,15 +262,31 @@ pub fn held_line(path: &Path, at: &str) -> Option<HashSet<String>> {
 /// request was. The cache lifetime is the last one a request wrote, an
 /// hour where none says.
 pub fn standing(path: &Path, line: Option<&HashSet<String>>) -> Option<Standing> {
-    let length = std::fs::metadata(path).ok()?.len();
+    standing_and_model(path, line).0
+}
+
+/// Read both from the same transcript tail. A refused request can report
+/// a synthetic model, and a model can be known without usage figures.
+pub(crate) fn standing_and_model(
+    path: &Path,
+    line: Option<&HashSet<String>>,
+) -> (Option<Standing>, Option<String>) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return (None, None);
+    };
+    let length = meta.len();
     let span = Span {
         start: length.saturating_sub(TAIL_KEEP),
         end: length,
     };
+    let mut model = None;
     let mut last: Option<Standing> = None;
     let mut hour = true;
     lines(path, Some(span), |bytes| {
-        if !bytes.windows(7).any(|window| window == b"\"usage\"") {
+        if !bytes
+            .windows(7)
+            .any(|window| matches!(window, b"\"usage\"" | b"\"model\""))
+        {
             return;
         }
         let Ok(entry) = serde_json::from_slice::<Value>(bytes) else {
@@ -278,6 +294,14 @@ pub fn standing(path: &Path, line: Option<&HashSet<String>>) -> Option<Standing>
         };
         if entry["type"] != "assistant" || !main_chain(&entry) || !on_line(&entry, line) {
             return;
+        }
+        if let Some(name) = entry["message"]["model"].as_str().filter(|name| {
+            name.starts_with("claude-")
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
+        }) {
+            model = Some(name.to_owned());
         }
         let usage = &entry["message"]["usage"];
         if !usage.is_object() {
@@ -305,7 +329,7 @@ pub fn standing(path: &Path, line: Option<&HashSet<String>>) -> Option<Standing>
             .and_then(millis)
             .map(|at| Standing { context, at, hour });
     });
-    last.map(|standing| Standing { hour, ..standing })
+    (last.map(|standing| Standing { hour, ..standing }), model)
 }
 
 /// A message of the conversation, the user's or the agent's, as the

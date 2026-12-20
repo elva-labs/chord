@@ -2866,6 +2866,19 @@ fn task_of(event: &Event) -> Option<&String> {
     }
 }
 
+/// A rule can answer in the same dispatch that asks. Neither side
+/// of that exchange waits for the person or starts a turn for them.
+fn settled_together(event: &Event, events: &[Event]) -> bool {
+    match event {
+        Event::Answered { request, .. } => events.iter().any(|ask| asked_by(ask) == Some(request)),
+        _ => asked_by(event).is_some_and(|id| {
+            events.iter().any(|e| {
+                matches!(e, Event::Answered { request, .. } | Event::Withdrawn { request } if request == id)
+            })
+        }),
+    }
+}
+
 /// The request a permission request or a question goes by.
 fn asked_by(event: &Event) -> Option<&str> {
     match event {
@@ -2884,6 +2897,7 @@ type Line = (String, Sender<Result<(), String>>);
 /// place of the last event out before it, and what runs once the
 /// session's last event is out.
 enum Out {
+    Silent(Event),
     Event(Event),
     Reply(Sender<Result<Value, Unanswered>>, Result<Value, Unanswered>),
     Mark(Sender<u64>),
@@ -2911,6 +2925,7 @@ fn piece(event: &Event) -> bool {
 /// waits for room before it reads on.
 #[derive(Default)]
 struct Outbox {
+    notifications: Option<Arc<crate::notifications::Host>>,
     queue: Mutex<Queue>,
     changed: Condvar,
 }
@@ -3255,7 +3270,12 @@ impl Live {
 
     fn emit(&self, events: &[Event]) {
         for event in events {
-            self.put(Out::Event(event.clone()));
+            let silent = settled_together(event, events);
+            self.put(if silent {
+                Out::Silent(event.clone())
+            } else {
+                Out::Event(event.clone())
+            });
         }
     }
 
@@ -4171,6 +4191,7 @@ fn bounded(mut event: Event) -> Event {
 
 #[derive(Default)]
 pub struct Sessions {
+    pub(crate) notifications: Option<Arc<crate::notifications::Host>>,
     inner: Mutex<HashMap<String, Arc<Live>>>,
     /// The deadlines each session started here keeps.
     deadlines: Deadlines,
@@ -4187,6 +4208,7 @@ impl Sessions {
     pub fn with_deadlines(deadlines: Deadlines) -> Self {
         Self {
             inner: Mutex::default(),
+            notifications: None,
             deadlines,
             last_words: Mutex::default(),
         }
@@ -4313,7 +4335,10 @@ pub fn start(
     let (lines, queued) = mpsc::channel::<Line>();
     let (kill, killed) = mpsc::channel::<()>();
     let (ready, readied) = mpsc::channel::<()>();
-    let outbox = Arc::new(Outbox::default());
+    let outbox = Arc::new(Outbox {
+        notifications: sessions.notifications.clone(),
+        ..Default::default()
+    });
     let mut driver = protocol.driver(launch);
     let opening = driver.opening();
     let mut machine = Machine::new(driver, Some(ready), sessions.deadlines);
@@ -4462,8 +4487,14 @@ fn watch_handovers(live: &Arc<Live>) {
 fn send_out(id: &str, sink: &Arc<dyn Sink>, outbox: &Outbox) {
     let mut seq = 0;
     loop {
-        match outbox.next() {
-            Out::Event(event) => {
+        let item = outbox.next();
+        if let (Some(host), Out::Event(event)) = (&outbox.notifications, &item) {
+            if host.integrated(id, event).is_err() {
+                eprintln!("could not record a notification transition");
+            }
+        }
+        match item {
+            Out::Event(event) | Out::Silent(event) => {
                 seq += 1;
                 let payload = Payload {
                     id,
@@ -4879,7 +4910,13 @@ fn finish(live: &Live, name: &str, status: Option<std::process::ExitStatus>, sai
     }
     let by = live.stopped_by.lock().expect("stopped lock").clone();
     out.push(Event::Ended { code, clean, by });
-    live.emit(&out);
+    if machine.tracker.leaving() {
+        for event in out {
+            live.put(Out::Silent(event));
+        }
+    } else {
+        live.emit(&out);
+    }
     machine.ended = true;
 }
 
@@ -6637,6 +6674,25 @@ pub(crate) mod tests {
             page: None,
             before_restart: false,
         }
+    }
+
+    #[test]
+    fn notification_auto_answer_never_waits_or_counts_as_user_input() {
+        let batch = [
+            asked("automatic"),
+            Event::Answered {
+                request: "automatic".into(),
+                choice: Choice::Allow,
+                answers: None,
+                message: None,
+                in_chat: None,
+                by: None,
+            },
+            asked("person"),
+        ];
+        assert!(settled_together(&batch[0], &batch));
+        assert!(settled_together(&batch[1], &batch));
+        assert!(!settled_together(&batch[2], &batch));
     }
 
     #[test]

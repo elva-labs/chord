@@ -118,7 +118,7 @@ import {
   toldFor,
 } from "$lib/sessions.svelte";
 import { keepMode, modeOf, resetModes } from "$lib/sessionModes";
-import { ranOn } from "$lib/sessionModels";
+import { resetModels, ranOn } from "$lib/sessionModels";
 import { adoptLastChosen, anyChosen, chosenFor, lastChosen, resetLastChosen } from "$lib/lastChosen.svelte";
 import { choose } from "$lib/settingChoices";
 import { create as createShell, forOwner, reset as resetShells } from "$lib/terminals.svelte";
@@ -928,12 +928,12 @@ describe("a session the usage limit cut short", () => {
 
   /** A core that reads the session window as open since the reset, and
       briefs a conversation asked to go on from its notes. */
-  function core(briefing: string | null = "BRIEFING", agent = "claude-code") {
+  function core(briefing: string | null = "BRIEFING", agent = "claude-code", model?: string) {
     const asked: { always?: boolean }[] = [];
     const own = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
     own.goingOn = async (options: { always?: boolean }) => {
       asked.push(options);
-      return { context: 40_000, idle: 60, goesOn: briefing !== null, briefing };
+      return { context: 40_000, idle: 60, goesOn: briefing !== null, briefing, model };
     };
     own.accountLimits = async () => ({
       type: "limits",
@@ -961,6 +961,23 @@ describe("a session the usage limit cut short", () => {
     fake.emit(handle, { type: "limitReached", window, resetsAt: reset() });
     fake.endTurn(handle, "failed", "You've hit your limit");
   }
+
+  it.each([true, false])("respects a known default after a limit (record lost: %s)", async (lost) => {
+    core("BRIEFING", "claude-code", "claude-opus");
+    const { key, handle, session } = await chosen();
+    session.model = null;
+    if (lost) {
+      localStorage.removeItem("chord.models");
+      resetModels();
+    }
+    refused(key, handle);
+    await settled();
+    await look();
+    await settled();
+    expect(fake.calls.filter((call) => call.method === "start").at(-1)).toMatchObject({
+      options: { session: undefined, model: lost ? "claude-opus" : undefined },
+    });
+  });
 
   it.each([null, pluginMark("local", "watch"), WORKBENCH, "starter"])(
     "keeps the wait through an empty automatic turn from %s and resumes once after waking",
