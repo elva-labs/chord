@@ -808,14 +808,17 @@ words the window can show:
 - **cancel**: not this call, and the turn stops.
 
 A choice that would remember something is offered only when the harness
-said precisely what. For Claude Code, that is the one rule it suggested
+said precisely what. For Claude Code, that is every allow rule it suggested
 for the call, such as `Bash(touch notes.txt)`, or for a tool with no rule
 of its own the permission mode it suggested, such as accepting edits for
-the session. Allowing always writes the rule into the project's
-uncommitted local settings, as the terminal's "don't ask again" does. A
-request with nothing suggested offers allow, deny and cancel alone. Only
-what the chosen offer names is sent back, never the rest of what the harness
-suggested.
+the session. A command can need both a Bash rule and a rule for a path it
+reads. Allowing for the session sends each rule back for the session.
+Allowing always writes rules into the project's uncommitted local settings,
+as the terminal's "don't ask again" does, except for rules the harness
+suggested only for the session. Those stay for the session alone. The offer
+names each group with its duration. A request with nothing suggested offers
+allow, deny and cancel alone. Only what the chosen offer names is sent
+back, never the rest of what the harness suggested.
 
 For Codex, allowing for the session remembers the command as it was
 written, the changes under the folder the request names or to the files it

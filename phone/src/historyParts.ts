@@ -2,6 +2,7 @@ import type { IntegratedHistory } from "./core";
 
 /** A whole history from an older desktop, or a turn-aligned part. */
 export type ReadHistory = IntegratedHistory & {
+  models?: import("$lib/conversation.svelte").Conversation["inheritedModels"];
   live?: IntegratedHistory["items"];
   part?: { cursor?: string; anchors?: (string | null)[]; keys?: string[]; edges?: boolean[]; ids: string[]; before: boolean; after: boolean; missing: boolean; shortened: boolean };
 };
@@ -14,6 +15,7 @@ export function joinHistory(kept: ReadHistory | null, read: ReadHistory, directi
     const known = new Set(read.part.keys ?? read.part.ids);
     const keep = kept.part.ids.map((_, at) => at).filter((at) => !known.has(kept.part!.keys?.[at] ?? kept.part!.ids[at]));
     return {
+      models: kept.models ?? read.models,
       items: [...read.items, ...keep.map((at) => kept.items[at])], cut: read.cut,
       part: { ...kept.part,
         keys: [...(read.part.keys ?? read.part.ids), ...keep.map((at) => kept.part!.keys?.[at] ?? kept.part!.ids[at])],
@@ -38,6 +40,6 @@ export function joinHistory(kept: ReadHistory | null, read: ReadHistory, directi
       edges?.splice(slot, 0, read.part!.edges?.[n] ?? false);
     } else { items[at] = read.items[n]; ids[at] = id; }
   });
-  return { items, cut: kept.cut, part: { ...read.part, cursor: read.part.cursor ?? kept.part.cursor, ids, keys, edges,
+  return { items, models: kept.models ?? read.models, cut: kept.cut, part: { ...read.part, cursor: read.part.cursor ?? kept.part.cursor, ids, keys, edges,
     shortened: kept.part.shortened || read.part.shortened, before: kept.part.before } };
 }

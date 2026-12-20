@@ -47,6 +47,7 @@
  */
 
 import { untrack } from "svelte";
+import { Attachments } from "./attachments.svelte";
 import { outOfReach, unsure, accountPhone } from "./phone";
 import type { Message } from "$lib/conversation.svelte";
 import { onceOpen } from "./gate.svelte";
@@ -66,6 +67,8 @@ export interface AskDraft {
 
 /** A message its agent has not taken. */
 export interface Unsent {
+  /** When the words were written, in milliseconds. Older copies may omit it. */
+  at?: number;
   id: string;
   text: string;
   images: IntegratedImage[];
@@ -166,7 +169,9 @@ export class Outbox {
   readonly token: string;
   /** What is written in the composer. */
   text = $state("");
-  images = $state<IntegratedImage[]>([]);
+  readonly attachments = new Attachments();
+  get images() { return this.attachments.images; }
+  set images(value: IntegratedImage[]) { this.attachments.images = value; }
   /** The session is being started again. */
   starting = $state(false);
   /** The conversation on screen, while the session's is. */
@@ -353,7 +358,7 @@ export class Outbox {
     this.#draftImagesMissing = false;
     this.notice = null;
     const behind = this.#unsent.some((message) => message.state === "sending" || message.state === "waiting");
-    let message: Unsent = { id, text, images, state: behind ? "waiting" : "sending", error: null, alike, doubtful: false, asked: false };
+    let message: Unsent = { at: Date.now(), id, text, images, state: behind ? "waiting" : "sending", error: null, alike, doubtful: false, asked: false };
     this.#unsent.push(message);
     message = this.#unsent[this.#unsent.length - 1];
     if (behind) this.shown?.waiting?.(id);
@@ -650,7 +655,7 @@ export class Outbox {
     this.#withdrawals.clear();
     this.deliveries.clear();
     this.text = "";
-    this.images = [];
+    this.attachments.clear();
   }
 }
 

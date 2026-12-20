@@ -13,6 +13,8 @@
    * The conversation stays followed while the app is locked over it, and
    * catches up once the screen is back.
    */
+  import { setContext } from "svelte";
+  import { HISTORY_IMAGE_POLICY, type HistoryImagePolicy } from "$lib/historyImages";
   import { SETTLE } from "$lib/components/AskChoices.svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
   import RequestCard from "$lib/components/conversation/RequestCard.svelte";
@@ -27,6 +29,16 @@
   import { back } from "../route.svelte";
   import { following, machineName } from "../sessions.svelte";
   import { onlyOnTheMachine, shownTalk, talkFor, type Talk } from "../talk.svelte";
+
+  setContext<HistoryImagePolicy>(HISTORY_IMAGE_POLICY, {
+    unavailable(image) {
+      const of = image.from;
+      if (!of) return null;
+      const computer = following.list?.machines.find((item) => item.device === of.project);
+      const row = following.list?.sessions.find((item) => item.machine === of.project && item.token === of.session);
+      return computer?.follows === "held" && row?.held === true ? null : `Image not kept on this phone. Opens when ${machineName(computer)} is back.`;
+    },
+  });
 
   let { machine, token }: { machine: string; token: string } = $props();
 
@@ -180,7 +192,7 @@
         />
       {/if}
       {#if talk.asLastRead && reachable}<p class="note" data-testid="conversation-last-read">As last read.</p>{/if}
-      {#if talk.catchingUp && talk.phase === "open"}<p class="note" data-testid="conversation-catching-up">Catching up…</p>{/if}
+      {#if talk.catchingUp && reachable && talk.phase === "open"}<p class="note" data-testid="conversation-catching-up">Catching up…</p>{/if}
       {#if !reachable && talk.phase === "open" && !(expired && listed === undefined)}
         <p class="note" data-testid="conversation-stalled">As last read. {place} is away. The conversation goes on when it is back.</p>
       {/if}
@@ -203,7 +215,7 @@
           running={talk.running === true}
           {off}
           bind:text={outbox.text}
-          bind:images={outbox.images}
+          attachments={outbox.attachments}
           harnessModes={talk.harnessControls?.modes ?? []}
           controlsAvailable={talk.controlsAvailable}
           compactAvailable={talk.controlsAvailable && talk.harnessControls?.compact === true && !talk.compactUnavailable}

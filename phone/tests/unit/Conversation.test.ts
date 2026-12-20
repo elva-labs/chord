@@ -92,3 +92,15 @@ test("a machine omitted from one list leaves the displayed thread in place", asy
   flushSync();
   expect(screen.getByText("Readable history")).toBeInTheDocument();
 });
+
+test("an away conversation hides catching up until its machine returns", async () => {
+  const view = await open();
+  const { shownTalk } = await import("../../src/talk.svelte");
+  shownTalk(STUDIO, "one")!.catchingUp = true;
+  flushSync();
+  expect(screen.getByTestId("conversation-catching-up")).toBeInTheDocument();
+  omit(true);
+  expect(screen.getByTestId("conversation-stalled")).toBeInTheDocument();
+  expect(screen.queryByTestId("conversation-catching-up")).toBeNull();
+  view.unmount();
+});

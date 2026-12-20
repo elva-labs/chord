@@ -17,7 +17,10 @@ explains attention requests, filters and nested folds.
 A conversation opens on its last turns and reads earlier messages as you
 scroll up. Previously read text is kept sealed on the phone and appears as
 last read while the computer is away. The [conversation reference](reference/phone.md#catching-up-an-open-conversation)
-explains recovery, storage bounds and older desktops.
+explains recovery, storage bounds and older desktops. The last listed
+sessions stay in the list while the computer is away; the
+[last listed sessions reference](reference/phone.md#last-listed-sessions)
+explains how that list is restored and cleared.
 
 ## Account settings
 

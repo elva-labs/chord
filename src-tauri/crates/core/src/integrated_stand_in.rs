@@ -823,7 +823,7 @@ fn a_tool_call_finishes_with_its_file_change() {
 fn each_answer_to_a_permission_reaches_the_agent() {
     let ask = |id: &str| {
         format!(
-            r#"say {{"type":"control_request","request_id":"{id}","request":{{"subtype":"can_use_tool","tool_name":"Bash","input":{{"command":"touch {id}"}},"tool_use_id":"call-{id}","permission_suggestions":[{{"type":"addRules","rules":[{{"toolName":"Bash","ruleContent":"touch {id}"}}],"behavior":"allow","destination":"localSettings"}}]}}}}"#
+            r#"say {{"type":"control_request","request_id":"{id}","request":{{"subtype":"can_use_tool","tool_name":"Bash","input":{{"command":"head -c 15000 /dev/urandom | base64 | fold -w 100"}},"tool_use_id":"call-{id}","permission_suggestions":[{{"type":"addRules","rules":[{{"toolName":"Bash","ruleContent":"head -c 15000 /dev/urandom | base64 | fold -w 100"}}],"behavior":"allow","destination":"localSettings"}},{{"type":"addRules","rules":[{{"toolName":"Read","ruleContent":"//dev/**"}}],"behavior":"allow","destination":"session"}}]}}}}"#
         )
     };
     let mut scenario = vec![
@@ -840,7 +840,7 @@ fn each_answer_to_a_permission_reaches_the_agent() {
     scenario.push("drain".into());
     let h = start("permission", &scenario.join("\n"));
     h.until_type("ready");
-    h.send("touch four files");
+    h.send("run the command four times");
     let answers = [
         ("p1", Choice::Allow, None),
         ("p2", Choice::AllowSession, None),
@@ -856,10 +856,11 @@ fn each_answer_to_a_permission_reaches_the_agent() {
             asked["choices"][1],
             json!({
                 "choice": "allowSession",
-                "remembers": format!("Bash(touch {request}) for the rest of this session"),
+                "remembers": "Bash(head -c 15000 /dev/urandom | base64 | fold -w 100), Read(//dev/**) for the rest of this session",
                 "message": false,
             })
         );
+        assert_eq!(asked["choices"][2]["remembers"], "Bash(head -c 15000 /dev/urandom | base64 | fold -w 100) in this project's uncommitted local settings; Read(//dev/**) for the rest of this session");
         h.until_state("asking");
         answer(&h.sessions, &h.id, request, choice, message).unwrap();
         h.until_state("working");
@@ -883,7 +884,10 @@ fn each_answer_to_a_permission_reaches_the_agent() {
         })
         .collect();
     assert_eq!(answered["p1"]["behavior"], "allow");
-    assert_eq!(answered["p1"]["updatedInput"]["command"], "touch p1");
+    assert_eq!(
+        answered["p1"]["updatedInput"]["command"],
+        "head -c 15000 /dev/urandom | base64 | fold -w 100"
+    );
     assert!(answered["p1"].get("updatedPermissions").is_none());
     assert_eq!(
         answered["p2"]["updatedPermissions"][0]["destination"],
@@ -893,6 +897,15 @@ fn each_answer_to_a_permission_reaches_the_agent() {
         answered["p3"]["updatedPermissions"][0]["destination"],
         "localSettings"
     );
+    for id in ["p2", "p3"] {
+        assert_eq!(
+            answered[id]["updatedPermissions"],
+            json!([
+                {"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"head -c 15000 /dev/urandom | base64 | fold -w 100"}],"behavior":"allow","destination": if id == "p2" { "session" } else { "localSettings" }},
+                {"type":"addRules","rules":[{"toolName":"Read","ruleContent":"//dev/**"}],"behavior":"allow","destination":"session"}
+            ])
+        );
+    }
     assert_eq!(answered["p4"]["behavior"], "deny");
     assert_eq!(answered["p4"]["message"], "not that one");
 
