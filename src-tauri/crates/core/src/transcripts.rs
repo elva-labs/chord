@@ -43,6 +43,33 @@ pub(crate) fn forms(path: &Path) -> Vec<PathBuf> {
     forms
 }
 
+/// Relative directories, comparing known spellings before resolving an alias.
+#[derive(Default)]
+pub(crate) struct CwdForms(std::collections::HashMap<PathBuf, Vec<PathBuf>>);
+impl CwdForms {
+    pub(crate) fn within(&mut self, roots: &[PathBuf], cwd: &Path) -> Option<PathBuf> {
+        if let Some(relative) = roots.iter().find_map(|root| cwd.strip_prefix(root).ok()) {
+            return Some(relative.to_path_buf());
+        }
+        let forms = self
+            .0
+            .entry(cwd.to_path_buf())
+            .or_insert_with(|| forms(cwd));
+        forms.iter().find_map(|cwd| {
+            roots
+                .iter()
+                .find_map(|root| cwd.strip_prefix(root).ok().map(Path::to_path_buf))
+        })
+    }
+    pub(crate) fn shown(&mut self, project: &Path, roots: &[PathBuf], cwd: &str) -> Option<String> {
+        match self.within(roots, Path::new(cwd)) {
+            Some(relative) if relative.as_os_str().is_empty() => None,
+            Some(relative) => Some(project.join(relative).to_string_lossy().into_owned()),
+            None => Some(cwd.to_string()),
+        }
+    }
+}
+
 /// The path with its drive letter in upper case, for a path that starts
 /// with one in lower case.
 fn upper_drive(path: &Path) -> Option<PathBuf> {
@@ -185,6 +212,29 @@ pub fn tidy(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn review_cwd_resolution_is_cached_and_text_matches_do_not_resolve() {
+        let home = crate::scratch::Scratch::new("cwd-cache");
+        let real = home.join("real");
+        let link = home.join("link");
+        std::fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let roots = vec![dunce::canonicalize(real).unwrap()];
+        let mut cache = CwdForms::default();
+        for _ in 0..10 {
+            assert!(cache.within(&roots, &roots[0]).is_some());
+        }
+        assert!(cache.0.is_empty());
+        for _ in 0..10 {
+            assert!(cache.within(&roots, &link).is_some());
+        }
+        assert_eq!(cache.0.len(), 1);
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&home, &link).unwrap();
+        assert_eq!(cache.within(&roots, &link), Some(PathBuf::new()));
+    }
 
     #[test]
     fn a_lower_case_drive_letter_is_also_given_in_upper_case() {

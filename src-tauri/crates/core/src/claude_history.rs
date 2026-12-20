@@ -115,16 +115,12 @@ pub fn locate(
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
     let project_folders = ProjectFolders::new(project);
-    let named: Vec<String> = std::iter::once(project)
+    let mut unsettled: Vec<String> = std::iter::once(project)
         .chain(cwd)
-        .flat_map(crate::claude_records::folder_names)
-        .collect();
-    let cwd_folders = cwd.map(ProjectFolders::new);
-    let shortened: Vec<&String> = named
-        .iter()
+        .map(|path| crate::claude_records::folder_names(path)[0].clone())
         .filter(|name| name.len() > FOLDER_MOST)
         .collect();
-    let mut saw_shortened = false;
+    let cwd_folders = cwd.map(ProjectFolders::new);
     let file = format!("{session}.jsonl");
     let mut newest: Option<(Option<std::time::SystemTime>, PathBuf)> = None;
     let folders = match std::fs::read_dir(claude_dir.join("projects")) {
@@ -136,7 +132,7 @@ pub fn locate(
     for entry in folders {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().to_string();
-        saw_shortened |= shortened.iter().any(|short| ***short == name);
+        unsettled.retain(|pending| *pending != name);
         if !(project_folders.matches(&name)
             || cwd_folders.as_ref().is_some_and(|cwd| cwd.matches(&name)))
         {
@@ -159,13 +155,16 @@ pub fn locate(
             continue;
         }
         let modified = meta.modified().ok();
-        if newest.as_ref().is_none_or(|(newer, _)| modified >= *newer) {
+        if newest.as_ref().is_none_or(|(newer, newer_path)| {
+            crate::claude_records::copy_order(modified, &path)
+                >= crate::claude_records::copy_order(*newer, newer_path)
+        }) {
             newest = Some((modified, path));
         }
     }
     // A shortened name is Claude Code's own form, read from it rather than
     // promised, so a look that never met the folder it names says nothing.
-    if newest.is_none() && !shortened.is_empty() && !saw_shortened {
+    if newest.is_none() && !unsettled.is_empty() {
         return Err(std::io::Error::other(
             "no folder under the name Claude Code shortens the path to",
         ));

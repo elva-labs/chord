@@ -831,6 +831,10 @@ fn symlinked_projects_find_resolved_and_original_transcripts() {
     }
     let found = list_many(&account, &[link.clone(), real.clone()]);
     assert_eq!(found[0].len(), 3);
+    assert!(found[0]
+        .iter()
+        .filter(|t| t.id != "nested")
+        .all(|t| t.cwd.is_none()));
     assert_eq!(found[1].len(), 2);
     assert_eq!(
         found[0]
@@ -839,7 +843,7 @@ fn symlinked_projects_find_resolved_and_original_transcripts() {
             .unwrap()
             .cwd
             .as_deref(),
-        real.join("nested").to_str()
+        link.join("nested").to_str()
     );
     assert_eq!(
         directory_for(&account, &link),
@@ -866,4 +870,78 @@ fn symlinked_cwd_outside_the_project_finds_a_shortened_transcript() {
         Some(path)
     );
     assert_eq!(list(&account, &link).len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn review_shortened_paths_are_settled_independently() {
+    let home = home("review-long");
+    let project = home.join("p".repeat(180));
+    let cwd = home.join("c".repeat(180));
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let account = home.join("account");
+    std::fs::create_dir_all(directory_for(&account, &project)).unwrap();
+    assert!(crate::claude_history::locate(&account, &project, Some(&cwd), "missing").is_err());
+    let link = home.join("l".repeat(180));
+    let short = home.join("short");
+    std::fs::create_dir_all(&short).unwrap();
+    std::os::unix::fs::symlink(&short, &link).unwrap();
+    std::fs::create_dir_all(directory_for(&account, &short)).unwrap();
+    assert_eq!(
+        crate::claude_history::locate(&account, &link, None, "missing").unwrap(),
+        None
+    );
+}
+
+#[test]
+fn review_extended_unc_writes_keep_the_drive_spelling() {
+    assert_eq!(
+        writing_path(
+            Path::new(r"Z:\repo"),
+            Path::new(r"\\?\UNC\server\share\repo"),
+            true
+        ),
+        folder_name(Path::new(r"Z:\repo"))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn review_export_and_history_choose_the_newest_copy() {
+    use crate::carry::{Carry, CarryCtx};
+    let home = home("review-copies");
+    let real = home.join("real");
+    let link = home.join("link");
+    std::fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let real = dunce::canonicalize(real).unwrap();
+    let id = "00000000-0000-4000-8000-000000000001";
+    let account = home.join("account");
+    for (folder, time) in [(&real, 100), (&link, 200)] {
+        let dir = account.join("projects").join(folder_name(folder));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{id}.jsonl"));
+        std::fs::write(&path, "{}\n").unwrap();
+        pin_mtime(&path, time);
+    }
+    let expected = account
+        .join("projects")
+        .join(folder_name(&link))
+        .join(format!("{id}.jsonl"));
+    assert_eq!(
+        crate::claude_history::find(&account, &link, None, id),
+        Some(expected)
+    );
+    let vars = HashMap::new();
+    let ctx = CarryCtx {
+        account_dir: &account,
+        state_dir: &home,
+        vars: &vars,
+    };
+    let conversation = crate::adapter::ClaudeCode
+        .conversation(&ctx, id, &link)
+        .unwrap();
+    assert_eq!(conversation.data()["folder"], folder_name(&link));
+    assert_eq!(list(&account, &link)[0].modified, 200);
 }

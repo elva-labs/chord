@@ -335,3 +335,30 @@ fn a_batch_reads_no_state_when_no_project_has_the_hooks() {
         assert!(!settings_path(project).exists());
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn review_migration_resolves_symlink_names() {
+    let home = crate::scratch::Scratch::new("migration-links");
+    let from = home.join("from");
+    let to = home.join("to");
+    let real_from = home.join("real-from");
+    let real_to = home.join("real-to");
+    std::fs::create_dir_all(&real_from).unwrap();
+    std::fs::create_dir_all(&real_to).unwrap();
+    std::os::unix::fs::symlink(&real_from, &from).unwrap();
+    std::os::unix::fs::symlink(&real_to, &to).unwrap();
+    let env = HashMap::new();
+    let ctx = InstallCtx {
+        home: &home,
+        accounts: &[],
+        env: &env,
+    };
+    let records = ClaudeCodeInstaller.records(&ctx, &from, &to);
+    let target = crate::claude_records::folder_name(&dunce::canonicalize(real_to).unwrap());
+    let source = crate::claude_records::folder_name(&dunce::canonicalize(real_from).unwrap());
+    assert!(records.iter().any(|(_, a, b)| a == &source && b == &target));
+    assert!(records
+        .iter()
+        .any(|(_, a, b)| a == &crate::claude_records::folder_name(&from) && b == &target));
+}

@@ -48,17 +48,18 @@ impl Carry for ClaudeCode {
         session: &str,
         folder: &Path,
     ) -> Result<Conversation, Error> {
-        let mut missing = None;
-        for name in crate::claude_records::folder_names(folder) {
-            let conversation = Conversation::new(1, json!({"id": session, "folder": name}));
-            let (_, _, path) = handle(&conversation)?;
-            match open_regular_under(ctx.account_dir, &path) {
-                Ok(_) => return Ok(conversation),
-                Err(error @ Error::NotFound(_)) => missing = Some(error),
-                Err(error) => return Err(error),
-            }
-        }
-        Err(missing.unwrap_or_else(|| Error::NotFound(session.into())))
+        let path = crate::claude_history::locate(ctx.account_dir, folder, None, session)
+            .map_err(|error| Error::io("locate transcript", error))?
+            .ok_or_else(|| Error::NotFound(session.into()))?;
+        let name = path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|p| p.to_str())
+            .ok_or_else(|| Error::NotFound(session.into()))?;
+        let conversation = Conversation::new(1, json!({"id":session,"folder":name}));
+        let (_, _, path) = handle(&conversation)?;
+        open_regular_under(ctx.account_dir, &path)?;
+        Ok(conversation)
     }
 
     fn version(&self, ctx: &CarryCtx) -> Result<Version, Error> {

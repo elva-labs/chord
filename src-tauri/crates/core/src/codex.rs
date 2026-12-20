@@ -81,7 +81,9 @@ pub fn list_many(codex_home: &Path, projects: &[PathBuf]) -> Vec<Vec<Transcript>
         .iter()
         .map(|project| {
             let mut found = Vec::new();
-            for path in crate::transcripts::forms(project) {
+            let roots = crate::transcripts::forms(project);
+            let mut cwd_forms = crate::transcripts::CwdForms::default();
+            for path in &roots {
                 let root = path.to_string_lossy().to_string();
                 let under = format!("{root}/%");
                 let rows = statement.query_map([root.clone(), under], |row| {
@@ -94,7 +96,7 @@ pub fn list_many(codex_home: &Path, projects: &[PathBuf]) -> Vec<Vec<Transcript>
                             .get::<_, Option<String>>(7)?
                             .and_then(|path| last_message_at(Path::new(&path))),
                         size: row.get::<_, i64>(5).map(|s| s.max(0) as u64)?,
-                        cwd: (Path::new(&cwd) != project).then_some(cwd),
+                        cwd: cwd_forms.shown(project, &roots, &cwd),
                     })
                 });
                 if let Ok(rows) = rows {
@@ -700,6 +702,11 @@ mod tests {
             ["nested", "resolved", "original"]
         );
         assert_eq!(found[1].len(), 2);
+        assert!(found[0]
+            .iter()
+            .filter(|t| t.id != "nested")
+            .all(|t| t.cwd.is_none()));
+        assert_eq!(found[0][0].cwd.as_deref(), link.join("nested").to_str());
         assert_eq!(started_since(&dir, &link, 15).unwrap().0, "resolved");
         assert_eq!(started_since(&dir, &link, 25), None);
     }

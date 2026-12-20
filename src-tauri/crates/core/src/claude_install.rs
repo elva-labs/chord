@@ -151,7 +151,7 @@ impl Installer for ClaudeCodeInstaller {
     /// Its transcripts, a folder for each folder it ran in under each
     /// account's `projects`.
     fn records(&self, ctx: &InstallCtx, from: &Path, to: &Path) -> Vec<(PathBuf, String, String)> {
-        let target = crate::claude_records::folder_names(to)[0].clone();
+        let target = crate::claude_records::writing_name(to);
         account::harness_dirs(&CLAUDE_CODE_HARNESS, ctx.home, ctx.accounts, ctx.env)
             .into_iter()
             .flat_map(|dir| {
