@@ -4980,13 +4980,19 @@ impl Core {
         self.notification_host(token)?
             .seen(token, turn, requests)
             .map_err(|e| e.to_string())?;
-        if let Some(row) = self.sessions_held().into_iter().find(|r| {
-            r.token == token
-                && r.event_turn
-                    .zip(turn)
-                    .is_some_and(|(last, read)| read >= last)
-        }) {
-            self.sessions_held_read(token, row.last_turn)?;
+        if let Some(activity) = self
+            .sessions_held()
+            .into_iter()
+            .filter(|r| {
+                r.token == token
+                    && r.event_turn
+                        .zip(turn)
+                        .is_some_and(|(last, read)| read >= last)
+            })
+            .filter_map(|row| row.last_turn)
+            .max()
+        {
+            self.sessions_held_read(token, Some(activity))?;
         } else {
             self.tell_sessions_held();
         }

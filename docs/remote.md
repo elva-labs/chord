@@ -316,8 +316,11 @@ unlocked and has had input in the last three minutes.
   the conversation where the person answers it.
 
 A held row can include `requests`, the ids waiting there, `seenRequests`,
-those of them the person has seen, and `seenTurn`, the latest ended turn
-seen. The window uses `lastTurn` for its own activity time. Reading a list, marking a row unread and the older
+those of them the person has seen, and `seenEventTurn`, the latest event turn
+seen. The window uses `lastTurn` for activity time and `seenTurn` for the
+read mark on that clock. A report covering the current event turn marks
+the row read through its activity time. Reading a list, marking a row
+unread and the older
 `sessions_held_read` leave notification state alone.
 [Host notifications](reference/phone.md#host-notifications) describes
 how the host uses the reports.

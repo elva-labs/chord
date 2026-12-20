@@ -279,6 +279,7 @@ fn shared_seen_uses_host_turns_and_exact_requests_legacy_reads_end_nothing() {
     );
     let row = &core.sessions_held()[0];
     assert_eq!(row.seen_event_turn, Some(turn));
+    assert_eq!(row.seen_turn, Some(42));
     assert_eq!(row.seen_requests, ["two"]);
     assert_eq!(count(host), 1);
     host.wait(finished()).unwrap();
