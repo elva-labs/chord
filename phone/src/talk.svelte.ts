@@ -1,4 +1,4 @@
-import { unmatchedCompactions, joinHistory, type ReadHistory } from "./historyParts";
+import { boundaryKey, type LiveItem, unmatchedCompactions, joinHistory, type ReadHistory } from "./historyParts";
 import { accountPhone } from "./phone";
 import { following } from "./sessions.svelte";
 /**
@@ -105,7 +105,7 @@ export class Talk {
   #reading: Promise<void> | null = null;
   #history: ReadHistory | null = null;
   #sentAfterCursor = new Map<string, string>();
-  #live: IntegratedHistory["items"] = [];
+  #live: LiveItem[] = [];
   #boundaryTries = 0;
   asLastRead = $state(false);
   #saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -246,7 +246,7 @@ export class Talk {
         const { live, ...history } = cached;
         this.#history = history;
         this.conversation.inheritedModels = cached.models ?? [];
-        this.#live = (live ?? []).filter(item => item.event.type !== "compacting");
+        this.#live = (live ?? []).filter(item => item.event.type !== "compacting").map(item => ({ ...item, boundaryHistory: item.boundaryHistory ?? cached.items.filter(i => i.event.type === "compacted").map(boundaryKey) }));
         const of: HistoryOf = { agent: "claude-code", project: this.machine, session: this.token };
         this.conversation.lay({ items: [...cached.items, ...this.#live].map((item) => withImagesOf(item, of)), cut: cached.cut }, null);
         this.#showUnsent(this.conversation);
@@ -344,7 +344,7 @@ export class Talk {
     const wasCompacting = conversation.compacting;
     conversation.apply(body);
     if ((conversation === this.conversation || body.type === "compacted") && ["message", "turnStarted", "turnEnded", "text", "thinking", "toolStarted", "toolInput", "toolFinished", "command", "commandOutput", "compacting", "compacted", "compactFailed"].includes(body.type)) {
-      this.#live.push({ at: Date.now(), event: body });
+      this.#live.push({ at: Date.now(), event: body, ...(body.type === "compacted" ? { boundaryHistory: (this.#history?.items ?? []).filter(i => i.event.type === "compacted").map(boundaryKey) } : {}) });
       if (body.type === "turnEnded") this.#saveNow(); else this.#keepHistory();
     }
     if (body.type === "compacted" || (wasCompacting && (body.type === "turnEnded" || (body.type === "state" && body.state === "idle")))) {

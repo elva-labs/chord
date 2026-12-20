@@ -27,3 +27,30 @@ for (const scenario of ["reset tail", "already read", "first read"] as const) te
   await talk.close();
   expect([...(saved?.items ?? []), ...(saved?.live ?? [])].filter(i => i.event.type === "compacted" && i.event.tokensBefore === b.event.tokensBefore)).toHaveLength(1);
 });
+
+for (const late of [90000, 600000]) test(`clock-independent boundary after ${late}ms`, async () => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(b.at);
+  const fake = fakePhone();
+  fake.answerCall("integrated_snapshot", () => relaySnapshot(false));
+  let history: ReadHistory = { items: [a], cut: false };
+  fake.answerCall("integrated_history", () => history);
+  let saved: ReadHistory | null = null;
+  fake.phone.historyCache = async (_m, _s, value) => { if (value) saved = structuredClone(value); return null; };
+  const talk = new Talk(fake.phone, "m", "s"); talks.push(talk); await talk.open();
+  history = { items: [a, b], cut: false };
+  fake.tellItem({ event: { ...b.event, id: "run-2" } }, true);
+  clock.mockReturnValue(b.at + late);
+  await talk.catchUp(); await talk.retry(); await talk.close();
+  expect(talk.conversation.entries.filter(e => e.kind === "compaction")).toHaveLength(2);
+  const copy = saved as ReadHistory | null;
+  expect([...(copy?.items ?? []), ...(copy?.live ?? [])].filter(i => i.event.type === "compacted")).toHaveLength(2);
+});
+
+test("reason-only boundaries never consume an older boundary and settle once", async () => {
+  const { unmatchedCompactions, boundaryKey } = await import("../../src/historyParts");
+  const old = { at: 1, event: { type: "compacted", reason: null, tokensBefore: null, tokensAfter: null } } as const;
+  const next = { ...old, at: 2 };
+  const pending = { ...old, at: 900000, boundaryHistory: [boundaryKey(old)] };
+  expect(unmatchedCompactions([pending], [old])).toEqual([pending]);
+  expect(unmatchedCompactions([pending, pending], [old, next])).toHaveLength(1);
+});
