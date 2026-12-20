@@ -50,7 +50,9 @@ local images, data URLs and blobs, with no other web image hosts.
 
 Machines counts and lists computers, leaving phones out. The account's
 encrypted labels supply their names; the followed machines supply online,
-looking, asleep and offline status. While discovering, the phone says it is looking for an unheard computer. After 31 seconds it shows that computer offline. Only a computer that says it refuses is shown as refusing. Labels are display names and do not prove a
+looking, asleep and offline status. Discovery lasts 31 seconds. An unheard
+computer is offline when discovery ends. Only a computer that says it
+refuses is shown as refusing. Labels are display names and do not prove a
 device's identity.
 
 The Name row renames this phone through its encrypted device label. A name
@@ -145,20 +147,20 @@ references to them unresolved.
 
 ## Connection recovery
 
-A brief relay interruption keeps the last live session rows, their colours,
-conversation and composer visible while a connection is retried. The same
-applies on returning after the app closed its connections following three minutes
-in the background. A failed machine retry ends this grace. Once the broker
-is connected, a machine that has still not answered discovery after 31
-seconds is shown away. A newly lost machine is asked for again. When the
-relay cannot get far enough to try a machine, the grace ends after 360 seconds from
-the first disconnected list after returning. That bound covers a broker
-connection's 30 seconds, discovery's 31 seconds, a session open's 20 seconds,
-the hello's 20 seconds, up to four initial list reads of 60 seconds each, and
-the initial one-second retry pause, with eighteen seconds of margin.
-Removal, refusal, an incompatible version and an explicit sleep report
-take effect immediately. The retained display grants no access;
-every call still requires an authorized live session.
+The sessions list and open conversation allow 12 seconds for each computer
+to reconnect. The phone keeps the last live rows and their colours during
+that time. A relay restart, a discovery reply and a failed attempt to open
+the computer all share that time. The same rule applies on return after
+three minutes in the background. Discovery asks again after 1, 3 and 7
+seconds. The interval also allows for a ten-second peer check, a one-second
+retry pause and a second for the reply.
+
+After 12 seconds the list dims the rows and offers Try now on the computer's
+card. A computer still being discovered or opened shows as Looking for.
+While the relay itself is unreachable, one line above the list replaces
+the individual cards. Removal, refusal, an incompatible version and an
+explicit sleep report take effect immediately. Each call needs an authorized
+live session throughout.
 
 A foreground check waits at most 30 seconds altogether, including a queued
 upload. After the broker check is sent, only socket reads extend its three-second
@@ -176,10 +178,9 @@ underlying moves, so socket failure and foreground checks remain necessary.
 | --- | --- | --- |
 | Idle broker stops replying | Normally the next 60-second ping and following 60-second response window; blocked TCP writes can take longer | Reconnect begins and retains rows during grace. |
 | Foreground broker check | 3 seconds after check, extended by reads; 30 seconds overall | Retry retains the rows and their colours. |
-| Silent peer after a broker reply | 10 seconds after its probe leaves the outbox | A failed machine retry ends row grace; the conversation and draft remain open. |
-| Failed broker reconnect between attempts | 30 seconds in waiting | Retained rows become away if waiting persists. |
-| Discovery after broker return | 31 seconds | An unanswered machine becomes away. |
-| Reconnect without a machine attempt | 360 seconds overall | Retained rows become away. |
+| Silent peer after a broker reply | 10 seconds after its probe leaves the outbox | The phone retries and keeps the conversation and draft open. |
+| Interrupted relay or computer connection | 12 seconds from the first interrupted list | The list and conversation report continuing trouble. |
+| Discovery after broker return | 31 seconds | An unheard computer shows as offline. |
 | Missing frame exposed by a later frame | 2 seconds | Session ends and retries. |
 | Background | 3 minutes | Connections close; returning retains rows and reconnects immediately. |
 | Explicit removal, refusal, sleep or incompatible version | Immediate | Machine state changes immediately. |
@@ -191,8 +192,11 @@ minutes. Subscribed session activity continues to arrive. No periodic
 application session ping is added for background retention. Android may
 suspend the app earlier; three minutes is a retention limit, not a wake lock.
 
-Sessions continue across a successful network renewal. A failed renewal
-closes the old connection and starts connecting again. Foreground checks,
+Sessions continue across a successful renewal. The phone ignores presence
+and disconnect messages from connections older than the latest verified
+one for that computer. A failed network switch closes the old connection
+and starts connecting again. A failed scheduled token renewal keeps the
+old connection and retries after 15 seconds. Foreground checks,
 network changes and the broker's return restart the machines' retry delays.
 Conversation retries restart at one second when visibility or connectivity
 returns.
@@ -294,8 +298,12 @@ messages already shown and is checked three more times in the background.
 A snapshot alone updates live state without replacing the thread.
 
 A previously opened conversation shows its saved text immediately, including
-while its computer is away. It says As last read in the existing status
-line until a fresh read completes. History saves run on a worker without
+while its computer is away. A refresh that still needs retrying after 12
+seconds shows “Catching up…” while the computer is reachable. Losing the
+connection clears that notice. Once the computer is reported away, a single
+line names it and says the conversation goes on when it is back.
+
+History saves run on a worker without
 holding the page or the account lock. At most 1 MiB is kept per conversation
 and 8 MiB in all, before sealing. Older complete turns leave a conversation
 first; the least recently opened conversations leave the cache first.

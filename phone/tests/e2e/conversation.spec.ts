@@ -709,6 +709,7 @@ test("a failed refresh keeps a draft and recovers when the connection returns", 
     };
   });
   await tellAgain(page);
+  await page.clock.fastForward(12000);
   await expect(page.getByTestId("conversation-catching-up")).toBeVisible();
   await expect(page.getByText("Both sides are capped")).toBeVisible();
   await expect(page.getByTestId("composer-field")).toHaveValue("Keep while catching up");
@@ -787,10 +788,11 @@ test("a returning session after its omission expired retains the thread through 
   await expect(page.getByTestId("conversation-gone")).toBeVisible();
   await setConversation(page, RELAY, { snapshot: relaySnapshot(false), history: null, historyError: "connection closed" });
   await setSessions(page, list());
+  await page.clock.fastForward(12000);
   await expect(page.getByTestId("conversation-catching-up")).toBeVisible();
   await expect(page.getByText("Both sides are capped")).toBeVisible();
   await setConversation(page, RELAY, { snapshot: relaySnapshot(false), history: relayHistory() });
-  await page.clock.runFor(1000);
+  await page.clock.fastForward(16000);
   await expect(page.getByText("Doing the host side now")).toBeVisible();
   await expect(page.getByText("Both sides are capped")).toBeHidden();
 });
@@ -956,6 +958,7 @@ test("an image read interrupted by the computer going away recovers on its retur
   await openConversation(page, conversation);
   await expect(page.getByTestId("image-unread")).toBeVisible();
   await setSessions(page, list({}, { follows: "synced", state: "offline" }));
+  await page.clock.fastForward(12000);
   await expect(page.getByTestId("image-away")).toContainText("not kept on this phone");
   await expect(page.getByTestId("image-away")).toContainText("studio");
   await setConversation(page, RELAY, imageConversation());
@@ -1034,10 +1037,9 @@ test("the phone's missing-image text fits its frame", async ({ page }) => {
   expect(size.textHeight).toBeLessThan(82);
 });
 
-test("retained live rows keep a foreground conversation usable until the core reports a failed retry", async ({ page }) => {
+test("retained live rows keep a foreground conversation usable through a short retry", async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() });
   await page.getByTestId("composer-field").fill("Keep writing through reconnect");
-  // During recovery the core continues to publish the last live list.
   await tellGate(page, { state: "locked", ask: false });
   await setSessions(page, list());
   await tellGate(page, { state: "open", ask: false });
@@ -1049,6 +1051,8 @@ test("retained live rows keep a foreground conversation usable until the core re
   await page.getByTestId("back").click();
   await expect(page.getByTestId("session-row").getByTestId("session-dot")).toHaveAttribute("data-dot", /live/);
   await setSessions(page, list({ held: false, live: false }, { follows: "synced", state: "offline" }));
+  await expect(page.getByTestId("session-row").getByTestId("session-dot")).toHaveAttribute("data-dot", /live/);
+  await page.clock.fastForward(12000);
   await expect(page.getByTestId("session-row").getByTestId("session-dot")).toHaveAttribute("data-dot", /^away/);
   await page.getByTestId("session-row").click();
   await expect(page.getByTestId("conversation-away")).toBeHidden();

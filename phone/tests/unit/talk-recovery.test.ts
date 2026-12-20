@@ -106,3 +106,27 @@ test("a withdrawal refusal never copies a possibly taken message into the compos
   await expect(talk.takeBack(talk.conversation.messages[outbox.unsent[0].id])).rejects.toMatchObject({ message: "the agent took it" });
   expect(outbox.text).toBe(""); expect(talk.answerNotice).toBe("the agent took it"); talk.close();
 });
+
+test("a late unlock snapshot cannot pause a follow that has already returned", async () => {
+  const { following } = await import("../../src/sessions.svelte");
+  const fake = fakePhone();
+  following.list = DOWN;
+  let resolve!: (list: SessionsList) => void;
+  const snapshot = new Promise<SessionsList>(done => { resolve = done; });
+  fake.phone.sessions = () => snapshot;
+  fake.answerCall("integrated_history", () => empty);
+  fake.answerCall("integrated_snapshot", () => { throw { message: NOT_RUNNING }; });
+  const talk = new Talk(fake.phone, "m", "s");
+  await talk.open();
+  fake.tell({ state: "locked", ask: false });
+  fake.tell({ state: "open", ask: false });
+  fake.setSessions(UP);
+  await vi.advanceTimersByTimeAsync(0);
+  resolve(DOWN);
+  await vi.advanceTimersByTimeAsync(0);
+  const reads = () => fake.calls.filter(call => call.method === "integrated_history").length;
+  const before = reads();
+  await talk.retry();
+  expect(reads()).toBe(before + 1);
+  talk.close();
+});

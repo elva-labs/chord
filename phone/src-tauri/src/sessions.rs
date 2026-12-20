@@ -281,10 +281,6 @@ impl Sessions {
         let watch = Arc::clone(&self.watch);
         let tell: follow::Tell = Arc::new(move |device, said| watch.heard(device, said));
         self.follow_with(Arc::new(move || {
-            recovery
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .resumed();
             follow::Following::start_recovering(
                 &relay,
                 Arc::clone(&records),
@@ -1187,7 +1183,7 @@ mod tests {
         }
 
         #[test]
-        fn returning_after_background_close_keeps_rows_through_the_first_retry() {
+        fn returning_after_background_close_requires_a_live_follow_for_calls() {
             let sessions = Sessions::closing_after(Duration::from_millis(1));
             let starts = AtomicUsize::new(0);
             let (started, opened) = std::sync::mpsc::channel();
@@ -1222,7 +1218,6 @@ mod tests {
                 Arc::new(|_| {}),
             );
             until("initial live rows", || sessions.list().sessions.len() == 1);
-            let live = sessions.list();
             sessions.background();
             until("background connections closed", || {
                 sessions.following().is_none()
@@ -1230,7 +1225,7 @@ mod tests {
             sessions.foreground();
             opened.recv_timeout(Duration::from_secs(30)).unwrap();
             until("new following installed", || sessions.following().is_some());
-            assert_eq!(sessions.list(), live);
+            assert!(!held(&sessions));
             release.send(()).unwrap();
             until("the failed retry is reflected", || {
                 sessions.list().sessions.is_empty()

@@ -87,7 +87,7 @@ test("kept history opens offline without waiting for any machine call", async ()
   fake.phone.conversationFollow = vi.fn(() => new Promise<number>(() => {}));
   void talk.open();
   await vi.waitFor(() => expect(talk.phase).toBe("open"));
-  expect(questions(talk)).toEqual(["Question 1"]); expect(talk.asLastRead).toBe(true);
+  expect(questions(talk)).toEqual(["Question 1"]);
 });
 
 test("a complete part rereads a receipt taken between history and snapshot", async () => {

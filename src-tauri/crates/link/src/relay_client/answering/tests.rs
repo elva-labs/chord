@@ -595,6 +595,43 @@ mod through_the_broker {
     }
 
     #[test]
+    fn late_presence_cannot_make_a_renewed_desktop_go_offline() {
+        use crate::account_crypto::relay::{sign_here, Here};
+        use crate::account_crypto::wire::{here_flags, NO_SESSION};
+        let world = world();
+        let desktop = api_id(2);
+        let send = |frame| world.desktop.connection.publish(None, frame).unwrap();
+        for counter in [2, 1] {
+            let here = Here {
+                flags: here_flags::OPENABLE,
+                frames_oldest: 1,
+                frames_newest: 1,
+                protocol: RANGE,
+                chord_version: env!("CARGO_PKG_VERSION").to_string(),
+                time: crate::relay_client::run::unix_now(),
+                removals: RemovalLog::default().head(),
+            };
+            let body = sign_here(&world.desktop.keys, &api_id(1), &desktop, counter, &here);
+            send(
+                FrameHeader {
+                    kind: FrameKind::Here,
+                    session: NO_SESSION,
+                    counter,
+                }
+                .frame(&body)
+                .unwrap(),
+            );
+        }
+        send(crate::relay::mqtt::gone_frame(1));
+        // A reply on the same connection fences all three presence frames.
+        let _pending = world.open(id(0x5c), Purpose::Check);
+        world.desktop.next(world.bench.device, &[FrameKind::Accept]);
+        assert!(world.phone.heard()[&desktop].online);
+        send(crate::relay::mqtt::gone_frame(2));
+        until("the current will", || !world.phone.heard()[&desktop].online);
+    }
+
+    #[test]
     fn a_phone_answers_a_check_from_its_reader_and_refuses_a_session() {
         let world = world();
         let phone = world.bench.device;

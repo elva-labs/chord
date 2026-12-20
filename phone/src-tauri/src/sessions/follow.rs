@@ -340,10 +340,7 @@ impl Inner {
             self.reconcile();
             self.publish();
             let now = Instant::now();
-            let mut next = self.next_try().map_or(records_at, |at| at.min(records_at));
-            if let Some(deadline) = lock(&self.recovery).deadline() {
-                next = next.min(deadline);
-            }
+            let next = self.next_try().map_or(records_at, |at| at.min(records_at));
             match woken.recv_timeout(next.saturating_duration_since(now)) {
                 Ok(Wake::Changed) | Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Ok(Wake::TryNow) => {
@@ -485,12 +482,6 @@ impl Inner {
             }
             Err(_) if !matches!(slots.get(&device), Some(Slot::Opening)) => {}
             Err(_) => {
-                {
-                    let _last = lock(&self.last);
-                    if !self.stopped.load(Ordering::SeqCst) {
-                        lock(&self.recovery).retry_failed(&device);
-                    }
-                }
                 let tries = if self.retry_epoch.load(Ordering::SeqCst) == epoch {
                     tries
                 } else {
@@ -566,7 +557,7 @@ impl Inner {
                     .collect(),
             );
         }
-        recovery.apply(list, Instant::now())
+        recovery.apply(list)
     }
 
     fn publish(&self) {
@@ -607,7 +598,7 @@ pub(crate) mod tests {
             )],
             vec!["record".into()],
         );
-        recovery.apply(live.clone(), Instant::now());
+        recovery.apply(live.clone());
         let mut synced = Synced::default();
         synced.projects.push(Project {
             id: "record".into(),
@@ -624,11 +615,10 @@ pub(crate) mod tests {
             vec![],
             read.projects.iter().flat_map(|p| p.ids.clone()).collect(),
         );
-        recovery.retry_failed(&live.machines[0].device);
         live.machines[0].state = "offline";
         live.machines[0].follows = Follows::Synced;
         live.sessions.clear();
-        assert!(recovery.apply(live, Instant::now()).sessions.is_empty());
+        assert!(recovery.apply(live).sessions.is_empty());
         flush(&cache);
     }
 
@@ -882,7 +872,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_relay_drop_keeps_slots_and_rows_through_the_first_machine_retry() {
+    fn a_relay_drop_keeps_the_slot_but_pauses_calls_until_a_live_retry() {
         let relay = FakeRelay::new();
         lock(&relay.far).insert("studio".into(), serving(&["a"]));
         relay.set(vec![machine("studio", "online")]);
@@ -897,7 +887,7 @@ pub(crate) mod tests {
         });
         lock(&relay.ends)[0].hang_up();
         assert!(lock(&following.inner.slots).contains_key("studio"));
-        assert_eq!(held_tokens(&following.list()), ["a"]);
+        assert!(held_tokens(&following.list()).is_empty());
         let (started, opened) = mpsc::channel();
         let (release, wait) = mpsc::channel();
         lock(&relay.far).insert(
@@ -911,10 +901,13 @@ pub(crate) mod tests {
         *lock(&relay.standing) = Standing::Connected;
         relay.set(vec![machine("studio", "online")]);
         opened.recv_timeout(Duration::from_secs(30)).unwrap();
-        assert_eq!(held_tokens(&following.list()), ["a"]);
+        assert!(held_tokens(&following.list()).is_empty());
         release.send(()).unwrap();
-        until("the failed retry is shown", || {
-            heard
+        until("the failed retry is waiting", || {
+            matches!(
+                lock(&following.inner.slots).get("studio"),
+                Some(Slot::Waiting { .. })
+            ) && heard
                 .last()
                 .is_some_and(|list| held_tokens(&list).is_empty())
         });

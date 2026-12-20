@@ -253,6 +253,7 @@ test("a machine closed to others says how to open it, and one too old what to up
     ],
   };
   await open(page, list);
+  await page.clock.fastForward(12000);
   await shoot(page, "sessions-closed-update-offline");
   const closed = project(page, "chord").getByTestId("away-card");
   await expect(closed).toContainText(
@@ -273,6 +274,7 @@ test("with the relay out of reach one line says so in place of each machine's", 
   const list = mockupList();
   list.relay = { state: "waiting", detail: "no network" };
   await open(page, list);
+  await page.clock.fastForward(12000);
   await expect(page.getByTestId("relay-line")).toHaveText(/Can't reach your machines\. Showing sessions as last read\./);
   await expect(page.getByTestId("away-card")).toHaveCount(0);
   await page.getByTestId("relay-line").getByRole("button", { name: "Try now" }).click();
@@ -328,6 +330,7 @@ test("a relay that says a while it is signed out keeps the list, reaching the ma
   const list = mockupList();
   await open(page, list);
   await setSessions(page, { ...list, relay: { state: "signed_out" } });
+  await page.clock.fastForward(12000);
   await expect(page.getByTestId("relay-line")).toHaveText(/Reaching your machines\./);
   await expect(page.getByTestId("sessions")).toBeVisible();
   await expect(page.getByTestId("welcome")).toHaveCount(0);
@@ -439,6 +442,8 @@ test("an unheard computer is looking and then offline", async ({ page }) => {
   list.machines = [machine(STUDIO, "studio", { state: "looking", follows: "synced" })];
   list.sessions = [];
   await open(page, list);
+  await expect(page.getByTestId("away-card")).toHaveCount(0);
+  await page.clock.fastForward(12000);
   await expect(page.getByText("Looking for studio…", { exact: true })).toBeVisible();
   list.machines[0].state = "offline";
   await setSessions(page, list);

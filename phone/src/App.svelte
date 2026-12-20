@@ -52,14 +52,14 @@
     if (!open) return;
     void loadStage(phone());
     const unfollowPairing = followPairing(phone());
-    let gone = false;
+    const controller = new AbortController();
     let stop = () => {};
-    void followSessions(phone()).then((unfollow) => {
-      if (gone) unfollow();
+    void followSessions(phone(), controller.signal).then((unfollow) => {
+      if (controller.signal.aborted) unfollow();
       else stop = unfollow;
     });
     return () => {
-      gone = true;
+      controller.abort();
       stop();
       unfollowPairing();
     };

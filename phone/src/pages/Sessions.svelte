@@ -20,6 +20,7 @@
   import { phone, type ListedSession } from "../phone";
   import { push } from "../route.svelte";
   import {
+    display,
     drawn,
     following,
     machineName,
@@ -37,8 +38,8 @@
     return () => clearInterval(tick);
   });
 
-  const list = $derived(following.list);
-  const shown = $derived(list === null ? null : drawn(list, view, now));
+  const list = $derived(display.list(following.list));
+  const shown = $derived(list === null ? null : drawn(list, view, now, display));
   const names = $derived(new Map((list?.machines ?? []).map((machine) => [machine.device, machineName(machine)])));
 
   function open(session: ListedSession) {

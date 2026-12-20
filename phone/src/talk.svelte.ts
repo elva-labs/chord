@@ -116,7 +116,6 @@ export class Talk {
     for (const key of keys) this.#provisional.delete(key);
   }
 
-  asLastRead = $state(false);
   #saveTimer: ReturnType<typeof setTimeout> | null = null;
 
   #keepHistory() {
@@ -262,7 +261,6 @@ export class Talk {
         this.conversation.lay({ items: [...cached.items, ...this.#live].map((item) => withImagesOf(item, of)), cut: cached.cut }, null);
         this.#showUnsent(this.conversation);
         this.hasEarlier = cached.part?.before ?? false;
-        this.asLastRead = true;
         this.phase = "open";
         this.#earlierState();
       }
@@ -272,13 +270,18 @@ export class Talk {
       stop();
       return;
     }
+    // A sessions event supersedes any unlock snapshot still in flight.
+    let revision = 0;
     const gate = await this.#phone.onGate((view) => {
+      const requested = ++revision;
       this.#activity(() => { this.#unlocked = view.state === "open"; });
       if (view.state === "open") void this.#phone.sessions().then((list) => this.#activity(() => {
+        if (requested !== revision || this.#closed) return;
         this.#connected = list.relay.state === "connected" && list.machines.some((machine) => machine.device === this.machine && machine.follows === "held");
       })).catch(() => {});
     });
     const sessions = await this.#phone.onSessions((list) => this.#activity(() => {
+      revision++;
       this.#connected = list.relay.state === "connected" && list.machines.some((machine) => machine.device === this.machine && machine.follows === "held");
     }));
     const visibility = () => { if (document.visibilityState === "hidden") this.#saveNow(); this.#activity(() => { this.#visible = document.visibilityState !== "hidden"; }); };
@@ -569,7 +572,6 @@ export class Talk {
     this.#earlierState();
     this.running = snapshot !== null;
     this.phase = "open";
-    this.asLastRead = stays && this.asLastRead;
     this.why = null;
     this.#keepHistory();
     if ((stays && this.#emptyTries++ < 3) || this.#boundaryTries > 0) {

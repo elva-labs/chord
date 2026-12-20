@@ -8,6 +8,7 @@ for (const scheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
     const history = relayDone();
     const written = NOW - 60_000;
+    await page.clock.install();
     await installFakePhone(page, {
       sessions: { inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "Studio", { state: "offline", follows: "synced" })], sessions: [session("relay", "Bound the relay's frame queue", { held: false, live: false, running: null, run: null, waits: null })] },
       histories: { [`${STUDIO}/relay`]: { ...history, models: [{ value: "opus", name: "Opus 5.5", description: "", efforts: [] }] } },
@@ -16,6 +17,7 @@ for (const scheme of ["light", "dark"] as const) {
     await page.goto("/");
     const row = page.locator('[data-testid="session-row"][data-token="relay"]');
     await expect(row).toBeVisible();
+    await page.clock.fastForward(12000);
     await expect(row.getByTestId("session-dot")).toHaveAttribute("data-dot", "away");
     await row.click();
     await expect(page.getByTestId("conversation-title")).toHaveText("Bound the relay's frame queue");
