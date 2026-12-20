@@ -31,6 +31,7 @@ pub struct LastRead {
     authorized: Option<HashSet<String>>,
     dirty: bool,
     project_sessions: Vec<(String, String, String)>,
+    synced_projects: HashSet<String>,
 }
 
 impl LastRead {
@@ -47,16 +48,30 @@ impl LastRead {
             authorized: None,
             dirty: false,
             project_sessions: Vec::new(),
+            synced_projects: HashSet::new(),
         }
     }
 
-    pub fn project_sessions(&mut self, sessions: Vec<(String, String, String)>) {
+    pub fn project_sessions(
+        &mut self,
+        sessions: Vec<(String, String, String)>,
+        projects: Vec<String>,
+    ) {
+        self.synced_projects = projects.into_iter().collect();
+        for folders in self.kept.project_records.values_mut() {
+            let before = folders.len();
+            folders.retain(|_, record| self.synced_projects.contains(record));
+            self.dirty |= folders.len() != before;
+        }
         self.project_sessions = sessions;
         self.learn_projects();
     }
 
     fn learn_projects(&mut self) {
         for (device, token, record) in &self.project_sessions {
+            if !self.synced_projects.contains(record) {
+                continue;
+            }
             if let Some(row) = self
                 .kept
                 .rows
@@ -256,20 +271,48 @@ mod tests {
     use chord_link::scratch::Scratch;
 
     #[test]
+    fn a_project_that_stops_syncing_restores_its_last_live_rows_offline() {
+        let folder = Scratch::new("unsynced-offline");
+        let cache = cache(&folder, 1);
+        let mut saved = LastRead::new(cache.clone());
+        let mut list = live();
+        saved.project_sessions(
+            vec![(
+                list.machines[0].device.clone(),
+                list.sessions[0].token.clone(),
+                "record".into(),
+            )],
+            vec!["record".into()],
+        );
+        saved.apply_at(&mut list, 1000);
+        saved.project_sessions(vec![], vec![]);
+        saved.apply_at(&mut list, 1001);
+        list.sessions.clear();
+        list.machines[0].state = "offline";
+        list.machines[0].follows = Follows::Synced;
+        saved.apply_at(&mut list, 1002);
+        assert_eq!(list.sessions.len(), 1);
+        flush(&cache);
+    }
+
+    #[test]
     fn deleted_last_synced_session_stays_deleted_after_restart() {
         let folder = Scratch::new("last-synced-deleted");
         let cache = cache(&folder, 1);
         let mut saved = LastRead::new(cache.clone());
         let mut list = live();
-        saved.project_sessions(vec![(
-            list.machines[0].device.clone(),
-            list.sessions[0].token.clone(),
-            "record".into(),
-        )]);
+        saved.project_sessions(
+            vec![(
+                list.machines[0].device.clone(),
+                list.sessions[0].token.clone(),
+                "record".into(),
+            )],
+            vec!["record".into()],
+        );
         saved.apply_at(&mut list, 1000);
         flush(&cache);
         let mut reopened = LastRead::new(cache.clone());
-        reopened.project_sessions(vec![]);
+        reopened.project_sessions(vec![], vec!["record".into()]);
         list.sessions.clear();
         list.machines[0].state = "offline";
         list.machines[0].follows = Follows::Synced;

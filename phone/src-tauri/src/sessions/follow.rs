@@ -537,7 +537,8 @@ impl Inner {
                 _ => None,
             })
             .collect();
-        let synced = lock(&self.synced).clone().unwrap_or_default();
+        let synced_read = lock(&self.synced).clone();
+        let synced = synced_read.clone().unwrap_or_default();
         let list = list(&self.relay.standing(), &lock(&self.rows), &links, &synced);
         let _last = lock(&self.last);
         if self.stopped.load(Ordering::SeqCst) {
@@ -545,13 +546,21 @@ impl Inner {
         }
         let mut recovery = lock(&self.recovery);
         recovery.account_devices(self.relay.listed_devices());
-        recovery.project_sessions(
-            synced
-                .sessions
-                .iter()
-                .map(|s| (s.home.to_string(), s.token.clone(), s.project.clone()))
-                .collect(),
-        );
+        if synced_read.is_some() {
+            recovery.project_sessions(
+                synced
+                    .sessions
+                    .iter()
+                    .map(|s| (s.home.to_string(), s.token.clone(), s.project.clone()))
+                    .collect(),
+                synced
+                    .projects
+                    .iter()
+                    .filter(|p| p.sync)
+                    .flat_map(|p| p.ids.clone())
+                    .collect(),
+            );
+        }
         recovery.apply(list, Instant::now())
     }
 

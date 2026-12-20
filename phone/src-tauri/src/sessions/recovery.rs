@@ -30,9 +30,13 @@ impl Recovery {
         self.last_read = Some(super::last_read::LastRead::new(cache));
     }
 
-    pub fn project_sessions(&mut self, sessions: Vec<(String, String, String)>) {
+    pub fn project_sessions(
+        &mut self,
+        sessions: Vec<(String, String, String)>,
+        projects: Vec<String>,
+    ) {
         if let Some(saved) = &mut self.last_read {
-            saved.project_sessions(sessions);
+            saved.project_sessions(sessions, projects);
         }
     }
 

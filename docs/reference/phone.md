@@ -238,7 +238,8 @@ those computers and rows remain available after an offline restart.
 
 Synced projects supply their own session rows. Session identity establishes
 which full folder belongs to a synced record; display names do not. That
-relationship remains known when the last synced session is deleted. Saved rows supplement only
+relationship remains known when the last synced session is deleted, but is
+removed when the project stops syncing. Saved rows supplement only
 projects without synced rows, while a computer is offline, asleep, being
 looked for or connecting. Refusing computers and computers requiring an
 update show only synced rows. Closing access discards saved private rows. Restored rows are dimmed, with no unread
