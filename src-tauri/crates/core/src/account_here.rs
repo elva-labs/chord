@@ -2447,3 +2447,14 @@ pub use snapshots::{
 #[cfg(test)]
 #[path = "account_here/tests.rs"]
 mod tests;
+
+impl AccountHere {
+    pub(crate) fn notification_sharing(&self) -> crate::notifications::Shares {
+        let here = Arc::downgrade(&self.inner);
+        Arc::new(move |account, id| {
+            here.upgrade()
+                .and_then(|inner| inner.slot().engine.clone())
+                .is_some_and(|engine| engine.account_id() == account && engine.shares_session(id))
+        })
+    }
+}

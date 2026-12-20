@@ -89,6 +89,7 @@ impl Link {
 /// whose sessions end with the connection.
 #[derive(Default)]
 struct Place {
+    notifications: bool,
     instance: Option<String>,
     seq: u64,
     /// The request that is the hello of the current opening, whose answer
@@ -301,7 +302,11 @@ impl Connection {
             }
             *held = Some(link);
             let opening = self.opening.fetch_add(1, Ordering::SeqCst) + 1;
-            self.place.lock().expect("place lock").hello = None;
+            {
+                let mut place = self.place.lock().expect("place lock");
+                place.hello = None;
+                place.notifications = false;
+            }
             *self.about.lock().expect("about lock") = None;
             self.alive.store(true, Ordering::SeqCst);
             opening
@@ -510,6 +515,11 @@ impl Connection {
             // Counted under the link's lock, as each opening is.
             let opening = self.opening.load(Ordering::SeqCst);
             let goes = self.is_alive() && on.is_none_or(|on| on == opening);
+            if matches!(method, "sessions_held_open" | "sessions_held_seen")
+                && !self.place.lock().expect("place lock").notifications
+            {
+                return Err("notification reports need a newer host".into());
+            }
             match link.as_mut().filter(|_| goes) {
                 None => None,
                 Some(link) => {
@@ -714,6 +724,7 @@ impl Place {
     /// Takes in a hello's answer: the instance it names, and the number the
     /// events after it follow on from.
     fn settle(&mut self, answer: &Value) {
+        self.notifications = crate::protocol::can(answer, crate::protocol::NOTIFICATIONS);
         match answer["instance"].as_str() {
             Some(instance) => {
                 self.instance = Some(instance.to_string());

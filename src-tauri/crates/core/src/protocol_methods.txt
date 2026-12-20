@@ -123,8 +123,10 @@ session_store_hand_over
 session_store_update
 session_title
 sessions_held
+sessions_held_open
 sessions_held_read
 sessions_held_resume
+sessions_held_seen
 sessions_held_unread
 sessions_list
 sessions_list_many

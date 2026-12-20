@@ -3332,3 +3332,10 @@ pub(super) struct Listing {
     pub(super) whole: Vec<&'static Kind>,
     pub(super) feed: u64,
 }
+
+impl Engine {
+    pub(crate) fn shares_session(&self, id: &str) -> bool {
+        self.folder.peek().is_ok_and(|s| s.switches.sessions)
+            && self.project_syncs(id).unwrap_or(false)
+    }
+}

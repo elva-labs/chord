@@ -1,0 +1,139 @@
+//! One operation per event. Reserve an attempt before leaving SQLite, so
+//! a lost reply and a process dying during a write have the same outcome.
+use super::*;
+use rusqlite::OptionalExtension;
+
+pub(crate) enum Operation {
+    Create(CreateNotification),
+    Seen(Id),
+    Resolve(Id),
+}
+pub(crate) enum Answer {
+    Ok,
+    Retry,
+    Drop,
+}
+pub(crate) trait Sender {
+    fn send(&self, op: Operation) -> Answer;
+}
+
+const HOUR: i64 = 3_600_000;
+const LIFE: i64 = NOTIFICATION_SECONDS as i64 * 1000;
+
+pub(super) fn enqueue(
+    tx: &Transaction,
+    account: Id,
+    event: &CreateNotification,
+    host: Id,
+    now: i64,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO outbox(id,account,host,created,sealed,operation,due)
+        VALUES(?,?,?,?,?,'create',?)",
+        params![
+            event.id.to_string(),
+            account.to_string(),
+            host.to_string(),
+            now,
+            event.sealed.as_slice(),
+            now
+        ],
+    )?;
+    Ok(())
+}
+
+/// A create never attempted can disappear. Once attempted it may arrive
+/// even after a timeout, so only a resolve can safely overtake it.
+pub(super) fn advance(tx: &Transaction, id: &str, resolve: bool) -> Result<()> {
+    tx.execute(
+        "DELETE FROM outbox WHERE id=? AND operation='create' AND tries=0",
+        [id],
+    )?;
+    tx.execute(
+        "UPDATE outbox SET operation=CASE WHEN ? OR operation='create' THEN 'resolve' ELSE 'seen' END,
+         sealed=NULL,due=0,tries=0 WHERE id=? AND operation IS NOT 'resolve'",
+        params![resolve, id],
+    )?;
+    Ok(())
+}
+
+struct Attempt {
+    seq: i64,
+    op: String,
+    message: Operation,
+}
+
+fn reserve(tx: &Transaction, account: Id, host: Id, now: i64) -> Result<Option<Attempt>> {
+    tx.execute(
+        "DELETE FROM outbox WHERE account<>? OR host<>? OR created+?<=?",
+        params![account.to_string(), host.to_string(), LIFE, now],
+    )?;
+    tx.execute(
+        "DELETE FROM outbox WHERE operation='create' AND tries=0 AND created+?<=?",
+        params![HOUR, now],
+    )?;
+    tx.execute(
+        "UPDATE outbox SET operation='resolve',sealed=NULL,tries=0,due=0
+        WHERE operation='create' AND created+?<=?",
+        params![HOUR, now],
+    )?;
+    let Some((seq, id, op, sealed, tries)) = tx
+        .query_row(
+            "SELECT seq,id,operation,sealed,tries FROM outbox
+        WHERE operation IS NOT NULL AND due<=? ORDER BY due,seq LIMIT 1",
+            [now],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<Vec<u8>>>(3)?,
+                    row.get::<_, u32>(4)?,
+                ))
+            },
+        )
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let id: Id = serde_json::from_value(id.into()).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let message = match (op.as_str(), sealed) {
+        ("create", Some(bytes)) => Operation::Create(CreateNotification {
+            id,
+            sealed: Bytes(bytes),
+        }),
+        ("seen", _) => Operation::Seen(id),
+        ("resolve", _) => Operation::Resolve(id),
+        _ => return Err(rusqlite::Error::InvalidQuery),
+    };
+    let delay = 1000i64 << tries.min(8);
+    tx.execute(
+        "UPDATE outbox SET tries=tries+1,due=? WHERE seq=?",
+        params![now + delay, seq],
+    )?;
+    Ok(Some(Attempt { seq, op, message }))
+}
+
+impl Host {
+    pub(crate) fn drain(&self, account: Id, host: Id, sender: &dyn Sender) -> Result<()> {
+        for _ in 0..16 {
+            let Some(attempt) = self.write(|tx| reserve(tx, account, host, self.now() as i64))?
+            else {
+                break;
+            };
+            let reply = sender.send(attempt.message);
+            // A concurrent answer can replace the reserved operation.
+            self.write(|tx| {
+                let query = match reply {
+                    Answer::Retry => return Ok(()),
+                    Answer::Drop => "DELETE FROM outbox WHERE seq=? AND operation=?",
+                    Answer::Ok if attempt.op == "resolve" => "DELETE FROM outbox WHERE seq=? AND operation=?",
+                    Answer::Ok => "UPDATE outbox SET sealed=NULL,operation=NULL,tries=0 WHERE seq=? AND operation=?",
+                };
+                tx.execute(query, params![attempt.seq, attempt.op])?;
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+}

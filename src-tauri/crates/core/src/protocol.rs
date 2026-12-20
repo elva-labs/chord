@@ -73,7 +73,7 @@ fn hello(core: &Core, params: Value) -> Result<Value, String> {
             "protocol": protocol,
             "version": version,
             "resumed": false,
-            "can": [HISTORY_BY_ACCOUNT, HISTORY_PARTS, chord_link::protocol::PHONE_COMPOSER],
+            "can": [HISTORY_BY_ACCOUNT, HISTORY_PARTS, chord_link::protocol::PHONE_COMPOSER, chord_link::protocol::NOTIFICATIONS],
             "composerHarnesses": core.harnesses().iter().map(|h| json!({
                 "id": h.id, "modes": h.modes, "readsOnly": h.reads_only,
                 "compact": h.caps.compacts_when_asked,
@@ -812,6 +812,18 @@ struct TokenParams {
 }
 
 #[derive(Deserialize)]
+struct SeenParams {
+    token: String,
+    turn: Option<u64>,
+    #[serde(default)]
+    requests: Vec<String>,
+}
+#[derive(Deserialize)]
+struct OpenParams {
+    token: String,
+    open: bool,
+}
+#[derive(Deserialize)]
 struct ReadParams {
     token: String,
     /// When the last turn the reader saw was, in milliseconds.
@@ -1472,6 +1484,16 @@ fn run(
         "sessions_held_unread" => {
             let p: TokenParams = parse(params)?;
             core.sessions_held_unread(&p.token)?;
+            Ok(Value::Null)
+        }
+        "sessions_held_seen" => {
+            let p: SeenParams = parse(params)?;
+            core.sessions_held_seen(&p.token, p.turn, &p.requests)?;
+            Ok(Value::Null)
+        }
+        "sessions_held_open" => {
+            let p: OpenParams = parse(params)?;
+            core.sessions_held_open(&p.token, p.open)?;
             Ok(Value::Null)
         }
         "sessions_held_read" => {

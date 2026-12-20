@@ -497,3 +497,33 @@ worker reads the existing outgoing key, retries transient failures and
 never creates a key after account removal. No keychain read is needed while
 holding the app or pairing state lock. Streamed text is saved at most once
 every three seconds, at a turn's end and when the page is hidden or closed.
+
+## Host notifications
+
+The machine that runs a session keeps track of each question or permission
+waiting for a person and each turn the person started or answered. It does
+so with or without a window. An automatic answer or a turn another session
+answers for needs no notification. A permission passed to the person
+belongs in the conversation where they answer it.
+
+The host creates an event only when the account service offers notifications,
+the project shares its sessions and a phone wants the event. Computer input
+in the last three minutes holds it back. With a current
+[open report](../remote.md#notification-reports), the host waits up to five
+seconds for the person to see the request or turn. Closing the last open
+conversation ends the delay. Nothing is sent for a wait that ended or was
+seen in that time.
+
+The host seals the session title, the kind of event, the machine and project
+ids and the destination under the account's newest key. A request can include
+a line of at most 640 bytes when a phone that wants the event wants the line.
+The service receives a random id and a 4,096 byte envelope. A retry sends the
+same bytes, including after a restart. The host gives up creating the event
+after an hour. A push message has fifteen minutes to arrive and an event
+expires after a day.
+
+Seeing a turn or request clears its notice. An answer, withdrawal or turn
+end resolves a request. Starting the next turn resolves the previous turn's
+notice. The host keeps these changes together with the work left to send.
+When a create may still arrive after the wait ends, the host sends a resolve
+under the same id so that the late create wakes nobody.

@@ -140,6 +140,8 @@ pub fn unknown_method(error: &str) -> bool {
 /// change of permission mode and a compaction from a phone.
 pub const PHONE_COMPOSER: &str = "phoneComposer";
 
+pub const NOTIFICATIONS: &str = "notifications";
+
 /// Says a history and its images are read by the name of their account.
 pub const HISTORY_BY_ACCOUNT: &str = "historyByAccount";
 
@@ -167,6 +169,8 @@ pub const PHONE_METHODS: &[&str] = &[
     "running",
     "sessions_held",
     "sessions_held_read",
+    "sessions_held_seen",
+    "sessions_held_open",
     "sessions_held_unread",
     "sessions_held_resume",
     "integrated_snapshot",

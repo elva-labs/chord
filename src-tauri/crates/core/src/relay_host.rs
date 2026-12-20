@@ -71,6 +71,9 @@ pub fn start(
     };
     let status = Arc::new(Status::default());
     served.host_over_relay(&machine, Arc::clone(&status));
+    if let Some(host) = &served.core.integrated.notifications {
+        host.worker(client.clone(), Arc::new(|_, _| true));
+    }
     let runner = Runner {
         account: Arc::new(crate::remote_signin::NamingAccount::new(
             client,

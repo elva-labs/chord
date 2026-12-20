@@ -137,6 +137,7 @@ pub mod migrate;
 pub mod network;
 mod newer_keys;
 pub mod notes;
+mod notifications;
 mod one_at_a_time;
 pub mod page_files;
 pub mod plugins;

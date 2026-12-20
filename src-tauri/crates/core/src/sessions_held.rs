@@ -67,6 +67,12 @@ pub struct HeldRow {
     /// In milliseconds.
     pub started: Option<u64>,
     pub last_turn: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requests: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seen_requests: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_event_turn: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen_turn: Option<u64>,
     /// A turn runs; null where that is not known, as for a terminal on a
@@ -194,6 +200,9 @@ pub fn headless(
                 .and_then(|id| store.names.get(id))
                 .cloned();
             Some(HeldRow {
+                requests: vec![],
+                seen_requests: vec![],
+                seen_event_turn: None,
                 token,
                 project,
                 title,
@@ -234,6 +243,9 @@ pub fn headless(
                 continue;
             }
             rows.push(HeldRow {
+                requests: vec![],
+                seen_requests: vec![],
+                seen_event_turn: None,
                 token: kept.token.clone(),
                 project: project.clone(),
                 title: store.names.get(id).cloned(),
@@ -537,6 +549,9 @@ mod tests {
 
     fn row(token: &str, project: &str) -> HeldRow {
         HeldRow {
+            requests: vec![],
+            seen_requests: vec![],
+            seen_event_turn: None,
             token: token.into(),
             project: project.into(),
             title: None,
