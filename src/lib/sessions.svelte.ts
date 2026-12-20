@@ -1697,10 +1697,18 @@ export function everyPast(project: string): HistoryEntry[] {
   return closed(project);
 }
 
-/** Whether a past session is listed under its project: one this app ran,
-    and not left unchanged for longer than past sessions stay listed. */
+let finishedStart = (_id: string) => false;
+
+/** The starter remembers how a session ended independently of whether
+    its project still counts the transcript among its own. */
+export function onFinishedStart(check: (id: string) => boolean) {
+  finishedStart = check;
+}
+
+/** Recent sessions this app ran are listed under the project. Finished
+    sessions another started stay in Earlier, available to resume. */
 function listed(project: string, transcript: HistoryEntry): boolean {
-  return isMine(project, transcript.id) && !aged(transcript);
+  return isMine(project, transcript.id) && !aged(transcript) && !finishedStart(transcript.id);
 }
 
 /** Past sessions this app ran lately, ready to resume. */

@@ -108,6 +108,7 @@ import {
   onClosed,
   onGiven,
   onDirected,
+  onFinishedStart,
   onForgotten,
   onMoved,
   onTurn,
@@ -1209,7 +1210,7 @@ const byFolder = (caller: string) => /^(?:\/|ssh:\/\/|chord:\/\/|[A-Za-z]:[\\/])
     all the same, so it starts none of its own, and no call acts on it: no
     caller is a bare folder. */
 const owners = $derived.by(() => {
-  const index = new Map<string, string>();
+  const index = new Map<string, { owner: string; entry: Started }>();
   const lists = Object.entries(conductor.started);
   const rank = (caller: string) =>
     byFolder(caller) ? 2 : sessions.tokens[caller] !== undefined ? 1 : 0;
@@ -1220,7 +1221,7 @@ const owners = $derived.by(() => {
       // tokens is its token's, once it has one: no call names the id.
       const owner = tokenOf(caller);
       for (const entry of entries)
-        if (!index.has(entry.id)) index.set(entry.id, owner);
+        if (!index.has(entry.id)) index.set(entry.id, { owner, entry });
     }
   return index;
 });
@@ -1305,7 +1306,7 @@ function lookedAt(): Set<string> {
 /** The caller that started a session, by its id, when one is remembered. */
 function ownerOf(id: string | null): string | null {
   if (id === null) return null;
-  return owners.get(id) ?? null;
+  return owners.get(id)?.owner ?? null;
 }
 
 /** A caller's remembered session, by id, when it is one. */
@@ -5086,6 +5087,11 @@ export function startedFor(key: string | null): string | null {
 // A session a caller started answers to the caller: the rows do not call
 // for the user over it unless it needs a permission.
 onDirected((session) => startedFor(session.key) !== null);
+
+onFinishedStart((id) => {
+  const started = owners.get(id);
+  return started !== undefined && isOver(started.entry);
+});
 
 /** What a person knows a session by, by its id: its row's name, and once
     the row has gone the name its caller gave it, or the one it was known

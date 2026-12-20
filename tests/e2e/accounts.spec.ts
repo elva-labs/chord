@@ -144,6 +144,40 @@ test.describe("starting a session under an account", () => {
 });
 
 test.describe("a past session under another account", () => {
+  test("finished starts stay in Earlier and resume under their starter", async ({ page }) => {
+    const ids = ["starter", "ended", "done"];
+    await installFakeCore(page, {
+      open: [PROJECT],
+      settings: { accounts: { ...WORK, overrides: {} } },
+      transcripts: ids.map((id) => ({
+        id, title: id, modified: Math.floor(Date.now() / 1000), size: 100, configDir: "~/.claude-work",
+      })),
+    });
+    await page.addInitScript(({ project, ids }) => {
+      localStorage.setItem("chord.mine", JSON.stringify({ [project]: ids }));
+      localStorage.setItem("chord.tokens", JSON.stringify({ starter: { project, token: "tok-starter" } }));
+      localStorage.setItem("chord.started", JSON.stringify({
+        "tok-starter": ids.slice(1).map((id) => ({
+          id, project, left: id, name: id, agent: "claude-code", account: "Work", worktree: null,
+        })),
+      }));
+    }, { project: PROJECT, ids });
+    await page.goto("/");
+    const past = page.getByTestId("past-session");
+    await expect(past).toHaveCount(1);
+    await expect(past).toContainText("starter");
+    await expect(past.getByTestId("past-account")).toHaveText("login: Work");
+    await past.click();
+    await expect(page.getByTestId("session-row")).toBeVisible();
+    await page.getByTestId("earlier-fold").click();
+    const earlier = page.getByTestId("resume-row");
+    await expect(earlier).toHaveCount(2);
+    await earlier.filter({ hasText: "done" }).click();
+    await expect(page.getByTestId("started-rail").getByTestId("started-session")).toBeVisible();
+    await expect(page.getByTestId("session-row")).toHaveCount(1);
+    await expect(past).toHaveCount(0);
+  });
+
   test("is listed under its project, and resumes under that account", async ({
     page,
   }) => {

@@ -90,6 +90,8 @@ import {
   exact,
   failed,
   forProject,
+  historyFor,
+  outsideFor,
   identified,
   isLive,
   label,
@@ -536,6 +538,21 @@ function restarted() {
 afterEach(() => {
   unwatch();
   vi.useRealTimers();
+});
+
+it("keeps finished starts in Earlier even when the project still claims their transcripts", () => {
+  const ids = ["ended", "done", "closed", "ordinary"];
+  sessions.mine[A] = ids;
+  sessions.history[A] = ids.map((id) => ({
+    id, title: id, agent: "claude-code", account: id === "closed" ? null : "Work",
+    modified: Math.floor(Date.now() / 1000), size: 100,
+  }));
+  conductor.started["starter"] = (["ended", "done", "closed"] as const).map((left) => ({
+    id: left, left, project: A, worktree: null, agent: "claude-code", name: left,
+    account: left === "closed" ? null : "Work",
+  }));
+  expect(historyFor(A).map((entry) => entry.id)).toEqual(["ordinary"]);
+  expect(outsideFor(A).map((entry) => entry.id)).toEqual(["ended", "done", "closed"]);
 });
 
 describe("the projects tool", () => {
