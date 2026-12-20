@@ -51,3 +51,13 @@ test("an older page read retires an unwritten provisional divider", async () => 
   await talk.earlier();
   expect(talk.conversation.entries.filter(e => e.kind === "compaction")).toHaveLength(0);
 });
+
+test("an earlier transcript compaction does not hide a new live divider", async () => {
+  const fake = fakePhone(); fake.answerCall("integrated_snapshot", () => relaySnapshot(false));
+  fake.answerCall("integrated_history", () => ({ ...relayDone(), items: [...relayDone().items, boundary] }));
+  const talk = new Talk(fake.phone, "m", "s"); talks.push(talk); await talk.open();
+  fake.answerCall("integrated_history", () => new Promise(() => {}));
+  fake.tellItem({ event: { ...boundary.event, id: "run-2" } });
+  expect(talk.conversation.entries.filter(e => e.kind === "compaction")).toHaveLength(2);
+});
+

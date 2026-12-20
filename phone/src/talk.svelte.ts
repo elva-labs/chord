@@ -108,8 +108,6 @@ export class Talk {
   #live: IntegratedHistory["items"] = [];
   #boundaryTries = 0;
   #provisional = new Set<string>();
-  /** Newly read transcript dividers whose delayed events need no extra line. */
-  #readBoundaryCredits = 0;
 
   #dropProvisional(keys: Set<string>) {
     this.conversation.entries = this.conversation.entries.filter(e => !keys.has(e.key));
@@ -353,14 +351,8 @@ export class Talk {
     }
     if (body.type === "compacted") this.#boundaryTries = 3;
     const wasCompacting = conversation.compacting;
-    const suppressed = body.type === "compacted" && this.#readBoundaryCredits > 0;
-    if (suppressed) {
-      this.#readBoundaryCredits--;
-      conversation.compacting = false;
-      conversation.entries = conversation.entries.filter(e => e.kind !== "compaction" || e.done);
-    }
-    else conversation.apply(body);
-    if (body.type === "compacted" && !suppressed) {
+    conversation.apply(body);
+    if (body.type === "compacted") {
       const entry = conversation.entries.findLast(e => e.kind === "compaction");
       if (entry) this.#provisional.add(entry.key);
     }
@@ -518,9 +510,6 @@ export class Talk {
     // An empty read cannot erase messages already shown.
     const stays = incomplete && (snapshot !== null || this.phase === "open");
     this.#dropProvisional(provisionalBefore);
-    const boundaryKeys = (h: ReadHistory | null) => h?.items.filter(i => i.event.type === "compacted").map(i => JSON.stringify(i)) ?? [];
-    const known = new Set(boundaryKeys(keptHistory));
-    this.#readBoundaryCredits = boundaryKeys(earlier.read).filter(key => !known.has(key)).length;
     const fresh = stays ? this.conversation : new Conversation();
     fresh.inheritedModels = this.conversation.ready?.models ?? this.conversation.inheritedModels;
     // The images of what was read come apart and are read when drawn, by
