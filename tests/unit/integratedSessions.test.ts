@@ -1,3 +1,4 @@
+import { pluginMark } from "$lib/pluginStarts.svelte";
 import { reviewTakeovers } from "$lib/reviewTakeovers.svelte";
 import { Conversation, type Part } from "$lib/conversation.svelte";
 import { describeMadeUp } from "../madeUpHarness";
@@ -36,6 +37,7 @@ import {
   resume,
   updateLine,
   resumeWhole,
+  review,
   run,
   send,
   linkOf,
@@ -73,7 +75,7 @@ import {
   typedWords,
   unansweredNote,
 } from "$lib/instructions";
-import { leftOutOf, resetSenders, typedOf } from "$lib/senders.svelte";
+import { leftOutOf, resetSenders, typedOf, WORKBENCH } from "$lib/senders.svelte";
 import type { HarnessId, IntegratedImage } from "$lib/core";
 import { stateWord } from "$lib/orchestrator.svelte";
 import { beganHere, heldBefore, startsFromHere, takenUpOf } from "$lib/teamSwitch.svelte";
@@ -972,6 +974,87 @@ describe("a session the usage limit cut short", () => {
     expect(fake.calls.filter((call) => call.method === "start").at(-1)).toMatchObject({
       options: { session: undefined, model: lost ? "claude-opus" : undefined },
     });
+  });
+
+  it.each([null, pluginMark("local", "watch"), WORKBENCH, "starter"])(
+    "keeps the wait through an empty automatic turn from %s and resumes once after waking",
+    async (from) => {
+      vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+      onTestFinished(() => { vi.useRealTimers(); });
+      vi.setSystemTime(new Date("2030-01-02T23:30:00Z"));
+      named = Date.now() / 1000 + 3600;
+      const asked = core();
+      const { key, handle, session } = await chosen();
+      refused(key, handle);
+      const when = resumesWords(session);
+      expect(when).not.toBeNull();
+      if (from !== null) send(key, "Watch finished", [], from);
+      fake.startTurn(handle);
+      fake.endTurn(handle, "done", undefined, 0);
+      expect(resumesWords(session)).toBe(when);
+      expect(conversationOf(key).stoppedAt?.resetsAt).toBe(named);
+      await look();
+      expect(asked).toHaveLength(0);
+      vi.setSystemTime(named * 1000 + 3_600_000);
+      await look();
+      await look();
+      expect(asked).toHaveLength(1);
+      expect(sends().filter((call) => call.text.endsWith(GO_ON)).map((call) => call.text)).toEqual([
+        `BRIEFING\n\n${unansweredNote([{ text: "Build it.", images: 0 }])}\n\n${GO_ON}`,
+      ]);
+    },
+  );
+
+  it("ends the wait on main-thread output even without reported usage", async () => {
+    const { key, handle, session } = await chosen();
+    refused(key, handle);
+    fake.startTurn(handle, []);
+    fake.emit(handle, { type: "text", block: "reply", parent: null, text: "Finished.", done: true });
+    fake.emit(handle, { type: "turnEnded", outcome: "done", error: null, usage: null, durationMs: null, totalCostUsd: null });
+    expect(resumesWords(session)).toBeNull();
+    expect(conversationOf(key).stoppedAt).toBeNull();
+  });
+
+  it("keeps waiting through automatic compaction", async () => {
+    const { key, handle, session } = await chosen();
+    refused(key, handle);
+    expect(await compact(key, "", true)).toBe(true);
+    expect(resumesWords(session)).not.toBeNull();
+  });
+
+  it.each(["compact", "command", "review"])("ends the wait when the user asks to run %s", async (action) => {
+    const { key, handle, session } = await chosen(action === "review" ? "codex" : "claude-code");
+    refused(key, handle);
+    expect(resumesWords(session)).not.toBeNull();
+    if (action === "compact") expect(await compact(key)).toBe(true);
+    else if (action === "review") expect(await review(key, { type: "uncommittedChanges" })).toBe(true);
+    else expect(run(key, "pwd")).not.toBeNull();
+    expect(resumesWords(session)).toBeNull();
+    expect(continueAfterLimit(key)).toBe(false);
+  });
+
+  it("keeps Continue available through an empty notification with the choice off", async () => {
+    const { key, handle, session } = await chosen();
+    chooseResume(key, false);
+    named = Math.floor(Date.now() / 1000) + 3600;
+    refused(key, handle);
+    fake.startTurn(handle, []);
+    fake.endTurn(handle, "done", undefined, 0);
+    expect(resumesWords(session)).toBeNull();
+    expect(conversationOf(key).stoppedAt?.resetsAt).toBe(named);
+    expect(continueAfterLimit(key)).toBe(true);
+    expect(resumesWords(session)).not.toBeNull();
+  });
+
+  it("ends the wait when the agent continues working or the user interrupts a background turn", async () => {
+    const { key, handle, session } = await chosen();
+    refused(key, handle);
+    fake.turn(handle, "Finished.");
+    expect(resumesWords(session)).toBeNull();
+    refused(key, handle);
+    fake.startTurn(handle);
+    fake.endTurn(handle, "interrupted", undefined, 0);
+    expect(resumesWords(session)).toBeNull();
   });
 
   it.each(["claude-code", "codex"] as const)("%s goes on by itself from its notes once the limit has reset, and says so", async (agent) => {

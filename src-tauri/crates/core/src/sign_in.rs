@@ -382,7 +382,9 @@ fn end_tree(child: &mut Child) {
     #[cfg(unix)]
     {
         let under = crate::processes::Processes::default().under(child.id());
-        for process in under.iter().rev() {
+        // Parents first: a shell whose child ends goes on to its next step.
+        let _ = child.kill();
+        for process in &under {
             if let Ok(pid) = i32::try_from(process.pid) {
                 // The pid was read from under the command a moment ago.
                 unsafe {
@@ -705,6 +707,29 @@ mod tests {
             "a cancelled sign-in checks nothing"
         );
         assert!(!sign_ins.cancel("a"), "nothing is left to cancel");
+    }
+
+    #[test]
+    fn a_command_is_ended_before_what_it_waits_for() {
+        let home = Scratch::new("sign-in-end-order");
+        // It goes on the moment the newest of its children ends.
+        let mut child = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "i=0; while [ $i -lt 150 ]; do sleep 60 & i=$((i+1)); done; \
+                 echo $! > pid.new; mv pid.new pid; wait $!; : > went-on",
+            ])
+            .current_dir(home.path())
+            .spawn()
+            .unwrap();
+        until("the command never started its children", || {
+            home.join("pid").exists()
+        });
+        end_tree(&mut child);
+        until("what the command started is still running", || {
+            gone(&home.join("pid"))
+        });
+        assert!(!home.join("went-on").exists());
     }
 
     #[test]
