@@ -40,6 +40,11 @@ impl Failure {
 /// other thread.
 pub fn log_panics_by_location() {
     panic::set_hook(Box::new(|info| {
+        // The proof reports worker panics through the joining JNI caller.
+        #[cfg(all(debug_assertions, target_os = "android"))]
+        if std::thread::current().name() == Some(crate::notification_spike::WORKER_NAME) {
+            return;
+        }
         eprintln!("{}", panic_line(info.location()))
     }));
 }

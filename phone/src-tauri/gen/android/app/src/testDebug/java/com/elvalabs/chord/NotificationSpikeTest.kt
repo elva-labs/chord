@@ -6,6 +6,14 @@ import org.junit.Test
 
 class NotificationSpikeTest {
     @Test
+    fun onlyFreshWorkFromThisProcessCanRun() {
+        assertTrue(firstSpikeAttempt(processId, 0))
+        assertFalse(firstSpikeAttempt(processId, 1))
+        assertFalse(firstSpikeAttempt("another process", 0))
+        assertFalse(firstSpikeAttempt(null, 0))
+    }
+
+    @Test
     fun acceptsExactlyOneOpaqueId() {
         val id = "0123456789abcdef0123456789abcdef"
         assertTrue(validSpikeId(setOf("id"), id))

@@ -125,6 +125,26 @@ impl Rig {
 }
 
 #[test]
+fn a_small_caller_can_run_the_whole_proof() {
+    let rig = Rig::new();
+    rig.ready();
+    // Direct debug fetch overflows 1 MiB during renewal on arm64 macOS.
+    // Keep setup off the small stack so only the worker boundary is tested.
+    std::thread::Builder::new()
+        .stack_size(1024 * 1024)
+        .spawn(move || run(move || fetch(&rig.client, |_| {})))
+        .unwrap()
+        .join()
+        .unwrap()
+        .unwrap();
+}
+
+#[test]
+fn a_worker_panic_returns_a_constant_failure() {
+    assert_eq!(run(|| panic!()), Err("failed"));
+}
+
+#[test]
 fn a_cold_client_renews_fetches_one_record_and_decrypts_without_a_cache_writer() {
     let rig = Rig::new();
     rig.ready();

@@ -8,7 +8,22 @@ use chord_link::account_signin::http::{Failure, Http, Request, Response};
 use chord_link::account_signin::Client;
 use chord_link::account_sync::open_body;
 
+pub const WORKER_NAME: &str = "notification-proof";
 pub const BUDGET: Duration = Duration::from_secs(60);
+
+/// The debug fetch needs about 1.3 MiB on arm64 macOS. Leave room for
+/// platform calls and differences in code generation on Android.
+pub fn run(
+    work: impl FnOnce() -> Result<(), &'static str> + Send + 'static,
+) -> Result<(), &'static str> {
+    std::thread::Builder::new()
+        .name(WORKER_NAME.into())
+        .stack_size(4 * 1024 * 1024)
+        .spawn(work)
+        .map_err(|_| "failed")?
+        .join()
+        .map_err(|_| "failed")?
+}
 
 /// Caps each normal HTTP request by the proof's remaining network budget.
 /// Store locks and platform calls remain synchronous and are measured too.
