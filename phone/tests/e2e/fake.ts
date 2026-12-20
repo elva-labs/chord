@@ -1,6 +1,6 @@
 import type { ReadHistory } from "../../src/historyParts";
 import type { Page } from "@playwright/test";
-import type { Core, IntegratedEventBody, IntegratedHistory, IntegratedSnapshot } from "../../src/core";
+import type { Core, IntegratedEventBody, IntegratedHistory, IntegratedSnapshot, IntegratedImage } from "../../src/core";
 import type { AccountSettings, AccountAppearance, ConversationItem, GateState, GateView, Insets, PairingView, ScanEnd, Phone, SessionsList, Stage, Unlocked } from "../../src/phone";
 
 /** A session's conversation as its machine answers it: the snapshot of
@@ -9,6 +9,8 @@ import type { AccountSettings, AccountAppearance, ConversationItem, GateState, G
 export interface FakeConversation {
   partItems?: number;
   composerSupport?: boolean;
+  images?: Record<string, IntegratedImage>;
+  imageError?: string;
   snapshot: IntegratedSnapshot | null;
   history: IntegratedHistory | null;
   /** Why the history could not be read, where it could not. */
@@ -122,6 +124,9 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       if (followed === undefined) throw { message: "The machine is not reachable." };
       const told = device === machine && of === token;
       switch (method) {
+        case "history_images":
+          if (followed.imageError) throw { message: followed.imageError };
+          return (params.refs as string[]).map((ref) => followed.images?.[ref] ?? null);
         case "integrated_snapshot":
           if (followed.snapshot === null) throw notRunning;
           return followed.snapshot === null ? null : { ...followed.snapshot, phoneComposer: followed.composerSupport !== false, phoneHarness: { modes: [], compact: true } };
@@ -231,8 +236,8 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         heard.opened.push(url);
       },
       async copyText() {},
-      async historyImages(_of, refs) {
-        return refs.map(() => null);
+      async historyImages(of, refs) {
+        return phone.conversationCall(of.project, of.session, "history_images", { refs });
       },
     };
     const phone: Phone = {

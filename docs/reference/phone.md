@@ -385,6 +385,18 @@ its permission pill shows the harness's mode, and its ellipsis opens the
 composer controls. Model, effort and context details are in that sheet.
 Every control has a touch target of at least 48 pixels.
 
+A picked image shows a thumbnail before it can be sent. A failed attachment
+keeps the draft and asks for another pick or a choice to continue without
+that image. Pending reads stay with the draft when the conversation screen
+closes. Images are scaled before sending.
+
+Sent images are read from the computer's transcript when needed again.
+They are not kept on the phone between app starts. While the computer is
+away, an image that has not been loaded explains this; it loads when the
+computer returns. Interrupted reads retry while the conversation is open. An image no longer
+held by the transcript says so and is not retried.
+
+
 Permission modes use the harness's names and descriptions. Changing one asks
 for confirmation on the phone. A reading-only hold stays on when the
 permission mode changes; its role or team is managed on the desktop.

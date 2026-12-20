@@ -12,6 +12,9 @@ import { core, type HistoryOf, type IntegratedEventBody, type IntegratedImage } 
  * image's data lives with what asked for it and goes when that does.
  */
 
+/** The transcript no longer contains the requested image. */
+export class MissingHistoryImage extends Error {}
+
 /** Whether an image came apart from its history and has no data yet. */
 export function apart(image: IntegratedImage): image is IntegratedImage & { ref: string; from: HistoryOf } {
   return image.data === "" && image.ref !== undefined && image.from !== undefined;
@@ -75,7 +78,7 @@ async function read(key: string) {
     const found = await core().historyImages(queue.of, refs);
     for (const one of asked) {
       const image = found[refs.indexOf(one.ref)] ?? null;
-      if (image === null || image.data === "") one.reject(new Error("the conversation no longer holds this image"));
+      if (image === null || image.data === "") one.reject(new MissingHistoryImage("the conversation no longer holds this image"));
       else one.resolve({ mediaType: image.mediaType, data: image.data });
     }
   } catch (error) {
@@ -83,4 +86,11 @@ async function read(key: string) {
   }
   if (queue.asked.length > 0) void read(key);
   else waiting.delete(key);
+}
+
+/** A view can explain why an image's source is away and retry reads that
+    can return. The desktop has no such policy. */
+export const HISTORY_IMAGE_POLICY = Symbol("history-image-policy");
+export interface HistoryImagePolicy {
+  unavailable(image: IntegratedImage): string | null;
 }
