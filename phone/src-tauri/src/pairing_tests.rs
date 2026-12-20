@@ -231,9 +231,14 @@ struct Kept {
     gone: Mutex<Option<Gone>>,
     stopped: AtomicUsize,
     blocked: std::sync::atomic::AtomicBool,
+    outgoing_gate: Mutex<Option<Arc<crate::gate::Gate>>>,
+    prepared: Mutex<Vec<(u64, Id)>>,
 }
 
 impl Follower for Kept {
+    fn prepare(&self, generation: u64, account: &Id) {
+        self.prepared.lock().unwrap().push((generation, *account));
+    }
     fn follow(&self, _client: Client, label: String, gone: Gone) {
         *self.gone.lock().unwrap() = Some(gone);
         self.labels.lock().unwrap().push(label);
@@ -241,7 +246,13 @@ impl Follower for Kept {
 
     fn stop(&self) -> bool {
         self.stopped.fetch_add(1, Ordering::SeqCst);
-        !self.blocked.load(Ordering::SeqCst)
+        let cleared = self
+            .outgoing_gate
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_none_or(|gate| gate.clear_outgoing().is_ok());
+        !self.blocked.load(Ordering::SeqCst) && cleared
     }
 }
 
@@ -314,8 +325,19 @@ impl Phone {
         let views = Arc::new(Mutex::new(Vec::new()));
         let told = views.clone();
         let follower = Arc::new(Kept::default());
+        let preparing = follower.clone();
         let pairing = Pairing::new(
-            Arc::new(move |seen: &Seen| told.lock().unwrap().push(seen.clone())),
+            Arc::new(move |seen: &Seen| {
+                if let Some(generation) = seen.account {
+                    assert!(preparing
+                        .prepared
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|(prepared, _)| *prepared == generation));
+                }
+                told.lock().unwrap().push(seen.clone());
+            }),
             follower.clone(),
             timing,
         );
@@ -1301,9 +1323,14 @@ fn a_phone_removed_from_its_account_wipes_everything_and_says_so() {
     let (desk, phone) = paired();
     let records = phone.home.path().join("records.json");
     std::fs::write(&records, b"{}").unwrap();
+    phone
+        .chain
+        .set("phone-outbox-v1", b"sealed outgoing words")
+        .unwrap();
     let stops = phone.follower.stopped.load(Ordering::SeqCst);
     phone.follower.removed();
     assert_eq!(phone.unpaired(), Some(Ended::Removed));
+    assert!(phone.chain.get("phone-outbox-v1").unwrap().is_none());
     assert!(phone.keeps_nothing());
     assert!(!records.exists());
     assert_eq!(phone.follower.stopped.load(Ordering::SeqCst), stops + 1);
@@ -1992,7 +2019,12 @@ fn sign_out_removes_the_phone_and_wipes_through_pairing() {
     let (desk, phone) = paired();
     let device = *phone.store.load().unwrap().unwrap().device().unwrap();
     let generation = phone.pairing.seen().account.unwrap();
+    phone
+        .chain
+        .set("phone-outbox-v1", b"sealed outgoing words")
+        .unwrap();
     phone.pairing.sign_out(generation).unwrap();
+    assert!(phone.chain.get("phone-outbox-v1").unwrap().is_none());
     assert_eq!(phone.unpaired(), Some(Ended::SignedOut));
     assert!(phone.keeps_nothing());
     assert!(!desk.server.state().devices.contains_key(&device));
@@ -2153,4 +2185,116 @@ fn sign_out_waits_for_an_admitted_account_call_without_blocking_the_view() {
     assert!(kept, "deletion must wait for the account call");
     assert_eq!(phone.unpaired(), Some(Ended::SignedOut));
     assert!(phone.keeps_nothing());
+}
+
+#[test]
+fn saving_words_is_independent_of_an_in_flight_conversation_and_key_first_clear() {
+    use crate::platform::Platform;
+    use crate::{
+        gate::Gate,
+        outgoing::{FILE, KEY},
+    };
+    let (_desk, phone) = paired();
+    let generation = phone.pairing.seen().account.unwrap();
+    let platform = Arc::new(StandIn::default());
+    let gate = Gate::new(platform.clone(), Arc::new(|_| {}));
+    gate.start();
+    gate.bind_outgoing(generation, *phone.store.load().unwrap().unwrap().id())
+        .unwrap();
+    platform.answer(Ok(Prompted::Passed));
+    gate.unlock();
+    let (entered, waiting) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let pairing = &phone.pairing;
+        let network = scope.spawn(move || {
+            pairing.conversation_operation(generation, || {
+                entered.send(()).unwrap();
+                released.recv().unwrap();
+                Ok(())
+            })
+        });
+        waiting.recv_timeout(Duration::from_secs(30)).unwrap();
+        let (saved, observed) = std::sync::mpsc::channel();
+        let gate_ref = &gate;
+        let writing = scope.spawn(move || {
+            saved
+                .send(gate_ref.keep_outbox(generation, r#"{"version":1,"boxes":[]}"#))
+                .unwrap();
+        });
+        let result = observed.recv_timeout(Duration::from_secs(30));
+        release.send(()).unwrap();
+        network.join().unwrap().unwrap();
+        writing.join().unwrap();
+        result.unwrap().unwrap();
+    });
+    assert!(platform.no_backup_folder().unwrap().join(FILE).exists());
+    gate.clear_outgoing().unwrap();
+    assert!(platform.keychain().unwrap().get(KEY).unwrap().is_none());
+    assert!(!platform.no_backup_folder().unwrap().join(FILE).exists());
+    assert!(gate
+        .keep_outbox(generation, r#"{"version":1,"boxes":[]}"#)
+        .is_err());
+}
+
+#[test]
+fn sign_out_revokes_outgoing_files_while_an_admitted_conversation_still_waits() {
+    use crate::{
+        gate::Gate,
+        outgoing::{FILE, KEY},
+        platform::Platform,
+    };
+    let (_desk, phone) = paired();
+    let generation = phone.pairing.seen().account.unwrap();
+    let platform = Arc::new(StandIn::default());
+    let gate = Gate::new(platform.clone(), Arc::new(|_| {}));
+    gate.start();
+    gate.bind_outgoing(generation, *phone.store.load().unwrap().unwrap().id())
+        .unwrap();
+    platform.answer(Ok(Prompted::Passed));
+    gate.unlock();
+    *phone.follower.outgoing_gate.lock().unwrap() = Some(gate.clone());
+    let phone = Arc::new(phone);
+    let (entered, waiting) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let reading = phone.clone();
+    let network = std::thread::spawn(move || {
+        reading.pairing.conversation_operation(generation, || {
+            entered.send(()).unwrap();
+            released.recv().unwrap();
+            Ok(())
+        })
+    });
+    waiting.recv_timeout(Duration::from_secs(30)).unwrap();
+    gate.keep_outbox(generation, r#"{"version":1,"boxes":[]}"#)
+        .unwrap();
+    let leaving = phone.clone();
+    let signer = std::thread::spawn(move || leaving.pairing.sign_out(generation));
+    until(
+        "outgoing files cleared before the network call ends",
+        || !platform.no_backup_folder().unwrap().join(FILE).exists(),
+    );
+    let files_gone = !platform.no_backup_folder().unwrap().join(FILE).exists();
+    let key_gone = platform.keychain().unwrap().get(KEY).unwrap().is_none();
+    let rejected = gate
+        .keep_outbox(generation, r#"{"version":1,"boxes":[]}"#)
+        .is_err();
+    release.send(()).unwrap();
+    assert!(network.join().unwrap().is_err());
+    signer.join().unwrap().unwrap();
+    assert!(files_gone && key_gone && rejected);
+    assert!(phone.keeps_nothing());
+}
+
+#[test]
+fn a_paired_view_is_published_only_after_its_outgoing_account_is_prepared() {
+    let (_desk, phone) = paired();
+    let generation = phone.pairing.seen().account.unwrap();
+    let account = *phone.store.load().unwrap().unwrap().id();
+    assert!(phone
+        .follower
+        .prepared
+        .lock()
+        .unwrap()
+        .contains(&(generation, account)));
 }

@@ -457,6 +457,16 @@ impl Connection {
         self.send(method, params, CALL_TIMEOUT, Some(opening), false)?
     }
 
+    /// Calls on one opening, keeping a peer refusal separate from transport loss.
+    pub fn call_on_answer(
+        &self,
+        opening: u64,
+        method: &str,
+        params: Value,
+    ) -> Result<Result<Value, String>, String> {
+        self.send(method, params, CALL_TIMEOUT, Some(opening), false)
+    }
+
     /// The hello that opens every opening, naming where this end was in
     /// the far end's events when it has been somewhere: a far end that
     /// still has what came after sends it, and says it resumed.

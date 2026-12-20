@@ -5,7 +5,7 @@ use super::*;
 use crate::adapter::NO_START;
 use crate::antigravity_acp::ANTIGRAVITY;
 
-fn launch(env: &HashMap<String, String>) -> Launch<'_> {
+pub(super) fn launch(env: &HashMap<String, String>) -> Launch<'_> {
     Launch {
         registry: crate::adapter::test_registry(),
         project: Path::new("/w"),

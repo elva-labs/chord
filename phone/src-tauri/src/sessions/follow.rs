@@ -110,6 +110,7 @@ struct Inner {
     emit: Emit,
     tell: Tell,
     slots: Mutex<HashMap<String, Slot>>,
+    recovery: Arc<Mutex<super::recovery::Recovery>>,
     workers: Mutex<usize>,
     workers_done: std::sync::Condvar,
     /// The machines as the relay last listed them, which may have taken
@@ -152,6 +153,19 @@ impl Following {
         emit: Emit,
         tell: Tell,
     ) -> Self {
+        Self::start_recovering(relay, records, synced, label, emit, tell, Arc::default())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_recovering(
+        relay: impl FnOnce(Changed) -> Arc<dyn Relay>,
+        records: Arc<dyn Records>,
+        synced: LastSynced,
+        label: String,
+        emit: Emit,
+        tell: Tell,
+        recovery: Arc<Mutex<super::recovery::Recovery>>,
+    ) -> Self {
         let (wake, woken) = mpsc::channel();
         let changed = {
             let wake = Mutex::new(wake.clone());
@@ -168,6 +182,7 @@ impl Following {
             emit,
             tell,
             slots: Mutex::default(),
+            recovery,
             workers: Mutex::new(0),
             workers_done: std::sync::Condvar::new(),
             rows: Mutex::new(rows),
@@ -316,7 +331,10 @@ impl Inner {
             self.reconcile();
             self.publish();
             let now = Instant::now();
-            let next = self.next_try().map_or(records_at, |at| at.min(records_at));
+            let mut next = self.next_try().map_or(records_at, |at| at.min(records_at));
+            if let Some(deadline) = lock(&self.recovery).deadline() {
+                next = next.min(deadline);
+            }
             match woken.recv_timeout(next.saturating_duration_since(now)) {
                 Ok(Wake::Changed) | Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Ok(Wake::TryNow) => {
@@ -347,11 +365,18 @@ impl Inner {
         }
     }
 
+    /// When the next machine is due. One that is not online is tried when
+    /// the relay says it is back, and has no time of its own.
     fn next_try(&self) -> Option<Instant> {
+        let online: Vec<String> = lock(&self.rows)
+            .iter()
+            .filter(|row| row.state == "online")
+            .map(|row| row.device.clone())
+            .collect();
         lock(&self.slots)
-            .values()
-            .filter_map(|slot| match slot {
-                Slot::Waiting { until, .. } => Some(*until),
+            .iter()
+            .filter_map(|(device, slot)| match slot {
+                Slot::Waiting { until, .. } if online.contains(device) => Some(*until),
                 _ => None,
             })
             .min()
@@ -366,12 +391,30 @@ impl Inner {
             .filter(|row| row.state == "online")
             .map(|row| row.device.clone())
             .collect();
+        let reconnecting = matches!(self.relay.standing(), Standing::Connecting);
+        let recovering: Vec<String> = rows
+            .iter()
+            .filter(|row| matches!(row.state, "looking" | "offline"))
+            .map(|row| row.device.clone())
+            .collect();
+        let lost = lock(&self.rows).iter().any(|before| {
+            before.state == "online"
+                && rows.iter().any(|row| {
+                    row.device == before.device && matches!(row.state, "offline" | "looking")
+                })
+        });
+        if lost {
+            let inner = Arc::clone(self);
+            self.spawn(move || inner.relay.look());
+        }
         *lock(&self.rows) = rows;
         let mut slots = lock(&self.slots);
         slots.retain(|device, slot| {
-            let keep = online.contains(device);
-            if let (false, Slot::Open(machine)) = (keep, &*slot) {
-                machine.close();
+            let keep = online.contains(device) || reconnecting || recovering.contains(device);
+            if let Slot::Open(machine) = &*slot {
+                if !online.contains(device) {
+                    machine.close();
+                }
             }
             keep
         });
@@ -433,6 +476,12 @@ impl Inner {
             }
             Err(_) if !matches!(slots.get(&device), Some(Slot::Opening)) => {}
             Err(_) => {
+                {
+                    let _last = lock(&self.last);
+                    if !self.stopped.load(Ordering::SeqCst) {
+                        lock(&self.recovery).retry_failed(&device);
+                    }
+                }
                 let tries = if self.retry_epoch.load(Ordering::SeqCst) == epoch {
                     tries
                 } else {
@@ -486,7 +535,12 @@ impl Inner {
             })
             .collect();
         let synced = lock(&self.synced).clone().unwrap_or_default();
-        list(&self.relay.standing(), &lock(&self.rows), &links, &synced)
+        let list = list(&self.relay.standing(), &lock(&self.rows), &links, &synced);
+        let _last = lock(&self.last);
+        if self.stopped.load(Ordering::SeqCst) {
+            return list;
+        }
+        lock(&self.recovery).apply(list, Instant::now())
     }
 
     fn publish(&self) {
@@ -514,12 +568,15 @@ pub(crate) mod tests {
     pub(crate) type Serve = Box<dyn Fn() -> Result<(Carried, FarEnd), String> + Send>;
 
     pub(crate) struct FakeRelay {
+        standing: Mutex<Standing>,
         rows: Mutex<Vec<Row>>,
         /// What each open answers: a far end, or a failure.
         pub(crate) far: Mutex<HashMap<String, Serve>>,
         opened: Mutex<Vec<String>>,
         ends: Mutex<Vec<FarEnd>>,
         looked: Mutex<usize>,
+        /// How often the rows were read, once for each round of following.
+        read: Mutex<usize>,
         /// How long a look takes.
         pub(crate) look_takes: Mutex<Duration>,
         pub(crate) reconnected: Mutex<usize>,
@@ -532,11 +589,13 @@ pub(crate) mod tests {
     impl FakeRelay {
         pub(crate) fn new() -> Arc<Self> {
             Arc::new(FakeRelay {
+                standing: Mutex::new(Standing::Connected),
                 rows: Mutex::default(),
                 far: Mutex::default(),
                 opened: Mutex::default(),
                 ends: Mutex::default(),
                 looked: Mutex::default(),
+                read: Mutex::default(),
                 look_takes: Mutex::default(),
                 reconnected: Mutex::default(),
                 checked: Mutex::default(),
@@ -561,9 +620,10 @@ pub(crate) mod tests {
 
     impl Relay for FakeRelay {
         fn standing(&self) -> Standing {
-            Standing::Connected
+            lock(&self.standing).clone()
         }
         fn rows(&self) -> Vec<Row> {
+            *lock(&self.read) += 1;
             lock(&self.rows).clone()
         }
         fn open(&self, device: &str) -> Result<Carried, String> {
@@ -750,6 +810,45 @@ pub(crate) mod tests {
         until("the machine is followed again", || relay.opens().len() == 2);
         until("its sessions are listed again", || {
             heard.last().is_some_and(|list| held_tokens(&list) == ["a"])
+        });
+    }
+
+    #[test]
+    fn a_relay_drop_keeps_slots_and_rows_through_the_first_machine_retry() {
+        let relay = FakeRelay::new();
+        lock(&relay.far).insert("studio".into(), serving(&["a"]));
+        relay.set(vec![machine("studio", "online")]);
+        let (following, heard) = follow(&relay);
+        until("live rows", || {
+            heard.last().is_some_and(|list| held_tokens(&list) == ["a"])
+        });
+        *lock(&relay.standing) = Standing::Connecting;
+        relay.set(vec![machine("studio", "offline")]);
+        until("the dropped relay is reconciled", || {
+            lock(&following.inner.rows)[0].state == "offline"
+        });
+        lock(&relay.ends)[0].hang_up();
+        assert!(lock(&following.inner.slots).contains_key("studio"));
+        assert_eq!(held_tokens(&following.list()), ["a"]);
+        let (started, opened) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        lock(&relay.far).insert(
+            "studio".into(),
+            Box::new(move || {
+                started.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(30)).unwrap();
+                Err("first real retry failed".into())
+            }),
+        );
+        *lock(&relay.standing) = Standing::Connected;
+        relay.set(vec![machine("studio", "online")]);
+        opened.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(held_tokens(&following.list()), ["a"]);
+        release.send(()).unwrap();
+        until("the failed retry is shown", || {
+            heard
+                .last()
+                .is_some_and(|list| held_tokens(&list).is_empty())
         });
     }
 
@@ -978,5 +1077,42 @@ pub(crate) mod tests {
         assert_eq!(wait_after(0), Duration::from_secs(1));
         assert_eq!(wait_after(3), Duration::from_secs(8));
         assert_eq!(wait_after(20), LONGEST_WAIT);
+    }
+
+    /// The rounds following takes in a second with nothing to do, once
+    /// the wait of a machine that went away is over.
+    fn rounds_while_away(relay: &FakeRelay) -> usize {
+        relay.set(vec![machine("studio", "offline")]);
+        thread::sleep(wait_after(0) + Duration::from_millis(500));
+        let before = *lock(&relay.read);
+        thread::sleep(Duration::from_secs(1));
+        *lock(&relay.read) - before
+    }
+
+    #[test]
+    fn a_machine_that_went_offline_while_waiting_to_be_tried_costs_nothing() {
+        let relay = FakeRelay::new();
+        lock(&relay.far).insert("studio".into(), Box::new(|| Err("no answer".into())));
+        relay.set(vec![machine("studio", "online")]);
+        let (_following, _heard) = follow(&relay);
+        until("a failed open", || !relay.opens().is_empty());
+        thread::sleep(Duration::from_millis(100));
+        let rounds = rounds_while_away(&relay);
+        assert!(rounds < 10, "{rounds} rounds");
+    }
+
+    #[test]
+    fn a_computer_that_quit_costs_nothing_while_it_is_away() {
+        let relay = FakeRelay::new();
+        lock(&relay.far).insert("studio".into(), serving(&["a"]));
+        relay.set(vec![machine("studio", "online")]);
+        let (_following, heard) = follow(&relay);
+        until("live rows", || {
+            heard.last().is_some_and(|list| held_tokens(&list) == ["a"])
+        });
+        lock(&relay.ends)[0].hang_up();
+        thread::sleep(Duration::from_millis(200));
+        let rounds = rounds_while_away(&relay);
+        assert!(rounds < 10, "{rounds} rounds");
     }
 }

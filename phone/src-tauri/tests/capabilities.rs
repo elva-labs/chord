@@ -45,3 +45,24 @@ fn profile_pictures_allow_only_the_github_avatar_host_on_the_web() {
         "'self' data: blob: https://avatars.githubusercontent.com"
     );
 }
+
+#[test]
+fn reading_release_relay_diagnostics_requires_android_dump_permission() {
+    let manifest = include_str!("../gen/android/app/src/main/AndroidManifest.xml");
+    let receiver = manifest
+        .split("<receiver")
+        .skip(1)
+        .find(|block| {
+            block
+                .split("/>")
+                .next()
+                .unwrap()
+                .contains(".RelayDiagnosticsReceiver")
+        })
+        .expect("the diagnostic receiver exists")
+        .split("/>")
+        .next()
+        .unwrap();
+    assert!(receiver.contains("android:permission=\"android.permission.DUMP\""));
+    assert!(receiver.contains("android:exported=\"true\""));
+}

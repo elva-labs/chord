@@ -46,6 +46,7 @@
    * whole.
    */
   interface Props {
+    autoEarlier?: boolean;
     chatCards?: import("svelte").Snippet<[number]>;
     conversation: Conversation;
     /** The session's machine is out of reach: the thread stops where its
@@ -81,6 +82,7 @@
       takeBack: (message: Message) => void;
       /** The line under each, which says what it waits for. */
       line: string;
+      lineFor?: (id: string) => string;
       /** Whether they can be sent now. */
       canSend: boolean;
       /** Whether a message can be taken back: not while they are on
@@ -143,6 +145,7 @@
   }
 
   let {
+    autoEarlier = false,
     chatCards,
     conversation,
     stalled = false,
@@ -1139,9 +1142,14 @@
     const key = rows[0]?.key;
     const find = () => box?.querySelector<HTMLElement>(`:scope > [data-row="${CSS.escape(key ?? "")}"]`) ?? null;
     // Its foot, since a date drawn over the first row goes to the new first.
-    const was = find()?.getBoundingClientRect().bottom;
+    let was = find()?.getBoundingClientRect().bottom;
     const count = rows.length;
-    await conversation.earlierMore?.();
+    const host = scroller;
+    // Scrolling while the request is in flight changes the place to keep.
+    const moved = () => { was = find()?.getBoundingClientRect().bottom ?? was; };
+    host?.addEventListener("scroll", moved);
+    try { await conversation.earlierMore?.(moved); }
+    finally { host?.removeEventListener("scroll", moved); }
     await tick();
     if (key === undefined || was === undefined || rows.length === count) return;
     const row = await reveal(key, "start");
@@ -1332,6 +1340,7 @@
   onscroll={() => {
     onscroll();
     look();
+    if (autoEarlier && scroller !== null && scroller.scrollTop < 200 && !conversation.earlierMoreLoading && conversation.earlierMore) void showEarlier();
   }}
   onpointerdown={(e) => {
     touched = performance.now();
@@ -1837,7 +1846,7 @@
       {@const send = waiting !== undefined && last && waiting.canSend}
       {@const take = waiting !== undefined && (from === null || from.plugin === true) && place === null && waiting.canTake}
       <p class="state" data-testid="message-waiting">
-        {waiting?.line ?? "Waiting for the agent to finish what it is doing"}{#if waiting !== undefined && (send || take)}<span
+        {waiting?.lineFor?.(said.id) ?? waiting?.line ?? "Waiting for the agent to finish what it is doing"}{#if waiting !== undefined && (send || take)}<span
             class="acts"
             >{#if send}<button
                 class="link"
