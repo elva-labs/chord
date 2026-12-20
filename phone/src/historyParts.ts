@@ -43,3 +43,16 @@ export function joinHistory(kept: ReadHistory | null, read: ReadHistory, directi
   return { items, models: kept.models ?? read.models, cut: kept.cut, part: { ...read.part, cursor: read.part.cursor ?? kept.part.cursor, ids, keys, edges,
     shortened: kept.part.shortened || read.part.shortened, before: kept.part.before } };
 }
+
+/** Live boundaries not yet present in the transcript. */
+export function unmatchedCompactions(live: IntegratedHistory["items"], read: IntegratedHistory["items"]) {
+  const available = read.filter(item => item.event.type === "compacted");
+  return live.filter(item => item.event.type === "compacted").filter(item => {
+    const at = available.findIndex(other => Math.abs(other.at - item.at) <= 30_000 &&
+      other.event.type === "compacted" && item.event.type === "compacted" &&
+      other.event.reason === item.event.reason && other.event.tokensBefore === item.event.tokensBefore && other.event.tokensAfter === item.event.tokensAfter);
+    if (at < 0) return true;
+    available.splice(at, 1);
+    return false;
+  });
+}

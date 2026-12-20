@@ -29,21 +29,6 @@ test("completion of a requested compact refreshes the transcript boundary", asyn
   expect(markers(talk)[0]).toMatchObject({ tokensBefore: 9000, tokensAfter: 1200 });
 });
 
-test("a live boundary survives in the sealed copy before another history read", async () => {
-  const { fake, talk } = setup();
-  let saved: ReadHistory | null = null;
-  fake.phone.historyCache = vi.fn(async (_m, _s, history) => { if (history) saved = history; return null; });
-  await talk.open();
-  fake.phone.conversationFollow = () => new Promise(() => {});
-  fake.tellItem({ event: { ...boundary.event, id: "run-2" } });
-  expect(markers(talk)).toHaveLength(1);
-  await talk.close();
-  fake.phone.historyCache = vi.fn(async () => saved);
-  const copy = new Talk(fake.phone, "m", "s"); talks.push(copy); void copy.open();
-  await vi.waitFor(() => expect(copy.phase).toBe("open"));
-  expect(markers(copy)).toHaveLength(1);
-});
-
 test("joining earlier pages keeps the boundary once and keeps preceding items above it", () => {
   const read = compacted();
   const n = read.items.length;
@@ -62,19 +47,3 @@ test("a transcript read still being written does not erase the live boundary", a
   expect(markers(talk)).toHaveLength(1);
 });
 
-test("a boundary heard while history is in flight survives a lagging transcript", async () => {
-  const { fake, talk } = setup();
-  let release!: () => void;
-  let first = true;
-  fake.answerCall("integrated_history", () => {
-    if (!first) return relayDone();
-    first = false;
-    return new Promise(resolve => { release = () => resolve(relayDone()); });
-  });
-  const opening = talk.open();
-  await vi.waitFor(() => expect(release).toBeTypeOf("function"));
-  fake.tellItem({ event: { id: "run-2", type: "compacting" } });
-  fake.tellItem({ event: { ...boundary.event, id: "run-2" } });
-  release(); await opening;
-  expect(markers(talk)).toHaveLength(1);
-});

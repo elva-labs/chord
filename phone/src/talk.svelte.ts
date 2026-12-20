@@ -1,4 +1,4 @@
-import { joinHistory, type ReadHistory } from "./historyParts";
+import { unmatchedCompactions, joinHistory, type ReadHistory } from "./historyParts";
 import { accountPhone } from "./phone";
 import { following } from "./sessions.svelte";
 /**
@@ -495,9 +495,7 @@ export class Talk {
     const incomplete = earlier.read === null || (!reset && earlier.read.items.length === 0 && (this.conversation.entries.length > 0 || this.conversation.below.length > 0));
     // An empty read cannot erase messages already shown.
     const stays = incomplete && (snapshot !== null || this.phase === "open");
-    const recorded = (history: ReadHistory | null) => history?.items.filter(item => item.event.type === "compacted").length ?? 0;
-    const pendingBoundaries = () => this.#live.filter(item => item.event.type === "compacted")
-      .slice(Math.max(0, recorded(earlier.read) - recorded(keptHistory)));
+    const pendingBoundaries = () => unmatchedCompactions(this.#live, earlier.read?.items ?? []);
     let unrecorded = pendingBoundaries();
     const fresh = stays ? this.conversation : new Conversation();
     fresh.inheritedModels = this.conversation.ready?.models ?? this.conversation.inheritedModels;
