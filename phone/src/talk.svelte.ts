@@ -540,18 +540,20 @@ export class Talk {
 
   /** Shows the messages the agent has not taken under what was read. */
   #showUnsent(conversation: Conversation) {
-    for (const { id, text, images, state, error } of this.#outbox.unsent) {
+    for (const { id, text, images, state, error, at } of this.#outbox.unsent) {
       const known = conversation.messages[id];
       if (known !== undefined) {
         // Let go of in an event that does not repeat its words.
         if (known.text === "" && known.images.length === 0) Object.assign(known, { text, images });
+        if (at !== undefined && !known.placed) known.at = at;
         continue;
       }
       if (state === "dropped") {
-        conversation.apply({ type: "message", message: id, state, error, text, images });
+        conversation.apply({ type: "message", message: id, state, error, text, images }, at);
         continue;
       }
       conversation.sending(id, text, images);
+      if (at !== undefined) conversation.messages[id].at = at;
       if (state === "failed") conversation.sendFailed(id, error ?? "");
       if (state === "held") conversation.messages[id].state = "sent";
       if (state === "waiting") conversation.messages[id].state = "queued";
@@ -757,7 +759,9 @@ export class Talk {
       (message) => message.placed && message.text.trim() === text.trim(),
     ).length;
     this.conversation.sending(id, text, images);
-    await this.#outbox.send(this.#phone, id, text, images, alike);
+    const sending = this.#outbox.send(this.#phone, id, text, images, alike);
+    this.#showUnsent(this.conversation);
+    await sending;
   }
 
   /** Puts a message that was not sent, or not answered, back into the
