@@ -2988,6 +2988,14 @@ that opens a dialog over them, with a filter that takes every word you type agai
 session's name, its id and the worktree it ran in, and Enter or a click on
 one to resume it. With more than one harness installed, the dialog says
 whose each one is. Resuming one adopts it.
+
+A session started by another stays in Earlier once its row is gone,
+regardless of its login or whether a restart left its end unrecorded.
+Resuming the session while its starter is open puts it under that starter.
+When a fresh run from notes left no transcript, the earlier conversation
+stays in Earlier too. Opening that earlier conversation by hand gives it
+a row of its own under the project.
+
 How long lately is, is a [setting](settings.md#sessions): forever to begin
 with, or a span after which a session of the app's own that has not changed
 goes behind the Earlier line with the rest, and a row left from the last quit with

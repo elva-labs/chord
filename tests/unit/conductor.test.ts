@@ -90,6 +90,8 @@ import {
   exact,
   failed,
   forProject,
+  historyFor,
+  outsideFor,
   identified,
   isLive,
   label,
@@ -536,6 +538,21 @@ function restarted() {
 afterEach(() => {
   unwatch();
   vi.useRealTimers();
+});
+
+it("keeps finished starts in Earlier even when the project still claims their transcripts", () => {
+  const ids = ["ended", "done", "closed", "ordinary"];
+  sessions.mine[A] = ids;
+  sessions.history[A] = ids.map((id) => ({
+    id, title: id, agent: "claude-code", account: id === "closed" ? null : "Work",
+    modified: Math.floor(Date.now() / 1000), size: 100,
+  }));
+  conductor.started["starter"] = (["ended", "done", "closed"] as const).map((left) => ({
+    id: left, left, project: A, worktree: null, agent: "claude-code", name: left,
+    account: left === "closed" ? null : "Work",
+  }));
+  expect(historyFor(A).map((entry) => entry.id)).toEqual(["ordinary"]);
+  expect(outsideFor(A).map((entry) => entry.id)).toEqual(["ended", "done", "closed"]);
 });
 
 describe("the projects tool", () => {
@@ -7796,7 +7813,12 @@ describe("a session the user closed or the app lost", () => {
   it("stops one the user closed by taking it off the list, and says it was not running", async () => {
     const row = await startOne();
     close(row.key);
+    past[A] = [{ id: "sid-1", title: "Cache flake", modified: Date.now() / 1000, size: 100, cwd: null }];
+    await loadHistory(A);
+    expect(sessions.mine[A]).toContain("sid-1");
     await handle(call("stop", { session: "sid-1" }, as));
+    expect(historyFor(A)).toEqual([]);
+    expect(outsideFor(A).map((entry) => entry.id)).toEqual(["sid-1"]);
     expect(last().content).toBe(
       "Session sid-1 was not running: the user closed it. It is off your list now, and not offered to resume.",
     );
@@ -8272,6 +8294,72 @@ describe("a session whose work is over", () => {
     expect(last().content).toBe(done(`Session ${id} stopped working. It has left no line.`));
     return row;
   }
+
+  it.each(["ended", "done"] as const)("keeps the previous transcript in Earlier when a fresh start is %s without a transcript", async (left) => {
+    const { goOnAtFigure, resetGoingOn } = await import("$lib/goingOn.svelte");
+    resetGoingOn();
+    onTestFinished(() => {
+      resetGoingOn();
+      localStorage.removeItem("chord.wentOn");
+      localStorage.removeItem("chord.tookOver");
+    });
+    const row = await rested();
+    past[A] = [{ id: "sid-1", title: "First run", modified: Date.now() / 1000, size: 100, cwd: null }];
+    await loadHistory(A);
+    const judged = { context: 200_000, idle: 0, goesOn: true, briefing: null };
+    goOnAtFigure(row, "sid-1", judged);
+    started(row.key, "pty-2", "fresh");
+    flushSync();
+    if (left === "ended") {
+      ended({ id: "pty-2", code: 0, clean: true });
+      close(row.key);
+    } else {
+      await handle(call("wait", { session: "fresh" }));
+      await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER);
+      expect(sessions.mine[A]).not.toContain("fresh");
+    }
+    await loadHistory(A);
+    expect(byKey(row.key)).toBeNull();
+    expect(conductor.started[tok(ME)]).toContainEqual(expect.objectContaining({ id: "fresh", left }));
+    expect(sessions.mine[A]).toContain("sid-1");
+    expect(historyFor(A)).toEqual([]);
+    expect(outsideFor(A).map((entry) => entry.id)).toEqual(["sid-1"]);
+
+    await handle(call("stop", { session: "fresh" }));
+    expect(last().error).toBeNull();
+    expect(conductor.started[tok(ME)]).toBeUndefined();
+    expect(historyFor(A)).toEqual([]);
+    expect(outsideFor(A).map((entry) => entry.id)).toEqual(["sid-1"]);
+  });
+
+  it("leaves a separately reopened conversation alone when stopping its successor", async () => {
+    const { going } = await import("$lib/goingOn.svelte");
+    const row = await rested();
+    going.lineage["sid-1"] = "earlier";
+    onTestFinished(() => { delete going.lineage["sid-1"]; });
+    const earlier = create(A, "earlier", "claude-code");
+    started(earlier.key, "pty-earlier", "earlier");
+    await handle(call("stop", { session: "sid-1" }));
+    expect(last().error).toBeNull();
+    expect(byKey(row.key)).toBeNull();
+    expect(byKey(earlier.key)).toBe(earlier);
+    expect(sessions.mine[A]).toContain("earlier");
+    expect(sessions.mine[A]).not.toContain("sid-1");
+  });
+
+  it("keeps an exited start in Earlier after a restart before its row closed", async () => {
+    await rested();
+    past[A] = [{ id: "sid-1", title: "Finished", modified: Date.now() / 1000, size: 100, cwd: null }];
+    ended({ id: "pty-1", code: 0, clean: true });
+    await loadHistory(A);
+    const caller = tok(ME);
+    restarted();
+    await loadHistory(A);
+    expect(conductor.started[caller].find((entry) => entry.id === "sid-1")).not.toHaveProperty("left");
+    expect(sessions.mine[A]).toContain("sid-1");
+    expect(historyFor(A)).toEqual([]);
+    expect(outsideFor(A).map((entry) => entry.id)).toEqual(["sid-1"]);
+  });
 
   it("keeps a row when a restarted starter has lost the report it heard", async () => {
     const row = await told();

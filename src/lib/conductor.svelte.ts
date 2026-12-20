@@ -108,6 +108,7 @@ import {
   onClosed,
   onGiven,
   onDirected,
+  onStartedHistory,
   onForgotten,
   onMoved,
   onTurn,
@@ -127,7 +128,7 @@ import { asSeenFrom, besideProject, hostOf, pathOn } from "$lib/remote.svelte";
 import { accountThere, asksThere } from "$lib/accountThere";
 import { forgetNotes } from "$lib/notes";
 import { moveStartedFold } from "$lib/startedFolds.svelte";
-import { onWentOn, wentOn, wentOnFrom, wentOnTo } from "$lib/goingOn.svelte";
+import { onWentOn, wentOn, wentOnFrom, wentOnTo, wholeLineageOf } from "$lib/goingOn.svelte";
 import { instructionLines, modelText } from "$lib/workflowInstructions";
 import { stepFacts } from "$lib/workflows.svelte";
 import {
@@ -345,8 +346,8 @@ export function stopStarted(key: string): void {
   // Stopped for good, it does not go on from its notes.
   forgetNotes([{ project, token: session.token }]);
   if (id === null) return;
-  disown(project, id);
-  if (owner !== null) forget(owner, id);
+  if (owner === null) disown(project, id);
+  else forget(owner, project, id);
 }
 
 /**
@@ -1162,7 +1163,14 @@ function placed(caller: string, id: string): Place | null {
     That is the list of each id whose kept token the caller is, and of the
     caller's own id, whose kept token two rows of it running at once leave
     to neither. */
-function forget(caller: string, id: string) {
+function forget(caller: string, project: string, id: string) {
+  // Remove the stopped session from the project's list before its
+  // starter forgets it. A separately reopened row is its own.
+  for (const earlier of wholeLineageOf(id, project)) {
+    if (earlier === id || byId(earlier) !== null || ownerOf(earlier) !== null) continue;
+    disown(project, earlier, false);
+  }
+  disown(project, id);
   const own = sessions.all.find((row) => row.token === caller)?.id ?? null;
   let changed = false;
   for (const key of new Set([caller, ...idsOf(caller), ...(own === null ? [] : [own])])) {
@@ -1209,7 +1217,7 @@ const byFolder = (caller: string) => /^(?:\/|ssh:\/\/|chord:\/\/|[A-Za-z]:[\\/])
     all the same, so it starts none of its own, and no call acts on it: no
     caller is a bare folder. */
 const owners = $derived.by(() => {
-  const index = new Map<string, string>();
+  const index = new Map<string, { owner: string; entry: Started }>();
   const lists = Object.entries(conductor.started);
   const rank = (caller: string) =>
     byFolder(caller) ? 2 : sessions.tokens[caller] !== undefined ? 1 : 0;
@@ -1220,7 +1228,7 @@ const owners = $derived.by(() => {
       // tokens is its token's, once it has one: no call names the id.
       const owner = tokenOf(caller);
       for (const entry of entries)
-        if (!index.has(entry.id)) index.set(entry.id, owner);
+        if (!index.has(entry.id)) index.set(entry.id, { owner, entry });
     }
   return index;
 });
@@ -1305,7 +1313,7 @@ function lookedAt(): Set<string> {
 /** The caller that started a session, by its id, when one is remembered. */
 function ownerOf(id: string | null): string | null {
   if (id === null) return null;
-  return owners.get(id) ?? null;
+  return owners.get(id)?.owner ?? null;
 }
 
 /** A caller's remembered session, by id, when it is one. */
@@ -4420,7 +4428,7 @@ function stopSession(request: Placed): Answered {
     // stop still says the caller is done with it, so it is not offered back.
     const entry = remembered(callerOf(request), id);
     if (entry === null) return refused(`Chord has no session ${id}.`);
-    forget(callerOf(request), id);
+    forget(callerOf(request), entry.project, id);
     forgetNotes([{ project: entry.project, token: sessions.tokens[entry.id]?.token ?? "" }]);
     return said(
       `Session ${idText(id)} was not running: ${goneWhy(entry)}. It is off your list now, and not offered to resume.`,
@@ -5086,6 +5094,26 @@ export function startedFor(key: string | null): string | null {
 // A session a caller started answers to the caller: the rows do not call
 // for the user over it unless it needs a permission.
 onDirected((session) => startedFor(session.key) !== null);
+
+/** A fresh run may have left no transcript. Its earlier conversations
+    stay in Earlier, but resuming one by hand gives it a row of its own. */
+const historyOwners = $derived.by(() => {
+  const machines = new Map<string | null, Map<string, string>>();
+  for (const { owner, entry } of owners.values()) {
+    const host = hostOf(entry.project);
+    const index = machines.get(host) ?? new Map<string, string>();
+    machines.set(host, index);
+    for (const id of wholeLineageOf(entry.id, entry.project))
+      if (id === entry.id || !index.has(id)) index.set(id, owner);
+  }
+  return machines;
+});
+
+function historyStarter(project: string, id: string): string | null {
+  return historyOwners.get(hostOf(project))?.get(id) ?? null;
+}
+
+onStartedHistory((project, id) => historyStarter(project, id) !== null);
 
 /** What a person knows a session by, by its id: its row's name, and once
     the row has gone the name its caller gave it, or the one it was known
