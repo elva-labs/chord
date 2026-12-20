@@ -36,8 +36,8 @@ export interface MediaItem {
       `project:<path>` when no session with an id was found. */
   owner: string;
   project: string;
-  /** The token of the session that presented it, when the owner is the
-      project because the session's id was not known yet. */
+  /** The presenting session keeps its token across conversation ids.
+      Older rows may only have an owner. */
   token?: string;
   files: string[];
   caption: string | null;
@@ -131,6 +131,14 @@ function ownersOf(owner: string): Set<string> {
   return new Set(owner.startsWith("project:") ? [owner] : wholeLineageOf(owner));
 }
 
+/** Older presentations can still have a session binding in the core. */
+function tokenOf(item: MediaItem): string | undefined {
+  if (item.token !== undefined) return item.token;
+  const kept = sessions.tokens[item.owner];
+  if (kept?.project === item.project && !sessions.quarantined.includes(item.owner)) return kept.token;
+  return undefined;
+}
+
 /** The items for a session, newest first, and the project's own when it
     is asked for. A session lists the media of every conversation it went
     on from as well as its own, and what it presented before its id was
@@ -138,11 +146,19 @@ function ownersOf(owner: string): Set<string> {
     of them is listed once, as its latest call has it. */
 export function itemsFor(owner: string, token: string | null = null): MediaItem[] {
   const line = ownersOf(owner);
+  return newestItems((item) => line.has(item.owner) || (token !== null && tokenOf(item) === token));
+}
+
+/** A project can still list presentations whose conversation links are lost. */
+export function projectItems(project: string): MediaItem[] {
+  return newestItems((item) => item.project === project);
+}
+
+function newestItems(include: (item: MediaItem) => boolean): MediaItem[] {
   const listed: MediaItem[] = [];
   const seen = new Set<string>();
   for (const item of [...media.items].reverse()) {
-    const mine = token !== null && item.token === token;
-    if (!line.has(item.owner) && !mine) continue;
+    if (!include(item)) continue;
     const key = filesKey(calledWith(item));
     if (seen.has(key)) continue;
     seen.add(key);
@@ -184,7 +200,8 @@ export function presented(request: PresentRequest, now = Date.now()) {
   });
   if (project === null) return;
   const owner = ownerFor(request, project);
-  const token = owner.startsWith("project:") ? sessionFor(request)?.token : undefined;
+  const caller = sessionFor(request);
+  const token = caller?.token;
   // A row is reused only under the same owner: an earlier conversation's
   // item stays where it is for the other sessions that went on from it.
   const again = media.items.find(
@@ -194,7 +211,6 @@ export function presented(request: PresentRequest, now = Date.now()) {
         sameFiles(calledWith(candidate), request.files)),
   );
   const carried = again?.copies;
-  const caller = sessionFor(request);
   const conversation = caller === null ? null : linkOf(caller.key)?.conversation;
   const anchor = conversation?.entries.findLast(entry => entry.kind === "agent" && (conversation.current === null || entry.turn === conversation.current));
   const item: MediaItem = {
@@ -222,7 +238,7 @@ export function presented(request: PresentRequest, now = Date.now()) {
     if (workspace.active !== project) activate(project);
     showMedia(item);
   };
-  if (quickChats.open && sessionFor(request)?.key === quickChats.key) return;
+  if (quickChats.open && caller?.key === quickChats.key) return;
   if (held(request, open)) return;
   open();
 }
@@ -239,7 +255,8 @@ function trim() {
   const drop = new Set<string>();
   for (const item of media.items) {
     if (extra === 0) break;
-    if (open.has(item.owner) || (item.token !== undefined && tokens.has(item.token))) continue;
+    const token = tokenOf(item);
+    if (open.has(item.owner) || (token !== undefined && tokens.has(token))) continue;
     drop.add(item.id);
     extra -= 1;
   }

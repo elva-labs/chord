@@ -13,6 +13,7 @@ import {
   openItem,
   ownerFor,
   presented,
+  projectItems,
   presentationTurn,
   resetMedia,
 } from "$lib/media.svelte";
@@ -370,6 +371,41 @@ describe("presenting", () => {
       localStorage.setItem("chord.wentOn", JSON.stringify(lineage));
       resetGoingOn();
     }
+
+    it("keeps a session's presentations after its links fall out of the window copy", () => {
+      const row = create("/one");
+      started(row.key, "pty-1", "first");
+      presented(request(["/one/early.png"], "/one", "Early", row.token));
+      started(row.key, "pty-2", "notes");
+      presented(request(["/one/notes.png"], "/one", "Notes", row.token));
+      started(row.key, "pty-3", "limit");
+      select(row.key);
+      resetMedia();
+      loadMedia();
+      wentOn(Object.fromEntries(Array.from({ length: 500 }, (_, i) => [`later-${i}`, "other"])));
+      delete sessions.tokens.first;
+      delete sessions.tokens.notes;
+      for (let i = 0; i < 1000; i++) {
+        media.items.push({ id: String(i), owner: "other", project: "/one", files: [String(i)], caption: null, at: i });
+      }
+      presented(request(["/one/current.png"], "/one", "Current", row.token));
+      expect(listed().map((item) => item.caption)).toEqual(["Current", "Notes", "Early"]);
+      expect(itemsFor("limit", "another")).toHaveLength(1);
+    });
+
+    it("uses a retained binding for legacy media and leaves unlinked rows in the project", () => {
+      const row = create("/one");
+      started(row.key, "pty-1", "current");
+      select(row.key);
+      sessions.tokens.old = { token: row.token, project: "/one" };
+      media.items = ["old", "unlinked", "elsewhere"].map((id) => ({
+        id, owner: id, project: id === "elsewhere" ? "/two" : "/one", files: [id], caption: null, at: 1,
+      }));
+      expect(listed().map((item) => item.id)).toEqual(["old"]);
+      expect(projectItems("/one").map((item) => item.id)).toEqual(["unlinked", "old"]);
+      sessions.quarantined.push("old");
+      expect(listed()).toEqual([]);
+    });
 
     it("lists what its earlier conversations presented, from what was stored before", () => {
       const row = create("/one");
