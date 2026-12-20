@@ -133,6 +133,10 @@ impl Cache {
                 for mut update in updates {
                     strip_images(&mut update.history);
                     if !bound_history(&mut update.history) {
+                        eprintln!("phone history cache: save refused (size or shape limit)");
+                        if update.machine.is_empty() && update.token.is_empty() {
+                            entries.retain(|e| !e.machine.is_empty() || !e.token.is_empty());
+                        }
                         continue;
                     }
                     if let Some(at) = entries
@@ -183,7 +187,7 @@ impl Cache {
                         None
                     }
                 };
-                entries.sort_by_key(|entry| entry.opened);
+                entries.sort_by_key(|entry| (entry.machine.is_empty(), entry.opened));
                 while serde_json::to_vec(&entries).map_or(usize::MAX, |v| v.len()) > TOTAL
                     && !entries.is_empty()
                 {
@@ -384,14 +388,14 @@ pub fn clear_files(folder: &Path) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use chord_link::{account_crypto::keyring::EpochKey, scratch::Scratch};
     use serde_json::json;
     fn keys() -> EpochKeys {
         EpochKeys::from_keys(vec![EpochKey::from_bytes(1, &mut [7; 32])]).unwrap()
     }
-    fn cache(home: &Scratch, account: u8) -> Arc<Cache> {
+    pub(crate) fn cache(home: &Scratch, account: u8) -> Arc<Cache> {
         Cache::new(
             1,
             Id::from([account; 16]),
@@ -400,7 +404,7 @@ mod tests {
             Arc::new(Mutex::new(())),
         )
     }
-    fn flush(cache: &Cache) {
+    pub(crate) fn flush(cache: &Cache) {
         let (tx, rx) = mpsc::channel();
         cache.tx.send(Work::Flush(tx)).unwrap();
         rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
@@ -408,6 +412,27 @@ mod tests {
     fn history(text: &str) -> Value {
         json!({"items":[{"at":1,"event":{"type":"text","text":text,"images":[{"data":"DO NOT KEEP","ref":"image"}]}},{"at":2,"event":{"type":"turnEnded"}}],"cut":false,"part":{"ids":["1","2"],"before":false,"after":false}})
     }
+    #[test]
+    fn refused_list_save_does_not_leave_stale_private_metadata() {
+        let folder = Scratch::new("refused-list");
+        let cache = cache(&folder, 1);
+        cache.save(
+            String::new(),
+            String::new(),
+            json!({"items": [], "listed": {"rows": {"removed": []}}}),
+        );
+        flush(&cache);
+        assert!(cache.read(String::new(), String::new()).is_some());
+        cache.save(
+            String::new(),
+            String::new(),
+            json!({"items": [], "listed": "x".repeat(PER_CONVERSATION + 1)}),
+        );
+        flush(&cache);
+        assert!(cache.read(String::new(), String::new()).is_none());
+        flush(&cache);
+    }
+
     #[test]
     fn ciphertext_restarts_for_its_account_without_any_images() {
         let home = Scratch::new("history-cache-restart");

@@ -1,7 +1,7 @@
 //! The sessions list: every session of the account's machines the phone can
 //! show, and where each machine stands.
 //!
-//! Two sources make it. The account's synced records, read by
+//! The account's synced records, read by
 //! [`chord_link::account_records::Reader`], name the sessions of projects
 //! that sync and the machine each lives on, and work with no network. The
 //! relay reaches each machine that is online and lets others open it: the
@@ -11,9 +11,9 @@
 //! on, and whether it is unread there.
 //!
 //! A machine whose rows the phone holds is listed by them alone. Any other
-//! machine, asleep, offline, closed to others, too old to tell, or not
-//! reached yet, is listed by its synced sessions, so only projects that
-//! sync show while it is away.
+//! machine uses synced sessions. Saved rows supplement disconnected machines
+//! where their projects have no synced rows. Refusal and update states never
+//! restore private rows.
 //!
 //! The page is given the [`List`] whole each time it changes. It holds no
 //! key and no token: the relay's standing, the machines' names and states,
@@ -22,6 +22,7 @@
 pub mod account;
 pub mod follow;
 pub mod held;
+mod last_read;
 pub mod machine;
 pub mod recovery;
 pub mod watch;
@@ -36,7 +37,7 @@ use chord_link::account_signin::Client;
 use chord_link::relay::journal::{Event as Recorded, Journal};
 use chord_link::relay_client::{Row, Standing};
 use chord_link::wait_line::WaitLine;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::platform::Network;
@@ -54,9 +55,10 @@ pub enum Follows {
     /// It is online, and the phone is opening a connection to it.
     Connecting,
     /// Its Chord is from before `sessions_held`, or speaks no protocol the
-    /// phone does: its synced sessions are shown.
+    /// phone does: only synced sessions are shown.
     Update,
-    /// It is away or closed to others: its synced sessions are shown.
+    /// It is away or closed to others: synced sessions are shown, supplemented
+    /// with last-read rows only while disconnected.
     Synced,
 }
 
@@ -77,7 +79,7 @@ pub struct MachineView {
 }
 
 /// One session, as a row of the list.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionView {
     /// The token of the session that started this one, when known.
@@ -104,8 +106,9 @@ pub struct SessionView {
     pub terminal: bool,
     pub waits: Option<Waits>,
     /// What it waits for, in one line, where its machine says.
+    #[serde(default, deserialize_with = "chord_link::wait_line::read")]
     pub waits_for: Option<WaitLine>,
-    /// The machine told it; a synced one is from the account's records.
+    /// The machine tells it live; false for synced and last-read rows.
     pub held: bool,
 }
 
@@ -171,6 +174,7 @@ struct State {
 pub struct Sessions {
     stopping: Mutex<()>,
     journal: Mutex<Option<Journal>>,
+    cache: Mutex<Option<Arc<crate::history_cache::Cache>>>,
     state: Arc<Mutex<State>>,
     close_after: Duration,
     network: NetworkWatch,
@@ -190,11 +194,16 @@ impl Sessions {
         Sessions {
             stopping: Mutex::new(()),
             journal: Mutex::new(None),
+            cache: Mutex::new(None),
             state: Arc::default(),
             close_after,
             network: NetworkWatch::default(),
             watch: Arc::default(),
         }
+    }
+
+    pub fn remember_in(&self, cache: Arc<crate::history_cache::Cache>) {
+        *self.cache.lock().unwrap_or_else(PoisonError::into_inner) = Some(cache);
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -259,7 +268,16 @@ impl Sessions {
         emit: follow::Emit,
     ) {
         let synced = follow::LastSynced::default();
-        let recovery = Arc::new(Mutex::new(recovery::Recovery::default()));
+        let mut remembering = recovery::Recovery::default();
+        if let Some(cache) = self
+            .cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        {
+            remembering.remember_in(cache);
+        }
+        let recovery = Arc::new(Mutex::new(remembering));
         let watch = Arc::clone(&self.watch);
         let tell: follow::Tell = Arc::new(move |device, said| watch.heard(device, said));
         self.follow_with(Arc::new(move || {
@@ -336,6 +354,7 @@ impl Sessions {
     pub fn stop(&self) -> bool {
         let _stopping = self.stopping.lock().unwrap_or_else(PoisonError::into_inner);
         self.watch.forget();
+        *self.cache.lock().unwrap_or_else(PoisonError::into_inner) = None;
         let following = {
             let mut state = self.state();
             state.start = None;
@@ -1094,11 +1113,11 @@ mod tests {
                 self.refreshed.fetch_add(1, Ordering::SeqCst);
                 false
             }
-            fn read(&self) -> Synced {
+            fn read(&self) -> Option<Synced> {
                 if self.slow.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(100));
                 }
-                synced()
+                Some(synced())
             }
         }
 

@@ -67,6 +67,8 @@ export interface AskDraft {
 
 /** A message its agent has not taken. */
 export interface Unsent {
+  /** When the words were written, in milliseconds. Older copies may omit it. */
+  at?: number;
   id: string;
   text: string;
   images: IntegratedImage[];
@@ -356,7 +358,7 @@ export class Outbox {
     this.#draftImagesMissing = false;
     this.notice = null;
     const behind = this.#unsent.some((message) => message.state === "sending" || message.state === "waiting");
-    let message: Unsent = { id, text, images, state: behind ? "waiting" : "sending", error: null, alike, doubtful: false, asked: false };
+    let message: Unsent = { at: Date.now(), id, text, images, state: behind ? "waiting" : "sending", error: null, alike, doubtful: false, asked: false };
     this.#unsent.push(message);
     message = this.#unsent[this.#unsent.length - 1];
     if (behind) this.shown?.waiting?.(id);

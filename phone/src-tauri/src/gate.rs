@@ -158,6 +158,13 @@ impl Gate {
         if inner.state != State::Open {
             return Err(Failure::new("Chord is locked."));
         }
+        self.bound_history(generation)
+    }
+
+    pub(crate) fn bound_history(
+        &self,
+        generation: u64,
+    ) -> Result<Arc<crate::history_cache::Cache>, Failure> {
         self.history
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

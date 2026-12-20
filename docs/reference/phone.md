@@ -230,12 +230,52 @@ then `adb logcat -d -v raw -s ChordRelay:I '*:S'`. The receiver requires
 Android's privileged `DUMP` permission; ordinary apps cannot invoke it.
 It reads only the bounded connection journal. There is no diagnostics screen.
 
+## Last listed sessions
+
+The phone keeps the last rows listed by each connected computer, including
+sessions in projects that do not sync. Computer labels are kept too, so
+those computers and rows remain available after an offline restart.
+
+Synced projects supply their own session rows. Session identity establishes
+which full folder belongs to a synced record; display names do not. That
+relationship remains known when the last synced session is deleted, but is
+removed when the project stops syncing. Saved rows supplement only
+projects without synced rows, while a computer is offline, asleep, being
+looked for or connecting. Refusing computers and computers requiring an
+update show only synced rows. Closing access discards saved private rows. Restored rows are dimmed, with no unread
+attention, running turn or pending requests. Opening one reads the phone's
+conversation copy when available. A live list replaces its saved rows,
+including an empty list.
+
+A successful account listing removes saved data for computers no longer in
+that account. A failed listing keeps the previous copy. A failed synced-record read also
+keeps the last successful record view and its project mappings. Online observations
+are checkpointed at most every three minutes, with immediate saves for row
+changes and when a computer goes away. Online rows keep the account's
+last-seen value; an away row also uses the phone's latest observation.
+
+The saved labels, identifiers and last activity share the bounded,
+account-bound sealed history store. Sign-out and removal of the screen lock
+clear it. An oversized refused list save is logged and discards the previous
+list rather than retaining stale labels. The list holds no conversation
+text or images.
+
 ## Catching up an open conversation
 
 A conversation opens on its last part. Scrolling near the top reads earlier
 turns above it while the visible message stays in place. Show earlier
 messages also reads the next part. A desktop without parts returns the
 whole conversation.
+
+Compaction uses the same divider as the desktop, with its reason and token
+counts when reported. Earlier items stay above that divider. When a
+compaction ends, the phone reads the transcript again. A live divider is
+provisional and is never saved. A successful history read drops provisional
+dividers that were present when it began. The transcript alone supplies
+lasting dividers and the sealed copy. The phone retries a lagging transcript and reads again when the next turn
+ends after a compaction;
+a harness that records no boundary leaves no lasting divider. Reading
+earlier parts keeps each transcript boundary once.
 
 After a gap or lost connection, the phone asks from the last history item
 it read. An item the desktop no longer knows replaces the thread with the

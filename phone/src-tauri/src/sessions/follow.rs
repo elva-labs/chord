@@ -42,6 +42,9 @@ pub const LONGEST_WAIT: Duration = Duration::from_secs(60);
 /// The relay, as following needs it.
 pub trait Relay: Send + Sync {
     fn standing(&self) -> Standing;
+    fn listed_devices(&self) -> Option<Vec<String>> {
+        None
+    }
     /// The account's machines that hold sessions, this phone and other
     /// phones left out.
     fn rows(&self) -> Vec<Row>;
@@ -68,7 +71,7 @@ pub trait Records: Send + Sync {
     /// Asks the account what changed. Answers whether its machines may
     /// have changed.
     fn refresh(&self) -> bool;
-    fn read(&self) -> Synced;
+    fn read(&self) -> Option<Synced>;
 }
 
 /// One account's records as last read, none before the first read. Shared
@@ -139,6 +142,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The wait before a machine that failed `tries` times is tried again.
 pub fn wait_after(tries: u32) -> Duration {
     Duration::from_secs(1u64 << tries.min(6)).min(LONGEST_WAIT)
+}
+
+fn keep_read(kept: &LastSynced, read: Option<Synced>) {
+    if let Some(read) = read {
+        *lock(kept) = Some(Arc::new(read));
+    }
 }
 
 impl Following {
@@ -522,8 +531,7 @@ impl Inner {
     }
 
     fn keep_synced(&self) {
-        let synced = Arc::new(self.records.read());
-        *lock(&self.synced) = Some(synced);
+        keep_read(&self.synced, self.records.read());
     }
 
     fn made(&self) -> List {
@@ -534,13 +542,31 @@ impl Inner {
                 _ => None,
             })
             .collect();
-        let synced = lock(&self.synced).clone().unwrap_or_default();
+        let synced_read = lock(&self.synced).clone();
+        let synced = synced_read.clone().unwrap_or_default();
         let list = list(&self.relay.standing(), &lock(&self.rows), &links, &synced);
         let _last = lock(&self.last);
         if self.stopped.load(Ordering::SeqCst) {
             return list;
         }
-        lock(&self.recovery).apply(list, Instant::now())
+        let mut recovery = lock(&self.recovery);
+        recovery.account_devices(self.relay.listed_devices());
+        if synced_read.is_some() {
+            recovery.project_sessions(
+                synced
+                    .sessions
+                    .iter()
+                    .map(|s| (s.home.to_string(), s.token.clone(), s.project.clone()))
+                    .collect(),
+                synced
+                    .projects
+                    .iter()
+                    .filter(|p| p.sync)
+                    .flat_map(|p| p.ids.clone())
+                    .collect(),
+            );
+        }
+        recovery.apply(list, Instant::now())
     }
 
     fn publish(&self) {
@@ -563,6 +589,48 @@ pub(crate) mod tests {
     use crate::sessions::watch::{Again, Watch};
     use crate::sessions::Follows;
     use serde_json::json;
+
+    #[test]
+    fn failed_record_read_preserves_synced_ownership_while_offline() {
+        use crate::history_cache::tests::{cache, flush};
+        use chord_link::{account_records::Project, scratch::Scratch};
+        let folder = Scratch::new("failed-synced-read");
+        let cache = cache(&folder, 1);
+        let mut recovery = super::super::recovery::Recovery::default();
+        recovery.remember_in(cache.clone());
+        let mut live = super::super::recovery::tests::live();
+        recovery.project_sessions(
+            vec![(
+                live.machines[0].device.clone(),
+                live.sessions[0].token.clone(),
+                "record".into(),
+            )],
+            vec!["record".into()],
+        );
+        recovery.apply(live.clone(), Instant::now());
+        let mut synced = Synced::default();
+        synced.projects.push(Project {
+            id: "record".into(),
+            ids: vec!["record".into()],
+            name: "Project".into(),
+            remote: "remote".into(),
+            subpath: None,
+            sync: true,
+        });
+        let kept = Arc::new(Mutex::new(Some(Arc::new(synced))));
+        keep_read(&kept, None);
+        let read = lock(&kept).clone().unwrap();
+        recovery.project_sessions(
+            vec![],
+            read.projects.iter().flat_map(|p| p.ids.clone()).collect(),
+        );
+        recovery.retry_failed(&live.machines[0].device);
+        live.machines[0].state = "offline";
+        live.machines[0].follows = Follows::Synced;
+        live.sessions.clear();
+        assert!(recovery.apply(live, Instant::now()).sessions.is_empty());
+        flush(&cache);
+    }
 
     /// What an open of one machine answers: a far end, or a failure.
     pub(crate) type Serve = Box<dyn Fn() -> Result<(Carried, FarEnd), String> + Send>;
@@ -664,9 +732,9 @@ pub(crate) mod tests {
             *lock(&self.refreshed) += 1;
             false
         }
-        fn read(&self) -> Synced {
+        fn read(&self) -> Option<Synced> {
             *lock(&self.read) += 1;
-            Synced::default()
+            Some(Synced::default())
         }
     }
 
@@ -676,8 +744,8 @@ pub(crate) mod tests {
         fn refresh(&self) -> bool {
             false
         }
-        fn read(&self) -> Synced {
-            Synced::default()
+        fn read(&self) -> Option<Synced> {
+            Some(Synced::default())
         }
     }
 

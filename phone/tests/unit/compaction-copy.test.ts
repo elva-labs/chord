@@ -1,0 +1,24 @@
+import { expect, test, vi } from "vitest";
+import { Talk } from "../../src/talk.svelte";
+import { fakePhone } from "./fakePhone";
+import { relayDone, relaySnapshot } from "../conversations";
+import type { ReadHistory } from "../../src/historyParts";
+test("an unfinished compaction is neither saved nor restored as running", async () => {
+  const fake = fakePhone();
+  fake.answerCall("integrated_history", relayDone);
+  fake.answerCall("integrated_snapshot", () => relaySnapshot(false));
+  let saved: ReadHistory | null = null;
+  fake.phone.historyCache = async (_m, _s, value) => { if (value) saved = value; return null; };
+  const talk = new Talk(fake.phone, "m", "s");
+  await talk.open();
+  fake.tellItem({ event: { id: "run-2", type: "compacting" } });
+  await talk.close();
+  expect(saved!.live!.some(i => i.event.type === "compacting")).toBe(false);
+  fake.phone.historyCache = async () => ({ ...relayDone(), live: [{ at: 1, event: { type: "compacting" } }] });
+  fake.phone.conversationFollow = () => new Promise(() => {});
+  const copy = new Talk(fake.phone, "m", "s");
+  void copy.open();
+  await vi.waitFor(() => expect(copy.phase).toBe("open"));
+  expect(copy.conversation.compacting).toBe(false);
+  await copy.close();
+});

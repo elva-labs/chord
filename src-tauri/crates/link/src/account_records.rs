@@ -326,14 +326,19 @@ impl Reader {
     /// Opens the records held and says what they hold. Empty before the
     /// first refresh. It makes no network call.
     pub fn read(&self) -> Result<Synced, Error> {
+        self.read_cached().map(Option::unwrap_or_default)
+    }
+
+    /// Reads only an available record cache, distinguishing it from no readable file.
+    pub fn read_cached(&self) -> Result<Option<Synced>, Error> {
         let record = keys::held(&self.client)?;
         Ok(
             match (self.kept(record.id()), record.epoch_keys(), record.key()) {
                 (Some(kept), Some(keys), Some(key)) => {
                     let ids = Ids::with_account_key(keys, key, record.id());
-                    opened(&kept, keys, ids.as_ref())
+                    Some(opened(&kept, keys, ids.as_ref()))
                 }
-                _ => Synced::default(),
+                _ => None,
             },
         )
     }

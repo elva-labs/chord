@@ -106,6 +106,16 @@ export class Talk {
   #history: ReadHistory | null = null;
   #sentAfterCursor = new Map<string, string>();
   #live: IntegratedHistory["items"] = [];
+  #boundaryTries = 0;
+  #readAfterCompaction = false;
+  #turnWithoutMessages = false;
+  #provisional = new Set<string>();
+
+  #dropProvisional(keys: Set<string>) {
+    this.conversation.entries = this.conversation.entries.filter(e => !keys.has(e.key));
+    for (const key of keys) this.#provisional.delete(key);
+  }
+
   asLastRead = $state(false);
   #saveTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -114,13 +124,13 @@ export class Talk {
     if (this.#saveTimer !== null) return;
     this.#saveTimer = setTimeout(() => {
       this.#saveTimer = null;
-      if (!this.#closed && this.#history) void this.#phone.historyCache!(this.machine, this.token, { ...this.#history, live: this.#live }).catch(() => {});
+      if (!this.#closed && this.#history) void this.#phone.historyCache!(this.machine, this.token, { ...this.#history, live: this.#live.filter(item => !["compacting", "compacted"].includes(item.event.type)), models: $state.snapshot(this.conversation.ready?.models ?? this.conversation.inheritedModels) }).catch(() => {});
     }, 3000);
   }
   #saveNow() {
     if (this.#saveTimer !== null) clearTimeout(this.#saveTimer);
     this.#saveTimer = null;
-    if (!this.#closed && this.#history) void this.#phone.historyCache?.(this.machine, this.token, { ...this.#history, live: this.#live }).catch(() => {});
+    if (!this.#closed && this.#history) void this.#phone.historyCache?.(this.machine, this.token, { ...this.#history, live: this.#live.filter(item => !["compacting", "compacted"].includes(item.event.type)), models: $state.snapshot(this.conversation.ready?.models ?? this.conversation.inheritedModels) }).catch(() => {});
   }
   #earlierRetryAt = 0;
   hasEarlier = $state(false);
@@ -136,6 +146,7 @@ export class Talk {
   async earlier(beforeLay?: () => void) {
     const kept = this.#history;
     if (Date.now() < this.#earlierRetryAt || !kept?.part || !this.hasEarlier || this.readingEarlier || this.#reading || !this.#active || this.#closed) return;
+    const provisionalBefore = new Set(this.#provisional);
     this.readingEarlier = true;
     this.conversation.earlierMoreWhy = null;
     this.#earlierState();
@@ -145,6 +156,7 @@ export class Talk {
       if (!read.part || read.part.missing) { this.#history = null; await this.#readAgain(); return; }
       this.#history = joinHistory(kept, read, "before");
       const of: HistoryOf = { agent: "claude-code", project: this.machine, session: this.token };
+      this.#dropProvisional(provisionalBefore);
       beforeLay?.();
       // The thread tells messages, replies and calls it has from new ones
       // by their names. These have none, and stand there already.
@@ -244,7 +256,8 @@ export class Talk {
       if (cached && this.phase !== "open") {
         const { live, ...history } = cached;
         this.#history = history;
-        this.#live = live ?? [];
+        this.conversation.inheritedModels = cached.models ?? [];
+        this.#live = (live ?? []).filter(item => !["compacting", "compacted"].includes(item.event.type));
         const of: HistoryOf = { agent: "claude-code", project: this.machine, session: this.token };
         this.conversation.lay({ items: [...cached.items, ...this.#live].map((item) => withImagesOf(item, of)), cut: cached.cut }, null);
         this.#showUnsent(this.conversation);
@@ -317,8 +330,20 @@ export class Talk {
       return;
     }
     if (item.event === undefined) return;
+    if (item.event.type === "turnStarted") this.#turnWithoutMessages = item.event.messages.length === 0;
+    if (item.event.type === "compacted") {
+      this.#boundaryTries = 3;
+      this.#readAfterCompaction = true;
+    }
+    const readAfterTurn = item.event.type === "turnEnded" && this.#readAfterCompaction;
+    if (readAfterTurn) {
+      this.#readAfterCompaction = this.#turnWithoutMessages;
+      this.#boundaryTries = 3;
+    }
+    if (item.event.type === "turnEnded") this.#turnWithoutMessages = false;
     if (this.#held !== null) this.#held.push(item.event);
     else this.#apply(this.conversation, item.event);
+    if (readAfterTurn) void this.#readAgain();
   }
 
   #apply(conversation: Conversation, event: FollowedEvent) {
@@ -338,10 +363,19 @@ export class Talk {
         message.error = null;
       }
     }
+    const wasCompacting = conversation.compacting;
     conversation.apply(body);
-    if (conversation === this.conversation && ["message", "turnStarted", "turnEnded", "text", "thinking", "toolStarted", "toolInput", "toolFinished", "command", "commandOutput"].includes(body.type)) {
-      this.#live.push({ at: Date.now(), event: body });
+    if (body.type === "compacted") {
+      const entry = conversation.entries.findLast(e => e.kind === "compaction");
+      if (entry) this.#provisional.add(entry.key);
+    }
+    if ((conversation === this.conversation || body.type === "compacted") && ["message", "turnStarted", "turnEnded", "text", "thinking", "toolStarted", "toolInput", "toolFinished", "command", "commandOutput", "compacting", "compacted", "compactFailed"].includes(body.type)) {
+      if (!["compacted", "compacting"].includes(body.type)) this.#live.push({ at: Date.now(), event: body });
       if (body.type === "turnEnded") this.#saveNow(); else this.#keepHistory();
+    }
+    if (body.type === "compacted" || (wasCompacting && (body.type === "turnEnded" || (body.type === "state" && body.state === "idle")))) {
+      this.#saveNow();
+      void this.#readAgain();
     }
     if (body.type === "turnEnded" && event.id === this.run) this.#stopping = null;
     if (body.type === "answered" && event.id === this.run) {
@@ -430,6 +464,7 @@ export class Talk {
   }
 
   async #readOnce() {
+    const provisionalBefore = new Set(this.#provisional);
     this.#held = [];
     this.#refollowing = true;
     try {
@@ -487,7 +522,9 @@ export class Talk {
     const incomplete = earlier.read === null || (!reset && earlier.read.items.length === 0 && (this.conversation.entries.length > 0 || this.conversation.below.length > 0));
     // An empty read cannot erase messages already shown.
     const stays = incomplete && (snapshot !== null || this.phase === "open");
+    this.#dropProvisional(provisionalBefore);
     const fresh = stays ? this.conversation : new Conversation();
+    fresh.inheritedModels = this.conversation.ready?.models ?? this.conversation.inheritedModels;
     // The images of what was read come apart and are read when drawn, by
     // the session they are of.
     const of: HistoryOf = { agent: "claude-code", project: this.machine, session: this.token };
@@ -535,23 +572,28 @@ export class Talk {
     this.asLastRead = stays && this.asLastRead;
     this.why = null;
     this.#keepHistory();
-    if (stays && this.#emptyTries++ < 3) this.#scheduleRetry();
+    if ((stays && this.#emptyTries++ < 3) || this.#boundaryTries > 0) {
+      this.#boundaryTries = Math.max(0, this.#boundaryTries - 1);
+      this.#scheduleRetry();
+    }
   }
 
   /** Shows the messages the agent has not taken under what was read. */
   #showUnsent(conversation: Conversation) {
-    for (const { id, text, images, state, error } of this.#outbox.unsent) {
+    for (const { id, text, images, state, error, at } of this.#outbox.unsent) {
       const known = conversation.messages[id];
       if (known !== undefined) {
         // Let go of in an event that does not repeat its words.
         if (known.text === "" && known.images.length === 0) Object.assign(known, { text, images });
+        if (at !== undefined && !known.placed) known.at = at;
         continue;
       }
       if (state === "dropped") {
-        conversation.apply({ type: "message", message: id, state, error, text, images });
+        conversation.apply({ type: "message", message: id, state, error, text, images }, at);
         continue;
       }
       conversation.sending(id, text, images);
+      if (at !== undefined) conversation.messages[id].at = at;
       if (state === "failed") conversation.sendFailed(id, error ?? "");
       if (state === "held") conversation.messages[id].state = "sent";
       if (state === "waiting") conversation.messages[id].state = "queued";
@@ -757,7 +799,9 @@ export class Talk {
       (message) => message.placed && message.text.trim() === text.trim(),
     ).length;
     this.conversation.sending(id, text, images);
-    await this.#outbox.send(this.#phone, id, text, images, alike);
+    const sending = this.#outbox.send(this.#phone, id, text, images, alike);
+    this.#showUnsent(this.conversation);
+    await sending;
   }
 
   /** Puts a message that was not sent, or not answered, back into the
