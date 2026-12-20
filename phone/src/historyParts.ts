@@ -6,9 +6,10 @@ export type ReadHistory = IntegratedHistory & {
   part?: { cursor?: string; anchors?: (string | null)[]; keys?: string[]; edges?: boolean[]; ids: string[]; before: boolean; after: boolean; missing: boolean; shortened: boolean };
 };
 
-/** Joins only answers from the same cursor chain. A missing cursor replaces it. */
+/** Joins only answers from the same cursor chain. A missing cursor replaces it,
+    and so does what follows an empty read, which says nothing of what stands before. */
 export function joinHistory(kept: ReadHistory | null, read: ReadHistory, direction: "before" | "after"): ReadHistory {
-  if (!kept?.part || !read.part || read.part.missing) return read;
+  if (!kept?.part || !read.part || read.part.missing || (direction === "after" && kept.part.ids.length === 0)) return read;
   if (direction === "before") {
     const known = new Set(read.part.keys ?? read.part.ids);
     const keep = kept.part.ids.map((_, at) => at).filter((at) => !known.has(kept.part!.keys?.[at] ?? kept.part!.ids[at]));

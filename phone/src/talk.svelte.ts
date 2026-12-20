@@ -146,7 +146,11 @@ export class Talk {
       this.#history = joinHistory(kept, read, "before");
       const of: HistoryOf = { agent: "claude-code", project: this.machine, session: this.token };
       beforeLay?.();
-      this.conversation.lay({ items: this.#history.items.map((item) => withImagesOf(item, of)), cut: this.#history.cut }, null);
+      // The thread tells messages, replies and calls it has from new ones
+      // by their names. These have none, and stand there already.
+      const known = new Set(kept.items);
+      const unnamed = ["plan", "compacted", "notice", "goal", "reviewStarted", "reviewed"];
+      this.conversation.lay({ items: this.#history.items.filter((item) => !known.has(item) || !unnamed.includes(item.event.type)).map((item) => withImagesOf(item, of)), cut: this.#history.cut }, null);
       this.hasEarlier = read.part.before;
       this.#keepHistory();
     } catch (error) {
