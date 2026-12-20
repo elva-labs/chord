@@ -3091,6 +3091,8 @@ async function startFresh(
   handle: string,
   afterLimit: number | null,
 ): Promise<boolean> {
+  if (row.workflow === null && row.profile === null)
+    row.model ??= ranOn(id, row.agent)?.model ?? wentOn(key)?.model ?? null;
   row.title ??= knownName({ ...row, resumedFrom: id });
   row.resumedFrom = id;
   link.conversation.wentOn = true;

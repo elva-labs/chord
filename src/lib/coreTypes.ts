@@ -3119,6 +3119,7 @@ export interface GoingOnOptions {
     briefing then holds the notes alone; a core that does not say is taken
     as finding it. */
 export interface GoingOn {
+  model?: string;
   context: number | null;
   idle: number | null;
   goesOn: boolean;
@@ -4045,7 +4046,7 @@ export interface SessionContinuation {
 }
 
 export interface SessionStoreData {
-  desktop?: { rows: unknown; waiting: unknown };
+  desktop?: { rows: unknown; waiting: unknown; models?: unknown };
   continuations?: Record<string, SessionContinuation>;
   sessionLogins?: Record<string, SessionLogin>;
   version?: number;

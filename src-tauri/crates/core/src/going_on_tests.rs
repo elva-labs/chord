@@ -124,6 +124,24 @@ fn a_request_that_does_not_say_when_it_was_is_no_standing() {
 }
 
 #[test]
+fn fresh_start_uses_the_last_real_main_conversation_model() {
+    let home = Scratch::new("going-on-model");
+    let path = transcript(
+        &home,
+        &[
+            assistant("Answer", 400_000, true),
+            json!({"type":"assistant","message":{"model":"claude-opus"}}).to_string(),
+            json!({"type":"assistant","isSidechain":true,"message":{"model":"claude-other"}})
+                .to_string(),
+            json!({"type":"assistant","message":{"model":"<synthetic>"}}).to_string(),
+        ],
+    );
+    let going = judge(&path, |_| None, AT + HOUR, None);
+    assert!(going.goes_on);
+    assert_eq!(going.model.as_deref(), Some("claude-opus"));
+}
+
+#[test]
 fn the_standing_is_read_from_the_last_request_and_its_cache() {
     let home = Scratch::new("going-on-standing");
     let path = transcript(

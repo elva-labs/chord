@@ -2201,6 +2201,7 @@ export function identified(
   if (session === undefined) return;
   earlierIdChanged(session.key, session.id, sessionId);
   session.id = sessionId;
+  keepRanOn(session, sessionId, ranOn(sessionId, session.agent)?.effort ?? null);
   keepToken(session);
   identifiedZoom(session.key, sessionId);
   adopt(session.project, sessionId);
@@ -2913,6 +2914,7 @@ export function reopened(
   /** It ran its own way, whatever its agent's setting says. */
   ownWay = false,
 ): Session {
+  if (model === null && id !== null) model = ranOn(id, agent)?.model ?? null;
   const live = added(
     row(project, id, agent, startIn, null, model, account, "dormant", workflow, kind, running),
   );

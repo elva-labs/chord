@@ -1,3 +1,4 @@
+import { modelRecords, restoreModels } from "$lib/sessionModels";
 import { hiddenConversations } from "$lib/goingOn.svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { core, type HarnessId, type SessionFork } from "$lib/core";
@@ -353,6 +354,7 @@ export async function restoreDesktop() {
   if (!stored.stored || stored.unreadable) return;
   restoredDesktop = stored.data.desktop;
   if (restoredDesktop) {
+    restoreModels(restoredDesktop.models);
     loadWaiting(restoredDesktop);
     checkWaitingStore(stored.data);
   }
@@ -408,7 +410,7 @@ function write(open: Open[], active: string | null, { version, run }: Writer) {
     ...(version === null ? {} : { version }),
     ...(run === null ? {} : { run }),
   };
-  saveDesktop?.({ rows, waiting: waitingRecord() });
+  saveDesktop?.({ rows, waiting: waitingRecord(), models: modelRecords() });
   try {
     localStorage.setItem(KEY, JSON.stringify(rows));
   } catch {

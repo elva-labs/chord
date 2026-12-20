@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { keepRun, keepRunSettings, ranOn, resetModels } from "$lib/sessionModels";
+import { modelRecords, restoreModels, keepRun, keepRunSettings, ranOn, resetModels } from "$lib/sessionModels";
 
 beforeEach(() => {
   localStorage.clear();
@@ -7,6 +7,18 @@ beforeEach(() => {
 });
 
 describe("what a conversation ran on", () => {
+  it("keeps a listed conversation past 500 later records and loss of the window mirror", () => {
+    keepRun("first", "claude-code", "opus", "high");
+    for (let i = 0; i < 501; i++) keepRun(String(i), "claude-code", "other", null);
+    resetModels();
+    expect(ranOn("first", "claude-code")?.model).toBe("opus");
+    const saved = modelRecords();
+    localStorage.clear();
+    resetModels();
+    restoreModels(saved);
+    expect(ranOn("first", "claude-code")).toMatchObject({ model: "opus", effort: "high" });
+  });
+
   it("keeps the agent's own settings beside the model and effort, each change leaving the other", () => {
     keepRun("c-1", "codex", "gpt-5-codex", "high");
     keepRunSettings("c-1", "codex", { speed: "priority" });

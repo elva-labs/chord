@@ -4,17 +4,19 @@
  * chosen for it, by the conversation's id, so
  * that one taken up again on a row of its own, resumed whole or gone on
  * from its notes, after a restart too, runs on them again unless what
- * takes it up names another. A run on the agent's own default model keeps
- * no model, and one taken up again runs on the default again.
- *
- * A record is its harness's, and is never taken for a run on another. The
- * newest few hundred are kept.
+ * takes it up names another. A record is its harness's and stays available
+ * however many other conversations run.
  */
 
+import { createSubscriber } from "svelte/reactivity";
 import type { AgentValues, HarnessId } from "$lib/core";
 
 const KEY = "chord.models";
-const MOST = 500;
+let changed: (() => void) | undefined;
+const track = createSubscriber((update) => {
+  changed = update;
+  return () => { changed = undefined; };
+});
 
 export interface RanOn {
   model: string | null;
@@ -41,12 +43,19 @@ function valuesOf(value: unknown): AgentValues {
   );
 }
 
-function read(): Map<string, Kept> {
+/** The core snapshot takes precedence over the window mirror at startup. */
+export function restoreModels(records: unknown) {
+  if (!Array.isArray(records)) return;
+  kept = null;
+  read(records);
+  write();
+}
+
+function read(records?: unknown[]): Map<string, Kept> {
   if (kept !== null) return kept;
   kept = new Map();
   try {
-    const raw = localStorage.getItem(KEY);
-    const stored: unknown = raw === null ? null : JSON.parse(raw);
+    const stored: unknown = records ?? JSON.parse(localStorage.getItem(KEY) ?? "null");
     if (Array.isArray(stored))
       for (const entry of stored) {
         if (!Array.isArray(entry) || typeof entry[0] !== "string" || typeof entry[1] !== "string") continue;
@@ -54,28 +63,31 @@ function read(): Map<string, Kept> {
         kept.set(entry[0], { agent: entry[1], model: entry[2], effort: entry[3], agentSettings: valuesOf(entry[4]) });
       }
   } catch {
-    // None is kept, then: a conversation taken up again runs on its
-    // agent's defaults.
+    // A missing model can still be recovered from the transcript.
   }
   return kept;
 }
 
-function write(runs: Map<string, Kept>) {
+/** The first four fields also read in versions without agent settings. */
+export function modelRecords() {
+  track();
+  return recordsOfRuns();
+}
+
+function recordsOfRuns() {
+  return [...read()].map(([id, { agent, model, effort, agentSettings }]) =>
+    Object.keys(agentSettings).length === 0
+      ? [id, agent, model, effort]
+      : [id, agent, model, effort, agentSettings],
+  );
+}
+
+function write() {
+  changed?.();
   try {
-    // The agent's own settings go last, so a version that reads four
-    // fields reads the rest as before.
-    localStorage.setItem(
-      KEY,
-      JSON.stringify(
-        [...runs].map(([id, { agent, model, effort, agentSettings }]) =>
-          Object.keys(agentSettings).length === 0
-            ? [id, agent, model, effort]
-            : [id, agent, model, effort, agentSettings],
-        ),
-      ),
-    );
+    localStorage.setItem(KEY, JSON.stringify(recordsOfRuns()));
   } catch {
-    // Non-fatal: the models do not outlast the window.
+    // The local core still keeps the record.
   }
 }
 
@@ -112,12 +124,11 @@ function keep(id: string, next: Kept) {
     sameValues(was.agentSettings, next.agentSettings)
   )
     return;
-  // The newest last, so the oldest go first.
+  // Keep the newest last for versions that bound their window mirror.
   runs.delete(id);
   if (next.model !== null || next.effort !== null || Object.keys(next.agentSettings).length > 0)
     runs.set(id, { ...next, agentSettings: { ...next.agentSettings } });
-  while (runs.size > MOST) runs.delete(runs.keys().next().value!);
-  write(runs);
+  write();
 }
 
 function sameValues(a: AgentValues, b: AgentValues): boolean {

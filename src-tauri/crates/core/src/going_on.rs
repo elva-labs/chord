@@ -300,6 +300,9 @@ pub fn elsewhere_briefing(machine: &str, notes: &str) -> String {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct GoingOn {
+    /// Last model reported by the conversation itself, where available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub context: Option<u64>,
     /// Seconds since its last request.
     pub idle: Option<u64>,
@@ -314,6 +317,7 @@ pub struct GoingOn {
 /// A conversation taken up whole, as it is kept.
 pub fn whole() -> GoingOn {
     GoingOn {
+        model: None,
         context: None,
         idle: None,
         goes_on: false,
@@ -327,6 +331,7 @@ pub fn whole() -> GoingOn {
 /// with.
 pub fn missing(notes: impl FnOnce(Option<i64>) -> Option<String>) -> GoingOn {
     GoingOn {
+        model: None,
         context: None,
         idle: None,
         goes_on: false,
@@ -358,6 +363,7 @@ pub(crate) fn decided(
         briefing(notes.as_deref(), began.as_deref(), &said, Some(transcript))
     });
     GoingOn {
+        model: None,
         context: standing.map(|standing| standing.context),
         idle: standing.map(|standing| now.saturating_sub(standing.at) / 1000),
         goes_on,

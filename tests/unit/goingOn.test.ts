@@ -178,6 +178,15 @@ describe("core lineage", () => {
   });
 });
 
+it("takes a missing model from the transcript without overriding a choice", async () => {
+  answer = { ...COLD, model: "claude-opus" };
+  for (const model of [null, "chosen"]) {
+    const session = row({ model, workflow: null, profile: null });
+    expect(await takeUp(session)).toBeNull();
+    expect(session.model).toBe(model ?? "claude-opus");
+  }
+});
+
 describe("a started conversation taken up at its figure", () => {
   const WARM: GoingOn = { context: 310_000, idle: 60, goesOn: false, briefing: null };
 

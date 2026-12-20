@@ -399,9 +399,11 @@ same way; what an agent is told, and the model the start tool is given,
 stay ids. A Claude Code session's model is the one it was started on,
 when the app knows it. A conversation taken up again, resumed whole or
 gone on from its notes, runs on the model it last ran on and, in Chord,
-at the effort it last ran at, unless what takes it up names another; one
-that ran on its agent's own model, or follows a workflow, starts on what
-those name. A Codex session's is the one Codex says it runs on
+at the effort it last ran at, unless the new run specifies another.
+The local core keeps these choices without a count limit. When no choice
+is recorded, Chord uses the last model it can read from the Claude Code
+conversation before falling back to the agent's default. A workflow
+supplies its own model. A Codex session's is the one Codex says it runs on
 once it is up: the one chosen for it, or where none was, the one Codex's
 own configuration names, so a session on Codex's default names that model
 too while the composer still calls it the default. A row brought back
