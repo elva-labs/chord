@@ -3,6 +3,8 @@
 # request depends on the runner cloud's mirror, which can stop answering and
 # hold a step until it times out. Network timeouts and retries make a host
 # that goes silent fail within minutes and try a transient failure again.
+# Feeds other than Ubuntu's are set aside, so an outage of one cannot fail the
+# update.
 # Run it before the first apt-get update.
 set -euo pipefail
 
@@ -17,6 +19,17 @@ fi
 for file in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
   [ -f "$file" ] || continue
   sudo sed -i -E 's#https?://(azure|[a-z0-9-]+\.ec2)\.archive\.ubuntu\.com#https://archive.ubuntu.com#g' "$file"
+done
+
+# The runner image also lists package feeds of other vendors. Every package
+# these workflows install is Ubuntu's own, and one such feed refusing a request
+# fails the whole update, so those lists are set aside.
+for file in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+  [ -f "$file" ] || continue
+  if ! grep -qE 'ubuntu\.com|mirror\+file:' "$file"; then
+    echo "setting aside $file"
+    sudo mv "$file" "$file.disabled"
+  fi
 done
 
 # apt reads apt.conf.d in filename order and the last value wins. The runner
