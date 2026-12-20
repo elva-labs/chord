@@ -41,6 +41,7 @@ test("short trouble is silent and prolonged discovery shares one deadline across
   await expect(card).toHaveCount(0);
   await expect(row).toHaveCSS("opacity", "1");
   await setSessions(page, live);
+  await page.clock.fastForward(3000);
   await row.click();
   await expect(page.getByText("Both sides are capped")).toBeVisible();
   await setSessions(page, lost);

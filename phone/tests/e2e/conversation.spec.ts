@@ -1060,3 +1060,50 @@ test("retained live rows keep a foreground conversation usable through a short r
   await page.getByTestId("composer-field").fill("Keep writing while away");
   await expect(page.getByTestId("composer-field")).toHaveValue("Keep writing while away");
 });
+
+test("a session gone mid-turn stops showing work", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() });
+  await expect(page.getByTestId("now")).toBeVisible();
+  await setSessions(page, { ...list(), sessions: [] });
+  await page.clock.runFor(5000);
+  await expect(page.getByTestId("conversation-gone")).toBeVisible();
+  await expect(page.getByTestId("now")).toHaveCount(0);
+});
+
+const interrupted = () => list({ held: false, live: false }, { state: "looking", follows: "synced" });
+
+test("a message during grace waits without an away label and goes once", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
+  await expect(page.getByText("Both sides are capped")).toBeVisible();
+  await setSessions(page, interrupted());
+  await page.getByTestId("composer-field").fill("Wait for the connection");
+  await page.getByTestId("send").click();
+  await expect(page.getByTestId("message-waiting")).toContainText("Waiting to send");
+  const sends = async () => (await heard(page)).calls.filter(c => c.method === "integrated_send");
+  expect(await sends()).toHaveLength(0);
+  await setSessions(page, list());
+  await page.clock.runFor(2000);
+  await expect.poll(sends).toHaveLength(1);
+});
+
+for (const question of [false, true]) {
+  test(`a ${question ? "question" : "permission"} during grace waits for the same request and goes once`, async ({ page }) => {
+    const ask = question ? { type: "questionAsked" as const, request: "q", call: null, parent: null, questions: [{ question: "Which?", header: null, multiple: false, secret: false, other: true, options: [] }] } : ASKS_TO_RUN;
+    await openConversation(page, { snapshot: { ...relaySnapshot(), instance: "boot", state: "asking", requests: [ask] }, history: relayHistory() });
+    const button = page.getByTestId(question ? "question-send" : "choice-allow");
+    await expect(button).toBeVisible();
+    await page.clock.runFor(500);
+    await setSessions(page, interrupted());
+    if (question) await page.getByTestId("question-words").fill("Both");
+    await expect(button).toBeEnabled();
+    await button.click();
+    const calls = async () => (await heard(page)).calls.filter(c => c.method === (question ? "integrated_reply" : "integrated_answer"));
+    expect(await calls()).toHaveLength(0);
+    await setSessions(page, list());
+    await expect.poll(calls).toHaveLength(1);
+    await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
+    await tellAgain(page);
+    await page.clock.runFor(3000);
+    expect(await calls()).toHaveLength(1);
+  });
+}

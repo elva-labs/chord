@@ -6,14 +6,14 @@
   import PushedBar from '../pairing/PushedBar.svelte';
   import { phone } from '../phone';
   import manifest from "../../../package.json";
-  import { following } from "../sessions.svelte";
+  import { display, following } from "../sessions.svelte";
   import { theme } from '../../../src/lib/themePaint.svelte';
   import { addedDate, computersOf, computerSummary, profilePicture, settingsStore } from '../settings.svelte';
   import { covered } from '../route.svelte';
   const store = settingsStore(phone());
   const status = store.state;
   const self = $derived(status.data?.devices.find(d => d.current));
-  const computers = $derived(computersOf(status.data?.devices ?? [], following.list?.machines ?? []));
+  const computers = $derived(computersOf(status.data?.devices ?? [], display.list(following.list)?.machines ?? [], device => display.unknown(device)));
   const summary = $derived(computerSummary(computers));
   const picture = $derived(profilePicture(status.data?.picture ?? null));
   let dialog = $state<HTMLDivElement | null>(null);

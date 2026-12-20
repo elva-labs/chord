@@ -150,17 +150,23 @@ references to them unresolved.
 The sessions list and open conversation allow 12 seconds for each computer
 to reconnect. The phone keeps the last live rows and their colours during
 that time. A relay restart, a discovery reply and a failed attempt to open
-the computer all share that time. The same rule applies on return after
-three minutes in the background. Discovery asks again after 1, 3 and 7
-seconds. The interval also allows for a ten-second peer check, a one-second
-retry pause and a second for the reply.
+the computer all share that time. Returning to the foreground or unlocking
+the phone gives each interruption a fresh 12 seconds. A connection that
+returns shows live rows immediately. After three continuous seconds, the
+length of the first two retry pauses together, a new interruption gets
+its own 12 seconds. Discovery asks again after 1, 3 and 7 seconds. The
+interval also allows for a ten-second peer check, a one-second retry pause
+and a second for the reply.
 
 After 12 seconds the list dims the rows and offers Try now on the computer's
-card. A computer still being discovered or opened shows as Looking for.
-While the relay itself is unreachable, one line above the list replaces
-the individual cards. Removal, refusal, an incompatible version and an
-explicit sleep report take effect immediately. Each call needs an authorized
-live session throughout.
+card. “Looking for” means the computer has yet to answer discovery.
+“Connecting to” means the computer has answered and the phone is opening
+the connection or reading the first rows. While the relay itself is
+unreachable, one line above the list replaces the individual cards.
+Settings observes the same grace. During discovery with no rows to show,
+the list says “Loading sessions…”. Removal, refusal, an incompatible
+version and an explicit sleep report take effect immediately. Each call
+needs an authorized live session throughout.
 
 A foreground check waits at most 30 seconds altogether, including a queued
 upload. After the broker check is sent, only socket reads extend its three-second
@@ -312,7 +318,8 @@ A damaged cache is ignored and can be replaced by a live read.
 
 A missing session stays visible while its machine is away and for five
 seconds while the machine is followed. If it is still missing, the phone
-says it is gone, keeps its conversation readable and removes the composer.
+says it is gone, stops showing work in progress and keeps the conversation
+and composer available.
 Opening a conversation while its machine is disconnected waits for the
 connection and reads it automatically when it returns. A first read
 interrupted by disconnection also waits. Other first-read failures explain
@@ -372,10 +379,24 @@ is on another machine. A child whose starter is absent stands on its own,
 with the starter's name when known. Cyclic starter relationships leave all
 sessions reachable.
 
+## Answers during reconnection
+
+During the 12 seconds allowed for reconnection, the phone accepts a tap
+on a permission or question and keeps the answer in memory. An open
+conversation checks the computer's fresh list of requests before sending.
+An answer can go only to the same desktop process, run and unchanged
+request. Older desktops that cannot identify the process require a fresh
+answer. A settled request takes no further answer.
+
+Leaving the conversation keeps unsent answers until it opens again.
+Locking the phone or leaving the conversation clears secret answers.
+Signing out or removing the screen lock clears all answers.
+
 ## Outgoing messages
 
-A message written while its machine is away waits in the thread with
-“Goes when … is back” and can be taken back into the composer offline.
+During reconnection a queued message says “Waiting to send”. After the
+grace period it says “Goes when … is back”. The writer can take it back
+into the composer while offline.
 Messaging sessions keep their composer while history is unavailable or a
 session is missing from the list. Terminal sessions stay on the desktop.
 

@@ -101,9 +101,9 @@
             class:on={view.machine === machine.device}
             aria-pressed={view.machine === machine.device}
             data-testid="machine-chip"
-            data-state={machine.state}
+            data-state={display.unknown(machine.device) ? undefined : machine.state}
             onclick={() => showMachine(view.machine === machine.device ? null : machine.device)}
-            ><i class="cdot {chipDot(machine.state)}"></i>{machineName(machine)}</button
+            >{#if !display.unknown(machine.device)}<i class="cdot {chipDot(machine.state)}"></i>{/if}{machineName(machine)}</button
           >
         {/each}
       </div>
@@ -166,9 +166,13 @@
       {/if}
 
       {#if shown.needs.length === 0 && shown.projects.length === 0 && shown.inactive.length === 0}
-        <p class="empty" data-testid="sessions-empty">
-          {view.query.trim() !== "" ? "No session or project holds that." : "No sessions yet. Sessions you start on your machines show here."}
-        </p>
+        {#if list && display.reaching(list, view.machine)}
+          <p class="empty" data-testid="sessions-loading">Loading sessions…</p>
+        {:else if shown.relay === null}
+          <p class="empty" data-testid="sessions-empty">
+            {view.query.trim() !== "" ? "No session or project holds that." : "No sessions yet. Sessions you start on your machines show here."}
+          </p>
+        {/if}
       {/if}
     {/if}
   </div>

@@ -216,7 +216,8 @@ export function awayOf(machine: FollowedMachine, now: number): Away | null {
     tryNow: true,
     closable,
   });
-  if (machine.state === "looking" || machine.follows === "connecting") return card(`Looking for ${name}…`, false, false);
+  if (machine.follows === "connecting") return card(`Connecting to ${name}…`, false, false);
+  if (machine.state === "looking") return card(`Looking for ${name}…`, false, false);
   if (machine.state === "app_update")
     return card(`This app is too old for Chord on ${name}. Update it to see all of ${name}'s sessions here.`, false, false);
   if (machine.follows === "update")
@@ -261,14 +262,14 @@ export function relayLine(list: SessionsList): { text: string; tryNow: boolean }
     case "starting":
     case "connecting":
     case "signed_out":
-      return { text: "Reaching your machines. Showing sessions as last read.", tryNow: false };
+      return { text: "Reaching your machines.", tryNow: false };
     case "waiting":
-      return { text: "Can't reach your machines. Showing sessions as last read.", tryNow: true };
+      return { text: "Can't reach your machines.", tryNow: true };
     case "upgrade":
       return { text: "This app is too old to reach your machines. Update it to see all their sessions.", tryNow: false };
     default:
       return {
-        text: "Opening machines through your Chord account is off for now. Showing sessions as last read.",
+        text: "Opening machines through your Chord account is off for now.",
         tryNow: true,
       };
   }

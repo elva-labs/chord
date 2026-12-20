@@ -33,11 +33,11 @@ export function addedDate(seconds: number, now = Date.now()): string {
 }
 
 /** Only computers belong to Machines; phones keep their own account row. */
-export function computersOf(devices: AccountSettings['devices'], followed: import('./phone').FollowedMachine[]) {
+export function computersOf(devices: AccountSettings['devices'], followed: import('./phone').FollowedMachine[], unknown: (id: string) => boolean = () => false) {
   return devices.filter(d => ['macos', 'linux', 'windows'].includes(d.platform)).map(d => ({
     id: d.id,
     name: d.name ?? 'Unnamed machine',
-    state: followed.find(m => m.device === d.id)?.state ?? 'offline',
+    state: unknown(d.id) ? null : followed.find(m => m.device === d.id)?.state ?? 'offline',
   }));
 }
 
@@ -51,7 +51,7 @@ export function computerSummary(computers: ReturnType<typeof computersOf>): stri
     const label = state === 'update' || state === 'app_update' ? 'needs an update' : state;
     return [`${joined} ${label}`];
   });
-  return words.join(', ') || 'No computers';
+  return computers.length ? words.join(', ') : 'No computers';
 }
 
 /** The desktop draws the issuer's profile URL; the phone allows GitHub avatars. */

@@ -275,7 +275,7 @@ test("with the relay out of reach one line says so in place of each machine's", 
   list.relay = { state: "waiting", detail: "no network" };
   await open(page, list);
   await page.clock.fastForward(12000);
-  await expect(page.getByTestId("relay-line")).toHaveText(/Can't reach your machines\. Showing sessions as last read\./);
+  await expect(page.getByTestId("relay-line").locator("p")).toHaveText(/^Can't reach your machines\.$/);
   await expect(page.getByTestId("away-card")).toHaveCount(0);
   await page.getByTestId("relay-line").getByRole("button", { name: "Try now" }).click();
   await expect.poll(async () => (await heard(page)).tried).toBe(1);
@@ -443,10 +443,62 @@ test("an unheard computer is looking and then offline", async ({ page }) => {
   list.sessions = [];
   await open(page, list);
   await expect(page.getByTestId("away-card")).toHaveCount(0);
+  await expect(page.getByText(/No sessions yet/)).toHaveCount(0);
+  await expect(page.getByTestId("sessions-loading")).toBeVisible();
   await page.clock.fastForward(12000);
   await expect(page.getByText("Looking for studio…", { exact: true })).toBeVisible();
   list.machines[0].state = "offline";
   await setSessions(page, list);
   await expect(page.getByText("Studio is offline.", { exact: false })).toBeVisible();
   await expect(page.getByText("doesn't let other machines open it", { exact: false })).toHaveCount(0);
+});
+
+for (const resume of ["visibility", "unlock"]) {
+  test(`recovery restarts on ${resume} even after a minute away`, async ({ page }) => {
+    const list = mockupList();
+    list.machines = [machine(STUDIO, "studio")];
+    list.sessions = [session("one", "Live title")];
+    await open(page, list);
+    const visibility = (value: string) => page.evaluate(value => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, value);
+    if (resume === "visibility") await visibility("hidden");
+    await setSessions(page, { ...list, machines: [machine(STUDIO, "studio", { state: "offline", follows: "synced" })], relay: { state: "waiting" }, sessions: [] });
+    if (resume === "unlock") await tellGate(page, { state: "locked", ask: false });
+    await page.clock.fastForward(60000);
+    if (resume === "visibility") await visibility("visible");
+    else await tellGate(page, { state: "open", ask: false });
+    await expect(page.getByTestId("sessions")).toBeVisible();
+    await page.clock.fastForward(10000);
+    await expect(page.getByTestId("relay-line")).toHaveCount(0);
+    await expect(rowNamed(page, "Live title")).toHaveCSS("opacity", "1");
+    await page.clock.fastForward(2000);
+    await expect(page.getByTestId("relay-line").locator("p")).toHaveText("Can't reach your machines.");
+  });
+}
+
+test("cold discovery keeps nested rows and chips quiet", async ({ page }) => {
+  const list = mockupList();
+  list.machines = [machine(STUDIO, "studio", { state: "looking", follows: "synced" })];
+  list.sessions = [session("one", "Parent", { held: false }), session("two", "Nested", { starter: "one", held: false })];
+  await open(page, list);
+  await page.getByTestId("sub-sessions-fold").click();
+  await expect(rowNamed(page, "Nested")).toHaveCSS("opacity", "1");
+  await expect(page.getByTestId("machine-chip").locator(".away")).toHaveCount(0);
+  await page.clock.fastForward(12000);
+  await expect(rowNamed(page, "Nested")).toHaveCSS("opacity", "0.62");
+  await expect(page.getByTestId("machine-chip").locator(".away")).toBeVisible();
+});
+
+test("online opening says connecting only after grace", async ({ page }) => {
+  const list = mockupList();
+  list.sessions = [];
+  list.machines = [machine(STUDIO, "studio", { follows: "connecting" })];
+  await open(page, list);
+  await expect(page.getByTestId("away-card")).toHaveCount(0);
+  await expect(page.getByText(/No sessions yet/)).toHaveCount(0);
+  await page.clock.fastForward(12000);
+  await expect(page.getByTestId("away-card")).toContainText("Connecting to studio…");
+  await expect(page.getByTestId("away-try")).toBeVisible();
 });

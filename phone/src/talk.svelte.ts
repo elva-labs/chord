@@ -1,5 +1,5 @@
 import { joinHistory, type ReadHistory } from "./historyParts";
-import { accountPhone } from "./phone";
+import { accountPhone, connected } from "./phone";
 import { following } from "./sessions.svelte";
 /**
  * The conversation the phone shows: one session of one machine, built
@@ -36,6 +36,11 @@ import type { HistoryOf, IntegratedHistory, IntegratedImage, IntegratedRunsOn, I
 import { onceOpen } from "./gate.svelte";
 import { outboxOf, type Outbox } from "./outbox.svelte";
 import { ANOTHER_RUN, unsure, completed, NO_CONVERSATION, NOT_RUNNING, words, type ConversationItem, type ConversationMethod, type FollowedEvent, type Phone } from "./phone";
+
+/** Stream sequence and run id are separate from the request in a snapshot. */
+function content(asked: Request["asked"]) {
+  return JSON.stringify({ ...asked, id: undefined, seq: undefined });
+}
 
 async function evidence(params: Record<string, unknown>, reply: boolean, secrets: number[]): Promise<string> {
   const answers = Array.isArray(params.answers) ? params.answers.map((value, at) => secrets.includes(at) ? null : value) : null;
@@ -192,7 +197,7 @@ export class Talk {
       this.#retryDelay = 1000;
       for (const work of this.#deferred) work();
       this.#deferred.clear();
-      if (this.#retryPending) void this.#readAgain();
+      if (this.#retryPending || this.#outbox.waitingAnswers.size) void this.#readAgain();
       else void this.catchUp();
     }
   }
@@ -216,7 +221,7 @@ export class Talk {
   constructor(phone: Phone, machine: string, token: string) {
     this.#phone = accountPhone(phone);
     const list = following.list;
-    if (list !== null) this.#connected = list.relay.state === "connected" && list.machines.some((row) => row.device === machine && row.follows === "held");
+    if (list !== null) this.#connected = connected(list, machine);
     this.machine = machine;
     this.token = token;
     this.#outbox = outboxOf(machine, token);
@@ -270,24 +275,29 @@ export class Talk {
       stop();
       return;
     }
-    // A sessions event supersedes any unlock snapshot still in flight.
+    // A newer event wins over a snapshot requested during open or unlock.
     let revision = 0;
-    const gate = await this.#phone.onGate((view) => {
+    const refresh = async () => {
       const requested = ++revision;
+      const list = await this.#phone.sessions().catch(() => null);
+      if (this.#closed || revision !== requested || !list?.inAccount) return;
+      this.#activity(() => { this.#connected = connected(list, this.machine); });
+    };
+    const gate = await this.#phone.onGate((view) => {
+      revision++;
+      if (view.state !== "open") this.#forgetSecrets();
       this.#activity(() => { this.#unlocked = view.state === "open"; });
-      if (view.state === "open") void this.#phone.sessions().then((list) => this.#activity(() => {
-        if (requested !== revision || this.#closed) return;
-        this.#connected = list.relay.state === "connected" && list.machines.some((machine) => machine.device === this.machine && machine.follows === "held");
-      })).catch(() => {});
+      if (view.state === "open") void refresh();
     });
     const sessions = await this.#phone.onSessions((list) => this.#activity(() => {
       revision++;
-      this.#connected = list.relay.state === "connected" && list.machines.some((machine) => machine.device === this.machine && machine.follows === "held");
+      this.#connected = connected(list, this.machine);
     }));
     const visibility = () => { if (document.visibilityState === "hidden") this.#saveNow(); this.#activity(() => { this.#visible = document.visibilityState !== "hidden"; }); };
     document.addEventListener("visibilitychange", visibility);
     this.#stop = () => { stop(); gate(); sessions(); document.removeEventListener("visibilitychange", visibility); };
     if (this.#closed) { this.#stop(); return; }
+    await refresh();
     await this.#readAgain();
   }
 
@@ -306,6 +316,7 @@ export class Talk {
     if (this.#retryTimer !== null) clearTimeout(this.#retryTimer);
     if (this.#saveTimer !== null) clearTimeout(this.#saveTimer);
     this.#deferred.clear();
+    this.#forgetSecrets();
     this.#outbox.shown = null;
     this.#stop();
     for (const timer of this.#timers) clearTimeout(timer);
@@ -383,6 +394,7 @@ export class Talk {
     if (body.type === "turnEnded" && event.id === this.run) this.#stopping = null;
     if (body.type === "answered" && event.id === this.run) {
       const key = this.askKey(body.request);
+      this.#outbox.waitingAnswers.delete(key);
       const attempt = this.#answers.get(key);
       this.#answers.delete(key);
       if (attempt) void (async () => {
@@ -569,6 +581,7 @@ export class Talk {
     if (earlier.read !== null && !stays) { this.#history = earlier.read; this.#live = []; }
     this.hasEarlier = this.#history?.part?.before ?? false;
     this.conversation = fresh;
+    this.#releaseAnswers(snapshot);
     this.#earlierState();
     this.running = snapshot !== null;
     this.phase = "open";
@@ -732,19 +745,65 @@ export class Talk {
     this.#timers.add(timer);
   }
 
-  async #answer(request: string, method: ConversationMethod, params: Record<string, unknown>) {
+  #forgetSecrets() {
+    for (const [key, queued] of this.#outbox.waitingAnswers) {
+      if (!queued.secret) continue;
+      this.#outbox.waitingAnswers.delete(key);
+      this.conversation.answering(queued.request, false);
+      this.answerNotice = "The secret answer was cleared. Answer again.";
+    }
+  }
+
+  #releaseAnswers(snapshot: IntegratedSnapshot | null) {
+    if (!this.#active) return;
+    for (const [key, queued] of this.#outbox.waitingAnswers) {
+      const { request, method, params } = queued;
+      this.#outbox.waitingAnswers.delete(key);
+      const current = this.conversation.open.find(ask => ask.request === request);
+      if (!current) continue;
+      // Older daemons can reuse both run and request ids after a restart.
+      const confirmed = snapshot?.requests.find(ask => ask.request === request);
+      if (!this.instance || key !== this.askKey(request) || !confirmed ||
+          content(confirmed) !== queued.content || content(current.asked) !== queued.content) {
+        this.conversation.answering(request, false, "Couldn't verify the request. Answer again.");
+        continue;
+      }
+      void this.#answer(request, method, params);
+    }
+  }
+
+  async #answer(request: string, method: "integrated_answer" | "integrated_reply", params: Record<string, unknown>) {
     const run = this.run;
     const key = this.askKey(request);
-    if (this.#closed || run === null || !this.conversation.open.some((ask) => ask.request === request) || (this.#answers.has(key) && this.#answers.get(key)?.error === null)) return;
+    const asked = this.conversation.open.find(ask => ask.request === request)?.asked;
+    if (this.#closed || run === null || !asked || this.#outbox.waitingAnswers.has(key) || this.#answers.get(key)?.error === null) return;
+    const secret = asked.type === "questionAsked" && asked.questions.some(question => question.secret);
+    const wait = () => {
+      this.#outbox.waitingAnswers.set(key, { request, method, params, content: content(asked), secret });
+      this.conversation.answering(request, true);
+    };
+    if (!this.#active) { wait(); return; }
     const answer = { run, state: "flight" as "flight" | "taken" | "unsure", error: null as string | null, evidence: null as string | null, reply: method === "integrated_reply", secrets: [] as number[] };
     this.#answers.set(key, answer);
     this.conversation.answering(request, true);
     const instance = this.instance;
     try {
-      const asked = this.conversation.open.find((ask) => ask.request === request)?.asked;
-      answer.secrets = asked?.type === "questionAsked" ? asked.questions.flatMap((question, at) => question.secret ? [at] : []) : [];
+      answer.secrets = asked.type === "questionAsked" ? asked.questions.flatMap((question, at) => question.secret ? [at] : []) : [];
       answer.evidence = await evidence(params, answer.reply, answer.secrets);
+      if (this.#answers.get(key) !== answer) return;
       if (this.#closed || this.run !== run || this.instance !== instance) { this.#answers.delete(key); return; }
+      const current = this.conversation.open.find(ask => ask.request === request);
+      if (!current || content(current.asked) !== content(asked)) {
+        this.#answers.delete(key);
+        if (current) this.conversation.answering(request, false, "Couldn't verify the request. Answer again.");
+        return;
+      }
+      if (!this.#active) {
+        this.#answers.delete(key);
+        if (!this.#unlocked && secret) this.conversation.answering(request, false);
+        else wait();
+        return;
+      }
       await this.#phone.conversationCall(this.machine, this.token, method, { ...params, request, run, instance });
       answer.state = "taken";
       answer.evidence = null;

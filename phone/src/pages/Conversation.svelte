@@ -59,7 +59,8 @@
   const place = $derived(machineName(where ?? display.previous(machine)));
   /** The machine tells this session over its connection. */
   const reachable = $derived(followed && session?.held === true);
-  const away = $derived(!followed && !display.pending(machine));
+  const restoring = $derived(display.pending(machine));
+  const away = $derived(!followed && !restoring);
   const terminal = $derived((session ?? kept)?.terminal === true);
 
   /** What the agent is called, and the product it is, by its harness. */
@@ -116,7 +117,7 @@
       else void talk?.takeBack(message).catch(() => {});
     },
     lineFor: (id: string) => outbox.unsent.some((message) => message.id === id && message.state === "waiting" && !message.heldBefore)
-      ? reachable ? "Waiting to send" : `Goes when ${place} is back`
+      ? reachable || restoring ? "Waiting to send" : `Goes when ${place} is back`
       : agentWaitLine,
     line: agentWaitLine,
     canSend: queued.length > 0 && !outbox.unsent.some((message) => message.state === "waiting"),
@@ -189,7 +190,7 @@
           sender={messageSender}
           autoEarlier
           {conversation}
-          stalled={away}
+          stalled={away || expired || !session?.held}
           root={session?.project ?? kept?.project ?? ""}
           intro={null}
           {agent}
@@ -211,7 +212,7 @@
         </div>
       {:else if asked !== null}
         <div class="dock" data-testid="conversation-ask">
-          {#key JSON.stringify([talk.instance, talk.run])}<RequestCard touch place={`In chord on ${place}.`} request={asked} {conversation} {agent} who={null} root={session?.project ?? kept?.project ?? ""} armed={settled && reachable && talk.run !== null} id="phone-ask" answers={unanswered}>{#snippet aside()}{#if conversation.open.length > 1}<span>{conversation.open.length - 1} more waiting</span>{/if}{/snippet}</RequestCard>{/key}
+          {#key JSON.stringify([talk.instance, talk.run])}<RequestCard touch place={`In chord on ${place}.`} request={asked} {conversation} {agent} who={null} root={session?.project ?? kept?.project ?? ""} armed={settled && (reachable || restoring) && talk.run !== null} id="phone-ask" answers={unanswered}>{#snippet aside()}{#if conversation.open.length > 1}<span>{conversation.open.length - 1} more waiting</span>{/if}{/snippet}</RequestCard>{/key}
 
         </div>
       {:else}

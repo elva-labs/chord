@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { installFakePhone, setAppearance, setPairing, tellGate } from './fake';
+import { installFakePhone, setAppearance, setPairing, setSessions, tellGate } from './fake';
 import { LAB, NUC, STUDIO, mockupList } from '../lists';
 
 for (const look of ['modern', 'terminal'] as const) {
@@ -83,4 +83,22 @@ test('account appearance follows cache events and survives locking', async ({ pa
   await expect(root).toHaveAttribute('data-palette', 'rose');
   await setPairing(page, { state: 'unpaired', ended: 'removed' });
   await expect(root).not.toHaveAttribute('data-palette');
+});
+
+test("settings shares the list's grace during rediscovery", async ({ page }) => {
+  await page.clock.install();
+  const list = mockupList();
+  await installFakePhone(page, { sessions: list, accountSettings: { name: "Sample", login: "sample", picture: null, devices: [
+    { id: STUDIO, name: "studio", current: false, added: 0, lastSeen: 0, addedBy: null, platform: "macos" },
+  ] } });
+  await page.goto("/");
+  await page.getByTestId("settings-button").click();
+  const machines = page.getByTestId("settings-machines");
+  await expect(machines).toContainText("studio online");
+  list.machines[0].state = "looking";
+  list.machines[0].follows = "synced";
+  await setSessions(page, list);
+  await expect(machines).toContainText("studio online");
+  await page.clock.fastForward(12000);
+  await expect(machines).toContainText("Looking for studio");
 });

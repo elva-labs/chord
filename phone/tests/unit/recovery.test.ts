@@ -46,6 +46,7 @@ test("resume, discovery and failed opens share a deadline without masking the li
   expect(display.pending(STUDIO)).toBe(false);
   expect(display.pending(LAB)).toBe(true);
   fake.setSessions(live);
+  vi.advanceTimersByTime(3000);
   fake.setSessions({ ...live, machines: [looking], sessions: [] });
   vi.advanceTimersByTime(11000);
   expect(shown().sessions).toEqual(live.sessions);
@@ -80,4 +81,49 @@ test("an unlock cannot be overwritten by the preceding lock's late list", async 
   expect(following.list).toEqual(live);
   expect(display.pending(STUDIO)).toBe(false);
   stop();
+});
+
+test("the first broker attempt fails and the next succeeds without changing the display", () => {
+  take(live);
+  for (const state of ["connecting", "waiting", "connecting"] as const) {
+    take({ ...live, relay: { state }, machines: [], sessions: [] });
+    vi.advanceTimersByTime(1000);
+    expect(shown()).toEqual(live);
+  }
+  take(live);
+  vi.advanceTimersByTime(12000);
+  expect(shown()).toEqual(live);
+  expect(display.pending(STUDIO)).toBe(false);
+});
+
+test("brief connections do not keep flapping quiet forever", () => {
+  take(live);
+  const lost = { ...live, machines: [looking], sessions: [] };
+  for (let i = 0; i < 3; i++) {
+    take(lost);
+    vi.advanceTimersByTime(2000);
+    take(live);
+    expect(shown()).toEqual(live);
+    vi.advanceTimersByTime(2000);
+  }
+  take(lost);
+  expect(shown().machines[0].state).toBe("looking");
+  take(live);
+  vi.advanceTimersByTime(3000);
+  take(lost);
+  expect(shown().machines[0].state).toBe("online");
+});
+
+test("returning restarts a pending interruption as well as an expired one", () => {
+  take(live);
+  const lost = { ...live, machines: [looking], sessions: [] };
+  take(lost);
+  for (const elapsed of [8000, 60000]) {
+    vi.advanceTimersByTime(elapsed);
+    display.resume();
+    vi.advanceTimersByTime(11999);
+    expect(shown().sessions).toEqual(live.sessions);
+    vi.advanceTimersByTime(1);
+    expect(shown().sessions).toEqual([]);
+  }
 });

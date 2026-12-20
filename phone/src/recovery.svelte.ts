@@ -5,13 +5,41 @@ import type { FollowedMachine, SessionsList } from "./phone";
 // probe and two seconds for the first retry and its reply.
 export const GRACE = 12_000;
 
-/** One continuous interruption. Repeated reports leave its deadline alone. */
+// A connection must outlast the first two retry pauses (one and two
+// seconds) before another loss starts a separate interruption.
+const STABLE = 3000;
+let foreground = $state(0);
+
 export class Grace {
-  pending = $state(true);
-  #timer = setTimeout(() => { this.pending = false; }, GRACE);
+  #elapsed = $state(false);
+  #timer: ReturnType<typeof setTimeout> | undefined;
+  #stable = $state<ReturnType<typeof setTimeout>>();
+
+  constructor() { this.restart(); }
+
+  get pending() { return !this.#elapsed && this.#stable === undefined; }
+
+  restart() {
+    clearTimeout(this.#timer);
+    this.#elapsed = false;
+    this.#timer = setTimeout(() => { this.#elapsed = true; }, GRACE);
+  }
+
+  recovered(finish: () => void) {
+    this.#stable ??= setTimeout(() => {
+      clearTimeout(this.#timer);
+      finish();
+    }, STABLE);
+  }
+
+  interrupted() {
+    clearTimeout(this.#stable);
+    this.#stable = undefined;
+  }
 
   cancel() {
     clearTimeout(this.#timer);
+    clearTimeout(this.#stable);
   }
 }
 
@@ -20,6 +48,7 @@ export function delayedNotice(current: () => boolean) {
   const active = $derived(current());
   let grace = $state<Grace>();
   $effect(() => {
+    void foreground;
     const next = active ? new Grace() : undefined;
     grace = next;
     return () => next?.cancel();
@@ -35,6 +64,12 @@ export class Display {
   #drops = new SvelteMap<string, Drop>();
   #relay = $state<Grace>();
 
+  resume() {
+    foreground++;
+    this.#relay?.restart();
+    for (const drop of this.#drops.values()) drop.grace.restart();
+  }
+
   clear() {
     for (const drop of this.#drops.values()) drop.grace.cancel();
     this.#drops.clear();
@@ -48,11 +83,10 @@ export class Display {
       this.clear();
       return;
     }
-    if (reconnecting) this.#relay ??= new Grace();
-    else {
-      this.#relay?.cancel();
-      this.#relay = undefined;
-    }
+    if (reconnecting) {
+      this.#relay ??= new Grace();
+      this.#relay.interrupted();
+    } else this.#relay?.recovered(() => { this.#relay = undefined; });
     const waiting = new Set<string>();
     for (const machine of list.machines) {
       if (machine.follows === "update" || !["looking", "offline", "online"].includes(machine.state)) continue;
@@ -69,17 +103,34 @@ export class Display {
       }
     }
     for (const [device, drop] of this.#drops) {
-      if (!waiting.has(device)) {
+      if (waiting.has(device)) continue;
+      if (list.machines.some(m => m.device === device && m.follows === "held")) {
+        drop.grace.recovered(() => this.#drops.delete(device));
+      } else {
         drop.grace.cancel();
         this.#drops.delete(device);
       }
     }
     for (const device of waiting) {
-      if (this.#drops.has(device)) continue;
+      const current = this.#drops.get(device);
       const previous = before?.machines.find(m => m.device === device && m.follows === "held");
+      const grace = current?.grace ?? new Grace();
+      grace.interrupted();
+      if (current && !previous) continue;
       const rows = previous && before ? before.sessions.filter(s => s.machine === device) : [];
-      this.#drops.set(device, { grace: new Grace(), previous, rows });
+      this.#drops.set(device, { grace, previous, rows });
     }
+  }
+
+  /** No status is known yet when discovery starts without saved rows. */
+  unknown(device: string) {
+    return this.pending(device) && !this.previous(device);
+  }
+
+  reaching(list: SessionsList, device: string | null) {
+    return this.#relay?.pending || list.machines.some(m =>
+      (device === null || m.device === device) &&
+      (this.pending(m.device) || m.state === "looking" || m.follows === "connecting"));
   }
 
   retained(device: string, token: string) {
