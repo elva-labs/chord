@@ -12,7 +12,7 @@ for (const mode of ["live", "parts", "copy"] as const) {
     await installFakePhone(page, {
       sessions: { inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "Studio", away ? { state: "offline", follows: "synced" } : {})], sessions: [session("relay", "Compacted conversation", away ? { held: false, live: false } : {})] },
       conversations: { relay: { history: mode === "live" ? relayDone() : history(), snapshot: relaySnapshot(false), partItems: mode === "parts" ? 8 : undefined } },
-      histories: away ? { [`${STUDIO}/relay`]: { ...relayDone(), live: [boundary] } } : undefined,
+      histories: away ? { [`${STUDIO}/relay`]: history() } : undefined,
     });
     await page.goto("/");
     await page.locator('[data-testid="session-row"][data-token="relay"]').click();
