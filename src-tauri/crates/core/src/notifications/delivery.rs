@@ -894,7 +894,7 @@ mod loop_tests {
     }
 
     #[test]
-    fn local_rotation_reseals_unsent_work_and_resolves_uncertain_creates() {
+    fn rotation_reseals_unsent_work_and_replaces_uncertain_creates() {
         let mut run = Loop::new(false);
         run.ready();
         let old = run.world.record().epoch_keys().unwrap().clone();
@@ -909,7 +909,8 @@ mod loop_tests {
         run.world
             .fake
             .answer(400, &serde_json::json!({"error":"bad_request"}))
-            .empty(204);
+            .empty(204)
+            .fail();
         run.step();
         let calls = run.world.fake.sent();
         let changed: CreateNotification = serde_json::from_value(calls[2].json()).unwrap();
@@ -933,6 +934,37 @@ mod loop_tests {
             Some("queued")
         );
         assert!(calls[3].path().ends_with(&format!("/{}/resolve", first.id)));
+        let replacement: CreateNotification = serde_json::from_value(calls[4].json()).unwrap();
+        assert_ne!(replacement.id, first.id);
+        assert!(open_notification(
+            &old,
+            &id(1),
+            &replacement.id,
+            &id(2),
+            replacement.sealed.as_slice()
+        )
+        .is_err());
+        assert_eq!(
+            open_notification(
+                &keys,
+                &id(1),
+                &replacement.id,
+                &id(2),
+                replacement.sealed.as_slice()
+            )
+            .unwrap(),
+            open_notification(&old, &id(1), &first.id, &id(2), first.sealed.as_slice()).unwrap()
+        );
+        run.host.resolve("token", Some("uncertain")).unwrap();
+        run.world.fake.empty(204);
+        run.step();
+        assert!(run
+            .world
+            .fake
+            .last()
+            .path()
+            .ends_with(&format!("/{}/resolve", replacement.id)));
+        assert_eq!(count(&run.host), 0);
     }
 
     #[test]

@@ -530,7 +530,9 @@ expires after a day.
 
 When the host receives a new key, it seals unsent events again under that
 key before sending them. A create already attempted may have reached the
-service. The host resolves its id instead of sending the old envelope again.
+service. The host queues a resolve for the old id. For a wait still unseen
+and unanswered, it queues the event under a new id and key in the same
+transaction. The original retry and expiry deadlines still apply.
 Signing out or changing accounts clears the host's queue.
 
 Seeing a turn or request clears its notice. An answer, withdrawal or turn

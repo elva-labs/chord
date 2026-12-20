@@ -21,6 +21,12 @@ pub(crate) trait Sender {
 const HOUR: i64 = 3_600_000;
 const LIFE: i64 = NOTIFICATION_SECONDS as i64 * 1000;
 
+pub(super) fn new_id() -> Result<Id> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    Ok(Id::from(bytes))
+}
+
 pub(super) fn enqueue(
     tx: &Transaction,
     account: Id,
@@ -84,9 +90,9 @@ fn reserve(
         WHERE host=? AND operation='create' AND created+?<=?",
         params![host.to_string(), HOUR, now],
     )?;
-    let Some((seq, id, mut op, mut sealed, tries)) = tx
+    let Some((seq, id, mut op, mut sealed, tries, created)) = tx
         .query_row(
-            "SELECT seq,id,operation,sealed,tries FROM outbox
+            "SELECT seq,id,operation,sealed,tries,created FROM outbox
         WHERE host=? AND operation IS NOT NULL AND due<=? ORDER BY due,seq LIMIT 1",
             params![host.to_string(), now],
             |row| {
@@ -96,6 +102,7 @@ fn reserve(
                     row.get::<_, String>(2)?,
                     row.get::<_, Option<Vec<u8>>>(3)?,
                     row.get::<_, u32>(4)?,
+                    row.get::<_, i64>(5)?,
                 ))
             },
         )
@@ -108,20 +115,43 @@ fn reserve(
     if let (Some(keys), Some(bytes)) = (keys, sealed.as_ref()) {
         use crate::account_crypto::envelope::{epoch_of, open_notification};
         if epoch_of(bytes).ok() != Some(keys.latest().epoch()) {
-            let fresh = (tries == 0)
-                .then(|| {
-                    let body = open_notification(keys, &account, &id, &host, bytes).ok()?;
-                    seal_notification(keys, &account, &id, &body).ok()
-                })
-                .flatten();
-            if fresh.is_none() {
-                op = "resolve".into()
+            let body = open_notification(keys, &account, &id, &host, bytes).ok();
+            if tries > 0 || body.is_none() {
+                op = "resolve".into();
+                sealed = None;
+                tx.execute(
+                    "UPDATE outbox SET operation='resolve',sealed=NULL WHERE seq=?",
+                    [seq],
+                )?;
             }
-            tx.execute(
-                "UPDATE outbox SET operation=?,sealed=? WHERE seq=?",
-                params![op, fresh, seq],
-            )?;
-            sealed = fresh;
+            if let Some(body) = body {
+                let target = if tries == 0 { id } else { new_id()? };
+                let bytes = seal_notification(keys, &account, &target, &body)
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?;
+                if tries == 0 {
+                    tx.execute(
+                        "UPDATE outbox SET sealed=? WHERE seq=?",
+                        params![bytes, seq],
+                    )?;
+                    sealed = Some(bytes);
+                } else if tx.execute(
+                    "UPDATE waits SET event=? WHERE event=? AND seen=0",
+                    params![target.to_string(), id.to_string()],
+                )? == 1
+                {
+                    // The replacement shares the original wait's retry and expiry deadlines.
+                    enqueue(
+                        tx,
+                        account,
+                        &CreateNotification {
+                            id: target,
+                            sealed: Bytes(bytes),
+                        },
+                        host,
+                        created,
+                    )?;
+                }
+            }
         }
     }
     let message = match (op.as_str(), sealed) {
@@ -185,4 +215,69 @@ impl Host {
         }
         Ok(())
     }
+}
+
+#[test]
+fn rotation_replacement_rolls_back_together_and_survives_restart_before_send() {
+    use super::tests::{ask, configure, count};
+    let home = crate::scratch::Scratch::new("outbox-rotation");
+    let mut host = Host::new(home.path(), false).unwrap();
+    let now = 1_764_316_800_000;
+    Arc::get_mut(&mut host).unwrap().clock = Box::new(move || now as u64);
+    configure(&host);
+    let account = host.account.lock().unwrap().clone().unwrap();
+    let keys = account.keys.next();
+    host.wait(ask("one")).unwrap();
+    let take = |host: &Host, at, keys: &EpochKeys| {
+        host.transaction(|tx| reserve(tx, account.account, account.host, at, Some(keys)))
+    };
+    let Operation::Create(first) = take(&host, now, &account.keys).unwrap().unwrap().message else {
+        panic!()
+    };
+    host.db.lock().unwrap().execute_batch(
+        "CREATE TEMP TRIGGER full BEFORE INSERT ON outbox BEGIN SELECT RAISE(ABORT,'full'); END;",
+    ).unwrap();
+    assert!(take(&host, now + 1000, &keys).is_err());
+    assert_eq!(count(&host), 1);
+    host.db
+        .lock()
+        .unwrap()
+        .execute_batch("DROP TRIGGER full")
+        .unwrap();
+    let retry = take(&host, now + 1000, &keys).unwrap().unwrap();
+    assert!(matches!(retry.message, Operation::Resolve(id) if id == first.id));
+    assert_eq!(count(&host), 2);
+    drop(host);
+
+    let mut host = Host::new(home.path(), false).unwrap();
+    Arc::get_mut(&mut host).unwrap().clock = Box::new(move || (now + 4000) as u64);
+    let Operation::Create(new) = take(&host, now + 1000, &keys).unwrap().unwrap().message else {
+        panic!()
+    };
+    assert_ne!(first.id, new.id);
+    let created: i64 = host
+        .db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT created FROM waits JOIN outbox ON event=id WHERE request='one' AND id=?",
+            [new.id.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(created, now);
+    host.seen("token", None, &["one".into()]).unwrap();
+    let resolved = Mutex::new(Vec::new());
+    host.drain(account.account, account.host, &|op| {
+        let Operation::Resolve(id) = op else {
+            panic!("expected a resolve")
+        };
+        resolved.lock().unwrap().push(id);
+        Answer::Ok
+    })
+    .unwrap();
+    let ids = resolved.into_inner().unwrap();
+    assert_eq!(ids.len(), 2);
+    assert!(ids.contains(&first.id) && ids.contains(&new.id));
+    assert_eq!(count(&host), 0);
 }

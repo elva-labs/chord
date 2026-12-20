@@ -272,9 +272,7 @@ impl Host {
             created: 0,
             expires: 0,
         };
-        let mut bytes = [0; 16];
-        getrandom::fill(&mut bytes).map_err(|_| rusqlite::Error::InvalidQuery)?;
-        let id = Id::from(bytes);
+        let id = outbox::new_id()?;
         let changed = tx.execute(
             "UPDATE waits SET event=? WHERE session=? AND request=? AND turn IS ? AND seen=0 AND event IS NULL",
             params![id.to_string(), content.session, content.request.as_deref().unwrap_or(""), content.turn.map(|t| t as i64)],
