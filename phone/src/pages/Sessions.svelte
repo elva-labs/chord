@@ -166,7 +166,7 @@
       {/if}
 
       {#if shown.needs.length === 0 && shown.projects.length === 0 && shown.inactive.length === 0}
-        {#if list && display.reaching(list, view.machine)}
+        {#if list && !view.query.trim() && display.reaching(list, view.machine)}
           <p class="empty" data-testid="sessions-loading">Loading sessions…</p>
         {:else if shown.relay === null}
           <p class="empty" data-testid="sessions-empty">

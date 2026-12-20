@@ -56,7 +56,7 @@ export function delayedNotice(current: () => boolean) {
   return () => active && grace?.pending === false;
 }
 
-type Drop = { grace: Grace; previous?: FollowedMachine; rows: SessionsList["sessions"] };
+type Drop = { grace: Grace; since: number; previous?: FollowedMachine; rows: SessionsList["sessions"] };
 
 /** Only the list's rendering uses retained rows. Calls, retries and the
  * outbox always see the current follow. */
@@ -64,13 +64,33 @@ export class Display {
   #drops = new SvelteMap<string, Drop>();
   #relay = $state<Grace>();
 
+  #left?: { held: Set<string>; offline: Set<string> };
+  #discovered = false;
+
+  leave(list: SessionsList | null) {
+    if (!list || this.#left) return;
+    const held = new Set<string>();
+    const offline = new Set<string>();
+    for (const m of list.machines) {
+      if (list.relay.state === "connected" && m.follows === "held") held.add(m.device);
+      if (m.state === "offline" && !this.pending(m.device)) offline.add(m.device);
+    }
+    this.#left = { held, offline };
+  }
+
   resume() {
     foreground++;
     this.#relay?.restart();
-    for (const drop of this.#drops.values()) drop.grace.restart();
+    for (const [device, drop] of this.#drops) {
+      if (!drop.previous || this.#left?.offline.has(device)) continue;
+      if (this.#left?.held.has(device) || Date.now() - drop.since < 180_000) drop.grace.restart();
+    }
+    this.#left = undefined;
   }
 
   clear() {
+    this.#left = undefined;
+    this.#discovered = false;
     for (const drop of this.#drops.values()) drop.grace.cancel();
     this.#drops.clear();
     this.#relay?.cancel();
@@ -83,6 +103,7 @@ export class Display {
       this.clear();
       return;
     }
+    if (!reconnecting) this.#discovered = true;
     if (reconnecting) {
       this.#relay ??= new Grace();
       this.#relay.interrupted();
@@ -113,12 +134,13 @@ export class Display {
     }
     for (const device of waiting) {
       const current = this.#drops.get(device);
-      const previous = before?.machines.find(m => m.device === device && m.follows === "held");
+      const previous = before?.relay.state === "connected"
+        ? before.machines.find(m => m.device === device && m.follows === "held") : undefined;
       const grace = current?.grace ?? new Grace();
       grace.interrupted();
       if (current && !previous) continue;
       const rows = previous && before ? before.sessions.filter(s => s.machine === device) : [];
-      this.#drops.set(device, { grace, previous, rows });
+      this.#drops.set(device, { grace, previous, rows, since: Date.now() });
     }
   }
 
@@ -128,9 +150,9 @@ export class Display {
   }
 
   reaching(list: SessionsList, device: string | null) {
-    return this.#relay?.pending || list.machines.some(m =>
+    return (!this.#discovered && this.#relay?.pending) || list.machines.some(m =>
       (device === null || m.device === device) &&
-      (this.pending(m.device) || m.state === "looking" || m.follows === "connecting"));
+      !this.previous(m.device) && (m.state === "looking" || m.follows === "connecting" || this.unknown(m.device)));
   }
 
   retained(device: string, token: string) {

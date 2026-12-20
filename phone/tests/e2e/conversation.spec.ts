@@ -609,21 +609,31 @@ for (const scheme of ["light", "dark"] as const) for (const large of [false, tru
     const scope = `${"dangerous-scope ".repeat(150)}LAST-SCOPE-WORDS`;
     await openConversation(page, { snapshot: { ...relaySnapshot(), requests: [{ ...ASKS_TO_RUN, choices: [{ choice: "allowSession", remembers: scope, message: false }, { choice: "deny", remembers: null, message: true }] }] }, history: relayHistory() }, { scheme });
     await moveInsets(page, { top: 24, right: 0, bottom: 24, left: 0, keyboard: 330 });
-    if (large) await twiceTheText(page, ".dock, .dock *");
     const reading = page.getByTestId("permission-reading");
     const allow = page.getByTestId("choice-allowSession");
     await expect(allow).toBeVisible();
-    const bounds = await reading.boundingBox();
-    expect(bounds!.height).toBeGreaterThan(70);
+    if (large) await twiceTheText(page, ".dock, .dock *");
+    await page.evaluate(() => document.fonts.ready);
     await reading.focus();
+    await reading.evaluate(element => {
+      element.addEventListener("scrollend", () => { element.dataset.scrolled = "yes"; }, { once: true });
+    });
     await page.keyboard.press("End");
-    await page.clock.runFor(500);
-    await expect.poll(() => reading.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
-    await expect.poll(async () => { const end = await page.getByTestId("choice-keeps").last().boundingBox(); return end!.y + end!.height; }).toBeLessThanOrEqual(bounds!.y + bounds!.height + 1);
+    await expect(reading).toHaveAttribute("data-scrolled", "yes");
+    const bottom = await reading.evaluate(element => {
+      const bounds = element.getBoundingClientRect();
+      const last = Array.from(element.querySelectorAll('[data-testid="choice-keeps"]')).at(-1)!;
+      return { height: bounds.height, overflow: last.getBoundingClientRect().bottom - bounds.bottom };
+    });
+    expect(bottom.height).toBeGreaterThan(70);
+    expect(bottom.overflow).toBeLessThanOrEqual(1);
     await shoot(page, `scope-${scheme}${large ? "-large" : ""}`);
-    await reading.evaluate((element) => { element.scrollTop = 0; });
-    const command = await page.getByTestId("permission-object").boundingBox();
-    expect(command!.y).toBeGreaterThanOrEqual(bounds!.y);
+    const offset = await reading.evaluate(element => {
+      element.scrollTo({ top: 0, behavior: "instant" });
+      const command = element.querySelector('[data-testid="permission-object"]')!;
+      return command.getBoundingClientRect().top - element.getBoundingClientRect().top;
+    });
+    expect(offset).toBeGreaterThanOrEqual(0);
     expect((await allow.boundingBox())!.y + (await allow.boundingBox())!.height).toBeLessThanOrEqual(585);
   });
 }
@@ -1087,7 +1097,7 @@ test("a message during grace waits without an away label and goes once", async (
 });
 
 for (const question of [false, true]) {
-  test(`a ${question ? "question" : "permission"} during grace waits for the same request and goes once`, async ({ page }) => {
+  test(`a ${question ? "question" : "permission"} during grace needs a fresh tap when connected`, async ({ page }) => {
     const ask = question ? { type: "questionAsked" as const, request: "q", call: null, parent: null, questions: [{ question: "Which?", header: null, multiple: false, secret: false, other: true, options: [] }] } : ASKS_TO_RUN;
     await openConversation(page, { snapshot: { ...relaySnapshot(), instance: "boot", state: "asking", requests: [ask] }, history: relayHistory() });
     const button = page.getByTestId(question ? "question-send" : "choice-allow");
@@ -1099,11 +1109,29 @@ for (const question of [false, true]) {
     await button.click();
     const calls = async () => (await heard(page)).calls.filter(c => c.method === (question ? "integrated_reply" : "integrated_answer"));
     expect(await calls()).toHaveLength(0);
+    const notice = page.getByTestId("dock-error");
+    await expect(notice).toHaveText("Not sent. studio is reconnecting. Answer again when it is back.");
+    await expect(button).toBeEnabled();
     await setSessions(page, list());
+    await expect(notice).toHaveCount(0);
+    await tellAgain(page);
+    await page.clock.runFor(500);
+    expect(await calls()).toHaveLength(0);
+    await button.click();
     await expect.poll(calls).toHaveLength(1);
     await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
-    await tellAgain(page);
-    await page.clock.runFor(3000);
-    expect(await calls()).toHaveLength(1);
   });
 }
+
+test("a replacement request clears the reconnecting notice", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await openConversation(page, { snapshot: { ...relaySnapshot(), requests: [ASKS_TO_RUN] }, history: relayHistory() });
+  const button = page.getByTestId("choice-allow");
+  await expect(button).toBeEnabled();
+  await setSessions(page, interrupted());
+  await button.click();
+  await expect(page.getByTestId("dock-error")).toHaveText("Not sent. studio is reconnecting.");
+  await tellEvent(page, { ...ASKS_TO_RUN, input: { command: "different" } });
+  await expect(page.getByTestId("permission-object")).toContainText("different");
+  await expect(page.getByTestId("dock-error")).toHaveCount(0);
+});

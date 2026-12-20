@@ -127,3 +127,37 @@ test("returning restarts a pending interruption as well as an expired one", () =
     expect(shown().sessions).toEqual([]);
   }
 });
+
+test("only first discovery loads an empty list", () => {
+  const empty = { ...live, sessions: [] };
+  const lost = { ...empty, machines: [looking] };
+  take(lost);
+  expect(display.reaching(shown(), null)).toBe(true);
+  take(empty);
+  take({ ...lost, machines: [], relay: { state: "waiting" } });
+  expect(display.reaching(shown(), null)).toBe(false);
+  take(lost);
+  expect(display.reaching(shown(), null)).toBe(false);
+});
+
+test("after a long absence only a machine held on leaving gets fresh grace", () => {
+  take(live);
+  const lost = { ...live, machines: [looking, live.machines[1]], sessions: [] };
+  take(lost);
+  display.leave(lost);
+  take({ ...lost, machines: [looking, machine(LAB, "Lab", { state: "offline", follows: "synced" })] });
+  vi.advanceTimersByTime(180_001);
+  display.resume();
+  expect(display.pending(STUDIO)).toBe(false);
+  expect(display.pending(LAB)).toBe(true);
+});
+
+test("an already reported offline machine stays offline even after a recent connection", () => {
+  take(live);
+  const offline = { ...live, machines: [machine(STUDIO, "Studio", { state: "offline", follows: "synced" })], sessions: [] };
+  take(offline);
+  vi.advanceTimersByTime(12_000);
+  display.leave(offline);
+  display.resume();
+  expect(shown()).toEqual(offline);
+});

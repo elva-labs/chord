@@ -107,10 +107,9 @@ not receive biometric data or the phone's PIN.
 
 When a phone follows an account, local account data includes device identity,
 tokens and encrypted copies of synced records. Records are opened in memory.
-Request answers are held in memory while the app is running. Drafts,
-untaken words and read conversation text are sealed in app-private storage
-excluded from backup. An independent random key lives in Android's
-Keystore-backed keychain. Conversation history uses a separate envelope
+Drafts, untaken words and read conversation text are sealed in app-private
+storage excluded from backup. An independent random key lives in
+Android's Keystore-backed keychain. Conversation history uses a separate envelope
 bound to the account and purpose, under the same key as outgoing words.
 Images are never saved there. The app deletes that key before clearing
 saved words and history when it leaves the account, is removed, or the
@@ -151,7 +150,9 @@ The sessions list and open conversation allow 12 seconds for each computer
 to reconnect. The phone keeps the last live rows and their colours during
 that time. A relay restart, a discovery reply and a failed attempt to open
 the computer all share that time. Returning to the foreground or unlocking
-the phone gives each interruption a fresh 12 seconds. A connection that
+the phone gives a computer a fresh 12 seconds when it was connected on
+leaving or within the past three minutes. A computer already shown as
+offline or asleep keeps its card and dimmed rows. A connection that
 returns shows live rows immediately. After three continuous seconds, the
 length of the first two retry pauses together, a new interruption gets
 its own 12 seconds. Discovery asks again after 1, 3 and 7 seconds. The
@@ -163,10 +164,11 @@ card. “Looking for” means the computer has yet to answer discovery.
 “Connecting to” means the computer has answered and the phone is opening
 the connection or reading the first rows. While the relay itself is
 unreachable, one line above the list replaces the individual cards.
-Settings observes the same grace. During discovery with no rows to show,
-the list says “Loading sessions…”. Removal, refusal, an incompatible
-version and an explicit sleep report take effect immediately. Each call
-needs an authorized live session throughout.
+Settings observes the same grace. “Loading sessions…” appears only
+during initial discovery with no rows and an empty search. A reconnect
+leaves an empty list or search result in place. Removal, refusal, an
+incompatible version and an explicit sleep report take effect immediately.
+Each call needs an authorized live session throughout.
 
 A foreground check waits at most 30 seconds altogether, including a queued
 upload. After the broker check is sent, only socket reads extend its three-second
@@ -291,8 +293,9 @@ After a gap or lost connection, the phone asks from the last history item
 it read. An item the desktop no longer knows replaces the thread with the
 tail, so rewinds and compaction do not leave obsolete turns on screen.
 The phone commits a read together with its snapshot and the events around
-it. A failed read leaves the thread, its cursor, outgoing message and
-pending answer in place. Absence proves a held message was not taken only when the phone read its
+it. A failed read preserves the thread, its cursor, the outgoing message
+and the delivery status of an answer in flight. Absence proves a held
+message was not taken only when the phone read its
 cursor before sending and has joined every item since it without a missing
 cursor or shortened content. Otherwise delivery needs more evidence;
 a shortened read without a current receipt asks the person to decide. Before declaring a message absent, the phone reads once more.
@@ -381,16 +384,14 @@ sessions reachable.
 
 ## Answers during reconnection
 
-During the 12 seconds allowed for reconnection, the phone accepts a tap
-on a permission or question and keeps the answer in memory. An open
-conversation checks the computer's fresh list of requests before sending.
-An answer can go only to the same desktop process, run and unchanged
-request. Older desktops that cannot identify the process require a fresh
-answer. A settled request takes no further answer.
-
-Leaving the conversation keeps unsent answers until it opens again.
-Locking the phone or leaving the conversation clears secret answers.
-Signing out or removing the screen lock clears all answers.
+Permission and question buttons stay usable during the 12 seconds allowed
+for reconnection. A tap without a live connection sends and queues nothing.
+The card says “Not sent. Studio is reconnecting. Answer again when it is
+back.” Narrow screens omit the last sentence. The notice clears when the
+connection returns or the request changes. The owner must tap again.
+Before sending, the phone checks that the same process, run and request
+are still current. Locking the phone or leaving
+the conversation clears secret drafts.
 
 ## Outgoing messages
 

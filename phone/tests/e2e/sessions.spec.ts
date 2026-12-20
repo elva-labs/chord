@@ -502,3 +502,44 @@ test("online opening says connecting only after grace", async ({ page }) => {
   await expect(page.getByTestId("away-card")).toContainText("Connecting to studio…");
   await expect(page.getByTestId("away-try")).toBeVisible();
 });
+
+test("an empty list and an empty search stay put through a drop", async ({ page }) => {
+  const list = mockupList();
+  list.sessions = [];
+  list.machines = [machine(STUDIO, "studio")];
+  await open(page, list);
+  const empty = page.getByTestId("sessions-empty");
+  await expect(empty).toContainText("No sessions yet");
+  await setSessions(page, { ...list, machines: [], relay: { state: "waiting" } });
+  await expect(empty).toContainText("No sessions yet");
+  await page.getByTestId("sessions-search").fill("missing");
+  await setSessions(page, { ...list, machines: [machine(STUDIO, "studio", { state: "looking", follows: "synced" })] });
+  await expect(empty).toHaveText("No session or project holds that.");
+  await expect(page.getByTestId("sessions-loading")).toHaveCount(0);
+});
+
+test("a search during first discovery shows its empty result", async ({ page }) => {
+  const list = mockupList();
+  list.sessions = [];
+  list.machines = [machine(STUDIO, "studio", { state: "looking", follows: "synced" })];
+  await open(page, list);
+  await expect(page.getByTestId("sessions-loading")).toBeVisible();
+  await page.getByTestId("sessions-search").fill("missing");
+  await expect(page.getByTestId("sessions-empty")).toHaveText("No session or project holds that.");
+});
+
+test("an offline card and dimmed row survive unlock", async ({ page }) => {
+  const list = mockupList();
+  list.machines = [machine(STUDIO, "studio")];
+  list.sessions = [session("one", "Saved")];
+  await open(page, list);
+  await setSessions(page, { ...list, machines: [machine(STUDIO, "studio", { state: "offline", follows: "synced" })], sessions: [session("one", "Saved", { held: false })] });
+  await page.clock.fastForward(12000);
+  const card = page.getByTestId("away-card");
+  await expect(card).toContainText("studio is offline");
+  await tellGate(page, { state: "locked", ask: false });
+  await expect(page.getByTestId("sessions")).toHaveCount(0);
+  await tellGate(page, { state: "open", ask: false });
+  await expect(card).toContainText("studio is offline");
+  await expect(rowNamed(page, "Saved")).toHaveCSS("opacity", "0.62");
+});

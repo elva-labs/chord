@@ -164,14 +164,6 @@ export interface Shown {
 export interface AskDelivery { run: string; state: "flight" | "taken" | "unsure"; error: string | null; evidence: string | null; reply: boolean; secrets: number[] }
 
 export class Outbox {
-  /** Unsent answers stay in memory until a fresh snapshot confirms the request. */
-  readonly waitingAnswers = new Map<string, {
-    request: string;
-    content: string;
-    method: "integrated_answer" | "integrated_reply";
-    params: Record<string, unknown>;
-    secret: boolean;
-  }>();
   readonly deliveries = new Map<string, AskDelivery>();
   readonly machine: string;
   readonly token: string;
@@ -661,7 +653,6 @@ export class Outbox {
     this.#doubts = [];
     this.#asks.clear();
     this.#withdrawals.clear();
-    this.waitingAnswers.clear();
     this.deliveries.clear();
     this.text = "";
     this.attachments.clear();

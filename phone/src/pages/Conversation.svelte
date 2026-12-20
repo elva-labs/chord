@@ -14,6 +14,7 @@
    * catches up once the screen is back.
    */
   import { setContext } from "svelte";
+  import { innerWidth } from "svelte/reactivity/window";
   import { HISTORY_IMAGE_POLICY, type HistoryImagePolicy } from "$lib/historyImages";
   import { SETTLE } from "$lib/components/AskChoices.svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
@@ -140,6 +141,9 @@
     const timer = setTimeout(() => { settled = true; }, SETTLE);
     return () => clearTimeout(timer);
   });
+  const reconnecting = $derived((innerWidth.current ?? 0) <= 360
+    ? `Not sent. ${place} is reconnecting.`
+    : `Not sent. ${place} is reconnecting. Answer again when it is back.`);
   const unanswered: RequestAnswers = {
     answer: (request, choice, words) => void talk?.answer(request, choice, words),
     openPage() {},
@@ -212,7 +216,7 @@
         </div>
       {:else if asked !== null}
         <div class="dock" data-testid="conversation-ask">
-          {#key JSON.stringify([talk.instance, talk.run])}<RequestCard touch place={`In chord on ${place}.`} request={asked} {conversation} {agent} who={null} root={session?.project ?? kept?.project ?? ""} armed={settled && (reachable || restoring) && talk.run !== null} id="phone-ask" answers={unanswered}>{#snippet aside()}{#if conversation.open.length > 1}<span>{conversation.open.length - 1} more waiting</span>{/if}{/snippet}</RequestCard>{/key}
+          {#key JSON.stringify([talk.instance, talk.run])}<RequestCard touch place={`In chord on ${place}.`} request={talk.reconnectingRequest === asked.asked ? { ...asked, error: reconnecting } : asked} {conversation} {agent} who={null} root={session?.project ?? kept?.project ?? ""} armed={settled && (reachable || restoring) && talk.run !== null} id="phone-ask" answers={unanswered}>{#snippet aside()}{#if conversation.open.length > 1}<span>{conversation.open.length - 1} more waiting</span>{/if}{/snippet}</RequestCard>{/key}
 
         </div>
       {:else}

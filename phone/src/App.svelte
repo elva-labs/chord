@@ -50,8 +50,10 @@
   // locked.
   $effect(() => {
     if (!open) return;
+    const leave = () => untrack(() => display.leave(following.list));
     const resume = () => {
       if (document.visibilityState === "visible") untrack(() => display.resume());
+      else leave();
     };
     resume();
     document.addEventListener("visibilitychange", resume);
@@ -64,6 +66,7 @@
       else stop = unfollow;
     });
     return () => {
+      leave();
       document.removeEventListener("visibilitychange", resume);
       controller.abort();
       stop();
