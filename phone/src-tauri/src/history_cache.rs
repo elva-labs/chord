@@ -586,25 +586,6 @@ mod tests {
     }
 
     #[test]
-    fn cost_of_a_save_of_one_conversation_beside_a_full_cache() {
-        let home = Scratch::new("review909b-save-cost");
-        let cache = cache(&home, 1);
-        for n in 0..8 {
-            cache.save("m".into(), n.to_string(), history(&"x".repeat(1_000_000)));
-            flush(&cache);
-        }
-        let time = std::time::Instant::now();
-        for n in 0..20 {
-            cache.save("m".into(), "0".into(), history(&n.to_string()));
-            flush(&cache);
-        }
-        eprintln!(
-            "20 saves: {:?}, {} bytes written each",
-            time.elapsed(),
-            fs::metadata(home.path().join(FILE)).unwrap().len()
-        );
-    }
-    #[test]
     fn unfinished_turn_is_trimmed_at_host_page_edges() {
         let mut history = json!({"items":[
             {"event":{"type":"text","text":"a".repeat(600_000)}},
