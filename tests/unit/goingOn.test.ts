@@ -63,6 +63,7 @@ const {
   tokensText,
   wentOn,
   wentOnFrom,
+  wentOnTo,
   wholeLineageOf,
   wholeOf,
 } = await import("$lib/goingOn.svelte");
@@ -324,6 +325,26 @@ describe("taking a conversation up again", () => {
     identified("row-1", "newer-id");
     expect(lineage()).toEqual({ "new-id": "old-id", "newer-id": "old-id" });
     expect(wentOnFrom("old-id")).toBe("newer-id");
+  });
+
+  it("redirects to the continuation made after restarting a fallback until the missing successor returns", async () => {
+    answer = COLD;
+    await takeUp(row());
+    identified("row-1", "missing");
+    answers.missing = { context: null, idle: null, goesOn: false, briefing: null, missing: true };
+    answer = WARM;
+    expect(await takeUp(row({ resumedFrom: "missing" }))).toBe("old-id");
+
+    resetGoingOn();
+    answer = COLD;
+    await takeUp(row());
+    identified("row-1", "current");
+    expect(wentOnFrom("old-id")).toBe("current");
+    expect(lineageOf("missing")).toEqual(["old-id", "missing"]);
+
+    takeListedTranscripts("/p", ["missing"]);
+    resetGoingOn();
+    expect(wentOnTo("old-id").sort()).toEqual(["current", "missing"]);
   });
 
   it("goes on fresh from the notes alone where nothing of the chain is stored, and keeps the chain", async () => {

@@ -53,6 +53,7 @@ export interface Went {
   sending?: string;
 }
 
+const SKIPPED_KEY = "chord.skippedSuccessors";
 const LINEAGE_KEY = "chord.wentOn";
 /** The conversations a going back started, by id, with the one each
     replaced. */
@@ -116,10 +117,12 @@ export function takeListedTranscripts(project: string, ids: string[], times: Rec
   load();
   for (const [id, at] of Object.entries(times)) modified.set(id, at);
   listedByProject.set(project, new Set(ids));
+  const before = skipped.size;
   for (const id of ids) {
     projects.set(id, project);
     skipped.delete(id);
   }
+  if (skipped.size !== before) saveSkipped();
 }
 const supported = new Set<string | null>();
 const persisted = new Map<string, SessionContinuation>();
@@ -193,6 +196,22 @@ function load() {
   read(LINEAGE_KEY, going.lineage);
   read(BACK_KEY, going.back);
   read(TOOK_KEY, going.took);
+  try {
+    const ids: unknown = JSON.parse(localStorage.getItem(SKIPPED_KEY) ?? "[]");
+    if (Array.isArray(ids)) {
+      for (const id of ids) if (typeof id === "string" && id !== "") skipped.add(id);
+    }
+  } catch {
+    // An unreadable list leaves all successors eligible.
+  }
+}
+
+function saveSkipped() {
+  try {
+    localStorage.setItem(SKIPPED_KEY, JSON.stringify([...skipped]));
+  } catch {
+    // The window still skips unavailable successors for this run.
+  }
 }
 
 /** Reads a record of ids by id into `into`. An unreadable one only means
@@ -533,6 +552,7 @@ async function takeUpStored(
       earlier = null;
     }
     for (const gone of dead) skipped.add(gone);
+    saveSkipped();
     movedOn(missing, id, session.key);
     if (!never || dead.length > 1) lost[session.key] = { id: missing, to: id, earlier: true, notes: false };
     // One that could not be judged is resumed whole.
