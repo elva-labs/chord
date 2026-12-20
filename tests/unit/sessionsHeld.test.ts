@@ -195,7 +195,7 @@ describe("read marks sent to the machine a session runs on", () => {
   it("accepts an explicit remote read after a restart and a row refresh", async () => {
     loadWaiting({ rows: { waiting: true }, waiting: { old: { unread: true, at: 1, turn: 100, note: null, notice: null } } });
     const row = create(B, "old");
-    row.activeAt = 100;
+    row.activeAt = null;
     row.changedAt = 110;
     const stopReads = await followReadMarks();
     const report = (seenTurn: number) => heldChanged({ host: "chord://box", gone: [],

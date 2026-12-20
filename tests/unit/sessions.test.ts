@@ -3665,14 +3665,15 @@ describe("following a workflow", () => {
   });
 
   it("drops records only for missing conversations after complete history", async () => {
-    const ids = ["gone", "here", "open"];
+    const ids = ["gone", "here", "open", "restoring"];
     create(P, "open");
     for (const id of ids) keepRun(id, "claude-code", "opus", null, P);
-    loadWaiting({ rows: { waiting: true }, waiting: Object.fromEntries(ids.map(id =>
+    loadWaiting({ rows: { waiting: true, open: [{ id: "restoring" }] }, waiting: Object.fromEntries(ids.map(id =>
       [id, { project: P, unread: true, at: 1, note: null, notice: null }])) });
     historyAnswer = [{ id: "here", title: "Listed", modified: 1, size: 100, cwd: null }];
     await loadHistory(P);
-    expect(ids.map(id => ranOn(id, "claude-code")?.model)).toEqual([undefined, "opus", "opus"]);
+    expect(ids.map(id => ranOn(id, "claude-code")?.model)).toEqual([undefined, "opus", "opus", "opus"]);
+    expect(waitingRecord().restoring).toBeDefined();
     expect(waitingRecord().gone).toBeUndefined();
     expect(waitingRecord().here).toBeDefined();
   });

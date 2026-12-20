@@ -1206,6 +1206,7 @@ function pruneKept(project: string) {
   const protectedIds = new Set([
     ...Object.values(sessions.history).flatMap(history => history.map(entry => entry.id)),
     ...sessions.all.map(row => row.resumedFrom),
+    ...restoringRows,
   ]);
   const expired = (id: string, owner?: string) =>
     !protectedIds.has(id) && gone(id, owner ?? sessions.tokens[id]?.project ?? sessions.workflows[id]?.project ?? null);
@@ -3172,6 +3173,8 @@ function added(session: Session): Session {
     yet, by the session's id: a project still on its way, or one that did
     not open again and whose session may still be resumed by hand. */
 const waitingBack = new Map<string, KeptWaiting>();
+// History can finish before the project has brought its saved rows back.
+const restoringRows = new Set<string>();
 
 /** Bumped when a mark changes, which the record follows. */
 const markEpoch = $state({ n: 0 });
@@ -3206,10 +3209,14 @@ function isKeptWaiting(value: unknown): value is KeptWaiting {
     than what that version did and is not taken. */
 export function loadWaiting(snapshot?: SessionStoreData["desktop"]) {
   waitingBack.clear();
+  restoringRows.clear();
   restoredWaiting.clear();
   try {
     const open: unknown = snapshot?.rows ?? JSON.parse(localStorage.getItem(OPEN_KEY) ?? "null");
     if (typeof open !== "object" || open === null || (open as Record<string, unknown>).waiting !== true) return;
+    const rows = (open as Record<string, unknown>).open;
+    if (Array.isArray(rows)) for (const row of rows)
+      if (typeof row?.id === "string") restoringRows.add(row.id);
     const stored: unknown = snapshot?.waiting ?? JSON.parse(localStorage.getItem(WAITING_KEY) ?? "null");
     if (typeof stored !== "object" || stored === null) return;
     const now = Date.now();
@@ -3229,6 +3236,7 @@ export function loadWaiting(snapshot?: SessionStoreData["desktop"]) {
     it: it is not news. */
 function backAsItWas(session: Session) {
   if (session.id === null) return;
+  restoringRows.delete(session.id);
   const kept = waitingBack.get(session.id);
   if (kept === undefined) return;
   waitingBack.delete(session.id);
@@ -3282,15 +3290,17 @@ export function checkRestoredWaiting(
 ) {
   const saved = restoredWaiting.get(session.key);
   if (unread || asking || waitingOn(session) !== null) return;
-  if (saved === undefined) return onRead(session);
-  // A change since restoration belongs to this run, not the saved mark.
-  if (session.changedAt !== saved.at && (turn === null || turn < lastActive(session))) return;
-  if (turn === null || turn < saved.turn) return;
+  if (saved === undefined) {
+    if (turn !== null && (turn < lastActive(session) || (marks.has(session.key) && turn === lastActive(session)))) return;
+    return onRead(session);
+  }
+  // Waking or renaming a row changes its display time without a new turn.
+  if (turn === null || turn < Math.max(saved.turn, knownActive(session) ?? 0)) return;
   // A manual mark was made after reading this turn. A read of the same
   // turn predates that choice; a later turn's read supersedes it.
   if (saved.manual && turn === saved.turn) return;
-  restoredWaiting.delete(session.key);
   onRead(session);
+  session.seenTurn = turn;
 }
 
 /** Whether a row is one that comes back after a restart: one whose
@@ -4656,9 +4666,10 @@ export function viewed(key: string) {
 /** The session is read: by a look, by Mark as read, or by the user
     writing to it. A mark on it ends, and so does its hold. */
 function read(session: Session) {
+  const saved = restoredWaiting.get(session.key);
   restoredWaiting.delete(session.key);
   if (session.unread) {
-    session.seenTurn = lastActive(session);
+    session.seenTurn = knownActive(session) ?? saved?.turn ?? session.changedAt;
     changed(session);
   }
   session.unread = false;
@@ -5055,6 +5066,7 @@ export function reset() {
   rested.clear();
   marks.clear();
   waitingBack.clear();
+  restoringRows.clear();
   restoredWaiting.clear();
   waitingVersions.clear();
   markedOnScreen = null;
