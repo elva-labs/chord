@@ -3256,14 +3256,18 @@ export function checkWaitingStore(data: SessionStoreData) {
 /** Compare the activity covered by a saved mark with the core's last turn.
     A read covering that turn supersedes the mark. An older read cannot
     clear a later unseen turn, and an unanswered question always waits. */
-export function checkRestoredWaiting(session: Session, turn: number | null, unread: boolean, asking: boolean,
+export function checkRestoredWaiting(
+  session: Session,
+  turn: number | null,
+  unread: boolean,
+  asking: boolean,
   onRead: (row: Session) => void = (row) => markRead(row.key),
 ) {
   const saved = restoredWaiting.get(session.key);
   if (unread || asking || waitingOn(session) !== null) return;
   if (saved === undefined) return onRead(session);
-  if (session.changedAt !== saved.at) return;
   // A change since restoration belongs to this run, not the saved mark.
+  if (session.changedAt !== saved.at) return;
   if (turn === null || turn < saved.turn) return;
   // A manual mark was made after reading this turn. A read of the same
   // turn predates that choice; a later turn's read supersedes it.
@@ -3358,6 +3362,9 @@ export function startAfter(key: string, decided: Promise<unknown>) {
 
 /** What each terminal row's last process was started with to say. */
 const startPrompts = new Map<string, string | null>();
+/** The first prompt hook can belong to Chord's launch prompt even when
+    the restored row is in front. */
+const launchPrompts = new Set<string>();
 
 /** What the terminal row's last process was started with to say, or null
     for nothing. */
@@ -3438,6 +3445,8 @@ export async function launch(
     // harness is started as it.
     const runsAs = switches.agents ? runsAsOn(key, session.id, session.agent) : null;
     startPrompts.set(key, prompt ?? null);
+    if (prompt) launchPrompts.add(key);
+    else launchPrompts.delete(key);
     const { ptyId, sessionId } = await core().spawn(
       {
         ...(back ? { bringBack: true } : {}),
@@ -3981,6 +3990,7 @@ export function close(key: string, keepShells = false, pruned = false) {
   endings.delete(key);
   bringingBack.delete(key);
   startPrompts.delete(key);
+  launchPrompts.delete(key);
   onStart.delete(key);
   // A lead's run is ended only once the core has its stop, since the core
   // keeps the run of a lead it still runs.
@@ -4846,7 +4856,7 @@ export function exact(
       // A prompt typed by the user, who is looking at the session, reads
       // it. One that comes from elsewhere, as a director's does, leaves a
       // mark the user made as it is.
-      if (isViewed(session)) read(session);
+      if (!launchPrompts.delete(session.key) && isViewed(session)) read(session);
       else if (marks.has(session.key)) newsOverMark(session);
       // A new turn: whatever line the last one left is stale.
       newTurnLine(session);
@@ -5011,6 +5021,7 @@ export function reset() {
   ambiguous.clear();
   takingUp.clear();
   pendingActivity.clear();
+  launchPrompts.clear();
   reopening.clear();
   quietly.clear();
   bringingBack.clear();

@@ -18,6 +18,8 @@ import {
   close,
   create,
   ended,
+  exact,
+  markUnread,
   forProject,
   identified,
   isLive,
@@ -195,7 +197,16 @@ describe("keeping the record", () => {
     expect(record().open.map((entry) => entry.id)).toEqual(["two"]);
   });
 
-  it("takes a session that ended off the record", () => {
+  it("keeps an unread row when its process ends", () => {
+    stop = reopen();
+    const row = live(A, "one");
+    markUnread(row.key);
+    ended({ id: "pty-one", code: 0, clean: true });
+    flushSync();
+    expect(record().open.map(entry => entry.id)).toEqual(["one"]);
+  });
+
+  it("takes a read session that ended off the record", () => {
     stop = reopen();
     live(A, "one");
     ended({ id: "pty-one", code: 0, clean: true });
@@ -1278,6 +1289,9 @@ describe("after the app restarts", () => {
     await decided();
     const [busy] = forProject(A);
     expect(busy.status).toBe("starting");
+    await launch(busy.key, 80, 24, () => {});
+    expect(spawned.at(-1)?.prompt).toContain(GO_ON);
+    exact("busy", "prompt");
     expect(busy.unread).toBe(true);
   });
 

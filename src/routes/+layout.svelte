@@ -24,7 +24,6 @@
   import "$lib/styles/background.css";
   import "$lib/styles/settings.css";
 
-  import { restoreDesktop } from "$lib/reopen.svelte";
   import { onMount } from "svelte";
   import { loadTheme } from "$lib/theme.svelte";
   import { loadKeys } from "$lib/keys.svelte";
@@ -41,7 +40,7 @@
   import { followSessionStore, followWaiting, loadRemembered } from "$lib/sessions.svelte";
   import { followGoals } from "$lib/goals.svelte";
   import { loadUsed } from "$lib/projects.svelte";
-  import { appEnding, reopen, settleWhen } from "$lib/reopen.svelte";
+  import { appEnding, reopen, restoreDesktop, settleWhen } from "$lib/reopen.svelte";
   import { core } from "$lib/core";
   import { followClients } from "$lib/clients.svelte";
   import { dirKnown } from "$lib/orchestratorFolder.svelte";
