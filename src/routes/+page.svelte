@@ -43,6 +43,7 @@
   import { toggleWrap } from "$lib/wrap.svelte";
   import {
     cancelled as conductCancelled,
+    receipt as conductReceipt,
     handedOver as conductHandedOver,
     conductor,
     handle as conductRequested,
@@ -304,6 +305,7 @@
     core()
       .onNameRequest((request) => nameRequested(request))
       .then((unlisten) => offs.push(unlisten));
+    core().onConductReceipt(conductReceipt).then((unlisten) => offs.push(unlisten));
     core()
       .onConductRequest((request) => {
         // Another computer on the machine carries it out, this window's

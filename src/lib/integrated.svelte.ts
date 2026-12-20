@@ -2365,6 +2365,7 @@ export interface Note {
   text: string;
   deliver: () => void;
   untold?: () => void;
+  lost?: () => void;
 }
 
 let noteFor: (key: string) => Note | null = () => null;
@@ -2582,6 +2583,7 @@ export function send(
         if (continued !== null) lineDelivered(token, id);
       },
       lost: () => {
+        note?.lost?.();
         tellFilesAgain(link, files);
         turned?.back();
         if (continued !== null) lineBack(token, id);

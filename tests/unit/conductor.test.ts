@@ -15,6 +15,7 @@ import {
   typeLine,
   CAP,
   cancelled,
+  receipt,
   ENTER_AFTER,
   ENTER_AFTER_MAX,
   PASTE_FROM,
@@ -202,6 +203,7 @@ const TAKEN: TakenWork = {
 };
 /** An answer the core will not leave, as for a prompt hook that stopped
     waiting. */
+let confirmation: Promise<void> | undefined;
 let answerRefused: string | null = null;
 /** A pty the core cannot write to, as one whose process has gone. */
 let writeFails: string | null = null;
@@ -245,6 +247,7 @@ vi.mock("$lib/core", () => ({
     ) {
       if (id === answerRefused) throw "the call stopped waiting for this answer";
       answers.push({ id, cwd, content, error });
+      if (confirmation !== undefined) await confirmation;
     },
     async worktreeAdd(project: string, name: string) {
       worktrees.push([project, name]);
@@ -483,6 +486,7 @@ beforeEach(() => {
   worktreeFails = null;
   takes.length = 0;
   takeFails = null;
+  confirmation = undefined;
   answerRefused = null;
   writeFails = null;
   standing = {};
@@ -3344,6 +3348,16 @@ describe("waking an idle starter", () => {
       expect(last().content).toContain("Nothing happened");
     });
 
+    it("keeps team news when a listing never reaches the lead", async () => {
+      await idleLead();
+      await teamHas("Developer", "Reviewer", "Designer");
+      const listing = call("sessions", {}, { session: "caller-1" });
+      answerRefused = listing.id;
+      await handle(listing);
+      await handle(call("wait", {}, { session: "caller-1" }));
+      expect(last().content).toBe(ADDED);
+    });
+
     it("hears it from the sessions tool, with no sessions started too", async () => {
       await idleLead();
       await teamHas("Developer", "Reviewer", "Designer");
@@ -4198,6 +4212,27 @@ describe("waiting", () => {
     expect(last().content).toContain("stopped working");
   });
 
+  it.each([
+    { route: "local", cwd: A, margin: 300 },
+    { route: "remote", cwd: "chord://box/project", margin: 10 * 60_000 },
+  ])("answers a held wait when a $route stop receipt expires", async ({ cwd, margin }) => {
+    const row = own(A, "pty-1", "sid-1");
+    row.working = true;
+    flushSync();
+    exact("sid-1", "permission");
+    flushSync();
+    const deadline = Date.now() + 1000;
+    await handle(call("sessions", { receipt: true, deadline }, { cwd }));
+    const next = call("wait", { session: "sid-1", seconds: 1800 }, { cwd });
+    const waiting = handle(next);
+    await vi.advanceTimersByTimeAsync(deadline + margin - Date.now() - 1);
+    expect(answers.some(({ id }) => id === next.id)).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(last().id).toBe(next.id);
+    expect(last().content).toContain("asking for permission");
+    await waiting;
+  });
+
   it("tells a permission request once in a listing, and again when it ends instead", async () => {
     const row = own(A, "pty-1", "sid-1");
     row.working = true;
@@ -4409,6 +4444,28 @@ describe("waiting", () => {
     flushSync();
     await handle(call("wait", {}, { session: "caller-1" }));
     expect(last().content).toBe(done('Session sid-2 stopped working. Its last line: "the tests pass"'));
+  });
+
+  it("does not mark a newer stop when the reader takes an earlier listing", async () => {
+    const row = own(A, "pty-1", "sid-1", "caller-1");
+    const from = { session: "caller-1" };
+    const turn = (note: string) => {
+      row.working = true;
+      flushSync();
+      row.working = false;
+      row.note = note;
+      flushSync();
+    };
+    turn("First");
+    const listing = call("sessions", { receipt: true }, from);
+    await handle(listing);
+    expect(last().content).toContain("First");
+    turn("Second");
+    receipt({ id: listing.id, read: true });
+    const next = handle(call("wait", { seconds: 5 }, from));
+    await vi.advanceTimersByTimeAsync(5000);
+    await next;
+    expect(last().content).toContain("Second");
   });
 
   it("tells a stop only once its answer is left, so one the tool server stopped reading for is answered by the next wait", async () => {
@@ -5548,6 +5605,25 @@ describe("starting in a workflow's shape", () => {
     expect(roundsOf(tok("orch"), "Review", "w1")).toBe(2);
   });
 
+  it("reports a deferred resume once after the user declines another review", async () => {
+    orchestrating(limitOne());
+    await begun({ step: "Work" }, "w1");
+    const review = await begun({ step: "Review", work: "w1" }, "r1");
+    reviewed(review);
+    await sent("r1", "Look again");
+    ended({ id: "pty-r1", code: 0, clean: true });
+    flushSync();
+    const asked = handle(from({ session: "r1", prompt: "And once more" }));
+    await vi.advanceTimersByTimeAsync(HOLD);
+    await asked;
+    expect(conductor.asking?.round).toMatchObject({ done: 2 });
+    refuse();
+    await settle();
+    await handle(call("wait", {}, { session: "orch" }));
+    expect(last().content).toContain("Your resume of session r1 did not go ahead");
+    expect(conductor.later).toEqual({});
+  });
+
   it("counts a round when a review that finished is sent a line, once until it works again", async () => {
     orchestrating(limitOne());
     await begun({ step: "Work" }, "w1");
@@ -5759,6 +5835,9 @@ describe("starting in a workflow's shape", () => {
     expect(answers.find((answer) => answer.id === waiting.id)?.content).toContain(
       'Your line to session r1 went ahead: Sent to session r1, for step "Review" round 3',
     );
+    expect(conductor.later).toEqual({});
+    await handle(call("sessions", {}, { session: "orch" }));
+    expect(last().content).not.toContain("Your line");
   });
 
   it("keeps a session's place and round when a line after a restart resumes it in its row", async () => {
@@ -7989,6 +8068,299 @@ describe("a call that waits on the user", () => {
     return row;
   }
 
+  it.each([
+    ["immediate", "immediate"],
+    ["pending", "immediate"],
+    ["immediate", "delayed"],
+    ["pending", "delayed"],
+  ])("reports a start once after an intervening %s start with %s confirmation", async (order, ack) => {
+    accounts.list = {
+      Work: { "claude-code": "~/.claude-work" },
+      Home: { "claude-code": "~/.claude-home" },
+    };
+    caller();
+    exact("caller-1", "prompt");
+    flushSync();
+    const from = { session: "caller-1" };
+    const start = (account: string, prompt: string) => call("start", { project: B, account, prompt }, from);
+    // A previous start gives Home a standing answer in this project.
+    const other = await startAllowed(start("Home", "Other work"), "pty-other", "sid-other");
+    other.working = true;
+    flushSync();
+    const first = await heldPast(start("Work", "Review"));
+    expect(answerTo(first)?.content).toBe(WAITS);
+    const intervening = start(order === "immediate" ? "Home" : "Work", "Check tests");
+    if (order === "immediate") {
+      const answering = handle(intervening);
+      await comesUp("pty-check", "sid-check");
+      await answering;
+      expect(answerTo(intervening)?.content).toContain("Started session sid-check");
+    } else {
+      await heldPast(intervening);
+      expect(answerTo(intervening)?.content).toBe(WAITS);
+    }
+    expect(conductor.asking?.request.id).toBe(first.id);
+    once();
+    await comesUp("pty-review", "sid-review");
+
+    const plain = call("wait", { seconds: 5 }, from);
+    let confirm = () => {};
+    if (ack === "delayed") confirmation = new Promise<void>((resolve) => { confirm = resolve; });
+    const telling = handle(plain);
+    await settle();
+    expect(answerTo(plain)?.content).toContain("went ahead: Started session sid-review");
+    const again = call("wait", { seconds: 5 }, from);
+    const waiting = handle(again);
+    await settle();
+    if (answerTo(again) === undefined) await vi.advanceTimersByTimeAsync(5000);
+
+    const named = call("wait", { session: "sid-other" }, from);
+    const watching = handle(named);
+    await settle();
+    expect([answerTo(again)?.content, answerTo(named)?.content]).toEqual([
+      expect.stringContaining("Nothing happened"),
+      undefined,
+    ]);
+    confirmation = undefined;
+    confirm();
+    await Promise.all([telling, waiting]);
+    other.working = false;
+    flushSync();
+    await watching;
+    expect(answerTo(named)?.content).toContain("Session sid-other stopped working");
+    if (order === "pending") {
+      once();
+      await comesUp("pty-check", "sid-check");
+      await handle(call("wait", {}, from));
+      expect(last().content).toContain("went ahead: Started session sid-check");
+    }
+    expect(conductor.later).toEqual({});
+  });
+
+  it("#942 tells each of two pending starts once", async () => {
+    caller();
+    await heldPast(elsewhere());
+    await heldPast(elsewhere("caller-1", "Second"));
+    const wait = () => call("wait", { seconds: 5 }, { session: "caller-1" });
+    once();
+    await comesUp("pty-1", "sid-1");
+    await handle(wait());
+    expect(last().content).toContain("went ahead: Started session sid-1");
+    once();
+    await comesUp("pty-2", "sid-2");
+    // The tool server reads the answer before the window hears back.
+    let confirm!: () => void;
+    confirmation = new Promise<void>((resolve) => { confirm = resolve; });
+    const telling = handle(wait());
+    await settle();
+    expect(last().content).toContain("went ahead: Started session sid-2");
+    confirmation = undefined;
+    const again = handle(wait());
+    await settle();
+    confirm();
+    await telling;
+    await vi.advanceTimersByTimeAsync(5000);
+    await again;
+    expect(last().content).toContain("Nothing happened");
+  });
+
+  it("tells a named wait about the start first and then the named session", async () => {
+    caller();
+    const child = own(A, "pty-1", "sid-1", "caller-1");
+    child.working = true;
+    flushSync();
+    await heldPast(elsewhere());
+    refuse();
+    await settle();
+    const named = () => call("wait", { session: "sid-1" }, { session: "caller-1" });
+    const first = handle(named());
+    await settle();
+    expect(last().content).toContain("did not go ahead");
+    await first;
+    const second = handle(named());
+    await settle();
+    child.working = false;
+    flushSync();
+    await second;
+    expect(last().content).toContain("Session sid-1 stopped working");
+    expect(conductor.later).toEqual({});
+  });
+
+  it("does not hold a wait for news already in another answer when nothing runs", async () => {
+    caller();
+    await heldPast(elsewhere());
+    refuse();
+    await settle();
+    let finish!: () => void;
+    confirmation = new Promise<void>((resolve) => { finish = resolve; });
+    const writing = handle(call("wait", {}, { session: "caller-1" }));
+    await settle();
+    confirmation = undefined;
+    const again = call("wait", {}, { session: "caller-1" });
+    const next = handle(again);
+    await settle();
+    finish();
+    await writing;
+    expect(answerTo(again)?.error).toContain("no sessions to wait for");
+    await next;
+  });
+
+  it("counts a successful local write as read after the missing receipt's grace", async () => {
+    caller();
+    exact("caller-1", "prompt");
+    await heldPast(elsewhere());
+    refuse();
+    await settle();
+    const deadline = Date.now() + 1000;
+    await handle(call("wait", { receipt: true, deadline }, { session: "caller-1" }));
+    expect(last().content).toContain("did not go ahead");
+    await vi.advanceTimersByTimeAsync(1299);
+    expect(conductor.later).not.toEqual({});
+    await vi.advanceTimersByTimeAsync(1);
+    expect(conductor.later).toEqual({});
+  });
+
+  it.each([false, true])("releases news after the remote receipt log expires (write rejected: %s)", async (rejected) => {
+    caller();
+    exact("caller-1", "prompt");
+    await heldPast(elsewhere());
+    refuse();
+    await settle();
+    const remote = { session: "caller-1", cwd: "chord://box/project" };
+    const listing = call("sessions", { receipt: true, deadline: Date.now() + 1000 }, remote);
+    if (rejected) answerRefused = listing.id;
+    await handle(listing);
+    await vi.advanceTimersByTimeAsync(1000 + 10 * 60_000 - 1);
+    await handle(call("sessions", {}, remote));
+    expect(last().content).not.toContain("did not go ahead");
+    await vi.advanceTimersByTimeAsync(1);
+    await handle(call("wait", {}, remote));
+    expect(last().content).toContain("did not go ahead");
+    expect(conductor.later).toEqual({});
+  });
+
+  it("settles only the starts the reader took even if the remote write reply is lost", async () => {
+    caller();
+    await heldPast(elsewhere());
+    await heldPast(elsewhere("caller-1", "Second"));
+    once();
+    await comesUp("pty-1", "sid-1");
+    const remote = { session: "caller-1", cwd: "chord://box/project" };
+    const first = call("wait", { receipt: true }, remote);
+    let disconnect!: () => void;
+    confirmation = new Promise<void>((_, reject) => { disconnect = () => reject(new Error("disconnected")); });
+    const writing = handle(first);
+    await settle();
+    expect(answerTo(first)?.content).toContain("went ahead: Started session sid-1");
+    confirmation = undefined;
+    disconnect();
+    await writing;
+    once();
+    await comesUp("pty-2", "sid-2");
+    receipt({ id: first.id, read: true });
+    const next = call("wait", { receipt: true, session: "sid-1" }, remote);
+    await handle(next);
+    expect(answerTo(next)?.content).toContain("went ahead: Started session sid-2");
+    expect(answerTo(next)?.content).not.toContain("Started session sid-1");
+    receipt({ id: next.id, read: true });
+    cancelled(first.id);
+    expect(conductor.later).toEqual({});
+    expect(JSON.parse(localStorage.getItem("chord.later")!)).toEqual({});
+  });
+
+  it("accepts a reader's receipt independently of the write promise", async () => {
+    caller();
+    await heldPast(elsewhere());
+    refuse();
+    await settle();
+    const waiting = call("wait", { receipt: true }, { session: "caller-1" });
+    let finish!: () => void;
+    confirmation = new Promise<void>((resolve) => { finish = resolve; });
+    const writing = handle(waiting);
+    await settle();
+    expect(answerTo(waiting)?.content).toContain("did not go ahead");
+    receipt({ id: waiting.id, read: true });
+    expect(conductor.later).toEqual({});
+    confirmation = undefined;
+    finish();
+    await writing;
+  });
+
+  it("wakes with a notice when the prompt hook never took it", async () => {
+    caller();
+    await heldPast(elsewhere());
+    refuse();
+    await settle();
+    const prompt = call("prompt", { agentSession: "caller-1", receipt: true }, { session: "caller-1" });
+    await handle(prompt);
+    expect(answerTo(prompt)?.content).toContain(REPORTS_HEAD);
+    receipt({ id: prompt.id, read: false });
+    await vi.advanceTimersByTimeAsync(WAKE_AFTER + 10_000);
+    const typed = written.filter(([pty]) => pty === "pty-0").map(([, data]) => data).join("");
+    expect(typed).toContain("did not go ahead");
+    expect(conductor.later).toEqual({});
+  });
+
+  it("ends an expired wait before a later start can answer it", async () => {
+    caller();
+    await heldPast(elsewhere());
+    const expired = call("wait", { receipt: true }, { session: "caller-1" });
+    const waiting = handle(expired);
+    await settle();
+    receipt({ id: expired.id, read: false });
+    refuse();
+    await settle();
+    expect(answerTo(expired)).toBeUndefined();
+    await waiting;
+    await handle(call("wait", {}, { session: "caller-1" }));
+    expect(last().content).toContain("did not go ahead");
+  });
+
+  it("keeps a notice when a written answer went unread", async () => {
+    caller();
+    await heldPast(elsewhere());
+    refuse();
+    await settle();
+    const waiting = call("wait", { receipt: true }, { session: "caller-1" });
+    await handle(waiting);
+    cancelled(waiting.id);
+    await handle(call("wait", {}, { session: "caller-1" }));
+    expect(last().content).toContain("did not go ahead");
+  });
+
+  it("releases a notice when the caller gives up during the write", async () => {
+    caller();
+    await heldPast(elsewhere());
+    refuse();
+    await settle();
+    let finish!: () => void;
+    confirmation = new Promise<void>((resolve) => { finish = resolve; });
+    const waiting = call("wait", {}, { session: "caller-1" });
+    const writing = handle(waiting);
+    await settle();
+    cancelled(waiting.id);
+    confirmation = undefined;
+    finish();
+    await writing;
+    await handle(call("wait", {}, { session: "caller-1" }));
+    expect(last().content).toContain("did not go ahead");
+    expect(conductor.later).toEqual({});
+  });
+
+  it.each(["wait", "sessions", "prompt"] as const)("#942 retries a notice after a rejected %s answer", async (tool) => {
+    caller();
+    await heldPast(elsewhere());
+    refuse();
+    await settle();
+    const late = call(tool, { agentSession: "caller-1" }, { session: "caller-1" });
+    answerRefused = late.id;
+    await handle(late);
+    expect(answerTo(late)).toBeUndefined();
+    await handle(call("wait", {}, { session: "caller-1" }));
+    expect(last().content).toContain("did not go ahead");
+    expect(conductor.later).toEqual({});
+  });
+
   it("is answered within the hold, as before, when the user answers in time", async () => {
     caller();
     const request = elsewhere();
@@ -8233,6 +8605,8 @@ describe("a call that waits on the user", () => {
     expect(last().content).toBe(
       `${REPORTS_HEAD}\nYour start of "Fix the flake" in ${B} did not go ahead: The user did not allow the session to be started.`,
     );
+    await handle(call("wait", {}, { session: "caller-1" }));
+    expect(last().error).toContain("no sessions to wait for");
   });
 
   it("wakes an idle caller with how it went", async () => {

@@ -1358,7 +1358,7 @@ pub fn wait_tool_for(woken: bool) -> Value {
     };
     json!({
         "name": "wait",
-        "description": format!("Waits until a session you started stops or asks a question, and says which one and what it said. It blocks and costs nothing while it waits, so wait rather than asking for the sessions again in a loop. With no session named it comes back for whichever of yours moves first. A question a session asks comes back here: relay it to the user, and answer it with the send tool. When it gives up with nothing to tell, call it again. {user} A start or a line that was answered as waiting on the user's answer comes back here first, with how it went, once they answer."),
+        "description": format!("Waits until a session you started stops or asks a question, and says which one and what it said. It blocks and costs nothing while it waits, so wait rather than asking for the sessions again in a loop. With no session named it comes back for whichever of yours moves first. A question a session asks comes back here: relay it to the user, and answer it with the send tool. When it gives up with nothing to tell, call it again. {user} A start, resume or line answered early comes back here first with how it went, even when you name a session. Changes to your team also come back here."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1722,6 +1722,14 @@ fn waiting_for(arguments: &Value, waits: &Waits) -> Duration {
     }
 }
 
+/// The window can lose the reply to its write, and a caller can give up
+/// after the write. The reader reports what it took before returning.
+fn conduct_receipt(home: &Path, id: String, read: bool) {
+    if let Err(error) = show::append(home, &Request::ConductReceipt { id, read }) {
+        eprintln!("could not append conductor receipt: {error}");
+    }
+}
+
 /// One of the conductor's tools: the sessions are the app's, so the call
 /// goes in the log for the app to answer, and the answer comes back as a
 /// file named after the call.
@@ -1748,14 +1756,15 @@ fn conduct_call(
     } else {
         waits.answer
     };
-    // A wait carries the time it stops reading, less a moment for the
-    // answer to land, and the core leaves no answer past it: what the
-    // window tells in one is told only once it is read.
+    // A wait or listing may carry a notice. Leave time for the answer
+    // to land before the tool server stops reading it.
     let mut arguments = arguments.clone();
-    if watching {
+    let reports = watching || name == show::CONDUCT_SESSIONS;
+    if reports {
         if let Some(given) = arguments.as_object_mut() {
             let deadline = show::now_ms() + wait.saturating_sub(WAIT_GRACE).as_millis() as u64;
             given.insert("deadline".to_string(), json!(deadline));
+            given.insert("receipt".to_string(), json!(true));
         }
     }
     let id = uuid::Uuid::new_v4().to_string();
@@ -1773,8 +1782,7 @@ fn conduct_call(
         // The window is told a call is given up on, cancelled by the agent
         // or out of its time, so it does not report to a call no one reads:
         // a start or a line that goes ahead later is told through wait
-        // instead. A wait that ran out its own time ends by its deadline,
-        // which the window keeps already.
+        // instead. An expired wait is distinct from an interruption.
         if cancelled.load(Ordering::SeqCst) || !watching {
             let _ = show::append(
                 home,
@@ -1783,6 +1791,8 @@ fn conduct_call(
                     cwd: cwd.to_string_lossy().to_string(),
                 }),
             );
+        } else {
+            conduct_receipt(home, id, false);
         }
         if cancelled.load(Ordering::SeqCst) {
             return Err(format!("the {name} call was cancelled"));
@@ -1797,6 +1807,9 @@ fn conduct_call(
             format!("the app did not answer the {name} tool within a minute")
         });
     };
+    if reports {
+        conduct_receipt(home, id, true);
+    }
     if let Some(error) = answer.error {
         return Err(error);
     }
@@ -1910,15 +1923,15 @@ pub fn prompt_reports(
         &Request::Conduct(ConductRequest {
             id: id.clone(),
             tool: show::CONDUCT_PROMPT.to_string(),
-            arguments: json!({ "deadline": deadline, "agentSession": own }),
+            arguments: json!({ "deadline": deadline, "agentSession": own, "receipt": true }),
             cwd: cwd.to_string_lossy().to_string(),
             session: session.map(str::to_string),
         }),
     )
     .ok()?;
-    let note = await_answer(home, &id, wait.saturating_sub(started.elapsed()))?
-        .content
-        .filter(|note| !note.trim().is_empty())?;
+    let answer = await_answer(home, &id, wait.saturating_sub(started.elapsed()));
+    conduct_receipt(home, id, answer.is_some());
+    let note = answer?.content.filter(|note| !note.trim().is_empty())?;
     Some(
         json!({
             "hookSpecificOutput": {
@@ -2235,14 +2248,15 @@ fn await_answer_unless(
     let path = show::answer_path(home, id);
     let until = Instant::now() + wait;
     loop {
-        if let Some(answer) = take_answer(&path) {
-            return Some(answer);
+        // Cancellation can arrive after the write but before this poll.
+        // Discard the file in that case, without reporting it as read.
+        let done = Instant::now() >= until || cancelled.load(Ordering::SeqCst);
+        let answer = take_answer(&path);
+        if cancelled.load(Ordering::SeqCst) {
+            return None;
         }
-        if Instant::now() >= until || cancelled.load(Ordering::SeqCst) {
-            // An answer left between the read above and the clock is still
-            // one this call reads, so whoever left it is right to count it
-            // read.
-            return take_answer(&path);
+        if done || answer.is_some() {
+            return answer;
         }
         std::thread::sleep(POLL);
     }
@@ -4023,6 +4037,18 @@ mod tests {
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
         assert_eq!(marked, show::READ_ONLY_TOOLS);
+    }
+
+    fn assert_receipt(home: &Path, read: bool) {
+        let Request::Conduct(call) = first(home) else {
+            panic!("missing call")
+        };
+        assert_eq!(call.arguments["receipt"], true);
+        let text = std::fs::read_to_string(show::requests_path(home)).unwrap();
+        assert_eq!(
+            show::classify(text.lines().last().unwrap()),
+            Some(Request::ConductReceipt { id: call.id, read })
+        );
     }
 
     fn first(home: &Path) -> Request {
@@ -6317,6 +6343,10 @@ mod tests {
             answer["result"]["content"][0]["text"],
             "the app did not answer the sessions tool within a minute"
         );
+        let Request::Conduct(call) = first(&home) else {
+            panic!("not a conduct request");
+        };
+        assert!(call.arguments["deadline"].as_u64().unwrap() <= show::now_ms());
     }
 
     #[test]
@@ -6436,6 +6466,7 @@ mod tests {
         };
         assert_eq!(call.tool, "wait");
         assert_eq!(call.arguments["seconds"], 1800);
+        assert_receipt(&home, false);
         // The time past which no answer is read, the tool server's own and
         // not one the agent gave: what it waits less the margin for the
         // answer to land, from when the call was made.
@@ -6467,6 +6498,7 @@ mod tests {
             answer["result"]["content"][0]["text"],
             "s-2 is asking: which branch?"
         );
+        assert_receipt(&home, true);
     }
 
     // The prompt hook asks with a call of its own, as the session and from
@@ -6503,6 +6535,7 @@ mod tests {
             panic!("not a conduct call");
         };
         assert_eq!(call.tool, show::CONDUCT_PROMPT);
+        assert_receipt(&home, true);
         assert_eq!(call.session.as_deref(), Some("s-1"));
         // The agent's own id, for the window to hold to the caller's.
         assert_eq!(call.arguments["agentSession"], "s-1");
@@ -6644,6 +6677,30 @@ mod tests {
         assert_eq!(read.content.as_deref(), Some("in time"));
         assert!(!show::answer_path(&home, "late").exists());
         assert!(await_answer(&home, "late", Duration::ZERO).is_none());
+    }
+
+    #[test]
+    fn cancellation_after_the_write_leaves_the_notice_unread() {
+        let home = home("cancel-after-write");
+        show::write_answer(&home, "written", &Answer::default()).unwrap();
+        let cancelled = AtomicBool::new(true);
+        assert!(await_answer_unless(&home, "written", Duration::ZERO, &cancelled).is_none());
+        assert!(!show::answer_path(&home, "written").exists());
+    }
+
+    #[test]
+    fn a_listing_reports_which_answer_it_took() {
+        let home = home("listing-receipt");
+        answer_the_conduct_call(
+            &home,
+            Answer {
+                content: Some("Session started".into()),
+                error: None,
+            },
+        );
+        let result = test_handle(&home, Path::new("/p"), None, r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"sessions","arguments":{}}}"#).unwrap();
+        assert_eq!(result["result"]["content"][0]["text"], "Session started");
+        assert_receipt(&home, true);
     }
 
     #[test]
