@@ -7,8 +7,8 @@ import { core } from "$lib/core";
 import { loadHarnesses } from "$lib/harness.svelte";
 import { migrateStorage } from "$lib/migrate";
 
-export const init: ClientInit = async () => {
-  if (window.__TAURI_INTERNALS__) {
+async function watchInput() {
+  if (await invoke<boolean>("needs_notification_input")) {
     // The host uses this only where the system cannot report idle time.
     let last = -Infinity;
     const input = (event: Event) => {
@@ -21,5 +21,9 @@ export const init: ClientInit = async () => {
       window.addEventListener(type, input, { capture: true, passive: true });
     }
   }
+}
+
+export const init: ClientInit = async () => {
+  if (window.__TAURI_INTERNALS__) void watchInput().catch(console.error);
   await Promise.all([migrateStorage(localStorage, () => core().orchestratorDir()), loadHarnesses()]);
 };

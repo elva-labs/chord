@@ -64,7 +64,13 @@ struct Attempt {
     message: Operation,
 }
 
-fn reserve(tx: &Transaction, account: Id, host: Id, now: i64) -> Result<Option<Attempt>> {
+fn reserve(
+    tx: &Transaction,
+    account: Id,
+    host: Id,
+    now: i64,
+    keys: Option<&EpochKeys>,
+) -> Result<Option<Attempt>> {
     tx.execute(
         "DELETE FROM outbox WHERE host=? AND (account<>? OR created+?<=?)",
         params![host.to_string(), account.to_string(), LIFE, now],
@@ -78,7 +84,7 @@ fn reserve(tx: &Transaction, account: Id, host: Id, now: i64) -> Result<Option<A
         WHERE host=? AND operation='create' AND created+?<=?",
         params![host.to_string(), HOUR, now],
     )?;
-    let Some((seq, id, op, sealed, tries)) = tx
+    let Some((seq, id, mut op, mut sealed, tries)) = tx
         .query_row(
             "SELECT seq,id,operation,sealed,tries FROM outbox
         WHERE host=? AND operation IS NOT NULL AND due<=? ORDER BY due,seq LIMIT 1",
@@ -98,6 +104,26 @@ fn reserve(tx: &Transaction, account: Id, host: Id, now: i64) -> Result<Option<A
         return Ok(None);
     };
     let id: Id = serde_json::from_value(id.into()).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    // Only an unattempted create can change bytes under its id.
+    if let (Some(keys), Some(bytes)) = (keys, sealed.as_ref()) {
+        use crate::account_crypto::envelope::{epoch_of, open_notification};
+        if epoch_of(bytes).ok() != Some(keys.latest().epoch()) {
+            let fresh = (tries == 0)
+                .then(|| {
+                    let body = open_notification(keys, &account, &id, &host, bytes).ok()?;
+                    seal_notification(keys, &account, &id, &body).ok()
+                })
+                .flatten();
+            if fresh.is_none() {
+                op = "resolve".into()
+            }
+            tx.execute(
+                "UPDATE outbox SET operation=?,sealed=? WHERE seq=?",
+                params![op, fresh, seq],
+            )?;
+            sealed = fresh;
+        }
+    }
     let message = match (op.as_str(), sealed) {
         ("create", Some(bytes)) => Operation::Create(CreateNotification {
             id,
@@ -127,8 +153,15 @@ impl Host {
     }
     pub(crate) fn drain(&self, account: Id, host: Id, sender: &dyn Sender) -> Result<()> {
         for _ in 0..16 {
-            let Some(attempt) =
-                self.transaction(|tx| reserve(tx, account, host, self.now() as i64))?
+            let Some(attempt) = self.transaction(|tx| {
+                let held = self.held.lock().unwrap();
+                let keys = match held.as_ref() {
+                    Some((id, Some(keys))) if *id == account => Some(keys),
+                    Some(_) => return Ok(None),
+                    None => None,
+                };
+                reserve(tx, account, host, self.now() as i64, keys)
+            })?
             else {
                 break;
             };

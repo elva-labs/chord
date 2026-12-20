@@ -302,7 +302,9 @@ impl Host {
             }
             Ok(())
         })?;
-        quiet.pending.retain(|p| !gone.contains(&p.content.session));
+        quiet
+            .pending
+            .retain(|p| !gone.contains(&p.wait.session.token));
         Ok(())
     }
 

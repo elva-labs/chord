@@ -72,6 +72,7 @@ struct Session {
     title: String,
     starter: Option<String>,
 }
+#[derive(Clone)]
 struct Wait {
     session: Session,
     kind: NotificationKind,
@@ -90,11 +91,13 @@ impl Wait {
 struct Pending {
     check_input: bool,
     due: u64,
-    account: Arc<Account>,
-    content: NotificationContent,
+    wait: Wait,
+    turn: Option<i64>,
+    expires: u64,
 }
 #[derive(Default)]
 struct Quiet {
+    discovering: bool,
     idle: Option<Arc<dyn Fn() -> u64 + Send + Sync>>,
     open: HashMap<(String, String), u64>,
     pending: Vec<Pending>,
@@ -109,6 +112,7 @@ impl Quiet {
 pub(crate) struct Host {
     pub(crate) daemon: bool,
     inventory: std::sync::OnceLock<()>,
+    held: Mutex<Option<(Id, Option<EpochKeys>)>>,
     sender: std::sync::OnceLock<std::thread::Thread>,
     timer: std::sync::OnceLock<std::thread::Thread>,
     #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -145,6 +149,7 @@ impl Host {
         Some(Arc::new(Self {
             daemon,
             inventory: Default::default(),
+            held: Default::default(),
             sender: Default::default(),
             timer: Default::default(),
             #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -184,12 +189,8 @@ impl Host {
         let now = self.now();
         let token = &wait.session.token;
         let conversation = wait.conversation();
-        let account = self.account.lock().unwrap().clone();
-        let wanted = account
-            .as_ref()
-            .and_then(|a| a.wants(&wait.session.project, wait.kind));
-
         let mut quiet = self.quiet.lock().unwrap();
+        let account = self.account.lock().unwrap().clone();
         let delayed = quiet.open(conversation, now);
         self.write(|tx| {
             let turn = if wait.kind == NotificationKind::Finished {
@@ -214,56 +215,63 @@ impl Host {
             {
                 return Ok(());
             }
-            let Some(account) = account else {
+            if account.is_none() && !quiet.discovering {
                 return Ok(());
-            };
-            let Some((project, text)) = wanted else {
-                return Ok(());
-            };
-            let content = NotificationContent {
-                version: NOTIFICATION_CONTENT_VERSION,
-                kind: wait.kind,
-                host: account.host,
-                project,
-                session: token.clone(),
-                conversation: (conversation != token).then(|| conversation.to_owned()),
-                turn: turn.map(|t| t as u64),
-                request: turn.is_none().then(|| wait.request.clone()),
-                title: clean(&wait.session.title, NOTIFICATION_TITLE_BYTES),
-                text: wait
-                    .text
-                    .as_deref()
-                    .filter(|_| text && turn.is_none())
-                    .and_then(|s| s.lines().next())
-                    .map(|s| clean(s, NOTIFICATION_TEXT_BYTES))
-                    .filter(|s| !s.is_empty()),
-                created: 0,
-                expires: 0,
-            };
-            if delayed || quiet.idle.is_some() {
+            }
+            if delayed || quiet.idle.is_some() || account.is_none() {
                 let check_input = quiet.idle.is_some();
                 quiet.pending.push(Pending {
                     check_input,
                     due: now + if delayed { 5000 } else { 0 },
-                    account,
-                    content,
+                    wait: wait.clone(),
+                    turn,
+                    expires: now + 3_600_000,
                 });
                 if let Some(timer) = self.timer.get() {
                     timer.unpark()
                 }
                 Ok(())
+            } else if let Some(account) = account {
+                self.create(tx, &account, &wait, turn, now)
             } else {
-                Self::create(tx, &account, content, now)
+                Ok(())
             }
         })
     }
 
     fn create(
+        &self,
         tx: &Transaction,
         account: &Account,
-        mut content: NotificationContent,
+        wait: &Wait,
+        turn: Option<i64>,
         now: u64,
     ) -> Result<()> {
+        let Some((project, text)) = account.wants(&wait.session.project, wait.kind) else {
+            return Ok(());
+        };
+        let token = &wait.session.token;
+        let conversation = wait.conversation();
+        let mut content = NotificationContent {
+            version: NOTIFICATION_CONTENT_VERSION,
+            kind: wait.kind,
+            host: account.host,
+            project,
+            session: token.clone(),
+            conversation: (conversation != token).then(|| conversation.to_owned()),
+            turn: turn.map(|t| t as u64),
+            request: turn.is_none().then(|| wait.request.clone()),
+            title: clean(&wait.session.title, NOTIFICATION_TITLE_BYTES),
+            text: wait
+                .text
+                .as_deref()
+                .filter(|_| text && turn.is_none())
+                .and_then(|s| s.lines().next())
+                .map(|s| clean(s, NOTIFICATION_TEXT_BYTES))
+                .filter(|s| !s.is_empty()),
+            created: 0,
+            expires: 0,
+        };
         let mut bytes = [0; 16];
         getrandom::fill(&mut bytes).map_err(|_| rusqlite::Error::InvalidQuery)?;
         let id = Id::from(bytes);
@@ -276,7 +284,13 @@ impl Host {
         }
         content.created = now / 1000;
         content.expires = content.created + NOTIFICATION_SECONDS;
-        let sealed = seal_notification(&account.keys, &account.account, &id, &content)
+        let held = self.held.lock().unwrap();
+        let keys = match held.as_ref() {
+            Some((id, Some(keys))) if *id == account.account => keys,
+            None => &account.keys,
+            _ => return Err(rusqlite::Error::InvalidQuery),
+        };
+        let sealed = seal_notification(keys, &account.account, &id, &content)
             .map_err(|_| rusqlite::Error::InvalidQuery)?;
         outbox::enqueue(
             tx,
@@ -321,18 +335,21 @@ impl Host {
                 quiet.pending[index].check_input = false;
             }
             let pending = &quiet.pending[index];
-            let token = pending
-                .content
-                .conversation
-                .as_ref()
-                .unwrap_or(&pending.content.session);
-            let token = token.clone();
+            if now >= pending.expires {
+                quiet.pending.swap_remove(index);
+                continue;
+            }
+            let Some(account) = self.account.lock().unwrap().clone() else {
+                index += 1;
+                continue;
+            };
+            let token = pending.wait.conversation().to_owned();
             if now < pending.due && quiet.open(&token, now) {
                 index += 1;
                 continue;
             }
             let pending = &quiet.pending[index];
-            self.write(|tx| Self::create(tx, &pending.account, pending.content.clone(), now))?;
+            self.write(|tx| self.create(tx, &account, &pending.wait, pending.turn, now))?;
             quiet.pending.swap_remove(index);
         }
         Ok(())
@@ -355,8 +372,7 @@ impl Host {
         let mut quiet = self.quiet.lock().unwrap();
         self.write(|tx| Self::end(tx, token, request))?;
         quiet.pending.retain(|p| {
-            p.content.session != token
-                || request.is_some_and(|id| p.content.request.as_deref().unwrap_or("") != id)
+            p.wait.session.token != token || request.is_some_and(|id| p.wait.request != id)
         });
         Ok(())
     }

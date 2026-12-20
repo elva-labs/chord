@@ -13,7 +13,7 @@ fn configured(home: &Path, clock: &Arc<AtomicU64>) -> Arc<Host> {
     configure(&host);
     host
 }
-fn configure(host: &Host) {
+pub(super) fn configure(host: &Host) {
     *host.account.lock().unwrap() = Some(Arc::new(Account {
         account: Id::from([1; 16]),
         host: Id::from([2; 16]),
@@ -33,7 +33,7 @@ fn setup() -> (Scratch, Arc<Host>, Arc<AtomicU64>) {
     let host = configured(home.path(), &clock);
     (home, host, clock)
 }
-fn ask(id: &str) -> Wait {
+pub(super) fn ask(id: &str) -> Wait {
     Wait {
         session: Session {
             token: "token".into(),
@@ -52,7 +52,7 @@ fn finished() -> Wait {
         ..ask("")
     }
 }
-fn count(host: &Host) -> i64 {
+pub(super) fn count(host: &Host) -> i64 {
     host.db
         .lock()
         .unwrap()
@@ -78,7 +78,7 @@ fn open(host: &Host, event: &CreateNotification) -> NotificationContent {
     let guard = host.account.lock().unwrap();
     let a = guard.as_ref().unwrap();
     assert_eq!(event.sealed.as_slice().len(), NOTIFICATION_ENVELOPE_BYTES);
-    crate::account_crypto::envelope::notification_for_test(
+    crate::account_crypto::envelope::open_notification(
         &a.keys,
         &a.account,
         &event.id,

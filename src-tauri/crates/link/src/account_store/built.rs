@@ -22,8 +22,11 @@ use super::account::Account;
 use crate::account_crypto::device::{DeviceKeys, DeviceSecrets};
 use crate::account_crypto::wire::Id;
 
+type Watch = Box<dyn Fn(&Account) + Send + Sync>;
+
 #[derive(Default)]
 pub(super) struct BuiltKeys {
+    pub(super) watch: std::sync::OnceLock<Watch>,
     kept: Mutex<HashMap<Id, Vec<DeviceKeys>>>,
 }
 
@@ -52,6 +55,9 @@ impl BuiltKeys {
     /// Keeps the device keys of `account` as saved, in place of those kept
     /// for it before.
     pub(super) fn keep(&self, account: &Account) {
+        if let Some(watch) = self.watch.get() {
+            watch(account)
+        }
         let keys: Vec<_> = account.all_device_keys().cloned().collect();
         let mut kept = self.lock();
         if keys.is_empty() {

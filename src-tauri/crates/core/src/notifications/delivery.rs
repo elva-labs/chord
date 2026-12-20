@@ -7,7 +7,7 @@ use crate::account_crypto::envelope::RecordPlace;
 use crate::account_signin::Client;
 use chord_link::account_sync::{ids::Ids, open_body};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 struct Service {
     api: Api,
@@ -95,8 +95,8 @@ pub(super) struct SyncState {
     account: Option<Id>,
     device: Option<Id>,
     generation: u64,
-    epoch: Option<u32>,
     phones: std::collections::HashSet<Id>,
+    listed: bool,
     changes: u64,
     revision: u64,
     #[cfg(not(target_env = "musl"))]
@@ -108,10 +108,11 @@ impl Host {
         let mut state = self.sync.lock().unwrap();
         let changed = (state.account, state.device, state.generation)
             != (next.account, next.device, next.generation);
-        if !changed
+        if state.revision != 0
+            && !changed
             && state.phones == next.phones
             && state.changes == next.changes
-            && state.epoch == next.epoch
+            && state.listed == next.listed
         {
             #[cfg(not(target_env = "musl"))]
             if !matches!((&state.engine,&next.engine),(Some(a),Some(b)) if !Arc::ptr_eq(a,b)) {
@@ -120,9 +121,17 @@ impl Host {
             #[cfg(target_env = "musl")]
             return;
         }
-        if changed {
+        if changed || state.revision == 0 {
+            let mut quiet = self.quiet.lock().unwrap();
             *self.account.lock().unwrap() = None;
-            self.quiet.lock().unwrap().pending.clear();
+            *self.held.lock().unwrap() = next.account.map(|id| (id, None));
+            quiet.discovering = next.account.is_some();
+            if state.revision != 0 || next.account.is_none() {
+                quiet.pending.clear();
+            }
+            if state.account.is_some() || next.account.is_none() {
+                let _ = self.transaction(|tx| tx.execute("DELETE FROM outbox", []));
+            }
         }
         next.revision = state.revision + 1;
         *state = next;
@@ -136,7 +145,7 @@ impl Host {
         &self,
         engine: Option<Arc<crate::account_sync::Engine>>,
         generation: u64,
-        epoch: Option<u32>,
+        listed: bool,
         phones: &std::collections::HashSet<Id>,
     ) {
         let account = engine.as_ref().map(|e| e.account_id());
@@ -147,7 +156,7 @@ impl Host {
             account,
             engine,
             generation,
-            epoch,
+            listed,
             phones: phones.clone(),
             changes,
             ..Default::default()
@@ -177,6 +186,9 @@ impl Host {
             };
         }
         if let Some(list) = devices {
+            state.listed = true;
+            // The daemon has no sync feed. Follow the relay peer refresh.
+            state.changes = state.changes.wrapping_add(1);
             state.phones = list
                 .devices
                 .iter()
@@ -193,8 +205,7 @@ struct Login {
     service: Service,
     host: Id,
     generation: u64,
-    epoch: Option<u32>,
-    check: Instant,
+    check: u64,
     enabled: bool,
     records: Option<Vec<Record>>,
     changes: u64,
@@ -218,8 +229,7 @@ impl Login {
                 missing: AtomicBool::new(true),
             },
             generation: state.generation,
-            epoch: state.epoch,
-            check: Instant::now(),
+            check: 0,
             enabled: false,
             records: None,
             changes: 0,
@@ -342,6 +352,10 @@ impl crate::Core {
         here.watch_notifications(host);
         host.worker(client, Path::new(""));
     }
+    #[cfg(not(target_env = "musl"))]
+    pub fn needs_notification_input() -> bool {
+        desktop_idle() == u64::MAX
+    }
     pub fn notification_input(&self) {
         if let Some(host) = &self.integrated.notifications {
             host.input.store(host.now(), Ordering::Relaxed)
@@ -357,6 +371,32 @@ fn park(delay: Option<Duration>) {
 }
 
 impl Host {
+    fn watch_keys(self: &Arc<Self>, client: &Client) {
+        let weak = Arc::downgrade(self);
+        client.store().watch_epochs(move |id, keys| {
+            let Some(host) = weak.upgrade() else { return };
+            let mut held = host.held.lock().unwrap();
+            let Some((account, current)) = held.as_mut() else {
+                return;
+            };
+            if id == account
+                && current.as_ref().map(|k| k.latest().epoch()) != keys.map(|k| k.latest().epoch())
+            {
+                *current = keys.cloned();
+                if let Some(worker) = host.sender.get() {
+                    worker.unpark()
+                }
+            }
+        });
+    }
+
+    fn disable(&self) {
+        let mut quiet = self.quiet.lock().unwrap();
+        quiet.discovering = false;
+        quiet.pending.clear();
+        *self.account.lock().unwrap() = None;
+    }
+
     fn grace(&self) -> Option<Duration> {
         if self.flush().is_err() {
             return Some(Duration::from_secs(1));
@@ -367,11 +407,10 @@ impl Host {
             .pending
             .iter()
             .map(|p| {
-                let token = p
-                    .content
-                    .conversation
-                    .as_ref()
-                    .unwrap_or(&p.content.session);
+                if quiet.discovering {
+                    return Duration::from_millis(p.expires.saturating_sub(now));
+                }
+                let token = p.wait.conversation();
                 let close = quiet
                     .open
                     .iter()
@@ -385,6 +424,13 @@ impl Host {
     }
 
     pub(crate) fn worker(self: &Arc<Self>, client: Client, home: &Path) {
+        {
+            let state = self.sync.lock().unwrap();
+            if state.revision == 0 {
+                self.quiet.lock().unwrap().discovering = true;
+            }
+        }
+        self.watch_keys(&client);
         let home = home.to_owned();
         let weak = Arc::downgrade(self);
         self.timer.get_or_init(|| {
@@ -430,19 +476,54 @@ impl Host {
         if slot.as_ref().is_none_or(|l| {
             *l.record.id() != account
                 || l.generation != state.generation
-                || l.epoch != state.epoch
                 || state.device.is_some_and(|d| d != l.host)
         }) {
             let Some(login) = Login::load(client, &state) else {
                 return Some(retry);
             };
+            let current = self.sync.lock().unwrap();
+            if current.revision != state.revision {
+                return Some(Duration::ZERO);
+            }
+            if self
+                .transaction(|tx| {
+                    tx.execute(
+                        "DELETE FROM outbox WHERE account<>? OR host<>?",
+                        params![account.to_string(), login.host.to_string()],
+                    )
+                })
+                .is_err()
+            {
+                return Some(retry);
+            }
             *slot = Some(login);
         }
         let login = slot.as_mut()?;
-        let now = Instant::now();
+        let epoch = self
+            .held
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|(_, keys)| keys.as_ref().map(|k| k.latest().epoch()));
+        if epoch.is_none() {
+            *slot = None;
+            return Some(retry);
+        }
+        if epoch != login.record.epoch_keys().map(|k| k.latest().epoch()) {
+            let Ok(Some(record)) = client.store().account(&account) else {
+                return Some(retry);
+            };
+            login.record = record;
+            *revision = 0;
+        }
+        let now = self.now();
         if now >= login.check {
-            login.check = now + Duration::from_secs(3600);
+            login.check = now + 60_000;
             if let Ok(response) = login.service.api.account() {
+                if self.sync.lock().unwrap().revision != state.revision {
+                    return Some(Duration::ZERO);
+                }
+                login.check = self.now() + 3_600_000;
                 login.enabled = response.id == account
                     && response.notifications.is_some_and(|c| c.is_available());
                 login
@@ -450,7 +531,7 @@ impl Host {
                     .missing
                     .store(!login.enabled, Ordering::Release);
                 if !login.enabled {
-                    *self.account.lock().unwrap() = None
+                    self.disable()
                 }
                 if state.device.is_some() {
                     login.records = None;
@@ -458,17 +539,22 @@ impl Host {
                 }
             }
         }
-        let mut delay = login.check.saturating_duration_since(Instant::now());
+        let mut delay = Duration::from_millis(login.check.saturating_sub(self.now()));
         if !login.enabled {
             return Some(delay);
         }
-        if *revision != state.revision || self.account.lock().unwrap().is_none() {
+        if state.listed && (*revision != state.revision || self.account.lock().unwrap().is_none()) {
             if let Some(snapshot) = login.refresh(&state, home) {
                 let current = self.sync.lock().unwrap();
                 if current.revision != state.revision {
                     return Some(Duration::ZERO);
                 }
+                let mut quiet = self.quiet.lock().unwrap();
+                quiet.discovering = false;
                 *self.account.lock().unwrap() = Some(Arc::new(snapshot));
+                if let Some(timer) = self.timer.get() {
+                    timer.unpark()
+                }
                 *revision = state.revision;
             } else {
                 delay = delay.min(retry)
@@ -492,7 +578,7 @@ impl Host {
         }
         if login.service.missing.load(Ordering::Acquire) {
             login.enabled = false;
-            *self.account.lock().unwrap() = None;
+            self.disable();
             return Some(delay);
         }
         Some(match due() {
@@ -677,5 +763,204 @@ mod tests {
         assert!(matching(&projects, "other", Some("sub")).is_none());
         projects[0].sync = false;
         assert!(matching(&projects, "repo", Some("sub")).is_none());
+    }
+}
+
+#[cfg(test)]
+mod loop_tests {
+    use super::*;
+    use crate::account_api::fake::machine::{id, World};
+    use crate::account_crypto::envelope::{epoch_of, open_notification};
+    use crate::notifications::tests::{ask, configure, count};
+    use std::sync::atomic::AtomicU64;
+
+    struct Loop {
+        world: World,
+        host: Arc<Host>,
+        clock: Arc<AtomicU64>,
+        login: Option<Login>,
+        revision: u64,
+    }
+
+    impl Loop {
+        fn new(daemon: bool) -> Self {
+            let world = World::new();
+            let clock = Arc::new(AtomicU64::new(1_770_000_000_000));
+            let mut host = Host::new(world.home.path(), daemon).unwrap();
+            let tick = clock.clone();
+            Arc::get_mut(&mut host).unwrap().clock = Box::new(move || tick.load(Ordering::Relaxed));
+            host.watch_keys(&world.client);
+            host.update(SyncState {
+                account: Some(id(1)),
+                device: daemon.then(|| id(2)),
+                listed: true,
+                ..Default::default()
+            });
+            host.reconcile(&[]).unwrap();
+            Self {
+                world,
+                host,
+                clock,
+                login: None,
+                revision: 0,
+            }
+        }
+
+        fn enable(&self) {
+            self.world.fake.answer(
+                200,
+                &crate::account_crypto::wire::Account {
+                    notifications: Some(NotificationsCapability {
+                        state: NotificationsState::On,
+                        senders: vec![],
+                    }),
+                    id: id(1),
+                    created: 1,
+                    terms_version: "1".into(),
+                    terms_accepted: 1,
+                    usage: Default::default(),
+                    limits: Default::default(),
+                    settings: Default::default(),
+                    feed: 0,
+                },
+            );
+        }
+        fn step(&mut self) -> Option<Duration> {
+            self.host.deliver(
+                &self.world.client,
+                self.world.home.path(),
+                &mut self.login,
+                &mut self.revision,
+            )
+        }
+        fn advance(&self, seconds: u64) {
+            self.clock.fetch_add(seconds * 1000, Ordering::Relaxed);
+        }
+        fn ready(&mut self) {
+            self.enable();
+            assert_eq!(self.step(), Some(Duration::from_secs(3600)));
+            configure(&self.host);
+        }
+        fn rotate(&self) {
+            self.world
+                .store
+                .update(&id(1), |record| {
+                    let mut end = record.trusted().unwrap().clone();
+                    end.epoch += 1;
+                    record.set_chain(end, record.epoch_keys().unwrap().next())
+                })
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn offline_discovery_retries_after_a_minute_and_a_late_wake_expires_old_work() {
+        let mut run = Loop::new(false);
+        run.world.fake.fail();
+        assert_eq!(run.step(), Some(Duration::from_secs(60)));
+        run.host.wait(ask("one")).unwrap();
+        run.host.wait(ask("answered")).unwrap();
+        run.host.resolve("token", Some("answered")).unwrap();
+        run.advance(59);
+        assert_eq!(run.step(), Some(Duration::from_secs(1)));
+        assert_eq!(run.world.fake.sent().len(), 1);
+        run.advance(1);
+        run.ready();
+        run.host.flush().unwrap();
+        assert_eq!(count(&run.host), 1);
+        run.advance(86401);
+        run.enable();
+        run.step();
+        assert_eq!(run.world.fake.sent().len(), 3);
+        assert_eq!(count(&run.host), 0);
+    }
+
+    #[test]
+    fn sign_out_and_switch_discard_all_prior_envelopes() {
+        for next in [None, Some(id(3))] {
+            let mut run = Loop::new(false);
+            run.ready();
+            run.host.wait(ask("one")).unwrap();
+            assert_eq!(count(&run.host), 1);
+            run.host.update(SyncState {
+                account: next,
+                ..Default::default()
+            });
+            run.step();
+            assert_eq!(count(&run.host), 0);
+            assert!(run.host.account.lock().unwrap().is_none());
+            assert_eq!(run.world.fake.sent().len(), 1);
+        }
+    }
+
+    #[test]
+    fn local_rotation_reseals_unsent_work_and_resolves_uncertain_creates() {
+        let mut run = Loop::new(false);
+        run.ready();
+        let old = run.world.record().epoch_keys().unwrap().clone();
+        run.host.wait(ask("uncertain")).unwrap();
+        run.world.fake.fail();
+        run.step();
+        let first: CreateNotification =
+            serde_json::from_value(run.world.fake.last().json()).unwrap();
+        run.host.wait(ask("queued")).unwrap();
+        run.rotate();
+        run.advance(2);
+        run.world
+            .fake
+            .answer(400, &serde_json::json!({"error":"bad_request"}))
+            .empty(204);
+        run.step();
+        let calls = run.world.fake.sent();
+        let changed: CreateNotification = serde_json::from_value(calls[2].json()).unwrap();
+        assert_eq!(epoch_of(changed.sealed.as_slice()).unwrap(), 2);
+        assert!(
+            open_notification(&old, &id(1), &changed.id, &id(2), changed.sealed.as_slice())
+                .is_err()
+        );
+        let keys = run.world.record().epoch_keys().unwrap().clone();
+        assert_eq!(
+            open_notification(
+                &keys,
+                &id(1),
+                &changed.id,
+                &id(2),
+                changed.sealed.as_slice()
+            )
+            .unwrap()
+            .request
+            .as_deref(),
+            Some("queued")
+        );
+        assert!(calls[3].path().ends_with(&format!("/{}/resolve", first.id)));
+    }
+
+    #[test]
+    fn desktop_and_daemon_use_the_epoch_received_after_an_earlier_read() {
+        for daemon in [false, true] {
+            let mut run = Loop::new(daemon);
+            run.ready();
+            run.world.record();
+            run.step();
+            run.rotate();
+            run.host.wait(ask("new")).unwrap();
+            run.world
+                .fake
+                .answer(400, &serde_json::json!({"error":"bad_request"}));
+            run.step();
+            let sent: CreateNotification =
+                serde_json::from_value(run.world.fake.last().json()).unwrap();
+            assert_eq!(epoch_of(sent.sealed.as_slice()).unwrap(), 2);
+            assert_eq!(
+                run.login
+                    .unwrap()
+                    .record
+                    .epoch_keys()
+                    .unwrap()
+                    .latest()
+                    .epoch(),
+                2
+            );
+        }
     }
 }

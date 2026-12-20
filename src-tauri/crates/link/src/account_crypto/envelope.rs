@@ -667,9 +667,8 @@ fn notification_matches_wire_vector() {
     assert_eq!(sealed, bytes("envelope"));
 }
 
-/// Opens a host envelope in tests of the core's event contents.
-#[cfg(feature = "test-support")]
-pub fn notification_for_test(
+/// Opens a queued host envelope for sealing under a newer epoch.
+pub fn open_notification(
     keys: &EpochKeys,
     account: &Id,
     event: &Id,

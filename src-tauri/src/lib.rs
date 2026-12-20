@@ -5046,6 +5046,11 @@ fn move_failed(
 }
 
 #[tauri::command]
+async fn needs_notification_input() -> Result<bool, String> {
+    blocking(|| Ok(Core::needs_notification_input())).await
+}
+
+#[tauri::command]
 fn notification_input(core: State<'_, Arc<Core>>) {
     core.notification_input();
 }
@@ -5323,6 +5328,7 @@ pub fn run() {
             integrated_rewind_undo,
             integrated_held,
             integrated_stop,
+            needs_notification_input,
             notification_input,
             settings_get,
             settings_set,

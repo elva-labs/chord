@@ -515,6 +515,11 @@ conversation ends the delay. Nothing is sent for a wait that ended or was
 seen in that time. A restart during those five seconds drops the pending
 notification.
 
+The host checks the service once an hour after an answer and after a minute
+when the check fails. While the first answer or device list is missing, it
+keeps waits in memory for up to an hour. A restart drops these candidates.
+The daemon refreshes phone choices when it refreshes relay peers.
+
 The host seals the session title, the kind of event, the machine and project
 ids and the destination under the account's newest key. A request can include
 a line of at most 640 bytes when a phone that wants the event wants the line.
@@ -522,6 +527,11 @@ The service receives a random id and a 4,096 byte envelope. A retry sends the
 same bytes, including after a restart. The host gives up creating the event
 after an hour. A push message has fifteen minutes to arrive and an event
 expires after a day.
+
+When the host receives a new key, it seals unsent events again under that
+key before sending them. A create already attempted may have reached the
+service. The host resolves its id instead of sending the old envelope again.
+Signing out or changing accounts clears the host's queue.
 
 Seeing a turn or request clears its notice. An answer, withdrawal or turn
 end resolves a request. Starting the next turn resolves the previous turn's

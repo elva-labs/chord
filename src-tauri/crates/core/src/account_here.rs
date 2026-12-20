@@ -818,6 +818,7 @@ struct Slot {
     phone: phones::Adding,
     /// The devices that are phones, from the last listing.
     phones: HashSet<Id>,
+    phones_listed: bool,
     /// This machine signed every machine out in this run.
     everywhere_here: bool,
     /// A sign-in made to delete the account.
@@ -1670,6 +1671,7 @@ impl Inner {
             slot.pairs = setup::Pairs::default();
             slot.phone = phones::Adding::default();
             slot.phones.clear();
+            slot.phones_listed = false;
             slot.everywhere_here = false;
             slot.runner.take()
         };
@@ -1766,6 +1768,7 @@ impl Inner {
                 Some((machine.id, label.to_string()))
             })
             .collect();
+        slot.phones_listed = true;
         slot.phones = listed
             .devices
             .iter()
@@ -2475,11 +2478,26 @@ impl Inner {
         let Some(host) = self.notifications.get().and_then(|weak| weak.upgrade()) else {
             return;
         };
-        let slot = self.slot();
+        let mut slot = self.slot();
+        if slot.engine.is_some()
+            && !slot.phones_listed
+            && !slot.machines.listing
+            && slot
+                .machines
+                .at
+                .is_some_and(|at| self.time.now().saturating_sub(at) >= 60_000)
+        {
+            slot.machines.wanted = true;
+        }
+        if slot.engine.is_none()
+            && (!slot.loaded || slot.unreadable || slot.seen.as_ref().is_some_and(|s| s.tokens))
+        {
+            return;
+        }
         host.desktop_sync(
             slot.engine.clone(),
             slot.generation,
-            slot.asked,
+            slot.phones_listed,
             &slot.phones,
         );
     }
