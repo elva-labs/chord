@@ -62,12 +62,41 @@ impl CwdForms {
         })
     }
     pub(crate) fn shown(&mut self, project: &Path, roots: &[PathBuf], cwd: &str) -> Option<String> {
-        match self.within(roots, Path::new(cwd)) {
-            Some(relative) if relative.as_os_str().is_empty() => None,
-            Some(relative) => Some(project.join(relative).to_string_lossy().into_owned()),
-            None => Some(cwd.to_string()),
+        let path = Path::new(cwd);
+        if let Ok(relative) = path.strip_prefix(project) {
+            return (!relative.as_os_str().is_empty()).then(|| cwd.to_owned());
         }
+        if let Some(shown) = roots.iter().find_map(|root| rebase(path, root, project)) {
+            return shown;
+        }
+        let forms = self
+            .0
+            .entry(path.to_path_buf())
+            .or_insert_with(|| forms(path));
+        forms
+            .iter()
+            .find_map(|path| roots.iter().find_map(|root| rebase(path, root, project)))
+            .unwrap_or_else(|| Some(cwd.to_owned()))
     }
+}
+
+/// Replace only the root, retaining the suffix and its separator as recorded.
+fn rebase(path: &Path, root: &Path, project: &Path) -> Option<Option<String>> {
+    let relative = path.strip_prefix(root).ok()?;
+    if relative.as_os_str().is_empty() {
+        return Some(None);
+    }
+    let text = path.to_str()?;
+    let suffix = relative.to_str()?;
+    let boundary = text.len().checked_sub(suffix.len())?;
+    let separator = text[..boundary].chars().next_back()?;
+    let project = project.to_str()?;
+    let separator = if project.ends_with(std::path::is_separator) {
+        String::new()
+    } else {
+        separator.to_string()
+    };
+    Some(Some(format!("{project}{separator}{suffix}")))
 }
 
 /// The path with its drive letter in upper case, for a path that starts
@@ -212,6 +241,43 @@ pub fn tidy(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listed_cwds_keep_the_recorded_spelling() {
+        let project = Path::new("/home/ada/dev/demo");
+        let roots = vec![project.to_path_buf(), PathBuf::from("/resolved/demo")];
+        let mut cache = CwdForms::default();
+        for cwd in [
+            "/home/ada/dev/demo/.claude/worktrees/gerrit",
+            "/home/ada/dev/demo//.claude/./worktrees/gerrit",
+        ] {
+            assert_eq!(cache.shown(project, &roots, cwd).as_deref(), Some(cwd));
+        }
+        assert_eq!(cache.shown(project, &roots, "/home/ada/dev/demo"), None);
+        assert_eq!(cache.shown(project, &roots, "/resolved/demo"), None);
+        assert_eq!(
+            cache
+                .shown(project, &roots, "/resolved/demo/.claude/worktrees/gerrit")
+                .as_deref(),
+            Some("/home/ada/dev/demo/.claude/worktrees/gerrit")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn listed_windows_cwds_keep_mixed_separators_and_drive_case() {
+        let project = Path::new(r"c:\dev\demo");
+        let roots = vec![project.to_path_buf(), PathBuf::from(r"C:\real\demo")];
+        let mut cache = CwdForms::default();
+        let cwd = r"c:\dev\demo/worktrees\topic";
+        assert_eq!(cache.shown(project, &roots, cwd).as_deref(), Some(cwd));
+        assert_eq!(
+            cache
+                .shown(project, &roots, r"C:\real\demo/worktrees\topic")
+                .as_deref(),
+            Some(r"c:\dev\demo/worktrees\topic")
+        );
+    }
 
     #[cfg(unix)]
     #[test]
