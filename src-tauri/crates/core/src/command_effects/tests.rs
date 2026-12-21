@@ -6,7 +6,7 @@ fn fixture() -> (Scratch, Host) {
     let dir = Scratch::new("effects");
     let cwd = dunce::canonicalize(dir.path()).unwrap();
     fs::create_dir(cwd.join("pkg")).unwrap();
-    let identities="ls grep rg ag head cat printf echo cp rm mv mkdir sed find env sh bash git cd cargo make npm pnpm yarn bun curl wget invoke-webrequest iwr irm invoke-restmethod get-content set-content remove-item move-item copy-item type del dir cmd pwsh gh sudo".split_whitespace().map(|n|(n.into(),"fixture-v1".into())).collect();
+    let identities="shopt setopt unsetopt ls grep rg ag head cat printf echo cp rm mv mkdir sed find env sh bash git cd cargo make npm pnpm yarn bun curl wget invoke-webrequest iwr irm invoke-restmethod get-content set-content remove-item move-item copy-item type del dir cmd pwsh gh sudo".split_whitespace().map(|n|(n.into(),"fixture-v1".into())).collect();
     (
         dir,
         Host {
@@ -1270,4 +1270,26 @@ fn windows_paths_use_drive_and_component_boundaries() {
     ] {
         check(&h, Cmd, line, Ask);
     }
+}
+
+#[test]
+fn shell_option_changes_follow_sequence_and_subshell_scope() {
+    let (_dir, h) = fixture();
+    fs::write(h.cwd.join(".env"), "").unwrap();
+    for line in [
+        "shopt -s dotglob; cat *",
+        "setopt GLOB_DOTS; cat *",
+        "shopt -s globstar; cat **/.env",
+    ] {
+        let a = check(&h, Posix, line, Ask);
+        assert!(a.effects.iter().any(|e| e.kind == Secret));
+    }
+    check(&h, Posix, "(shopt -s dotglob); cat *", Allow);
+    check(
+        &h,
+        Posix,
+        "shopt -s dotglob; shopt -u dotglob; cat *",
+        Allow,
+    );
+    check(&h, Posix, "shopt -s nocaseglob; cat *", Ask);
 }

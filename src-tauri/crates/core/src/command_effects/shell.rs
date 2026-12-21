@@ -260,7 +260,9 @@ impl Scan<'_> {
                             }
                             *s = before
                         } else if (conditional || c == '|' || sh == Cmd && s.env != before.env)
-                            && (s.cwd != before.cwd || s.env != before.env)
+                            && (s.cwd != before.cwd
+                                || s.env != before.env
+                                || s.globs != before.globs)
                             && iter.peek().is_some()
                         {
                             self.opaque("branch-dependent shell state")
@@ -495,6 +497,13 @@ impl Scan<'_> {
             }
         }
         match name {
+            "shopt" | "setopt" | "unsetopt" if s.shell == Posix => {
+                if self.host.identities.get(name).is_none_or(String::is_empty) {
+                    self.opaque("unverified option builtin");
+                    s.globs = None
+                }
+                self.glob_setting(s, name, tail)
+            }
             "cd" | "set-location" | "chdir" if tail.len() == 1 => {
                 if s.env.contains_key("CDPATH")
                     && !Path::new(&tail[0]).is_absolute()

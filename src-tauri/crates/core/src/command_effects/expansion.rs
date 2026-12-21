@@ -7,7 +7,7 @@ use regex::Regex;
 /// globskipdots and ordinary literal fallback uses the default values.
 /// Older Bash and some sh implementations also enumerate dot directories.
 /// Zsh normally omits both and rejects unmatched patterns.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GlobOptions {
     pub include_dot_dirs: bool,
     pub dotglob: bool,
@@ -68,6 +68,51 @@ fn matcher(segment: &str, opts: GlobOptions) -> Option<Regex> {
 }
 
 impl Scan<'_> {
+    pub(super) fn glob_setting(&mut self, s: &mut State, name: &str, args: &[String]) {
+        let (enable, keys) = match (name, args.split_first()) {
+            ("shopt", Some((flag, rest))) if matches!(flag.as_str(), "-s" | "-u") => {
+                (flag == "-s", rest)
+            }
+            ("setopt" | "unsetopt", _) => (name == "setopt", args),
+            _ => {
+                self.opaque("unsupported shell option change");
+                s.globs = None;
+                return;
+            }
+        };
+        let Some(mut opts) = s.globs else {
+            self.opaque("unknown initial shell options");
+            return;
+        };
+        for key in keys {
+            match (name, key.as_str()) {
+                ("shopt", "dotglob") => opts.dotglob = enable,
+                ("shopt", "globskipdots") => opts.include_dot_dirs = !enable,
+                ("shopt", "globstar") => opts.globstar = enable,
+                ("shopt", "extglob") => opts.extglob = enable,
+                ("shopt", "failglob") => opts.failglob = enable,
+                ("shopt", "nullglob") => opts.nullglob = enable,
+                ("setopt" | "unsetopt", key) => {
+                    match key.to_ascii_lowercase().replace('_', "").as_str() {
+                        "globdots" => opts.dotglob = enable,
+                        "nullglob" => opts.nullglob = enable,
+                        "nomatch" => opts.failglob = enable,
+                        _ => {
+                            self.opaque("unsupported zsh option");
+                            s.globs = None;
+                            return;
+                        }
+                    }
+                }
+                _ => {
+                    self.opaque("unsupported Bash option");
+                    s.globs = None;
+                    return;
+                }
+            }
+        }
+        s.globs = Some(opts)
+    }
     pub(super) fn expand(&mut self, s: &State, value: &str) -> Vec<String> {
         let opts = s.globs.unwrap_or_else(|| {
             self.opaque("unknown shell glob options");
@@ -114,6 +159,9 @@ impl Scan<'_> {
                     }
                 });
                 continue;
+            }
+            if part.contains('(') && !part.starts_with('.') && part.contains('.') && !opts.dotglob {
+                self.opaque("extended pattern with ambiguous leading dot")
             }
             let star = opts.globstar && part == "**";
             if opts.globstar && part.contains("**") && !star {
