@@ -4999,6 +4999,12 @@ impl Core {
         Ok(())
     }
 
+    pub fn sessions_held_unseen(&self, token: &str) -> Result<serde_json::Value, String> {
+        self.notification_host(token)?
+            .unseen(token)
+            .map_err(|e| e.to_string())
+    }
+
     pub fn sessions_held_open(&self, token: &str, open: bool) -> Result<(), String> {
         let client = crate::caller::current().unwrap_or_default().client;
         self.notification_host(token)?

@@ -120,3 +120,25 @@ test("a session of another machine read here is marked read on that machine", as
   await expect(row.locator(".dot")).not.toHaveClass(/unread/);
   await expect.poll(async () => (await sent()).map(({ project, token }) => [project, token])).toEqual([[project, "tok-lab"]]);
 });
+
+test("the visible terminal reports its host turn and closes on blur", async ({ page }) => {
+  await two(page);
+  await sessionRowOf(page, 1).click();
+  await expect(page.getByTestId("terminal").filter({ visible: true }).first()).toBeVisible();
+  type Reports = {
+    __presence?: { token: string; open: boolean }[];
+    __seen?: unknown[];
+    __wait?: unknown;
+  };
+  const last = () => page.evaluate(() => (window as unknown as Reports).__presence?.at(-1));
+  await expect.poll(last).toMatchObject({ open: true });
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await expect.poll(last).toMatchObject({ open: false });
+  const token = (await last())!.token;
+  await page.evaluate(() => {
+    (window as unknown as Reports).__wait = { turn: 123, requests: [["other", "hidden"]] };
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect.poll(() => page.evaluate(() => (window as unknown as Reports).__seen))
+    .toContainEqual({ token, turn: 123, requests: [] });
+});

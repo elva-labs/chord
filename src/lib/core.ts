@@ -669,6 +669,9 @@ const tauriCore: Core = {
   accountMachineRename: (name, id) => invoke<AccountMachine[] | null>("account_machine_rename", { name, id: id ?? null }),
   accountSwitch: (part, on) => invoke<AccountOverview>("account_switch", { part, on }),
   accountSessionsHere: (rows) => invoke<void>("account_sessions_here", { rows }),
+  notificationPresent: () => invoke<boolean>("notification_present"),
+  sessionsHeldOpen: (project, token, open) => invoke("sessions_held_open", { project, token, open }),
+  sessionsHeldSeen: (project, token, turn, requests) => invoke<void>("sessions_held_seen", { project, token, turn, requests }),
   sessionsHeldRead: (project, token, turn) => invoke<void>("sessions_held_read", { project, token, turn }),
   async onSessionsHeldUnread(handler) { return listen<{ token: string; host?: string }>("sessions_held_unread", (event) => handler(event.payload)); },
   async onSessionsHeldRead(handler) {
@@ -1429,6 +1432,9 @@ const detachedCore: Core = {
   },
   async accountSessionsHere() {},
   async accountSessionsGone() {},
+  async notificationPresent() { return false; },
+  async sessionsHeldOpen() { return null; },
+  async sessionsHeldSeen() {},
   async sessionsHeldRead() {},
   async onSessionsHeldUnread() { return () => {}; },
   async onSessionsHeldRead() {

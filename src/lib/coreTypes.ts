@@ -4272,6 +4272,12 @@ export interface AccountKeySaid {
 }
 
 export interface Core {
+  notificationPresent(): Promise<boolean>;
+  sessionsHeldOpen(project: string, token: string, open: boolean): Promise<{
+    turn: number | null;
+    requests: [string, string][];
+  } | null>;
+  sessionsHeldSeen(project: string, token: string, turn: number | null, requests: string[]): Promise<void>;
   /** The harnesses the core drives, described: this machine's core's, or
       with `path` the core's on the machine that path is on. */
   harnesses(path?: string): Promise<HarnessDescriptor[]>;

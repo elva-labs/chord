@@ -273,6 +273,27 @@ fn shared_seen_uses_host_turns_and_exact_requests_legacy_reads_end_nothing() {
     });
     host.wait(ask("one")).unwrap();
     host.wait(ask("two")).unwrap();
+    let report = |client: &str, open: bool, snapshot: bool| {
+        crate::protocol::dispatch_by(
+            &core,
+            "sessions_held_open",
+            json!({"token":"token","open":open,"snapshot":snapshot}),
+            Some(crate::caller::By {
+                client: client.into(),
+                ..Default::default()
+            }),
+            |_| Box::new(|_| true),
+        )
+        .unwrap()
+    };
+    assert!(report("a", true, false).is_null());
+    assert_eq!(
+        report("b", true, true),
+        json!({"turn":null,"requests":[["token","one"],["token","two"]]})
+    );
+    report("a", false, false);
+    assert_eq!(host.quiet.lock().unwrap().open.len(), 1);
+    report("b", false, false);
     dispatch(
         "sessions_held_seen",
         json!({"token":"token","turn":turn-1,"requests":["two"]}),
@@ -281,6 +302,10 @@ fn shared_seen_uses_host_turns_and_exact_requests_legacy_reads_end_nothing() {
     assert_eq!(row.seen_event_turn, Some(turn));
     assert_eq!(row.seen_turn, Some(42));
     assert_eq!(row.seen_requests, ["two"]);
+    assert_eq!(
+        core.sessions_held_unseen("token").unwrap(),
+        json!({"turn":null,"requests":[["token","one"]]})
+    );
     assert_eq!(count(host), 1);
     host.wait(finished()).unwrap();
     dispatch("sessions_held_seen", json!({"token":"token","turn":turn}));

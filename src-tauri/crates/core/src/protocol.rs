@@ -821,6 +821,8 @@ struct SeenParams {
 }
 #[derive(Deserialize)]
 struct OpenParams {
+    #[serde(default)]
+    snapshot: bool,
     token: String,
     open: bool,
 }
@@ -1495,6 +1497,9 @@ fn run(
         "sessions_held_open" => {
             let p: OpenParams = parse(params)?;
             core.sessions_held_open(&p.token, p.open)?;
+            if p.open && p.snapshot {
+                return core.sessions_held_unseen(&p.token);
+            }
             Ok(Value::Null)
         }
         "sessions_held_read" => {

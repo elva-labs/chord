@@ -1611,6 +1611,21 @@ describe("the real app", () => {
         const ptys: string[] = (studio.hello.sessions?.ptys ?? []).map((one: { id: string }) => one.id);
         const pty = ptys.sort((a, b) => number(a) - number(b)).at(-1)!;
         expect(pty).toBeDefined();
+        const held = await studio.call("sessions_held", {});
+        const { token } = held.rows.find((row: { run: string }) => row.run === pty);
+        const snapshot = await studio.call("sessions_held_open", { token, open: true, snapshot: true });
+        expect(snapshot).toEqual({ turn: null, requests: [] });
+        const here = await driver.executeAsyncScript(
+          (project: string, token: string, done: (value: unknown) => void) => {
+            const ipc = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args: unknown) => Promise<unknown> } })
+              .__TAURI_INTERNALS__;
+            ipc.invoke("sessions_held_open", { project, token, open: true })
+              .then(done, (error) => done({ error: String(error) }));
+          },
+          remote, token,
+        );
+        expect(here).toEqual(snapshot);
+        await studio.call("sessions_held_open", { token, open: false });
         await studio.call("pty_attach", { id: pty, from: 0 });
         await studio.call("pty_write", { id: pty, data: "from studio\n" });
         await waitForText(driver, "echo: from studio");

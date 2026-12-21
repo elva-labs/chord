@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { shownRequest } from "$lib/presence.svelte";
+  import { byKey } from "$lib/sessions.svelte";
   import { onDestroy, tick, untrack } from "svelte";
   import type { Request } from "$lib/conversation.svelte";
   import { askerOf, dockedFor, folderOf, type Docked } from "$lib/docked.svelte";
@@ -71,6 +73,15 @@
   $effect(() => {
     const id = entry?.id ?? null;
     kept = active && (hovering || focused) ? id : null;
+  });
+
+  $effect(() => {
+    if (!active || off || !entry || (entry.kind !== "request" && entry.kind !== "terminal")) return;
+    const owner = byKey(entry.key);
+    if (!owner) return;
+    const key = sessionKey;
+    shownRequest.set(key, { token: owner.token, id: entry.kind === "request" ? entry.request.request : null });
+    return () => { shownRequest.delete(key); };
   });
 
   function onFocus() {

@@ -353,6 +353,14 @@ impl crate::Core {
         host.worker(client, Path::new(""));
     }
     #[cfg(not(target_env = "musl"))]
+    pub fn notification_present(&self) -> bool {
+        self.integrated
+            .notifications
+            .as_ref()
+            .is_some_and(|host| host.recent_input(desktop_idle()) && unlocked())
+    }
+
+    #[cfg(not(target_env = "musl"))]
     pub fn needs_notification_input() -> bool {
         desktop_idle() == u64::MAX
     }
@@ -429,6 +437,10 @@ impl Host {
             if state.revision == 0 {
                 self.quiet.lock().unwrap().discovering = true;
             }
+        }
+        #[cfg(not(target_env = "musl"))]
+        if self.daemon && has_display() {
+            self.quiet.lock().unwrap().idle = Some(Arc::new(desktop_idle));
         }
         self.watch_keys(&client);
         let home = home.to_owned();
@@ -587,6 +599,111 @@ impl Host {
             Err(_) => retry,
         })
     }
+}
+
+#[cfg(target_os = "macos")]
+fn has_display() -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGMainDisplayID() -> u32;
+    }
+    // SAFETY: this reads the current display identifier and takes no pointers.
+    unsafe { CGMainDisplayID() != 0 }
+}
+
+#[cfg(target_os = "macos")]
+fn unlocked() -> bool {
+    use std::ffi::{c_char, c_void};
+    type Ref = *const c_void;
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGSessionCopyCurrentDictionary() -> Ref;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringCreateWithCString(allocator: Ref, value: *const c_char, encoding: u32) -> Ref;
+        fn CFDictionaryGetValue(dictionary: Ref, key: Ref) -> Ref;
+        fn CFRelease(value: Ref);
+        static kCFBooleanTrue: Ref;
+    }
+    // SAFETY: the two owned objects live through the lookup and are
+    // released exactly once. The result is a borrowed CFBoolean singleton.
+    unsafe {
+        let session = CGSessionCopyCurrentDictionary();
+        if session.is_null() {
+            return false;
+        }
+        let key = CFStringCreateWithCString(
+            std::ptr::null(),
+            c"CGSSessionScreenIsLocked".as_ptr(),
+            0x08000100,
+        );
+        let unlocked = !key.is_null() && CFDictionaryGetValue(session, key) != kCFBooleanTrue;
+        if !key.is_null() {
+            CFRelease(key);
+        }
+        CFRelease(session);
+        unlocked
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn has_display() -> bool {
+    // chord-remote runs on Unix only.
+    false
+}
+
+#[cfg(target_os = "windows")]
+fn unlocked() -> bool {
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn OpenInputDesktop(flags: u32, inherit: i32, access: u32) -> *mut c_void;
+        fn CloseDesktop(desktop: *mut c_void) -> i32;
+    }
+    // SAFETY: query DESKTOP_SWITCHDESKTOP access to the input desktop.
+    // The secure lock desktop denies this access. No desktop is switched.
+    unsafe {
+        let handle = OpenInputDesktop(0, 0, 0x100);
+        if handle.is_null() {
+            return false;
+        }
+        CloseDesktop(handle);
+        true
+    }
+}
+
+#[cfg(all(target_os = "linux", not(target_env = "musl")))]
+fn has_display() -> bool {
+    ["DISPLAY", "WAYLAND_DISPLAY"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
+}
+
+#[cfg(all(target_os = "linux", not(target_env = "musl")))]
+fn unlocked() -> bool {
+    // Where the compositor offers no lock state, the window's native
+    // focus and visibility are the remaining signals.
+    zbus::block_on(async {
+        let bus = zbus::Connection::session().await.ok()?;
+        for (service, path) in [
+            (
+                "org.freedesktop.ScreenSaver",
+                "/org/freedesktop/ScreenSaver",
+            ),
+            ("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver"),
+        ] {
+            let Ok(proxy) = zbus::Proxy::new(&bus, service, path, service).await else {
+                continue;
+            };
+            let active: zbus::Result<bool> = proxy.call("GetActive", &()).await;
+            if let Ok(locked) = active {
+                return Some(!locked);
+            }
+        }
+        None
+    })
+    .unwrap_or(true)
 }
 
 #[cfg(target_os = "macos")]
@@ -965,6 +1082,43 @@ mod loop_tests {
             .path()
             .ends_with(&format!("/{}/resolve", replacement.id)));
         assert_eq!(count(&run.host), 0);
+    }
+
+    #[test]
+    fn two_desktops_then_no_windows_on_a_headless_host() {
+        let mut run = Loop::new(true);
+        run.ready();
+        let host = run.host.clone();
+        assert!(host.quiet.lock().unwrap().idle.is_none());
+        for client in ["a", "b"] {
+            host.report_open("token", client.into(), true).unwrap();
+        }
+        host.wait(ask("first")).unwrap();
+        host.report_open("token", "a".into(), false).unwrap();
+        run.advance(4);
+        host.flush().unwrap();
+        assert_eq!(count(&host), 0);
+        host.seen("token", None, &["first".into()]).unwrap();
+        host.report_open("token", "b".into(), false).unwrap();
+        assert_eq!(count(&host), 0);
+        host.wait(ask("alone")).unwrap();
+        assert_eq!(count(&host), 1);
+        run.world.fake.fail();
+        run.step();
+        let sent = run.world.fake.last();
+        assert!(sent.path().ends_with("/notifications"));
+        let event: CreateNotification = serde_json::from_value(sent.json()).unwrap();
+        assert_eq!(event.sealed.as_slice().len(), NOTIFICATION_ENVELOPE_BYTES);
+        host.seen("token", None, &["alone".into()]).unwrap();
+        run.world.fake.empty(204);
+        run.step();
+        assert!(run
+            .world
+            .fake
+            .last()
+            .path()
+            .ends_with(&format!("/{}/resolve", event.id)));
+        assert_eq!(count(&host), 0);
     }
 
     #[test]

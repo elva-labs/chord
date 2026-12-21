@@ -3925,14 +3925,22 @@ async fn sessions_held_open(
     token: String,
     open: bool,
 ) -> Result<Value, String> {
-    let params = json!({"token":token,"open":open});
+    let params = json!({"token":token,"open":open,"snapshot":true});
     routed(
         Arc::clone(&core),
         Arc::clone(&remotes),
         route(&project),
         "sessions_held_open",
         move |_| params,
-        move |core, _| core.sessions_held_open(&token, open),
+        // On the hosting computer recent input already holds the
+        // event back. Only another device needs a grace period.
+        move |core, _| {
+            if open {
+                core.sessions_held_unseen(&token)
+            } else {
+                Ok(Value::Null)
+            }
+        },
     )
     .await
 }
@@ -5063,6 +5071,12 @@ fn move_failed(
 }
 
 #[tauri::command]
+async fn notification_present(core: State<'_, Arc<Core>>) -> Result<bool, String> {
+    let core = Arc::clone(&core);
+    blocking(move || Ok(core.notification_present())).await
+}
+
+#[tauri::command]
 async fn needs_notification_input() -> Result<bool, String> {
     blocking(|| Ok(Core::needs_notification_input())).await
 }
@@ -5346,6 +5360,7 @@ pub fn run() {
             integrated_rewind_undo,
             integrated_held,
             integrated_stop,
+            notification_present,
             needs_notification_input,
             notification_input,
             settings_get,

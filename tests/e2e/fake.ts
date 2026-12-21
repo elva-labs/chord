@@ -4209,6 +4209,16 @@ export async function installFakeCore(
           const w = window as unknown as { __sessionsHere?: unknown[][] };
           (w.__sessionsHere ??= []).push(rows);
         },
+        notificationPresent: async () => true,
+        sessionsHeldOpen: async (_project: string, token: string, open: boolean) => {
+          const w = window as unknown as { __presence?: unknown[]; __wait?: unknown };
+          (w.__presence ??= []).push({ token, open });
+          return open ? w.__wait ?? null : null;
+        },
+        sessionsHeldSeen: async (_project: string, token: string, turn: number | null, requests: string[]) => {
+          const w = window as unknown as { __seen?: unknown[] };
+          (w.__seen ??= []).push({ token, turn, requests });
+        },
         // The read marks sent to the machine a session runs on are kept in
         // `__readMarksSent`.
         sessionsHeldRead: async (project: string, token: string, turn: number | null) => {

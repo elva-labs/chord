@@ -302,6 +302,14 @@ impl Host {
         )
     }
 
+    fn recent_input(&self, idle: u64) -> bool {
+        if idle != u64::MAX {
+            return idle < 180_000;
+        }
+        let last = self.input.load(std::sync::atomic::Ordering::Relaxed);
+        last != 0 && self.now().saturating_sub(last) < 180_000
+    }
+
     fn flush(&self) -> Result<()> {
         let read = {
             let q = self.quiet.lock().unwrap();
@@ -311,22 +319,14 @@ impl Host {
                 None
             }
         };
-        let activity = read.map(|read| {
-            let idle = read();
-            if idle == u64::MAX {
-                self.now()
-                    .saturating_sub(self.input.load(std::sync::atomic::Ordering::Relaxed))
-            } else {
-                idle
-            }
-        });
+        let activity = read.map(|read| self.recent_input(read()));
         let now = self.now();
         let mut quiet = self.quiet.lock().unwrap();
         let mut index = 0;
         while index < quiet.pending.len() {
             if quiet.pending[index].check_input {
-                let Some(idle) = activity else { break };
-                if idle < 180_000 {
+                let Some(active) = activity else { break };
+                if active {
                     quiet.pending.swap_remove(index);
                     continue;
                 }
@@ -401,6 +401,25 @@ impl Host {
             }
             Ok(())
         })
+    }
+
+    /// Only the host knows a terminal permission's request id. Include its
+    /// session so a dock showing one child never reads another child's ask.
+    pub(crate) fn unseen(&self, token: &str) -> Result<serde_json::Value> {
+        let db = self.db.lock().unwrap();
+        let mut query =
+            db.prepare("SELECT session, request, turn FROM waits WHERE conversation=? AND seen=0 ORDER BY rowid")?;
+        let mut rows = query.query([token])?;
+        let mut turn = None;
+        let mut requests = Vec::new();
+        while let Some(row) = rows.next()? {
+            if let Some(at) = row.get::<_, Option<i64>>(2)? {
+                turn = Some(at);
+            } else {
+                requests.push((row.get::<_, String>(0)?, row.get::<_, String>(1)?));
+            }
+        }
+        Ok(serde_json::json!({"turn":turn,"requests":requests}))
     }
 
     pub(crate) fn report_open(&self, token: &str, client: String, open: bool) -> Result<()> {

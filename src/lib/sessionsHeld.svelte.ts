@@ -13,6 +13,7 @@
  */
 
 import { core, type SessionHereRow, type SessionsHeldChanges } from "$lib/core";
+import { changedWait } from "$lib/presence.svelte";
 import { hostOf } from "$lib/remotePath";
 import { rowOf } from "$lib/elsewhere.svelte";
 import { effortNow, modeNow, readsOnlyNext, runIdOf, waitsFor, waitsOn } from "$lib/integrated.svelte";
@@ -105,6 +106,7 @@ function heardFrom({ rows, gone, host }: SessionsHeldChanges) {
     for (const token of gone) theirs.delete(theirKey(host, token));
   }
   for (const row of rows) {
+    changedWait(host ?? null, row.token);
     const key = host === undefined ? null : theirKey(host, row.token);
     const was = key === null ? undefined : theirs.get(key);
     if (key !== null) theirs.set(key, { lastTurn: row.lastTurn, unread: row.unread });
