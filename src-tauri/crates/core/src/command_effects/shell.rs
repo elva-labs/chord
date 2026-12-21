@@ -1,6 +1,38 @@
 use super::*;
 use Shell::*;
 
+fn assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(key, _)| {
+        !key.is_empty()
+            && !key.starts_with(|c: char| c.is_ascii_digit())
+            && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
+fn error_options(args: &[String]) -> bool {
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        let Some(flags) = arg.strip_prefix('-').filter(|v| !v.is_empty()) else {
+            return false;
+        };
+        let short = if let Some(short) = flags.strip_suffix('o') {
+            if !matches!(
+                it.next().map(String::as_str),
+                Some("errexit" | "nounset" | "pipefail")
+            ) {
+                return false;
+            }
+            short
+        } else {
+            flags
+        };
+        if !short.chars().all(|c| matches!(c, 'e' | 'u')) {
+            return false;
+        }
+    }
+    !args.is_empty()
+}
+
 #[derive(Default)]
 struct Word {
     value: String,
@@ -27,6 +59,17 @@ impl Scan<'_> {
             nonliteral_prefix,
             ..
         } = std::mem::take(w);
+        // The shell does not expand pathnames in assignment values.
+        if pattern
+            && s.shell == Posix
+            && redirect.is_none()
+            && !nonliteral_prefix
+            && args.iter().all(|arg| assignment(arg))
+            && assignment(&value)
+        {
+            args.push(value);
+            return;
+        }
         // Reserved words and assignment names are recognized before
         // quote removal and expansion, unlike ordinary command names.
         if s.shell == Posix
@@ -119,6 +162,24 @@ impl Scan<'_> {
                 || c == '%' && sh == Cmd
             {
                 w.nonliteral_prefix |= !w.value.contains('=');
+                // Exit status is numeric. Keep its spelling only for display,
+                // never substitute a guessed value into a path or command.
+                if sh == Posix
+                    && iter.peek() == Some(&'?')
+                    && args == ["echo"]
+                    && redirect.is_none()
+                    && !self.host.aliases.contains_key("echo")
+                    && w.value.is_empty()
+                    && iter
+                        .clone()
+                        .nth(1)
+                        .is_none_or(|c| c.is_ascii_whitespace() || c == ';' || c == '"')
+                {
+                    iter.next();
+                    w.started = true;
+                    w.value.push_str("$?");
+                    continue;
+                }
                 let mut name = String::new();
                 let braced = sh != Cmd && iter.peek() == Some(&'{');
                 if braced {
@@ -371,8 +432,7 @@ impl Scan<'_> {
         if s.shell == Posix
             && matches!(
                 name,
-                "." | "set"
-                    | "declare"
+                "." | "declare"
                     | "typeset"
                     | "local"
                     | "readonly"
@@ -400,7 +460,7 @@ impl Scan<'_> {
             if matches!(
                 key.to_ascii_uppercase().as_str(),
                 "PATH" | "HOME" | "XDG_CONFIG_HOME" | "ENV" | "IFS" | "NODE_OPTIONS"
-            ) || key.contains('_')
+            ) || key.contains('_') && !matches!(key, "RUST_BACKTRACE" | "RUST_LOG")
             {
                 self.opaque("environment override")
             }
@@ -486,10 +546,11 @@ impl Scan<'_> {
                 if key.is_empty()
                     || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
                     || [
-                        "GIT_", "LD_", "DYLD_", "BASH_", "CARGO_", "npm_", "RUST", "MAKE",
+                        "GIT_", "LD_", "DYLD_", "BASH_", "CARGO_", "npm_", "XDG_", "MAKE",
                     ]
                     .iter()
                     .any(|prefix| key.starts_with(prefix))
+                    || key.starts_with("RUST") && !matches!(key, "RUST_LOG" | "RUST_BACKTRACE")
                     || matches!(
                         key,
                         "PATH" | "HOME" | "XDG_CONFIG_HOME" | "ENV" | "IFS" | "NODE_OPTIONS"
@@ -514,7 +575,7 @@ impl Scan<'_> {
             // persistent side effects beyond the assigned variables.
             let before = child.clone();
             self.command(&mut child, rest, d + 1);
-            if name != "env" && (child != before || child.env.contains_key("GLOBIGNORE")) {
+            if name != "env" && child != before {
                 self.opaque("stateful builtin under environment override")
             }
             return;
@@ -573,6 +634,20 @@ impl Scan<'_> {
             }
             self.path(s, Execute, bin);
             self.local_tool(s, tail);
+            return;
+        }
+        if s.shell == Posix && name == "set" {
+            if !error_options(tail) {
+                self.opaque("unsupported shell options")
+            }
+            return;
+        }
+        if s.shell == Posix
+            && name == "command"
+            && matches!(tail.first().map(String::as_str), Some("-v" | "-V"))
+            && tail.len() > 1
+            && tail[1..].iter().all(|v| !v.starts_with('-'))
+        {
             return;
         }
         if self.host.identities.get(name).is_none_or(String::is_empty) {

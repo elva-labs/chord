@@ -1494,3 +1494,52 @@ fn cdpath_checks_the_first_component_before_normalization() {
     h.environment.clear();
     check(&h, Posix, "cd .github && echo x > ci.yml", Allow);
 }
+
+#[test]
+fn shell_error_policy_output_and_lookups_do_not_run_programs() {
+    let (_dir, h) = fixture();
+    for line in [
+        "set -e",
+        "set -eu; cargo test",
+        "set -o errexit",
+        "set -euo pipefail; cargo test",
+        "set -o nounset -o pipefail; cargo test",
+        "RUST_BACKTRACE=1 cargo test",
+        "RUST_LOG=debug cargo test",
+        "export RUST_LOG=debug; cargo test",
+        "command -v git",
+        "command -V git",
+        "command -v curl",
+        "echo $?",
+        r#"x=*; echo "$x""#,
+    ] {
+        let a = check(&h, Posix, line, Allow);
+        if !line.contains("cargo") {
+            assert!(a.effects.is_empty(), "{line}: {a:?}")
+        }
+    }
+    for line in [
+        "set -ef; cargo test",
+        "set -o noglob",
+        "set -euo invalid",
+        "set -e; curl url",
+        "RUSTFLAGS=x cargo test",
+        "CARGO_HOME=.. cargo test",
+        "CARGO_TARGET_DIR=.. cargo test",
+        "GIT_DIR=.. git status",
+        "XDG_CONFIG_HOME=.. cargo test",
+        "export RUST_LOG=debug; cat .env",
+        "command -v git && git push",
+        "command -V git > ../x",
+        "echo $? > ../x",
+        "cat $?",
+        "x=*; cat $x",
+    ] {
+        check(&h, Posix, line, Ask);
+    }
+    fs::write(h.cwd.join("pkg/.env"), "").unwrap();
+    fs::write(h.cwd.join("pkg/code"), "").unwrap();
+    check(&h, Posix, "GLOBIGNORE=x cat pkg/*", Allow);
+    check(&h, Posix, "GLOBIGNORE=x; cat pkg/*", Ask);
+    check(&h, Posix, "GLOBIGNORE=x cat pkg/.*", Ask);
+}
