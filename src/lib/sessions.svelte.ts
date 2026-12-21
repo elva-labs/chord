@@ -943,8 +943,23 @@ function prefer(project: string, agent: HarnessId) {
   }
 }
 
+// Both the history lists and store reconciliation look up a whole
+// project's conversations at a time. An id can belong to several projects.
+const ownership = $derived.by(() => {
+  const byProject = new Map<string, Set<string>>();
+  const firstProject = new Map<string, string>();
+  for (const [project, ids] of Object.entries(sessions.mine)) {
+    const mine = new Set(ids);
+    byProject.set(project, mine);
+    for (const id of mine) {
+      if (!firstProject.has(id)) firstProject.set(id, project);
+    }
+  }
+  return { byProject, firstProject };
+});
+
 export function isMine(project: string, id: string): boolean {
-  return (sessions.mine[project] ?? []).includes(id);
+  return ownership.byProject.get(project)?.has(id) ?? false;
 }
 
 /** Records a session as ours. Resuming one from outside counts: from then on
@@ -1571,9 +1586,8 @@ function directProjectOf(id: string): string | null {
   if (row !== undefined) return row.project;
   const kept = sessions.tokens[id];
   if (kept !== undefined) return kept.project;
-  for (const [project, ids] of Object.entries(sessions.mine)) {
-    if (ids.includes(id)) return project;
-  }
+  const owner = ownership.firstProject.get(id);
+  if (owner !== undefined) return owner;
   for (const [project, entries] of Object.entries(sessions.history)) {
     if (entries.some((entry) => entry.id === id)) return project;
   }
