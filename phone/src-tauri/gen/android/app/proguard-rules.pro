@@ -19,3 +19,7 @@
 -keep class * implements com.google.firebase.components.ComponentRegistrar {
     public <init>();
 }
+
+# JNI callbacks and persisted WorkManager class names.
+-keep class com.elvalabs.chord.NotificationWorker { *; }
+-keep class com.elvalabs.chord.Notifications { *; }

@@ -18,6 +18,7 @@ android {
     compileSdk = 37
     namespace = "com.elvalabs.chord"
     defaultConfig {
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "com.elvalabs.chord"
         minSdk = 30
@@ -105,6 +106,7 @@ val rustlsVersion = providers.of(RustlsVersion::class.java) {
 }
 
 dependencies {
+    implementation("androidx.work:work-runtime:2.12.0")
     implementation("androidx.camera:camera-lifecycle:1.5.1")
     implementation(rustlsVersion.map { "org.rustls:rustls-platform-verifier:$it" })
     implementation("androidx.webkit:webkit:1.18.0")
@@ -119,3 +121,10 @@ dependencies {
 }
 
 apply(from = file("tauri.build.gradle.kts"))
+
+// Provider-free builds need neither Firebase configuration nor its SDK.
+if (providers.gradleProperty("chordFcm").orNull == "true") {
+    android.sourceSets.getByName("main").java.srcDir("src/fcm/java")
+    listOf("debug", "release").forEach { android.sourceSets.getByName(it).manifest.srcFile("src/fcm/AndroidManifest.xml") }
+    dependencies.add("implementation", "com.google.firebase:firebase-messaging:26.0.3")
+}

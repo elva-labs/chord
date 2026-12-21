@@ -112,7 +112,7 @@ impl Bench {
 
     /// Puts a project's record under the id the desktop draws now, and
     /// answers it.
-    fn put_project(&self, version: u64, at: u64, remote: &str, sync: bool) -> String {
+    pub(crate) fn put_project(&self, version: u64, at: u64, remote: &str, sync: bool) -> String {
         let id = self.project_id(remote);
         self.put(self.sealed(
             PROJECT,

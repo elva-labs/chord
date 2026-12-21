@@ -686,6 +686,11 @@ jobs:
           cargo clippy -p chord-phone --lib --locked --target aarch64-linux-android -- -D warnings
       - run: npm ci
       - run: npm run phone:tauri -- android build --apk --target aarch64 --ci
+      - name: Run Kotlin unit tests
+        working-directory: phone/src-tauri/gen/android
+        run: |
+          ./gradlew :app:testUniversalDebugUnitTest \
+            -x :app:rustBuildUniversalDebug -PabiList=arm64-v8a -ParchList=arm64 -PtargetList=aarch64
       - name: The barcode reader survives shrinking
         run: |
           ANDROID_BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1) \
@@ -699,8 +704,9 @@ jobs:
           retention-days: 7
 
   # The phone app on an Android emulator: a debug x86_64 APK installed on an
-  # x86_64 image under KVM, driven by the device check through adb and the
-  # WebView's debugging port. The check's TLS step reaches github.com and a
+  # x86_64 image under KVM. Instrumentation tests exercise the notification
+  # worker and notice withdrawal. The device check then drives the app through
+  # adb and the WebView's debugging port. Its TLS step reaches github.com and a
   # server it starts itself. A pull request does not run it; the merge queue
   # does when the group changes what the APK is built from or the device
   # check, and the release does always. The emulator boots from a snapshot
@@ -743,6 +749,11 @@ jobs:
           echo "NDK_HOME=$ndk" >> "$GITHUB_ENV"
       - run: npm ci
       - run: npm run phone:tauri -- android build --apk --debug --target x86_64 --ci
+      - name: Test Kotlin and build instrumentation for the installed APK
+        working-directory: phone/src-tauri/gen/android
+        run: |
+          ./gradlew :app:testUniversalDebugUnitTest :app:assembleUniversalDebugAndroidTest \
+            -x :app:rustBuildUniversalDebug -PabiList=x86_64 -ParchList=x86_64 -PtargetList=x86_64
       - name: KVM for the emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -798,6 +809,10 @@ jobs:
             adb start-server
           script: |
             adb install -r phone/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+            adb install -r phone/src-tauri/gen/android/app/build/outputs/apk/androidTest/universal/debug/app-universal-debug-androidTest.apk
+            adb shell pm grant com.elvalabs.chord.dev android.permission.POST_NOTIFICATIONS
+            adb shell am instrument -w com.elvalabs.chord.dev.test/androidx.test.runner.AndroidJUnitRunner | tee instrumentation.txt
+            grep -E '^OK \([1-9][0-9]* tests?\)' instrumentation.txt
             node phone/tests/device/check.mjs
       - uses: actions/upload-artifact@v7
         if: always() && needs.gate.outputs.warm != 'true'

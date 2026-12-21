@@ -305,6 +305,49 @@ impl Reader {
         }
     }
 
+    pub fn inbox_enabled(&self) -> bool {
+        crate::account_inbox::enabled(&self.client)
+    }
+
+    /// Merge fresh project aliases in memory. Only the foreground reader
+    /// advances the feed or writes the shared snapshot.
+    pub(crate) fn fresh_projects(
+        &self,
+        api: &Api,
+        account: &crate::account_store::Account,
+    ) -> Result<Vec<Project>, account_api::Error> {
+        use account_api::Error as ApiError;
+        let mut listing = Kept::load(&self.path, account.id()).unwrap_or_else(|| Kept {
+            format: FORMAT,
+            account: *account.id(),
+            feed: 0,
+            records: BTreeMap::new(),
+        });
+        listing.records.retain(|(kind, _), _| kind == PROJECT);
+        let mut after = None;
+        for _ in 0..MOST_PAGES {
+            let page = api.records(Some(PROJECT), after.as_deref())?;
+            for record in page.records.into_iter().filter(|r| r.kind == PROJECT) {
+                listing.take(record);
+            }
+            after = page.next;
+            if after.is_none() {
+                let keys = account
+                    .epoch_keys()
+                    .ok_or(ApiError::Invalid("project keys"))?;
+                let key = account.key().ok_or(ApiError::Invalid("account key"))?;
+                let ids = Ids::with_account_key(keys, key, account.id())
+                    .ok_or(ApiError::Invalid("project ids"))?;
+                let synced = opened(&listing, keys, Some(&ids));
+                if !synced.skipped.is_empty() {
+                    return Err(ApiError::Invalid("project aliases"));
+                }
+                return Ok(synced.projects);
+            }
+        }
+        Err(ApiError::TooLarge)
+    }
+
     /// Asks the account what changed since the last refresh and keeps it.
     /// Refreshes run one at a time, and [`read`](Self::read) goes on
     /// answering meanwhile. What came before a failure is kept.
@@ -573,7 +616,7 @@ fn sealed_under(record: &Record) -> u32 {
 }
 
 /// The fields of `body` that hold a value.
-fn values(body: &Body) -> Map<String, Value> {
+pub(crate) fn values(body: &Body) -> Map<String, Value> {
     body.fields
         .iter()
         .filter(|(_, entry)| !entry.value.is_null())

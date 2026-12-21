@@ -30,6 +30,7 @@ pub mod account_crypto;
     target_os = "ios"
 ))]
 pub mod account_devices;
+pub mod account_inbox;
 #[cfg(any(
     target_os = "macos",
     target_os = "windows",

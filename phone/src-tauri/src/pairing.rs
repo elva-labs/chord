@@ -68,7 +68,7 @@ pub struct Account {
     pub store: AccountStore,
     pub client: Client,
     /// Account commands finish before the account is wiped.
-    pub calls: Mutex<()>,
+    pub calls: Arc<parking_lot::Mutex<()>>,
 }
 
 /// Called with the phone's account once it is paired, and told when the
@@ -341,7 +341,7 @@ impl Pairing {
                 .clone()
                 .ok_or_else(|| Failure::new("Chord is still starting."))?
         };
-        let _calling = lock(&account.calls);
+        let _calling = account.calls.lock();
         self.in_account(generation, || Ok(()))?;
         let answer = call(&account);
         self.in_account(generation, || answer)
@@ -1109,7 +1109,7 @@ impl Shared {
             return;
         }
         let ended = {
-            let _calling = lock(&account.calls);
+            let _calling = account.calls.lock();
             match account.client.sign_out(UnkeptKey::Delete) {
                 Ok(result) if result.removed => Ended::SignedOut,
                 Ok(_) => Ended::SignOutOffline,
@@ -1132,7 +1132,7 @@ impl Shared {
     /// failed, keeping `ended` for the try after.
     fn wipe_then(&self, run: u64, account: &Arc<Account>, ended: Option<Ended>) {
         let stopped = self.follower.stop();
-        let _calling = lock(&account.calls);
+        let _calling = account.calls.lock();
         if stopped && self.follower.clear_record() && wipe(&account.store) {
             let _ = std::fs::remove_file(account.store.folder().join(LEAVING));
             self.set_view(Some(run), View::Unpaired { ended });
@@ -1190,6 +1190,8 @@ fn leaving(folder: &Path) -> bool {
 /// and what the relay client kept, whole or half written, and then the
 /// store's record and keys. Answers whether all of it is gone.
 pub fn wipe(store: &AccountStore) -> bool {
+    #[cfg(target_os = "android")]
+    crate::background_android::sync(true);
     let mut gone = true;
     for file in kept_files(store.folder()) {
         match std::fs::remove_file(&file) {
@@ -1261,6 +1263,7 @@ fn ticket_says(error: &Error) -> Option<Outcome> {
 fn kept_files(folder: &Path) -> Vec<PathBuf> {
     [
         folder.join("records.json"),
+        folder.join(chord_link::account_inbox::FILE),
         map_path(folder),
         removals_path(folder),
     ]

@@ -21,7 +21,7 @@
 use std::sync::{mpsc, Arc, OnceLock};
 use std::time::Duration;
 
-use chord_link::account_store::keychain::SystemKeychain;
+use crate::stores_android::Stores as SystemKeychain;
 use chord_link::account_store::{Keychain, KeychainError};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::{Channel, InvokeResponseBody};
@@ -175,8 +175,8 @@ fn refused(error: KeychainError) -> PlatformError {
 /// part is in the app, so a build without it fails here and not at the
 /// first connection.
 fn open_trust_store() -> Result<(), PlatformError> {
-    use jni::objects::{JObject, JString};
-    use jni::{jni_sig, jni_str, JavaVM};
+    use jni::objects::JObject;
+    use jni::JavaVM;
 
     let context = ndk_context::android_context();
     // SAFETY: Tauri's runtime sets the VM and the application context
@@ -185,22 +185,7 @@ fn open_trust_store() -> Result<(), PlatformError> {
     vm.attach_current_thread(|env| -> Result<(), jni::errors::Error> {
         // SAFETY: as above; the reference is a global one.
         let application = unsafe { JObject::from_raw(env, context.context().cast()) };
-        let loader = env
-            .call_method(
-                &application,
-                jni_str!("getClassLoader"),
-                jni_sig!(() -> java.lang.ClassLoader),
-                &[],
-            )?
-            .l()?;
-        let name: JString = env.new_string("org.rustls.platformverifier.CertificateVerifier")?;
-        env.call_method(
-            &loader,
-            jni_str!("loadClass"),
-            jni_sig!((java.lang.String) -> java.lang.Class),
-            &[(&name).into()],
-        )?;
-        rustls_platform_verifier::android::init_with_env(env, application)
+        trust_with_context(env, application)
     })
     .map_err(|error| {
         // A Java exception thrown inside is caught and cleared on the way
@@ -209,10 +194,45 @@ fn open_trust_store() -> Result<(), PlatformError> {
     })
 }
 
+pub(crate) fn trust_with_context(
+    env: &mut jni::Env,
+    application: jni::objects::JObject,
+) -> Result<(), jni::errors::Error> {
+    use jni::objects::JString;
+    use jni::{jni_sig, jni_str};
+    let loader = env
+        .call_method(
+            &application,
+            jni_str!("getClassLoader"),
+            jni_sig!(() -> java.lang.ClassLoader),
+            &[],
+        )?
+        .l()?;
+    let name: JString = env.new_string("org.rustls.platformverifier.CertificateVerifier")?;
+    env.call_method(
+        &loader,
+        jni_str!("loadClass"),
+        jni_sig!((java.lang.String) -> java.lang.Class),
+        &[(&name).into()],
+    )?;
+    rustls_platform_verifier::android::init_with_env(env, application)
+}
+
 impl Platform for Android {
     fn open(&self) -> Result<(), PlatformError> {
         if self.keychain.get().is_none() {
-            let keychain = SystemKeychain::new().map_err(refused)?;
+            let keychain = {
+                let context = ndk_context::android_context();
+                // SAFETY: Tauri owns these references for the Activity lifetime.
+                let vm = unsafe { jni::JavaVM::from_raw(context.vm().cast()) };
+                vm.attach_current_thread(|env| {
+                    let application =
+                        unsafe { jni::objects::JObject::from_raw(env, context.context().cast()) };
+                    Ok::<_, jni::errors::Error>(SystemKeychain::open(env, &application))
+                })
+                .map_err(|_| PlatformError::Unavailable)?
+                .map_err(refused)?
+            };
             // A read shows the store and its Keystore key answer.
             keychain.get("phone-opened").map_err(refused)?;
             let _ = self.keychain.set(Arc::new(keychain));
