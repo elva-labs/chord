@@ -177,8 +177,8 @@ In a folder that is a linked worktree of a repository, git keeps the
 worktree's index, branches and objects in the repository's own git
 directory, which is outside the sandbox, so a `git add` or a `git commit`
 there asks for approval. In Auto the user answers. In Auto review Codex's
-reviewer answers unless the session reads only, including for a member
-staging or committing local changes in a team run.
+reviewer answers unless the session reads only or a team run lacks a
+confirmed [command hook](teams.md#what-a-run-holds).
 
 Chord's tool server is attached to each thread through the
 thread's own configuration, under the name the hooks install it by, so it
@@ -337,7 +337,8 @@ upgrading](testing.md#after-an-antigravity-cli-upgrade).
 Antigravity CLI uses the same `PreToolUse` hook for `run_command` in a
 conversation and a terminal. To start or join a [team run](teams.md#what-a-run-holds)
 as a conversation, the account needs the current hook set and Chord's
-daemon. The driver checks any permission requests it receives as well.
+daemon. The same version and permission checks apply to both. Chord
+warns when the hook is missing and the mode can run commands unasked.
 
 ## MCP Apps
 
@@ -830,8 +831,14 @@ and offers no cancel. Codex takes no message with a denial, and its offers
 say so.
 
 In a team's run, Chord gives Codex a synchronous `PreToolUse` hook for
-Bash. Codex loads it and its trust hash for that session alone. The hook
-refuses a held push or a command to open or merge a held pull request
+Bash. Chord enables hooks and supplies the command and its trust hash
+for that session alone. It asks the thread for its active hooks and checks
+that the command is enabled, trusted and synchronous. Until confirmed,
+approvals go to the user. A missing hook event or a failed hook prompts
+a warning and an interrupt request. Subsequent turns send approvals to
+the user while the session remains in the run.
+
+The hook refuses a held push or a command to open or merge a held pull request
 before the command runs. Codex gives the agent the reason. Chord also
 refuses any such approval request it receives. In Auto review, Codex sends a notification
 when its reviewer starts. Chord asks Codex to interrupt the turn for a

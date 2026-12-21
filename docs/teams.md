@@ -910,7 +910,7 @@ lead's stop.
 
 In a team conversation, Claude Code Auto, Codex Auto review and
 Antigravity CLI Auto leave ordinary commands to the harness's own review.
-Before a shell command runs, a synchronous hook checks whether the run
+Where the command hook is available, it checks whether the run
 holds a push or a command to open or merge a pull request. Chord denies
 a held command, gives the agent the reason and records the refusal for
 the lead's stop check. There is no approval prompt for that command.
@@ -919,14 +919,15 @@ Read-only roles still apply.
 | Hold | Conversation in Chord | Claude Code or Codex in a terminal | Antigravity CLI in a terminal |
 | --- | --- | --- | --- |
 | A start or a send that would change files | refused | refused | refused |
-| A push or a pull request | refused before the command runs | not held | refused before the command runs |
+| A push or a pull request | refused by the command hook or when Chord receives an approval request | not held | refused before the command runs |
 | The lead's stop | sent back once when work covered by an open gate changed or the lead tried to hand it over | not held | sent back once, whatever was done |
 
 The last column's second and third rows need Chord's daemon.
 Antigravity CLI conversations can start or join a run when the account
 has [Chord's command hook](hooks.md#what-is-installed) and the daemon is
-installed. Chord checks again on resume. Antigravity CLI hooks are
-unavailable on Windows.
+installed. Both terminals and conversations exclude `always-proceed`
+and require `strict` on versions older than 1.5.24. Chord checks again
+on resume. Antigravity CLI hooks are unavailable on Windows.
 
 A Codex lead or member in Chord that reads only keeps its read-only
 sandbox in Full access, and a command that needs more permission asks the user.
@@ -934,6 +935,11 @@ File changes are refused. An open gate still refuses a push or pull
 request when Codex asks, with its reason sent to the agent and the thread;
 an approved or waived gate lets that request reach the user. See
 [permissions](integrated.md#permissions).
+
+Until Codex confirms the team's command hook, Chord asks for approvals
+to come to the user. Chord warns when it cannot confirm the hook or
+a command starts without it. Commands that need no approval can then
+escape the command check, including `gh pr create`.
 
 When Codex reports a review of a held command, Chord also requests a
 turn interrupt. The reviewer can decide before the interrupt arrives.
@@ -948,9 +954,15 @@ waiver, a new verdict or leaving the run takes effect on the next push.
 Once the push is free, the repository's pre-push hook receives the same
 arguments and input. Other hooks go straight to the repository's hooks.
 Git finds them using its own configured hooks directory or the default.
+Git uses one hooks directory for all hooks, so Chord forwards even
+`post-index-change` and `reference-transaction`. With `core.hooksPath`
+set, [`pre-commit install`](https://github.com/pre-commit/pre-commit/blob/main/pre_commit/commands/install_uninstall.py#L111-L116)
+refuses to install hooks. Run it outside the conversation.
+
 The Git check guards against mistakes. A command can skip that check with
 `--no-verify`, replace the hooks directory or discard the environment.
-The command hook still checks an explicit `git push --no-verify`.
+When available, the command hook still checks an explicit
+`git push --no-verify`.
 Opening or merging a pull request does not itself run a Git hook.
 
 A start is held unless the session's agent only reads, or, for a session
@@ -1086,7 +1098,7 @@ uses hooks.
   as `gh api repos/o/r/pulls -ftitle=x`, `gh api graphql` with
   `createCommitOnBranch` or `updateRef`, or `gh repo sync`;
 - a push or a pull request by a tool other than the shell;
-- on Codex with hooks disabled or unavailable, commands that run without
+- on Codex without a confirmed command hook, commands that run without
   asking for approval;
 - the lead's own edits, when the team lets it change files;
 - a push or a pull request in a terminal session of Claude Code or Codex,

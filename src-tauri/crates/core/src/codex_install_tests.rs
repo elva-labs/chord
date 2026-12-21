@@ -951,7 +951,11 @@ fn codex_run_hook_trust_is_scoped_to_the_session_command() {
         group["hooks"][0]["command"].as_str(),
         Some("'/opt/Chord Tools/chord-remote' codex-hold")
     );
-    assert!(trust.contains("config.toml:pre_tool_use:0:0"));
+    let parsed = trust.parse::<toml_edit::DocumentMut>().unwrap();
+    assert!(
+        parsed["hooks"]["state"]["/<session-flags>/config.toml:pre_tool_use:0:0"]["trusted_hash"]
+            .is_str()
+    );
     assert!(
         trust.contains("572f6dd1b1e14f4590ca9c27e352860d56e7b734999d2620b7ef79519a734c79"),
         "{trust}"

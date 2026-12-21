@@ -392,9 +392,13 @@ impl Protocol for CodexAppServer {
         for setting in own.profile.iter().chain(&own.trust) {
             command.arg("-c").arg(setting);
         }
-        if let Some(home) = launch.run_home() {
-            for setting in crate::codex_install::run_hook_settings(&crate::hook::daemon_path(home))
-            {
+        if let Some(daemon) = launch
+            .run_home()
+            .map(crate::hook::daemon_path)
+            .filter(|path| path.is_file())
+        {
+            command.arg("-c").arg("features.hooks=true");
+            for setting in crate::codex_install::run_hook_settings(&daemon) {
                 command.arg("-c").arg(setting);
             }
         }
@@ -530,6 +534,7 @@ enum Sent {
     /// The user's own configuration, for the sandbox settings a mode keeps.
     Config,
     Thread,
+    RunHooks,
     /// The turn a message starts, with the changes of settings it carries.
     Turn(String, Next),
     /// A message steered into the running turn.
@@ -1355,7 +1360,10 @@ struct AppServer {
     /// The sandbox the auto mode runs in, with the writable roots and the
     /// network access the user configured.
     workspace: Option<Value>,
-    /// Reading only can mask Auto review as Auto in reported settings.
+    hook_confirmed: bool,
+    hook_warned: bool,
+    hooked_calls: HashSet<String>,
+    /// Sending approvals to the user can mask Auto review as Auto.
     reviewer_held: bool,
     /// Who the thread was last sent as its reviewer.
     reviewer_sent: &'static str,
@@ -2090,6 +2098,9 @@ impl AppServer {
             configured_model: None,
             workspace: None,
             reviewer_held: false,
+            hook_confirmed: false,
+            hook_warned: false,
+            hooked_calls: HashSet::new(),
             reviewer_sent: USER,
             unheld_told: false,
             reviews_allowed: 0,
@@ -2402,13 +2413,63 @@ impl AppServer {
     }
 
     fn reviewer_for(&mut self, mode: &Mode) -> &'static str {
-        let reviewer = if self.reads_only { USER } else { mode.reviewer };
+        let reviewer = if self.reads_only || (!self.guarded() && self.in_run()) {
+            USER
+        } else {
+            mode.reviewer
+        };
         self.reviewer_held = reviewer != mode.reviewer;
         self.reviewer_sent = reviewer;
         reviewer
     }
 
-    /// Warn once if Codex overrides the reviewer needed for reading only.
+    fn daemon(&self) -> Option<PathBuf> {
+        self.run
+            .as_ref()
+            .map(|(home, _)| crate::hook::daemon_path(home))
+            .filter(|path| path.is_file())
+    }
+
+    fn guarded(&self) -> bool {
+        self.hook_confirmed && self.daemon().is_some()
+    }
+
+    fn warn_unhooked(&mut self, out: &mut Reading) {
+        if self.hook_warned || self.guarded() || !self.in_run() {
+            return;
+        }
+        self.hook_warned = true;
+        let why = if self.daemon().is_none() {
+            "Chord could not find chord-remote."
+        } else {
+            "Chord could not confirm that Codex runs the team's command hook. Check your Codex version and managed settings."
+        };
+        self.notice(
+            NoticeLevel::Warning,
+            Some(format!("{why} Chord asks Codex to send approvals to you during this run. Commands that need no approval can still push or open a pull request.")),
+            out,
+        );
+    }
+
+    fn lost_hook(&mut self, turn: &Value, out: &mut Reading) {
+        self.hook_confirmed = false;
+        if !self.in_run() {
+            return;
+        }
+        self.warn_unhooked(out);
+        if let (Some(thread), Some(turn)) = (self.thread.clone(), text(turn)) {
+            out.writes.push(
+                self.request(
+                    Sent::LateInterrupt,
+                    "turn/interrupt",
+                    json!({"threadId":thread, "turnId":turn}),
+                )
+                .0,
+            );
+        }
+    }
+
+    /// Warn once if Codex overrides a required user reviewer.
     fn reviewer_reported(&mut self, reported: &Value, out: &mut Reading) {
         let own = !reported.is_null() && reviewer_name(reported) != USER;
         if !own {
@@ -2417,14 +2478,19 @@ impl AppServer {
             }
             return;
         }
-        let holds = self.reviewer_sent == USER && self.reads_only;
+        let holds =
+            self.reviewer_sent == USER && (self.reads_only || (!self.guarded() && self.in_run()));
         if !holds || self.unheld_told {
             return;
         }
         self.unheld_told = true;
         self.notice(
             NoticeLevel::Warning,
-            Some("Codex's reviewer answers this session's approvals though Chord asked for them to come to you while it reads only. Chord asks Codex to stop the turn when a review begins.".into()),
+            Some(if self.reads_only {
+                "Codex's reviewer answers this session's approvals though Chord asked for them to come to you while it reads only. Chord asks Codex to stop the turn when a review begins."
+            } else {
+                "Codex's reviewer answers this session's approvals though Chord asked for them to come to you because the team's command hook is unconfirmed. Chord asks Codex to stop the turn when it sees a held command under review."
+            }.into()),
             out,
         );
     }
@@ -2468,10 +2534,17 @@ impl AppServer {
         }
     }
 
-    /// Says the session is ready, once the thread is there and the account
-    /// and the models are known.
+    /// A queued first turn needs the effective command hook as well as
+    /// the thread, account, configuration and models.
     fn introduce(&mut self, out: &mut Reading) {
         if self.ready || !self.account_known || !self.models_known || !self.config_known {
+            return;
+        }
+        if self
+            .sent
+            .values()
+            .any(|sent| matches!(sent, Sent::RunHooks))
+        {
             return;
         }
         let Some(started) = self.started.take() else {
@@ -2511,6 +2584,7 @@ impl AppServer {
             .or(self.start_mode.clone())
         };
         self.reviewer_reported(&started["approvalsReviewer"], out);
+        self.warn_unhooked(out);
         self.ready = true;
         // A resumed thread may have a goal, Chord's or one set in Codex's
         // own terminal, or none where Chord kept one.
@@ -2646,6 +2720,24 @@ impl AppServer {
             }
             Sent::Thread => match reply {
                 Ok(result) => {
+                    if let Some(thread) =
+                        text(&result["thread"]["id"]).or_else(|| self.resume.clone())
+                    {
+                        if self.daemon().is_some()
+                            && self.run.as_ref().is_some_and(|(home, token)| {
+                                crate::run::lead_of(home, token).map_or(true, |lead| lead.is_some())
+                            })
+                        {
+                            out.writes.push(
+                                self.request(
+                                    Sent::RunHooks,
+                                    "hooks/list",
+                                    json!({"threadId":thread}),
+                                )
+                                .0,
+                            );
+                        }
+                    }
                     self.started = Some(result);
                     self.introduce(out);
                 }
@@ -2660,6 +2752,14 @@ impl AppServer {
                     out.fatal = Some((ErrorKind::Agent, format!("{what}: {error}")));
                 }
             },
+            Sent::RunHooks => {
+                self.hook_confirmed = self.daemon().is_some_and(|daemon| {
+                    reply.is_ok_and(|result| {
+                        crate::codex_install::confirms_run_hook(&daemon, &result)
+                    })
+                });
+                self.introduce(out);
+            }
             Sent::Turn(message, carried) => {
                 if self.starting == Some(id) {
                     self.starting = None;
@@ -2909,6 +3009,7 @@ impl AppServer {
             return;
         }
         self.turn = Some(turn.to_string());
+        self.warn_unhooked(out);
         self.failure = None;
         // The turn a held stop goes on in is the same turn to the window,
         // with the usage of both.
@@ -3982,8 +4083,42 @@ impl AppServer {
         match method {
             "turn/started" => self.turn_started(params, out),
             "thread/started" => self.thread_started(&params["thread"], out),
-            "turn/completed" => self.turn_completed(params, out),
-            "item/started" => self.item_started(&params["item"], text(&params["turnId"]), out),
+            "turn/completed" => {
+                self.hooked_calls.clear();
+                self.turn_completed(params, out);
+            }
+            "hook/started" | "hook/completed" if self.hook_confirmed => {
+                let run = &params["run"];
+                if run["source"] == "sessionFlags"
+                    && run["eventName"] == "preToolUse"
+                    && run["executionMode"] == "sync"
+                {
+                    if method == "hook/started" {
+                        if let Some((_, call)) = run["id"]
+                            .as_str()
+                            .and_then(|id| id.split_once("/config.toml:"))
+                        {
+                            self.hooked_calls.insert(call.to_string());
+                        }
+                    } else if run["status"] != "completed" && run["status"] != "blocked" {
+                        self.lost_hook(&params["turnId"], out);
+                    }
+                }
+            }
+            "item/started" => {
+                let item = &params["item"];
+                if self.hook_confirmed
+                    && item["type"] == "commandExecution"
+                    && item["source"] != "userShell"
+                    && item["source"] != "unifiedExecInteraction"
+                    && !item["id"]
+                        .as_str()
+                        .is_some_and(|id| self.hooked_calls.remove(id))
+                {
+                    self.lost_hook(&params["turnId"], out);
+                }
+                self.item_started(item, text(&params["turnId"]), out);
+            }
             "item/completed" => self.item_completed(&params["item"], out),
             "item/agentMessage/delta" => {
                 if let (Some(block), Some(delta)) =

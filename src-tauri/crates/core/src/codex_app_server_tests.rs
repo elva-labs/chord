@@ -3297,6 +3297,9 @@ fn the_command_runs_the_app_server_under_the_account_s_home() {
         mode: Some("auto-review"),
         ..launch
     };
+    let missing = CODEX_APP_SERVER.command(&in_run).unwrap();
+    assert_eq!(missing.command.get_args().count(), args.len());
+    run_daemon(&run_home);
     let prepared_run = CODEX_APP_SERVER.command(&in_run).unwrap();
     let settings = crate::codex_install::run_hook_settings(&crate::hook::daemon_path(&run_home));
     let flags: Vec<_> = prepared_run
@@ -3306,7 +3309,14 @@ fn the_command_runs_the_app_server_under_the_account_s_home() {
         .collect();
     assert_eq!(
         &flags[args.len()..],
-        ["-c", &settings[0], "-c", &settings[1]]
+        [
+            "-c",
+            "features.hooks=true",
+            "-c",
+            &settings[0],
+            "-c",
+            &settings[1]
+        ]
     );
     let env: HashMap<String, String> = prepared
         .command
@@ -6939,6 +6949,98 @@ fn a_mode_is_read_back_from_its_policy_sandbox_and_reviewer() {
     );
 }
 
+fn run_daemon(home: &Path) {
+    let daemon = crate::hook::daemon_path(home);
+    std::fs::create_dir_all(daemon.parent().unwrap()).unwrap();
+    std::fs::write(daemon, "").unwrap();
+}
+
+fn hook_reply(driver: &mut AppServer, home: &Path, enabled: bool) -> Reading {
+    let id = driver
+        .sent
+        .iter()
+        .find_map(|(id, request)| matches!(request, Sent::RunHooks).then_some(*id))
+        .unwrap();
+    let [setting, _] = crate::codex_install::run_hook_settings(&crate::hook::daemon_path(home));
+    let doc = setting.parse::<toml_edit::DocumentMut>().unwrap();
+    let command = doc["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap();
+    read(
+        driver,
+        json!({"id":id,"result":{"data":[{"hooks":[{
+            "key":"/<session-flags>/config.toml:pre_tool_use:0:0", "command":command,
+            "eventName":"preToolUse","matcher":"^Bash$","async":false,"enabled":enabled,
+            "trustStatus":"trusted","source":"sessionFlags"
+        }]}]}}),
+    )
+}
+
+#[test]
+fn an_unavailable_or_silent_run_hook_returns_approvals_to_the_user() {
+    let (home, _folder) = a_run("codex-unhooked");
+    let home: &'static Path = Box::leak(home.path().to_path_buf().into());
+    let open = || {
+        ready_in("auto-review", USER, |launch| {
+            launch.home = Some(home);
+            launch.token = Some("lead");
+        })
+    };
+    let warned = |events: &[Event]| {
+        events.iter().any(|e| matches!(e, Event::Notice { message, .. } if message.contains("send approvals to you")))
+    };
+    let (mut missing, _, out) = open();
+    assert!(warned(&out));
+    assert_eq!(sent_turn(&mut missing, M1)["approvalsReviewer"], USER);
+    run_daemon(home);
+    let (mut old, _, out) = open();
+    assert!(ready_mode(&out).is_none());
+    let id = old
+        .sent
+        .iter()
+        .find_map(|(id, request)| matches!(request, Sent::RunHooks).then_some(*id))
+        .unwrap();
+    let unsupported = read(
+        &mut old,
+        json!({"id":id,"error":{"code":-32601,"message":"Method not found"}}),
+    );
+    assert!(warned(&unsupported.events));
+    assert_eq!(
+        ready_mode(&unsupported.events).as_deref(),
+        Some("auto-review")
+    );
+    assert_eq!(sent_turn(&mut old, M1)["approvalsReviewer"], USER);
+    let (mut disabled, _, _) = open();
+    assert!(warned(&hook_reply(&mut disabled, home, false).events));
+    assert_eq!(sent_turn(&mut disabled, M1)["approvalsReviewer"], USER);
+
+    let (mut driver, _, _) = open();
+    hook_reply(&mut driver, home, true);
+    turn(&mut driver, M1);
+    assert_eq!(driver.reviewer_sent, AUTO_REVIEW);
+    let command = |id: &str| {
+        notification(
+            "item/started",
+            json!({"threadId":THREAD,"turnId":"turn-1",
+        "item":{"id":id,"type":"commandExecution","source":"unifiedExecStartup","command":"git status"}}),
+        )
+    };
+    read(
+        &mut driver,
+        notification(
+            "hook/started",
+            json!({"threadId":THREAD,"turnId":"turn-1","run":{
+        "id":"pre-tool-use:0:/<session-flags>/config.toml:one","source":"sessionFlags","eventName":"preToolUse","executionMode":"sync"}}),
+        ),
+    );
+    assert!(!warned(&read(&mut driver, command("one")).events));
+    let lost = read(&mut driver, command("two"));
+    assert!(warned(&lost.events));
+    assert_eq!(written(&lost.writes)[0]["method"], "turn/interrupt");
+    read(&mut driver, completed("interrupted"));
+    assert_eq!(sent_turn(&mut driver, M2)["approvalsReviewer"], USER);
+}
+
 #[test]
 fn the_modes_reviewer_answers_in_runs_unless_the_session_reads_only() {
     // Reading only turns down changes of files only where the approval
@@ -6961,6 +7063,7 @@ fn the_modes_reviewer_answers_in_runs_unless_the_session_reads_only() {
 
     let (home, _folder) = a_run("codex-reviewer-run");
     let home: &'static Path = Box::leak(home.path().to_path_buf().into());
+    run_daemon(home);
     for token in ["lead", "rev"] {
         for (mode, reads_only, reviewer) in [
             ("auto-review", false, "auto_review"),
@@ -6969,7 +7072,7 @@ fn the_modes_reviewer_answers_in_runs_unless_the_session_reads_only() {
             ("read-only", false, "user"),
             ("full-access", false, "user"),
         ] {
-            let (mut driver, start, _) = ready_in(mode, reviewer, |launch| {
+            let (mut driver, start, _) = ready_in(mode, USER, |launch| {
                 launch.home = Some(home);
                 launch.token = Some(token);
                 launch.reads_only = reads_only;
@@ -6978,7 +7081,8 @@ fn the_modes_reviewer_answers_in_runs_unless_the_session_reads_only() {
                 .as_str()
                 .unwrap()
                 .contains("--no-verify"));
-            assert_eq!(start["approvalsReviewer"], reviewer, "{token}");
+            assert_eq!(start["approvalsReviewer"], USER, "{token}");
+            hook_reply(&mut driver, home, true);
             assert_eq!(
                 sent_turn(&mut driver, M1)["approvalsReviewer"],
                 reviewer,
@@ -6996,7 +7100,8 @@ fn the_modes_reviewer_answers_in_runs_unless_the_session_reads_only() {
         "auto_review"
     );
     // Ending the run leaves the mode in charge.
-    let (mut lead, _, _) = ready_in("auto-review", "auto_review", |launch| {
+    std::fs::remove_file(crate::hook::daemon_path(home)).unwrap();
+    let (mut lead, _, _) = ready_in("auto-review", USER, |launch| {
         launch.home = Some(home);
         launch.token = Some("lead");
     });
@@ -7013,14 +7118,14 @@ fn a_team_developers_local_git_approval_cannot_cover_a_hand_over() {
     );
     let home: &'static Path = Box::leak(home.path().to_path_buf().into());
     let local = r#"git add a b c d e f && git commit -m "fix(teams): skip redundant approvals" && git status -sb"#;
-    for (mode, reviewer) in [("auto", USER), ("auto-review", AUTO_REVIEW)] {
+    for mode in ["auto", "auto-review"] {
         for suffix in ["", " && git push origin main", " && gh pr create --fill"] {
-            let (mut driver, start, out) = ready_in(mode, reviewer, |launch| {
+            let (mut driver, start, out) = ready_in(mode, USER, |launch| {
                 launch.home = Some(home);
                 launch.token = Some("dev");
             });
             assert_eq!(ready_mode(&out).as_deref(), Some(mode));
-            assert_eq!(start["approvalsReviewer"], reviewer);
+            assert_eq!(start["approvalsReviewer"], USER);
             turn(&mut driver, M1);
             let request = server_request(
                 1,

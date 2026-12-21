@@ -532,15 +532,41 @@ fn codex_event_label(event: &str) -> Option<&'static str> {
 const HOLD: &str = "codex-hold";
 const BASH: &str = "^Bash$";
 
+const RUN_KEY: &str = "/<session-flags>/config.toml:pre_tool_use:0:0";
+
+fn run_command(daemon: &Path) -> String {
+    let path = crate::hook::bash_path(&daemon.to_string_lossy());
+    format!("{} {HOLD}", crate::hook::shell_quote(&path))
+}
+
+/// Check the thread's effective configuration, including managed restrictions.
+pub(crate) fn confirms_run_hook(daemon: &Path, result: &Value) -> bool {
+    let command = run_command(daemon);
+    result["data"].as_array().is_some_and(|entries| {
+        entries.iter().any(|entry| {
+            entry["hooks"].as_array().is_some_and(|hooks| {
+                hooks.iter().any(|hook| {
+                    hook["key"] == RUN_KEY
+                        && hook["command"] == command
+                        && hook["eventName"] == "preToolUse"
+                        && hook["matcher"] == BASH
+                        && hook["async"] == false
+                        && hook["enabled"] == true
+                        && hook["trustStatus"] == "trusted"
+                        && hook["source"] == "sessionFlags"
+                })
+            })
+        })
+    })
+}
+
 /// Codex loads inline hooks as a separate layer. Trust only our command
 /// in that layer, for the lifetime of this app-server.
 pub(crate) fn run_hook_settings(daemon: &Path) -> [String; 2] {
-    let path = crate::hook::bash_path(&daemon.to_string_lossy());
-    let command = format!("{} {HOLD}", crate::hook::shell_quote(&path));
+    let command = run_command(daemon);
     let hash = command_hash("pre_tool_use", &command, 600, false, Some(BASH));
     let command = toml_edit::Value::from(command);
-    let key = Path::new("/<session-flags>").join("config.toml");
-    let key = toml_edit::Value::from(format!("{}:pre_tool_use:0:0", key.display()));
+    let key = toml_edit::Value::from(RUN_KEY);
     [
         format!(
             r#"hooks.PreToolUse=[{{matcher="{BASH}",hooks=[{{type="command",command={command}}}]}}]"#

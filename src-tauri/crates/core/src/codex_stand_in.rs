@@ -6214,7 +6214,12 @@ fn full_access_team_permission_lifecycle() {
                     );
                     assert_eq!(turn["approvalsReviewer"], "user");
                     assert_eq!(turn["input"].as_array().unwrap().len(), 1);
-                    assert!(!events.iter().any(|e| e["type"] == "notice"));
+                    let notices: Vec<_> = events.iter().filter(|e| e["type"] == "notice").collect();
+                    assert_eq!(notices.len(), 1, "{notices:?}");
+                    assert!(notices[0]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("could not find chord-remote"));
                     let state = crate::run::state(&home, "lead").unwrap().unwrap();
                     if waive {
                         crate::run::waive(
