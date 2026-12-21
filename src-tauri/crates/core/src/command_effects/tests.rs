@@ -11,6 +11,7 @@ fn fixture() -> (Scratch, Host) {
         dir,
         Host {
             platform: Platform::Gnu,
+            globs: Some(GlobOptions::default()),
             projects: vec![cwd.clone()],
             cwd,
             identities,
@@ -1006,4 +1007,135 @@ fn head_and_recursive_listing() {
     check(&h, Posix, "ls -aR", Ask);
     check(&h, Posix, "head -n 1 pkg/.env", Ask);
     check(&h, Posix, "head -n 2 ../file", Ask);
+}
+
+fn expanded(h: &Host, pattern: &str) -> Vec<String> {
+    let a = analyze(h, Input::Text(Posix, &format!("cat {pattern}")));
+    assert!(a.ambiguous.is_empty(), "{pattern}: {a:?}");
+    shell_words::split(a.commands.last().unwrap())
+        .unwrap()
+        .into_iter()
+        .skip(1)
+        .collect()
+}
+
+#[test]
+fn shell_glob_options_and_dot_secrets() {
+    let (_dir, mut h) = fixture();
+    fs::create_dir_all(h.cwd.join("src/deep")).unwrap();
+    fs::write(h.cwd.join("src/deep/.env"), "").unwrap();
+    fs::write(h.cwd.join("src/deep/file"), "").unwrap();
+    for line in [
+        "grep K src/deep/.*",
+        "head src/deep/.*",
+        "cat src/*/.*",
+        "sed -n p src/deep/.*",
+        "cat src/deep/.e*",
+        "cat src/deep/.[e]nv",
+        "cat src/deep/.?nv",
+    ] {
+        let a = check(&h, Posix, line, Ask);
+        assert!(a.effects.iter().any(|e| e.kind == Secret), "{line}");
+    }
+    check(&h, Posix, "cat src/deep/*", Allow);
+    assert_eq!(expanded(&h, "src/deep/.*"), ["src/deep/.env"]);
+    h.globs.as_mut().unwrap().include_dot_dirs = true;
+    assert_eq!(
+        expanded(&h, "src/deep/.*"),
+        ["src/deep/.", "src/deep/..", "src/deep/.env"]
+    );
+    h.globs = Some(GlobOptions {
+        dotglob: true,
+        globstar: true,
+        extglob: true,
+        ..Default::default()
+    });
+    for line in [
+        "cat src/deep/*",
+        "cat src/**/.env",
+        "cat src/deep/.@(env|other)",
+    ] {
+        check(&h, Posix, line, Ask);
+    }
+    assert_eq!(expanded(&h, "missing*"), ["missing*"]);
+    h.globs.as_mut().unwrap().nullglob = true;
+    assert!(expanded(&h, "missing*").is_empty());
+    h.globs.as_mut().unwrap().failglob = true;
+    check(&h, Posix, "cat missing*", Ask);
+    h.globs = None;
+    check(&h, Posix, "cat src/deep/*", Ask);
+}
+
+#[cfg(unix)]
+#[test]
+fn fuzz_glob_segments_against_bash() {
+    use std::process::Command;
+    let (_dir, mut h) = fixture();
+    for dir in ["one", "two", ".three"] {
+        fs::create_dir(h.cwd.join(dir)).unwrap();
+        for file in [".env", ".e", "abc", "env", "one.rs", "a b", "; echo x"] {
+            fs::write(h.cwd.join(dir).join(file), "").unwrap();
+        }
+    }
+    let mut patterns = vec![
+        "one/.*".to_owned(),
+        "*/.*".into(),
+        "one/.[e]nv".into(),
+        "one/.?nv".into(),
+    ];
+    let mut seed = 17u32;
+    let mut pick = |choices: &[&str]| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        choices[(seed >> 16) as usize % choices.len()].to_owned()
+    };
+    for _ in 0..128 {
+        let mut word = pick(&["one/", "*/", "?wo/", "[ot]*/", "t*/", ".t*/"]);
+        word += &pick(&[".", "", "a", "[ae]", "?"]);
+        word += &pick(&["*", "?", "[en]", "?*", "*v", "*.*"]);
+        patterns.push(word);
+    }
+    // The test shell receives patterns as positional data. No eval or
+    // interpolation into the program, including for hostile filenames.
+    for dotglob in [false, true] {
+        let output = Command::new("bash")
+            .current_dir(&h.cwd)
+            .env_clear()
+            .env("LC_ALL", "C")
+            .args([
+                "--noprofile",
+                "--norc",
+                "-c",
+                r#"
+                if shopt -q globskipdots 2>/dev/null; then echo skip; else echo include; fi
+                if test "$0" = yes; then shopt -s dotglob; fi
+                for pat do
+                    printf '%s\0' $pat
+                    printf '\n'
+                done
+            "#,
+                if dotglob { "yes" } else { "no" },
+            ])
+            .args(&patterns)
+            .output();
+        let out = match output {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            other => other.unwrap(),
+        };
+        assert!(out.status.success());
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let mut lines = stdout.lines();
+        h.globs = Some(GlobOptions {
+            dotglob,
+            include_dot_dirs: lines.next() == Some("include"),
+            ..Default::default()
+        });
+        for pattern in &patterns {
+            let expected: Vec<_> = lines.next().unwrap().split_terminator('\0').collect();
+            assert_eq!(
+                expanded(&h, pattern),
+                expected,
+                "{pattern}, dotglob={dotglob}"
+            );
+        }
+    }
 }

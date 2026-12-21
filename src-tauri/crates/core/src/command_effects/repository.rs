@@ -222,6 +222,7 @@ impl Scan<'_> {
                         }
                         let mut nested = child.clone();
                         nested.cwd = root.into();
+                        nested.globs = None;
                         nested.shell = Shell::Posix;
                         self.text(&mut nested, line, d + 1)
                     }
@@ -275,6 +276,7 @@ impl Scan<'_> {
             if let Some(alias) = alias {
                 if let Some(line) = alias.strip_prefix('!') {
                     child.cwd = root.into();
+                    child.globs = None;
                     child.shell = Shell::Posix;
                     if !rest.is_empty() {
                         self.opaque("shell alias arguments")
@@ -555,6 +557,7 @@ impl Scan<'_> {
             .map(|v| root.join(v))
             .unwrap_or_else(|_| repo.commondir().join("hooks"));
         child.cwd = root.into();
+        child.globs = None;
         child.shell = Shell::Posix;
         for hook in match op {
             "commit" => &[
@@ -708,6 +711,7 @@ impl Scan<'_> {
             self.opaque("invalid package");
             return;
         };
+        child.globs = None;
         child.package_script = true;
         if s.env
             .keys()

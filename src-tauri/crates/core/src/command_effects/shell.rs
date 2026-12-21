@@ -6,6 +6,7 @@ struct Word {
     value: String,
     started: bool,
     pattern: bool,
+    quoted_meta: bool,
 }
 impl Scan<'_> {
     fn finish(
@@ -18,7 +19,12 @@ impl Scan<'_> {
         if !w.started {
             return;
         }
-        let Word { value, pattern, .. } = std::mem::take(w);
+        let Word {
+            value,
+            pattern,
+            quoted_meta,
+            ..
+        } = std::mem::take(w);
         if let Some(k) = redirect.take() {
             if pattern {
                 self.opaque("redirect expansion")
@@ -32,51 +38,17 @@ impl Scan<'_> {
                 self.path(s, k, value);
             }
         } else if pattern {
-            let path = s.cwd.join(&value);
+            if quoted_meta {
+                self.opaque("mixed quoted pattern")
+            }
             if args.first().is_some_and(|x| x == "rm") {
                 self.effect(Bulk)
             }
-            if value.contains("**")
-                || !self.roots.iter().any(|r| path.starts_with(r))
-                || value.contains("..")
-            {
-                self.opaque("unbounded glob");
-                return;
-            }
-            let mut count = 0;
-            if let Ok(paths) = glob::glob_with(
-                &path.to_string_lossy(),
-                glob::MatchOptions {
-                    require_literal_leading_dot: true,
-                    require_literal_separator: true,
-                    case_sensitive: self.host.platform == Platform::Gnu,
-                },
-            ) {
-                for item in paths {
-                    if !self.spend(0) {
-                        break;
-                    }
-                    if let Ok(p) = item {
-                        let p = p.strip_prefix(&s.cwd).unwrap_or(&p);
-                        if let Some(v) = p.to_str() {
-                            if v.starts_with('-') {
-                                self.opaque("option from glob")
-                            }
-                            args.push(v.into());
-                            count += 1;
-                            continue;
-                        }
-                    }
-                    self.opaque("glob error")
+            for path in self.expand(s, &value) {
+                if path.starts_with('-') && path != value {
+                    self.opaque("option from glob")
                 }
-            }
-            if count == 0 {
-                // POSIX shells pass an unmatched pattern through literally.
-                // Long option values can themselves contain patterns.
-                if !value.starts_with("--") || !value.contains('=') {
-                    self.opaque("unmatched glob")
-                }
-                args.push(value)
+                args.push(path)
             }
         } else {
             args.push(value)
@@ -119,6 +91,7 @@ impl Scan<'_> {
                         self.opaque("ambiguous escape")
                     }
                     w.started = true;
+                    w.quoted_meta |= matches!(x, '*' | '?' | '[' | ']');
                     w.value.push(x)
                 } else {
                     self.opaque("unfinished escape")
@@ -161,10 +134,29 @@ impl Scan<'_> {
                         self.opaque("expansion limit");
                         return;
                     }
+                    w.quoted_meta |= v.contains(['*', '?', '[', ']']);
                     w.value.push_str(v);
                     w.started = true
                 } else {
                     self.opaque("unknown variable")
+                }
+                continue;
+            }
+            if c == '('
+                && sh == Posix
+                && quote.is_none()
+                && w.value.ends_with(['@', '+', '?', '*', '!'])
+            {
+                if !s.globs.is_some_and(|g| g.extglob) || w.value.ends_with('!') {
+                    self.opaque("unsupported extended glob")
+                }
+                w.pattern = true;
+                w.value.push(c);
+                for x in iter.by_ref() {
+                    w.value.push(x);
+                    if x == ')' {
+                        break;
+                    }
                 }
                 continue;
             }
@@ -301,6 +293,7 @@ impl Scan<'_> {
                 }
             }
             w.started = true;
+            w.quoted_meta |= quote.is_some() && matches!(c, '*' | '?' | '[' | ']');
             w.value.push(c);
             if w.value.len() > 65536 || args.len() > 1024 || self.report.ambiguous.len() > 64 {
                 self.opaque("word limit");
@@ -517,6 +510,7 @@ impl Scan<'_> {
             }
             "sh" | "bash" | "pwsh" | "powershell" | "cmd" => {
                 let mut child = s.clone();
+                child.globs = None;
                 child.shell = match name {
                     "cmd" => Cmd,
                     "pwsh" | "powershell" => PowerShell,

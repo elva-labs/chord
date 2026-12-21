@@ -6,13 +6,15 @@ use std::{
     fs,
     path::{Component, Path, PathBuf},
 };
+mod expansion;
+pub use expansion::GlobOptions;
 mod profiles;
 mod repository;
 mod search;
 mod shell;
 #[cfg(test)]
 mod tests;
-pub const PROFILE_VERSION: u32 = 4;
+pub const PROFILE_VERSION: u32 = 5;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
     Gnu,
@@ -37,6 +39,7 @@ pub enum Input<'a> {
 #[derive(Debug)]
 pub struct Host {
     pub platform: Platform,
+    pub globs: Option<GlobOptions>,
     pub cwd: PathBuf,
     pub projects: Vec<PathBuf>,
     pub environment: BTreeMap<String, String>,
@@ -206,6 +209,7 @@ struct State {
     env: BTreeMap<String, String>,
     shell: Shell,
     package_script: bool,
+    globs: Option<GlobOptions>,
 }
 struct Scan<'a> {
     host: &'a Host,
@@ -244,6 +248,7 @@ pub fn analyze(host: &Host, input: Input<'_>) -> Analysis {
         env: host.environment.clone(),
         shell: Shell::Posix,
         package_script: false,
+        globs: host.globs,
     };
     if !s.cwd.is_absolute() || !s.cwd.is_dir() {
         a.opaque("missing cwd")
