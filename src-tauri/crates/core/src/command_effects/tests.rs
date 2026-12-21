@@ -2737,3 +2737,14 @@ fn git_helpers_reject_empty_project_directories_before_the_verified_match() {
         );
     }
 }
+
+#[test]
+fn inherited_startup_files_make_nested_commands_opaque() {
+    for (shell, key) in [("bash", "BASH_ENV"), ("sh", "ENV")] {
+        let (_temp, mut h) = fixture();
+        let line = format!("{shell} -c 'cat src/a'");
+        check(&h, Posix, &line, Allow);
+        h.environment.insert(key.into(), "startup".into());
+        assert!(!check(&h, Posix, &line, Ask).ambiguous.is_empty());
+    }
+}

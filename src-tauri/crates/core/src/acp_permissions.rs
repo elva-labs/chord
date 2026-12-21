@@ -278,6 +278,92 @@ pub(super) fn host(
     }
 }
 
+use crate::conversation_policy::Policy;
+use effects::{Mode, Verdict};
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Decision {
+    AllowOnce,
+    Ask,
+    Refuse(String),
+}
+
+#[derive(Debug)]
+pub(super) struct Snapshot {
+    reports: Vec<Analysis>,
+    foreign: bool,
+    publishes: bool,
+}
+
+impl Evidence {
+    pub(super) fn inspect(&self, mut host: Host, foreign: bool) -> Snapshot {
+        let reports = self
+            .decode()
+            .map(|request| request.analyze(&mut host))
+            .unwrap_or_default();
+        let publishes = reports.iter().any(|a| {
+            a.commands.iter().any(|s| crate::run::hands_over(s))
+                || a.effects.iter().any(|e| e.kind == Kind::Publish)
+        });
+        Snapshot {
+            reports,
+            foreign,
+            publishes,
+        }
+    }
+}
+
+impl Snapshot {
+    pub(super) fn fingerprints(&self) -> Vec<[u8; 32]> {
+        self.reports.iter().map(|r| r.fingerprint).collect()
+    }
+
+    pub(super) fn held(
+        &self,
+        registry: &crate::adapter::Registry,
+        home: &Path,
+        token: &str,
+    ) -> Option<String> {
+        if self.reports.is_empty() {
+            return crate::run::hand_over_held(registry, home, token);
+        }
+        self.reports
+            .iter()
+            .find_map(|r| r.hold(registry, home, token))
+    }
+
+    pub(super) fn decide(&self, policy: Policy, read_only: bool, held: Option<String>) -> Decision {
+        use Decision::*;
+        if let Some(reason) = held {
+            return Refuse(reason);
+        }
+        let mode = match policy {
+            Policy::Plan => Mode::Plan,
+            Policy::AskFirst => Mode::AskFirst,
+            Policy::AcceptEdits => Mode::AcceptEdits,
+            Policy::Auto => Mode::Auto,
+            Policy::AllowInProject => Mode::AllowInProject,
+        };
+        if self.reports.is_empty() || self.foreign {
+            return if read_only || mode == Mode::Plan {
+                Refuse("Chord cannot prove this request only reads files".into())
+            } else {
+                Ask
+            };
+        }
+        let mut decision = if self.publishes { Ask } else { AllowOnce };
+        for report in &self.reports {
+            let result = report.decide(mode, read_only, false, None);
+            match result.verdict {
+                Verdict::Refuse => return Refuse(result.reason),
+                Verdict::Ask | Verdict::Review => decision = Ask,
+                Verdict::Allow => (),
+            }
+        }
+        decision
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -372,5 +458,86 @@ mod tests {
                 .verdict,
             effects::Verdict::Ask
         );
+    }
+    #[test]
+    fn direct_policy_and_constraints() {
+        use Decision::*;
+        use Policy::*;
+        let inspect = |kind: &str, input: Value, foreign| {
+            let (_temp, h) = fixture();
+            evidence(json!({"kind":kind,"rawInput":input})).inspect(h, foreign)
+        };
+        let read = inspect("read", json!({"path":"src/a"}), false);
+        let edit = inspect("edit", json!({"filePath":"src/a"}), false);
+        let external = inspect("move", json!({"from":"src/a","to":"../other"}), false);
+        for mode in [Plan, AskFirst, AcceptEdits, Auto, AllowInProject] {
+            assert_eq!(
+                read.decide(mode, false, None),
+                if mode == AskFirst { Ask } else { AllowOnce }
+            );
+            assert_eq!(
+                read.decide(mode, false, Some("held".into())),
+                Refuse("held".into())
+            );
+            assert!(matches!(edit.decide(mode, true, None), Refuse(_)));
+            if mode == Plan {
+                assert!(matches!(edit.decide(mode, false, None), Refuse(_)));
+                assert!(matches!(external.decide(mode, false, None), Refuse(_)));
+            } else {
+                assert_eq!(external.decide(mode, false, None), Ask);
+                assert_eq!(
+                    edit.decide(mode, false, None),
+                    if mode == AskFirst { Ask } else { AllowOnce }
+                );
+            }
+            assert_eq!(
+                inspect("read", json!({"path":".env"}), false).decide(mode, false, None),
+                Ask
+            );
+        }
+        for s in [
+            inspect("read", json!({"path":"src/a"}), true),
+            inspect("unknown", json!({}), false),
+        ] {
+            assert_eq!(s.decide(Auto, false, None), Ask);
+            assert!(matches!(s.decide(Plan, false, None), Refuse(_)));
+        }
+    }
+
+    #[test]
+    fn command_policy() {
+        use Decision::*;
+        use Policy::*;
+        let inspect = |args: Value| {
+            let (_temp, mut h) = fixture();
+            h.platform = Platform::Gnu;
+            for program in ["cat", "mkdir", "curl", "git", "bash"] {
+                h.identities.insert(program.into(), "fixture".into());
+            }
+            evidence(json!({"kind":"execute","rawInput":{"command":args}})).inspect(h, false)
+        };
+        let read = inspect(json!(["cat", "src/a"]));
+        assert_eq!(read.decide(Plan, false, None), AllowOnce);
+        assert_eq!(read.decide(AcceptEdits, false, None), Ask);
+        let write = inspect(json!("mkdir -p tmp/out"));
+        assert_eq!(write.decide(Auto, false, None), AllowOnce);
+        assert_eq!(write.decide(AcceptEdits, false, None), Ask);
+        assert!(matches!(write.decide(Plan, false, None), Refuse(_)));
+        for cmd in [
+            "git push origin main",
+            "gh pr create",
+            "unknown",
+            "bash -c \"$cmd\"",
+            "cat ../outside",
+        ] {
+            assert_eq!(
+                inspect(json!(cmd)).decide(AllowInProject, false, None),
+                Ask,
+                "{cmd}"
+            );
+        }
+        let network = inspect(json!("curl https://example.org"));
+        assert_eq!(network.decide(Auto, false, None), Ask);
+        assert_eq!(network.decide(AllowInProject, false, None), AllowOnce);
     }
 }

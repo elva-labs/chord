@@ -829,6 +829,11 @@ impl Scan<'_> {
                     if child.shell == Posix && !matches!(tail[0].as_str(), "-c" | "-lc") {
                         self.unknown(&tail[0])
                     }
+                    if (name == "bash" && s.env.contains_key("BASH_ENV"))
+                        || (name == "sh" && s.env.contains_key("ENV"))
+                    {
+                        self.opaque("inherited shell startup file")
+                    }
                     if tail[0] == "-lc" {
                         self.opaque("login scripts")
                     }
