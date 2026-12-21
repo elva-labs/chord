@@ -180,9 +180,10 @@ impl Scan<'_> {
                     }
                     body.push(x)
                 }
-                if level != 0 || !sub && (w.started || !args.is_empty() || sh != Posix) {
+                if level != 0 || sh != Posix || !sub && (w.started || !args.is_empty()) {
                     self.opaque("complex group")
                 }
+                // Only POSIX subshells and substitutions isolate state.
                 self.text(&mut s.clone(), &body, d + 1);
                 any = true;
                 continue;
@@ -240,6 +241,12 @@ impl Scan<'_> {
                         }
                         continue;
                     }
+                    if args.is_empty() && (piped || conditional) {
+                        if c == '\n' {
+                            continue;
+                        }
+                        self.opaque("empty conditional or pipeline stage")
+                    }
                     let double = matches!(c, '|' | '&') && iter.peek() == Some(&c);
                     if double {
                         iter.next();
@@ -255,14 +262,14 @@ impl Scan<'_> {
                         let before = s.clone();
                         self.command(s, &args, d + 1);
                         if piped || pipe {
-                            if sh != Posix && (s.env != before.env || s.cwd != before.cwd) {
-                                self.opaque("native pipeline state")
+                            // zsh and Bash lastpipe can keep the final stage
+                            // in the parent shell. Its execution mode is unknown.
+                            if (sh != Posix || !pipe) && *s != before {
+                                self.opaque("pipeline may change parent shell state")
                             }
                             *s = before
-                        } else if (conditional || c == '|' || sh == Cmd && s.env != before.env)
-                            && (s.cwd != before.cwd
-                                || s.env != before.env
-                                || s.globs != before.globs)
+                        } else if *s != before
+                            && (conditional || c == '|' || sh == Cmd && s.env != before.env)
                             && iter.peek().is_some()
                         {
                             self.opaque("branch-dependent shell state")
@@ -339,6 +346,30 @@ impl Scan<'_> {
         } else {
             program
         };
+        if s.shell == Posix
+            && matches!(
+                name,
+                "set"
+                    | "declare"
+                    | "typeset"
+                    | "local"
+                    | "readonly"
+                    | "unset"
+                    | "source"
+                    | "."
+                    | "alias"
+                    | "unalias"
+                    | "pushd"
+                    | "popd"
+                    | "read"
+                    | "trap"
+                    | "enable"
+                    | "hash"
+            )
+        {
+            self.opaque("unmodeled shell state change");
+            return;
+        }
         if matches!(name, "set" | "export")
             && tail.len() == 1
             && tail[0].contains('=')
@@ -352,7 +383,18 @@ impl Scan<'_> {
             {
                 self.opaque("environment override")
             }
+            if key.is_empty()
+                || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                || key.eq_ignore_ascii_case("CDPATH")
+            {
+                self.opaque("unsupported environment assignment")
+            }
+            s.assignments += 1;
             s.env.insert(key.into(), value.into());
+            return;
+        }
+        if name == "export" && s.shell == Posix {
+            self.opaque("unsupported export syntax");
             return;
         }
         if name == "env" && self.host.identities.get(name).is_none_or(String::is_empty) {
@@ -444,12 +486,19 @@ impl Scan<'_> {
                 if name == "env" {
                     self.effect(Secret)
                 } else {
+                    child.assignments += 1;
                     *s = child
                 }
                 return;
             }
 
+            // A prefix assignment is temporary, but a builtin may have
+            // persistent side effects beyond the assigned variables.
+            let before = child.clone();
             self.command(&mut child, rest, d + 1);
+            if name != "env" && (child != before || child.env.contains_key("GLOBIGNORE")) {
+                self.opaque("stateful builtin under environment override")
+            }
             return;
         }
         if s.shell == Posix
@@ -462,7 +511,9 @@ impl Scan<'_> {
                 self.opaque("conditional shell state")
             }
             if !tail.is_empty() {
-                self.command(&mut s.clone(), tail, d + 1)
+                self.command(s, tail, d + 1)
+            } else {
+                self.opaque("missing conditional command")
             }
             return;
         }
@@ -486,6 +537,22 @@ impl Scan<'_> {
             return;
         }
         if let Some(bin) = self.project_bin(s, name) {
+            if matches!(
+                name,
+                "cd" | "chdir"
+                    | "set-location"
+                    | "command"
+                    | "time"
+                    | "exec"
+                    | "builtin"
+                    | "shopt"
+                    | "setopt"
+                    | "unsetopt"
+                    | "export"
+                    | "set"
+            ) {
+                self.opaque("ambiguous builtin lookup")
+            }
             self.path(s, Execute, bin);
             self.local_tool(s, tail);
             return;
@@ -514,6 +581,12 @@ impl Scan<'_> {
                 let dir = self.path(s, Read, &tail[0]);
                 if !dir.is_dir() || tail[0].starts_with('-') {
                     self.opaque("uncertain cwd")
+                }
+                if s.shell == Posix {
+                    s.env
+                        .insert("OLDPWD".into(), s.cwd.to_string_lossy().into_owned());
+                    s.env
+                        .insert("PWD".into(), dir.to_string_lossy().into_owned());
                 }
                 s.cwd = dir
             }
@@ -544,7 +617,7 @@ impl Scan<'_> {
                 }
             }
             "nice" | "stdbuf" | "setsid" | "coproc" | "call" | "saps" | "exec" | "command"
-            | "time" | "timeout" | "nohup" | "xargs" | "start-process" | "start" => {
+            | "builtin" | "time" | "timeout" | "nohup" | "xargs" | "start-process" | "start" => {
                 let mut rest = tail;
                 if matches!(
                     name,
@@ -562,7 +635,7 @@ impl Scan<'_> {
                         "-o" | "-e" | "-i" if name == "stdbuf" => {
                             rest = rest.get(1..).unwrap_or_default()
                         }
-                        "-p" if name == "time" => {}
+                        "-p" if name == "time" && flag == "-p" => {}
                         "-filepath" if matches!(name, "start-process" | "saps") => {}
                         "-0" if name == "xargs" => {}
                         "-n" | "-i" | "-s" | "-k" | "-a" => {
@@ -577,7 +650,21 @@ impl Scan<'_> {
                 {
                     rest = rest.get(1..).unwrap_or_default()
                 }
-                if matches!(name, "start-process" | "saps")
+                if matches!(name, "command" | "time" | "builtin" | "exec") {
+                    if s.shell != Posix
+                        || rest
+                            .first()
+                            .is_some_and(|v| self.host.aliases.contains_key(v))
+                    {
+                        self.opaque("uncertain wrapper command lookup")
+                    }
+                    // Shell prefixes are not child-process boundaries.
+                    let before = s.clone();
+                    self.command(s, rest, d + 1);
+                    if name == "exec" && *s != before {
+                        self.opaque("exec of a stateful builtin")
+                    }
+                } else if matches!(name, "start-process" | "saps")
                     && rest
                         .get(1)
                         .is_some_and(|x| x.eq_ignore_ascii_case("-ArgumentList"))

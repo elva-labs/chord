@@ -1293,3 +1293,84 @@ fn shell_option_changes_follow_sequence_and_subshell_scope() {
     );
     check(&h, Posix, "shopt -s nocaseglob; cat *", Ask);
 }
+
+#[test]
+fn wrappers_preserve_builtin_effects_or_fail_closed() {
+    let (_dir, mut h) = fixture();
+    for name in [
+        "command", "time", "exec", "builtin", "declare", "export", "set",
+    ] {
+        h.identities.insert(name.into(), "fixture-v1".into());
+    }
+    fs::create_dir_all(h.cwd.join(".git/hooks")).unwrap();
+    fs::create_dir_all(h.cwd.join("src/deep")).unwrap();
+    for file in ["src/deep/file", "src/deep/.env"] {
+        fs::write(h.cwd.join(file), "").unwrap();
+    }
+    for prefix in [
+        "command",
+        "command --",
+        "time",
+        "time -p",
+        "time command",
+        "builtin",
+        "!",
+        "exec",
+    ] {
+        for (body, effect) in [
+            ("cd .git; echo x > hooks/pre-commit", Some(Security)),
+            ("cd .git/hooks && echo y > pre-commit", Some(Security)),
+            ("cd .git; printf x >> config", Some(Security)),
+            ("shopt -s dotglob; cat src/deep/*", Some(Secret)),
+            ("setopt GLOB_DOTS; cat src/deep/*", Some(Secret)),
+            ("export GLOBIGNORE=x; cat src/deep/*", None),
+            ("declare GLOBIGNORE=x; cat src/deep/*", None),
+            ("set +f; cat src/deep/*", None),
+            ("export OUT=..; echo x > \"$OUT/file\"", None),
+        ] {
+            let line = format!("{prefix} {body}");
+            let a = check(&h, Posix, &line, Ask);
+            assert_eq!(
+                a.decide(Mode::AllowInProject, false, true, None).verdict,
+                Ask,
+                "{line}"
+            );
+            if let Some(kind) = effect {
+                assert!(a.effects.iter().any(|e| e.kind == kind), "{line}: {a:?}");
+            }
+        }
+        check(&h, Posix, &format!("{prefix} cat src/deep/*"), Allow);
+        if prefix != "exec" {
+            for body in [
+                "cd pkg; echo x > ../ok",
+                "shopt -u dotglob; cat src/deep/*",
+                "unsetopt GLOB_DOTS; cat src/deep/*",
+                "export OUT=pkg; echo x > \"$OUT/file\"",
+            ] {
+                check(&h, Posix, &format!("{prefix} {body}"), Allow);
+            }
+        }
+    }
+    for line in [
+        "X=y command cd .git; echo x > config",
+        "OUT=pkg; OUT=.. command export OUT=..; echo x > $OUT/file",
+        "echo x | command shopt -s dotglob; cat src/deep/*",
+        "echo ok &&\ncommand cd .git; echo x > config",
+        "command export -x GLOBIGNORE=x; cat src/deep/*",
+    ] {
+        check(&h, Posix, line, Ask);
+    }
+    for line in [
+        "(command cd .git); echo x > config",
+        "(time shopt -s dotglob); cat src/deep/*",
+        "sh -c 'command cd .git'; echo x > config",
+    ] {
+        check(&h, Posix, line, Allow);
+    }
+    fs::write(
+        h.cwd.join("Makefile"),
+        ".ONESHELL:\nall:\n\tcd .git\n\techo x > config\n",
+    )
+    .unwrap();
+    check(&h, Posix, "make all", Ask);
+}

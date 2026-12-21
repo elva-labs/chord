@@ -431,6 +431,7 @@ impl Scan<'_> {
                 if let Some(recipe) = l.strip_prefix('\t') {
                     if active {
                         child.shell = Shell::Posix;
+                        child.globs = None;
                         self.text(
                             &mut child.clone(),
                             recipe.trim_start_matches(['@', '-', '+']),
@@ -438,6 +439,9 @@ impl Scan<'_> {
                         )
                     }
                 } else if let Some((goal, deps)) = l.split_once(':') {
+                    if goal.split_whitespace().any(|g| g == ".ONESHELL") {
+                        self.opaque("shared make recipe shell")
+                    }
                     if goal.trim() == ".PHONY" {
                         active = false;
                         continue;
@@ -522,7 +526,10 @@ impl Scan<'_> {
                 } else if let Some(p) = op.strip_prefix("r ") {
                     self.path(s, Read, p);
                 } else if let Some(cmd) = op.strip_prefix("e ") {
-                    self.text(&mut s.clone(), cmd, d + 1)
+                    let mut child = s.clone();
+                    child.shell = Shell::Posix;
+                    child.globs = None;
+                    self.text(&mut child, cmd, d + 1)
                 } else if !matches!(op, "" | "p" | "d") {
                     self.opaque("embedded sed code")
                 }

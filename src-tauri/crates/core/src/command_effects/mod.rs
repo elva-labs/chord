@@ -14,7 +14,7 @@ mod search;
 mod shell;
 #[cfg(test)]
 mod tests;
-pub const PROFILE_VERSION: u32 = 5;
+pub const PROFILE_VERSION: u32 = 6;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
     Gnu,
@@ -207,12 +207,14 @@ impl Analysis {
         answer(Allow, "All identified effects permitted by mode")
     }
 }
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct State {
     cwd: PathBuf,
     env: BTreeMap<String, String>,
     shell: Shell,
     package_script: bool,
+    // An export can persist even when its value matches a temporary assignment.
+    assignments: usize,
     globs: Option<GlobOptions>,
 }
 struct Scan<'a> {
@@ -252,6 +254,7 @@ pub fn analyze(host: &Host, input: Input<'_>) -> Analysis {
         env: host.environment.clone(),
         shell: Shell::Posix,
         package_script: false,
+        assignments: 0,
         globs: host.globs,
     };
     if !s.cwd.is_absolute() || !s.cwd.is_dir() {
