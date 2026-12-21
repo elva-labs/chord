@@ -686,6 +686,11 @@ jobs:
           cargo clippy -p chord-phone --lib --locked --target aarch64-linux-android -- -D warnings
       - run: npm ci
       - run: npm run phone:tauri -- android build --apk --target aarch64 --ci
+      - name: Run Kotlin unit tests
+        working-directory: phone/src-tauri/gen/android
+        run: |
+          ./gradlew :app:testUniversalDebugUnitTest \
+            -x :app:rustBuildUniversalDebug -PabiList=arm64-v8a -ParchList=arm64 -PtargetList=aarch64
       - name: The barcode reader survives shrinking
         run: |
           ANDROID_BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1) \
@@ -699,8 +704,9 @@ jobs:
           retention-days: 7
 
   # The phone app on an Android emulator: a debug x86_64 APK installed on an
-  # x86_64 image under KVM, driven by the device check through adb and the
-  # WebView's debugging port. The check's TLS step reaches github.com and a
+  # x86_64 image under KVM. Instrumentation tests exercise the notification
+  # worker and notice withdrawal. The device check then drives the app through
+  # adb and the WebView's debugging port. Its TLS step reaches github.com and a
   # server it starts itself. A pull request does not run it; the merge queue
   # does when the group changes what the APK is built from or the device
   # check, and the release does always. The emulator boots from a snapshot
