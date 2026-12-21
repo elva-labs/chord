@@ -15,7 +15,7 @@ mod search;
 mod shell;
 #[cfg(test)]
 mod tests;
-pub const PROFILE_VERSION: u32 = 28;
+pub const PROFILE_VERSION: u32 = 29;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
     Gnu,
@@ -403,6 +403,19 @@ impl Scan<'_> {
         path
     }
 
+    fn agent_config(&self, path: &Path, recursive: bool) -> bool {
+        // A newly created name has no canonical casing yet.
+        let under = |path: &Path, root: &Path| {
+            let mut parts = path.iter();
+            root.iter()
+                .all(|part| parts.next().is_some_and(|p| p.eq_ignore_ascii_case(part)))
+        };
+        self.host
+            .config_paths
+            .iter()
+            .any(|config| under(path, config) || recursive && under(config, path))
+    }
+
     fn path(&mut self, s: &State, k: Kind, name: impl AsRef<Path>) -> PathBuf {
         let name = name.as_ref();
         let raw = name.to_string_lossy();
@@ -476,18 +489,10 @@ impl Scan<'_> {
         {
             self.effect(Security)
         }
-        // A newly created name has no canonical casing yet.
-        let under = |path: &Path, root: &Path| {
-            let mut parts = path.iter();
-            root.iter()
-                .all(|part| parts.next().is_some_and(|p| p.eq_ignore_ascii_case(part)))
-        };
         if matches!(k, Write | Delete | MoveFrom | MoveTo)
-            && self.host.config_paths.iter().any(|config| {
-                [&full, &p]
-                    .iter()
-                    .any(|path| under(path, config) || k != Write && under(config, path))
-            })
+            && [&full, &p]
+                .iter()
+                .any(|path| self.agent_config(path, k != Write))
         {
             self.effect(Security);
         }

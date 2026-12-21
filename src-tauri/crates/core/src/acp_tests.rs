@@ -2221,3 +2221,78 @@ fn the_active_worktree_and_its_registered_main_project_share_scope() {
         assert_eq!(decide_request(&mut driver, &params).writes.len(), 1);
     }
 }
+
+#[test]
+fn a_direct_edit_in_another_open_project_still_asks() {
+    use crate::conversation_policy::Policy;
+    let active = crate::scratch::Scratch::new("active-project");
+    let other = crate::scratch::Scratch::new("other-project");
+    let other = dunce::canonicalize(other.path()).unwrap();
+    for policy in [Policy::AcceptEdits, Policy::Auto, Policy::AllowInProject] {
+        let mut driver = permission_driver(&active, Some(policy));
+        driver
+            .projects
+            .lock()
+            .unwrap()
+            .extend([driver.project.clone(), other.clone()]);
+        let request = permission_request(
+            json!({"toolCallId":"a","kind":"edit","rawInput":{"filePath":other.join("file")}}),
+        );
+        let out = decide_request(&mut driver, &request);
+        assert!(out.writes.is_empty());
+        assert!(matches!(
+            out.events.as_slice(),
+            [Event::PermissionAsked { .. }]
+        ));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn opencode_asks_about_zsh_expansions_that_redirect_file_operations() {
+    use crate::conversation_policy::Policy;
+    if !Path::new("/bin/zsh").is_file() {
+        return;
+    }
+    static OPENCODE: Profile = Profile {
+        binary: "opencode",
+        own_tools: None,
+        ..MODELESS
+    };
+    let temp = crate::scratch::Scratch::new("zsh-redirect");
+    let project = dunce::canonicalize(temp.path()).unwrap();
+    std::fs::create_dir_all(project.join("d:s/d")).unwrap();
+    for policy in [Policy::Auto, Policy::AllowInProject] {
+        let mut driver = permission_driver(&project, Some(policy));
+        driver.profile = &OPENCODE;
+        driver.environment = BTreeMap::from([
+            ("SHELL".into(), "/bin/zsh".into()),
+            ("PATH".into(), "/bin:/usr/bin".into()),
+        ]);
+        let request = |command: &str| {
+            permission_request(
+                json!({"toolCallId":"a","kind":"execute","rawInput":{"command":command,"cwd":project}}),
+            )
+        };
+        for line in [
+            "x==mytool; cp src/a $x",
+            "x=a:=mytool; cp src/a $x",
+            "x=d; printf ok > $x:s/d/..//pw",
+            "x=d; rm -f $x:s/d/..//pw",
+            "x=d; printf ok > $x:h",
+        ] {
+            let out = decide_request(&mut driver, &request(line));
+            assert!(
+                matches!(out.events.as_slice(), [Event::PermissionAsked { .. }]),
+                "{line}: {out:?}"
+            );
+        }
+        for line in ["x=file; cp src/a $x", "x=d; printf ok > $x/file"] {
+            assert_eq!(
+                decide_request(&mut driver, &request(line)).writes.len(),
+                1,
+                "{line}"
+            );
+        }
+    }
+}

@@ -262,6 +262,19 @@ impl Scan<'_> {
                 }
                 continue;
             }
+            // zsh expands =program at the beginning of each colon-separated
+            // component of an assignment value, before the variable is used.
+            if zsh
+                && quote.is_none()
+                && c == '='
+                && w.value.ends_with(['=', ':'])
+                && assignment(&w.value)
+                && w.value
+                    .split_once('=')
+                    .is_some_and(|(_, v)| v.is_empty() || v.ends_with(':'))
+            {
+                self.opaque("zsh equals expansion in assignment")
+            }
             if zsh
                 && ((quote.is_none()
                     && (c == '=' && (!w.started || iter.peek() == Some(&'('))
@@ -304,6 +317,9 @@ impl Scan<'_> {
                     x.is_ascii_alphanumeric() || *x == '_' || sh == PowerShell && *x == ':'
                 }) {
                     name.push(iter.next().unwrap())
+                }
+                if zsh && !braced && iter.peek() == Some(&':') {
+                    self.opaque("zsh parameter modifier")
                 }
                 if (braced && iter.next() != Some('}')) || (sh == Cmd && iter.next() != Some('%')) {
                     self.opaque("complex expansion")

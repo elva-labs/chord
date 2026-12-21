@@ -2944,3 +2944,102 @@ fn nested_shells_trust_only_inherited_startup_settings() {
         check(&h, Posix, &command, Allow);
     }
 }
+
+#[test]
+fn git_worktree_rewrites_protect_agent_settings() {
+    let (_temp, mut h) = fixture();
+    let repo = git2::Repository::init(&h.cwd).unwrap();
+    let config = h.cwd.join("opencode.json");
+    let plugins = h.cwd.join(".opencode");
+    h.config_paths = vec![config.clone(), plugins.clone()];
+    fs::write(&config, "{}").unwrap();
+    let mut index = repo.index().unwrap();
+    index.add_path(Path::new("opencode.json")).unwrap();
+    index.write().unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    let sig = git2::Signature::now("Fixture", "test@example.org").unwrap();
+    repo.commit(Some("HEAD"), &sig, &sig, "base", &tree, &[])
+        .unwrap();
+
+    let protected = |line: &str| {
+        let report = check(&h, Posix, line, Ask);
+        assert!(
+            report.effects.iter().any(|e| e.kind == Security),
+            "{line}: {report:?}"
+        );
+        assert_eq!(
+            report
+                .decide(Mode::AllowInProject, false, false, None)
+                .verdict,
+            Ask,
+            "{line}"
+        );
+    };
+    for line in [
+        "git checkout -- opencode.json",
+        "git restore opencode.json",
+        "git reset --hard",
+        "git clean -fd",
+        "git switch other",
+        "git checkout -b topic other",
+        "git switch -c topic other",
+        "git merge topic",
+        "git pull",
+        "git rebase main",
+        "git cherry-pick HEAD",
+        "git revert HEAD",
+        "git apply patch",
+        "git am patch",
+        "git stash pop",
+    ] {
+        protected(line)
+    }
+    check(&h, Posix, "git stash", Allow);
+    fs::create_dir(&plugins).unwrap();
+    fs::write(plugins.join("plugin"), "local").unwrap();
+    check(&h, Posix, "git stash", Allow);
+    protected("git stash -u");
+    fs::write(&config, r#"{"permission":"ask"}"#).unwrap();
+    for line in [
+        "git stash push opencode.json",
+        "git stash",
+        "git stash -u",
+        "git checkout -b topic",
+        "git switch -c topic",
+    ] {
+        protected(line)
+    }
+    check(&h, Posix, "git stash list", Allow);
+    check(&h, Posix, "git diff opencode.json", Allow);
+}
+
+#[test]
+fn unknown_shell_accounts_for_zsh_assignment_and_parameter_expansion() {
+    let (_temp, h) = fixture();
+    for line in [
+        "x==mytool; cp src/a $x",
+        "x=a:=mytool; cat $x",
+        "x=d; cat $x:h",
+        "x=d; printf ok > $x:s/d/..//pw",
+        "x=d; rm -f $x:s/d/..//pw",
+        r#"x=d; cat "$x:t""#,
+    ] {
+        let report = check(&h, Posix, line, Ask);
+        assert!(report.ambiguous.iter().any(|r| r.contains("zsh")), "{line}");
+        assert_eq!(
+            report
+                .decide(Mode::AllowInProject, false, false, None)
+                .verdict,
+            Ask
+        );
+    }
+    for line in ["x='=mytool'; cat $x", "x=d; cat ${x}:h", "x=d; cat '$x:h'"] {
+        assert!(
+            !analyze(&h, Input::Text(Posix, line))
+                .ambiguous
+                .iter()
+                .any(|r| r.contains("zsh")),
+            "{line}"
+        );
+    }
+}

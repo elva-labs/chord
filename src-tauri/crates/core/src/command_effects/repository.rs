@@ -279,6 +279,31 @@ impl Scan<'_> {
             self.opaque("bare repository");
             return;
         };
+        // A target tree or patch can introduce or replace configuration
+        // even when the index and worktree are clean.
+        let unbounded = match op {
+            "checkout" => !matches!(rest,[flag,_] if flag=="-b"),
+            "switch" => !matches!(rest,[flag,_] if flag=="-c"),
+            "stash" => !matches!(
+                rest.first().map(String::as_str),
+                None | Some(
+                    "push"
+                        | "save"
+                        | "list"
+                        | "show"
+                        | "-m"
+                        | "--message"
+                        | "-u"
+                        | "--include-untracked"
+                )
+            ),
+            "reset" | "clean" | "merge" | "pull" | "rebase" | "cherry-pick" | "revert"
+            | "apply" | "am" => true,
+            _ => false,
+        };
+        if unbounded && self.agent_config(root, true) {
+            self.effect(Security)
+        }
         let Ok(config) = self.git_config(&child, &repo) else {
             self.opaque("missing git configuration");
             return;
@@ -587,21 +612,7 @@ impl Scan<'_> {
         {
             self.unknown("unsupported checkout form")
         }
-        if op == "stash"
-            && !matches!(
-                rest.first().map(String::as_str),
-                None | Some(
-                    "push"
-                        | "save"
-                        | "list"
-                        | "show"
-                        | "-m"
-                        | "--message"
-                        | "-u"
-                        | "--include-untracked"
-                )
-            )
-        {
+        if op == "stash" && unbounded {
             self.unknown("unsupported stash form")
         }
         let mut specs = vec![];
@@ -723,7 +734,14 @@ impl Scan<'_> {
                 if x.contains(['*', '?', '[', ':']) {
                     self.opaque("complex git pathspec")
                 }
-                specs.push(self.path(&child, Read, x));
+                let path = self.path(&child, Read, x);
+                if (stash || op == "restore")
+                    && (self.agent_config(&path, true)
+                        || self.agent_config(&child.cwd.join(x), true))
+                {
+                    self.effect(Security)
+                }
+                specs.push(path);
             }
         }
         if file_op {
@@ -853,7 +871,7 @@ impl Scan<'_> {
                         || (specs.is_empty() && all)
                         || specs.iter().any(|spec| p.starts_with(spec))
                     {
-                        self.path(&child, Read, p);
+                        self.path(&child, if stash || checkout { Write } else { Read }, p);
                     }
                 }
             } else {
