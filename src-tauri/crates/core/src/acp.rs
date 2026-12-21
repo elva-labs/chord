@@ -646,6 +646,8 @@ struct AcpDriver {
     /// Whether the agent left the mode that holds reading only and could
     /// not be put back: nothing is sent to it until it is back.
     unheld: bool,
+    /// The account where the agent reads its hooks.
+    account: Option<PathBuf>,
     /// The core's home and the session's token, where a team's run it
     /// leads or is in may hold its stop or a push.
     run: Option<(PathBuf, String)>,
@@ -749,6 +751,7 @@ impl AcpDriver {
             raised: None,
             reads_only: launch.reads_only,
             unheld: false,
+            account: runs_under.map(Path::to_path_buf),
             run: launch
                 .home
                 .zip(launch.token)
@@ -1637,21 +1640,27 @@ impl AcpDriver {
     /// work over while the agent is in a mode in which it runs commands
     /// without asking, so a push may go past the hold.
     fn tell_unheld(&mut self, out: &mut Reading) {
-        // Agents with a required command hook check unasked calls too.
-        if self.profile.own_tools.is_some() {
-            return;
-        }
         let registry = self.registry.current();
         let unasked = self
             .config
             .current(Setting::Mode)
             .is_some_and(|mode| !self.profile.asks_commands.contains(&mode.as_str()));
+        let guarded = || {
+            self.profile
+                .own_tools
+                .zip(self.run.as_ref())
+                .zip(self.account.as_deref())
+                .is_some_and(|((tools, (home, _)), at)| {
+                    (tools.run_hook.installed)(home, at).is_ok()
+                })
+        };
         let held = unasked
             && self
                 .run
                 .as_ref()
                 .and_then(|(home, token)| crate::run::hand_over_held(&registry, home, token))
-                .is_some();
+                .is_some()
+            && !guarded();
         if held && !self.unheld_told {
             out.events.push(Event::Notice {
                 level: NoticeLevel::Warning,

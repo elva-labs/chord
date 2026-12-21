@@ -726,9 +726,21 @@ fn a_push_the_run_holds_is_refused_and_the_user_told_why() {
     assert!(matches!(&out.events[..], [Event::PermissionAsked { .. }]));
 }
 
+#[cfg(unix)]
 #[test]
-fn antigravity_auto_keeps_its_mode_and_uses_the_run_hook_without_a_warning() {
+fn antigravity_auto_warns_only_when_the_run_hook_is_missing() {
     let (home, folder) = run_held_in("acp-unheld");
+    let daemon = crate::hook::daemon_path(&home);
+    let hooks = crate::antigravity_install::hooks_path(&home);
+    for path in [&daemon, &hooks] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    }
+    std::fs::write(&daemon, "").unwrap();
+    std::fs::write(
+        hooks,
+        json!({"chord":crate::antigravity_install::hook_set(&home)}).to_string(),
+    )
+    .unwrap();
     let env = HashMap::new();
     let mut launch = launch(&env);
     launch.home = Some(&home);
@@ -759,10 +771,10 @@ fn antigravity_auto_keeps_its_mode_and_uses_the_run_hook_without_a_warning() {
         Some("auto")
     );
     driver.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":3}"#);
-    // The run went on to hold its stop in the turn; the next is not warned.
+    std::fs::remove_file(daemon).unwrap();
     driver.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":4}"#);
     driver.message("m2", "again", &[]).unwrap();
-    assert_eq!(warned(&mut driver), 0);
+    assert_eq!(warned(&mut driver), 1);
 }
 
 /// Antigravity CLI's description says what its driver and records do: a

@@ -1353,8 +1353,18 @@ impl Launch<'_> {
     }
 }
 
+/// Whether the installed agent and the account's permissions support holds.
+pub type CheckRunSupport = fn(
+    &crate::adapter::Start,
+    Option<(&Path, &HashMap<String, String>)>,
+) -> Result<(), &'static str>;
+
 /// Checks a required command hook in the user's and the session's homes.
-pub type RunHook = fn(&Path, &Path) -> Result<(), &'static str>;
+#[derive(Debug, Clone, Copy)]
+pub struct RunHook {
+    pub installed: fn(&Path, &Path) -> Result<(), &'static str>,
+    pub supported: CheckRunSupport,
+}
 
 /// How one agent is started and spoken to as an integrated session.
 pub trait Protocol: Send + Sync {

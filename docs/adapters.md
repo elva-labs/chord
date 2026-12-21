@@ -880,7 +880,7 @@ so a change to the setting shows after a restart.
 
 The [team command hook](teams.md#what-a-run-holds) denies a held
 handover and leaves other commands to the mode. Chord does not start
-terminal workflows under `always-proceed` or on an `agy` older than 1.5.24
+team conversations or terminal workflows under `always-proceed` or on an `agy` older than 1.5.24
 unless the older version uses `strict`. A version `agy` does not print
 is let through.
 

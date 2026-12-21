@@ -69,7 +69,10 @@ pub static ANTIGRAVITY: Profile = Profile {
     own_tools: Some(OwnTools {
         missing: crate::antigravity::ANTIGRAVITY_NO_TOOLS,
         without: crate::antigravity::ANTIGRAVITY_TOOLLESS,
-        run_hook: crate::antigravity_install::check_run_hook,
+        run_hook: crate::integrated::RunHook {
+            installed: crate::antigravity_install::check_run_hook,
+            supported: crate::antigravity::check_hold,
+        },
         approves: crate::antigravity_install::approves_in_conversation,
         names_call: Some(crate::antigravity_history::mcp_call),
         names_asked: Some(crate::antigravity_history::asked_call),

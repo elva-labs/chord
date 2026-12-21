@@ -487,6 +487,14 @@ fn a_workflow_is_refused_in_a_terminal_under_always_proceed() {
         permission: ToolPermission::AlwaysProceed,
         ..AntigravityStart::default()
     });
+    let check = crate::antigravity_acp::ANTIGRAVITY
+        .own_tools
+        .unwrap()
+        .run_hook;
+    assert_eq!(
+        (check.supported)(&extras, None),
+        Err(ANTIGRAVITY_ALWAYS_PROCEEDS)
+    );
     let told = |extras: &mut Start| {
         Antigravity.terminal_start(
             extras,
@@ -527,7 +535,12 @@ fn a_workflow_is_refused_in_a_terminal_on_an_agy_older_than_the_hold_unless_stri
             ..AntigravityStart::default()
         });
         let mut write = |_: &str, _: &str| Ok(PathBuf::from("/tmp/start.json"));
-        Antigravity.terminal_start(
+        let check = crate::antigravity_acp::ANTIGRAVITY
+            .own_tools
+            .unwrap()
+            .run_hook;
+        let conversation = (check.supported)(&extras, Some((&project, vars)));
+        let terminal = Antigravity.terminal_start(
             &mut extras,
             TerminalCtx {
                 settings: &crate::integrated::NO_AGENT_SETTINGS,
@@ -537,7 +550,12 @@ fn a_workflow_is_refused_in_a_terminal_on_an_agy_older_than_the_hold_unless_stri
                 write: Some(&mut write),
                 env: Some((&project, vars)),
             },
-        )
+        );
+        assert_eq!(
+            terminal.as_ref().map_err(String::as_str),
+            conversation.as_ref().map_err(|e| *e)
+        );
+        terminal
     };
     let old = versioned("1.5.23");
     assert_eq!(

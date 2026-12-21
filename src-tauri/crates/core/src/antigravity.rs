@@ -73,8 +73,8 @@ pub const ANTIGRAVITY_TOOLLESS: &str = "This session runs without Chord's tools,
 /// Terminal workflows need a version that enforces hooks outside strict mode.
 pub const ANTIGRAVITY_HOLD_TOO_OLD: &str = "This Antigravity CLI is older than 1.5.24, and a team's command hook may be bypassed outside strict mode, so this session cannot follow a workflow. Update Antigravity CLI, set its tool permission to strict, or choose another agent for the workflow.";
 
-/// Terminal workflows require a permission setting that supports review.
-pub const ANTIGRAVITY_ALWAYS_PROCEEDS: &str = "Antigravity CLI is set to always-proceed, which Chord does not support for a terminal workflow. Set its tool permission to request-review or strict, or choose another agent for the workflow.";
+/// Team runs require a permission setting that supports review.
+pub const ANTIGRAVITY_ALWAYS_PROCEEDS: &str = "Antigravity CLI is set to always-proceed, which Chord does not support for a team run. Set its tool permission to request-review or strict, or choose another agent for the workflow.";
 
 /// The mode that never edits the project, which reading only is held by.
 pub const READS_ONLY_MODE: &str = "plan";
@@ -698,6 +698,29 @@ impl Antigravity {
     }
 }
 
+pub(crate) fn check_hold(
+    start: &Start,
+    env: Option<(&Path, &HashMap<String, String>)>,
+) -> Result<(), &'static str> {
+    let own = AntigravityStart::of(start);
+    let within = own.version_within;
+    match own.permission {
+        ToolPermission::AlwaysProceed => return Err(ANTIGRAVITY_ALWAYS_PROCEEDS),
+        ToolPermission::Strict => {}
+        _ => {
+            let version = env.and_then(|(project, vars)| {
+                agy_version_within(&Antigravity.detect(vars)?, project, vars, within)
+            });
+            if version
+                .is_some_and(|version| crate::version::older_than(&version, ANTIGRAVITY_HOLDS_FROM))
+            {
+                return Err(ANTIGRAVITY_HOLD_TOO_OLD);
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Harness for Antigravity {
     fn signed_in(&self, ctx: &crate::adapter::AccountCtx<'_>) -> Option<bool> {
         antigravity_signed_in(ctx.home, ctx.vars, ctx.keychain)
@@ -793,22 +816,7 @@ impl Harness for Antigravity {
         let Some(text) = ctx.instructions else {
             return Ok(());
         };
-        let own = AntigravityStart::of(start);
-        let within = own.version_within;
-        match own.permission {
-            ToolPermission::AlwaysProceed => return Err(ANTIGRAVITY_ALWAYS_PROCEEDS.into()),
-            ToolPermission::Strict => {}
-            _ => {
-                let version = ctx.env.and_then(|(project, vars)| {
-                    agy_version_within(&self.detect(vars)?, project, vars, within)
-                });
-                if version.is_some_and(|version| {
-                    crate::version::older_than(&version, ANTIGRAVITY_HOLDS_FROM)
-                }) {
-                    return Err(ANTIGRAVITY_HOLD_TOO_OLD.into());
-                }
-            }
-        }
+        check_hold(start, ctx.env)?;
         let (None, Some(write)) = (ctx.server, ctx.write) else {
             return Err(ANTIGRAVITY_NO_TOOLS.into());
         };

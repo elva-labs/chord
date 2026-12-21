@@ -3212,7 +3212,8 @@ impl Core {
             };
             if run.team.is_some() || run.joining.is_some() || in_a_run() {
                 let home = self.home.as_deref().ok_or("no home directory")?;
-                check(home, expanded.as_deref().unwrap_or(home))?;
+                (check.supported)(&start, Some((project, &environment.vars)))?;
+                (check.installed)(home, expanded.as_deref().unwrap_or(home))?;
             }
         }
         let daemon = self
