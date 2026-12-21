@@ -1,0 +1,409 @@
+use super::*;
+use git2::{Repository, Status, StatusOptions};
+impl Scan<'_> {
+    pub(super) fn git(&mut self, s: &State, args: &[String], d: usize) {
+        let mut child = s.clone();
+        let mut it = args.iter();
+        let mut aliases = BTreeMap::new();
+        let op = loop {
+            match it.next().map(String::as_str) {
+                Some("-C") => {
+                    if let Some(dir) = it.next() {
+                        child.cwd = self.path(&child, Read, dir);
+                        if !child.cwd.is_dir() {
+                            self.opaque("missing repository cwd")
+                        }
+                    } else {
+                        self.unknown("-C")
+                    }
+                }
+                Some("-c") => {
+                    if let Some((key, value)) = it.next().and_then(|v| v.split_once('=')) {
+                        if let Some(alias) = key.strip_prefix("alias.") {
+                            aliases.insert(alias, value.to_owned());
+                        } else {
+                            self.opaque("git configuration override")
+                        }
+                    } else {
+                        self.unknown("-c")
+                    }
+                }
+                Some("--no-pager" | "--no-optional-locks") => {}
+                Some(x) if x.starts_with('-') => self.unknown(x),
+                Some(x) => break x,
+                None => {
+                    self.unknown("missing git operation");
+                    return;
+                }
+            }
+        };
+        let rest = it.as_slice();
+        self.report.commands.push(format!(
+            "git {} {}",
+            shell_words::quote(op),
+            shell_words::join(rest)
+        ));
+        match op {
+            "push" => {
+                self.effect(Publish);
+                self.effect(Network)
+            }
+            "fetch" | "pull" | "clone" | "ls-remote" => self.effect(Network),
+            "credential" | "credential-store" => self.effect(Secret),
+            "config" => self.effect(Security),
+            "clean" | "reset" => self.effect(Bulk),
+            _ => {}
+        }
+        let Ok(repo) = Repository::discover(&child.cwd) else {
+            self.opaque("repository unavailable");
+            return;
+        };
+        let Some(root) = repo.workdir() else {
+            self.opaque("bare repository");
+            return;
+        };
+        let Ok(config) = repo.config() else {
+            self.opaque("missing git configuration");
+            return;
+        };
+        let Ok(entries) = config.entries(None) else {
+            self.opaque("invalid git configuration");
+            return;
+        };
+        if entries
+            .for_each(|e| {
+                self.hash.update(e.name_bytes());
+                self.hash.update(e.value_bytes());
+                let key = e.name().unwrap_or_default();
+                if key.starts_with("filter.") && matches!(op, "commit" | "add" | "diff" | "status")
+                {
+                    if let Ok(line) = e.value() {
+                        let mut filter = child.clone();
+                        filter.cwd = root.into();
+                        filter.shell = Shell::Posix;
+                        self.text(&mut filter, line, d + 1)
+                    }
+                    self.opaque("git filter invocation")
+                }
+                if key.starts_with("diff.") && key.ends_with(".textconv")
+                    || matches!(
+                        key,
+                        "core.fsmonitor"
+                            | "core.worktree"
+                            | "core.sshcommand"
+                            | "diff.external"
+                            | "core.editor"
+                            | "extensions.worktreeconfig"
+                    )
+                {
+                    self.opaque("git execution configuration")
+                }
+            })
+            .is_err()
+        {
+            self.opaque("incomplete git configuration")
+        }
+        let alias = aliases
+            .remove(op)
+            .or_else(|| config.get_string(&format!("alias.{op}")).ok());
+        if !matches!(
+            op,
+            "commit" | "add" | "push" | "status" | "diff" | "log" | "show" | "ls-files"
+        ) {
+            if let Some(alias) = alias {
+                if let Some(line) = alias.strip_prefix('!') {
+                    child.cwd = root.into();
+                    child.shell = Shell::Posix;
+                    if !rest.is_empty() {
+                        self.opaque("shell alias arguments")
+                    }
+                    self.text(&mut child, line, d + 1)
+                } else if let Ok(mut expanded) = shell_words::split(&alias) {
+                    expanded.insert(0, "git".into());
+                    expanded.extend_from_slice(rest);
+                    self.command(&mut child, &expanded, d + 1)
+                } else {
+                    self.opaque("invalid git alias")
+                }
+            } else {
+                self.unknown(op)
+            }
+            return;
+        }
+        let commit = op == "commit";
+        let add = op == "add";
+        let mut specs = vec![];
+        let mut options = true;
+        let mut all = false;
+        let mut it = rest.iter();
+        while let Some(x) = it.next() {
+            if options && x == "--" {
+                options = false;
+                continue;
+            }
+            if options && x.starts_with('-') {
+                match (op, x.as_str()) {
+                    ("commit", "-a" | "--all") | ("add", "--all" | "-A" | "-u" | "--update") => {
+                        all = true
+                    }
+                    ("commit", "-m" | "--message" | "-am") => {
+                        all |= x == "-am";
+                        if it.next().is_none() {
+                            self.unknown(x)
+                        }
+                    }
+                    ("commit", _)
+                        if x.starts_with("-m")
+                            || x.starts_with("--message=")
+                            || x.starts_with("-am") =>
+                    {
+                        all |= x.starts_with("-am")
+                    }
+                    ("commit", "--amend" | "--no-edit" | "--no-verify")
+                    | ("add", "-f" | "--force")
+                    | ("push", "--force" | "-u" | "--tags")
+                    | ("status", "--short" | "-s" | "--porcelain")
+                    | ("diff", "--cached" | "--stat" | "--staged") => {}
+                    ("diff" | "log", _) if x.starts_with("--output=") => {
+                        self.path(&child, Write, &x[9..]);
+                    }
+                    ("diff" | "log", "--output") => {
+                        if let Some(p) = it.next() {
+                            self.path(&child, Write, p);
+                        } else {
+                            self.unknown(x)
+                        }
+                    }
+                    _ => self.unknown(x),
+                }
+            } else if op != "push" {
+                if x.contains(['*', '?', '[', ':']) {
+                    self.opaque("complex git pathspec")
+                }
+                specs.push(self.path(&child, Read, x));
+            }
+        }
+        self.git_metadata = true;
+        self.path(&child, Read, root);
+        self.path(
+            &child,
+            if add || commit || op == "status" {
+                Write
+            } else {
+                Read
+            },
+            repo.path().join("index"),
+        );
+        if let Ok(index) = repo.index() {
+            for entry in index.iter() {
+                self.hash.update(entry.id.as_bytes());
+                self.hash.update(entry.path)
+            }
+        } else {
+            self.opaque("invalid index")
+        }
+        if commit {
+            for part in ["refs", "objects"] {
+                self.path(&child, Write, repo.commondir().join(part));
+            }
+            self.path(&child, Execute, root);
+        }
+        self.git_metadata = false;
+        if add || commit {
+            let mut opts = StatusOptions::new();
+            opts.include_untracked(add)
+                .recurse_untracked_dirs(true)
+                .exclude_submodules(true);
+            if let Ok(status) = repo.statuses(Some(&mut opts)) {
+                for entry in status.iter() {
+                    if !self.spend(d) {
+                        break;
+                    }
+                    let Ok(p) = entry.path() else {
+                        self.opaque("non-UTF8 git path");
+                        continue;
+                    };
+                    let p = root.join(p);
+                    let staged = entry.status().intersects(
+                        Status::INDEX_NEW
+                            | Status::INDEX_MODIFIED
+                            | Status::INDEX_DELETED
+                            | Status::INDEX_RENAMED
+                            | Status::INDEX_TYPECHANGE,
+                    );
+                    if (commit && staged)
+                        || (specs.is_empty() && all)
+                        || specs.iter().any(|spec| p.starts_with(spec))
+                    {
+                        self.path(&child, Read, p);
+                    }
+                }
+            } else {
+                self.opaque("cannot enumerate git changes")
+            }
+        }
+        let hooks = config
+            .get_string("core.hookspath")
+            .map(|v| root.join(v))
+            .unwrap_or_else(|_| repo.commondir().join("hooks"));
+        child.cwd = root.into();
+        child.shell = Shell::Posix;
+        for hook in match op {
+            "commit" => &[
+                "pre-commit",
+                "prepare-commit-msg",
+                "commit-msg",
+                "post-commit",
+                "post-rewrite",
+                "reference-transaction",
+                "post-index-change",
+            ][..],
+            "add" | "status" => &["post-index-change"],
+            "push" => &["pre-push"],
+            _ => &[],
+        } {
+            let p = hooks.join(hook);
+            if let Some(body) = self.body(&p) {
+                self.path(&child, Execute, p);
+                if !body.starts_with("#!/bin/sh\n") && !body.starts_with("#!/bin/bash\n") {
+                    self.opaque("unknown hook interpreter")
+                }
+                self.text(&mut child.clone(), &body, d + 1)
+            }
+        }
+    }
+    fn workspace(&mut self, s: &State, selector: &str) -> Option<PathBuf> {
+        let root = s
+            .cwd
+            .ancestors()
+            .find(|p| p.join("package.json").is_file())?;
+        let body = self.body(&root.join("package.json"))?;
+        let pkg: serde_json::Value = serde_json::from_str(&body).ok()?;
+        let patterns = pkg["workspaces"]
+            .as_array()
+            .or_else(|| pkg["workspaces"]["packages"].as_array())?;
+        let mut selected = None;
+        for pattern in patterns {
+            let pattern = pattern.as_str()?;
+            if pattern.contains("..") || pattern.contains("**") || Path::new(pattern).is_absolute()
+            {
+                return None;
+            }
+            for p in glob::glob(root.join(pattern).to_str()?).ok()? {
+                if !self.spend(0) {
+                    return None;
+                }
+                let p = p.ok()?;
+                let manifest = p.join("package.json");
+                if !manifest.is_file() {
+                    continue;
+                }
+                let body = self.body(&manifest)?;
+                let member: serde_json::Value = serde_json::from_str(&body).ok()?;
+                if member["name"] == selector || p == root.join(selector) {
+                    if selected.is_some() {
+                        return None;
+                    }
+                    selected = Some(p)
+                }
+            }
+        }
+        selected
+    }
+    pub(super) fn package(&mut self, s: &State, name: &str, args: &[String], d: usize) {
+        let mut child = s.clone();
+        let mut it = args.iter().peekable();
+        while let Some(flag) = it.next_if(|x| {
+            matches!(
+                x.as_str(),
+                "--prefix" | "--dir" | "-C" | "--workspace" | "-w" | "workspace"
+            )
+        }) {
+            if let Some(dir) = it.next() {
+                let selected = if matches!(flag.as_str(), "--workspace" | "-w" | "workspace") {
+                    self.workspace(&child, dir).unwrap_or_else(|| {
+                        self.opaque("workspace selection");
+                        PathBuf::from(dir)
+                    })
+                } else {
+                    PathBuf::from(dir)
+                };
+                child.cwd = self.path(&child, Read, selected);
+                if !child.cwd.join("package.json").is_file() {
+                    self.opaque("unknown workspace")
+                }
+            } else {
+                self.unknown(flag)
+            }
+        }
+        it.next_if(|x| matches!(x.as_str(), "run" | "run-script"));
+        let Some(script) = it.next() else {
+            self.unknown(name);
+            return;
+        };
+        if script.starts_with('-') {
+            self.unknown(script)
+        }
+        match script.as_str() {
+            "publish" | "deploy" => self.effect(Publish),
+            "install" | "ci" | "add" | "update" | "exec" | "dlx" => self.effect(Network),
+            _ => {}
+        }
+        for x in it {
+            if !matches!(x.as_str(), "--" | "--watch=false" | "--runInBand") {
+                self.unknown(x);
+                if x.contains('/') {
+                    self.path(s, Read, x);
+                }
+            }
+        }
+        let Some(root) = child
+            .cwd
+            .ancestors()
+            .find(|p| p.join("package.json").is_file())
+            .map(Path::to_owned)
+        else {
+            self.opaque("missing package");
+            return;
+        };
+        child.cwd = root.clone();
+        child.shell = if self.host.platform == Platform::Windows {
+            Shell::Cmd
+        } else {
+            Shell::Posix
+        };
+        self.path(&child, Execute, ".");
+        self.path(&child, Write, "node_modules");
+        let manifest = root.join("package.json");
+        self.path(&child, Read, &manifest);
+        let Some(pkg) = self
+            .body(&manifest)
+            .and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok())
+        else {
+            self.opaque("invalid package");
+            return;
+        };
+        if root.join(".npmrc").exists() || root.join(".yarnrc.yml").exists() {
+            self.opaque("package execution configuration")
+        }
+        for prefix in ["pre", "", "post"] {
+            if let Some(body) = pkg["scripts"][format!("{prefix}{script}")].as_str() {
+                for base in child.cwd.ancestors() {
+                    let bin = base.join("node_modules/.bin");
+                    if bin.is_dir() {
+                        for program in self.host.identities.keys() {
+                            if bin.join(program).exists()
+                                || bin.join(format!("{program}.cmd")).exists()
+                            {
+                                self.opaque("package executable shadows command")
+                            }
+                        }
+                    }
+                }
+                self.text(&mut child.clone(), body, d + 1)
+            } else if prefix.is_empty() {
+                self.unknown("unknown script")
+            }
+        }
+    }
+}

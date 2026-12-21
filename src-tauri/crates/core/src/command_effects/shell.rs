@@ -1,0 +1,468 @@
+use super::*;
+use Shell::*;
+
+#[derive(Default)]
+struct Word {
+    value: String,
+    started: bool,
+    pattern: bool,
+}
+impl Scan<'_> {
+    fn finish(
+        &mut self,
+        s: &State,
+        w: &mut Word,
+        args: &mut Vec<String>,
+        redirect: &mut Option<Kind>,
+    ) {
+        if !w.started {
+            return;
+        }
+        let Word { value, pattern, .. } = std::mem::take(w);
+        if let Some(k) = redirect.take() {
+            if pattern {
+                self.opaque("redirect expansion")
+            }
+            self.path(s, k, value);
+        } else if pattern {
+            let path = s.cwd.join(&value);
+            if args.first().is_some_and(|x| x == "rm") {
+                self.effect(Bulk)
+            }
+            if value.contains("**")
+                || !self.roots.iter().any(|r| path.starts_with(r))
+                || value.contains("..")
+            {
+                self.opaque("unbounded glob");
+                return;
+            }
+            let mut count = 0;
+            if let Ok(paths) = glob::glob_with(
+                &path.to_string_lossy(),
+                glob::MatchOptions {
+                    require_literal_leading_dot: true,
+                    require_literal_separator: true,
+                    case_sensitive: self.host.platform == Platform::Gnu,
+                },
+            ) {
+                for item in paths {
+                    if !self.spend(0) {
+                        break;
+                    }
+                    if let Ok(p) = item {
+                        let p = p.strip_prefix(&s.cwd).unwrap_or(&p);
+                        if let Some(v) = p.to_str() {
+                            if v.starts_with('-') {
+                                self.opaque("option from glob")
+                            }
+                            args.push(v.into());
+                            count += 1;
+                            continue;
+                        }
+                    }
+                    self.opaque("glob error")
+                }
+            }
+            if count == 0 {
+                self.opaque("unmatched glob")
+            }
+        } else {
+            args.push(value)
+        }
+    }
+    pub(super) fn text(&mut self, s: &mut State, line: &str, d: usize) {
+        if !self.spend(d) || line.len() > 65536 || line.contains('\0') {
+            self.opaque("invalid shell input");
+            return;
+        }
+        self.report.commands.push(line.into());
+        let original = self.source.clone();
+        self.source = line.into();
+        let sh = s.shell;
+        let mut iter = line.chars().peekable();
+        let mut quote = None;
+        let mut w = Word::default();
+        let mut args = vec![];
+        let mut redirect = None;
+        let mut piped = false;
+        let mut conditional = false;
+        let mut any = false;
+        let mut expanded_bytes = 0;
+        while let Some(c) = iter.next() {
+            if (c == '"' || c == '\'' && sh != Cmd) && (quote.is_none() || quote == Some(c)) {
+                quote = if quote.is_some() { None } else { Some(c) };
+                w.started = true;
+                continue;
+            }
+            let escape = match sh {
+                Posix => '\\',
+                Cmd => '^',
+                PowerShell => '`',
+            };
+            if c == escape && quote != Some('\'') && !(sh == Cmd && quote.is_some()) {
+                if let Some(x) = iter.next() {
+                    if x == '\n'
+                        || sh == Posix && quote.is_some() && !matches!(x, '$' | '"' | '\\' | '`')
+                    {
+                        self.opaque("ambiguous escape")
+                    }
+                    w.started = true;
+                    w.value.push(x)
+                } else {
+                    self.opaque("unfinished escape")
+                }
+                continue;
+            }
+            if c == '$' && sh != Cmd && quote != Some('\'') && iter.peek() != Some(&'(')
+                || c == '%' && sh == Cmd
+            {
+                let mut name = String::new();
+                let braced = sh != Cmd && iter.peek() == Some(&'{');
+                if braced {
+                    iter.next();
+                }
+                while iter.peek().is_some_and(|x| {
+                    x.is_ascii_alphanumeric() || *x == '_' || sh == PowerShell && *x == ':'
+                }) {
+                    name.push(iter.next().unwrap())
+                }
+                if (braced && iter.next() != Some('}')) || (sh == Cmd && iter.next() != Some('%')) {
+                    self.opaque("complex expansion")
+                }
+                if sh == PowerShell {
+                    name = name.strip_prefix("env:").unwrap_or(&name).into()
+                }
+                if name.to_lowercase().contains("token")
+                    || name.to_lowercase().contains("password")
+                    || name.to_lowercase().contains("secret")
+                {
+                    self.effect(Secret)
+                }
+                if let Some(v) = s.env.get(&name) {
+                    if sh == Cmd && v.contains(['&', '|', '^', '%', '<', '>', '"', '!'])
+                        || quote.is_none() && v.contains([' ', '\t', '\n', '*', '?', '['])
+                    {
+                        self.opaque("unsafe expansion")
+                    }
+                    expanded_bytes += v.len();
+                    if expanded_bytes > 65536 {
+                        self.opaque("expansion limit");
+                        return;
+                    }
+                    w.value.push_str(v);
+                    w.started = true
+                } else {
+                    self.opaque("unknown variable")
+                }
+                continue;
+            }
+            if c == '(' && (quote.is_none() || quote == Some('"') && w.value.ends_with('$')) {
+                let sub = w.value.ends_with('$');
+                if sub {
+                    w.value.pop();
+                    self.opaque("substitution result")
+                }
+                let mut body = String::new();
+                let mut level = 1;
+                for x in iter.by_ref() {
+                    if x == '(' {
+                        level += 1
+                    }
+                    if x == ')' {
+                        level -= 1;
+                        if level == 0 {
+                            break;
+                        }
+                    }
+                    body.push(x)
+                }
+                if level != 0 || !sub && (w.started || !args.is_empty() || sh != Posix) {
+                    self.opaque("complex group")
+                }
+                self.text(&mut s.clone(), &body, d + 1);
+                any = true;
+                continue;
+            }
+            if quote != Some('\'') && (sh == Posix && c == '`' || sh == Cmd && c == '!') {
+                self.opaque("dynamic syntax")
+            }
+            if quote.is_none() {
+                if c == '#' && sh != Cmd && !w.started {
+                    while iter.peek().is_some_and(|x| *x != '\n') {
+                        iter.next();
+                    }
+                    continue;
+                }
+                if c == '<' || c == '>' {
+                    if redirect.is_some()
+                        && w.started
+                        && matches!(w.value.as_str(), "0" | "1" | "2")
+                    {
+                        self.opaque("ambiguous redirect")
+                    }
+
+                    if w.started && matches!(w.value.as_str(), "0" | "1" | "2") {
+                        w = Word::default()
+                    }
+                    self.finish(s, &mut w, &mut args, &mut redirect);
+                    if redirect.is_some() {
+                        self.opaque("missing redirect")
+                    }
+                    if iter.peek() == Some(&'&') {
+                        iter.next();
+                        if !matches!(iter.next(), Some('0' | '1' | '2')) {
+                            self.opaque("dynamic descriptor")
+                        }
+                        continue;
+                    }
+                    if iter.peek() == Some(&c) {
+                        iter.next();
+                        if c == '<' {
+                            self.opaque("here document")
+                        }
+                    }
+                    redirect = Some(if c == '<' { Read } else { Write });
+                    any = true;
+                    continue;
+                }
+                if c == '\r' && sh == Posix {
+                    self.opaque("carriage return")
+                }
+                if c.is_whitespace() || matches!(c, ';' | '|' | '&') {
+                    self.finish(s, &mut w, &mut args, &mut redirect);
+                    if c.is_whitespace() && c != '\n' {
+                        if !matches!(c, ' ' | '\t' | '\r') {
+                            self.opaque("nonstandard whitespace")
+                        }
+                        continue;
+                    }
+                    let double = matches!(c, '|' | '&') && iter.peek() == Some(&c);
+                    if double {
+                        iter.next();
+                    }
+                    let pipe = c == '|' && !double;
+                    if c == '&' && !double && sh != Cmd || c == ';' && sh == Cmd {
+                        self.opaque("unsupported separator")
+                    }
+                    if redirect.take().is_some() {
+                        self.opaque("missing redirect")
+                    }
+                    if !args.is_empty() {
+                        let before = s.clone();
+                        self.command(s, &args, d + 1);
+                        if piped || pipe {
+                            if sh != Posix && (s.env != before.env || s.cwd != before.cwd) {
+                                self.opaque("native pipeline state")
+                            }
+                            *s = before
+                        } else if (conditional || c == '|' || sh == Cmd && s.env != before.env)
+                            && (s.cwd != before.cwd || s.env != before.env)
+                            && iter.peek().is_some()
+                        {
+                            self.opaque("branch-dependent shell state")
+                        }
+                        any = true;
+                        args.clear()
+                    } else if matches!(c, '|' | '&') && !any {
+                        self.opaque("empty stage")
+                    }
+                    piped = pipe;
+                    conditional = double;
+                    continue;
+                }
+                if matches!(c, ')' | '~')
+                    || sh == PowerShell && matches!(c, '@' | ',' | '{' | '}')
+                    || sh == Posix && c == '{' && iter.peek() != Some(&'}')
+                {
+                    self.opaque("unsupported expansion")
+                }
+                if matches!(c, '*' | '?' | '[') {
+                    if sh == Posix {
+                        w.pattern = true
+                    } else {
+                        self.opaque("native wildcard")
+                    }
+                }
+            }
+            w.started = true;
+            w.value.push(c);
+            if w.value.len() > 65536 || args.len() > 1024 || self.report.ambiguous.len() > 64 {
+                self.opaque("word limit");
+                return;
+            }
+        }
+        self.finish(s, &mut w, &mut args, &mut redirect);
+        if quote.is_some()
+            || redirect.is_some()
+            || args.is_empty() && (!any || piped || conditional)
+        {
+            self.opaque("incomplete command")
+        }
+        if !args.is_empty() {
+            self.command(s, &args, d + 1)
+        }
+        self.source = original
+    }
+    pub(super) fn command(&mut self, s: &mut State, args: &[String], d: usize) {
+        if !self.spend(d)
+            || args.is_empty()
+            || args.len() > 1024
+            || args.iter().map(String::len).sum::<usize>() > 65536
+        {
+            self.opaque("missing program");
+            return;
+        }
+        let saved = std::mem::replace(&mut self.source, shell_words::join(args));
+        self.report.commands.push(self.source.clone());
+        if args.iter().any(|x| x.contains('\0')) {
+            self.opaque("invalid argv")
+        }
+        self.dispatch(s, args, d);
+        self.source = saved
+    }
+    fn dispatch(&mut self, s: &mut State, args: &[String], d: usize) {
+        let (program, tail) = args.split_first().unwrap();
+        let lower = program.to_ascii_lowercase();
+        let name = if self.host.platform == Platform::Windows || s.shell != Posix {
+            lower.strip_suffix(".exe").unwrap_or(&lower)
+        } else {
+            program
+        };
+        if matches!(name, "set" | "export")
+            && tail.len() == 1
+            && tail[0].contains('=')
+            && ((name == "set" && s.shell == Cmd) || (name == "export" && s.shell == Posix))
+        {
+            let (key, value) = tail[0].split_once('=').unwrap();
+            if matches!(
+                key.to_ascii_uppercase().as_str(),
+                "PATH" | "HOME" | "ENV" | "IFS" | "NODE_OPTIONS"
+            ) || key.contains('_')
+            {
+                self.opaque("environment override")
+            }
+            s.env.insert(key.into(), value.into());
+            return;
+        }
+        if name == "env" && self.host.identities.get(name).is_none_or(String::is_empty) {
+            self.unknown("unverified wrapper")
+        }
+        if name == "env" || s.shell == Posix && program.contains('=') && !program.starts_with('-') {
+            let mut child = s.clone();
+            let mut rest = if name == "env" { tail } else { args };
+            if name == "env" {
+                while let Some(flag) = rest.first().filter(|x| x.starts_with('-')) {
+                    rest = &rest[1..];
+                    match flag.as_str() {
+                        "--" => break,
+                        "-C" | "--chdir" => {
+                            if let Some(dir) = rest.first() {
+                                child.cwd = self.path(&child, Read, dir);
+                                rest = &rest[1..]
+                            } else {
+                                self.unknown(flag)
+                            }
+                        }
+                        "-i" | "--ignore-environment" => {
+                            child.env.clear();
+                            self.opaque("empty lookup environment")
+                        }
+                        _ => self.unknown(flag),
+                    }
+                }
+            }
+            while let Some((key, value)) = rest.first().and_then(|v| v.split_once('=')) {
+                if key.is_empty()
+                    || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    || [
+                        "GIT_", "LD_", "DYLD_", "BASH_", "CARGO_", "npm_", "RUST", "MAKE",
+                    ]
+                    .iter()
+                    .any(|prefix| key.starts_with(prefix))
+                    || matches!(key, "PATH" | "HOME" | "ENV" | "IFS" | "NODE_OPTIONS")
+                {
+                    self.opaque("execution environment override")
+                }
+                child.env.insert(key.into(), value.into());
+                rest = &rest[1..]
+            }
+            if rest.is_empty() {
+                if name == "env" {
+                    self.effect(Secret)
+                } else {
+                    *s = child
+                }
+                return;
+            }
+
+            self.command(&mut child, rest, d + 1);
+            return;
+        }
+        if self.host.platform == Platform::Windows
+            && ["exe", "bat", "cmd", "com"]
+                .iter()
+                .any(|ext| s.cwd.join(format!("{name}.{ext}")).exists())
+        {
+            self.opaque("local executable shadows program")
+        }
+        if let Some(alias) = self.host.aliases.get(name) {
+            if alias.contains([';', '|', '&', '>', '<', '$', '\n', '`']) {
+                self.opaque("nonliteral shell alias")
+            }
+            if let Ok(mut expanded) = shell_words::split(alias) {
+                expanded.extend_from_slice(tail);
+                self.command(s, &expanded, d + 1)
+            } else {
+                self.opaque("invalid alias")
+            }
+            return;
+        }
+        if self.host.identities.get(name).is_none_or(String::is_empty) {
+            self.unknown("unverified program");
+            if program.contains(['/', '\\']) {
+                self.path(s, Execute, program);
+            }
+        }
+        match name {
+            "cd" | "set-location" | "chdir" if tail.len() == 1 => {
+                let dir = self.path(s, Read, &tail[0]);
+                if !dir.is_dir() || tail[0].starts_with('-') {
+                    self.opaque("uncertain cwd")
+                }
+                s.cwd = dir
+            }
+            "sh" | "bash" | "pwsh" | "powershell" | "cmd" => {
+                let mut child = s.clone();
+                child.shell = match name {
+                    "cmd" => Cmd,
+                    "pwsh" | "powershell" => PowerShell,
+                    _ => Posix,
+                };
+                if tail.len() == 2
+                    && matches!(
+                        (child.shell, tail[0].to_ascii_lowercase().as_str()),
+                        (Cmd, "/c") | (PowerShell, "-command" | "-c") | (Posix, "-c" | "-lc")
+                    )
+                {
+                    if child.shell == Posix && !matches!(tail[0].as_str(), "-c" | "-lc") {
+                        self.unknown(&tail[0])
+                    }
+                    if tail[0] == "-lc" {
+                        self.opaque("login scripts")
+                    }
+                    self.text(&mut child, &tail[1], d + 1)
+                } else {
+                    self.opaque("opaque interpreter");
+                    self.effect(Downloaded)
+                }
+            }
+            "sudo" | "doas" | "runas" => {
+                self.effect(Privilege);
+                self.command(&mut s.clone(), tail, d + 1)
+            }
+            "git" => self.git(s, tail, d),
+            "npm" | "pnpm" | "yarn" | "bun" => self.package(s, name, tail, d),
+            _ => self.profile(s, name, tail, d),
+        }
+    }
+}

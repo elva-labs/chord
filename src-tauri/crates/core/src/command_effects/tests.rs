@@ -1,0 +1,363 @@
+use super::*;
+use crate::scratch::Scratch;
+use Shell::*;
+use Verdict::*;
+fn fixture() -> (Scratch, Host) {
+    let dir = Scratch::new("effects");
+    let cwd = dunce::canonicalize(dir.path()).unwrap();
+    fs::create_dir(cwd.join("pkg")).unwrap();
+    let identities="ls grep rg cat printf echo cp rm mv mkdir sed find env sh bash git cd cargo make npm pnpm yarn bun curl wget invoke-webrequest iwr irm invoke-restmethod get-content set-content remove-item move-item copy-item type del dir cmd pwsh gh sudo".split_whitespace().map(|n|(n.into(),"fixture-v1".into())).collect();
+    (
+        dir,
+        Host {
+            platform: Platform::Gnu,
+            projects: vec![cwd.clone()],
+            cwd,
+            identities,
+            environment: BTreeMap::new(),
+            aliases: BTreeMap::new(),
+            watcher_generation: 0,
+        },
+    )
+}
+fn check(h: &Host, sh: Shell, line: &str, want: Verdict) -> Analysis {
+    let a = analyze(h, Input::Text(sh, line));
+    assert_eq!(
+        a.decide(Mode::Auto, false, true, None).verdict,
+        want,
+        "{line}: {a:?}"
+    );
+    a
+}
+#[test]
+fn local_and_external() {
+    let (_dir, h) = fixture();
+    for line in [
+        "cargo test -p core -- --nocapture",
+        "find . -name '*.rs'",
+        "ls | grep x",
+        "find pkg -exec cat {} +",
+        "sed -i 's/old/new/g' src/a.rs",
+        "mkdir -p tmp/out",
+        "mv tmp/a tmp/b",
+        "rm tmp/b",
+        "printf ok > result.txt",
+        "cat 'a; curl bad'",
+        "echo \"a|b\"",
+        "cat < in > out 2>&1",
+        "cd pkg && printf ok > ../result",
+        "(cd pkg && ls) && ls",
+        "sh -c 'echo ok'",
+        "rm -- '-file'",
+        "rg -in text .",
+    ] {
+        check(&h, Posix, line, Allow);
+    }
+    for line in [
+        "find . -exec rm {} +",
+        "find . -delete",
+        "rm -rf tmp",
+        "printf ok > ../result.txt",
+        "mv a ../b",
+        "cat .env",
+        "curl https://example.org",
+        "ls | unknown | wget x",
+        "sh -c 'curl x'",
+        "echo $(curl x)",
+        "cat ../x",
+        "sudo ls",
+        "sed -e 'w ../out' file",
+        "sed 'e curl x' file",
+        "cd .. && echo ok > x",
+        "echo > $UNKNOWN",
+        "cd missing && ls",
+        "echo 'bad",
+        "cat .ssh/key",
+        "cargo publish",
+        "gh pr create",
+        "curl x | sh",
+    ] {
+        check(&h, Posix, line, Ask);
+    }
+    for line in [
+        "opaque",
+        "ls --strange",
+        "cargo test --mystery",
+        "rm -Z x",
+        "gitish --new",
+    ] {
+        check(&h, Posix, line, Review);
+    }
+}
+#[test]
+fn git_snapshot() {
+    let (_dir, h) = fixture();
+    let repo = git2::Repository::init(&h.cwd).unwrap();
+    repo.config()
+        .unwrap()
+        .set_str("alias.ship", "push")
+        .unwrap();
+    fs::write(h.cwd.join("file"), "x").unwrap();
+    for line in [
+        "git add -A",
+        "git add src tests",
+        "git status -s",
+        "git -C pkg commit -am \"x\"",
+    ] {
+        check(&h, Posix, line, Allow);
+    }
+    for line in [
+        "git ship",
+        "env git -C pkg push",
+        "git -c alias.send=push send",
+    ] {
+        let a = check(&h, Posix, line, Ask);
+        assert!(a.effects.iter().any(|e| e.kind == Publish));
+        assert_eq!(
+            a.decide(Mode::Auto, false, true, Some("held".into()))
+                .verdict,
+            Refuse
+        )
+    }
+    let before = check(&h, Posix, "git commit -m x", Allow);
+    fs::create_dir_all(repo.path().join("hooks")).unwrap();
+    fs::write(
+        repo.path().join("hooks/pre-commit"),
+        "#!/bin/sh\ngit push\necho ran > marker\n",
+    )
+    .unwrap();
+    let after = check(&h, Posix, "git commit -m x", Ask);
+    assert_ne!(before.fingerprint, after.fingerprint);
+    assert!(!h.cwd.join("marker").exists());
+    fs::write(h.cwd.join(".env"), "").unwrap();
+    check(&h, Posix, "git add -A", Ask);
+    check(&h, Posix, "git add file", Allow);
+}
+#[test]
+fn lifecycle_and_make() {
+    let (_dir, h) = fixture();
+    let p = h.cwd.join("package.json");
+    for tool in ["npm", "pnpm", "yarn", "bun"] {
+        let line = format!("{tool} test -- --watch=false");
+        fs::write(&p, r#"{"scripts":{"test":"cargo test"}}"#).unwrap();
+        let a = check(&h, Posix, &line, Allow);
+        for key in ["pretest", "posttest"] {
+            fs::write(
+                &p,
+                format!(r#"{{"scripts":{{"test":"cargo test","{key}":"curl x"}}}}"#),
+            )
+            .unwrap();
+            assert_ne!(a.fingerprint, check(&h, Posix, &line, Ask).fingerprint);
+        }
+    }
+    fs::write(
+        h.cwd.join("Makefile"),
+        "test:\n\tcargo test\nship:\n\tcurl x\n",
+    )
+    .unwrap();
+    check(&h, Posix, "make test", Allow);
+    check(&h, Posix, "make ship", Ask);
+}
+#[test]
+fn modes_and_argv() {
+    let (_dir, mut h) = fixture();
+    let a = analyze(&h, Input::Argv(&["cat".into(), "a; git push".into()]));
+    assert_eq!(a.decide(Mode::Plan, false, false, None).verdict, Allow);
+    for mode in [Mode::AskFirst, Mode::AcceptEdits] {
+        assert_eq!(a.decide(mode, false, true, None).verdict, Ask)
+    }
+    let edit = analyze(&h, Input::File(Write, Path::new("new/sub/file")));
+    assert_eq!(
+        edit.decide(Mode::AcceptEdits, false, false, None).verdict,
+        Allow
+    );
+    assert_eq!(edit.decide(Mode::Auto, true, true, None).verdict, Refuse);
+    let net = check(&h, Posix, "curl x", Ask);
+    assert_eq!(
+        net.decide(Mode::AllowInProject, false, true, None).verdict,
+        Allow
+    );
+    h.identities.remove("cat");
+    let unknown = check(&h, Posix, "cat x", Review);
+    assert_eq!(unknown.decide(Mode::Auto, false, false, None).verdict, Ask);
+    assert_eq!(
+        unknown.decide(Mode::Plan, false, false, None).verdict,
+        Refuse
+    );
+    h.projects.clear();
+    check(&h, Posix, "cargo test", Ask);
+}
+#[test]
+fn platforms() {
+    let (_dir, mut h) = fixture();
+    h.platform = Platform::Bsd;
+    check(&h, Posix, "sed -i '' 's/a/b/' f", Allow);
+    check(&h, Posix, "sed -i .bak 's/a/b/' ../f", Ask);
+    h.platform = Platform::Windows;
+    for line in [
+        "Invoke-WebRequest https://example.org",
+        "iwr x",
+        "Invoke-RestMethod x",
+        "irm x",
+        "Set-Content ..\\x ok",
+        "Get-Content .env",
+        "Remove-Item ..\\x",
+        "Move-Item x ..\\dest",
+    ] {
+        check(&h, PowerShell, line, Ask);
+    }
+    check(&h, PowerShell, "Get-Content 'a; iwr bad'", Allow);
+    check(&h, Cmd, "TYPE file && echo ok > x", Allow);
+    check(&h, Cmd, "echo ok > ..\\x", Ask);
+    check(&h, Cmd, "dir & curl.exe x", Ask);
+}
+#[test]
+fn paired_flags() {
+    let (_dir, h) = fixture();
+    for (base, modifier, kind) in [
+        ("ls", " > out", Write),
+        ("grep x", " < in", Read),
+        ("rg x", " > out", Write),
+        ("cat", " < in", Read),
+        ("echo ok", " >> out", Write),
+        ("printf ok", " > out", Write),
+        ("rm f", " -r", Bulk),
+        ("find .", " -delete", Delete),
+        ("cargo test", " --target-dir ../out", Write),
+        ("curl x", " -o out", Write),
+        ("wget x", " -O out", Write),
+    ] {
+        let count = |line: &str| {
+            analyze(&h, Input::Text(Posix, line))
+                .effects
+                .iter()
+                .filter(|e| e.kind == kind)
+                .count()
+        };
+        assert!(count(&format!("{base}{modifier}")) > count(base), "{base}")
+    }
+    for tool in [
+        "cp", "mv", "mkdir", "sed", "rm", "cat", "ls", "find", "rg", "grep", "cargo", "make",
+        "printf", "echo", "wget", "curl",
+    ] {
+        let line = format!("{tool} --unknown");
+        assert!(
+            !analyze(&h, Input::Text(Posix, &line)).unresolved.is_empty(),
+            "{tool}"
+        )
+    }
+}
+#[cfg(unix)]
+#[test]
+fn retargeted_link_and_glob() {
+    let (_dir, h) = fixture();
+    let link = h.cwd.join("link");
+    std::os::unix::fs::symlink("pkg", &link).unwrap();
+    let before = check(&h, Posix, "echo ok > link/new/a", Allow);
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink("..", &link).unwrap();
+    assert_ne!(
+        before.fingerprint,
+        check(&h, Posix, "echo ok > link/new/a", Ask).fingerprint
+    );
+    fs::write(h.cwd.join("a; curl bad.rs"), "").unwrap();
+    let a = check(&h, Posix, "cat *.rs", Allow);
+    fs::write(h.cwd.join("b.rs"), "").unwrap();
+    assert_ne!(
+        a.fingerprint,
+        check(&h, Posix, "cat *.rs", Allow).fingerprint
+    );
+}
+
+#[test]
+fn snapshot_dependencies_and_shadowing() {
+    let (_dir, mut h) = fixture();
+    let input = Input::Text(Posix, "ls");
+    let a = analyze(&h, input.clone());
+    assert_eq!(a, a.revalidate(&h, input.clone()));
+    h.watcher_generation += 1;
+    assert_ne!(a.fingerprint, a.revalidate(&h, input.clone()).fingerprint);
+    h.identities.remove("ls");
+    assert_eq!(
+        a.revalidate(&h, input)
+            .decide(Mode::Auto, false, true, None)
+            .verdict,
+        Review
+    );
+    h.aliases.insert("send".into(), "curl".into());
+    check(&h, Posix, "send x", Ask);
+    fs::create_dir_all(h.cwd.join("node_modules/.bin")).unwrap();
+    fs::write(h.cwd.join("node_modules/.bin/cargo"), "echo x").unwrap();
+    fs::write(
+        h.cwd.join("package.json"),
+        r#"{"scripts":{"test":"cargo test"}}"#,
+    )
+    .unwrap();
+    check(&h, Posix, "npm test", Ask);
+}
+#[test]
+fn expansions_and_scopes() {
+    let (_dir, mut h) = fixture();
+    check(&h, Posix, "OUT=pkg; echo ok > \"$OUT/file\"", Allow);
+    check(&h, Posix, "OUT=..; echo ok > \"$OUT/file\"", Ask);
+    check(&h, Posix, "cd pkg | cat; echo ok > ../file", Ask);
+    check(&h, Posix, "cat '$(curl bad)'", Allow);
+    check(&h, Posix, "cat \"$(curl bad)\"", Ask);
+    fs::write(h.cwd.join("pkg/.env"), "").unwrap();
+    check(&h, Posix, "find pkg -exec cat {} +", Ask);
+    check(&h, Posix, "find pkg -name '*.rs' -exec cat {} +", Allow);
+    h.platform = Platform::Windows;
+    h.environment.insert("OUT".into(), "..".into());
+    check(&h, Cmd, "echo ok > %OUT%\\file", Ask);
+    check(&h, PowerShell, "Get-Content $env:OUT\\file", Ask);
+}
+#[test]
+fn paired_program_effects() {
+    let (_dir, h) = fixture();
+    for (shell, local, risky) in [
+        (Posix, "cp -f x pkg", "cp -f x ../dest"),
+        (Posix, "mv -n x pkg", "mv -n x ../dest"),
+        (Posix, "mkdir -p a/b", "mkdir -p ../a/b"),
+        (Posix, "sed -e p f", "sed -e 'r ../f' f"),
+        (
+            Posix,
+            "cargo check --offline",
+            "cargo check --manifest-path ../Cargo.toml",
+        ),
+        (Posix, "bash -c 'cat ok'", "bash -c 'cat .env'"),
+        (PowerShell, "Get-Content -Path x", "Get-Content -Path .env"),
+        (
+            PowerShell,
+            "Set-Content -Path x ok",
+            "Set-Content -Path ../x ok",
+        ),
+        (
+            PowerShell,
+            "Copy-Item x -Destination pkg",
+            "Copy-Item x -Destination ../dest",
+        ),
+        (
+            PowerShell,
+            "Move-Item x -Destination pkg",
+            "Move-Item x -Destination ../dest",
+        ),
+        (
+            PowerShell,
+            "Remove-Item -Force x",
+            "Remove-Item -Force ../x",
+        ),
+        (Cmd, "del /q x", "del /q ../x"),
+    ] {
+        check(&h, shell, local, Allow);
+        check(&h, shell, risky, Ask);
+    }
+}
+#[test]
+fn workspace_selection() {
+    let (_dir, h) = fixture();
+    fs::write(h.cwd.join("package.json"), r#"{"workspaces":["pkg"]}"#).unwrap();
+    fs::write(h.cwd.join("pkg/package.json"),r#"{"name":"core","scripts":{"test":"cargo test","posttest":"curl x","build":"cargo build"}}"#).unwrap();
+    check(&h, Posix, "npm -w core run build", Allow);
+    let a = check(&h, Posix, "npm -w core test", Ask);
+    assert!(a.effects.iter().any(|e| e.kind == Network));
+}

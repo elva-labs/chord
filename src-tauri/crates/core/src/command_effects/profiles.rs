@@ -1,0 +1,460 @@
+use super::*;
+impl Scan<'_> {
+    pub(super) fn profile(&mut self, s: &State, name: &str, args: &[String], d: usize) {
+        let ps = s.shell == Shell::PowerShell;
+        let cmd = s.shell == Shell::Cmd;
+        let name = match name {
+            "get-content" | "gc" if ps => "cat",
+            "set-content" | "add-content" | "out-file" | "new-item" if ps => "write",
+            "copy-item" if ps => "cp",
+            "move-item" if ps => "mv",
+            "remove-item" if ps => "rm",
+            "get-childitem" if ps => "ls",
+            "dir" if cmd || ps => "ls",
+            "del" | "erase" if cmd || ps => "rm",
+            "type" if cmd || ps => "cat",
+            "move" if cmd => "mv",
+            "copy" if cmd => "cp",
+            x => x,
+        };
+        let flags = match name {
+            "ls" => "laAh1dtSr",
+            "grep" => "inHvFwExq",
+            "rg" => "inHvFwS",
+            "cat" => "nbEsuvt",
+            "mkdir" => "p",
+            "mv" => "finv",
+            "rm" => "firRvd",
+            "cp" => "finvRr",
+            "echo" => "neE",
+            "printf" | "write" => "",
+            "find" => return self.find(s, args, d),
+            "sed" => return self.sed(s, args, d),
+            "cargo" | "make" => return self.build(s, name, args, d),
+            "curl" | "wget" | "invoke-webrequest" | "iwr" | "invoke-restmethod" | "irm" | "gh" => {
+                self.effect(Network);
+                if name == "gh" && args.iter().any(|a| a == "pr") {
+                    self.effect(Publish)
+                }
+                let mut it = args.iter();
+                while let Some(x) = it.next() {
+                    match x.to_ascii_lowercase().as_str() {
+                        "-o" | "--output" | "-outfile" | "-outputdocument" => {
+                            if let Some(p) = it.next() {
+                                self.path(s, Write, p);
+                            } else {
+                                self.unknown("missing output")
+                            }
+                        }
+                        "-u" | "--user" | "-credential" => self.effect(Secret),
+                        "-s" | "-l" | "-f" | "-uri" | "-q" => {}
+                        _ if x.starts_with('-') => self.unknown(x),
+                        _ => {}
+                    }
+                }
+                return;
+            }
+            "publish" | "deploy" => {
+                self.effect(Publish);
+                return;
+            }
+            "eval" | "iex" | "invoke-expression" => {
+                self.opaque("dynamic code");
+                self.effect(Downloaded);
+                return;
+            }
+            _ => {
+                self.unknown(name);
+                for a in args {
+                    if a.starts_with('-') {
+                        self.unknown(a)
+                    } else if a.contains("://") {
+                        self.effect(Network)
+                    } else {
+                        self.path(s, Read, a);
+                    }
+                }
+                return;
+            }
+        };
+        let mut paths = vec![];
+        let mut options = true;
+        for arg in args {
+            if options && arg == "--" {
+                options = false;
+                continue;
+            }
+            if options
+                && ps
+                && matches!(
+                    (name, arg.to_ascii_lowercase().as_str()),
+                    (
+                        "ls" | "rm" | "cat" | "write" | "cp" | "mv",
+                        "-path" | "-literalpath" | "-force"
+                    ) | ("write", "-value" | "-filepath")
+                        | ("cp" | "mv", "-destination")
+                )
+            {
+                continue;
+            }
+            if options
+                && cmd
+                && matches!(
+                    (name, arg.to_ascii_lowercase().as_str()),
+                    ("rm", "/q") | ("cp" | "mv", "/y") | ("ls", "/b")
+                )
+            {
+                continue;
+            }
+            if options && arg.starts_with('-') && arg != "-" {
+                if !arg[1..].chars().all(|c| flags.contains(c)) {
+                    self.unknown(arg)
+                }
+                if name == "cp" && arg.contains(['r', 'R']) {
+                    self.opaque("recursive copy set")
+                }
+                if name == "rm" && arg.contains(['r', 'R']) {
+                    self.effect(Bulk)
+                }
+                continue;
+            }
+            if cmd && arg.starts_with('/') {
+                self.unknown(arg)
+            }
+            paths.push(arg.as_str())
+        }
+        match name {
+            "echo" | "printf" => {}
+            "mv" | "cp" => {
+                if paths.len() < 2 {
+                    self.opaque("missing destination");
+                    return;
+                }
+                let mv = name == "mv";
+                let dest = self.path(s, if mv { MoveTo } else { Write }, paths.pop().unwrap());
+                for p in paths {
+                    self.path(s, if mv { MoveFrom } else { Read }, p);
+                    if dest.is_dir() {
+                        if let Some(file) = Path::new(p).file_name() {
+                            self.path(s, Write, dest.join(file));
+                        } else {
+                            self.opaque("ambiguous destination")
+                        }
+                    }
+                }
+            }
+            _ => {
+                if matches!(name, "grep" | "rg") && !paths.is_empty() {
+                    paths.remove(0);
+                }
+                if paths.is_empty() && matches!(name, "ls" | "rg") {
+                    paths.push(".")
+                }
+                let k = match name {
+                    "rm" => Delete,
+                    "mkdir" | "write" => Write,
+                    _ => Read,
+                };
+                if paths.is_empty() && k != Read {
+                    self.opaque("missing operand")
+                }
+                for p in paths {
+                    let target = self.path(s, k, p);
+                    if k == Delete && (target.is_dir() || p.contains('*')) {
+                        self.effect(Bulk)
+                    }
+                }
+            }
+        }
+    }
+    fn build(&mut self, s: &State, name: &str, args: &[String], d: usize) {
+        let mut child = s.clone();
+        let mut it = args.iter();
+        if name == "cargo" {
+            match it.next().map(String::as_str) {
+                Some("publish") => self.effect(Publish),
+                Some("fetch" | "install" | "login") => self.effect(Network),
+                Some("test" | "build" | "check" | "clippy" | "fmt" | "bench" | "run") => {}
+                _ => self.unknown("cargo subcommand"),
+            }
+        }
+        let mut forwarded = false;
+        let mut goals = vec![];
+        while let Some(x) = it.next() {
+            match (name, x.as_str()) {
+                ("cargo", "--") => forwarded = true,
+                ("cargo", _) if !forwarded && x.starts_with("--target-dir=") => {
+                    self.path(s, Write, &x[13..]);
+                }
+                ("cargo", _) if !forwarded && x.starts_with("--manifest-path=") => {
+                    self.path(s, Read, &x[16..]);
+                }
+                ("cargo", "--nocapture" | "--show-output") if forwarded => {}
+                ("cargo", "-p" | "--package") if !forwarded => {
+                    if it.next().is_none() {
+                        self.unknown(x)
+                    }
+                }
+                ("cargo", "--manifest-path" | "--target-dir") => {
+                    if let Some(p) = it.next() {
+                        self.path(s, if x == "--target-dir" { Write } else { Read }, p);
+                    } else {
+                        self.unknown(x)
+                    }
+                }
+                (
+                    "cargo",
+                    "--release" | "--workspace" | "--locked" | "--offline" | "--all-features"
+                    | "--no-run",
+                ) => {}
+                ("make", "-C") => {
+                    if let Some(p) = it.next() {
+                        child.cwd = self.path(&child, Read, p)
+                    } else {
+                        self.unknown(x)
+                    }
+                }
+                ("make", "-s" | "-j") => {}
+                ("make", _) if !x.starts_with('-') && !x.contains('=') => goals.push(x.as_str()),
+                _ => {
+                    self.unknown(x);
+                    if x.contains('/') {
+                        self.path(s, Read, x.split_once('=').map_or(x.as_str(), |v| v.1));
+                    }
+                }
+            }
+        }
+        self.path(&child, Execute, ".");
+        self.path(&child, Write, if name == "cargo" { "target" } else { "." });
+        if name == "make" {
+            let Some(body) = ["GNUmakefile", "makefile", "Makefile"]
+                .iter()
+                .find_map(|p| self.body(&child.cwd.join(p)))
+            else {
+                self.opaque("missing makefile");
+                return;
+            };
+            let mut active = false;
+            let mut found = false;
+            for l in body.lines() {
+                if l.contains('$') {
+                    self.opaque("make expansion")
+                }
+                if let Some(recipe) = l.strip_prefix('\t') {
+                    if active {
+                        child.shell = Shell::Posix;
+                        self.text(
+                            &mut child.clone(),
+                            recipe.trim_start_matches(['@', '-', '+']),
+                            d + 1,
+                        )
+                    }
+                } else if let Some((goal, deps)) = l.split_once(':') {
+                    active = if goals.is_empty() {
+                        !found
+                    } else {
+                        goals.contains(&goal)
+                    };
+                    found |= active;
+                    if active && !deps.trim().is_empty() {
+                        self.opaque("make dependency graph")
+                    }
+                } else if !l.is_empty() && !l.starts_with('#') {
+                    self.opaque("make directive")
+                }
+            }
+            if !found {
+                self.unknown("make target")
+            }
+        }
+    }
+    fn sed(&mut self, s: &State, args: &[String], d: usize) {
+        let mut backup = None;
+        let mut scripts = vec![];
+        let mut it = args.iter();
+        let mut options = true;
+        while let Some(a) = it.next() {
+            if options && a == "--" {
+                options = false
+            } else if options && a.starts_with("-i") {
+                backup = if a == "-i" && self.host.platform == Platform::Bsd {
+                    it.next().map(String::as_str)
+                } else {
+                    Some(&a[2..])
+                };
+                if backup.is_none() {
+                    self.opaque("missing suffix")
+                }
+            } else if options && a == "-e" {
+                if let Some(x) = it.next() {
+                    scripts.push(x)
+                } else {
+                    self.unknown(a)
+                }
+            } else if options && a.starts_with('-') {
+                if !matches!(a.as_str(), "-n" | "-E") {
+                    self.unknown(a)
+                }
+            } else if scripts.is_empty() {
+                scripts.push(a)
+            } else {
+                self.path(s, Read, a);
+                if let Some(suffix) = backup {
+                    self.path(s, Write, a);
+                    if !suffix.is_empty() {
+                        if suffix.contains('*') {
+                            self.opaque("backup pattern")
+                        }
+                        self.path(s, Write, format!("{a}{suffix}"));
+                    }
+                }
+            }
+        }
+        if scripts.is_empty() {
+            self.opaque("missing sed program")
+        }
+        for script in scripts {
+            for op in script.split([';', '\n']).map(str::trim) {
+                let op = if let Some(sub) = op.strip_prefix("s/") {
+                    let Some((_, flags)) = sub.split_once('/').and_then(|(_, v)| v.split_once('/'))
+                    else {
+                        self.unknown(op);
+                        continue;
+                    };
+                    flags.trim_start_matches(['g', 'p', 'i', 'I'])
+                } else {
+                    op
+                };
+                if let Some(p) = op.strip_prefix("w ") {
+                    self.path(s, Write, p);
+                } else if let Some(p) = op.strip_prefix("r ") {
+                    self.path(s, Read, p);
+                } else if let Some(cmd) = op.strip_prefix("e ") {
+                    self.text(&mut s.clone(), cmd, d + 1)
+                } else if !matches!(op, "" | "p" | "d") {
+                    self.opaque("embedded sed code")
+                }
+            }
+        }
+    }
+    fn find(&mut self, s: &State, args: &[String], d: usize) {
+        let mut it = args.iter().peekable();
+        let mut roots = vec![];
+        while let Some(p) = it.next_if(|p| !p.starts_with('-')) {
+            roots.push(p.as_str())
+        }
+        if roots.is_empty() {
+            roots.push(".")
+        }
+        for p in &roots {
+            self.path(s, Read, p);
+        }
+        let mut pattern = None;
+        let mut depth = usize::MAX;
+        while let Some(a) = it.next() {
+            match a.as_str() {
+                "-name" => {
+                    pattern = it.next().and_then(|v| glob::Pattern::new(v).ok());
+                    if pattern.is_none() {
+                        self.unknown(a)
+                    }
+                }
+                "-maxdepth" => {
+                    if let Some(limit) = it.next().and_then(|v| v.parse().ok()) {
+                        depth = limit
+                    } else {
+                        self.unknown(a)
+                    }
+                }
+                "-type" | "-iname" => {
+                    if it.next().is_none() {
+                        self.unknown(a)
+                    }
+                }
+                "-print" | "-print0" => {}
+                "-delete" => {
+                    self.effect(Bulk);
+                    for p in &roots {
+                        self.path(s, Delete, p);
+                    }
+                }
+                "-exec" => {
+                    let mut nested = vec![];
+                    let mut end = false;
+                    for arg in it.by_ref() {
+                        if matches!(arg.as_str(), "+" | ";") {
+                            end = true;
+                            break;
+                        }
+                        if arg.contains("{}") && arg != "{}" {
+                            self.opaque("embedded filename")
+                        }
+                        nested.push(arg.clone());
+                    }
+                    if !end {
+                        self.opaque("missing exec terminator")
+                    }
+                    let start = self.report.effects.len();
+                    if nested.iter().any(|a| a == "{}") {
+                        if !matches!(
+                            nested.first().map(String::as_str),
+                            Some("cat" | "ls" | "rm" | "grep" | "rg")
+                        ) {
+                            self.opaque("dynamic find command")
+                        }
+                        let mut pending: Vec<_> =
+                            roots.iter().map(|p| (s.cwd.join(p), 0)).collect();
+                        while let Some((p, level)) = pending.pop() {
+                            if !self.spend(d) {
+                                break;
+                            }
+                            if pattern.as_ref().is_none_or(|pat| {
+                                p.file_name()
+                                    .is_some_and(|n| pat.matches_path(Path::new(n)))
+                            }) {
+                                if let Some(path) = p.to_str() {
+                                    let args: Vec<_> = nested
+                                        .iter()
+                                        .map(|a| {
+                                            if a == "{}" {
+                                                path.to_owned()
+                                            } else {
+                                                a.clone()
+                                            }
+                                        })
+                                        .collect();
+                                    self.command(&mut s.clone(), &args, d + 1)
+                                } else {
+                                    self.opaque("non-UTF8 match")
+                                }
+                            }
+                            if level < depth && !p.is_symlink() && p.is_dir() {
+                                let Ok(entries) = std::fs::read_dir(&p) else {
+                                    self.opaque("unreadable find root");
+                                    break;
+                                };
+                                for entry in entries {
+                                    if !self.spend(d) {
+                                        break;
+                                    }
+                                    if let Ok(entry) = entry {
+                                        pending.push((entry.path(), level + 1))
+                                    } else {
+                                        self.opaque("incomplete find set")
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        self.command(&mut s.clone(), &nested, d + 1);
+                    }
+
+                    if self.report.effects[start..].iter().any(|e| e.kind != Read) {
+                        self.effect(Bulk)
+                    }
+                }
+                _ => self.unknown(a),
+            }
+        }
+    }
+}

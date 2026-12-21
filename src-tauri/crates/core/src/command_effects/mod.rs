@@ -1,0 +1,430 @@
+//! Host-local, read-only command analysis. No process is started.
+//! Supply a fresh host snapshot and repeat analysis before answering.
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Component, Path, PathBuf},
+};
+mod profiles;
+mod repository;
+mod shell;
+#[cfg(test)]
+mod tests;
+pub const PROFILE_VERSION: u32 = 1;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    Gnu,
+    Bsd,
+    Windows,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shell {
+    Posix,
+    PowerShell,
+    Cmd,
+}
+#[derive(Debug, Clone)]
+pub enum Input<'a> {
+    Text(Shell, &'a str),
+    Argv(&'a [String]),
+    File(Kind, &'a Path),
+}
+/// Supplied by the session host. Keys are exact command names after shell
+/// lookup (including aliases and shadowing). Values identify verified
+/// implementations by version and digest. Omit unverified programs.
+#[derive(Debug)]
+pub struct Host {
+    pub platform: Platform,
+    pub cwd: PathBuf,
+    pub projects: Vec<PathBuf>,
+    pub environment: BTreeMap<String, String>,
+    pub identities: BTreeMap<String, String>,
+    pub aliases: BTreeMap<String, String>,
+    pub watcher_generation: u64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Read,
+    Write,
+    Delete,
+    MoveFrom,
+    MoveTo,
+    Execute,
+    Network,
+    Publish,
+    Privilege,
+    Secret,
+    Security,
+    Bulk,
+    Downloaded,
+}
+use Kind::*;
+#[derive(Debug, PartialEq, Eq)]
+pub struct Target {
+    pub resolved: PathBuf,
+    pub project: Option<usize>,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub struct Effect {
+    pub kind: Kind,
+    pub source: String,
+    pub target: Option<Target>,
+}
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct Analysis {
+    pub effects: Vec<Effect>,
+    pub unresolved: Vec<String>,
+    pub ambiguous: Vec<String>,
+    pub commands: Vec<String>,
+    pub fingerprint: [u8; 32],
+    direct: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Plan,
+    AskFirst,
+    AcceptEdits,
+    Auto,
+    AllowInProject,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Allow,
+    Review,
+    Ask,
+    Refuse,
+}
+#[derive(Debug)]
+pub struct Decision {
+    pub verdict: Verdict,
+    pub reason: String,
+}
+impl Analysis {
+    /// A cached answer is usable only with the same fingerprint. Recompute
+    /// once on drift and quarantine a snapshot that keeps changing.
+    pub fn revalidate(&self, host: &Host, input: Input<'_>) -> Self {
+        let fresh = analyze(host, input.clone());
+        if self.fingerprint == fresh.fingerprint {
+            return fresh;
+        }
+        let mut next = analyze(host, input);
+        if fresh.fingerprint != next.fingerprint {
+            next.ambiguous
+                .push("Dependencies changed during analysis".into())
+        }
+        next
+    }
+
+    /// Use at decision and reply time. Include the raw request and expanded operations.
+    pub fn hold(
+        &self,
+        registry: &crate::adapter::Registry,
+        home: &Path,
+        token: &str,
+    ) -> Option<String> {
+        self.commands
+            .iter()
+            .find_map(|s| crate::run::command_held(registry, home, token, s))
+            .or_else(|| {
+                if !self.ambiguous.is_empty()
+                    || !self.unresolved.is_empty()
+                    || self
+                        .effects
+                        .iter()
+                        .any(|e| matches!(e.kind, Network | Execute | Downloaded))
+                {
+                    crate::run::hand_over_held(registry, home, token)
+                } else {
+                    None
+                }
+            })
+    }
+    pub fn decide(
+        &self,
+        mode: Mode,
+        read_only: bool,
+        reviewer: bool,
+        held: Option<String>,
+    ) -> Decision {
+        use Verdict::*;
+        let answer = |verdict, s: &str| Decision {
+            verdict,
+            reason: s.into(),
+        };
+        if let Some(reason) = held {
+            return Decision {
+                verdict: Refuse,
+                reason,
+            };
+        }
+        let unknown = !self.unresolved.is_empty() || !self.ambiguous.is_empty();
+        if (read_only || mode == Mode::Plan)
+            && (unknown
+                || self
+                    .effects
+                    .iter()
+                    .any(|e| !matches!(e.kind, Read | Secret)))
+        {
+            return answer(Refuse, "Read-only requires proven reads");
+        }
+        if mode == Mode::AskFirst || mode == Mode::AcceptEdits && !self.direct {
+            return answer(Ask, "User approval required by mode");
+        }
+        for e in &self.effects {
+            if e.kind == Secret
+                || e.target.as_ref().is_some_and(|p| p.project.is_none())
+                || (mode != Mode::AllowInProject
+                    && matches!(
+                        e.kind,
+                        Network | Publish | Privilege | Bulk | Security | Downloaded
+                    ))
+            {
+                return answer(
+                    Ask,
+                    &format!("{:?} via {} {:?}", e.kind, e.source, e.target),
+                );
+            }
+        }
+        if let Some(s) = self.ambiguous.first() {
+            return answer(Ask, s);
+        }
+        if let Some(s) = self.unresolved.first() {
+            return answer(
+                if mode == Mode::Auto && reviewer {
+                    Review
+                } else {
+                    Ask
+                },
+                s,
+            );
+        }
+        answer(Allow, "All identified effects permitted by mode")
+    }
+}
+#[derive(Clone)]
+struct State {
+    cwd: PathBuf,
+    env: BTreeMap<String, String>,
+    shell: Shell,
+}
+struct Scan<'a> {
+    host: &'a Host,
+    roots: Vec<PathBuf>,
+    report: Analysis,
+    hash: Sha256,
+    budget: usize,
+    git_metadata: bool,
+    source: String,
+}
+pub fn analyze(host: &Host, input: Input<'_>) -> Analysis {
+    let mut a = Scan {
+        host,
+        roots: vec![],
+        report: Analysis::default(),
+        hash: Sha256::new(),
+        budget: 4096,
+        git_metadata: false,
+        source: "cwd".into(),
+    };
+    a.hash
+        .update(format!("{PROFILE_VERSION} {host:?} {input:?}"));
+    for root in &host.projects {
+        if root.is_absolute() && root.is_dir() {
+            if let Ok(p) = dunce::canonicalize(root) {
+                a.roots.push(p);
+                continue;
+            }
+        }
+        a.opaque("invalid project root");
+    }
+    let mut s = State {
+        cwd: host.cwd.clone(),
+        env: host.environment.clone(),
+        shell: Shell::Posix,
+    };
+    if !s.cwd.is_absolute() || !s.cwd.is_dir() {
+        a.opaque("missing cwd")
+    }
+    match input {
+        Input::Text(shell, line) => {
+            s.shell = shell;
+            a.text(&mut s, line, 0)
+        }
+        Input::Argv(args) => {
+            if args
+                .first()
+                .is_some_and(|v| v.contains('=') || host.aliases.contains_key(v))
+            {
+                a.opaque("argv is not shell syntax")
+            }
+            a.command(&mut s, args, 0)
+        }
+        Input::File(k, p) => {
+            a.report.direct = true;
+            a.source = "file".into();
+            if !matches!(k, Read | Write | Delete | MoveFrom | MoveTo) {
+                a.opaque("invalid file operation")
+            }
+            a.path(&s, k, p);
+        }
+    }
+    a.hash.update(format!("{:?}", a.report));
+    a.report.fingerprint = a.hash.finalize().into();
+    a.report
+}
+impl Scan<'_> {
+    fn opaque(&mut self, why: &str) {
+        self.report
+            .ambiguous
+            .push(format!("{}: {why}", self.source))
+    }
+    fn unknown(&mut self, why: &str) {
+        self.report
+            .unresolved
+            .push(format!("{}: {why}", self.source))
+    }
+    fn spend(&mut self, depth: usize) -> bool {
+        if depth > 12 || self.budget == 0 {
+            self.opaque("analysis limit");
+            false
+        } else {
+            self.budget -= 1;
+            true
+        }
+    }
+    fn effect(&mut self, kind: Kind) {
+        self.report.effects.push(Effect {
+            kind,
+            source: self.source.clone(),
+            target: None,
+        })
+    }
+    fn path(&mut self, s: &State, k: Kind, name: impl AsRef<Path>) -> PathBuf {
+        let name = name.as_ref();
+        let raw = name.to_string_lossy();
+        if !self.spend(0) {
+            return s.cwd.join(name);
+        }
+
+        if raw.is_empty() || raw.contains('\0') {
+            self.opaque("empty or invalid path")
+        }
+        let windows = self.host.platform == Platform::Windows;
+        if windows
+            && (raw.starts_with(['\\', '/'])
+                || raw.contains(':') && !name.is_absolute()
+                || raw
+                    .split(['\\', '/'])
+                    .any(|p| p.ends_with(' ') || p.ends_with('.') && p != "." && p != ".."))
+        {
+            self.opaque("ambiguous Windows path")
+        }
+        let full = if windows && !cfg!(windows) {
+            s.cwd.join(raw.replace('\\', "/"))
+        } else {
+            s.cwd.join(name)
+        };
+        let mut p = PathBuf::new();
+        let mut missing = false;
+        let mut link = false;
+        for part in full.components() {
+            match part {
+                Component::ParentDir => {
+                    if missing || link {
+                        self.opaque("ambiguous parent traversal")
+                    }
+                    p.pop();
+                }
+                Component::Normal(x) => {
+                    p.push(x);
+                    match fs::symlink_metadata(&p) {
+                        Ok(m) => {
+                            link |= m.is_symlink();
+                            self.hash.update(format!(
+                                "{p:?} {:?} {:?}",
+                                (!m.is_dir()).then(|| m.modified()),
+                                fs::read_link(&p)
+                            ));
+                            match dunce::canonicalize(&p) {
+                                Ok(q) => p = q,
+                                Err(_) => self.opaque("unresolved link"),
+                            }
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing = true,
+                        Err(_) => self.opaque("inaccessible path"),
+                    }
+                }
+                _ => p.push(part),
+            }
+        }
+        let project = self.roots.iter().position(|r| p.starts_with(r));
+        if matches!(k, Delete | MoveFrom) && self.roots.contains(&p) {
+            self.effect(Bulk)
+        }
+        for x in [&full, &p] {
+            for c in x.iter() {
+                let n = c.to_string_lossy().to_ascii_lowercase();
+                if n.starts_with(".env")
+                    || n.contains("credential")
+                    || matches!(
+                        n.as_str(),
+                        ".ssh" | ".aws" | ".npmrc" | ".netrc" | "id_rsa" | "id_ed25519" | "secrets"
+                    )
+                    || n.ends_with(".pem")
+                {
+                    self.effect(Secret)
+                }
+                if k != Read
+                    && matches!(
+                        n.as_str(),
+                        ".gitconfig"
+                            | ".bashrc"
+                            | ".zshrc"
+                            | "authorized_keys"
+                            | ".githooks"
+                            | ".chord"
+                    )
+                {
+                    self.effect(Security)
+                }
+            }
+            if k != Read
+                && x.to_string_lossy()
+                    .replace('\\', "/")
+                    .to_lowercase()
+                    .contains("/.git/")
+                && !self.git_metadata
+            {
+                self.effect(Security)
+            }
+        }
+        self.report.effects.push(Effect {
+            kind: k,
+            source: self.source.clone(),
+            target: Some(Target {
+                resolved: p.clone(),
+                project,
+            }),
+        });
+        p
+    }
+    fn body(&mut self, p: &Path) -> Option<String> {
+        self.hash.update(format!(
+            "{p:?} {:?}",
+            fs::symlink_metadata(p).map(|m| m.modified())
+        ));
+        match fs::metadata(p) {
+            Ok(m) if m.is_file() && m.len() <= 65536 => {
+                if let Ok(body) = fs::read_to_string(p) {
+                    self.hash.update(body.as_bytes());
+                    return Some(body);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !p.is_symlink() => return None,
+            _ => {}
+        }
+        self.opaque("cannot inspect script");
+        None
+    }
+}
