@@ -2488,3 +2488,42 @@ fn makefile_siblings_follow_builtin_suffixes_and_host_case() {
         fs::remove_file(mixed).unwrap();
     }
 }
+
+#[test]
+fn fetch_refspecs_must_target_their_own_remote_tracking_refs() {
+    let (_dir, h) = fixture();
+    let repo = git2::Repository::init(&h.cwd).unwrap();
+    let mut cfg = git2::Config::open(&repo.path().join("config")).unwrap();
+    let key = "remote.team.origin.fetch";
+    for value in [
+        "+refs/heads/*:refs/remotes/team.origin/*",
+        "refs/heads/main:refs/remotes/team.origin/main",
+        "+refs/heads/main:refs/remotes/team.origin/topic/main",
+    ] {
+        cfg.set_str(key, value).unwrap();
+        let a = check(&h, Posix, "git fetch", Ask);
+        assert_eq!(
+            a.decide(Mode::AllowInProject, false, true, None).verdict,
+            Allow,
+            "{value}: {a:?}"
+        );
+    }
+    let mut global = git2::Config::open(Path::new(&h.environment["GIT_CONFIG_GLOBAL"])).unwrap();
+    for value in [
+        "+refs/heads/*:refs/heads/*",
+        "refs/heads/main:refs/tags/main",
+        "+refs/heads/*:refs/remotes/other/*",
+        "+refs/heads/*:refs/remotes/team.origin2/*",
+        "refs/heads/main:refs/remotes/team.origin",
+        "refs/heads/main:refs/remotes/team.origin/",
+        "refs/heads/main:refs/remotes/team.origin/../other",
+        "refs/heads/main:refs/remotes/team.origin/main:refs/heads/main",
+        "refs/heads/main:",
+        "refs/heads/main",
+        "^refs/heads/main",
+    ] {
+        global.set_str(key, value).unwrap();
+        let a = requires_approval(&h, "git fetch");
+        assert!(!a.ambiguous.is_empty(), "{value}");
+    }
+}

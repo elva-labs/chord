@@ -65,9 +65,32 @@ fn fetch_setting(key: &str, value: &str) -> bool {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b));
     }
-    section.starts_with("remote.")
-        && (field == "fetch"
-            || field == "url" && (value.starts_with("https://") || value.starts_with("ssh://")))
+    let Some(remote) = section
+        .strip_prefix("remote.")
+        .filter(|name| !name.is_empty())
+    else {
+        return false;
+    };
+    match field {
+        "url" => value.starts_with("https://") || value.starts_with("ssh://"),
+        "fetch" => {
+            let Some((source, destination)) = value.split_once(':') else {
+                return false;
+            };
+            // A leading + permits forced updates. Only this remote's
+            // tracking namespace may be the target of an implicit fetch.
+            !remote.contains('*')
+                && !source.starts_with('^')
+                && source.contains('*') == destination.contains('*')
+                && destination.starts_with(&format!("refs/remotes/{remote}/"))
+                && git2::Reference::normalize_name(
+                    destination,
+                    git2::ReferenceFormat::REFSPEC_PATTERN,
+                )
+                .is_ok_and(|normalized| normalized == destination)
+        }
+        _ => false,
+    }
 }
 
 impl Scan<'_> {
