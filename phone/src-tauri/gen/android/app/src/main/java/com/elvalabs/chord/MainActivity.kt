@@ -1,6 +1,9 @@
 package com.elvalabs.chord
 
 import android.content.Context
+import android.content.Intent
+import android.provider.Settings
+import androidx.activity.result.contract.ActivityResultContracts
 import android.os.Build
 import android.os.Bundle
 import android.view.View
@@ -33,7 +36,7 @@ class Cover(context: Context) : View(context) {
  * The app's one activity. The page is drawn edge to edge, under the system's bars, and learns where they cover it
  * from the bridge this puts on the page as `ChordSystem`: the insets in CSS pixels, read when the page asks and
  * announced with a `chord-insets` event when they change, and the bars' appearance, which the page sets from its
- * own theme. The bridge answers nothing else, and never a key or a token.
+ * own theme. The notification bridge passes only system state and an opaque event id.
  *
  * The window starts shielded from the recent apps and screenshots, before the page draws anything; the app's lock
  * lifts the shield once it is open, through `SystemPlugin`. The recent apps never get a picture of the screen, which
@@ -74,10 +77,35 @@ class MainActivity : TauriActivity() {
       }
     }
 
+  @Volatile private var pending: String? = null
+  private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+    Notifications.register(applicationContext)
+    changed()
+  }
+  private val refreshNotices: () -> Unit = { runOnUiThread { changed() } }
+
+  private fun changed() {
+    page?.evaluateJavascript("window.dispatchEvent(new Event('chord-notifications'))", null)
+  }
+
+  private fun accept(source: Intent) {
+    if (source.action != "chord.open" || source.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+    val id = source.identifier ?: return
+    pending = wakeId(mapOf("id" to id)) ?: return
+    changed()
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    accept(intent)
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
+    accept(intent)
     window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    Notifications.start(applicationContext)
     // On the window itself, since the page replaces the content view.
     cover = Cover(this)
     (window.decorView as ViewGroup).addView(cover, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -88,11 +116,14 @@ class MainActivity : TauriActivity() {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
       window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
+    if (Notifications.changed === refreshNotices) Notifications.changed = null
     super.onPause()
   }
 
   override fun onResume() {
     super.onResume()
+    Notifications.changed = refreshNotices
+    changed()
     if (!shielded) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
   }
 
@@ -135,6 +166,41 @@ class MainActivity : TauriActivity() {
   }
 
   private inner class ChordSystem {
+    @JavascriptInterface
+    fun pendingNotice(): String? = pending
+
+    @JavascriptInterface
+    fun consumedNotice(id: String) {
+      runOnUiThread { if (pending == id) pending = null }
+    }
+
+    @JavascriptInterface
+    fun noticeState(): String = Notices(applicationContext).state()
+
+    @JavascriptInterface
+    fun retryNotices() {
+      if (PushAddress.available && Notifications.problem.isNotEmpty()) Notifications.register(applicationContext)
+    }
+
+    @JavascriptInterface
+    fun allowNotices() {
+      runOnUiThread {
+        if (Build.VERSION.SDK_INT < 33) return@runOnUiThread changed()
+        val name = android.Manifest.permission.POST_NOTIFICATIONS
+        if (needsPrompt(Build.VERSION.SDK_INT, checkSelfPermission(name) == android.content.pm.PackageManager.PERMISSION_GRANTED)) {
+          permission.launch(name)
+        } else changed()
+      }
+    }
+
+    @JavascriptInterface
+    fun noticeSettings(kind: String) {
+      runOnUiThread {
+        val action = if (kind in channels) Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS else Settings.ACTION_APP_NOTIFICATION_SETTINGS
+        startActivity(Intent(action).putExtra(Settings.EXTRA_APP_PACKAGE, packageName).putExtra(Settings.EXTRA_CHANNEL_ID, kind))
+      }
+    }
+
     @JavascriptInterface
     fun insets(): String = this@MainActivity.insets
 

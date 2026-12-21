@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {notice,message} from "../notifications.svelte";
   /**
    * The root of the app: the account's projects and sessions, as the
    * desktop's sessions pane lies on the window's ground. Its top bar holds
@@ -109,6 +110,13 @@
       </div>
     {/if}
 
+    {#if notice.message}
+      <div class="relay banner" data-testid="notice-message" role="status">
+        <button class="x" aria-label="Dismiss" onclick={()=>message()}><Icon name="x" size={16} /></button>
+        <p>{notice.message}</p>
+        {#if notice.retry}<button class="btn" onclick={notice.retry}>Try again</button>{/if}
+      </div>
+    {/if}
     <div class="viewlabel">{view.group === "needs" ? "Needs you first" : "By project"}</div>
 
     {#if shown !== null}
@@ -364,6 +372,20 @@
     background: color-mix(in srgb, var(--ink) 5%, transparent);
     color: var(--ink-2);
     font-size: 13.5px;
+  }
+
+  .banner { position: relative; padding-right: 34px; }
+  .x {
+    position: absolute;
+    top: 4px;
+    right: 6px;
+    width: 28px;
+    height: 28px;
+    display: grid;
+    place-items: center;
+    border: 0;
+    background: none;
+    color: var(--ink-3);
   }
 
   .relay p {

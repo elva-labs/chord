@@ -34,5 +34,10 @@ desktop. Text size follows Android's font size setting.
 The [account settings reference](reference/phone.md#account-settings)
 explains device names, appearance and signing out.
 
+When the account service offers notifications, open Settings › This phone
+› Notifications to choose which sessions can reach this phone. The
+[phone notification settings](reference/phone.md#phone-notifications)
+cover Android permissions, delivery and privacy.
+
 [Host notifications](reference/phone.md#host-notifications) explains
 which waits the machine records and what it shares with the account.

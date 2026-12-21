@@ -498,6 +498,37 @@ never creates a key after account removal. No keychain read is needed while
 holding the app or pairing state lock. Streamed text is saved at most once
 every three seconds, at a turn's end and when the page is hidden or closed.
 
+## Phone notifications
+
+Settings › This phone › Notifications appears when the account service
+offers notifications. Turn on notifications asks Android for permission
+on Android 13 and later. Questions, permissions and finished turns start
+on. Android has a channel for each kind. Open system settings takes you
+to the blocked channel or to the app's notification settings when Android
+blocks the whole app.
+
+Switching off a machine silences all its projects and keeps their settings.
+Only projects that share sessions can send notifications. Choices belong
+to this phone. They take effect locally and sync as an encrypted record
+identified by the phone's device id. Each field merges independently.
+The [host](#host-notifications) reads those records to decide which events
+to create. After opening an event, the phone checks its own choices again.
+
+Push delivery needs a build configured for Firebase Cloud Messaging,
+Google Play services and an account service that can send to that build.
+With Android permission and notifications on, the phone registers its
+push address with the account service. It renews the registration when
+the address changes and schedules a refresh before the service's deadline.
+Turning notifications off, blocking them in Android or signing out removes
+the registration. An offline sign-out can require
+[removing the phone from a desktop](#signing-out-on-the-phone).
+
+The push carries an event id. Chord fetches and decrypts the details
+on the phone. The lock screen shows only “A session needs you”.
+Open takes you through App lock to the conversation. A tap does not
+answer a request or mark it read. The machine must still have the
+request open to accept an answer.
+
 ## Host notifications
 
 The machine that runs a session keeps track of each question or permission

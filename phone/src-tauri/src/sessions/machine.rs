@@ -197,6 +197,10 @@ impl Machine {
         self.announced.notify_all();
     }
 
+    pub fn notifications(&self) -> bool {
+        self.connection.accepts_notification_reports()
+    }
+
     /// The daemon lifetime named by its greeting, absent on older daemons.
     pub fn instance(&self) -> Option<String> {
         self.connection.instance()

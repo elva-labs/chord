@@ -88,6 +88,7 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
     override fun onReceive(context: Context, intent: Intent) {
       when (intent.action) {
         Intent.ACTION_SCREEN_OFF -> {
+          Notifications.lock(app, true)
           lockedSince = true
           send(JSObject().put("kind", "lock").put("locked", true))
           // Held back until after the phone was unlocked and the window took the focus, which says nothing more.
@@ -252,6 +253,7 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
   @Command
   fun shield(invoke: Invoke) {
     shield = invoke.parseArgs(ShieldArgs::class.java).on
+    Notifications.lock(app, shield)
     shown?.shield(shield)
     invoke.resolve()
   }

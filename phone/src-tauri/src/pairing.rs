@@ -360,6 +360,31 @@ impl Pairing {
         })
     }
 
+    pub fn notifications(
+        &self,
+        generation: u64,
+        save: Option<chord_link::account_inbox::Choices>,
+        event: Option<String>,
+    ) -> Result<serde_json::Value, Failure> {
+        self.account_call(generation, |account| {
+            if let Some(event) = event {
+                let id = event
+                    .parse()
+                    .map_err(|_| Failure::new("Invalid notification."))?;
+                return Ok(chord_link::account_inbox::destination(&account.client, id));
+            }
+            #[cfg(target_os = "android")]
+            let changed = save.is_some();
+            let result = chord_link::account_inbox::settings(&account.client, save)
+                .map_err(|_| Failure::new("Could not load notifications."))?;
+            #[cfg(target_os = "android")]
+            if changed && !result.is_null() {
+                crate::background_android::registration();
+            }
+            Ok(result)
+        })
+    }
+
     /// Reads the profile and devices without holding the pairing state.
     pub fn settings(&self, generation: u64) -> Result<serde_json::Value, Failure> {
         self.account_call(generation, |account| {
@@ -379,6 +404,7 @@ impl Pairing {
                 "name": profile.and_then(|p| p.name.as_deref()),
                 "login": profile.and_then(|p| p.login.as_deref()),
                 "picture": profile.and_then(|p| p.picture.as_deref()),
+                "notifications": chord_link::account_inbox::settings(&account.client,None).ok(),
                 "devices": devices.devices.into_iter().map(|d| serde_json::json!({
                     "id": d.id, "name": d.label.ok().map(|s| s.to_string()),
                     "current": d.current, "added": d.registered, "lastSeen": d.last_seen,
@@ -1110,6 +1136,7 @@ impl Shared {
         }
         let ended = {
             let _calling = account.calls.lock();
+            chord_link::account_inbox::unregister(&account.client);
             match account.client.sign_out(UnkeptKey::Delete) {
                 Ok(result) if result.removed => Ended::SignedOut,
                 Ok(_) => Ended::SignOutOffline,

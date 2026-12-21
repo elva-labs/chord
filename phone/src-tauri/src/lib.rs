@@ -800,6 +800,20 @@ async fn account_appearance(
     .await
 }
 
+#[tauri::command]
+async fn phone_notifications(
+    app: tauri::AppHandle,
+    phone: State<'_, Phone>,
+    account: u64,
+    save: Option<chord_link::account_inbox::Choices>,
+    event: Option<String>,
+) -> Result<serde_json::Value, Failure> {
+    guarded_blocking(&phone, "phone_notifications", move || {
+        app.state::<Pairing>().notifications(account, save, event)
+    })
+    .await
+}
+
 /// The account's display profile and devices.
 #[tauri::command]
 async fn account_settings(
@@ -1009,6 +1023,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         pair_reset,
         account_appearance,
         account_settings,
+        phone_notifications,
         account_rename,
         account_sign_out,
         probe_key,
@@ -1038,6 +1053,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         pair_reset,
         account_appearance,
         account_settings,
+        phone_notifications,
         account_rename,
         account_sign_out
     ]

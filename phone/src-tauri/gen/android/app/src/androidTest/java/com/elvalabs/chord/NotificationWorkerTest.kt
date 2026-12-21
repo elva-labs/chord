@@ -53,7 +53,7 @@ class NotificationWorkerTest {
             assertEquals(Notification.VISIBILITY_PRIVATE, notice.visibility)
             for (version in listOf(notice, notice.publicVersion)) {
                 assertEquals("A session needs you", version.extras.getString(Notification.EXTRA_TEXT))
-                assertEquals(null, version.contentIntent)
+                assertTrue(version.contentIntent != null)
             }
         } finally {
             val cancel = if (clear) "[]" else """["$id"]"""

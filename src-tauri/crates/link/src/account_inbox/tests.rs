@@ -7,8 +7,8 @@ use crate::{
 };
 use serde_json::json;
 
-fn choices(b: &Bench, version: u64, fields: serde_json::Value) {
-    b.put(b.sealed("notifications", &b.device.to_string(), version, 1, fields));
+fn choices(b: &Bench, fields: serde_json::Value) {
+    settings(&b.client, Some(serde_json::from_value(fields).unwrap())).unwrap();
 }
 fn ready() -> Bench {
     let b = Bench::new();
@@ -16,7 +16,7 @@ fn ready() -> Bench {
         state: NotificationsState::On,
         senders: vec![],
     });
-    choices(&b, 1, json!({"on":true}));
+    choices(&b, json!({"on":true}));
     b
 }
 fn event(b: &Bench, n: u8) -> Notification {
@@ -25,7 +25,7 @@ fn event(b: &Bench, n: u8) -> Notification {
         version: 1,
         kind: NotificationKind::Question,
         host: id(2),
-        project: "private project".into(),
+        project: b.put_project(1, 1, "github.com/a/private", true),
         session: "private session".into(),
         conversation: None,
         turn: None,
@@ -138,12 +138,12 @@ fn service_and_phone_must_opt_in_and_mutes_precede_delivery() {
     for (i, p) in [
         json!({"on":true,"question":false}),
         json!({"on":true,"machines":[id(2)]}),
-        json!({"on":true,"projects":{(id(2).to_string()):["private project"]}}),
+        json!({"on":true,"projects":{(id(2).to_string()):[b.put_project(1,1,"github.com/a/private",true)]}}),
     ]
     .into_iter()
     .enumerate()
     {
-        choices(&b, i as u64 + 1, p);
+        choices(&b, p);
         let e = event(&b, i as u8 + 4);
         assert!(receive(&b.client, Some(e.id)).show.is_none());
     }
@@ -156,7 +156,7 @@ fn unknown_epoch_and_offline_fallback_respect_choices() {
         e.sealed.as_mut().unwrap().0[1..5].copy_from_slice(&99u32.to_be_bytes());
         b.desk.server.state().events.insert(e.id, e);
         if n == 6 {
-            choices(&b, 2, json!({"on":true,"permission":false}));
+            choices(&b, json!({"on":true,"permission":false}));
         }
         assert_eq!(receive(&b.client, Some(id(n))).show.is_some(), n == 5);
         b.desk.server.state().offline = true;
@@ -177,7 +177,6 @@ fn muted_project_keeps_its_identity_across_rotation() {
     assert_ne!(old, new);
     choices(
         &b,
-        2,
         json!({"on":true,"projects":{(id(2).to_string()):[old]}}),
     );
     let mut e = event(&b, 6);
@@ -270,15 +269,14 @@ fn listing_requires_cached_capability_and_opt_in() {
         receive(&b.client, None);
         assert_eq!(b.desk.server.state().calls.len(), before);
     };
-    list();
-    assert!(!b.phone.home.path().join(FILE).exists());
+    assert!(b.reader.inbox_enabled());
     receive(&b.client, Some(id(3)));
     assert!(b.reader.inbox_enabled());
-    choices(&b, 2, json!({"on":false}));
+    choices(&b, json!({"on":false}));
     receive(&b.client, Some(id(4)));
     list();
     b.desk.server.state().notifications = None;
-    choices(&b, 3, json!({"on":true}));
+    choices(&b, json!({"on":true}));
     receive(&b.client, Some(id(5)));
     list();
 }
@@ -295,4 +293,186 @@ fn a_gateway_refusal_keeps_notices_and_consumed_ids() {
     b.desk.server.state().gateway_unauthorized = false;
     let duplicate = receive(&b.client, Some(id(3)));
     assert!(!duplicate.retry && duplicate.show.is_none());
+}
+
+#[test]
+fn tap_checks_current_state_and_never_marks_seen() {
+    let b = ready();
+    let e = event(&b, 13);
+    assert_eq!(destination(&b.client, e.id), "expired");
+    let notice = receive(&b.client, Some(e.id));
+    assert_eq!(notice.details.unwrap()["title"], "private title");
+    let result = destination(&b.client, e.id);
+    assert_eq!(result["token"], "private session");
+    assert_eq!(result["request"], "request");
+    b.desk.server.state().offline = true;
+    assert_eq!(destination(&b.client, e.id), "unavailable");
+    b.desk.server.state().offline = false;
+    assert_eq!(destination(&b.client, e.id), result);
+    b.desk.server.state().events.remove(&e.id);
+    assert_eq!(destination(&b.client, e.id), "expired");
+}
+
+#[test]
+fn a_forwarded_request_opens_the_answering_conversation_only_while_synced() {
+    let b = ready();
+    let mut e = event(&b, 21);
+    let held = b.desk.world.record();
+    let keys = held.epoch_keys().unwrap();
+    let mut body = open_notification(
+        keys,
+        &id(1),
+        &e.id,
+        &e.host,
+        e.sealed.as_ref().unwrap().as_slice(),
+    )
+    .unwrap();
+    body.conversation = Some("parent".into());
+    e.sealed = Some(Bytes(
+        seal_notification(keys, &id(1), &e.id, &body).unwrap(),
+    ));
+    b.desk.server.state().events.insert(e.id, e);
+    assert!(receive(&b.client, Some(id(21))).show.is_some());
+    assert_eq!(destination(&b.client, id(21))["token"], "parent");
+    b.put_project(2, 2, "github.com/a/private", false);
+    assert_eq!(destination(&b.client, id(21)), "expired");
+}
+
+#[test]
+fn local_filters_are_sealed_and_do_not_cross_machines() {
+    let b = ready();
+    let e = event(&b, 23);
+    let project = b.put_project(1, 1, "github.com/a/private", true);
+    choices(
+        &b,
+        json!({"on":true,"projects":{(id(3).to_string()):[project,"private alias"]}}),
+    );
+    assert!(receive(&cold(&b), Some(e.id)).show.is_some());
+    let saved = fs::read_to_string(b.phone.home.path().join(FILE)).unwrap();
+    assert!(!saved.contains("private alias"));
+    assert!(!saved.contains(&project));
+}
+
+fn with_sender() -> Bench {
+    let b = ready();
+    b.desk
+        .server
+        .state()
+        .notifications
+        .as_mut()
+        .unwrap()
+        .senders
+        .push(PushSender {
+            provider: PushProvider::Fcm,
+            environment: if cfg!(debug_assertions) {
+                PushEnvironment::Dev
+            } else {
+                PushEnvironment::Production
+            },
+            address_versions: vec![FCM_REGISTRATION_TOKEN],
+        });
+    b
+}
+
+#[test]
+fn edits_apply_offline_then_merge_on_the_host_without_replacing_unknown_fields() {
+    let b = ready();
+    let record_id = b.device.to_string();
+    b.desk.server.state().offline = true;
+    choices(&b, json!({"on":true,"question":false}));
+    assert!(maintain(&b.client, true, || panic!()).is_err());
+    let saved = Cache::load(&b.phone.home.path().join(FILE), id(1), b.device).unwrap();
+    assert_eq!(
+        saved
+            .choices(&current(&b.client).unwrap())
+            .unwrap()
+            .question,
+        Some(false)
+    );
+    b.desk.server.state().offline = false;
+    b.put(b.sealed(
+        "notifications",
+        &record_id,
+        1,
+        1,
+        json!({"extension":4,"text":false}),
+    ));
+    assert_eq!(
+        maintain(&cold(&b), true, || panic!()).unwrap(),
+        Registration::Unsupported
+    );
+    let (held, api, device) = b.client.account_snapshot().unwrap();
+    let (version, body) = registration::remote(&api, &held, device).unwrap();
+    assert_eq!(version, 2);
+    assert_eq!(body.fields["question"].value, false);
+    assert_eq!(body.fields["text"].value, false);
+    assert_eq!(body.fields["extension"].value, 4);
+    choices(&b, json!({"on":true,"question":false,"permission":false}));
+    maintain(&b.client, true, || None).unwrap();
+    let (_, new) = registration::remote(&api, &held, device).unwrap();
+    assert_eq!(body.fields["question"], new.fields["question"]);
+    assert!(new.fields["permission"].stamp > body.fields["permission"].stamp);
+}
+
+#[test]
+fn registration_refresh_replacement_refusal_and_removal() {
+    let b = with_sender();
+    let register = |value: &str| maintain(&b.client, true, || Some(value.into())).unwrap();
+    let seconds = b.desk.server.state().now + 86400 - b.client.phone_now();
+    assert_eq!(register("first"), Registration::RefreshIn(seconds));
+    register("replacement");
+    assert_eq!(
+        b.desk.server.state().registrations[&b.device].address,
+        "replacement"
+    );
+    maintain(&b.client, false, || panic!()).unwrap();
+    assert!(b.desk.server.state().registrations.is_empty());
+    register("again");
+    choices(&b, json!({"on":false}));
+    maintain(&b.client, true, || panic!()).unwrap();
+    assert!(b.desk.server.state().registrations.is_empty());
+    choices(&b, json!({"on":true}));
+    register("again");
+    unregister(&b.client);
+    assert!(b.desk.server.state().registrations.is_empty());
+    b.desk.server.state().registration_missing = true;
+    assert_eq!(register("again"), Registration::OlderService);
+    b.desk
+        .server
+        .state()
+        .notifications
+        .as_mut()
+        .unwrap()
+        .senders[0]
+        .address_versions = vec![2];
+    assert_eq!(
+        maintain(&b.client, true, || panic!()).unwrap(),
+        Registration::Unsupported
+    );
+}
+
+#[test]
+fn opting_out_while_waiting_for_the_provider_prevents_registration() {
+    let b = with_sender();
+    let result = maintain(&b.client, true, || {
+        choices(&b, json!({"on":false}));
+        Some("stale".into())
+    });
+    assert!(matches!(result, Err(Error::SessionChanged)));
+    assert!(b.desk.server.state().registrations.is_empty());
+}
+
+#[test]
+fn offline_wake_uses_the_verified_channel_without_showing_cached_text() {
+    let b = ready();
+    let e = event(&b, 9);
+    assert!(receive(&b.client, None).show.is_none());
+    b.desk.server.state().offline = true;
+    let delivery = receive(&cold(&b), Some(e.id));
+    assert!(delivery.show.is_some());
+    assert!(delivery.details.is_none());
+    assert!(matches!(
+        delivery.cached_kind,
+        Some(NotificationKind::Question)
+    ));
 }

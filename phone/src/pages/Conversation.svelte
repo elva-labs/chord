@@ -42,9 +42,16 @@
     },
   });
 
-  let { machine, token }: { machine: string; token: string } = $props();
+  import {message,type Destination} from "../notifications.svelte";
+  let { machine, token, notice }: { notice?:Destination; machine: string; token: string } = $props();
 
   const listed = $derived(display.retained(machine, token) ?? following.list?.sessions.find((s) => s.machine === machine && s.token === token));
+  // Once the machine confirms this session, normal conversation recovery
+  // owns subsequent disconnects and partial lists.
+  let opened = $state(false);
+  let timedOut = $state(false);
+  let tappedTurn = $state<number | null>();
+  let focused = $state(false);
   let remembered = $state<typeof listed>(undefined);
   let expired = $state(false);
   const where = $derived(following.list?.machines.find((m) => m.device === machine));
@@ -60,6 +67,20 @@
   const place = $derived(machineName(where ?? display.previous(machine)));
   /** The machine tells this session over its connection. */
   const reachable = $derived(followed && session?.held === true);
+  const opening = $derived(!!notice && !opened);
+  const relay = $derived(following.list?.relay.state);
+  const failed = $derived(relay === "unavailable" || relay === "waiting" || relay === "blocked" ||
+    (relay === "connected" && (where?.state === "offline" || where?.follows === "update")));
+  $effect(() => {
+    if (!opening) return;
+    if (reachable) {
+      tappedTurn = session?.lastTurn;
+      opened = true;
+      return;
+    }
+    const timer = setTimeout(() => { timedOut = true; }, 5000);
+    return () => clearTimeout(timer);
+  });
   const restoring = $derived(display.pending(machine));
   const away = $derived(!followed && !restoring);
   const terminal = $derived((session ?? kept)?.terminal === true);
@@ -99,6 +120,7 @@
   // last turn.
   $effect(() => {
     if (!reachable || talk === null || talk.phase !== "open" || session === undefined || !session.unread) return;
+    if (notice?.request && (!focused || session.lastTurn === tappedTurn)) return;
     talk.markRead(session.lastTurn);
   });
 
@@ -129,7 +151,8 @@
   });
 
   let chosen = $state<string | null>(null);
-  const asked = $derived(conversation?.open.find((ask) => ask.request === chosen) ?? conversation?.open.find((ask) => !onlyOnTheMachine(conversation!, ask)) ?? conversation?.open[0] ?? null);
+  const target = $derived(notice?.request && !focused ? notice.request : null);
+  const asked = $derived(target ? conversation?.open.find(ask => ask.request === target) ?? null : conversation?.open.find((ask) => ask.request === chosen) ?? conversation?.open.find((ask) => !onlyOnTheMachine(conversation!, ask)) ?? conversation?.open[0] ?? null);
   $effect(() => { chosen = asked?.request ?? null; });
   const onlyThere = $derived(conversation !== null && asked !== null && onlyOnTheMachine(conversation, asked));
   let settled = $state(false);
@@ -156,19 +179,48 @@
 
   /** Why nothing can be sent now, where nothing can. */
   const off = $derived(talk?.starting ? "Starting the session again" : null);
+  $effect(() => {
+    if (opening && notice && followed && !listed?.held) {
+      message(`This session is no longer on ${notice.name ?? place}.`);
+      back();
+    } else if (target && reachable && talk?.requestsLoaded && asked === null) {
+      message("This notification has expired. Open a session from the list.");
+      back();
+    }
+  });
+  function focusRequest(node: HTMLElement) {
+    if (!notice || !target || asked?.request !== target) return;
+    chosen = target;
+    const card = node.querySelector(".ask-card");
+    if (!card) return;
+    focused = true;
+    card.scrollIntoView({ block: "nearest" });
+    card.animate([
+      { boxShadow: "inset 0 0 0 2px var(--accent), 0 0 0 4px var(--accent-soft)" },
+      { boxShadow: "none" },
+    ], { duration: 2400, easing: "ease-out" });
+  }
 </script>
 
 <main class="conversation" data-testid="conversation" data-token={token}>
   <header class="top">
     <button class="ib" aria-label="Back" data-testid="back" onclick={back}><Icon name="up" size={20} /></button>
     <span class="tt">
-      <b dir="auto" data-testid="conversation-title">{session?.title ?? harness?.product ?? "Session"}</b>
-      <small>{[session?.projectName, place, harness?.product].filter(Boolean).join(" · ")}</small>
+      <b dir="auto" data-testid="conversation-title">{session?.title ?? notice?.title ?? harness?.product ?? "Session"}</b>
+      <small>{[session?.projectName ?? notice?.project, where ? place : notice?.name ?? place, harness?.product].filter(Boolean).join(" · ")}</small>
     </span>
     <button class="ib more" aria-label="Session menu" data-testid="top-menu" onclick={() => (menu = true)}>···</button>
   </header>
 
-  {#if session === undefined && (talk === null || terminal)}
+  {#if opening && notice && !reachable}
+    <div class="card plain">
+      {#if failed || timedOut}
+        <p class="line" data-testid="conversation-away">Opens when {notice.name ?? place} is back.</p>
+      {:else}
+        <p class="line quiet" data-testid="conversation-reading">Reading the conversation…</p>
+      {/if}
+    </div>
+  {:else if session === undefined && (talk === null || terminal)}
     <div class="card">
       <p class="note" data-testid="conversation-gone">This session is no longer on {place}.</p>
       {#if conversation !== null}<Thread sender={messageSender} {conversation} stalled root={kept?.project ?? ""} intro={null} {agent} />{/if}
@@ -215,7 +267,7 @@
           </div>
         </div>
       {:else if asked !== null}
-        <div class="dock" data-testid="conversation-ask">
+        <div class="dock" use:focusRequest data-testid="conversation-ask">
           {#key JSON.stringify([talk.instance, talk.run])}<RequestCard touch place={`In chord on ${place}.`} request={talk.reconnectingRequest === asked.asked ? { ...asked, error: reconnecting } : asked} {conversation} {agent} who={null} root={session?.project ?? kept?.project ?? ""} armed={settled && (reachable || restoring) && talk.run !== null} id="phone-ask" answers={unanswered}>{#snippet aside()}{#if conversation.open.length > 1}<span>{conversation.open.length - 1} more waiting</span>{/if}{/snippet}</RequestCard>{/key}
 
         </div>

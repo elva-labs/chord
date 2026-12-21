@@ -9,7 +9,7 @@
   import { display, following } from "../sessions.svelte";
   import { theme } from '../../../src/lib/themePaint.svelte';
   import { addedDate, computersOf, computerSummary, profilePicture, settingsStore } from '../settings.svelte';
-  import { covered } from '../route.svelte';
+  import { covered, push } from '../route.svelte';
   const store = settingsStore(phone());
   const status = store.state;
   const self = $derived(status.data?.devices.find(d => d.current));
@@ -36,6 +36,16 @@
       uncover();
       if (from instanceof HTMLElement && from.isConnected) from.focus();
     };
+  });
+  let blocked = $state(false);
+  function refreshPermission() {
+    if (window.ChordSystem?.noticeState) blocked = !JSON.parse(window.ChordSystem.noticeState()).enabled;
+  }
+  $effect(() => {
+    if (!status.data?.notifications) return;
+    refreshPermission();
+    window.addEventListener("chord-notifications", refreshPermission);
+    return () => window.removeEventListener("chord-notifications", refreshPermission);
   });
   onMount(() => {
     void store.load();
@@ -108,6 +118,12 @@
           </small>
         </span>
       </div>
+      {#if status.data?.notifications}
+        <button class="row" data-testid="settings-notifications" onclick={()=>push({screen:"notifications"})}>
+          <span>Notifications<small>Questions, permissions, finished turns</small></span>
+          <span class="value">{!status.data.notifications.choices.on ? "Off" : blocked ? "Off in Android" : "On"}<Chevron open={false} size={14}/></span>
+        </button>
+      {/if}
     </section>
     <h3>Appearance <small>From your account</small></h3>
     <section data-card>

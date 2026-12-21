@@ -1,22 +1,52 @@
 package com.elvalabs.chord
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
 import android.os.UserManager
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
+import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
-private const val CHANNEL = "sessions"
+internal val channels = mapOf("question" to "Questions", "permission" to "Permissions", "finished" to "Finished turns")
+internal fun noticeChannel(kind: String?) = kind?.takeIf { it in channels } ?: "generic"
+internal fun importance(id: String) =
+    if (id == "checking") NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_DEFAULT
+
+internal fun noticeTitle(kind: String, harness: String?, place: String): String {
+    val agent = when (harness) {
+        "claude-code", "claude" -> "Claude"
+        "codex" -> "Codex"
+        null, "" -> "An agent"
+        else -> harness
+    }
+    return when (kind) {
+        "question" -> if (place.isBlank()) "$agent asks a question" else "$agent asks in $place"
+        "permission" -> "$agent wants to run a command"
+        else -> "Finished"
+    }
+}
+
+internal fun needsPrompt(api: Int, granted: Boolean) = api >= 33 && !granted
+internal fun blockedChannels(importance: (String) -> Int?) =
+    channels.keys.filter { importance(it) == NotificationManager.IMPORTANCE_NONE }
+
 private const val NOTICE = 312
 private const val WINDOW_MS = 900_000L
 
@@ -25,17 +55,81 @@ private const val WINDOW_MS = 900_000L
 internal fun wakeId(data: Map<String, String>): String? =
     data["id"]?.takeIf { data.size == 1 && it.matches(Regex("[A-Za-z0-9_-]{21}[AQgw]")) }
 
+// A provider-free build has no address. A temporary provider failure
+// must retry the job instead of retiring the existing refresh schedule.
+internal fun resolveAddress(provider: () -> String?): String? =
+    try { provider() } catch (_: Exception) { "" }
+
+internal fun refreshDelay(seconds: Long): Long =
+    (seconds - minOf(seconds / 10, 86400L)).coerceAtLeast(1L)
+
+// Android tells the package when its app-wide permission changes, even
+// when no activity is visible.
+class NotificationPermissionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == NotificationManager.ACTION_APP_BLOCK_STATE_CHANGED) Notifications.register(context)
+    }
+}
+
 internal object Notifications {
+    @Volatile var problem = ""
+    @Volatile var changed: (() -> Unit)? = null
+
+    private var started = false
+
+    @Synchronized fun start(context: Context) {
+        if (started) return
+        started = true
+        context.getSystemService(NotificationManager::class.java).deleteNotificationChannel("sessions")
+        register(context)
+    }
+
+    @JvmStatic fun register(context: Context) {
+        schedule(context, null)
+    }
+
+    fun schedule(context: Context, seconds: Long?) {
+        val work = OneTimeWorkRequestBuilder<NotificationWorker>()
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setInputData(Data.Builder().putString("id", "registration").build())
+        if (seconds != null) work.setInitialDelay(refreshDelay(seconds), TimeUnit.SECONDS)
+        val name = if (seconds == null) "push-now" else "push-refresh"
+        WorkManager.getInstance(context).enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE, work.build())
+    }
+
+    @Volatile var unlocked = false
+
+    @Synchronized fun lock(app: Context, locked: Boolean) {
+        if (unlocked == !locked) return
+        unlocked = !locked
+        val manager = app.getSystemService(NotificationManager::class.java)
+        manager.activeNotifications.filter { it.id == NOTICE }.forEach {
+            if (locked) {
+                val hidden = it.notification.publicVersion ?: return@forEach
+                manager.notify(it.tag, NOTICE, hidden)
+            } else receive(app, mapOf("id" to it.tag))
+        }
+    }
+
     fun receive(context: Context, data: Map<String, String>): UUID? {
         val id = wakeId(data) ?: return null
         return enqueue(context.applicationContext, id)
     }
 
+    fun clearNotices(app: Context) {
+        val manager = app.getSystemService(NotificationManager::class.java)
+        manager.activeNotifications.filter { it.id == NOTICE }.forEach { manager.cancel(it.tag, NOTICE) }
+    }
+
     @JvmStatic fun sync(context: Context, clear: Boolean) {
         val app = context.applicationContext
         if (clear) {
-            val manager = app.getSystemService(NotificationManager::class.java)
-            manager.activeNotifications.filter { it.id == NOTICE }.forEach { manager.cancel(it.tag, NOTICE) }
+            problem = ""
+            val queue = WorkManager.getInstance(app)
+            queue.cancelUniqueWork("push-now")
+            queue.cancelUniqueWork("push-refresh")
+            clearNotices(app)
         } else {
             enqueue(app, "")
         }
@@ -69,9 +163,13 @@ class NotificationWorker(context: Context, parameters: WorkerParameters) : Worke
     override fun doWork(): Result {
         val id = inputData.getString("id") ?: return Result.failure()
         val age = System.currentTimeMillis() - inputData.getLong("received", 0)
-        if (age !in 0 until WINDOW_MS || runAttemptCount >= 6) return Result.success()
+        val registration = id == "registration"
+        if (!registration && (age !in 0 until WINDOW_MS || runAttemptCount >= 6)) return Result.success()
         if (!applicationContext.getSystemService(UserManager::class.java).isUserUnlocked) return Result.retry()
-        if (id.isNotEmpty() && !notices.eligible()) return Result.success()
+        if (!registration && id.isNotEmpty() && !notices.eligible()) {
+            Notifications.register(applicationContext)
+            return Result.success()
+        }
         return try {
             System.loadLibrary("chord_phone_lib")
             if (run(applicationContext, applicationContext.dataDir.absolutePath, id)) Result.retry()
@@ -81,7 +179,21 @@ class NotificationWorker(context: Context, parameters: WorkerParameters) : Worke
         }
     }
 
-    // Rust calls this before releasing the account lock. No plaintext crosses JNI.
+    fun allowed() = PushAddress.available && notices.eligible() && notices.services()
+
+    fun stillAllowed() = !isStopped && allowed()
+
+    fun address(): String? = resolveAddress(PushAddress::current)
+
+    fun registered(result: String) {
+        val seconds = result.toLongOrNull()
+        Notifications.problem = if (seconds == null) result else ""
+        Notifications.changed?.invoke()
+        if (seconds != null) Notifications.schedule(applicationContext, seconds)
+        else WorkManager.getInstance(applicationContext).cancelUniqueWork("push-refresh")
+    }
+
+    // Rust calls this before releasing the account lock. Details are used only to build the private notice.
     fun deliver(actions: String) {
         notices.deliver(actions, stopped = isStopped)
     }
@@ -90,28 +202,63 @@ class NotificationWorker(context: Context, parameters: WorkerParameters) : Worke
 internal class Notices(private val app: Context) {
     private val manager = app.getSystemService(NotificationManager::class.java)
 
-    fun notice(channel: String = CHANNEL): Notification.Builder {
-        manager.createNotificationChannel(NotificationChannel(channel, if (channel == CHANNEL) "Sessions" else "Checking notifications",
-            if (channel == CHANNEL) NotificationManager.IMPORTANCE_DEFAULT else NotificationManager.IMPORTANCE_LOW))
-        return Notification.Builder(app, channel)
+    fun services() = runCatching { app.packageManager.getApplicationInfo("com.google.android.gms", 0).enabled }.getOrDefault(false)
+
+    fun state(): String {
+        channels.keys.forEach { channel(it) }
+        return JSONObject().put("problem", if (PushAddress.available) Notifications.problem else "noFcm").put("services", services()).put("enabled", eligible())
+            .put("blocked", org.json.JSONArray(blockedChannels { manager.getNotificationChannel(it)?.importance }))
+            .toString()
+    }
+
+    private fun channel(id: String) {
+        manager.createNotificationChannel(NotificationChannel(id, channels[id] ?: if (id == "checking") "Checking notifications" else "Session alerts", importance(id)))
+    }
+
+    fun notice(id: String): Notification.Builder {
+        channel(id)
+        return Notification.Builder(app, id)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setOnlyAlertOnce(true)
     }
 
-    fun eligible() = manager.areNotificationsEnabled() &&
-        manager.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+    fun eligible() = manager.areNotificationsEnabled()
 
-    fun deliver(actions: String, stopped: Boolean = false) {
+    fun deliver(actions: String, stopped: Boolean = false) = synchronized(Notifications) {
         val result = JSONObject(actions)
-        if (result.getBoolean("clear")) Notifications.sync(app, true)
+        if (result.getBoolean("clear")) Notifications.clearNotices(app)
         val cancel = result.getJSONArray("cancel")
         for (i in 0 until cancel.length()) manager.cancel(cancel.getString(i), NOTICE)
-        val show = result.optJSONArray("show") ?: return
-        if (stopped || !eligible()) return
-        val generic = "A session needs you"
-        manager.notify(show.getString(0), NOTICE, notice().setContentText(generic)
-            .setPublicVersion(notice().setContentText(generic).build())
-            .setTimeoutAfter(show.getLong(1) * 1000).build())
+        if (stopped || !eligible()) return@synchronized
+        val show = result.optJSONArray("show")
+        val id = show?.getString(0) ?: result.optString("update", "")
+        if (show == null && manager.activeNotifications.none { it.id == NOTICE && it.tag == id }) return@synchronized
+        val details = result.optJSONObject("details")
+        val kind = noticeChannel(details?.optString("kind") ?: result.optString("cachedKind"))
+        if (kind == "generic" && blockedChannels { manager.getNotificationChannel(it)?.importance }.isNotEmpty()) return@synchronized
+        if (manager.getNotificationChannel(kind)?.importance == NotificationManager.IMPORTANCE_NONE) {
+            manager.cancel(id, NOTICE)
+            return@synchronized
+        }
+        val tap = PendingIntent.getActivity(app, 0,
+            Intent(app, MainActivity::class.java).setAction("chord.open").setIdentifier(id),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val timeout = (show?.getLong(1) ?: details!!.getLong("remaining")) * 1000
+        fun base() = notice(kind).setContentIntent(tap).setAutoCancel(true).setTimeoutAfter(timeout)
+            .setAllowSystemGeneratedContextualActions(false)
+            .addAction(Notification.Action.Builder(null, "Open", tap).build())
+        val hidden = base().setContentText("A session needs you").build()
+        val builder = base().setPublicVersion(hidden)
+        if (details != null && Notifications.unlocked && !app.getSystemService(KeyguardManager::class.java).isDeviceLocked) {
+            val text = listOf("title", "text").mapNotNull { if (details.isNull(it)) null else details.getString(it) }
+                .filter { it.isNotBlank() }.joinToString(": ")
+            val place = listOf("project", "name").mapNotNull { if (details.isNull(it)) null else details.getString(it) }.joinToString(" on ")
+            val harness = if (details.isNull("harness")) null else details.getString("harness")
+            builder.setSubText(place)
+                .setContentTitle(noticeTitle(kind, harness, place))
+                .setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
+        } else builder.setContentText("A session needs you")
+        manager.notify(id, NOTICE, builder.build())
     }
 }

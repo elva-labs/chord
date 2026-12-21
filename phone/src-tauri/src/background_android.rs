@@ -27,7 +27,7 @@ impl<H: Http> Http for Bounded<H> {
     }
 }
 
-use chord_link::account_inbox::{receive, Delivery};
+use chord_link::account_inbox::{maintain, receive, Delivery, Registration};
 use jni::{
     jni_sig, jni_str,
     objects::{JObject, JString},
@@ -47,8 +47,9 @@ pub extern "system" fn Java_com_elvalabs_chord_NotificationWorker_run<'local>(
     unowned
         .with_env(|env| -> Result<_, jni::errors::Error> {
             let until = Instant::now() + BUDGET;
+            let registration = wake.to_string() == "registration";
             let id: Option<chord_link::account_crypto::wire::Id> = match wake.to_string().as_str() {
-                "" => None,
+                "" | "registration" => None,
                 raw => match raw.parse() {
                     Ok(id) => Some(id),
                     Err(_) => return Ok(jni::sys::JNI_FALSE),
@@ -68,7 +69,7 @@ pub extern "system" fn Java_com_elvalabs_chord_NotificationWorker_run<'local>(
             else {
                 return Ok(jni::sys::JNI_FALSE);
             };
-            let Some(_lock) = account.calls.try_lock_until(until) else {
+            let Some(mut lock) = account.calls.try_lock_until(until) else {
                 return Ok(jni::sys::JNI_TRUE);
             };
             let leaving = || {
@@ -79,17 +80,74 @@ pub extern "system" fn Java_com_elvalabs_chord_NotificationWorker_run<'local>(
             if leaving() {
                 return Ok(jni::sys::JNI_FALSE);
             }
+            if registration {
+                let allowed = env
+                    .call_method(&worker, jni_str!("allowed"), jni_sig!(() -> boolean), &[])?
+                    .z()?;
+                let result = maintain(&account.client, allowed, || {
+                    let address = parking_lot::MutexGuard::unlocked(&mut lock, || {
+                        let value = env
+                            .call_method(
+                                &worker,
+                                jni_str!("address"),
+                                jni_sig!(() -> java.lang.String),
+                                &[],
+                            )
+                            .ok()?
+                            .l()
+                            .ok()?;
+                        if value.is_null() {
+                            return None;
+                        }
+                        Some(env.cast_local::<JString>(value).ok()?.to_string())
+                    });
+                    if leaving()
+                        || !env
+                            .call_method(&worker, jni_str!("stillAllowed"), jni_sig!(() -> boolean), &[])
+                            .and_then(|v| v.z())
+                            .unwrap_or(false)
+                    {
+                        return Some(String::new());
+                    }
+                    address
+                });
+                if leaving() {
+                    return Ok(jni::sys::JNI_FALSE);
+                }
+                let state = match result {
+                    Ok(Registration::Idle) => String::new(),
+                    Ok(Registration::OlderService) => "older".into(),
+                    Ok(Registration::Unsupported) => "unsupported".into(),
+                    Ok(Registration::RefreshIn(seconds)) => seconds.to_string(),
+                    Err(_) => return Ok(jni::sys::JNI_TRUE),
+                };
+                let response = env.new_string(state)?;
+                env.call_method(
+                    worker,
+                    jni_str!("registered"),
+                    jni_sig!((java.lang.String)),
+                    &[(&response).into()],
+                )?;
+                return Ok(jni::sys::JNI_FALSE);
+            }
             let Delivery {
                 show,
+                cached_kind,
+                details,
                 cancel,
                 clear,
                 retry,
+                ..
             } = receive(&account.client, id);
             if leaving() {
                 return Ok(jni::sys::JNI_FALSE);
             }
             let actions = env.new_string(
-                serde_json::json!({"show":show,"cancel":cancel,"clear":clear}).to_string(),
+                serde_json::json!({
+                    "show":show, "cachedKind":cached_kind, "details":details, "update":id.filter(|_|details.is_some()),
+                    "cancel":cancel, "clear":clear
+                })
+                .to_string(),
             )?;
             env.call_method(
                 worker,
@@ -104,6 +162,14 @@ pub extern "system" fn Java_com_elvalabs_chord_NotificationWorker_run<'local>(
 
 /// Foreground sync and account deletion use the same Android notice owner.
 pub fn sync(clear: bool) {
+    schedule(false, clear);
+}
+
+pub fn registration() {
+    schedule(true, false);
+}
+
+fn schedule(registration: bool, clear: bool) {
     let ctx = ndk_context::android_context();
     // SAFETY: only called from the running app with Tauri's live VM and context.
     let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) };
@@ -127,6 +193,15 @@ pub fn sync(clear: bool) {
             )?
             .l()?;
         let class = env.cast_local::<jni::objects::JClass>(class)?;
+        if registration {
+            env.call_static_method(
+                class,
+                jni_str!("register"),
+                jni_sig!((android.content.Context)),
+                &[(&app).into()],
+            )?;
+            return Ok(());
+        }
         env.call_static_method(
             class,
             jni_str!("sync"),

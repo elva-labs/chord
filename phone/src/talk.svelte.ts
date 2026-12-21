@@ -78,6 +78,8 @@ export class Talk {
   readonly machine: string;
   readonly token: string;
   conversation = $state(new Conversation());
+  /** A snapshot from the machine has settled the initial request list. */
+  requestsLoaded = $state(false);
   phase = $state<Phase>("reading");
   /** Why the conversation could not be read. */
   why = $state<string | null>(null);
@@ -582,6 +584,7 @@ export class Talk {
     this.conversation = fresh;
     this.#earlierState();
     this.running = snapshot !== null;
+    this.requestsLoaded = true;
     this.phase = "open";
     this.why = null;
     this.#keepHistory();
