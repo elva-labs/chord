@@ -310,7 +310,7 @@ pub struct Chosen {
         rename = "conversationPolicy",
         skip_serializing_if = "Option::is_none"
     )]
-    pub conversation_policy: Option<crate::conversation_policy::Policy>,
+    conversation_policy: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -329,6 +329,12 @@ pub struct Chosen {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub agent_settings: BTreeMap<String, String>,
+}
+
+impl Chosen {
+    pub(crate) fn policy(&self) -> Option<crate::conversation_policy::Policy> {
+        serde_json::from_value(Value::String(self.conversation_policy.clone()?)).ok()
+    }
 }
 
 /// How many agents the choices may name, and how long a name or a value
@@ -452,8 +458,9 @@ fn chosen(harnesses: &[Description], agent: &str, entry: &Value) -> Result<Chose
     Ok(Chosen {
         conversation_policy: entry
             .get("conversationPolicy")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .filter(|p| *p != crate::conversation_policy::Policy::Plan),
+            .and_then(Value::as_str)
+            .filter(|id| *id != "plan" && id.len() <= LONGEST_CHOSEN)
+            .map(str::to_owned),
         model: field("model")?,
         effort: field("effort")?,
         mode,
@@ -1894,7 +1901,23 @@ fn set_field(
         "startedCompactAt" => settings.started_compact_at = compact_at(field, value)?,
         "lastChosen" => {
             let before = settings.clone();
-            settings.last_chosen = last_chosen(registry, value)?;
+            let mut next = last_chosen(registry, value)?;
+            // Native pickers replace the entire table and can omit even the
+            // harness when its only preference is a conversation policy.
+            for (agent, old) in &settings.last_chosen {
+                if old.conversation_policy.is_some()
+                    && value[agent].get("conversationPolicy").is_none()
+                {
+                    next.entry(agent.clone())
+                        .or_default()
+                        .conversation_policy
+                        .clone_from(&old.conversation_policy);
+                }
+            }
+            if next.len() > MOST_CHOSEN {
+                return Err(CHOSEN_SHAPE.into());
+            }
+            settings.last_chosen = next;
             mend(&before, settings, "lastChosen");
         }
         "terminalFont" => settings.terminal_font = one_of(field, value, TERMINAL_FONTS)?,
@@ -2037,7 +2060,25 @@ fn parse_with(
     text: &str,
     carry_over_missing: bool,
 ) -> Option<Settings> {
-    let fields: Map<String, Value> = serde_json::from_str(text).ok()?;
+    let mut fields: Map<String, Value> = serde_json::from_str(text).ok()?;
+    // Older windows can drop entire lastChosen entries. Older cores keep
+    // unknown top-level settings across those writes.
+    if let Some(Value::Object(policies)) = fields.remove("conversationPolicies") {
+        let choices = fields
+            .entry("lastChosen")
+            .or_insert_with(|| serde_json::json!({}));
+        if let Some(choices) = choices.as_object_mut() {
+            for (agent, id) in policies {
+                if let Some(entry) = choices
+                    .entry(agent)
+                    .or_insert_with(|| serde_json::json!({}))
+                    .as_object_mut()
+                {
+                    entry.entry("conversationPolicy").or_insert(id);
+                }
+            }
+        }
+    }
     let mut settings = Settings {
         workflows: Workflows::for_registry(registry),
         ..Settings::default()
@@ -2248,6 +2289,19 @@ fn for_file(settings: &Settings) -> Value {
             );
         }
         fields.remove("unreadEntries");
+        let policies: Map<_, _> = settings
+            .last_chosen
+            .iter()
+            .filter_map(|(agent, entry)| {
+                Some((
+                    agent.clone(),
+                    Value::String(entry.conversation_policy.clone()?),
+                ))
+            })
+            .collect();
+        if !policies.is_empty() {
+            fields.insert("conversationPolicies".into(), Value::Object(policies));
+        }
         with_earlier_keys(fields, settings);
         // An entry of a list goes back in order, so each lands where it
         // stood.
@@ -2641,7 +2695,7 @@ impl Store {
                 choices
                     .entry(agent.to_string())
                     .or_default()
-                    .conversation_policy = Some(policy);
+                    .conversation_policy = serde_json::json!(policy).as_str().map(str::to_owned);
                 Ok(serde_json::json!({"lastChosen": choices}))
             })?;
         }
@@ -4398,10 +4452,7 @@ mod tests {
         store.set(&json!({"lastChosen":{"added":{"model":"m"},"other":{"conversationPolicy":"future"},"codex":{"mode":"auto"}}})).unwrap();
         let initial = |agent: &str| {
             Selection::default()
-                .resolve(
-                    store.load().settings.last_chosen[agent].conversation_policy,
-                    false,
-                )
+                .resolve(store.load().settings.last_chosen[agent].policy(), false)
                 .effective
         };
         for agent in ["added", "other", "codex"] {

@@ -3180,14 +3180,10 @@ impl Core {
                 return Err("a child conversation needs its parent's standing".into());
             }
             run.reads_only |= self.starts_reading_only(None, token);
-            let preference = self.settings().ok().and_then(|store| {
-                store
-                    .load()
-                    .settings
-                    .last_chosen
-                    .get(agent)?
-                    .conversation_policy
-            });
+            let preference = self
+                .settings()
+                .ok()
+                .and_then(|store| store.load().settings.last_chosen.get(agent)?.policy());
             run.policy = Some(choice.resolve(preference, run.reads_only).selection);
         }
         // An account names no directory for a harness that no variable
