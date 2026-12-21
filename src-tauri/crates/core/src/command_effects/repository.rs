@@ -390,10 +390,21 @@ impl Scan<'_> {
         if entries
             .for_each(|e| {
                 self.hash.update(e.name_bytes());
-                self.hash.update(e.value_bytes());
+                // Both value accessors panic on Git's implicit boolean true.
+                self.hash.update([u8::from(e.has_value())]);
+                let bytes = if e.has_value() {
+                    e.value_bytes()
+                } else {
+                    if op == "fetch" {
+                        self.opaque("valueless Git configuration");
+                    }
+                    b"true"
+                };
+                self.hash.update(bytes);
+                let value = std::str::from_utf8(bytes);
                 let key = e.name().unwrap_or_default();
                 if key.starts_with("includeif.")
-                    || key == "include.path" && e.value().is_ok_and(|v| v.starts_with('~'))
+                    || key == "include.path" && value.is_ok_and(|v| v.starts_with('~'))
                 {
                     self.opaque("environment-dependent Git include")
                 }
@@ -408,10 +419,10 @@ impl Scan<'_> {
                                 || key.ends_with(".uploadpack")
                                 || key.ends_with(".lfsurl")
                                 || key.ends_with(".url")
-                                    && !e.value().is_ok_and(|url| {
+                                    && !value.is_ok_and(|url| {
                                         url.starts_with("https://") || url.starts_with("ssh://")
                                     }));
-                if op == "fetch" && !fetch_setting(key, e.value().unwrap_or_default()) {
+                if op == "fetch" && !fetch_setting(key, value.unwrap_or_default()) {
                     self.opaque(if key == "core.alternaterefscommand" {
                         "Git alternate refs command"
                     } else {
@@ -441,7 +452,7 @@ impl Scan<'_> {
                     (signs || verifies) && key.starts_with("gpg.") && key.ends_with(".program")
                         || ssh_key && key.eq_ignore_ascii_case("gpg.ssh.defaultkeycommand");
                 if filter || driver || signing {
-                    if let Ok(line) = e.value() {
+                    if let Ok(line) = value {
                         if standard_lfs_filter(key, line) {
                             // Only the smudge direction can fetch missing objects.
                             lfs = true;
@@ -454,7 +465,7 @@ impl Scan<'_> {
                         nested.shell = Shell::Posix;
                         self.text(&mut nested, line, d + 1)
                     }
-                    if !signing || e.value().is_err() {
+                    if !signing || value.is_err() {
                         self.opaque("Git execution configuration")
                     }
                 }

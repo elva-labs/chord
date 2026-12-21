@@ -2527,3 +2527,28 @@ fn fetch_refspecs_must_target_their_own_remote_tracking_refs() {
         assert!(!a.ambiguous.is_empty(), "{value}");
     }
 }
+
+#[test]
+fn valueless_git_configuration_never_reaches_value_accessors() {
+    let (_dir, h) = fixture();
+    git2::Repository::init(&h.cwd).unwrap();
+    let global = &h.environment["GIT_CONFIG_GLOBAL"];
+    for config in [
+        "[remote \"origin\"]\nfetch\n",
+        "[core]\nfilemode\n",
+        "[filter \"example\"]\nclean\n",
+    ] {
+        fs::write(global, config).unwrap();
+        requires_approval(&h, "git fetch");
+        check(
+            &h,
+            Posix,
+            "git status",
+            if config.starts_with("[filter") {
+                Ask
+            } else {
+                Allow
+            },
+        );
+    }
+}
