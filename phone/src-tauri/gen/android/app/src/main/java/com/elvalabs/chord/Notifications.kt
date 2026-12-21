@@ -1,6 +1,9 @@
 package com.elvalabs.chord
 
 import android.app.Notification
+import android.app.PendingIntent
+import android.app.KeyguardManager
+import android.content.Intent
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
@@ -16,7 +19,11 @@ import androidx.work.WorkerParameters
 import java.util.UUID
 import org.json.JSONObject
 
-private const val CHANNEL = "sessions"
+internal val channels = mapOf("question" to "Questions", "permission" to "Permissions", "finished" to "Finished turns")
+internal fun needsPrompt(api: Int, granted: Boolean) = api >= 33 && !granted
+internal fun blockedChannels(importance: (String) -> Int?) =
+    channels.keys.filter { importance(it) == NotificationManager.IMPORTANCE_NONE }
+
 private const val NOTICE = 312
 private const val WINDOW_MS = 900_000L
 
@@ -26,6 +33,20 @@ internal fun wakeId(data: Map<String, String>): String? =
     data["id"]?.takeIf { data.size == 1 && it.matches(Regex("[A-Za-z0-9_-]{21}[AQgw]")) }
 
 internal object Notifications {
+    @Volatile var unlocked = false
+
+    @Synchronized fun lock(app: Context, locked: Boolean) {
+        if (unlocked == !locked) return
+        unlocked = !locked
+        val manager = app.getSystemService(NotificationManager::class.java)
+        manager.activeNotifications.filter { it.id == NOTICE }.forEach {
+            if (locked) {
+                val hidden = it.notification.publicVersion ?: return@forEach
+                manager.notify(it.tag, NOTICE, hidden)
+            } else receive(app, mapOf("id" to it.tag))
+        }
+    }
+
     fun receive(context: Context, data: Map<String, String>): UUID? {
         val id = wakeId(data) ?: return null
         return enqueue(context.applicationContext, id)
@@ -81,7 +102,7 @@ class NotificationWorker(context: Context, parameters: WorkerParameters) : Worke
         }
     }
 
-    // Rust calls this before releasing the account lock. No plaintext crosses JNI.
+    // Rust calls this before releasing the account lock. Details are used only to build the private notice.
     fun deliver(actions: String) {
         notices.deliver(actions, stopped = isStopped)
     }
@@ -90,28 +111,65 @@ class NotificationWorker(context: Context, parameters: WorkerParameters) : Worke
 internal class Notices(private val app: Context) {
     private val manager = app.getSystemService(NotificationManager::class.java)
 
-    fun notice(channel: String = CHANNEL): Notification.Builder {
-        manager.createNotificationChannel(NotificationChannel(channel, if (channel == CHANNEL) "Sessions" else "Checking notifications",
-            if (channel == CHANNEL) NotificationManager.IMPORTANCE_DEFAULT else NotificationManager.IMPORTANCE_LOW))
-        return Notification.Builder(app, channel)
+    fun state(): String {
+        channels.keys.forEach { channel(it) }
+        val services = runCatching { app.packageManager.getApplicationInfo("com.google.android.gms", 0).enabled }.getOrDefault(false)
+        return JSONObject().put("services", services).put("enabled", eligible())
+            .put("blocked", org.json.JSONArray(blockedChannels { manager.getNotificationChannel(it)?.importance }))
+            .toString()
+    }
+
+    private fun channel(id: String) {
+        manager.createNotificationChannel(NotificationChannel(id, channels[id] ?: "Checking notifications",
+            if (id in channels) NotificationManager.IMPORTANCE_DEFAULT else NotificationManager.IMPORTANCE_LOW))
+    }
+
+    fun notice(id: String): Notification.Builder {
+        channel(id)
+        return Notification.Builder(app, id)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setOnlyAlertOnce(true)
     }
 
-    fun eligible() = manager.areNotificationsEnabled() &&
-        manager.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+    fun eligible() = manager.areNotificationsEnabled()
 
-    fun deliver(actions: String, stopped: Boolean = false) {
+    fun deliver(actions: String, stopped: Boolean = false) = synchronized(Notifications) {
         val result = JSONObject(actions)
         if (result.getBoolean("clear")) Notifications.sync(app, true)
         val cancel = result.getJSONArray("cancel")
         for (i in 0 until cancel.length()) manager.cancel(cancel.getString(i), NOTICE)
-        val show = result.optJSONArray("show") ?: return
-        if (stopped || !eligible()) return
-        val generic = "A session needs you"
-        manager.notify(show.getString(0), NOTICE, notice().setContentText(generic)
-            .setPublicVersion(notice().setContentText(generic).build())
-            .setTimeoutAfter(show.getLong(1) * 1000).build())
+        if (stopped || !eligible()) return@synchronized
+        val show = result.optJSONArray("show")
+        val id = show?.getString(0) ?: result.optString("update", "")
+        if (show == null && manager.activeNotifications.none { it.id == NOTICE && it.tag == id }) return@synchronized
+        val details = result.optJSONObject("details")
+        val kind = details?.optString("kind")?.takeIf { it in channels } ?: "checking"
+        if (kind == "checking" && blockedChannels { manager.getNotificationChannel(it)?.importance }.isNotEmpty()) return@synchronized
+        if (manager.getNotificationChannel(kind)?.importance == NotificationManager.IMPORTANCE_NONE) {
+            manager.cancel(id, NOTICE)
+            return@synchronized
+        }
+        val tap = PendingIntent.getActivity(app, 0,
+            Intent(app, MainActivity::class.java).setAction("chord.open").setIdentifier(id),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val timeout = (show?.getLong(1) ?: details!!.getLong("remaining")) * 1000
+        fun base() = notice(kind).setContentIntent(tap).setAutoCancel(true).setTimeoutAfter(timeout)
+            .setAllowSystemGeneratedContextualActions(false)
+        val hidden = base().setContentText("A session needs you").build()
+        val builder = base().setPublicVersion(hidden)
+            .addAction(Notification.Action.Builder(null, "Open", tap).build())
+        if (details != null && Notifications.unlocked && !app.getSystemService(KeyguardManager::class.java).isDeviceLocked) {
+            val text = listOf("title", "text").mapNotNull { if (details.isNull(it)) null else details.getString(it) }
+                .filter { it.isNotBlank() }.joinToString(": ")
+            builder.setSubText(listOf("project", "name").mapNotNull { if (details.isNull(it)) null else details.getString(it) }.joinToString(" on "))
+                .setContentTitle(when (kind) {
+                    "question" -> "Question"
+                    "permission" -> "Permission requested"
+                    else -> "Finished"
+                })
+                .setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
+        } else builder.setContentText("A session needs you")
+        manager.notify(id, NOTICE, builder.build())
     }
 }

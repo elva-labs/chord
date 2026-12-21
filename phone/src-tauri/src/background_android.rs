@@ -81,15 +81,21 @@ pub extern "system" fn Java_com_elvalabs_chord_NotificationWorker_run<'local>(
             }
             let Delivery {
                 show,
+                details,
                 cancel,
                 clear,
                 retry,
+                ..
             } = receive(&account.client, id);
             if leaving() {
                 return Ok(jni::sys::JNI_FALSE);
             }
             let actions = env.new_string(
-                serde_json::json!({"show":show,"cancel":cancel,"clear":clear}).to_string(),
+                serde_json::json!({
+                    "show":show, "details":details, "update":id.filter(|_|details.is_some()),
+                    "cancel":cancel, "clear":clear
+                })
+                .to_string(),
             )?;
             env.call_method(
                 worker,

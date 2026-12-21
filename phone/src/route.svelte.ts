@@ -10,7 +10,8 @@
 export type Route =
   | { screen: "sessions" }
   | { screen: "settings" }
-  | { screen: "session"; machine: string; token: string }
+  | { screen: "notifications" }
+  | { screen: "session"; notice?:import("./notifications.svelte").Destination; machine: string; token: string }
   /** The camera, pushed over Welcome. */
   | { screen: "scan" }
   /** The typed pairing code, pushed over Welcome or in place of Scan. */

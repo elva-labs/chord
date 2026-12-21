@@ -31,6 +31,9 @@ export const GOOD_CODE = "HX4F9KQ2";
 export interface FakePhone {
   histories?: Record<string, ReadHistory>;
   outgoing?: string;
+  system?:import("../../src/notifications.svelte").System;
+  resolutions?:import("../../src/notifications.svelte").Resolution[];
+  oldService?:boolean;
   accountSettings?: AccountSettings;
   appearance?: AccountAppearance;
   signOutOffline?: boolean;
@@ -240,7 +243,24 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         return phone.conversationCall(of.project, of.session, "history_images", { refs });
       },
     };
+    let pending=options.resolutions ? "opaque" : null;
+    if(options.system || pending)window.ChordSystem={
+      insets:()=>"{}",bars:()=>{},
+      noticeState:()=>JSON.stringify(options.system),
+      allowNotices:()=>document.body.dataset.prompt="requested",
+      noticeSettings:kind=>document.body.dataset.channel=kind,
+      pendingNotice:()=>pending,
+      consumedNotice:()=>pending=null,
+    };
     const phone: Phone = {
+      async notifications(save){
+        requireOpen();
+        const prefs=options.accountSettings?.notifications;
+        if(!prefs || options.oldService)return null;
+        if(save)prefs.choices=save;
+        return structuredClone(prefs);
+      },
+      async destination(){requireOpen();return options.resolutions!.shift()!;},
       async historyCache(machine, token, history) { requireOpen(); const key = `${machine}/${token}`; if (history) { histories[key] = history; return null; } return histories[key] ?? null; },
       async outgoing(words) { if (words !== undefined) { heard.outgoing = words; return null; } requireOpen(); return heard.outgoing ?? null; },
     onAppearance: async (heard) => { appearanceListeners.add(heard); return () => { appearanceListeners.delete(heard); }; },

@@ -535,7 +535,17 @@ impl Inner {
             .collect();
         let synced_read = lock(&self.synced).clone();
         let synced = synced_read.clone().unwrap_or_default();
-        let list = list(&self.relay.standing(), &lock(&self.rows), &links, &synced);
+        let mut list = list(&self.relay.standing(), &lock(&self.rows), &links, &synced);
+        {
+            let slots = lock(&self.slots);
+            for row in &mut list.machines {
+                if let Some(Slot::Open(machine)) = slots.get(&row.device) {
+                    if matches!(row.follows, super::Follows::Held) {
+                        row.notifications = Some(machine.notifications());
+                    }
+                }
+            }
+        }
         let _last = lock(&self.last);
         if self.stopped.load(Ordering::SeqCst) {
             return list;

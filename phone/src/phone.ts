@@ -62,6 +62,7 @@ export type Follows = "held" | "connecting" | "update" | "synced";
 
 /** One of the account's machines that hold sessions. */
 export interface FollowedMachine {
+  notifications?: boolean|null;
   device: string;
   /** Its name in the account, none when its label does not open. */
   name: string | null;
@@ -267,6 +268,7 @@ export interface AccountAppearance {
 }
 
 export interface AccountSettings {
+  notifications?: import("./notifications.svelte").Preferences|null;
   name: string | null;
   login: string | null;
   picture: string | null;
@@ -274,6 +276,8 @@ export interface AccountSettings {
 }
 
 export interface Phone {
+  notifications?(save?:import("./notifications.svelte").Choices):Promise<import("./notifications.svelte").Preferences|null>;
+  destination?(event:string):Promise<import("./notifications.svelte").Resolution>;
   historyCache?(machine: string, token: string, history?: import("./historyParts").ReadHistory): Promise<import("./historyParts").ReadHistory | null>;
   /** Sealed outgoing words, scoped to the current account. */
   outgoing?(words?: string): Promise<string | null>;
@@ -352,6 +356,11 @@ export interface Phone {
 
 /** The bridge the Android activity puts on the window. */
 interface ChordSystem {
+  noticeState():string;
+  allowNotices():void;
+  noticeSettings(channel:string):void;
+  pendingNotice():string|null;
+  consumedNotice(id:string):void;
   insets(): string;
   bars(dark: boolean): void;
 }
@@ -402,6 +411,8 @@ function scopedPhone(account: number | null): Phone {
       if (event.payload === account && account === accountGeneration) heard();
     }),
     appearance: () => ask<AccountAppearance>("account_appearance", {}),
+    notifications: (save) => ask("phone_notifications",{save:save??null,event:null}),
+    destination: (event) => ask("phone_notifications",{event,save:null}),
     settings: () => ask<AccountSettings>("account_settings", {}),
     rename: (name) => ask<void>("account_rename", { name }),
     signOut: () => ask<void>("account_sign_out", {}),

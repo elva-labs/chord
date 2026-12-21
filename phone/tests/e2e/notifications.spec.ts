@@ -1,0 +1,151 @@
+import { test, expect, type Page } from "@playwright/test";
+import { installFakePhone, heard, type FakePhone } from "./fake";
+import { mockupList, STUDIO } from "../lists";
+import { ASKS_TO_RUN, relaySnapshot, relayHistory } from "../conversations";
+
+const system = { services: true, enabled: true, blocked: [] };
+async function settings(page: Page, on: boolean, options: FakePhone = {}) {
+  await installFakePhone(page, {
+    sessions: mockupList(),
+    system,
+    accountSettings: {
+      name: null,
+      login: null,
+      picture: null,
+      devices: [],
+      notifications: {
+        choices: { on, machines: [], projects: {} },
+        projects: [{ host: STUDIO, name: "chord", ids: ["stable"] }],
+      },
+    },
+    ...options,
+  });
+  await page.goto("/");
+  await page.getByTestId("settings-button").click();
+  await page.getByTestId("settings-notifications").click();
+}
+test("explanation precedes permission, Not now returns, choices survive Android refusal", async ({
+  page,
+}) => {
+  await settings(page, false, { system: { ...system, enabled: false } });
+  await expect(page.getByText("When a session needs you")).toBeVisible();
+  await page.getByText("Not now").click();
+  await page.getByTestId("settings-notifications").click();
+  await expect(page.locator("body")).not.toHaveAttribute("data-prompt", "requested");
+  await page.getByTestId("notification-enable").click();
+  await expect(page.locator("body")).toHaveAttribute("data-prompt", "requested");
+  await expect(page.getByTestId("notification-blocked")).toContainText("Notifications are off");
+  await page.getByText("Open system settings").click();
+  await expect(page.locator("body")).toHaveAttribute("data-channel", "");
+  for (const name of ["Questions", "Permissions", "Finished turns"])
+    await expect(page.getByRole("switch", { name })).toBeChecked();
+});
+test("channel links and retained project switches", async ({ page }) => {
+  await settings(page, true, { system: { ...system, blocked: ["permission"] } });
+  await expect(page.getByTestId("notification-blocked")).toContainText("Permissions are off");
+  await page.getByText("Open system settings").click();
+  await expect(page.locator("body")).toHaveAttribute("data-channel", "permission");
+  const project = page.getByRole("switch", { name: "chord" });
+  const host = page.getByRole("switch", { name: "studio" });
+  await project.click();
+  await host.click();
+  await expect(project).toBeDisabled();
+  await expect(project).toHaveCSS("opacity", "0.5");
+  await host.click();
+  await expect(project).toBeEnabled();
+  await expect(project).not.toBeChecked();
+  const kind = page.getByRole("switch", { name: "Questions" });
+  await kind.click();
+  await expect(kind).not.toBeChecked();
+});
+test("old host only disables its own projects", async ({ page }) => {
+  const sessions = mockupList();
+  sessions.machines[0].notifications = false;
+  await settings(page, true, { sessions });
+  await expect(page.getByText("Update Chord on studio for notifications")).toBeVisible();
+  await expect(page.getByRole("switch", { name: "chord" })).toBeDisabled();
+  await expect(page.getByRole("switch", { name: "lab" })).toBeEnabled();
+});
+test("missing services", async ({ page }) => {
+  await settings(page, false, { system: { ...system, services: false } });
+  await expect(page.getByText("Google Play services missing")).toBeVisible();
+});
+test("account loses support", async ({ page }) => {
+  await settings(page, true, { oldService: true });
+  await expect(page.getByText("Notifications need a newer account service")).toBeVisible();
+  await page.getByRole("button", { name: "Try again" }).click();
+});
+const target = {
+  machine: STUDIO,
+  token: "relay",
+  request: "r1",
+  title: "Relay",
+  project: "chord",
+  name: "studio",
+};
+test("cold tap waits behind lock and opens the live permission above the list", async ({ page }) => {
+  await installFakePhone(page, {
+    sessions: mockupList(),
+    gate: "locked",
+    unlocks: ["cancelled"],
+    resolutions: [target],
+    conversations: {
+      relay: {
+        snapshot: { ...relaySnapshot(), state: "asking", requests: [ASKS_TO_RUN] },
+        history: relayHistory(),
+      },
+    },
+  });
+  await page.goto("/");
+  await expect(page.getByTestId("locked")).toBeVisible();
+  await expect(page.getByText("studio")).toHaveCount(0);
+  await page.getByTestId("unlock").click();
+  await expect(page.getByTestId("conversation-ask")).toBeInViewport();
+  await expect(page.getByTestId("choice-allow")).toBeEnabled();
+  expect((await heard(page)).calls.some((c) => c.method === "integrated_answer")).toBe(false);
+  await page.getByTestId("back").click();
+  await expect(page.getByTestId("needs-you")).toContainText("Bound the relay");
+});
+test("details retry and expiry stay on list", async ({ page }) => {
+  await installFakePhone(page, { sessions: mockupList(), resolutions: ["unavailable", "expired"] });
+  await page.goto("/");
+  const banner = page.getByTestId("notice-message");
+  await expect(banner).toContainText("Notification details unavailable");
+  await banner.getByRole("button", { name: "Try again" }).click();
+  await expect(banner).toContainText("has expired");
+});
+for (const away of [true, false])
+  test(away ? "away has no approvals" : "deleted goes back to list", async ({ page }) => {
+    const sessions = mockupList();
+    sessions.sessions = [];
+    if (away) sessions.machines[0].follows = "synced";
+    await installFakePhone(page, { sessions, resolutions: [target] });
+    await page.goto("/");
+    if (away) await expect(page.getByTestId("conversation-away")).toContainText("Opens when studio is back");
+    else await expect(page.getByTestId("notice-message")).toContainText("no longer on studio");
+    await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
+  });
+
+test("without an advertised capability Settings omits Notifications", async ({ page }) => {
+  await installFakePhone(page, { sessions: mockupList() });
+  await page.goto("/");
+  await page.getByTestId("settings-button").click();
+  await expect(page.getByTestId("settings-machines")).toContainText("No computers");
+  await expect(page.getByTestId("settings-notifications")).toHaveCount(0);
+});
+
+test("a stale tap does not select a different live request", async ({ page }) => {
+  await installFakePhone(page, {
+    sessions: mockupList(),
+    resolutions: [{ ...target, request: "gone" }],
+    conversations: {
+      relay: {
+        snapshot: { ...relaySnapshot(), state: "asking", requests: [ASKS_TO_RUN] },
+        history: relayHistory(),
+      },
+    },
+  });
+  await page.goto("/");
+  await expect(page.getByTestId("notice-message")).toContainText("has expired");
+  await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
+});

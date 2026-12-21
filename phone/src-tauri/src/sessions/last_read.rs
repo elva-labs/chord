@@ -143,6 +143,7 @@ impl LastRead {
                         .map(|m| m.platform.clone())
                         .unwrap_or_else(|| "unknown".into()),
                     state: "offline",
+                    notifications: None,
                     follows: Follows::Synced,
                     last_seen: self.kept.seen.get(device).copied().unwrap_or(0),
                 });

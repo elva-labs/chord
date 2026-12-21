@@ -75,6 +75,8 @@ pub struct MachineView {
     pub state: &'static str,
     /// When the account last saw it, in seconds.
     pub last_seen: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notifications: Option<bool>,
     pub follows: Follows,
 }
 
@@ -658,6 +660,7 @@ pub fn list(
                 platform: "unknown".into(),
                 state: "offline",
                 last_seen: 0,
+                notifications: None,
                 follows: Follows::Synced,
             });
         }
@@ -681,6 +684,7 @@ pub fn list(
             platform: row.platform.clone(),
             state: row.state,
             last_seen: row.last_seen,
+            notifications: None,
             follows,
         });
     }

@@ -4,14 +4,15 @@ use crate::{
     account_api::{Api, Error},
     account_crypto::{
         device::verify_certificate,
-        envelope::{epoch_of, open_notification, RecordPlace},
+        envelope::{
+            epoch_of, open_label, open_notification, open_record, seal_record, RecordPlace,
+        },
         wire::*,
     },
     account_phone::keys,
-    account_records::{values, Project, Reader},
+    account_records::{Project, Reader},
     account_signin::{phone::SKEW, Client},
     account_store,
-    account_sync::open_body,
     relay_client::{load_removals, removals_path},
 };
 use serde::{Deserialize, Serialize};
@@ -27,15 +28,17 @@ const WINDOW: u64 = 900;
 
 #[derive(Default)]
 pub struct Delivery {
+    pub details: Option<serde_json::Value>,
+    destination: Option<serde_json::Value>,
     pub show: Option<(Id, u64)>,
     pub cancel: Vec<Id>,
     pub clear: bool,
     pub retry: bool,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
-struct Choices {
+pub struct Choices {
     on: bool,
     question: Option<bool>,
     permission: Option<bool>,
@@ -82,7 +85,10 @@ impl Choices {
 struct Cache {
     account: Id,
     device: Id,
-    preference: Option<Record>,
+    #[serde(default)]
+    local: Option<Bytes>,
+    #[serde(default)]
+    available: bool,
     events: BTreeMap<Id, Notification>,
     // Includes offline notices. Keep a tombstone after cancellation so a
     // delayed waiting response cannot restore a notice.
@@ -105,7 +111,8 @@ impl Cache {
         Ok(Self {
             account,
             device,
-            preference: None,
+            local: None,
+            available: false,
             events: BTreeMap::new(),
             consumed: BTreeMap::new(),
             ended: BTreeMap::new(),
@@ -133,23 +140,14 @@ impl Cache {
         }
     }
     fn choices(&self, held: &account_store::Account) -> Option<Choices> {
-        let pref = self.preference.as_ref()?;
-        if pref.deleted
-            || pref.schema != 1
-            || pref.id != self.device.to_string()
-            || pref.kind != "notifications"
-        {
-            return None;
-        }
-        let place = RecordPlace {
-            account: &self.account,
-            kind: &pref.kind,
-            id: &pref.id,
-            version: pref.version,
-            schema: pref.schema,
-        };
-        let body = open_body(held.epoch_keys()?, &place, pref.body.as_ref()?.as_slice()).ok()?;
-        serde_json::from_value(values(&body).into()).ok()
+        let id = self.device.to_string();
+        let body = open_record(
+            held.epoch_keys()?,
+            &place(&self.account, &id),
+            self.local.as_ref()?.as_slice(),
+        )
+        .ok()?;
+        serde_json::from_slice(&body).ok()
     }
     fn refresh(
         &mut self,
@@ -172,31 +170,13 @@ impl Cache {
         }
         let account = api.account()?;
         if account.id != self.account || !account.notifications.is_some_and(|c| c.is_available()) {
-            self.preference = None;
+            self.available = false;
             self.events.clear();
             out.clear = true;
             return Ok(());
         }
-        let pref = match api.record("notifications", &self.device.to_string()) {
-            Ok(p) => p,
-            Err(Error::NotFound) => {
-                self.preference = None;
-                out.clear = true;
-                return Ok(());
-            }
-            Err(e) => return Err(e),
-        };
-        if self
-            .preference
-            .as_ref()
-            .is_none_or(|old| pref.version >= old.version)
-        {
-            self.preference = Some(pref)
-        }
-        let held = Self::keys(
-            client,
-            self.preference.as_ref().and_then(|p| p.body.as_ref()),
-        )?;
+        self.available = true;
+        let held = current(client)?;
         let Some(choices) = self.choices(&held).filter(|c| c.on) else {
             out.clear = true;
             return Ok(());
@@ -282,11 +262,7 @@ impl Cache {
             .filter_map(|e| e.sealed.as_ref())
             .max_by_key(|s| epoch_of(s.as_slice()).unwrap_or_default());
         let held = Self::keys(client, newest)?;
-        let projects = if choices.projects.values().all(Vec::is_empty) {
-            Vec::new()
-        } else {
-            Reader::new(client.clone()).fresh_projects(api, &held)?
-        };
+        let projects = Reader::new(client.clone()).fresh_projects(api, &held)?;
         let devices = api.devices()?;
         let removed = load_removals(&removals_path(client.store().folder()), &self.account);
         let trusted = held.trusted().ok_or(Error::NotSignedIn)?;
@@ -295,6 +271,7 @@ impl Cache {
             let id = event.id;
             let host = event.host;
             if self.ended.contains_key(&id) {
+                out.cancel.push(id);
                 continue;
             }
             let valid = *verified.entry(host).or_insert_with(|| {
@@ -323,11 +300,15 @@ impl Cache {
             });
             let now = client.phone_now();
             let mut expires = event.expires;
-            let take = match body {
+            let take = match body.as_ref() {
                 Some(b) if b.host != host || b.expires <= now => false,
                 Some(b) if b.version == NOTIFICATION_CONTENT_VERSION => {
                     expires = expires.min(b.expires);
-                    now < expires && choices.takes(&projects, &b)
+                    now < expires
+                        && projects
+                            .iter()
+                            .any(|p| p.sync && p.ids.contains(&b.project))
+                        && choices.takes(&projects, b)
                 }
                 _ => choices.all(Some(&host)),
             };
@@ -336,7 +317,27 @@ impl Cache {
                 continue;
             }
             if wake == Some(id) && now < event.created.saturating_add(WINDOW) {
-                self.show(id, now, expires, out)
+                self.show(id, now, expires, out);
+            }
+            if wake == Some(id) {
+                if let Some(b) = body.filter(|b| {
+                    b.version == NOTIFICATION_CONTENT_VERSION && b.kind != NotificationKind::Unknown
+                }) {
+                    let name = devices.devices.iter().find(|d| d.id == host).and_then(|d| {
+                        open_label(held.epoch_keys()?, &self.account, &host, d.label.as_slice())
+                            .ok()
+                    });
+                    let project = projects.iter().find(|p| p.ids.contains(&b.project));
+                    let project = project.map(|p| &p.name);
+                    out.details = Some(serde_json::json!({
+                        "kind": b.kind, "title": b.title, "text": b.text,
+                        "name": name, "project": project, "remaining": expires-now
+                    }));
+                    out.destination = Some(serde_json::json!({
+                        "machine": host, "token": b.conversation.unwrap_or(b.session),
+                        "request": b.request, "title": b.title, "name": name, "project": project
+                    }));
+                }
             }
             self.events.insert(id, event);
         }
@@ -364,8 +365,103 @@ fn current(client: &Client) -> Result<account_store::Account, Error> {
     })
 }
 
-/// A preference is cached only after the account advertises notifications.
-/// Losing that capability clears the preference but preserves deduplication.
+fn place<'a>(account: &'a Id, id: &'a str) -> RecordPlace<'a> {
+    RecordPlace {
+        account,
+        id,
+        kind: "phone-notifications",
+        version: 1,
+        schema: 1,
+    }
+}
+
+/// Local choices share the inbox lock, account binding and atomic replacement.
+pub fn settings(client: &Client, save: Option<Choices>) -> Result<serde_json::Value, Error> {
+    let (held, api, device) = client.account_snapshot()?;
+    let account = api.account()?;
+    if account.id != *held.id() {
+        return Err(Error::SessionChanged);
+    }
+    let path = client.store().folder().join(FILE);
+    let mut cache = Cache::load(&path, account.id, device).map_err(|_| Error::Invalid("inbox"))?;
+    cache.available = account
+        .notifications
+        .as_ref()
+        .is_some_and(|c| c.is_available());
+    if !cache.available {
+        if path.exists() {
+            cache.save(&path).map_err(|_| Error::Invalid("inbox"))?;
+        }
+        return Ok(serde_json::Value::Null);
+    }
+    let held = Cache::keys(client, None)?;
+    if let Some(choices) = save {
+        let bytes = serde_json::to_vec(&choices).map_err(|_| Error::Invalid("choices"))?;
+        cache.local = Some(Bytes(
+            seal_record(
+                held.epoch_keys().ok_or(Error::NotSignedIn)?,
+                &place(&account.id, &device.to_string()),
+                &bytes,
+            )
+            .map_err(|_| Error::Invalid("choices"))?,
+        ));
+    }
+    let choices = match cache.choices(&held) {
+        Some(c) => c,
+        None if cache.local.is_none() => Choices::default(),
+        None => return Err(Error::Invalid("choices")),
+    };
+    cache.save(&path).map_err(|_| Error::Invalid("inbox"))?;
+    let synced = Reader::new(client.clone())
+        .read()
+        .map_err(|_| Error::Invalid("projects"))?;
+    let mut projects = Vec::new();
+    for p in synced.projects.iter().filter(|p| p.sync) {
+        for host in synced
+            .sessions
+            .iter()
+            .filter(|s| s.project == p.id)
+            .map(|s| s.home)
+            .collect::<BTreeSet<_>>()
+        {
+            projects.push(serde_json::json!({"host":host,"ids":p.ids,"name":p.name}));
+        }
+    }
+    Ok(serde_json::json!({"choices":choices,"projects":projects}))
+}
+
+/// Resolve only a freshly verified, still waiting event. No seen write.
+pub fn destination(client: &Client, id: Id) -> serde_json::Value {
+    // The launcher activity is exported. Only ids previously issued to
+    // Android for this registration can open a conversation.
+    let Ok(record) = current(client) else {
+        return serde_json::json!("unavailable");
+    };
+    let Some(device) = record.device() else {
+        return serde_json::json!("expired");
+    };
+    let Ok(cache) = Cache::load(&client.store().folder().join(FILE), *record.id(), *device) else {
+        return serde_json::json!("unavailable");
+    };
+    if cache.ended.contains_key(&id)
+        || cache
+            .consumed
+            .get(&id)
+            .is_none_or(|t| *t <= client.phone_now())
+    {
+        return serde_json::json!("expired");
+    }
+    let out = receive(client, Some(id));
+    if out.retry {
+        return serde_json::json!("unavailable");
+    }
+    if out.clear || out.cancel.contains(&id) {
+        return serde_json::json!("expired");
+    }
+    out.destination
+        .unwrap_or_else(|| serde_json::json!("unavailable"))
+}
+
 pub(crate) fn enabled(client: &Client) -> bool {
     let Ok(record) = keys::held(client) else {
         return false;
@@ -375,6 +471,7 @@ pub(crate) fn enabled(client: &Client) -> bool {
     };
     Cache::load(&client.store().folder().join(FILE), *record.id(), *device)
         .ok()
+        .filter(|cache| cache.available)
         .and_then(|cache| cache.choices(&record))
         .is_some_and(|c| c.on)
 }
@@ -392,20 +489,20 @@ pub fn receive(client: &Client, wake: Option<Id>) -> Delivery {
         let mut cache =
             Cache::load(&path, *record.id(), device).map_err(|_| Error::Invalid("inbox"))?;
         // Work may have been queued before a preference or capability change.
-        if wake.is_none() && !cache.choices(&record).is_some_and(|c| c.on) {
+        if wake.is_none() && (!cache.available || !cache.choices(&record).is_some_and(|c| c.on)) {
             return Ok(());
         }
         match cache.refresh(client, &api.asking_once(), wake, &mut out) {
             Ok(()) => (),
             Err(Error::NotFound) => {
-                cache.preference = None;
+                cache.available = false;
                 cache.events.clear();
                 out.clear = true;
             }
             Err(Error::Unreachable(_)) => {
                 out.retry = true;
                 if let Some(id) = wake {
-                    if cache.choices(&record).is_some_and(|c| c.all(None)) {
+                    if cache.available && cache.choices(&record).is_some_and(|c| c.all(None)) {
                         let now = client.phone_now();
                         cache.show(id, now, now.saturating_add(WINDOW), &mut out)
                     }
@@ -421,6 +518,8 @@ pub fn receive(client: &Client, wake: Option<Id>) -> Delivery {
     };
     if let Err(e) = run() {
         out.show = None;
+        out.details = None;
+        out.destination = None;
         if matches!(
             e,
             Error::DeviceRemoved | Error::SignedOut | Error::SignedOutEverywhere

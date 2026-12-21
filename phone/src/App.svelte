@@ -21,6 +21,8 @@
   import NoScreenLock from "./pages/NoScreenLock.svelte";
   import Page from "./pages/Page.svelte";
   import Scan from "./pages/Scan.svelte";
+  import Notifications from "./pages/Notifications.svelte";
+  import { followNotices } from "./notifications.svelte";
   import Settings from "./pages/Settings.svelte";
   import Sessions from "./pages/Sessions.svelte";
   import Stuck from "./pages/Stuck.svelte";
@@ -87,6 +89,9 @@
     (paired.state === "paired" && following.list?.inAccount === true && !outgoing.ready) || paired.state === "starting" || (paired.state === "paired" && following.list === null && !following.failed),
   );
   const follows = $derived(following.list?.inAccount === true);
+  $effect(()=>{
+    if(open && paired.state==="paired" && follows && !asking)return untrack(()=>followNotices(phone()));
+  });
   const top = $derived(current());
 
   // The conversation followed is let go once no screen shows it; while the
@@ -120,11 +125,13 @@
   <TypedCode />
 {:else if open && paired.state !== "paired"}
   <Welcome />
+{:else if open && top.screen === "notifications"}
+  <Notifications />
 {:else if open && top.screen === "settings"}
   <Settings />
 {:else if open && top.screen === "session"}
   {#key JSON.stringify([top.machine, top.token])}
-    <Conversation machine={top.machine} token={top.token} />
+    <Conversation notice={top.notice} machine={top.machine} token={top.token} />
   {/key}
 {:else if open}
   <Sessions />
