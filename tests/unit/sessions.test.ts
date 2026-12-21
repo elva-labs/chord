@@ -705,6 +705,29 @@ describe("history", () => {
     account: null,
   });
 
+  it("reads ownership once across both history lists after an archive", () => {
+    const ids = Array.from({ length: 350 }, (_, i) => String(i));
+    sessions.history[A] = ids.map((id) => transcript(id, null, 1000));
+    sessions.mine[A] = ids;
+    sessions.mine[B] = ["0"];
+    expect(historyFor(A)).toHaveLength(ids.length);
+
+    // Count passes over the remaining ids by observing the first slot.
+    const remaining = ids.slice(1);
+    let reads = 0;
+    Object.defineProperty(remaining, 0, {
+      get() {
+        reads += 1;
+        return ids[1];
+      },
+    });
+    sessions.mine[A] = remaining;
+    expect(historyFor(A)).toHaveLength(349);
+    expect(outsideFor(A).map((entry) => entry.id)).toEqual(["0"]);
+    expect(isMine(B, "0")).toBe(true);
+    expect(reads).toBe(1);
+  });
+
   it("lists what the core reported for the project, once it is ours", () => {
     sessions.history[A] = [transcript("abc", "rename the cache", 1000)];
     expect(historyFor(A)).toHaveLength(0);

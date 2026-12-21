@@ -36,6 +36,28 @@ async function withTwo(page: Page, settings: Record<string, unknown> = {}) {
   await expect(page.locator(AGENT)).toBeVisible();
 }
 
+test("archiving from a long history brings the next folded session into view", async ({ page }) => {
+  const now = Math.floor(Date.now() / 1000);
+  const transcripts = Array.from({ length: 350 }, (_, i) => ({
+    id: `past-${i}`,
+    title: `Work item ${i}.`,
+    modified: now - DAY - i,
+    size: 100,
+  }));
+  await installFakeCore(page, { open: [PROJECT], transcripts });
+  await page.addInitScript(
+    (mine) => localStorage.setItem("chord.mine", JSON.stringify(mine)),
+    { [PROJECT]: transcripts.map((entry) => entry.id) },
+  );
+  await page.goto("/");
+  const rows = page.getByTestId("past-session");
+  await expect(rows).toHaveText([/Work item 0\./, /Work item 1\./]);
+  await rows.first().hover();
+  await page.getByTestId("archive-past").first().click();
+  await expect(rows).toHaveText([/Work item 1\./, /Work item 2\./]);
+  await expect(rows.last()).toBeInViewport();
+});
+
 test("lists every past session of its own until a span is chosen", async ({ page }) => {
   await withTwo(page);
   await expect(page.getByTestId("past-session")).toHaveCount(2);
