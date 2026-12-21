@@ -31,8 +31,15 @@ on:
   pull_request:
   merge_group:
   workflow_dispatch:
+    inputs:
+      firebase_dev:
+        description: Also build a debug-signed arm64 APK with development Firebase
+        type: boolean
+        default: false
   workflow_call:
     secrets:
+      ANDROID_GOOGLE_SERVICES_JSON_DEV:
+        required: false
       MACOS_CERTIFICATE:
         required: false
       MACOS_CERTIFICATE_PASSWORD:
@@ -710,6 +717,21 @@ jobs:
           if-no-files-found: error
           name: phone-apk
           path: phone/src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk
+          retention-days: 7
+
+      - name: Build development APK with Firebase
+        if: github.event_name == 'workflow_dispatch' && inputs.firebase_dev
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON_DEV }}
+        run: |
+          : "${GOOGLE_SERVICES_JSON:?ANDROID_GOOGLE_SERVICES_JSON_DEV is required}"
+          scripts/build-android.sh --debug
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'workflow_dispatch' && inputs.firebase_dev
+        with:
+          if-no-files-found: error
+          name: phone-firebase-dev
+          path: phone/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
           retention-days: 7
 
   # The phone app on an Android emulator: a debug x86_64 APK installed on an

@@ -255,16 +255,20 @@ of the release tag check and must be bumped with the desktop's version.
 
 The release retains the Android template's optimization. Keep rules cover
 Rust's JNI calls, Tauri plugins and arguments, the TLS verifier and the
-page's JavaScript bridge. Signing is a separate step after building: only
-that step receives the Android secrets. It writes the PKCS12 under runner
-temporary storage and removes it on exit. The signed APK must pass
+page's JavaScript bridge. Only the signing step receives the signing
+secrets. It writes the PKCS12 in temporary storage on the runner
+and removes it on exit. The signed APK must pass
 `apksigner verify`, match the certificate exported from the configured key
 alias, and have one signer. Its packaged manifest must have the production
 identity, Android 11 minimum, no debugging, backup or cleartext traffic,
-and only the expected permissions.
-`scripts/check-android-registrars.mjs` fails when shrinking has dropped a
-constructor the barcode reader starts through, which no debug build shows;
-the APK a pull request builds is checked the same way.
+and only the permissions, services and receivers expected for the selected
+build. Firebase builds must disable automatic messaging registration and
+analytics collection, and keep Firebase's startup initialization so it is
+ready when a message starts the app; when the phone registers for push is
+in [Phone notifications](reference/phone.md#phone-notifications). Both
+previews and pull request builds check that shrinking preserves the public
+constructors the barcode reader and any included Firebase components need
+at startup.
 
 ## Signing
 
@@ -296,6 +300,16 @@ builds always require signing.
   `ANDROID_KEYSTORE_PASSWORD` its store and key password, and
   `ANDROID_KEY_ALIAS` its private key alias. A beta release or manual build
   fails if any is missing. Keep the same key for updates over installed previews.
+- **Firebase Cloud Messaging**. Store the complete text of each Firebase
+  Android app’s `google-services.json` as a repository Actions secret.
+  `ANDROID_GOOGLE_SERVICES_JSON` selects the production project for
+  `com.elvalabs.chord`. Without it, Android previews omit messaging.
+  `ANDROID_GOOGLE_SERVICES_JSON_DEV` is the development project’s file for
+  `com.elvalabs.chord.dev`. Select the Firebase option when running CI
+  manually to download the debug-signed arm64 APK from the
+  `phone-firebase-dev` artifact. That option requires the development
+  secret. Each build removes its configuration file on exit. The APK
+  contains the client configuration. Never use a service account key.
 - **Windows**: a code-signing certificate through the Tauri bundle
   configuration or Azure Trusted Signing. Not wired yet.
 

@@ -139,9 +139,12 @@ jobs:
           node scripts/android-version.mjs "$version" > "$RUNNER_TEMP/phone-version.json"
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Build production APK
-        run: npm run phone:tauri -- android build --apk --target aarch64 --ci --config "$RUNNER_TEMP/phone-version.json"
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
+        run: scripts/build-android.sh --config "$RUNNER_TEMP/phone-version.json"
       - name: Sign and verify APK
         env:
+          EXPECT_FCM: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON != '' }}
           ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
