@@ -1333,6 +1333,28 @@ describe("a start that is refused", () => {
     expect(fake.calls.some((c) => c.method === "trust")).toBe(false);
   });
 
+  it("asks and starts when the host cannot report folder trust", async () => {
+    const folder = `${A}/.worktrees/fix-it`;
+    fake.untrusted.add(folder);
+    const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    const status = vi.fn().mockRejectedValue(new Error("unknown method integrated_trust_status"));
+    core.integratedTrustStatus = status;
+    const { answering, row } = await startAndHold();
+    const launching = launch(row.key);
+    await answering;
+    await vi.waitFor(() => expect(conductor.asking?.trust).toMatchObject({
+      key: row.key, folder, resolved: folder, foreign: null,
+    }));
+    expect(status).toHaveBeenCalledOnce();
+    expect(fake.calls.some((c) => c.method === "trust")).toBe(false);
+    once();
+    await launching;
+    expect(fake.calls.filter((c) => c.method === "trust")).toMatchObject([
+      { options: { agent: "claude-code", project: A, cwd: folder } },
+    ]);
+    expect(row.status).toBe("running");
+  });
+
   it("rechecks a queued folder after trust is recorded and starts both requests", async () => {
     fake.untrusted.add(A);
     const begin = async (prompt: string) => {

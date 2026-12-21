@@ -5984,7 +5984,6 @@ function settles<T>(
             account: loginCount(row.project, row.agent) > 1 ? loginLabel(row) : null,
           };
           let trusted = false;
-          let failure: unknown;
           const answer = await askUser(request, target.project, "", false, null, null, null, true, trust, async () => {
             try {
               const status = await core().integratedTrustStatus(target);
@@ -5992,14 +5991,13 @@ function settles<T>(
               trust.foreign = status.foreign;
               trusted = status.trusted;
               return !trusted;
-            } catch (error) {
-              failure = error;
-              return false;
+            } catch {
+              // Older hosts can record trust even when they cannot recheck it.
+              return true;
             }
           });
           waitingForTrust.delete(id);
           check();
-          if (failure !== undefined) throw failure;
           if (trusted) return;
           if (answer !== "once") throw new Error(`The user chose Don't trust for ${folder}.`);
           await core().integratedTrust(target);
