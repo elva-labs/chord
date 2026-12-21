@@ -19,8 +19,7 @@ impl Scan<'_> {
         };
         let flags = match name {
             "ls" => "laAh1dtSr",
-            "grep" => "rlinHvFwExq",
-            "rg" => "linHvFwS",
+            "grep" | "rg" | "ag" => return self.search(s, name, args),
             "cat" => "nbEsuvt",
             "mkdir" => "p",
             "mv" => "finv",
@@ -210,10 +209,7 @@ impl Scan<'_> {
                 }
             }
             _ => {
-                if matches!(name, "grep" | "rg") && !paths.is_empty() {
-                    paths.remove(0);
-                }
-                if paths.is_empty() && matches!(name, "ls" | "rg") {
+                if paths.is_empty() && name == "ls" {
                     paths.push(".")
                 }
                 let k = match name {

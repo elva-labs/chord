@@ -8,10 +8,11 @@ use std::{
 };
 mod profiles;
 mod repository;
+mod search;
 mod shell;
 #[cfg(test)]
 mod tests;
-pub const PROFILE_VERSION: u32 = 3;
+pub const PROFILE_VERSION: u32 = 4;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
     Gnu,

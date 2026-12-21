@@ -6,7 +6,7 @@ fn fixture() -> (Scratch, Host) {
     let dir = Scratch::new("effects");
     let cwd = dunce::canonicalize(dir.path()).unwrap();
     fs::create_dir(cwd.join("pkg")).unwrap();
-    let identities="ls grep rg cat printf echo cp rm mv mkdir sed find env sh bash git cd cargo make npm pnpm yarn bun curl wget invoke-webrequest iwr irm invoke-restmethod get-content set-content remove-item move-item copy-item type del dir cmd pwsh gh sudo".split_whitespace().map(|n|(n.into(),"fixture-v1".into())).collect();
+    let identities="ls grep rg ag head cat printf echo cp rm mv mkdir sed find env sh bash git cd cargo make npm pnpm yarn bun curl wget invoke-webrequest iwr irm invoke-restmethod get-content set-content remove-item move-item copy-item type del dir cmd pwsh gh sudo".split_whitespace().map(|n|(n.into(),"fixture-v1".into())).collect();
     (
         dir,
         Host {
@@ -827,4 +827,50 @@ fn git_revisions_and_local_operations() {
     ] {
         check(&h, Posix, line, Review);
     }
+}
+
+#[test]
+fn recursive_readers_scope_the_files_they_search() {
+    let (_dir, h) = fixture();
+    fs::create_dir(h.cwd.join("src")).unwrap();
+    fs::write(h.cwd.join("src/main.rs"), "").unwrap();
+    for line in [
+        "grep -r KEY .",
+        "grep -rn K",
+        "grep -r K src",
+        "rg --hidden K",
+        "ag --hidden K",
+    ] {
+        check(&h, Posix, line, Allow);
+    }
+    fs::write(h.cwd.join("src/.env"), "").unwrap();
+    for line in [
+        "grep -r KEY .",
+        "grep -rn K",
+        "grep -r K src",
+        "grep --recursive K src",
+        "rg --hidden K",
+        "rg -uu K",
+        "ag --hidden K",
+        "rg K src/.env",
+        "grep -r --include='.env' K .",
+    ] {
+        let a = check(&h, Posix, line, Ask);
+        assert!(a.effects.iter().any(|e| e.kind == Secret), "{line}");
+    }
+    for line in [
+        "grep -r --exclude='.env' K .",
+        "grep -r --include='*.rs' K .",
+        "grep -r --exclude-dir=src K .",
+        "rg K",
+        "ag K",
+        "grep K src/main.rs",
+    ] {
+        check(&h, Posix, line, Allow);
+    }
+    fs::write(h.cwd.join(".rgignore"), ".env\n").unwrap();
+    check(&h, Posix, "rg --hidden K", Allow);
+    check(&h, Posix, "rg --hidden --no-ignore K", Ask);
+    check(&h, Posix, "rg --hidden K src/.env", Ask);
+    check(&h, Posix, "grep -r K .", Ask);
 }
