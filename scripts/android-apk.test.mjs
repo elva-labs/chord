@@ -20,19 +20,34 @@ const manifest = `A: android:allowBackup(0x01010280)=false
 A: android:usesCleartextTraffic(0x010104ec)=false
 `;
 
-test("APK verification rejects a permission-implied required camera", () => {
+function withCheck(run) {
   const folder = mkdtempSync(join(tmpdir(), "chord-apk-check-"));
   try {
-    const check = (extra) => {
+    run((extra) => {
       writeFileSync(join(folder, "aapt2"), `#!/usr/bin/env node\nprocess.stdout.write(process.argv.includes("badging") ? ${JSON.stringify(badging)} + ${JSON.stringify(extra)} : ${JSON.stringify(manifest)});\n`, { mode: 0o700 });
       return spawnSync(process.execPath, ["scripts/check-android-apk.mjs", "test.apk"], {
         env: { ...process.env, ANDROID_BUILD_TOOLS: folder }, encoding: "utf8",
       });
-    };
-    assert.equal(check("").status, 0);
-    assert.notEqual(check("  uses-feature: name='android.hardware.camera'\n  uses-implied-feature: name='android.hardware.camera' reason='requested android.permission.CAMERA permission'\n").status, 0);
-    assert.notEqual(check("uses-permission: name='android.permission.RECORD_AUDIO'\n").status, 0);
+    });
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
+}
+
+test("APK verification rejects a permission-implied required camera", () => {
+  withCheck((check) => {
+    assert.equal(check("").status, 0);
+    assert.notEqual(check("  uses-feature: name='android.hardware.camera'\n  uses-implied-feature: name='android.hardware.camera' reason='requested android.permission.CAMERA permission'\n").status, 0);
+    assert.notEqual(check("uses-permission: name='android.permission.RECORD_AUDIO'\n").status, 0);
+  });
+});
+
+test("APK verification allows notifications and their scheduling, and names every unexpected permission", () => {
+  withCheck((check) => {
+    const scheduling = ["POST_NOTIFICATIONS", "WAKE_LOCK", "RECEIVE_BOOT_COMPLETED", "FOREGROUND_SERVICE"];
+    assert.equal(check(scheduling.map((p) => `uses-permission: name='android.permission.${p}'\n`).join("")).status, 0);
+    const result = check("uses-permission: name='android.permission.RECORD_AUDIO'\nuses-permission: name='android.permission.READ_CONTACTS'\n");
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Unexpected permissions: android\.permission\.RECORD_AUDIO, android\.permission\.READ_CONTACTS/);
+  });
 });
