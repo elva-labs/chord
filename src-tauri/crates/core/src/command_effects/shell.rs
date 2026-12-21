@@ -23,7 +23,14 @@ impl Scan<'_> {
             if pattern {
                 self.opaque("redirect expansion")
             }
-            self.path(s, k, value);
+            let sink = k == Write
+                && match self.host.platform {
+                    Platform::Windows => value.eq_ignore_ascii_case("nul"),
+                    _ => value == "/dev/null",
+                };
+            if !sink {
+                self.path(s, k, value);
+            }
         } else if pattern {
             let path = s.cwd.join(&value);
             if args.first().is_some_and(|x| x == "rm") {
@@ -453,6 +460,17 @@ impl Scan<'_> {
             }
             return;
         }
+        if let Some(bin) = self.project_bin(s, name) {
+            self.path(s, Execute, bin);
+            if matches!(
+                name.rsplit('/').next(),
+                Some("svelte-kit" | "vitest" | "eslint" | "prettier" | "tsc")
+            ) {
+                self.local_tool(s, tail);
+                return;
+            }
+            self.opaque("package executable shadows command");
+        }
         if self.host.identities.get(name).is_none_or(String::is_empty) {
             self.unknown("unverified program");
             if program.contains(['/', '\\']) {
@@ -461,6 +479,12 @@ impl Scan<'_> {
         }
         match name {
             "cd" | "set-location" | "chdir" if tail.len() == 1 => {
+                if s.env.contains_key("CDPATH")
+                    && !Path::new(&tail[0]).is_absolute()
+                    && !tail[0].starts_with('.')
+                {
+                    self.opaque("CDPATH lookup")
+                }
                 let dir = self.path(s, Read, &tail[0]);
                 if !dir.is_dir() || tail[0].starts_with('-') {
                     self.opaque("uncertain cwd")
@@ -539,6 +563,54 @@ impl Scan<'_> {
             "git" => self.git(s, tail, d),
             "npm" | "pnpm" | "yarn" | "bun" => self.package(s, name, tail, d),
             _ => self.profile(s, name, tail, d),
+        }
+    }
+}
+
+impl Scan<'_> {
+    fn project_bin(&self, s: &State, name: &str) -> Option<PathBuf> {
+        if name.contains(['/', '\\']) {
+            let p = s.cwd.join(name);
+            return (p.is_file() && p.parent()?.ends_with("node_modules/.bin")).then_some(p);
+        }
+        let dirs = s
+            .cwd
+            .ancestors()
+            .filter(|_| s.package_script)
+            .map(|p| p.join("node_modules/.bin"))
+            .chain(
+                s.env
+                    .get("PATH")
+                    .into_iter()
+                    .flat_map(std::env::split_paths),
+            );
+        for dir in dirs {
+            let dir = s.cwd.join(dir);
+            for file in [name.to_owned(), format!("{name}.cmd")] {
+                let p = dir.join(file);
+                if p.is_file() {
+                    return dir.ends_with("node_modules/.bin").then_some(p);
+                }
+            }
+        }
+        None
+    }
+    fn local_tool(&mut self, s: &State, args: &[String]) {
+        let mut write = false;
+        for arg in args {
+            match arg.as_str() {
+                "--fix" | "--write" => write = true,
+                "--check" | "--noEmit" | "--run" | "--watch=false" | "--pretty" | "--no-color"
+                | "--coverage" | "--" => {}
+                _ if arg.starts_with('-') => self.unknown(arg),
+                _ if arg.contains("://") => self.effect(Network),
+                _ => {
+                    self.path(s, Read, arg);
+                }
+            }
+        }
+        if write {
+            self.path(s, Write, ".");
         }
     }
 }

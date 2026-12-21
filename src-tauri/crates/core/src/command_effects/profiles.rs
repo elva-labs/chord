@@ -19,8 +19,8 @@ impl Scan<'_> {
         };
         let flags = match name {
             "ls" => "laAh1dtSr",
-            "grep" => "inHvFwExq",
-            "rg" => "inHvFwS",
+            "grep" => "linHvFwExq",
+            "rg" => "linHvFwS",
             "cat" => "nbEsuvt",
             "mkdir" => "p",
             "mv" => "finv",
@@ -98,7 +98,13 @@ impl Scan<'_> {
                     } else if a.contains("://") {
                         self.effect(Network)
                     } else {
-                        self.path(s, Read, a);
+                        self.unknown(&format!("operand {a}"));
+                        if Path::new(a).is_absolute()
+                            || a.split(['/', '\\'])
+                                .any(|c| c == ".." || c.starts_with(".env"))
+                        {
+                            self.opaque("potential external or sensitive operand")
+                        }
                     }
                 }
                 return;
@@ -106,7 +112,14 @@ impl Scan<'_> {
         };
         let mut paths = vec![];
         let mut options = true;
-        for arg in args {
+        let mut operands = args.iter();
+        while let Some(arg) = operands.next() {
+            if ps && options && name == "write" && arg.eq_ignore_ascii_case("-value") {
+                if operands.next().is_none() {
+                    self.opaque("missing value")
+                }
+                continue;
+            }
             if options && arg == "--" {
                 options = false;
                 continue;
@@ -210,6 +223,23 @@ impl Scan<'_> {
         while let Some(x) = it.next() {
             match (name, x.as_str()) {
                 ("cargo", "--") => forwarded = true,
+                ("cargo", "-D" | "-W" | "-A") if forwarded && args[0] == "clippy" => {
+                    if it.next().is_none_or(|v| v.starts_with('-')) {
+                        self.unknown("missing lint")
+                    }
+                }
+                ("cargo", _)
+                    if args[0] == "test" && !x.starts_with('-') && !x.contains(['/', '\\']) => {}
+                (
+                    "cargo",
+                    "--lib"
+                    | "--bins"
+                    | "--tests"
+                    | "--all-targets"
+                    | "--quiet"
+                    | "-q"
+                    | "--no-default-features",
+                ) if !forwarded => {}
                 ("cargo", _) if !forwarded && x.starts_with("--target-dir=") => {
                     self.path(s, Write, &x[13..]);
                 }
@@ -277,6 +307,10 @@ impl Scan<'_> {
                         )
                     }
                 } else if let Some((goal, deps)) = l.split_once(':') {
+                    if goal.trim() == ".PHONY" {
+                        active = false;
+                        continue;
+                    }
                     active = if goals.is_empty() {
                         !found
                     } else {
@@ -378,6 +412,7 @@ impl Scan<'_> {
         }
         let mut pattern = None;
         let mut depth = usize::MAX;
+        let mut kind = None;
         while let Some(a) = it.next() {
             match a.as_str() {
                 "-name" => {
@@ -393,7 +428,13 @@ impl Scan<'_> {
                         self.unknown(a)
                     }
                 }
-                "-type" | "-iname" => {
+                "-type" => {
+                    kind = it.next().map(String::as_str);
+                    if !matches!(kind, Some("f" | "d" | "l")) {
+                        self.unknown("find type")
+                    }
+                }
+                "-iname" => {
                     if it.next().is_none() {
                         self.unknown(a)
                     }
@@ -442,17 +483,45 @@ impl Scan<'_> {
                         ) {
                             self.opaque("dynamic find command")
                         }
+                        // A trailing filename is data for these read profiles.
+                        // Validate the fixed argv once, then scope every match.
+                        let reads = matches!(
+                            nested.first().map(String::as_str),
+                            Some("cat" | "grep" | "rg" | "ls")
+                        ) && nested.last().is_some_and(|v| v == "{}")
+                            && nested.iter().filter(|v| *v == "{}").count() == 1;
+                        if reads {
+                            self.command(&mut s.clone(), &nested[..nested.len() - 1], d + 1)
+                        }
                         let mut pending: Vec<_> =
                             roots.iter().map(|p| (s.cwd.join(p), 0)).collect();
+                        let mut remaining = 250_000;
                         while let Some((p, level)) = pending.pop() {
-                            if !self.spend(d) {
+                            if remaining == 0 || self.budget == 0 {
+                                self.opaque("find walk limit");
                                 break;
                             }
-                            if pattern.as_ref().is_none_or(|pat| {
-                                p.file_name()
-                                    .is_some_and(|n| pat.matches_path(Path::new(n)))
-                            }) {
-                                if let Some(path) = p.to_str() {
+                            remaining -= 1;
+                            let Ok(meta) = p.symlink_metadata() else {
+                                self.opaque("unavailable find entry");
+                                continue;
+                            };
+                            let selected = match kind {
+                                Some("f") => meta.is_file(),
+                                Some("d") => meta.is_dir(),
+                                Some("l") => meta.is_symlink(),
+                                _ => true,
+                            };
+                            if selected
+                                && pattern.as_ref().is_none_or(|pat| {
+                                    p.file_name()
+                                        .is_some_and(|n| pat.matches_path(Path::new(n)))
+                                })
+                            {
+                                if reads {
+                                    self.budget += 1;
+                                    self.path(s, Read, &p);
+                                } else if let Some(path) = p.to_str() {
                                     let args: Vec<_> = nested
                                         .iter()
                                         .map(|a| {
@@ -468,14 +537,15 @@ impl Scan<'_> {
                                     self.opaque("non-UTF8 match")
                                 }
                             }
-                            if level < depth && !p.is_symlink() && p.is_dir() {
-                                let Ok(entries) = std::fs::read_dir(&p) else {
+                            if level < depth && meta.is_dir() {
+                                let Ok(entries) = p.read_dir() else {
                                     self.opaque("unreadable find root");
                                     break;
                                 };
                                 for entry in entries {
-                                    if !self.spend(d) {
-                                        break;
+                                    if pending.len() >= remaining {
+                                        self.opaque("find walk limit");
+                                        return;
                                     }
                                     if let Ok(entry) = entry {
                                         pending.push((entry.path(), level + 1))

@@ -204,6 +204,7 @@ struct State {
     cwd: PathBuf,
     env: BTreeMap<String, String>,
     shell: Shell,
+    package_script: bool,
 }
 struct Scan<'a> {
     host: &'a Host,
@@ -239,6 +240,7 @@ pub fn analyze(host: &Host, input: Input<'_>) -> Analysis {
         cwd: host.cwd.clone(),
         env: host.environment.clone(),
         shell: Shell::Posix,
+        package_script: false,
     };
     if !s.cwd.is_absolute() || !s.cwd.is_dir() {
         a.opaque("missing cwd")

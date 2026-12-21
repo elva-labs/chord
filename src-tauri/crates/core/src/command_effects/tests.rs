@@ -536,3 +536,84 @@ fn git_configuration_only_when_used() {
         .insert("GIT_INDEX_FILE".into(), "../index".into());
     check(&h, Posix, "git add -A", Ask);
 }
+
+#[test]
+fn package_lookup_and_config() {
+    let (_dir, mut h) = fixture();
+    let bin = h.cwd.join("node_modules/.bin");
+    fs::create_dir_all(&bin).unwrap();
+    for name in ["svelte-kit", "vitest", "eslint", "prettier", "tsc"] {
+        fs::write(bin.join(name), "fixture").unwrap();
+        check(&h, Posix, &format!("./node_modules/.bin/{name} ."), Allow);
+        check(
+            &h,
+            Posix,
+            &format!("./node_modules/.bin/{name} ../file"),
+            Ask,
+        );
+    }
+    fs::write(
+        h.cwd.join("package.json"),
+        r#"{"scripts":{"test":"vitest run"}}"#,
+    )
+    .unwrap();
+    check(&h, Posix, "npm test", Allow);
+    h.environment
+        .insert("npm_config_script_shell".into(), "other".into());
+    check(&h, Posix, "npm test", Ask);
+    h.environment.clear();
+    let home = Scratch::new("npm-home");
+    h.environment
+        .insert("HOME".into(), home.path().display().to_string());
+    fs::write(home.path().join(".npmrc"), "fund=false").unwrap();
+    check(&h, Posix, "npm test", Allow);
+    fs::write(home.path().join(".npmrc"), "script-shell=/tmp/shell").unwrap();
+    check(&h, Posix, "npm test", Ask);
+    h.environment.insert("CDPATH".into(), "..".into());
+    check(&h, Posix, "cd pkg && ls", Ask);
+}
+
+#[test]
+fn routine_flags_and_operand_evidence() {
+    let (_dir, mut h) = fixture();
+    for line in [
+        "cargo test mytest",
+        "cargo test --lib",
+        "cargo clippy -- -D warnings",
+        "ls 2>/dev/null",
+    ] {
+        check(&h, Posix, line, Allow);
+    }
+    check(&h, Posix, "ls 2>/dev/other", Ask);
+    let a = check(&h, Posix, "tee out.txt", Review);
+    assert!(a.effects.is_empty());
+    assert!(a.unresolved.iter().any(|v| v.contains("operand out.txt")));
+    fs::write(
+        h.cwd.join("Makefile"),
+        ".PHONY: test\ntest:\n\tcargo test\n",
+    )
+    .unwrap();
+    check(&h, Posix, "make", Allow);
+    h.platform = Platform::Windows;
+    let a = check(&h, Cmd, "dir 2>NUL", Allow);
+    assert!(!a.effects.iter().any(|e| e.kind == Write));
+    let a = check(&h, PowerShell, "Set-Content -Path x -Value ../y", Allow);
+    assert_eq!(a.effects.len(), 1);
+}
+#[test]
+fn find_read_profile_scales_with_matches() {
+    let (_dir, h) = fixture();
+    fs::create_dir(h.cwd.join("target")).unwrap();
+    for i in 0..2100 {
+        fs::write(h.cwd.join(format!("target/{i}.rs")), "").unwrap();
+    }
+    check(
+        &h,
+        Posix,
+        "find . -name '*.rs' -exec grep -l foo {} +",
+        Allow,
+    );
+    fs::create_dir(h.cwd.join(".env")).unwrap();
+    check(&h, Posix, "find . -type f -exec cat {} +", Allow);
+    check(&h, Posix, "find . -type d -exec cat {} +", Ask);
+}

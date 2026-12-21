@@ -469,23 +469,45 @@ impl Scan<'_> {
             self.opaque("invalid package");
             return;
         };
-        if root.join(".npmrc").exists() || root.join(".yarnrc.yml").exists() {
-            self.opaque("package execution configuration")
+        child.package_script = true;
+        if s.env
+            .keys()
+            .any(|k| k.to_ascii_lowercase().starts_with("npm_config_"))
+        {
+            self.opaque("inherited npm configuration")
+        }
+        let home = s.env.get("HOME").or_else(|| s.env.get("USERPROFILE"));
+        for rc in root
+            .ancestors()
+            .map(|p| p.join(".npmrc"))
+            .chain(home.map(|p| Path::new(p).join(".npmrc")))
+        {
+            if let Some(config) = self.body(&rc) {
+                for line in config.lines().map(str::trim) {
+                    if line.is_empty() || line.starts_with(['#', ';']) {
+                        continue;
+                    }
+                    let key = line
+                        .split('=')
+                        .next()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_ascii_lowercase()
+                        .replace('_', "-");
+                    if !matches!(
+                        key.as_str(),
+                        "fund" | "audit" | "progress" | "loglevel" | "registry"
+                    ) {
+                        self.opaque("npm script or execution configuration")
+                    }
+                }
+            }
+        }
+        if root.join(".yarnrc.yml").exists() {
+            self.opaque("Yarn execution configuration")
         }
         for prefix in ["pre", "", "post"] {
             if let Some(body) = pkg["scripts"][format!("{prefix}{script}")].as_str() {
-                for base in child.cwd.ancestors() {
-                    let bin = base.join("node_modules/.bin");
-                    if bin.is_dir() {
-                        for program in self.host.identities.keys() {
-                            if bin.join(program).exists()
-                                || bin.join(format!("{program}.cmd")).exists()
-                            {
-                                self.opaque("package executable shadows command")
-                            }
-                        }
-                    }
-                }
                 self.text(&mut child.clone(), body, d + 1)
             } else if prefix.is_empty() {
                 self.unknown("unknown script")
