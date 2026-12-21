@@ -93,6 +93,9 @@ impl Cache {
             };
             let mut keys = load();
             let guard = io.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !running.load(Ordering::SeqCst) {
+                return;
+            }
             let read_entries = |keys: &EpochKeys| -> Vec<Entry> {
                 fs::metadata(folder.join(FILE))
                     .ok()
@@ -203,12 +206,6 @@ impl Cache {
                 if let Some(reply) = flushed {
                     let _ = reply.send(());
                 }
-                // Key deletion revokes queued and in-flight writes. A write
-                // finishing after deletion removes its own orphaned ciphertext.
-                if !running.load(Ordering::SeqCst) {
-                    let _ = clear_files(&folder);
-                    break;
-                }
             }
         });
         Arc::new(Self {
@@ -272,7 +269,7 @@ impl Cache {
             .clear();
     }
 
-    /// Called only after key deletion succeeds.
+    /// Stops this generation without waiting for disk IO.
     pub fn revoke(&self) {
         self.disable();
         self.alive.store(false, Ordering::SeqCst);
@@ -371,6 +368,7 @@ fn replace(folder: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut file = options.open(folder.join(PARTIAL))?;
     file.write_all(bytes)?;
     file.sync_all()?;
+    drop(file);
     fs::rename(folder.join(PARTIAL), folder.join(FILE))?;
     #[cfg(unix)]
     fs::File::open(folder)?.sync_all()?;
@@ -408,6 +406,15 @@ pub(crate) mod tests {
         let (tx, rx) = mpsc::channel();
         cache.tx.send(Work::Flush(tx)).unwrap();
         rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    }
+    pub(crate) fn assert_stopped(cache: &Cache) {
+        let (tx, rx) = mpsc::channel();
+        if cache.tx.send(Work::Flush(tx)).is_ok() {
+            assert_eq!(
+                rx.recv_timeout(std::time::Duration::from_secs(30)),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            );
+        }
     }
     fn history(text: &str) -> Value {
         json!({"items":[{"at":1,"event":{"type":"text","text":text,"images":[{"data":"DO NOT KEEP","ref":"image"}]}},{"at":2,"event":{"type":"turnEnded"}}],"cut":false,"part":{"ids":["1","2"],"before":false,"after":false}})
