@@ -1051,14 +1051,18 @@ fn head_and_recursive_listing() {
     check(&h, Posix, "head -n 2 ../file", Ask);
 }
 
-fn expanded(h: &Host, pattern: &str) -> Vec<String> {
-    let a = analyze(h, Input::Text(Posix, &format!("cat {pattern}")));
-    assert!(a.ambiguous.is_empty(), "{pattern}: {a:?}");
+fn words(a: &Analysis) -> Vec<String> {
     shell_words::split(a.commands.last().unwrap())
         .unwrap()
         .into_iter()
         .skip(1)
         .collect()
+}
+
+fn expanded(h: &Host, pattern: &str) -> Vec<String> {
+    let a = analyze(h, Input::Text(Posix, &format!("cat {pattern}")));
+    assert!(a.ambiguous.is_empty(), "{pattern}: {a:?}");
+    words(&a)
 }
 
 #[test]
@@ -1099,7 +1103,11 @@ fn shell_glob_options_and_dot_secrets() {
     ] {
         check(&h, Posix, line, Ask);
     }
-    assert_eq!(expanded(&h, "missing*"), ["missing*"]);
+    // An unmatched pattern stays a literal word. No file on Windows can have
+    // `*` in its name, so there the word is an inaccessible path.
+    let a = analyze(&h, Input::Text(Posix, "cat missing*"));
+    assert_eq!(words(&a), ["missing*"]);
+    assert_eq!(a.ambiguous.is_empty(), !cfg!(windows), "{a:?}");
     h.globs.as_mut().unwrap().nullglob = true;
     assert!(expanded(&h, "missing*").is_empty());
     h.globs.as_mut().unwrap().failglob = true;
