@@ -2209,3 +2209,42 @@ fn fetch_checks_maintenance_hooks_and_submodules() {
     fs::create_dir(repo.path().join("modules")).unwrap();
     requires_approval(&h, "git fetch");
 }
+
+#[test]
+fn fetch_rejects_alternate_refs_command() {
+    let (_dir, h) = fixture();
+    let repo = git2::Repository::init(&h.cwd).unwrap();
+    let mut cfg = git2::Config::open(&repo.path().join("config")).unwrap();
+    cfg.set_str("core.alternateRefsCommand", "echo refs")
+        .unwrap();
+    let a = requires_approval(&h, "git fetch");
+    assert!(a
+        .ambiguous
+        .iter()
+        .any(|reason| reason.contains("alternate refs")));
+    check(&h, Posix, "git status", Allow);
+}
+
+#[test]
+fn http_cookie_settings_block_fetch_and_lfs_downloads() {
+    let (_dir, mut h) = fixture();
+    let repo = lfs_repo(&mut h);
+    let mut cfg = git2::Config::open(&repo.path().join("config")).unwrap();
+    for scope in ["http", "http.https://example.invalid/repo"] {
+        for (setting, value) in [("cookieFile", "../cookies"), ("saveCookies", "true")] {
+            let key = format!("{scope}.{setting}");
+            cfg.set_str(&key, value).unwrap();
+            for line in ["git fetch", "git switch -c topic"] {
+                let a = requires_approval(&h, line);
+                assert!(
+                    a.ambiguous
+                        .iter()
+                        .any(|reason| reason.contains("transport")),
+                    "{key}: {a:?}"
+                );
+            }
+            check(&h, Posix, "git add -A", Allow);
+            cfg.remove(&key).unwrap();
+        }
+    }
+}

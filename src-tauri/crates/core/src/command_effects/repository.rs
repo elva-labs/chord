@@ -321,6 +321,8 @@ impl Scan<'_> {
                     matches!(key, "core.askpass" | "core.sshcommand" | "ssh.variant")
                         || key.starts_with("url.")
                         || key.starts_with("credential.")
+                        || key.starts_with("http.")
+                            && (key.ends_with(".cookiefile") || key.ends_with(".savecookies"))
                         || key.starts_with("remote.")
                             && (key.ends_with(".vcs")
                                 || key.ends_with(".uploadpack")
@@ -329,6 +331,9 @@ impl Scan<'_> {
                                     && !e.value().is_ok_and(|url| {
                                         url.starts_with("https://") || url.starts_with("ssh://")
                                     }));
+                if fetch && key == "core.alternaterefscommand" {
+                    self.opaque("Git alternate refs command");
+                }
                 if fetch
                     && (key.starts_with("gc.")
                         || key.starts_with("maintenance.")
