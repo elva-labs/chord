@@ -11,7 +11,7 @@ mod repository;
 mod shell;
 #[cfg(test)]
 mod tests;
-pub const PROFILE_VERSION: u32 = 1;
+pub const PROFILE_VERSION: u32 = 2;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
     Gnu,
@@ -172,13 +172,10 @@ impl Analysis {
             return answer(Ask, "User approval required by mode");
         }
         for e in &self.effects {
-            if e.kind == Secret
+            if matches!(e.kind, Secret | Privilege | Security)
                 || e.target.as_ref().is_some_and(|p| p.project.is_none())
                 || (mode != Mode::AllowInProject
-                    && matches!(
-                        e.kind,
-                        Network | Publish | Privilege | Bulk | Security | Downloaded
-                    ))
+                    && matches!(e.kind, Network | Publish | Bulk | Downloaded))
             {
                 return answer(
                     Ask,
@@ -359,8 +356,10 @@ impl Scan<'_> {
             }
         }
         let project = self.roots.iter().position(|r| p.starts_with(r));
-        if matches!(k, Delete | MoveFrom) && self.roots.contains(&p) {
-            self.effect(Bulk)
+        if matches!(k, Delete | MoveFrom | MoveTo)
+            && self.roots.iter().any(|root| root.starts_with(&p))
+        {
+            self.effect(Security)
         }
         for x in [&full, &p] {
             for c in x.iter() {
@@ -389,12 +388,9 @@ impl Scan<'_> {
                     self.effect(Security)
                 }
             }
-            if k != Read
-                && x.to_string_lossy()
-                    .replace('\\', "/")
-                    .to_lowercase()
-                    .contains("/.git/")
-                && !self.git_metadata
+            if !self.git_metadata
+                && k != Read
+                && x.iter().any(|part| part.eq_ignore_ascii_case(".git"))
             {
                 self.effect(Security)
             }

@@ -450,3 +450,37 @@ fn risk_precedes_uncertainty() {
     check(&h, Posix, "find . -fprint out", Allow);
     check(&h, Posix, "node script.js", Review);
 }
+
+#[test]
+fn protected_targets_survive_wider_modes() {
+    let (_dir, h) = fixture();
+    git2::Repository::init(&h.cwd).unwrap();
+    for line in [
+        "sudo rm src/a.rs",
+        "rm -rf .",
+        "rm -rf .git",
+        "mv .git g",
+        "mv . new",
+        "echo ok > .git/config",
+    ] {
+        let a = check(&h, Posix, line, Ask);
+        assert_eq!(
+            a.decide(Mode::AllowInProject, false, true, None).verdict,
+            Ask,
+            "{line}"
+        );
+    }
+    for line in ["rm src/a.rs", "mv .github g", "rm -rf pkg", "curl x"] {
+        let a = analyze(&h, Input::Text(Posix, line));
+        assert_eq!(
+            a.decide(Mode::AllowInProject, false, true, None).verdict,
+            Allow,
+            "{line}"
+        );
+    }
+    let direct = analyze(&h, Input::File(Delete, Path::new(".git")));
+    assert_eq!(
+        direct.decide(Mode::AcceptEdits, false, true, None).verdict,
+        Ask
+    );
+}
