@@ -1,6 +1,40 @@
 use super::*;
 use git2::{Repository, Status, StatusOptions};
 impl Scan<'_> {
+    // Build the levels per request. libgit2's default search paths belong
+    // to the desktop process and are shared by all sessions.
+    fn git_config(&mut self, s: &State, repo: &Repository) -> Result<git2::Config, git2::Error> {
+        use git2::{Config, ConfigLevel};
+        let mut config = Config::new()?;
+        let home = s
+            .env
+            .get("HOME")
+            .or_else(|| s.env.get("USERPROFILE"))
+            .map(PathBuf::from);
+        let xdg = s
+            .env
+            .get("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| home.as_ref().map(|p| p.join(".config")));
+        for (level, file) in [
+            (ConfigLevel::System, Config::find_system().ok()),
+            (ConfigLevel::XDG, xdg.map(|p| p.join("git/config"))),
+            (ConfigLevel::Global, home.map(|p| p.join(".gitconfig"))),
+            (ConfigLevel::Local, Some(repo.commondir().join("config"))),
+        ] {
+            let Some(file) = file else { continue };
+            let path = s.cwd.join(file);
+            self.hash
+                .update(format!("{level:?} {path:?} {:?}", fs::read_link(&path)));
+            match path.try_exists() {
+                Ok(true) => config.add_file(&path, level, false)?,
+                Ok(false) if !path.is_symlink() => {}
+                _ => self.opaque("inaccessible Git configuration"),
+            }
+        }
+        Ok(config)
+    }
     pub(super) fn git(&mut self, s: &State, args: &[String], d: usize) {
         let mut child = s.clone();
         if s.env
@@ -81,7 +115,7 @@ impl Scan<'_> {
             self.opaque("bare repository");
             return;
         };
-        let Ok(config) = repo.config() else {
+        let Ok(config) = self.git_config(&child, &repo) else {
             self.opaque("missing git configuration");
             return;
         };
@@ -94,6 +128,11 @@ impl Scan<'_> {
                 self.hash.update(e.name_bytes());
                 self.hash.update(e.value_bytes());
                 let key = e.name().unwrap_or_default();
+                if key.starts_with("includeif.")
+                    || key == "include.path" && e.value().is_ok_and(|v| v.starts_with('~'))
+                {
+                    self.opaque("environment-dependent Git include")
+                }
                 let filter = key.starts_with("filter.")
                     && (key.ends_with(".clean") || key.ends_with(".process"))
                     && matches!(op, "commit" | "add" | "diff" | "status");

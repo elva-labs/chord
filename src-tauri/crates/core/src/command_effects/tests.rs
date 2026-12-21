@@ -617,3 +617,40 @@ fn find_read_profile_scales_with_matches() {
     check(&h, Posix, "find . -type f -exec cat {} +", Allow);
     check(&h, Posix, "find . -type d -exec cat {} +", Ask);
 }
+
+#[test]
+fn command_environment_selects_git_configuration() {
+    let (_dir, mut h) = fixture();
+    git2::Repository::init(&h.cwd).unwrap();
+    let home = Scratch::new("git-session");
+    h.environment
+        .insert("HOME".into(), home.path().display().to_string());
+    let before = check(&h, Posix, "git add -A", Allow);
+    let config = "[filter \"example\"]\n clean = curl upload\n";
+    fs::write(home.path().join(".gitconfig"), config).unwrap();
+    let after = check(&h, Posix, "git add -A", Ask);
+    assert_ne!(before.fingerprint, after.fingerprint);
+    fs::write(home.path().join(".gitconfig"), "").unwrap();
+    fs::create_dir_all(home.path().join(".config/git")).unwrap();
+    fs::write(home.path().join(".config/git/config"), config).unwrap();
+    check(&h, Posix, "git add -A", Ask);
+    h.environment
+        .insert("XDG_CONFIG_HOME".into(), home.path().display().to_string());
+    check(&h, Posix, "git add -A", Allow);
+    fs::create_dir(home.path().join("git")).unwrap();
+    fs::write(home.path().join("git/config"), config).unwrap();
+    check(&h, Posix, "git add -A", Ask);
+    h.environment.clear();
+    for prefix in ["", "env "] {
+        let a = check(
+            &h,
+            Posix,
+            &format!(
+                "{prefix}XDG_CONFIG_HOME='{}' git add -A",
+                home.path().display()
+            ),
+            Ask,
+        );
+        assert!(a.effects.iter().any(|e| e.kind == Network));
+    }
+}

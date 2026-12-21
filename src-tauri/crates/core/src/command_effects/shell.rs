@@ -343,7 +343,7 @@ impl Scan<'_> {
             let (key, value) = tail[0].split_once('=').unwrap();
             if matches!(
                 key.to_ascii_uppercase().as_str(),
-                "PATH" | "HOME" | "ENV" | "IFS" | "NODE_OPTIONS"
+                "PATH" | "HOME" | "XDG_CONFIG_HOME" | "ENV" | "IFS" | "NODE_OPTIONS"
             ) || key.contains('_')
             {
                 self.opaque("environment override")
@@ -408,7 +408,10 @@ impl Scan<'_> {
                     ]
                     .iter()
                     .any(|prefix| key.starts_with(prefix))
-                    || matches!(key, "PATH" | "HOME" | "ENV" | "IFS" | "NODE_OPTIONS")
+                    || matches!(
+                        key,
+                        "PATH" | "HOME" | "XDG_CONFIG_HOME" | "ENV" | "IFS" | "NODE_OPTIONS"
+                    )
                 {
                     self.opaque("execution environment override")
                 }
