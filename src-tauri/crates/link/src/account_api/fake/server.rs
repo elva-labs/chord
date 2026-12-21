@@ -39,6 +39,8 @@ pub type Tamper = Box<dyn FnMut(&mut Pairing) + Send>;
 
 #[derive(Default)]
 pub struct State {
+    pub notifications: Option<chord_account_wire::NotificationsCapability>,
+    pub events: BTreeMap<Id, chord_account_wire::Notification>,
     pub keys: Option<AccountKeys>,
     pub devices: BTreeMap<Id, Device>,
     pub removed: BTreeSet<Id>,
@@ -492,6 +494,19 @@ impl State {
             return answer;
         }
         match (sent.method, parts.as_slice()) {
+            (Method::Get, ["notifications", id]) => {
+                match id.parse::<Id>().ok().and_then(|id| self.events.get(&id)) {
+                    Some(event) => json(200, event),
+                    None => refuse(ErrorCode::NotFound),
+                }
+            }
+            (Method::Get, ["notifications"]) => json(
+                200,
+                &chord_account_wire::NotificationPage {
+                    notifications: self.events.values().cloned().collect(),
+                    next: None,
+                },
+            ),
             (Method::Get, ["account", "keys"]) => match &self.keys {
                 Some(keys) => {
                     let after: u32 = query_value(query, "after_epoch")
@@ -612,7 +627,7 @@ impl State {
                 json(
                     200,
                     &crate::account_crypto::wire::Account {
-                        notifications: None,
+                        notifications: self.notifications.clone(),
                         id: Id::from([1; 16]),
                         created: 1,
                         terms_version: "1".into(),

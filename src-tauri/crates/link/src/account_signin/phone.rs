@@ -91,6 +91,11 @@ enum Asked {
 }
 
 impl Client {
+    pub(crate) fn phone_now(&self) -> u64 {
+        self.phone
+            .as_ref()
+            .map_or_else(super::now, |phone| phone.now())
+    }
     /// A client of the issuer at `issuer`, as [`Client::new`] makes one, that
     /// signs in as the phone app, [`PHONE_CLIENT_ID`], and gets its access
     /// tokens by device ticket; see [`Client::access_token`]. `clock` is the

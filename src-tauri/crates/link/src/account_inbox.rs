@@ -1,0 +1,432 @@
+//! Phone inbox. Only the wake for an id can sound. A listing reconciles
+//! withdrawals and fills the sealed cache without replaying old alerts.
+use crate::{
+    account_api::{Api, Error},
+    account_crypto::{
+        device::verify_certificate,
+        envelope::{epoch_of, open_notification, RecordPlace},
+        wire::*,
+    },
+    account_phone::keys,
+    account_records::{values, Project, Reader},
+    account_signin::Client,
+    account_store,
+    account_sync::open_body,
+    relay_client::{load_removals, removals_path},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File},
+    io::{ErrorKind, Write},
+    path::Path,
+};
+
+pub const FILE: &str = "inbox.json";
+const WINDOW: u64 = 900;
+
+#[derive(Default)]
+pub struct Delivery {
+    pub show: Option<(Id, u64)>,
+    pub cancel: Vec<Id>,
+    pub clear: bool,
+    pub retry: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Choices {
+    on: bool,
+    question: Option<bool>,
+    permission: Option<bool>,
+    finished: Option<bool>,
+    machines: Vec<String>,
+    projects: BTreeMap<String, Vec<String>>,
+}
+
+impl Choices {
+    fn all(&self, host: Option<&Id>) -> bool {
+        self.on
+            && host.map_or_else(
+                || self.machines.is_empty(),
+                |h| !self.machines.contains(&h.to_string()),
+            )
+            && self.projects.values().all(Vec::is_empty)
+            && ![self.question, self.permission, self.finished].contains(&Some(false))
+    }
+    fn takes(&self, projects: &[Project], body: &NotificationContent) -> bool {
+        let host = body.host.to_string();
+        if !self.on || self.machines.contains(&host) {
+            return false;
+        }
+        let kind = match body.kind {
+            NotificationKind::Question => self.question,
+            NotificationKind::Permission => self.permission,
+            NotificationKind::Finished => self.finished,
+            NotificationKind::Unknown => return self.all(Some(&body.host)),
+        };
+        if kind == Some(false) {
+            return false;
+        }
+        let Some(off) = self.projects.get(&host).filter(|v| !v.is_empty()) else {
+            return true;
+        };
+        !off.contains(&body.project)
+            && !projects
+                .iter()
+                .any(|p| p.ids.contains(&body.project) && p.ids.iter().any(|id| off.contains(id)))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Cache {
+    account: Id,
+    device: Id,
+    preference: Option<Record>,
+    events: BTreeMap<Id, Notification>,
+    // Includes offline notices. Keep a tombstone after cancellation so a
+    // delayed waiting response cannot restore a notice.
+    consumed: BTreeMap<Id, u64>,
+    ended: BTreeMap<Id, u64>,
+}
+
+impl Cache {
+    fn load(path: &Path, account: Id, device: Id) -> std::io::Result<Self> {
+        match fs::read(path) {
+            Ok(bytes) => {
+                let held: Self = serde_json::from_slice(&bytes)?;
+                if (held.account, held.device) == (account, device) {
+                    return Ok(held);
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+        Ok(Self {
+            account,
+            device,
+            preference: None,
+            events: BTreeMap::new(),
+            consumed: BTreeMap::new(),
+            ended: BTreeMap::new(),
+        })
+    }
+    fn save(&self, path: &Path) -> std::io::Result<()> {
+        let partial = path.with_extension("json.partial");
+        let mut file = File::create(&partial)?;
+        file.write_all(&serde_json::to_vec(self)?)?;
+        file.sync_all()?;
+        fs::rename(partial, path)
+    }
+    fn end(&mut self, id: Id, now: u64, out: &mut Delivery) {
+        self.events.remove(&id);
+        self.ended
+            .entry(id)
+            .or_insert(now.saturating_add(NOTIFICATION_SECONDS));
+        out.cancel.push(id);
+    }
+    fn show(&mut self, id: Id, now: u64, expires: u64, out: &mut Delivery) {
+        if !self.ended.contains_key(&id) && !self.consumed.contains_key(&id) && now < expires {
+            self.consumed
+                .insert(id, now.saturating_add(NOTIFICATION_SECONDS));
+            out.show = Some((id, expires - now));
+        }
+    }
+    fn choices(&self, held: &account_store::Account) -> Option<Choices> {
+        let pref = self.preference.as_ref()?;
+        if pref.deleted
+            || pref.schema != 1
+            || pref.id != self.device.to_string()
+            || pref.kind != "notifications"
+        {
+            return None;
+        }
+        let place = RecordPlace {
+            account: &self.account,
+            kind: &pref.kind,
+            id: &pref.id,
+            version: pref.version,
+            schema: pref.schema,
+        };
+        let body = open_body(held.epoch_keys()?, &place, pref.body.as_ref()?.as_slice()).ok()?;
+        serde_json::from_value(values(&body).into()).ok()
+    }
+    fn refresh(
+        &mut self,
+        client: &Client,
+        api: &Api,
+        wake: Option<Id>,
+        out: &mut Delivery,
+    ) -> Result<(), Error> {
+        let now = client.phone_now();
+        self.ended.retain(|_, t| *t > now);
+        self.consumed.retain(|_, t| *t > now);
+        let expired: Vec<_> = self
+            .events
+            .values()
+            .filter(|e| e.expires <= now)
+            .map(|e| e.id)
+            .collect();
+        for id in expired {
+            self.end(id, now, out)
+        }
+        let account = api.account()?;
+        if account.id != self.account || !account.notifications.is_some_and(|c| c.is_available()) {
+            self.preference = None;
+            self.events.clear();
+            out.clear = true;
+            return Ok(());
+        }
+        let pref = match api.record("notifications", &self.device.to_string()) {
+            Ok(p) => p,
+            Err(Error::NotFound) => {
+                self.preference = None;
+                out.clear = true;
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
+        if self
+            .preference
+            .as_ref()
+            .is_none_or(|old| pref.version >= old.version)
+        {
+            self.preference = Some(pref)
+        }
+        let held = Self::keys(
+            client,
+            self.preference.as_ref().and_then(|p| p.body.as_ref()),
+        )?;
+        let Some(choices) = self.choices(&held).filter(|c| c.on) else {
+            out.clear = true;
+            return Ok(());
+        };
+        let batch = self.fetch(api, wake, now, out)?;
+        self.verify(client, api, &choices, batch, wake, out)
+    }
+
+    fn fetch(
+        &mut self,
+        api: &Api,
+        wake: Option<Id>,
+        now: u64,
+        out: &mut Delivery,
+    ) -> Result<Vec<Notification>, Error> {
+        let mut batch = Vec::new();
+        if let Some(id) = wake {
+            match api.notification(&id) {
+                Ok(event) if event.id == id => batch.push(event),
+                Ok(_) => return Err(Error::Invalid("event id")),
+                Err(Error::NotFound) => {
+                    self.end(id, now, out);
+                    return Ok(Vec::new());
+                }
+                Err(e) => return Err(e),
+            }
+        } else {
+            let mut after = None;
+            let mut pages = 0;
+            loop {
+                pages += 1;
+                if pages > 64 {
+                    return Err(Error::TooLarge);
+                }
+                let page = api.notifications(after.as_ref())?;
+                batch.extend(page.notifications);
+                if batch.len() > 2000 {
+                    return Err(Error::TooLarge);
+                }
+                let Some(next) = page.next else { break };
+                if after.is_some_and(|id: Id| id.to_string() >= next.to_string()) {
+                    return Err(Error::Invalid("notification cursor"));
+                }
+                after = Some(next);
+            }
+            let present: BTreeSet<_> = batch.iter().map(|e| e.id).collect();
+            for id in self.events.keys().copied().collect::<Vec<_>>() {
+                if !present.contains(&id) {
+                    self.end(id, now, out)
+                }
+            }
+        }
+        Ok(batch)
+    }
+
+    fn verify(
+        &mut self,
+        client: &Client,
+        api: &Api,
+        choices: &Choices,
+        batch: Vec<Notification>,
+        wake: Option<Id>,
+        out: &mut Delivery,
+    ) -> Result<(), Error> {
+        let now = client.phone_now();
+        let mut waiting = Vec::new();
+        for event in batch {
+            if event.state != NotificationState::Waiting
+                || event.expires <= now
+                || event.created > now
+                || event.expires.saturating_sub(event.created) > NOTIFICATION_SECONDS
+            {
+                self.end(event.id, now, out);
+            } else {
+                waiting.push(event)
+            }
+        }
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        let newest = waiting
+            .iter()
+            .filter_map(|e| e.sealed.as_ref())
+            .max_by_key(|s| epoch_of(s.as_slice()).unwrap_or_default());
+        let held = Self::keys(client, newest)?;
+        // Read the foreground reader's atomic snapshot once, without following
+        // or writing its feed from another entry point.
+        let projects = if choices.projects.values().all(Vec::is_empty) {
+            Vec::new()
+        } else {
+            Reader::new(client.clone())
+                .read()
+                .map_err(|_| Error::Invalid("project aliases"))?
+                .projects
+        };
+        let devices = api.devices()?;
+        let removed = load_removals(&removals_path(client.store().folder()), &self.account);
+        let trusted = held.trusted().ok_or(Error::NotSignedIn)?;
+        let mut verified = BTreeMap::new();
+        for mut event in waiting {
+            let id = event.id;
+            let host = event.host;
+            if self.ended.contains_key(&id) {
+                continue;
+            }
+            let valid = *verified.entry(host).or_insert_with(|| {
+                !held.removed().contains(&host)
+                    && !removed.as_ref().is_some_and(|r| r.log.removes(&host))
+                    && devices.devices.iter().any(|d| {
+                        d.id == host
+                            && verify_certificate(
+                                &trusted.aspk,
+                                &self.account,
+                                &host,
+                                &d.certificate,
+                            )
+                            .is_ok()
+                    })
+            });
+            if !valid {
+                self.end(id, now, out);
+                continue;
+            }
+            event.sealed = event
+                .sealed
+                .filter(|s| s.as_slice().len() == NOTIFICATION_ENVELOPE_BYTES);
+            let body = event.sealed.as_ref().and_then(|s| {
+                open_notification(held.epoch_keys()?, &self.account, &id, &host, s.as_slice()).ok()
+            });
+            let now = client.phone_now();
+            let mut expires = event.expires;
+            let take = match body {
+                Some(b) if b.host != host || b.expires <= now => false,
+                Some(b) if b.version == NOTIFICATION_CONTENT_VERSION => {
+                    expires = expires.min(b.expires);
+                    now < expires && choices.takes(&projects, &b)
+                }
+                _ => choices.all(Some(&host)),
+            };
+            if !take {
+                self.end(id, now, out);
+                continue;
+            }
+            if wake == Some(id) && now < event.created.saturating_add(WINDOW) {
+                self.show(id, now, expires, out)
+            }
+            self.events.insert(id, event);
+        }
+        Ok(())
+    }
+
+    fn keys(client: &Client, bytes: Option<&Bytes>) -> Result<account_store::Account, Error> {
+        let mut held = current(client)?;
+        let epoch = bytes.and_then(|s| epoch_of(s.as_slice()).ok());
+        if held
+            .epoch_keys()
+            .is_none_or(|keys| epoch.is_some_and(|e| keys.get(e).is_none()))
+        {
+            keys::take_up(client).map_err(|_| Error::Invalid("notification keys"))?;
+            held = current(client)?;
+        }
+        Ok(held)
+    }
+}
+
+fn current(client: &Client) -> Result<account_store::Account, Error> {
+    keys::held(client).map_err(|error| match error {
+        keys::Error::Removed | keys::Error::NotPaired => Error::NotSignedIn,
+        _ => Error::Invalid("account store"),
+    })
+}
+
+/// Run under the phone's account operation lock through application of the
+/// returned actions. A missing wake means a silent reconciliation.
+pub fn receive(client: &Client, wake: Option<Id>) -> Delivery {
+    let mut out = Delivery::default();
+    let path = client.store().folder().join(FILE);
+    let mut run = || -> Result<(), Error> {
+        let (record, api, device) = client.account_snapshot()?;
+        if record.phone_finish().is_some() || record.device_keys().is_none() {
+            return Err(Error::NotSignedIn);
+        }
+        let mut cache =
+            Cache::load(&path, *record.id(), device).map_err(|_| Error::Invalid("inbox"))?;
+        match cache.refresh(client, &api.asking_once(), wake, &mut out) {
+            Ok(()) => (),
+            Err(Error::NotFound) => {
+                cache.preference = None;
+                cache.events.clear();
+                out.clear = true;
+            }
+            Err(Error::Unreachable(_)) => {
+                out.retry = true;
+                if let Some(id) = wake {
+                    if cache.choices(&record).is_some_and(|c| c.all(None)) {
+                        let now = client.phone_now();
+                        cache.show(id, now, now.saturating_add(WINDOW), &mut out)
+                    }
+                }
+            }
+            Err(e) => return Err(e),
+        }
+        let current = current(client)?;
+        if current.id() != record.id() || current.device() != Some(&device) {
+            return Err(Error::SessionChanged);
+        }
+        cache.save(&path).map_err(|_| Error::Invalid("inbox"))
+    };
+    if let Err(e) = run() {
+        out.show = None;
+        if matches!(
+            e,
+            Error::DeviceRemoved
+                | Error::SignedOut
+                | Error::SignedOutEverywhere
+                | Error::NotSignedIn
+                | Error::Unauthorized
+        ) || matches!(
+            keys::held(client),
+            Err(keys::Error::Removed | keys::Error::NotPaired)
+        ) {
+            out.clear = true;
+            let _ = fs::remove_file(&path);
+            let _ = fs::remove_file(path.with_extension("json.partial"));
+        } else {
+            out.retry = true
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests;

@@ -573,7 +573,7 @@ fn sealed_under(record: &Record) -> u32 {
 }
 
 /// The fields of `body` that hold a value.
-fn values(body: &Body) -> Map<String, Value> {
+pub(crate) fn values(body: &Body) -> Map<String, Value> {
     body.fields
         .iter()
         .filter(|(_, entry)| !entry.value.is_null())

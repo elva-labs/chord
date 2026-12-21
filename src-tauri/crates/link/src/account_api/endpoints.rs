@@ -464,3 +464,19 @@ impl ApiClient<'_> {
         ))
     }
 }
+
+impl ApiClient<'_> {
+    pub fn notification(&self, id: &Id) -> Result<Notification, Error> {
+        self.call(Call::get(format!("notifications/{id}")))
+    }
+    pub fn notifications(
+        &self,
+        after: Option<&Id>,
+    ) -> Result<chord_account_wire::NotificationPage, Error> {
+        self.call(
+            Call::get("notifications".into())
+                .query("after", after)
+                .listing(),
+        )
+    }
+}
