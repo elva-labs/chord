@@ -17,6 +17,19 @@ impl Scan<'_> {
                         self.unknown("-C")
                     }
                 }
+                Some("--git-dir" | "--work-tree" | "--namespace" | "--config-env") => {
+                    self.opaque("alternate Git context");
+                    if let Some(value) = it.next() {
+                        self.path(&child, Read, value);
+                    }
+                }
+                Some(x)
+                    if x.starts_with("--git-dir=")
+                        || x.starts_with("--work-tree=")
+                        || x.starts_with("--config-env=") =>
+                {
+                    self.opaque("alternate Git context")
+                }
                 Some("-c") => {
                     if let Some((key, value)) = it.next().and_then(|v| v.split_once('=')) {
                         if let Some(alias) = key.strip_prefix("alias.") {
@@ -354,7 +367,7 @@ impl Scan<'_> {
             self.unknown(script)
         }
         match script.as_str() {
-            "publish" | "deploy" => self.effect(Publish),
+            "publish" | "unpublish" | "deploy" => self.effect(Publish),
             "install" | "ci" | "add" | "update" | "exec" | "dlx" => self.effect(Network),
             _ => {}
         }

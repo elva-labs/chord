@@ -355,6 +355,28 @@ impl Scan<'_> {
                     rest = &rest[1..];
                     match flag.as_str() {
                         "--" => break,
+                        "-u" | "--unset" => {
+                            if let Some(key) = rest.first() {
+                                child.env.remove(key);
+                                if key == "PATH" {
+                                    self.opaque("changed lookup path")
+                                }
+                                rest = &rest[1..]
+                            } else {
+                                self.unknown(flag)
+                            }
+                        }
+                        "-S" | "--split-string" => {
+                            self.opaque("env split-string semantics");
+                            if let Some(text) = rest.first() {
+                                if let Ok(mut expanded) = shell_words::split(text) {
+                                    expanded.extend_from_slice(&rest[1..]);
+                                    expanded.insert(0, "env".into());
+                                    self.command(&mut child, &expanded, d + 1)
+                                }
+                            }
+                            return;
+                        }
                         "-C" | "--chdir" => {
                             if let Some(dir) = rest.first() {
                                 child.cwd = self.path(&child, Read, dir);
@@ -396,6 +418,20 @@ impl Scan<'_> {
             }
 
             self.command(&mut child, rest, d + 1);
+            return;
+        }
+        if s.shell == Posix
+            && matches!(
+                name,
+                "if" | "then" | "else" | "elif" | "while" | "until" | "do" | "!"
+            )
+        {
+            if name != "!" {
+                self.opaque("conditional shell state")
+            }
+            if !tail.is_empty() {
+                self.command(&mut s.clone(), tail, d + 1)
+            }
             return;
         }
         if self.host.platform == Platform::Windows
@@ -454,6 +490,46 @@ impl Scan<'_> {
                 } else {
                     self.opaque("opaque interpreter");
                     self.effect(Downloaded)
+                }
+            }
+            "exec" | "command" | "time" | "timeout" | "nohup" | "xargs" | "start-process"
+            | "start" => {
+                let mut rest = tail;
+                if matches!(name, "xargs" | "start-process" | "start" | "nohup") {
+                    self.opaque("wrapper input, output or process lookup")
+                }
+                while let Some(flag) = rest
+                    .first()
+                    .filter(|x| x.starts_with('-') || name == "start" && x.starts_with('/'))
+                {
+                    rest = &rest[1..];
+                    match flag.to_ascii_lowercase().as_str() {
+                        "--" => break,
+                        "-p" if name == "time" => {}
+                        "-filepath" if name == "start-process" => {}
+                        "-0" if name == "xargs" => {}
+                        "-n" | "-i" | "-s" | "-k" | "-a" => {
+                            self.opaque("wrapper option");
+                            rest = rest.get(1..).unwrap_or_default()
+                        }
+                        _ => self.opaque("unknown wrapper option"),
+                    }
+                }
+                if name == "timeout"
+                    || name == "start" && rest.first().is_some_and(String::is_empty)
+                {
+                    rest = rest.get(1..).unwrap_or_default()
+                }
+                if name == "start-process"
+                    && rest
+                        .get(1)
+                        .is_some_and(|x| x.eq_ignore_ascii_case("-ArgumentList"))
+                {
+                    let mut words = rest.to_vec();
+                    words.remove(1);
+                    self.command(&mut s.clone(), &words, d + 1)
+                } else {
+                    self.command(&mut s.clone(), rest, d + 1)
                 }
             }
             "sudo" | "doas" | "runas" => {

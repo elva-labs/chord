@@ -381,3 +381,72 @@ fn git_builtin_precedence() {
         );
     }
 }
+
+#[test]
+fn nested_publish_never_reaches_review() {
+    let (_dir, mut h) = fixture();
+    git2::Repository::init(&h.cwd).unwrap();
+    for wrapper in [
+        "command",
+        "exec",
+        "time",
+        "timeout",
+        "nohup",
+        "xargs",
+        "start",
+        "start-process",
+    ] {
+        h.identities.insert(wrapper.into(), "fixture".into());
+    }
+    for (sh, prefix, suffix) in [
+        (Posix, "command ", ""),
+        (Posix, "exec ", ""),
+        (Posix, "time ", ""),
+        (Posix, "timeout 10 ", ""),
+        (Posix, "nohup ", ""),
+        (Posix, "xargs ", ""),
+        (PowerShell, "Start-Process ", ""),
+        (Cmd, "start ", ""),
+        (Posix, "if true; then ", "; fi"),
+        (Posix, "! ", ""),
+        (Posix, "while ", "; do break; done"),
+        (Posix, "env -u X ", ""),
+        (Posix, "env -S '", "'"),
+        (Posix, "find pkg -execdir ", " +"),
+        (Posix, "find pkg -ok ", " +"),
+    ] {
+        let line = |op: &str| format!("{prefix}git {op}{suffix}");
+        let a = check(&h, sh, &line("push"), Ask);
+        assert!(a.effects.iter().any(|e| e.kind == Publish), "{prefix}");
+        assert!(!analyze(&h, Input::Text(sh, &line("status")))
+            .effects
+            .iter()
+            .any(|e| e.kind == Publish));
+    }
+    for opt in ["--git-dir .git", "--work-tree ."] {
+        for op in ["status", "push"] {
+            let a = check(&h, Posix, &format!("git {opt} {op}"), Ask);
+            assert_eq!(a.effects.iter().any(|e| e.kind == Publish), op == "push");
+        }
+    }
+}
+#[test]
+fn risk_precedes_uncertainty() {
+    let (_dir, h) = fixture();
+    for line in [
+        "ssh host",
+        "scp x host:y",
+        "rsync host:x .",
+        "npx test",
+        "bunx test",
+        "npm unpublish",
+        "python3 -c pass",
+        "node -e x",
+        "find . -fprint ../x",
+    ] {
+        check(&h, Posix, &format!("unknown | {line}"), Ask);
+    }
+    check(&h, Posix, "rsync x y", Review);
+    check(&h, Posix, "find . -fprint out", Allow);
+    check(&h, Posix, "node script.js", Review);
+}

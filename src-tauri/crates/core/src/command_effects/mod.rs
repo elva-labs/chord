@@ -132,7 +132,7 @@ impl Analysis {
                     || self
                         .effects
                         .iter()
-                        .any(|e| matches!(e.kind, Network | Execute | Downloaded))
+                        .any(|e| matches!(e.kind, Network | Publish | Execute | Downloaded))
                 {
                     crate::run::hand_over_held(registry, home, token)
                 } else {

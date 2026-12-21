@@ -54,6 +54,33 @@ impl Scan<'_> {
                 }
                 return;
             }
+            "ssh" | "scp" | "sftp" | "ftp" | "telnet" => {
+                self.effect(Network);
+                self.unknown("remote operation");
+                return;
+            }
+            "rsync" if args.iter().any(|a| a.contains(':')) => {
+                self.effect(Network);
+                self.unknown("remote transfer");
+                return;
+            }
+            "npx" | "bunx" => {
+                self.effect(Network);
+                self.effect(Downloaded);
+                return;
+            }
+            "python" | "python3" | "node" | "nodejs"
+                if args.iter().any(|x| {
+                    x.starts_with("-c")
+                        || x.starts_with("-e")
+                        || x.starts_with("--eval")
+                        || x == "-p"
+                }) =>
+            {
+                self.opaque("inline interpreter code");
+                self.path(s, Execute, ".");
+                return;
+            }
             "publish" | "deploy" => {
                 self.effect(Publish);
                 return;
@@ -378,7 +405,20 @@ impl Scan<'_> {
                         self.path(s, Delete, p);
                     }
                 }
-                "-exec" => {
+                "-fprint" | "-fprint0" | "-fls" | "-fprintf" => {
+                    if let Some(path) = it.next() {
+                        self.path(s, Write, path);
+                    } else {
+                        self.opaque("missing output")
+                    }
+                    if a == "-fprintf" {
+                        it.next();
+                    }
+                }
+                "-exec" | "-execdir" | "-ok" | "-okdir" => {
+                    if a != "-exec" {
+                        self.opaque("interactive or per-directory execution")
+                    }
                     let mut nested = vec![];
                     let mut end = false;
                     for arg in it.by_ref() {
