@@ -268,14 +268,28 @@ impl Scan<'_> {
         let mut child = s.clone();
         let mut it = args.iter();
         let mut operation = "";
+        let mut offline = false;
+        let mut dry_run = false;
+        let mut manifest = None;
+        let mut uncertain_options = false;
         if name == "cargo" {
             if it.as_slice().first().is_some_and(|x| x.starts_with('+')) {
                 it.next();
             }
             while let Some(x) = it.next() {
                 match x.as_str() {
-                    "--locked" | "--frozen" | "--offline" | "--verbose" | "-v" | "-vv" | "-q"
-                    | "--quiet" => {}
+                    "--version" | "-V" | "--list" | "--help" | "-h" | "help" => {
+                        for word in it {
+                            if word.starts_with('-') && !matches!(word.as_str(), "-v" | "--verbose")
+                            {
+                                self.unknown(word)
+                            }
+                        }
+                        self.path(s, Read, ".");
+                        return;
+                    }
+                    "--offline" | "--frozen" => offline = true,
+                    "--locked" | "--verbose" | "-v" | "-vv" | "-q" | "--quiet" => {}
                     "--color" => {
                         if it.next().is_none_or(|value| {
                             !matches!(value.as_str(), "always" | "never" | "auto")
@@ -296,7 +310,8 @@ impl Scan<'_> {
                 }
             }
             match operation {
-                "publish" | "yank" | "owner" => self.effect(Publish),
+                "publish" | "add" => {}
+                "yank" | "owner" => self.effect(Publish),
                 "fetch" | "install" | "login" => self.effect(Network),
                 "test" | "build" | "check" | "clippy" | "fmt" | "bench" | "run" => {}
                 _ => self.unknown("cargo subcommand"),
@@ -306,6 +321,12 @@ impl Scan<'_> {
         let mut goals = vec![];
         while let Some(x) = it.next() {
             match (name, x.as_str()) {
+                ("cargo", "--allow-dirty" | "--no-verify")
+                    if !forwarded && operation == "publish" => {}
+                ("cargo", "--dry-run") if !forwarded && operation == "publish" => dry_run = true,
+                ("cargo", "--offline" | "--frozen") if !forwarded => offline = true,
+                ("cargo", _)
+                    if operation == "add" && !x.starts_with('-') && !x.contains(['/', '\\']) => {}
                 ("cargo", "--check") if operation == "fmt" => {}
                 ("cargo", "--") => forwarded = true,
                 ("cargo", "-D" | "-W" | "-A") if forwarded && operation == "clippy" => {
@@ -329,7 +350,7 @@ impl Scan<'_> {
                     self.path(s, Write, &x[13..]);
                 }
                 ("cargo", _) if !forwarded && x.starts_with("--manifest-path=") => {
-                    self.path(s, Read, &x[16..]);
+                    manifest = Some(self.path(s, Read, &x[16..]));
                 }
                 ("cargo", "--nocapture" | "--show-output") if forwarded => {}
                 ("cargo", "-p" | "--package") if !forwarded => {
@@ -339,7 +360,11 @@ impl Scan<'_> {
                 }
                 ("cargo", "--manifest-path" | "--target-dir") => {
                     if let Some(p) = it.next() {
-                        self.path(s, if x == "--target-dir" { Write } else { Read }, p);
+                        if x == "--target-dir" {
+                            self.path(s, Write, p);
+                        } else {
+                            manifest = Some(self.path(s, Read, p));
+                        }
                     } else {
                         self.unknown(x)
                     }
@@ -359,12 +384,33 @@ impl Scan<'_> {
                 ("make", "-s" | "-j") => {}
                 ("make", _) if !x.starts_with('-') && !x.contains('=') => goals.push(x.as_str()),
                 _ => {
+                    uncertain_options = true;
                     self.unknown(x);
                     if x.contains('/') {
                         self.path(s, Read, x.split_once('=').map_or(x.as_str(), |v| v.1));
                     }
                 }
             }
+        }
+        if operation == "publish" && (!dry_run || uncertain_options) {
+            self.effect(Publish)
+        }
+        if operation == "add" {
+            if !offline || uncertain_options {
+                self.effect(Network)
+            }
+            let file = manifest.unwrap_or_else(|| {
+                s.cwd
+                    .ancestors()
+                    .map(|p| p.join("Cargo.toml"))
+                    .find(|p| p.is_file())
+                    .unwrap_or_else(|| s.cwd.join("Cargo.toml"))
+            });
+            self.path(s, Write, &file);
+            if let Some(dir) = file.parent() {
+                self.path(s, Write, dir.join("Cargo.lock"));
+            }
+            return;
         }
         self.path(&child, Execute, ".");
         self.path(&child, Write, if name == "cargo" { "target" } else { "." });

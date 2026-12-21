@@ -300,6 +300,7 @@ impl Scan<'_> {
         let stash =
             op == "stash" && !matches!(rest.first().map(String::as_str), Some("list" | "show"));
         let file_op = matches!(op, "mv" | "rm" | "restore");
+        let mut cached = false;
         let mut include_untracked = false;
         let mut branch_write = false;
         if checkout
@@ -349,7 +350,8 @@ impl Scan<'_> {
                     ("stash", "-u" | "--include-untracked") => include_untracked = true,
                     ("rm" | "mv", "-f" | "--force")
                     | ("restore", "--staged" | "--worktree" | "-S" | "-W") => {}
-                    ("rm", "-r") => self.effect(Bulk),
+                    ("rm", "--cached") => cached = true,
+                    ("rm", "-r") => {}
                     ("checkout", "-b") | ("switch", "-c") => branch_write = true,
                     ("branch", "--list" | "-a" | "-r" | "--show-current" | "-v" | "-vv") => {}
                     (
@@ -445,7 +447,13 @@ impl Scan<'_> {
             if specs.is_empty() || op == "mv" && specs.len() < 2 {
                 self.opaque("missing Git file operand")
             }
+            if op == "rm" && !cached && rest.iter().any(|a| a == "-r") {
+                self.effect(Bulk)
+            }
             for (i, p) in specs.iter().enumerate() {
+                if cached {
+                    continue;
+                }
                 let kind = match op {
                     "mv" if i + 1 == specs.len() => MoveTo,
                     "mv" => MoveFrom,
@@ -654,7 +662,10 @@ impl Scan<'_> {
                 self.unknown(flag)
             }
         }
-        it.next_if(|x| matches!(x.as_str(), "run" | "run-script"));
+        let npm_dry = name == "npm" && it.next_if(|x| x.as_str() == "--dry-run").is_some();
+        let explicit_script = it
+            .next_if(|x| matches!(x.as_str(), "run" | "run-script"))
+            .is_some();
         let Some(script) = it.next() else {
             self.unknown(name);
             return;
@@ -662,7 +673,22 @@ impl Scan<'_> {
         if script.starts_with('-') {
             self.unknown(script)
         }
+        let npm_publish = name == "npm" && script == "publish" && !explicit_script;
+        let mut dry_run = npm_dry;
+        let mut options = true;
+        for x in it.clone() {
+            if x == "--" {
+                options = false
+            }
+            if options && x == "--dry-run" {
+                dry_run = true
+            }
+            if options && matches!(x.as_str(), "--no-dry-run" | "--dry-run=false") {
+                dry_run = false
+            }
+        }
         match script.as_str() {
+            "publish" if npm_publish && dry_run => {}
             "login" | "token" => {
                 self.effect(Network);
                 self.effect(Secret)
@@ -673,6 +699,9 @@ impl Scan<'_> {
             _ => {}
         }
         for x in it {
+            if npm_publish && x == "--dry-run" {
+                continue;
+            }
             if !matches!(x.as_str(), "--" | "--watch=false" | "--runInBand") {
                 self.unknown(x);
                 if x.contains('/') {
@@ -754,10 +783,28 @@ impl Scan<'_> {
         if root.join(".yarnrc.yml").exists() {
             self.opaque("Yarn execution configuration")
         }
-        for prefix in ["pre", "", "post"] {
-            if let Some(body) = pkg["scripts"][format!("{prefix}{script}")].as_str() {
+        let steps = if npm_publish {
+            [
+                "prepublishOnly",
+                "prepack",
+                "prepare",
+                "postpack",
+                "publish",
+                "postpublish",
+            ]
+            .map(str::to_owned)
+            .to_vec()
+        } else {
+            vec![
+                format!("pre{script}"),
+                script.clone(),
+                format!("post{script}"),
+            ]
+        };
+        for step in steps {
+            if let Some(body) = pkg["scripts"][&step].as_str() {
                 self.text(&mut child.clone(), body, d + 1)
-            } else if prefix.is_empty() {
+            } else if !npm_publish && &step == script {
                 self.unknown("unknown script")
             }
         }

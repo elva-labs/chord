@@ -1157,3 +1157,73 @@ fn listing_and_filtered_search_do_not_read_secret_contents() {
     check(&h, Posix, "head -5 pkg/code.rs", Allow);
     check(&h, Posix, "head -5 pkg/.env", Ask);
 }
+
+#[test]
+fn cached_removal_writes_only_the_index() {
+    let (_dir, h) = fixture();
+    git2::Repository::init(&h.cwd).unwrap();
+    let a = check(&h, Posix, "git rm --cached file", Allow);
+    assert!(!a.effects.iter().any(|e| e.kind == Delete));
+    assert!(a
+        .effects
+        .iter()
+        .any(|e| e.kind == Write && e.target.as_ref().unwrap().resolved.ends_with("index")));
+    assert!(check(&h, Posix, "git rm file", Allow)
+        .effects
+        .iter()
+        .any(|e| e.kind == Delete));
+    check(&h, Posix, "git rm --cached ../outside", Ask);
+}
+#[test]
+fn cargo_queries_and_manifest_changes() {
+    let (_dir, h) = fixture();
+    for line in [
+        "cargo --version",
+        "cargo -V",
+        "cargo --list",
+        "cargo help",
+        "cargo help test",
+    ] {
+        let a = check(&h, Posix, line, Allow);
+        assert_eq!(a.decide(Mode::Plan, false, false, None).verdict, Allow);
+    }
+    for (line, want) in [
+        ("cargo add serde", Ask),
+        ("cargo add serde --offline", Allow),
+        ("cargo --offline add serde", Allow),
+    ] {
+        let a = check(&h, Posix, line, want);
+        assert!(a.effects.iter().any(
+            |e| e.kind == Write && e.target.as_ref().unwrap().resolved.ends_with("Cargo.toml")
+        ));
+        assert_eq!(
+            a.effects.iter().any(|e| e.kind == Network),
+            !line.contains("offline")
+        );
+    }
+    check(
+        &h,
+        Posix,
+        "cargo add serde --offline --manifest-path ../Cargo.toml",
+        Ask,
+    );
+}
+#[test]
+fn publish_dry_runs_still_check_scripts() {
+    let (_dir, h) = fixture();
+    let file = h.cwd.join("package.json");
+    fs::write(&file, "{}").unwrap();
+    for tool in ["cargo", "npm"] {
+        let live = format!("{tool} publish");
+        assert!(check(&h, Posix, &live, Ask)
+            .effects
+            .iter()
+            .any(|e| e.kind == Publish));
+        let a = check(&h, Posix, &format!("{live} --dry-run"), Allow);
+        assert!(!a.effects.iter().any(|e| e.kind == Publish));
+        check(&h, Posix, &format!("{live} -- --dry-run"), Ask);
+    }
+    fs::write(&file, r#"{"scripts":{"prepack":"curl x"}}"#).unwrap();
+    let a = check(&h, Posix, "npm publish --dry-run", Ask);
+    assert!(a.effects.iter().any(|e| e.kind == Network));
+}
