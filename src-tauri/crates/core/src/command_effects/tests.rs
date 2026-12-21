@@ -1436,3 +1436,61 @@ fn shell_syntax_requires_a_literal_command_position() {
     check(&h, Posix, "OUT='pkg'; echo x > $OUT/file", Allow);
     check(&h, Posix, "unknown-tool .", Review);
 }
+
+#[test]
+fn cdpath_checks_the_first_component_before_normalization() {
+    let (_dir, mut h) = fixture();
+    for dir in [".github", "...", "src/deep"] {
+        fs::create_dir_all(h.cwd.join(dir)).unwrap();
+    }
+    for (prefix, inherited) in [
+        ("CDPATH=/tmp/h; ", None),
+        ("CDPATH=..; ", None),
+        ("export CDPATH=.:..; ", None),
+        ("CDPATH=$UNKNOWN; ", None),
+        ("", Some("..")),
+        ("", Some("/tmp/h")),
+    ] {
+        h.environment.clear();
+        if let Some(paths) = inherited {
+            h.environment.insert("CDPATH".into(), paths.into());
+        }
+        for body in [
+            "cd .github && echo x > ci.yml",
+            "cd .github/../src; rm -rf deep",
+            "cd ...; echo x > a",
+        ] {
+            let line = format!("{prefix}{body}");
+            let a = check(&h, Posix, &line, Ask);
+            assert_eq!(
+                a.decide(Mode::AllowInProject, false, true, None).verdict,
+                Ask,
+                "{line}"
+            );
+        }
+    }
+    for line in [
+        "cd .",
+        "cd ./.github && echo x > ci.yml",
+        "cd pkg/..",
+        "cd ./pkg; cd ../.github",
+        "cd ./pkg; cd ..",
+        "CDPATH=:.; cd .github",
+    ] {
+        check(
+            &h,
+            Posix,
+            line,
+            if line == "cd pkg/.." { Ask } else { Allow },
+        );
+    }
+    #[cfg(unix)]
+    check(
+        &h,
+        Posix,
+        &format!("cd '{}'", h.cwd.join(".github").display()),
+        Allow,
+    );
+    h.environment.clear();
+    check(&h, Posix, "cd .github && echo x > ci.yml", Allow);
+}

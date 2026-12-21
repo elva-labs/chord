@@ -404,10 +404,7 @@ impl Scan<'_> {
             {
                 self.opaque("environment override")
             }
-            if key.is_empty()
-                || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                || key.eq_ignore_ascii_case("CDPATH")
-            {
+            if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
                 self.opaque("unsupported environment assignment")
             }
             s.assignments += 1;
@@ -593,9 +590,13 @@ impl Scan<'_> {
                 self.glob_setting(s, name, tail)
             }
             "cd" | "set-location" | "chdir" if tail.len() == 1 => {
-                if s.env.contains_key("CDPATH")
-                    && !Path::new(&tail[0]).is_absolute()
-                    && !tail[0].starts_with('.')
+                // POSIX tests the first component before normalizing the path.
+                // A hidden name still participates in directory search.
+                if s.shell == Posix
+                    && !matches!(tail[0].split('/').next(), Some("" | "." | ".."))
+                    && s.env
+                        .get("CDPATH")
+                        .is_some_and(|paths| paths.split(':').any(|p| !matches!(p, "" | ".")))
                 {
                     self.opaque("CDPATH lookup")
                 }
