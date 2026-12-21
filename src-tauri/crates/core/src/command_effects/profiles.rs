@@ -264,6 +264,71 @@ impl Scan<'_> {
             }
         }
     }
+    fn cargo_settings(&mut self, s: &State) {
+        let home = s.env.get("CARGO_HOME").map(PathBuf::from).or_else(|| {
+            s.env
+                .get("HOME")
+                .or_else(|| s.env.get("USERPROFILE"))
+                .map(|h| Path::new(h).join(".cargo"))
+        });
+        for dir in s.cwd.ancestors().map(|p| p.join(".cargo")).chain(home) {
+            for file in ["config", "config.toml"] {
+                // Cargo configuration can select wrappers, runners and
+                // external subcommands, including through included files.
+                if self.body(&s.cwd.join(&dir).join(file)).is_some() {
+                    self.opaque("Cargo execution configuration");
+                }
+            }
+        }
+        for dir in s.cwd.ancestors() {
+            for file in ["rust-toolchain", "rust-toolchain.toml"] {
+                let config = dir.join(file);
+                let Some(body) = self.body(&config) else {
+                    continue;
+                };
+                self.path(s, Read, &config);
+                let Ok(doc) = body.parse::<toml_edit::DocumentMut>() else {
+                    if file != "rust-toolchain"
+                        || body.trim().is_empty()
+                        || !body
+                            .trim()
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                    {
+                        self.opaque("invalid rustup toolchain");
+                    }
+                    continue;
+                };
+                let Some(toolchain) = doc.get("toolchain").and_then(|v| v.as_table_like()) else {
+                    self.opaque("unknown rustup toolchain");
+                    continue;
+                };
+                if let Some(value) = toolchain.get("path") {
+                    let Some(path) = value.as_str() else {
+                        self.opaque("invalid rustup path");
+                        continue;
+                    };
+                    if !Path::new(path).is_absolute() && self.host.platform != Platform::Windows {
+                        self.opaque("relative rustup path");
+                    }
+                    let root = self.path(s, Execute, path);
+                    let bin = if self.host.platform == Platform::Windows {
+                        "bin/cargo.exe"
+                    } else {
+                        "bin/cargo"
+                    };
+                    let cargo = self.path(s, Execute, Path::new(path).join(bin));
+                    if !self
+                        .roots
+                        .iter()
+                        .any(|r| root.starts_with(r) && cargo.starts_with(r))
+                    {
+                        self.opaque("external rustup toolchain");
+                    }
+                }
+            }
+        }
+    }
     fn build(&mut self, s: &State, name: &str, args: &[String], d: usize) {
         let mut child = s.clone();
         let mut it = args.iter();
@@ -273,6 +338,8 @@ impl Scan<'_> {
         let mut manifest = None;
         let mut uncertain_options = false;
         if name == "cargo" {
+            self.path(s, Execute, ".");
+            self.cargo_settings(s);
             if it.as_slice().first().is_some_and(|x| x.starts_with('+')) {
                 it.next();
             }
@@ -285,7 +352,6 @@ impl Scan<'_> {
                                 self.unknown(word)
                             }
                         }
-                        self.path(s, Read, ".");
                         return;
                     }
                     "--offline" | "--frozen" => offline = true,
@@ -392,6 +458,9 @@ impl Scan<'_> {
                 ("make", "-s" | "-j") => {}
                 ("make", _) if !x.starts_with('-') && !x.contains('=') => goals.push(x.as_str()),
                 _ => {
+                    if name == "make" {
+                        self.opaque("make option or variable override");
+                    }
                     uncertain_options = true;
                     self.unknown(x);
                     if x.contains('/') {
@@ -420,9 +489,17 @@ impl Scan<'_> {
             }
             return;
         }
-        self.path(&child, Execute, ".");
-        self.path(&child, Write, if name == "cargo" { "target" } else { "." });
-        if name == "make" {
+        if name == "cargo" {
+            self.path(&child, Write, "target");
+        } else {
+            self.path(&child, Execute, ".");
+            self.path(&child, Write, ".");
+            if ["MAKEFILES", "MAKEFLAGS", "GNUMAKEFLAGS", "MFLAGS"]
+                .iter()
+                .any(|key| s.env.contains_key(*key))
+            {
+                self.opaque("inherited make configuration");
+            }
             let Some(body) = ["GNUmakefile", "makefile", "Makefile"]
                 .iter()
                 .find_map(|p| self.body(&child.cwd.join(p)))
@@ -430,13 +507,22 @@ impl Scan<'_> {
                 self.opaque("missing makefile");
                 return;
             };
+            // Only independent, literal, single-target rules are modeled.
+            let literal = |word: &str| {
+                !word.is_empty()
+                    && !word.starts_with('.')
+                    && word
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_-./".contains(&b))
+            };
+            let mut seen = std::collections::BTreeSet::new();
             let mut active = false;
-            let mut found = false;
-            for l in body.lines() {
-                if l.contains('$') {
-                    self.opaque("make expansion")
+            for line in body.lines() {
+                if line.contains('$') || line.ends_with('\\') || line.contains('\0') {
+                    self.opaque("make expansion or continuation");
+                    return;
                 }
-                if let Some(recipe) = l.strip_prefix('\t') {
+                if let Some(recipe) = line.strip_prefix('\t') {
                     if active {
                         child.shell = Shell::Posix;
                         child.globs = None;
@@ -444,31 +530,37 @@ impl Scan<'_> {
                             &mut child.clone(),
                             recipe.trim_start_matches(['@', '-', '+']),
                             d + 1,
-                        )
+                        );
+                    } else if seen.is_empty() {
+                        self.opaque("unattached make recipe");
                     }
-                } else if let Some((goal, deps)) = l.split_once(':') {
-                    if goal.split_whitespace().any(|g| g == ".ONESHELL") {
-                        self.opaque("shared make recipe shell")
-                    }
-                    if goal.trim() == ".PHONY" {
-                        active = false;
-                        continue;
-                    }
-                    active = if goals.is_empty() {
-                        !found
-                    } else {
-                        goals.contains(&goal)
-                    };
-                    found |= active;
-                    if active && !deps.trim().is_empty() {
-                        self.opaque("make dependency graph")
-                    }
-                } else if !l.is_empty() && !l.starts_with('#') {
-                    self.opaque("make directive")
+                    continue;
                 }
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let Some((goal, deps)) = line.split_once(':') else {
+                    self.opaque("make directive");
+                    return;
+                };
+                let goal = goal.trim();
+                if goal == ".PHONY" && deps.split_ascii_whitespace().all(literal) {
+                    active = false;
+                    continue;
+                }
+                if !literal(goal) || !deps.trim().is_empty() || !seen.insert(goal) {
+                    self.opaque("unsupported make rule");
+                    return;
+                }
+                active = if goals.is_empty() {
+                    seen.len() == 1
+                } else {
+                    goals.contains(&goal)
+                };
             }
-            if !found {
-                self.unknown("make target")
+            if seen.is_empty() || goals.iter().any(|g| !seen.contains(g)) {
+                self.opaque("missing make target")
             }
         }
     }

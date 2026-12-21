@@ -518,6 +518,11 @@ impl Scan<'_> {
         let lower = program.to_ascii_lowercase();
         let name = if self.host.platform == Platform::Windows || s.shell != Posix {
             lower.strip_suffix(".exe").unwrap_or(&lower)
+        } else if self.host.platform == Platform::Bsd && program != &lower {
+            // The volume may fold external names, but aliases and builtins
+            // still use exact spelling. A folded identity alone proves neither.
+            self.opaque("case-dependent command lookup");
+            &lower
         } else {
             program
         };

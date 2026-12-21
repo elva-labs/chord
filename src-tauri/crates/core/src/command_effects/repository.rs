@@ -780,8 +780,25 @@ impl Scan<'_> {
                 }
             }
         }
-        if root.join(".yarnrc.yml").exists() {
-            self.opaque("Yarn execution configuration")
+        // Package managers can replace their executable or load plugins
+        // before selecting a package script.
+        let settings: &[&str] = match name {
+            "yarn" => &[".yarnrc.yml", ".yarnrc"],
+            "pnpm" => &[".pnpmfile.cjs", ".pnpmfile.mjs", "pnpm-workspace.yaml"],
+            "bun" => &["bunfig.toml", ".bunfig.toml"],
+            _ => &[],
+        };
+        for dir in s
+            .cwd
+            .ancestors()
+            .chain(root.ancestors())
+            .chain(home.map(Path::new))
+        {
+            for file in settings {
+                if self.body(&dir.join(file)).is_some() {
+                    self.opaque("package manager execution configuration")
+                }
+            }
         }
         let steps = if npm_publish {
             [

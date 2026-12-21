@@ -1185,11 +1185,14 @@ fn cargo_queries_and_manifest_changes() {
         "cargo --version",
         "cargo -V",
         "cargo --list",
+        "cargo --help",
+        "cargo -h",
         "cargo help",
         "cargo help test",
     ] {
         let a = check(&h, Posix, line, Allow);
-        assert_eq!(a.decide(Mode::Plan, false, false, None).verdict, Allow);
+        assert!(a.effects.iter().any(|e| e.kind == Execute));
+        assert_eq!(a.decide(Mode::Plan, false, false, None).verdict, Refuse);
     }
     for (line, want) in [
         ("cargo add serde", Ask),
@@ -1726,4 +1729,145 @@ fn shell_only_assignments_stay_local() {
     }
     h.environment.insert("x".into(), "inherited".into());
     check(&h, Posix, "x=1; echo $x", Ask);
+}
+
+fn requires_approval(h: &Host, line: &str) -> Analysis {
+    let a = check(h, Posix, line, Ask);
+    for mode in [Mode::AskFirst, Mode::AcceptEdits, Mode::AllowInProject] {
+        assert_eq!(
+            a.decide(mode, false, true, None).verdict,
+            Ask,
+            "{line}: {a:?}"
+        );
+    }
+    assert_eq!(a.decide(Mode::Plan, false, true, None).verdict, Refuse);
+    a
+}
+
+#[test]
+fn folded_external_commands_cannot_fall_back_to_review() {
+    let (_dir, mut h) = fixture();
+    h.platform = Platform::Bsd;
+    for line in [
+        "GIT push --force origin main",
+        "Git push origin main",
+        "Rm -rf ..",
+        "CARGO publish",
+        "CuRl example.org",
+        "ENV GIT push origin main",
+    ] {
+        let a = requires_approval(&h, line);
+        assert!(!a.ambiguous.is_empty());
+    }
+    check(&h, Posix, "cargo test", Allow);
+    h.platform = Platform::Windows;
+    assert!(check(&h, Posix, "CARGO.EXE publish", Ask)
+        .effects
+        .iter()
+        .any(|e| e.kind == Publish));
+}
+
+#[test]
+fn cargo_inspects_ancestor_toolchain_and_execution_config() {
+    let (_dir, mut h) = fixture();
+    let root = h.cwd.clone();
+    h.cwd.push("pkg");
+    let outside = Scratch::new("other-toolchain");
+    for name in ["rust-toolchain.toml", "rust-toolchain"] {
+        let file = root.join(name);
+        for dir in [root.as_path(), outside.path()] {
+            fs::write(&file, format!("[toolchain]\npath = '{}'\n", dir.display())).unwrap();
+            for line in [
+                "cargo --version",
+                "cargo -V",
+                "cargo --list",
+                "cargo --help",
+                "cargo -h",
+                "cargo help test",
+                "cargo build",
+                "cargo add --offline serde",
+            ] {
+                if dir == root {
+                    check(&h, Posix, line, Allow);
+                } else {
+                    assert!(!requires_approval(&h, line).ambiguous.is_empty());
+                }
+            }
+        }
+        fs::remove_file(file).unwrap();
+    }
+    fs::write(root.join("rust-toolchain"), "stable\n").unwrap();
+    check(&h, Posix, "cargo test", Allow);
+    fs::create_dir(root.join(".cargo")).unwrap();
+    fs::write(
+        root.join(".cargo/config.toml"),
+        "[build]\nrustc-wrapper = '/outside/tool'",
+    )
+    .unwrap();
+    requires_approval(&h, "cargo test");
+}
+
+#[test]
+fn make_requires_independent_literal_rules() {
+    let (_dir, h) = fixture();
+    for extra in [
+        ".DEFAULT_GOAL := ship",
+        "X := value",
+        "X ::= value",
+        "X ?= value",
+        "X += value",
+        "all:",
+        "include extra",
+        "-include extra",
+        "other::",
+        "%.o:",
+        "other: ship",
+        "other: ; echo bad",
+        "a b:",
+        ".ONESHELL:",
+        "override X = value",
+    ] {
+        fs::write(
+            h.cwd.join("Makefile"),
+            format!("all:\n\techo ok\nship:\n\tcurl x\n{extra}\n"),
+        )
+        .unwrap();
+        for line in ["make", "make all"] {
+            assert!(!requires_approval(&h, line).ambiguous.is_empty(), "{extra}");
+        }
+    }
+    fs::write(
+        h.cwd.join("Makefile"),
+        ".PHONY: all ship\nall:\n\techo ok\nship:\n\tcurl x\n",
+    )
+    .unwrap();
+    check(&h, Posix, "make", Allow);
+    check(&h, Posix, "make all ship", Ask);
+    for line in ["make all missing", "make SHELL=other", "make -f other all"] {
+        requires_approval(&h, line);
+    }
+}
+
+#[test]
+fn package_manager_settings_above_script_root() {
+    let (_dir, mut h) = fixture();
+    let root = h.cwd.clone();
+    h.cwd.push("pkg");
+    fs::write(
+        h.cwd.join("package.json"),
+        r#"{"scripts":{"test":"echo ok"}}"#,
+    )
+    .unwrap();
+    for (manager, file) in [
+        ("yarn", ".yarnrc"),
+        ("yarn", ".yarnrc.yml"),
+        ("pnpm", ".pnpmfile.cjs"),
+        ("bun", "bunfig.toml"),
+    ] {
+        let line = format!("{manager} run test");
+        check(&h, Posix, &line, Allow);
+        fs::write(root.join(file), "unmodeled").unwrap();
+        requires_approval(&h, &line);
+        fs::remove_file(root.join(file)).unwrap();
+    }
 }
