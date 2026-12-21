@@ -649,6 +649,8 @@ impl Scan<'_> {
         let mut specs = vec![];
         let mut options = true;
         let mut all = false;
+        let mut update_only = false;
+        let mut force_add = false;
         let mut editor = commit;
         let mut it = rest.iter();
         while let Some(x) = it.next() {
@@ -690,7 +692,13 @@ impl Scan<'_> {
                         }
                     }
 
-                    ("commit", "-a" | "--all") | ("add", "--all" | "-A" | "-u" | "--update") => {
+                    ("add", "-u" | "--update") => {
+                        update_only = true;
+                        all = true;
+                    }
+                    ("add", "-f" | "--force") => force_add = true,
+                    ("commit", "-a" | "--all") | ("add", "--all" | "-A") => {
+                        update_only = false;
                         all = true
                     }
                     ("commit", "-m" | "--message" | "-am") => {
@@ -711,7 +719,6 @@ impl Scan<'_> {
                     ("commit", "--no-edit") => editor = false,
                     ("commit", "--edit" | "-e") => self.opaque("explicit commit editor"),
                     ("commit", "-S" | "--gpg-sign" | "--amend" | "--no-verify")
-                    | ("add", "-f" | "--force")
                     | ("push", "--force" | "-u" | "--tags")
                     | ("status", "--short" | "-s" | "--porcelain")
                     | ("diff", "--cached" | "--stat" | "--staged") => {}
@@ -848,7 +855,12 @@ impl Scan<'_> {
         }
         if add || commit || stash || checkout {
             let mut opts = StatusOptions::new();
+            // libgit2 can classify an unregistered embedded repository
+            // as ignored. Git add can stage that directory as a gitlink.
+            let stages_new = add && !update_only;
             opts.include_untracked(add || include_untracked)
+                .include_ignored(stages_new)
+                .recurse_ignored_dirs(force_add)
                 .recurse_untracked_dirs(true)
                 .exclude_submodules(true);
             if let Ok(status) = repo.statuses(Some(&mut opts)) {
@@ -861,6 +873,15 @@ impl Scan<'_> {
                         continue;
                     };
                     let p = root.join(p);
+                    if stages_new
+                        && p.is_dir()
+                        && !matches!(fs::symlink_metadata(p.join(".git")), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+                    {
+                        self.opaque("git add may stage an embedded repository");
+                    }
+                    if entry.status().contains(Status::IGNORED) && !force_add {
+                        continue;
+                    }
                     let staged = entry.status().intersects(
                         Status::INDEX_NEW
                             | Status::INDEX_MODIFIED

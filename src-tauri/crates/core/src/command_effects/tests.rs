@@ -2581,3 +2581,37 @@ fn historical_submodule_diffs_require_approval_without_index_gitlinks() {
     }
     check(&h, Posix, "git log -p", Allow);
 }
+
+#[test]
+fn add_can_create_a_gitlink_before_the_next_command() {
+    let (_dir, h) = fixture();
+    git2::Repository::init(&h.cwd).unwrap();
+    fs::write(h.cwd.join("file"), "x").unwrap();
+    check(&h, Posix, "git add -A && git commit -m x", Allow);
+    let embedded = git2::Repository::init(h.cwd.join("pkg/sub")).unwrap();
+    let sig = git2::Signature::now("Fixture", "test@example.org").unwrap();
+    let tree = embedded
+        .find_tree(embedded.index().unwrap().write_tree().unwrap())
+        .unwrap();
+    embedded
+        .commit(Some("HEAD"), &sig, &sig, "base", &tree, &[])
+        .unwrap();
+    for line in [
+        "git add -A; git status",
+        "git add --all && git commit -m x",
+        "git add pkg/sub && git diff --cached",
+        "git add .",
+        "git add -f pkg",
+    ] {
+        let a = requires_approval(&h, line);
+        assert!(
+            a.ambiguous
+                .iter()
+                .any(|reason| reason.contains("embedded repository")),
+            "{line}: {a:?}"
+        );
+    }
+    for line in ["git add -u", "git add --update", "git status"] {
+        check(&h, Posix, line, Allow);
+    }
+}
