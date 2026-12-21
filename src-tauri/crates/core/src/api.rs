@@ -2769,11 +2769,14 @@ impl Core {
             .session
             .as_deref()
             .and_then(|session| self.held_at(&run, session));
-        let explicit = policy
-            .filter(|choice| run.session.is_none() && choice.parent_standing.is_none())
-            .and_then(|choice| choice.selected);
+        let explicit = policy.filter(|choice| {
+            run.session.is_none() && run.starter.is_none() && choice.selected.is_some()
+        });
         let started = self.start_run(run, at)?;
-        if let Some(selected) = explicit {
+        if let Some(selected) = explicit.and_then(|choice| {
+            let started_run = self.run(&started.id).ok()?;
+            choice.resolve(None, started_run.reads_only).preference()
+        }) {
             if let Err(reason) = self
                 .settings()
                 .and_then(|store| store.remember_policy(agent, selected))
@@ -3172,12 +3175,26 @@ impl Core {
         let protocol = adapter
             .integrated()
             .ok_or_else(|| format!("{agent} cannot run as an integrated session"))?;
+        if let Some(starter) = run.starter.as_deref() {
+            crate::integrated::bound_child(
+                &self.integrated,
+                starter,
+                &mut run.policy,
+                |id, mode| {
+                    let parent = self.run(id).ok()?;
+                    Some(
+                        registry
+                            .adapter_for(&parent.agent)?
+                            .describe()
+                            .mode(mode)?
+                            .standing,
+                    )
+                },
+            )?;
+        }
         if let Some(choice) = run.policy {
             if adapter.describe().conversation_policies.is_none() || mode.is_some() {
                 return Err("this start does not support a conversation policy".into());
-            }
-            if run.starter.is_some() && choice.parent_standing.is_none() {
-                return Err("a child conversation needs its parent's standing".into());
             }
             run.reads_only |= self.starts_reading_only(None, token);
             let preference = self
@@ -4201,15 +4218,32 @@ impl Core {
             if mode.is_some() {
                 return Err("a policy cannot set a native mode".into());
             }
-            let run = self.run(id)?;
             crate::integrated::control(
                 &self.integrated,
                 id,
                 &crate::integrated::Control::SetPolicy(policy),
             )?;
-            self.settings()?.remember_policy(&run.agent, policy)?;
         }
-        crate::integrated::configure(&self.integrated, id, model, mode, effort, reads_only, agent)
+        let current = crate::integrated::configure(
+            &self.integrated,
+            id,
+            model,
+            mode,
+            effort,
+            reads_only,
+            agent,
+        )?;
+        if let Some(selected) = current
+            .policy
+            .and_then(|state| state.preference())
+            .filter(|effective| Some(*effective) == policy)
+        {
+            let run = self.run(id)?;
+            if run.starter.is_none() {
+                self.settings()?.remember_policy(&run.agent, selected)?;
+            }
+        }
+        Ok(current)
     }
 
     /// What a window that comes to an integrated session late reads to

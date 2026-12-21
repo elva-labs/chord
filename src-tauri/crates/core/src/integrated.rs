@@ -5165,6 +5165,49 @@ pub struct Standing {
     pub at_work: bool,
 }
 
+/// A starter is named by its conversation id. A client may supply a
+/// tighter saved limit on resume, but cannot raise the live parent's bound.
+pub(crate) fn bound_child(
+    sessions: &Sessions,
+    starter: &str,
+    child: &mut Option<crate::conversation_policy::Selection>,
+    native: impl Fn(&str, &str) -> Option<u8>,
+) -> Result<(), String> {
+    let mut matched = false;
+    for session in standings(sessions)
+        .into_iter()
+        .filter(|s| s.conversation.as_deref() == Some(starter) || s.id == starter)
+    {
+        let live = sessions.get(&session.id)?;
+        let machine = live.machine.lock().expect("machine lock");
+        let settings = &machine.tracker.settings;
+        let limit = match settings.policy {
+            Some(parent) => {
+                if machine.driver.awaiting_hold() {
+                    return Err("the parent's native mode is unconfirmed".into());
+                }
+                parent.standing()
+            }
+            None if child.is_none() => continue,
+            None if settings.reads_only => 0,
+            None => settings
+                .mode
+                .as_deref()
+                .and_then(|mode| native(&session.id, mode))
+                .ok_or("the parent's standing is unknown")?,
+        };
+        let choice = child
+            .as_mut()
+            .ok_or("a policy conversation requires a policy for its child")?;
+        choice.parent_standing = Some(choice.parent_standing.unwrap_or(limit).min(limit));
+        matched = true;
+    }
+    if child.is_some() && !matched {
+        return Err("cannot verify the parent conversation's standing".into());
+    }
+    Ok(())
+}
+
 /// Every session not being stopped, as it stands.
 pub fn standings(sessions: &Sessions) -> Vec<Standing> {
     let lives: Vec<Arc<Live>> = sessions
@@ -7627,6 +7670,34 @@ pub(crate) mod tests {
         live: Arc<Live>,
         written: Receiver<String>,
         recorder: Arc<crate::events::testing::Recorder>,
+    }
+
+    #[test]
+    fn conversation_policy_children_use_the_live_parent_even_when_the_client_omits_or_inflates_the_bound(
+    ) {
+        use crate::conversation_policy::{Policy::*, Selection};
+        let bench = Bench::new(fake());
+        bench.live.take("ready parent");
+        let bound = |child: &mut Option<Selection>| {
+            bound_child(&bench.sessions, "parent", child, |_, _| None)
+        };
+        for (selected, held, expected) in [(AskFirst, false, AskFirst), (Auto, true, Plan)] {
+            let parent = Selection {
+                selected: Some(selected),
+                parent_standing: None,
+            }
+            .resolve(None, held);
+            bench.live.machine.lock().unwrap().tracker.settings.policy = Some(parent);
+            assert!(bound(&mut None).is_err());
+            for given in [None, Some(5)] {
+                let mut child = Some(Selection {
+                    selected: Some(AllowInProject),
+                    parent_standing: given,
+                });
+                bound(&mut child).unwrap();
+                assert_eq!(child.unwrap().resolve(None, false).effective, expected);
+            }
+        }
     }
 
     impl Bench {

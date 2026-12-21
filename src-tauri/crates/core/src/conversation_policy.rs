@@ -69,6 +69,23 @@ pub struct State {
     pub reads_only: bool,
 }
 
+impl State {
+    pub fn standing(self) -> u8 {
+        MODES
+            .iter()
+            .find(|mode| mode.id == self.effective)
+            .expect("every policy has a standing")
+            .standing
+    }
+
+    pub fn preference(self) -> Option<Policy> {
+        (self.selection.parent_standing.is_none()
+            && self.effective != Plan
+            && self.selection.selected == Some(self.effective))
+        .then_some(self.effective)
+    }
+}
+
 impl Selection {
     pub fn resolve(mut self, preference: Option<Policy>, reads_only: bool) -> State {
         let limit = self.parent_standing.unwrap_or(5);
@@ -122,6 +139,8 @@ mod tests {
             choice.selected = Some(AllowInProject);
             let held = choice.resolve(None, true);
             assert_eq!(held.effective, Plan);
+            assert_eq!(held.preference(), None);
+            assert_eq!(choice.resolve(None, false).preference(), None);
             let resumed: Selection =
                 serde_json::from_value(serde_json::to_value(held).unwrap()).unwrap();
             assert_eq!(resumed.resolve(None, false).effective, expected);

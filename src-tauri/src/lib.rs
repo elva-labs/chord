@@ -860,7 +860,7 @@ async fn integrated_configure(
 ) -> Result<Value, String> {
     let agent = agent.unwrap_or_default();
     let named = json!({ "policy": policy, "model": model, "mode": mode, "effort": effort, "readsOnly": reads_only, "agent": agent });
-    routed(
+    let reply = routed(
         Arc::clone(&core),
         Arc::clone(&remotes),
         route(&id),
@@ -882,7 +882,40 @@ async fn integrated_configure(
             )
         },
     )
-    .await
+    .await?;
+    confirmed_policy(policy, reply)
+}
+
+fn confirmed_policy(
+    requested: Option<chord_core::conversation_policy::Policy>,
+    reply: Value,
+) -> Result<Value, String> {
+    if let Some(requested) = requested {
+        let state = &reply["policy"];
+        if state["selected"] != json!(requested)
+            || serde_json::from_value::<chord_core::conversation_policy::Policy>(
+                state["effective"].clone(),
+            )
+            .is_err()
+        {
+            return Err("The host did not confirm the permission policy. Check the conversation's current mode.".into());
+        }
+    }
+    Ok(reply)
+}
+
+#[test]
+fn conversation_policy_switch_requires_confirmation_and_returns_the_effective_choice() {
+    use chord_core::conversation_policy::Policy;
+    let native = json!({"mode":"default"});
+    assert!(confirmed_policy(Some(Policy::Auto), native.clone()).is_err());
+    assert_eq!(confirmed_policy(None, native.clone()).unwrap(), native);
+    let held = json!({"policy":{"selected":"auto","effective":"plan","readsOnly":true}});
+    assert_eq!(
+        confirmed_policy(Some(Policy::Auto), held.clone()).unwrap(),
+        held
+    );
+    assert!(confirmed_policy(Some(Policy::AskFirst), held).is_err());
 }
 
 /// What a window that comes to an integrated session late reads to catch
