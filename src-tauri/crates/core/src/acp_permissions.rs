@@ -1,5 +1,7 @@
 //! Evidence from ACP tool calls. Presentation text never identifies an operation.
 use crate::command_effects::{self as effects, Analysis, Host, Input, Kind, Platform, Shell};
+use crate::conversation_policy::Policy;
+use effects::{Mode, Verdict};
 use serde_json::Value;
 use std::path::Path;
 
@@ -46,17 +48,25 @@ impl Evidence {
                 self.conflict = true
             }
         }
-        self.conflict |= [
-            "cwd",
-            "workdir",
-            "command",
-            "path",
-            "diffs",
-            "destination",
-            "source",
-        ]
-        .iter()
-        .any(|k| call.get(k).is_some());
+        self.conflict |= call.as_object().is_none_or(|fields| {
+            fields.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "toolCallId"
+                        | "kind"
+                        | "status"
+                        | "title"
+                        | "name"
+                        | "content"
+                        | "locations"
+                        | "rawInput"
+                        | "rawOutput"
+                        | "_meta"
+                        | "args"
+                        | "sessionUpdate"
+                )
+            })
+        });
     }
 
     fn decode(&self) -> Option<Request<'_>> {
@@ -95,10 +105,7 @@ impl Evidence {
                 "timeout" | "WaitMsBeforeAsync" if kind == "execute" && value.is_u64() => (),
                 "offset" | "limit" if kind == "read" && value.is_u64() => (),
                 "content" | "Content" | "oldString" | "newString" | "oldText" | "newText"
-                    if kind == "edit" && value.is_string() =>
-                {
-                    ()
-                }
+                    if kind == "edit" && value.is_string() => {}
                 "Overwrite" | "replaceAll" if kind == "edit" && value.is_boolean() => (),
                 _ => return None,
             }
@@ -140,7 +147,7 @@ impl Evidence {
                 }
                 files.push((op, p));
             } else {
-                if raw.is_some() && diffs.is_empty() {
+                if diffs.is_empty() && (raw.is_some() || kind != "read") {
                     return None;
                 }
                 let targets = if diffs.is_empty() { &locations } else { &diffs };
@@ -242,6 +249,9 @@ impl Request<'_> {
                     Shell::Posix
                 };
                 let mut report = effects::analyze(host, Input::Text(shell, s));
+                if report.commands.is_empty() {
+                    report.ambiguous.push("No identifiable command".into())
+                }
                 if host.platform == Platform::Windows {
                     report.ambiguous.push("Unknown Windows shell".into())
                 }
@@ -277,9 +287,6 @@ pub(super) fn host(
         watcher_generation: 0,
     }
 }
-
-use crate::conversation_policy::Policy;
-use effects::{Mode, Verdict};
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Decision {
@@ -399,6 +406,8 @@ mod tests {
         assert!(e.decode().is_none());
         for v in [
             json!({"kind":"read","title":"cat a"}),
+            json!({"kind":"edit","locations":[{"path":"file"}]}),
+            json!({"kind":"read","rawInput":{"path":"file"},"workingDirectory":"../other"}),
             json!({"kind":"other","rawInput":{"path":"a"}}),
             json!({"kind":"move","rawInput":{"source":"a"}}),
             json!({"kind":"edit","rawInput":{"path":"a","destination":"b"}}),

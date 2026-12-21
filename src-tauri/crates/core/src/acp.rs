@@ -72,7 +72,6 @@ use crate::integrated::{
 mod asks;
 #[path = "acp_config.rs"]
 mod config;
-#[allow(dead_code)]
 #[path = "acp_permissions.rs"]
 mod permissions;
 
@@ -446,7 +445,7 @@ enum Asking {
         options: asks::Options,
         switches: bool,
         edits: bool,
-        command: Option<String>,
+        pending: Option<Box<PendingPermission>>,
     },
     Question {
         form: asks::Form,
@@ -554,6 +553,7 @@ struct Block {
 /// A tool call that has not finished.
 #[derive(Debug, Default)]
 struct Call {
+    evidence: Option<Box<permissions::Evidence>>,
     kind: Option<String>,
     /// The agent's own name for the tool and its title for the call.
     name: Option<String>,
@@ -588,6 +588,15 @@ impl Call {
     }
 }
 
+#[derive(Debug)]
+struct PendingPermission {
+    evidence: permissions::Evidence,
+    call: Option<String>,
+    foreign: bool,
+    command: Option<String>,
+    fingerprints: Vec<[u8; 32]>,
+}
+
 /// One session's side of ACP.
 struct AcpDriver {
     policy: Option<crate::conversation_policy::Selection>,
@@ -601,6 +610,8 @@ struct AcpDriver {
     /// is given it: an agent that is given it through a link may take the
     /// folder for two and run its own hooks twice.
     project: PathBuf,
+    projects: std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>,
+    environment: BTreeMap<String, String>,
     /// What the session is told beside the agent's own instructions: given
     /// through the profile's `_meta` as the conversation opens, or else
     /// with its first prompt, where it is taken from until sent.
@@ -736,6 +747,8 @@ impl AcpDriver {
             paused: Vec::new(),
             registry: launch.registry.clone(),
             profile,
+            projects: Default::default(),
+            environment: Default::default(),
             project: dunce::canonicalize(launch.project)
                 .unwrap_or_else(|_| launch.project.to_path_buf()),
             instructions: if own_tools {
@@ -2280,6 +2293,21 @@ impl AcpDriver {
         // A call begun under the id of one left open takes the id over.
         self.left.remove(&id);
         let call = self.calls.entry(id.clone()).or_default();
+        if self.policy.is_some() {
+            call.evidence
+                .get_or_insert_with(Default::default)
+                .observe(update);
+            for asked in self.asked.values_mut() {
+                if let Asking::Permission {
+                    pending: Some(p), ..
+                } = &mut asked.asking
+                {
+                    if p.call.as_ref() == Some(&id) {
+                        p.evidence.observe(update)
+                    }
+                }
+            }
+        }
         if let Some(kind) = text(&update["kind"]) {
             call.kind = Some(kind);
         }
@@ -2412,6 +2440,34 @@ impl AcpDriver {
         self.refusals += 1;
     }
 
+    fn assess(&self, p: &PendingPermission) -> (permissions::Decision, Vec<[u8; 32]>) {
+        let state = self.policy_state().expect("permission policy");
+        let registry = self.registry.current();
+        let held = p
+            .command
+            .as_ref()
+            .zip(self.run.as_ref())
+            .and_then(|(cmd, (home, token))| crate::run::command_held(&registry, home, token, cmd));
+        let mut roots = self.projects.lock().expect("open projects").clone();
+        // Chord chooses the active checkout at launch. Tool-supplied cwd never extends scope.
+        roots.push(self.project.clone());
+        roots.retain(|p| {
+            p.is_absolute() && dunce::canonicalize(p).is_ok_and(|current| current == *p)
+        });
+        let host = permissions::host(&self.project, roots, self.environment.clone());
+        let snapshot = p.evidence.inspect(host, p.foreign);
+        let held = held.or_else(|| {
+            self.run
+                .as_ref()
+                .and_then(|(home, token)| snapshot.held(&registry, home, token))
+        });
+        if let (Some(_), Some((home, token))) = (&held, &self.run) {
+            crate::run::refused(home, token)
+        }
+        let decision = snapshot.decide(state.effective, state.reads_only, held);
+        (decision, snapshot.fingerprints())
+    }
+
     fn permission(&mut self, id: Value, params: &Value, out: &mut Reading) {
         let registry = self.registry.current();
         let label = self.profile.label;
@@ -2482,7 +2538,7 @@ impl AcpDriver {
                 return;
             }
         }
-        if self.plan() && edits {
+        if self.policy.is_none() && self.plan() && edits {
             let why = refuse("this session reads only");
             self.turn_down(acp_rpc::answer(&id, options.refusal()), why, out);
             return;
@@ -2520,7 +2576,39 @@ impl AcpDriver {
             self.turn_down(acp_rpc::answer(&id, options.refusal()), why, out);
             return;
         }
-        if let Some(allow) = self.approved(call, foreign, &options) {
+        let mut pending = None;
+        if self.policy.is_some() {
+            use permissions::Decision;
+            let mut evidence = open
+                .and_then(|o| o.evidence.as_deref())
+                .cloned()
+                .unwrap_or_default();
+            evidence.observe(call);
+            let mut p = Box::new(PendingPermission {
+                evidence,
+                call: call_id.clone().filter(|_| !foreign),
+                foreign: foreign || call_id.is_none() || params["sessionId"].as_str().is_none(),
+                command,
+                fingerprints: Vec::new(),
+            });
+            let (mut decision, first) = self.assess(&p);
+            p.fingerprints = first;
+            if decision == Decision::AllowOnce && !self.awaiting_hold() {
+                if let Some(allow) = options.answer(Choice::Allow) {
+                    let (fresh, targets) = self.assess(&p);
+                    if fresh == Decision::AllowOnce && targets == p.fingerprints {
+                        out.writes.push(acp_rpc::answer(&id, allow));
+                        return;
+                    }
+                    decision = fresh;
+                }
+            }
+            if let Decision::Refuse(reason) = decision {
+                self.turn_down(acp_rpc::answer(&id, options.refusal()), reason, out);
+                return;
+            }
+            pending = Some(p);
+        } else if let Some(allow) = self.approved(call, foreign, &options) {
             out.writes.push(acp_rpc::answer(&id, allow));
             return;
         }
@@ -2587,7 +2675,7 @@ impl AcpDriver {
                 asking: Asking::Permission {
                     options,
                     edits,
-                    command,
+                    pending,
                     switches: kind.as_deref() == Some("switch_mode"),
                 },
             },
@@ -3285,21 +3373,38 @@ impl Driver for AcpDriver {
         }
     }
 
+    fn permission_host(
+        &mut self,
+        projects: std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>,
+        command: &std::process::Command,
+    ) {
+        self.projects = projects;
+        self.environment = command
+            .get_envs()
+            .filter_map(|(k, v)| {
+                Some((
+                    k.to_string_lossy().into_owned(),
+                    v?.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect();
+    }
+
     fn approval_held(&self, request: &str) -> Option<String> {
-        self.policy?;
-        let Asking::Permission { edits, command, .. } = &self.asked.get(request)?.asking else {
+        let Asking::Permission {
+            pending: Some(p), ..
+        } = &self.asked.get(request)?.asking
+        else {
             return None;
         };
-        if let Some((command, (home, token))) = command.as_ref().zip(self.run.as_ref()) {
-            if let Some(reason) =
-                crate::run::command_held(&self.registry.current(), home, token, command)
-            {
-                crate::run::refused(home, token);
-                return Some(reason);
-            }
+        let (decision, current) = self.assess(p);
+        if let permissions::Decision::Refuse(reason) = decision {
+            return Some(reason);
         }
-        (*edits && self.plan())
-            .then(|| "Chord refused the edit because this session reads only.".into())
+        (current != p.fingerprints).then(|| {
+            "Chord refused the request because its targets changed while waiting for approval."
+                .into()
+        })
     }
 
     /// The option the user chose goes back. Cancelling stops the turn, and
@@ -3326,7 +3431,9 @@ impl Driver for AcpDriver {
         };
         if self.policy.is_some()
             && choice == Choice::Allow
-            && (self.awaiting_hold() || (*edits && self.plan()))
+            && (self.awaiting_hold()
+                || (*edits && self.plan())
+                || self.approval_held(request).is_some())
         {
             return Err("the session cannot approve this request in its current mode".into());
         }

@@ -1833,3 +1833,161 @@ fn conversation_policy_opening_without_a_mode_rpc_releases_paused_cards() {
     ));
     assert!(driver.paused.is_empty());
 }
+
+fn permission_driver(root: &Path, mode: Option<crate::conversation_policy::Policy>) -> AcpDriver {
+    static ADDED: Profile = Profile {
+        own_tools: None,
+        ..MODELESS
+    };
+    let vars = HashMap::new();
+    let mut launch = launch(&vars);
+    launch.project = root;
+    launch.policy = mode.map(|selected| crate::conversation_policy::Selection {
+        selected: Some(selected),
+        parent_standing: None,
+    });
+    let mut driver = AcpDriver::new(&ADDED, &launch);
+    driver.opening();
+    driver.read(&handshake_of(None));
+    driver.read(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}"#);
+    driver.message("m", "work", &[]).unwrap();
+    driver
+}
+
+fn permission_request(call: Value) -> Value {
+    json!({"sessionId":"s","toolCall":call,"options":[{"optionId":"remember","kind":"allow_always","name":"Always"},{"optionId":"one","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]})
+}
+
+fn decide_request(driver: &mut AcpDriver, params: &Value) -> Reading {
+    let mut out = Reading::default();
+    driver.permission(json!(42), params, &mut out);
+    out
+}
+
+#[test]
+fn added_permissions_require_policy_and_a_real_one_shot_option() {
+    use crate::conversation_policy::Policy::*;
+    let root = crate::scratch::Scratch::new("acp-added");
+    let mut params = permission_request(
+        json!({"toolCallId":"a","kind":"edit","rawInput":{"filePath":"new/file"}}),
+    );
+    let native = decide_request(&mut permission_driver(&root, None), &params);
+    assert!(
+        matches!(&native.events[..],[Event::PermissionAsked{choices,..}] if choices.iter().any(|o|o.choice==Choice::AllowAlways))
+    );
+    let mut driver = permission_driver(&root, Some(AcceptEdits));
+    let out = decide_request(&mut driver, &params);
+    assert_eq!(
+        out.writes,
+        [acp_rpc::answer(&json!(42), asks::selected("one"))]
+    );
+    params["sessionId"] = json!("foreign");
+    assert!(decide_request(&mut driver, &params).writes.is_empty());
+    params["sessionId"] = json!("s");
+    params["options"].as_array_mut().unwrap().remove(1);
+    let out = decide_request(&mut driver, &params);
+    assert!(
+        matches!(&out.events[..],[Event::PermissionAsked{choices,description:Some(why),..}] if why.contains("persistent") && choices.iter().all(|o|matches!(o.choice,Choice::Deny|Choice::Cancel)))
+    );
+}
+
+#[test]
+fn added_permissions_reconcile_updates_and_recheck_plan() {
+    use crate::conversation_policy::Policy::*;
+    let root = crate::scratch::Scratch::new("acp-update");
+    let mut driver = permission_driver(&root, Some(Auto));
+    update(
+        &mut driver,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"a","title":"Read","kind":"read","rawInput":{"filePath":"src/a"}}"#,
+    );
+    let mut params = permission_request(json!({"toolCallId":"a"}));
+    assert_eq!(decide_request(&mut driver, &params).writes.len(), 1);
+    params["toolCall"]["rawInput"] = json!({"filePath":"src/b"});
+    let out = decide_request(&mut driver, &params);
+    let [Event::PermissionAsked { request, .. }] = &out.events[..] else {
+        panic!("{out:?}")
+    };
+    driver.control(&Control::SetPolicy(Plan)).unwrap();
+    assert!(driver.approval_held(request).is_some());
+    assert!(driver.answer(request, Choice::Allow, None).is_err());
+    let out = decide_request(&mut driver, &params);
+    assert_eq!(
+        out.writes,
+        [acp_rpc::answer(&json!(42), asks::selected("no"))]
+    );
+    assert!(matches!(&out.events[..], [Event::Notice { .. }]));
+}
+
+#[test]
+fn added_permissions_check_holds_before_and_after_a_card() {
+    let root = crate::scratch::Scratch::new("acp-gate");
+    let home = run_held("acp-added-hold");
+    let mut driver = permission_driver(
+        &root,
+        Some(crate::conversation_policy::Policy::AllowInProject),
+    );
+    let params = permission_request(
+        json!({"toolCallId":"a","kind":"execute","rawInput":{"command":["git","push","origin","main"]}}),
+    );
+    let out = decide_request(&mut driver, &params);
+    let [Event::PermissionAsked { request, .. }] = &out.events[..] else {
+        panic!("expected a card")
+    };
+    driver.run = Some((home.to_path_buf(), "lead".into()));
+    assert!(driver
+        .approval_held(request)
+        .unwrap()
+        .starts_with("Handing over is held"));
+    assert!(driver.answer(request, Choice::Allow, None).is_err());
+    let out = decide_request(&mut driver, &params);
+    assert_eq!(
+        out.writes,
+        [acp_rpc::answer(&json!(42), asks::selected("no"))]
+    );
+    assert!(
+        matches!(&out.events[..],[Event::Notice{message,..}] if message.starts_with("Handing over is held"))
+    );
+}
+
+#[test]
+fn added_permissions_use_the_session_hosts_projects_and_environment() {
+    use crate::conversation_policy::Policy;
+    let active = crate::scratch::Scratch::new("acp-active");
+    let other = crate::scratch::Scratch::new("acp-other");
+    let folder = dunce::canonicalize(other.path()).unwrap();
+    let mut driver = permission_driver(&active, Some(Policy::Auto));
+    let mut process = std::process::Command::new("agent");
+    process
+        .env_clear()
+        .env("BASH_ENV", "startup")
+        .env("ENV", "profile");
+    let projects = std::sync::Arc::new(std::sync::Mutex::new(vec![folder.clone()]));
+    driver.permission_host(projects.clone(), &process);
+    assert_eq!(driver.environment["BASH_ENV"], "startup");
+    assert_eq!(driver.environment["ENV"], "profile");
+    let params = permission_request(
+        json!({"toolCallId":"a","kind":"edit","rawInput":{"workdir":folder,"filePath":"src/a"}}),
+    );
+    assert_eq!(decide_request(&mut driver, &params).writes.len(), 1);
+    projects.lock().unwrap().clear();
+    assert!(decide_request(&mut driver, &params).writes.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn added_permissions_recheck_link_targets_after_a_human_answer() {
+    use crate::conversation_policy::Policy;
+    let active = crate::scratch::Scratch::new("acp-active");
+    let other = crate::scratch::Scratch::new("acp-other");
+    let mut driver = permission_driver(&active, Some(Policy::AskFirst));
+    let params = permission_request(
+        json!({"toolCallId":"a","kind":"edit","rawInput":{"filePath":"sub/file"}}),
+    );
+    let out = decide_request(&mut driver, &params);
+    let [Event::PermissionAsked { request, .. }] = &out.events[..] else {
+        panic!("expected a card")
+    };
+    assert!(driver.approval_held(request).is_none());
+    std::os::unix::fs::symlink(other.path(), active.join("sub")).unwrap();
+    assert!(driver.approval_held(request).unwrap().contains("changed"));
+}

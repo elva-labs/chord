@@ -1614,6 +1614,14 @@ pub struct Reading {
 /// open when a turn ends, the core closes: a tool call with no finish
 /// finishes as failed.
 pub trait Driver: Send {
+    /// The host's open folders and the exact environment of a policy-controlled process.
+    fn permission_host(
+        &mut self,
+        _projects: Arc<Mutex<Vec<PathBuf>>>,
+        _command: &std::process::Command,
+    ) {
+    }
+
     /// Lines to write as soon as the process is up. The answer to them
     /// produces [`Event::Ready`].
     fn opening(&mut self) -> Vec<String>;
@@ -4246,6 +4254,7 @@ fn bounded(mut event: Event) -> Event {
 
 #[derive(Default)]
 pub struct Sessions {
+    pub(crate) projects: Arc<Mutex<Vec<PathBuf>>>,
     pub(crate) notifications: Option<Arc<crate::notifications::Host>>,
     inner: Mutex<HashMap<String, Arc<Live>>>,
     /// The deadlines each session started here keeps.
@@ -4262,6 +4271,7 @@ impl Sessions {
     /// Sessions that keep `deadlines` rather than the real ones.
     pub fn with_deadlines(deadlines: Deadlines) -> Self {
         Self {
+            projects: Default::default(),
             inner: Mutex::default(),
             notifications: None,
             deadlines,
@@ -4406,6 +4416,9 @@ pub fn start(
         ..Default::default()
     });
     let mut driver = protocol.driver(launch);
+    if launch.policy.is_some() {
+        driver.permission_host(sessions.projects.clone(), &command);
+    }
     let opening = driver.opening();
     let mut machine = Machine::new(driver, Some(ready), sessions.deadlines);
     machine.tracker.resumed_at = launch.resume.then(now_millis);

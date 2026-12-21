@@ -822,9 +822,19 @@ impl Core {
         self.synced(self.plugins()?.enable(id, name, on))
     }
 
-    /// The projects open on this machine, for the running plugins to be
-    /// told as the set changes.
+    /// The projects the window has open on this machine, shared with
+    /// plugins and policy-controlled conversations.
     pub fn plugin_projects(&self, paths: Vec<String>) -> Result<(), String> {
+        if crate::conversation_policy::ENABLED {
+            let roots = paths
+                .iter()
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .filter_map(|p| dunce::canonicalize(p).ok())
+                .filter(|p| p.is_dir())
+                .collect();
+            *self.integrated.projects.lock().expect("open projects") = roots;
+        }
         self.plugins()?.set_projects(paths);
         Ok(())
     }
