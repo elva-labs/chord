@@ -5082,8 +5082,13 @@ async fn needs_notification_input() -> Result<bool, String> {
 }
 
 #[tauri::command]
-fn notification_input(core: State<'_, Arc<Core>>) {
-    core.notification_input();
+async fn notification_input(core: State<'_, Arc<Core>>) -> Result<(), String> {
+    let core = Arc::clone(&core);
+    blocking(move || {
+        core.notification_input();
+        Ok(())
+    })
+    .await
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

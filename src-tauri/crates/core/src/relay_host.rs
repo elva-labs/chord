@@ -76,7 +76,7 @@ pub fn start(
     if let Some(host) = &served.core.integrated.notifications {
         served.core.sessions_held();
         account.notifications = Some(Arc::downgrade(host));
-        host.worker(client, home);
+        host.daemon_worker(client, home);
     }
     let runner = Runner {
         account: Arc::new(account),

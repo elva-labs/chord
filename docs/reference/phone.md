@@ -510,7 +510,11 @@ The host creates an event only when the account service offers notifications,
 the project shares its sessions and a phone wants the event. Computer input
 in the last three minutes holds it back. The host checks keyboard and
 pointer idle time locally. Where the system gives none, the desktop uses
-input in Chord. A machine without a screen is never in use. The desktop
+input in Chord. On Linux the local daemon can read the last such input
+time from the private run directory. Neither the input nor its time goes
+to another machine. A machine without a screen is never in use. When
+Linux cannot confirm that the screen is unlocked, the desktop reports
+nothing as seen. The desktop
 keeps its own [background alerts](sessions.md) and shows no second alert
 from the phone inbox.
 
