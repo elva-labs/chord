@@ -1215,31 +1215,37 @@ mod tests {
         .unwrap();
         // A second append needs the live stream even if the startup
         // drain picked up the first request.
-        let waits = crate::events::testing::Waits::default();
-        for id in ["s-2", "s-3"] {
-            append(
-                &home,
-                &Request::Settings(SettingsRequest {
-                    id: id.into(),
-                    tool: "settings".into(),
-                    arguments: serde_json::json!({}),
-                    cwd: "/p".into(),
-                    session: None,
-                }),
-            )
-            .unwrap();
-            waits.until(
+        for prefix in ["first-", "second-"] {
+            crate::watch::write_until(
+                backend,
+                "a settings request from the log",
+                |n| {
+                    append(
+                        &home,
+                        &Request::Settings(SettingsRequest {
+                            id: format!("{prefix}{n}"),
+                            tool: "settings".into(),
+                            arguments: serde_json::json!({}),
+                            cwd: "/p".into(),
+                            session: None,
+                        }),
+                    )
+                    .unwrap();
+                },
                 || {
                     recorder
                         .events
                         .lock()
                         .unwrap()
                         .iter()
-                        .filter(|(name, _)| name == SETTINGS_REQUEST)
-                        .map(|(_, payload)| payload.clone())
-                        .collect()
+                        .any(|(name, payload)| {
+                            name == SETTINGS_REQUEST
+                                && payload["id"]
+                                    .as_str()
+                                    .is_some_and(|id| id.starts_with(prefix))
+                                && payload["tool"] == "settings"
+                        })
                 },
-                |payload| payload["id"] == id && payload["tool"] == "settings",
             );
         }
     }

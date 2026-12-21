@@ -52,6 +52,11 @@ impl Backend {
         match self {
             #[cfg(target_os = "macos")]
             Self::Native => {
+                // Report missing paths to the subscriber before handing
+                // stream startup to the worker.
+                if !path.try_exists()? {
+                    return Err(notify::Error::path_not_found().add_path(path.to_owned()));
+                }
                 let (stop, ending) = std::sync::mpsc::channel();
                 let path = path.to_owned();
                 std::thread::Builder::new()
@@ -107,7 +112,8 @@ fn live_stream(
                     for p in &change.paths {
                         if !seen && p.ends_with("ready") {
                             seen = true;
-                            // Reconcile edits made before this stream was live.
+                            // Each stream reconciles edits made before it was live.
+                            // Opening a project can therefore trigger extra refreshes.
                             handler.handle_event(Ok(super::rescan(&root)));
                             let _ = ready.try_send(());
                         }
@@ -162,6 +168,8 @@ fn live_stream(
     let _ = ending.recv();
     // notify purges pending device events at shutdown. Give earlier
     // writes a chance to reach other streams before releasing this one.
+    // The callback stays active during shutdown, so events can arrive
+    // after drop (up to 1.4 seconds observed under load).
     if std::fs::write(directory.join("closing"), b"").is_ok() {
         let _ = delivered.recv_timeout(Duration::from_secs(2));
     }

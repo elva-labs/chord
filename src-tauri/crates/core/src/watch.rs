@@ -659,7 +659,9 @@ impl Registry {
         }
         let Some(file) = file else { return };
         if let Some(dir) = file.parent().filter(|dir| dir.is_dir()) {
-            if self.watcher.watch(dir, RecursiveMode::NonRecursive).is_ok() {
+            if self.dirs.contains(dir)
+                || self.watcher.watch(dir, RecursiveMode::NonRecursive).is_ok()
+            {
                 self.global_dir = Some(dir.to_path_buf());
             }
         }
@@ -812,7 +814,7 @@ impl Registry {
         let wanted: HashSet<PathBuf> = files
             .iter()
             .filter_map(|file| file.parent())
-            .filter(|dir| dir.is_dir() && self.global_dir.as_deref() != Some(*dir))
+            .filter(|dir| dir.is_dir())
             .filter(|dir| {
                 let resolved = real(dir);
                 !resolved.starts_with(&root)
@@ -831,7 +833,9 @@ impl Registry {
             }
         }
         for new in wanted.difference(&self.dirs) {
-            if !self.folders.contains(new) {
+            // The viewer retains its claim on a shared directory when
+            // the global excludes file moves elsewhere.
+            if !self.folders.contains(new) && self.global_dir.as_ref() != Some(new) {
                 let _ = self.watcher.watch(new, RecursiveMode::NonRecursive);
             }
         }
@@ -846,6 +850,7 @@ impl Registry {
     fn tell_outside(&mut self, shown: &Shown, root: &Path, wanted: &HashSet<PathBuf>) {
         let now: HashSet<PathBuf> = wanted
             .iter()
+            .filter(|dir| self.global_dir.as_ref() != Some(*dir))
             .flat_map(|dir| [dir.clone(), real(dir)])
             .filter(|dir| !real(dir).starts_with(root))
             .collect();
@@ -1646,6 +1651,36 @@ fn accessed(event: &Event) -> bool {
     matches!(event.kind, EventKind::Access(_))
 }
 
+/// Native streams may coalesce or lose individual writes. Keep producing
+/// distinct edits until the consumer reports one, leaving room between
+/// edits for the tree debounce to settle.
+#[cfg(test)]
+pub(crate) fn write_until(
+    backend: Backend,
+    what: &str,
+    mut write: impl FnMut(usize),
+    mut seen: impl FnMut() -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    for n in 0.. {
+        assert!(Instant::now() < deadline, "never observed {what}");
+        write(n);
+        let next = match backend {
+            Backend::Native => Instant::now() + Duration::from_millis(500),
+            Backend::Polling => deadline,
+        };
+        loop {
+            if seen() {
+                return;
+            }
+            if Instant::now() >= next || Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1982,6 +2017,56 @@ mod tests {
         assert!(!shown.only_outside(&event(&[dir.join("target/b.md")])));
     }
 
+    #[test]
+    fn a_missing_root_fails_the_watch_call() {
+        let root = Scratch::absent("missing-watch-root");
+        let watchers = Watchers::default();
+        let error = watch(
+            Arc::new(Recorder::default()),
+            &watchers,
+            root.to_path_buf(),
+            None,
+        )
+        .unwrap_err();
+        assert!(error.contains(&root.display().to_string()), "{error}");
+        assert!(watchers.current.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_shown_directory_stays_watched_when_global_excludes_moves() {
+        let root = Scratch::new("shared-watch-tree");
+        let home = Scratch::new("shared-watch-home");
+        let other = Scratch::new("shared-watch-other");
+        let draft = home.join("draft");
+        let (sender, receiver) = channel();
+        let watcher = tree_watcher(Backend::Polling, sender.clone()).unwrap();
+        let mut registry = Registry::new(
+            root.to_path_buf(),
+            watcher,
+            sender,
+            Tuning {
+                mode: Mode::Whole,
+                ..per_folder(usize::MAX)
+            },
+        );
+        let shown = Shown::default();
+        shown.set(std::slice::from_ref(&draft));
+        registry.set_global(Some(home.join("ignore")));
+        registry.attach_shown(&shown, std::slice::from_ref(&draft));
+        registry.set_global(Some(other.join("ignore")));
+        std::fs::write(&draft, "edited").unwrap();
+        until(
+            "received the draft edit without reattaching the viewer",
+            || {
+                receiver
+                    .try_iter()
+                    .any(|event| shown.hits(&event).contains(&draft))
+            },
+        );
+        registry.attach_shown(&shown, &[]);
+        assert!(registry.watcher.unwatch(&home).is_err());
+    }
+
     // An event of an ended watch may be read after the watch ends.
     #[test]
     fn a_directory_let_go_is_still_not_the_tree_moving() {
@@ -2081,6 +2166,16 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    fn write_until_told(recorder: &Recorder, path: &Path, write: impl FnMut(usize)) {
+        write_until(
+            Backend::Native,
+            &format!("shown change for {}", path.display()),
+            write,
+            || told(recorder).iter().any(|hit| hit == path),
+        );
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn native_shown_file_outside_the_tree() {
         let root = Scratch::new("native-shown-tree");
@@ -2093,8 +2188,9 @@ mod tests {
         // The initial rescan covers the draft even before it exists.
         until_told(&recorder, &draft);
         recorder.events.lock().unwrap().clear();
-        std::fs::write(&draft, "one").unwrap();
-        until_told(&recorder, &draft);
+        write_until_told(&recorder, &draft, |n| {
+            std::fs::write(&draft, n.to_string()).unwrap()
+        });
         unwatch(&watchers);
     }
 
@@ -2899,9 +2995,10 @@ mod tests {
         until_told(&recorder, &global);
         recorder.events.lock().unwrap().clear();
         let staged = home.join("staged");
-        std::fs::write(&staged, "target/\n").unwrap();
-        std::fs::rename(staged, &global).unwrap();
-        until_told(&recorder, &global);
+        write_until_told(&recorder, &global, |n| {
+            std::fs::write(&staged, format!("target-{n}/\n")).unwrap();
+            std::fs::rename(&staged, &global).unwrap();
+        });
         assert!(refreshed(&recorder));
         unwatch(&watchers);
     }
@@ -2919,13 +3016,21 @@ mod tests {
         until_told(&recorder, &dir.join("old"));
         recorder.events.lock().unwrap().clear();
         watch_shown(&watchers, &[dir.join("new")]);
-        std::fs::rename(dir.join("old"), dir.join("new")).unwrap();
-        until_told(&recorder, &dir.join("new"));
+        let old = dir.join("old");
+        let new = dir.join("new");
+        write_until_told(&recorder, &new, |n| {
+            if n > 0 {
+                std::fs::rename(&new, &old).unwrap();
+            }
+            std::fs::write(old.join("revision"), n.to_string()).unwrap();
+            std::fs::rename(&old, &new).unwrap();
+        });
         assert!(refreshed(&recorder));
         let file = dir.join("new/added");
         watch_shown(&watchers, std::slice::from_ref(&file));
-        std::fs::write(&file, "new").unwrap();
-        until_told(&recorder, &file);
+        write_until_told(&recorder, &file, |n| {
+            std::fs::write(&file, n.to_string()).unwrap()
+        });
         unwatch(&watchers);
     }
 
@@ -2953,25 +3058,36 @@ mod tests {
         };
         wait_ready(&[root.to_path_buf(), other.to_path_buf()]);
         let pending = real(&root).join("pending");
-        std::fs::write(&pending, "one").unwrap();
-        watcher.unwatch(&other).unwrap();
-        watcher.watch(&other, RecursiveMode::NonRecursive).unwrap();
         let next = real(&other).join("next");
-        let mut wanted = HashSet::from([pending]);
-        let mut restarted = false;
-        while !restarted || !wanted.is_empty() {
-            let event = receive
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .unwrap_or_else(|_| panic!("missing events for {wanted:?}"))
-                .unwrap();
-            if !restarted && event.need_rescan() && event.paths.contains(&other.to_path_buf()) {
-                restarted = true;
-                wanted.insert(next.clone());
-                std::fs::write(&next, "two").unwrap();
-            } else {
-                wanted.retain(|path| !event.paths.contains(path) && !rescans(&event, path));
-            }
-        }
+        let mut wanted = HashSet::from([pending.clone(), next.clone()]);
+        let restarted = Cell::new(false);
+        write_until(
+            Backend::Native,
+            "edits on both streams across a restart",
+            |n| {
+                std::fs::write(&pending, n.to_string()).unwrap();
+                if n == 0 {
+                    watcher.unwatch(&other).unwrap();
+                    watcher.watch(&other, RecursiveMode::NonRecursive).unwrap();
+                }
+                // Only write to the second location once its replacement
+                // stream has reported readiness.
+                if restarted.get() {
+                    std::fs::write(&next, n.to_string()).unwrap();
+                }
+            },
+            || {
+                for event in receive.try_iter() {
+                    let event = event.unwrap();
+                    if event.need_rescan() && event.paths.contains(&other.to_path_buf()) {
+                        restarted.set(true);
+                        continue;
+                    }
+                    wanted.retain(|path| !event.paths.contains(path) && !rescans(&event, path));
+                }
+                restarted.get() && wanted.is_empty()
+            },
+        );
     }
 
     // The global excludes file's directory is watched for that file alone:

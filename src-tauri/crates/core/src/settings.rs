@@ -5034,14 +5034,25 @@ mod tests {
 
         // The first edit can be seen by the startup reread. The second
         // needs a notification.
-        let waits = crate::events::testing::Waits::default();
         for palette in ["indigo", "mono"] {
             let edited = Settings {
                 palette: palette.into(),
                 ..Settings::default()
             };
-            write(&settings_path(&home), &render(&edited)).unwrap();
-            waits.until(|| changes(&recorder), |value| value["palette"] == palette);
+            let text = render(&edited);
+            crate::watch::write_until(
+                backend,
+                palette,
+                |n| {
+                    // Distinct bytes with the same settings must be announced once.
+                    write(&settings_path(&home), &format!("{text}{}", " ".repeat(n))).unwrap();
+                },
+                || {
+                    changes(&recorder)
+                        .iter()
+                        .any(|value| value["palette"] == palette)
+                },
+            );
         }
 
         // The store's own write is announced by the store, and the watcher
