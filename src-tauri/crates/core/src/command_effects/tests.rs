@@ -770,3 +770,61 @@ fn shared_tools_do_not_authorize_main_checkout_writes() {
     std::os::unix::fs::symlink(other.path(), h.cwd.join("node_modules")).unwrap();
     check(&h, Posix, "npm run check", Ask);
 }
+
+#[test]
+fn git_revisions_and_local_operations() {
+    let (_dir, h) = fixture();
+    git2::Repository::init(&h.cwd).unwrap();
+    for rev in [
+        "HEAD~1",
+        "HEAD^",
+        "HEAD^^",
+        "base..topic",
+        "main...HEAD",
+        "@{u}",
+        "topic@{u}",
+    ] {
+        let a = check(&h, Posix, &format!("git diff {rev}"), Allow);
+        assert!(!a
+            .effects
+            .iter()
+            .any(|e| e.target.as_ref().is_some_and(|p| p.resolved.ends_with(rev))));
+    }
+    for line in [
+        "git diff ../outside",
+        "git diff -- ../x",
+        "git diff ~/x",
+        "git diff -- .env",
+    ] {
+        check(&h, Posix, line, Ask);
+    }
+    for line in [
+        "grep -rn x src",
+        "git branch",
+        "git rev-parse HEAD",
+        "git rev-parse --show-toplevel",
+        "git log --format=%h",
+        "git show --stat",
+    ] {
+        let a = check(&h, Posix, line, Allow);
+        assert!(!a.effects.iter().any(|e| e.kind == Write));
+    }
+    for line in [
+        "git branch topic",
+        "git switch -c topic",
+        "git checkout -b topic",
+        "git stash",
+    ] {
+        let a = check(&h, Posix, line, Allow);
+        assert!(a.effects.iter().any(|e| e.kind == Write));
+        assert_eq!(a.decide(Mode::Plan, false, false, None).verdict, Refuse)
+    }
+    for line in [
+        "git branch --unknown",
+        "git checkout -- .",
+        "git stash --unknown",
+        "git rev-parse --unknown",
+    ] {
+        check(&h, Posix, line, Review);
+    }
+}

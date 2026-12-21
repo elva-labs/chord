@@ -19,7 +19,7 @@ impl Scan<'_> {
         };
         let flags = match name {
             "ls" => "laAh1dtSr",
-            "grep" => "linHvFwExq",
+            "grep" => "rlinHvFwExq",
             "rg" => "linHvFwS",
             "cat" => "nbEsuvt",
             "mkdir" => "p",

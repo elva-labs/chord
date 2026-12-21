@@ -1,5 +1,21 @@
 use super::*;
 use git2::{Repository, Status, StatusOptions};
+// Restrict the revision grammar to operands before Git's path separator.
+// A leading parent traversal must always go through path resolution.
+fn revision(word: &str) -> bool {
+    static REV: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^(?:[a-zA-Z0-9_][a-zA-Z0-9_/-]*)?(?:@\{u\}|[~^][0-9]*)*(?:\.{2,3}[a-zA-Z0-9_][a-zA-Z0-9_/-]*(?:@\{u\}|[~^][0-9]*)*)?$").unwrap()
+    });
+    !word.is_empty()
+        && !word.starts_with(['/', '~', '^'])
+        && !word.contains("../")
+        && !word.contains("/.")
+        && (word == "HEAD"
+            || word.contains(['~', '^'])
+            || word.contains("..")
+            || word.contains("@{u}"))
+        && REV.is_match(word)
+}
 impl Scan<'_> {
     // Build the levels per request. libgit2's default search paths belong
     // to the desktop process and are shared by all sessions.
@@ -138,8 +154,14 @@ impl Scan<'_> {
                     self.opaque("environment-dependent Git include")
                 }
                 let filter = key.starts_with("filter.")
-                    && (key.ends_with(".clean") || key.ends_with(".process"))
-                    && matches!(op, "commit" | "add" | "diff" | "status");
+                    && (key.ends_with(".clean")
+                        || key.ends_with(".process")
+                        || key.ends_with(".smudge")
+                            && matches!(op, "checkout" | "switch" | "stash"))
+                    && matches!(
+                        op,
+                        "commit" | "add" | "diff" | "status" | "stash" | "checkout" | "switch"
+                    );
                 let driver = matches!(op, "diff" | "log" | "show")
                     && (key == "diff.external"
                         || key.starts_with("diff.")
@@ -184,7 +206,19 @@ impl Scan<'_> {
             .or_else(|| config.get_string(&format!("alias.{op}")).ok());
         if !matches!(
             op,
-            "commit" | "add" | "push" | "status" | "diff" | "log" | "show" | "ls-files"
+            "commit"
+                | "add"
+                | "push"
+                | "status"
+                | "diff"
+                | "log"
+                | "show"
+                | "ls-files"
+                | "branch"
+                | "switch"
+                | "checkout"
+                | "rev-parse"
+                | "stash"
         ) {
             // git --list-cmds=builtins (Git 2.56.1). Built-ins win even
             // when the effect profile does not model their options.
@@ -217,6 +251,26 @@ impl Scan<'_> {
         }
         let commit = op == "commit";
         let add = op == "add";
+        let checkout = matches!(op, "checkout" | "switch");
+        let stash =
+            op == "stash" && !matches!(rest.first().map(String::as_str), Some("list" | "show"));
+        let mut branch_write = false;
+        if checkout
+            && !matches!(
+                (op, rest.first().map(String::as_str)),
+                ("checkout", Some("-b")) | ("switch", Some("-c"))
+            )
+        {
+            self.unknown("unsupported checkout form")
+        }
+        if op == "stash"
+            && !matches!(
+                rest.first().map(String::as_str),
+                None | Some("push" | "save" | "list" | "show")
+            )
+        {
+            self.unknown("unsupported stash form")
+        }
         let mut specs = vec![];
         let mut options = true;
         let mut all = false;
@@ -229,6 +283,26 @@ impl Scan<'_> {
             }
             if options && x.starts_with('-') {
                 match (op, x.as_str()) {
+                    ("checkout", "-b") | ("switch", "-c") => branch_write = true,
+                    ("branch", "--list" | "-a" | "-r" | "--show-current" | "-v" | "-vv") => {}
+                    (
+                        "rev-parse",
+                        "--show-toplevel"
+                        | "--is-inside-work-tree"
+                        | "--git-dir"
+                        | "--short"
+                        | "--verify"
+                        | "--abbrev-ref"
+                        | "--symbolic-full-name",
+                    ) => {}
+                    ("show" | "log", "--stat") => {}
+                    ("log" | "show", _) if x.starts_with("--format=") => {}
+                    ("stash", "-m" | "--message") => {
+                        if it.next().is_none() {
+                            self.unknown("stash message")
+                        }
+                    }
+
                     ("commit", "-a" | "--all") | ("add", "--all" | "-A" | "-u" | "--update") => {
                         all = true
                     }
@@ -278,6 +352,22 @@ impl Scan<'_> {
                     _ => self.unknown(x),
                 }
             } else if op != "push" {
+                if options
+                    && matches!(
+                        op,
+                        "diff" | "log" | "show" | "rev-parse" | "checkout" | "switch" | "branch"
+                    )
+                    && revision(x)
+                {
+                    continue;
+                }
+                if op == "branch" {
+                    branch_write = true
+                }
+                if op == "stash" && matches!(x.as_str(), "push" | "save" | "list" | "show") {
+                    continue;
+                }
+
                 if x.contains(['*', '?', '[', ':']) {
                     self.opaque("complex git pathspec")
                 }
@@ -301,7 +391,7 @@ impl Scan<'_> {
         self.path(&child, Read, root);
         self.path(
             &child,
-            if add || commit || op == "status" {
+            if add || commit || checkout || stash || op == "status" {
                 Write
             } else {
                 Read
@@ -316,11 +406,16 @@ impl Scan<'_> {
         } else {
             self.opaque("invalid index")
         }
-        if commit {
+        if checkout || stash {
+            self.path(&child, Write, root);
+        }
+        if commit || branch_write || stash {
             for part in ["refs", "objects"] {
                 self.path(&child, Write, repo.commondir().join(part));
             }
-            self.path(&child, Execute, root);
+            if commit {
+                self.path(&child, Execute, root);
+            }
         }
         self.git_metadata = false;
         if linked {
@@ -338,7 +433,7 @@ impl Scan<'_> {
                 }
             }
         }
-        if add || commit {
+        if add || commit || stash || checkout {
             let mut opts = StatusOptions::new();
             opts.include_untracked(add)
                 .recurse_untracked_dirs(true)
@@ -360,7 +455,9 @@ impl Scan<'_> {
                             | Status::INDEX_RENAMED
                             | Status::INDEX_TYPECHANGE,
                     );
-                    if (commit && staged)
+                    if stash
+                        || checkout
+                        || (commit && staged)
                         || (specs.is_empty() && all)
                         || specs.iter().any(|spec| p.starts_with(spec))
                     {
@@ -387,6 +484,13 @@ impl Scan<'_> {
                 "reference-transaction",
                 "post-index-change",
             ][..],
+            "checkout" | "switch" => &[
+                "post-checkout",
+                "post-index-change",
+                "reference-transaction",
+            ],
+            "branch" if branch_write => &["reference-transaction"],
+            "stash" if stash => &["post-index-change", "reference-transaction"],
             "add" | "status" => &["post-index-change"],
             "push" => &["pre-push"],
             _ => &[],

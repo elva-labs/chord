@@ -277,9 +277,13 @@ impl Scan<'_> {
                     conditional = double;
                     continue;
                 }
-                if matches!(c, ')' | '~')
+                if c == ')'
+                    || c == '~' && (!w.started || w.value.ends_with(['=', ':']))
                     || sh == PowerShell && matches!(c, '@' | ',' | '{' | '}')
-                    || sh == Posix && c == '{' && iter.peek() != Some(&'}')
+                    || sh == Posix
+                        && c == '{'
+                        && iter.peek() != Some(&'}')
+                        && !(w.value.ends_with('@') && iter.clone().take(2).eq(['u', '}']))
                 {
                     self.opaque("unsupported expansion")
                 }
