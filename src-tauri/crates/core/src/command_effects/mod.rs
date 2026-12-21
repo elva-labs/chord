@@ -211,6 +211,7 @@ impl Analysis {
 struct State {
     cwd: PathBuf,
     env: BTreeMap<String, String>,
+    locals: BTreeMap<String, String>,
     shell: Shell,
     package_script: bool,
     // An export can persist even when its value matches a temporary assignment.
@@ -252,6 +253,7 @@ pub fn analyze(host: &Host, input: Input<'_>) -> Analysis {
     let mut s = State {
         cwd: host.cwd.clone(),
         env: host.environment.clone(),
+        locals: BTreeMap::new(),
         shell: Shell::Posix,
         package_script: false,
         assignments: 0,

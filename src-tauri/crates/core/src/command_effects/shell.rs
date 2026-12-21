@@ -151,6 +151,13 @@ impl Scan<'_> {
         }
     }
     pub(super) fn text(&mut self, s: &mut State, line: &str, d: usize) {
+        s.locals.clear();
+        self.shell_body(s, line, d)
+    }
+
+    // Parenthesized subshells inherit shell variables. New interpreters
+    // receive only exported variables.
+    fn shell_body(&mut self, s: &mut State, line: &str, d: usize) {
         if !self.spend(d) || line.len() > 65536 || line.contains('\0') {
             self.opaque("invalid shell input");
             return;
@@ -250,7 +257,7 @@ impl Scan<'_> {
                 {
                     self.effect(Secret)
                 }
-                if let Some(v) = s.env.get(&name) {
+                if let Some(v) = s.locals.get(&name).or_else(|| s.env.get(&name)) {
                     if sh == Cmd && v.contains(['&', '|', '^', '%', '<', '>', '"', '!'])
                         || quote.is_none() && v.contains([' ', '\t', '\n', '*', '?', '['])
                     {
@@ -311,7 +318,7 @@ impl Scan<'_> {
                     self.opaque("complex group")
                 }
                 // Only POSIX subshells and substitutions isolate state.
-                self.text(&mut s.clone(), &body, d + 1);
+                self.shell_body(&mut s.clone(), &body, d + 1);
                 any = true;
                 continue;
             }
@@ -466,7 +473,7 @@ impl Scan<'_> {
         self.source = saved
     }
     fn cdpath_may_redirect(&self, s: &State, dir: &str) -> bool {
-        let Some(paths) = s.env.get("CDPATH") else {
+        let Some(paths) = s.locals.get("CDPATH").or_else(|| s.env.get("CDPATH")) else {
             return false;
         };
         for (i, entry) in paths.split(':').enumerate() {
@@ -629,8 +636,24 @@ impl Scan<'_> {
                     }
                 }
             }
+            let plain = name != "env" && rest.iter().all(|word| assignment(word));
+            // Expansion has already happened in the parent. Only exempt a
+            // temporary glob setting for the external reader itself.
+            let cat_prefix = name != "env"
+                && matches!(rest,[_,cmd,..] if cmd=="cat")
+                && !self.host.aliases.contains_key("cat")
+                && self.project_bin(s, "cat").is_none();
             while let Some((key, value)) = rest.first().and_then(|v| v.split_once('=')) {
-                self.assign(&mut child, key, value);
+                // Single lowercase letters avoid special names such as zsh's
+                // path and cdpath. CDPATH has explicit lookup rules above.
+                if plain
+                    && !s.env.contains_key(key)
+                    && (key == "CDPATH" || key.len() == 1 && key.as_bytes()[0].is_ascii_lowercase())
+                {
+                    child.locals.insert(key.into(), value.into());
+                } else if !(cat_prefix && key == "GLOBIGNORE") {
+                    self.assign(&mut child, key, value);
+                }
                 rest = &rest[1..]
             }
             if rest.is_empty() {

@@ -1543,7 +1543,7 @@ fn shell_error_policy_output_and_lookups_do_not_run_programs() {
     }
     fs::write(h.cwd.join("pkg/.env"), "").unwrap();
     fs::write(h.cwd.join("pkg/code"), "").unwrap();
-    check(&h, Posix, "GLOBIGNORE=x cat pkg/*", Ask);
+    check(&h, Posix, "GLOBIGNORE=x cat pkg/*", Allow);
     check(&h, Posix, "GLOBIGNORE=x; cat pkg/*", Ask);
     check(&h, Posix, "GLOBIGNORE=x cat pkg/.*", Ask);
 }
@@ -1567,6 +1567,10 @@ fn assignments_share_an_exact_output_variable_policy() {
             "GNUPGHOME" => "git commit -S -m x",
             _ => "cargo build",
         };
+        h.environment.clear();
+        if !safe {
+            h.environment.insert(key.into(), "initial".into());
+        }
         for line in [
             format!("{var} {command}"),
             format!("env {var} {command}"),
@@ -1583,6 +1587,7 @@ fn assignments_share_an_exact_output_variable_policy() {
             assert_eq!(a.ambiguous.is_empty(), safe, "{line}");
         }
     }
+    h.environment.clear();
     for line in [
         "export CI=1 CC=",
         "declare -x LANG=C EDITOR=x",
@@ -1686,4 +1691,39 @@ fn locale_changes_cannot_hide_shell_separators() {
     }
     h.environment.insert("LANG".into(), "zh_CN.GBK".into());
     check(&h, Posix, "env -u LC_ALL bash -c 'echo 中'", Ask);
+}
+
+#[test]
+fn shell_only_assignments_stay_local() {
+    let (_dir, mut h) = fixture();
+    fs::create_dir_all(h.cwd.join(".git/hooks")).unwrap();
+    fs::create_dir(h.cwd.join("hooks")).unwrap();
+    for line in [
+        "x=1; echo $x",
+        r#"x=*; echo "$x""#,
+        "x=pkg; (cd $x)",
+        "CDPATH=.; cd hooks; echo x > a",
+        "CDPATH=/tmp/cr6home; cd .; echo x > a",
+    ] {
+        check(&h, Posix, line, Allow);
+    }
+    for line in [
+        "x=..; echo x > $x/file",
+        "x=pkg; sh -c 'cd $x'",
+        "set -a; x=1; cargo test",
+        "export x=1",
+        "x=1 cargo test",
+        "FOO=1 cargo test",
+        "NODE_ENV=test npm test",
+        "path=/tmp; cargo test",
+        "cdpath=.git; cd hooks",
+        "CDPATH=.git; cd hooks; echo x > a",
+        "CDPATH=.git set -e; cd hooks; echo x > a",
+        "GLOBIGNORE=x cargo test",
+        "GLOBIGNORE=x; cat *",
+    ] {
+        check(&h, Posix, line, Ask);
+    }
+    h.environment.insert("x".into(), "inherited".into());
+    check(&h, Posix, "x=1; echo $x", Ask);
 }
