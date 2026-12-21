@@ -718,3 +718,55 @@ fn wrapped_and_embedded_risks_bypass_review() {
             .any(|e| matches!(e.kind, Network | Publish)));
     }
 }
+
+#[test]
+fn npm_registry_entries_do_not_change_script_execution() {
+    let (_dir, mut h) = fixture();
+    fs::write(h.cwd.join("package.json"), r#"{"scripts":{"check":"ls"}}"#).unwrap();
+    let home = Scratch::new("npm-registry");
+    h.environment
+        .insert("HOME".into(), home.path().display().to_string());
+    let rc = home.path().join(".npmrc");
+    let registry="@scope:registry=https://example.invalid\n//example.invalid/:_authToken=fixture-placeholder\n";
+    fs::write(&rc, registry).unwrap();
+    let report = check(&h, Posix, "npm run check", Allow);
+    assert!(!format!("{report:?}").contains("fixture-placeholder"));
+    fs::write(&rc, format!("{registry}script-shell=other")).unwrap();
+    check(&h, Posix, "npm run check", Ask);
+}
+
+#[cfg(unix)]
+#[test]
+fn shared_tools_do_not_authorize_main_checkout_writes() {
+    let (_dir, mut h) = fixture();
+    let repo = git2::Repository::init(&h.cwd).unwrap();
+    let sig = git2::Signature::now("Fixture", "test@example.org").unwrap();
+    let tree = repo
+        .find_tree(repo.index().unwrap().write_tree().unwrap())
+        .unwrap();
+    repo.commit(Some("HEAD"), &sig, &sig, "base", &tree, &[])
+        .unwrap();
+    let linked = Scratch::absent("shared-tools");
+    repo.worktree("linked", linked.path(), None).unwrap();
+    let modules = h.cwd.join("node_modules");
+    fs::create_dir_all(modules.join(".bin")).unwrap();
+    fs::write(modules.join(".bin/tsc"), "fixture").unwrap();
+    h.cwd = dunce::canonicalize(linked.path()).unwrap();
+    h.projects = vec![h.cwd.clone()];
+    fs::write(
+        h.cwd.join("package.json"),
+        r#"{"scripts":{"check":"tsc --noEmit"}}"#,
+    )
+    .unwrap();
+    let link = h.cwd.join("node_modules");
+    std::os::unix::fs::symlink(&modules, &link).unwrap();
+    check(&h, Posix, "npm run check", Allow);
+    check(&h, Posix, "cat node_modules/.bin/tsc", Allow);
+    check(&h, Posix, "rm node_modules/.bin/tsc", Ask);
+    fs::remove_file(link).unwrap();
+    let other = Scratch::new("foreign-tools");
+    fs::create_dir_all(other.path().join(".bin")).unwrap();
+    fs::write(other.path().join(".bin/tsc"), "fixture").unwrap();
+    std::os::unix::fs::symlink(other.path(), h.cwd.join("node_modules")).unwrap();
+    check(&h, Posix, "npm run check", Ask);
+}

@@ -359,7 +359,20 @@ impl Scan<'_> {
                 _ => p.push(part),
             }
         }
-        let project = self.roots.iter().position(|r| p.starts_with(r));
+        let project = self
+            .roots
+            .iter()
+            .position(|r| p.starts_with(r))
+            .or_else(|| {
+                // A linked checkout can share its main checkout's installed
+                // tools. Scope the resolved path, never a link's spelling.
+                if !matches!(k, Read | Execute) || !p.iter().any(|part| part == "node_modules") {
+                    return None;
+                }
+                let owner = self.roots.iter().position(|r| s.cwd.starts_with(r))?;
+                let main = crate::git::main_worktree(&s.cwd)?;
+                p.starts_with(main.join("node_modules")).then_some(owner)
+            });
         if matches!(k, Delete | MoveFrom | MoveTo)
             && self.roots.iter().any(|root| root.starts_with(&p))
         {

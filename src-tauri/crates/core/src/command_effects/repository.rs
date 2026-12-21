@@ -507,7 +507,12 @@ impl Scan<'_> {
             Shell::Posix
         };
         self.path(&child, Execute, ".");
-        self.path(&child, Write, "node_modules");
+        if matches!(
+            script.as_str(),
+            "install" | "ci" | "i" | "add" | "update" | "cit" | "install-test"
+        ) {
+            self.path(&child, Write, "node_modules");
+        }
         let manifest = root.join("package.json");
         self.path(&child, Read, &manifest);
         let Some(pkg) = self
@@ -542,6 +547,11 @@ impl Scan<'_> {
                         .trim()
                         .to_ascii_lowercase()
                         .replace('_', "-");
+                    if key.starts_with('@') && key.ends_with(":registry")
+                        || key.starts_with("//") && key.ends_with(":-authtoken")
+                    {
+                        continue;
+                    }
                     if !matches!(
                         key.as_str(),
                         "fund" | "audit" | "progress" | "loglevel" | "registry"
