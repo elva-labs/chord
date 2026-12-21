@@ -3217,3 +3217,28 @@ fn conversation_policy_stops_when_the_agent_does_not_restore_the_hold() {
         "{events:?}"
     );
 }
+
+#[test]
+fn conversation_policy_restores_asks_first_before_closing_plan() {
+    use crate::conversation_policy::{Policy, Selection};
+    let scenario = [
+        opened(),
+        configured("gemini-4-neon", "high", "plan"),
+        r#"expect "method":"session/set_config_option""#.into(),
+        r#"has "value":"default""#.into(),
+        r#"expect "method":"session/close""#.into(),
+        "drain".into(),
+    ]
+    .join("\n");
+    let h = start_on("policy-exit", &ADDED, &scenario, |launch| {
+        launch.policy = Some(Selection {
+            selected: Some(Policy::Plan),
+            parent_standing: None,
+        })
+    });
+    h.until_type("conversationPolicy");
+    h.stop();
+    let lines = h.stdin();
+    assert_eq!(lines[lines.len() - 2]["params"]["value"], "default");
+    assert_eq!(lines.last().unwrap()["method"], "session/close");
+}

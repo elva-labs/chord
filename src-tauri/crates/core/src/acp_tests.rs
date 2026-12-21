@@ -1749,17 +1749,48 @@ fn conversation_policy_waits_for_legacy_mode_confirmation_before_work_and_approv
         })
         .unwrap();
     let drift = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"current_mode_update","currentModeId":"auto"}}}"#;
+    let now = std::time::Instant::now();
+    driver.now = Box::new(move || now);
+    let incoming = r#"{"jsonrpc":"2.0","id":"during","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"c2","kind":"execute","title":"Tool"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}}"#;
     assert_eq!(driver.read(drift).writes.len(), 1);
+    let paused = driver.read(incoming);
+    assert!(paused.writes.is_empty());
+    assert!(!paused
+        .events
+        .iter()
+        .any(|e| matches!(e, Event::PermissionAsked { .. })));
     assert!(driver.read(drift).writes.is_empty());
     assert!(driver.answer(request, Choice::Allow, None).is_err());
-    driver.read(r#"{"jsonrpc":"2.0","id":5,"result":{}}"#);
+    let confirmed = driver.read(r#"{"jsonrpc":"2.0","id":5,"result":{}}"#);
+    let cards: Vec<_> = confirmed
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::PermissionAsked { request, .. } => Some(request),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cards.len(), 1);
+    assert!(driver
+        .answer(cards[0], Choice::Allow, None)
+        .unwrap()
+        .contains("during"));
     assert!(driver
         .answer(request, Choice::Allow, None)
         .unwrap()
         .contains(r#""optionId":"yes""#));
     driver.read(drift);
-    driver.reassert_by = Some(std::time::Instant::now());
-    assert!(driver.later().fatal.is_some());
+    assert!(driver.read(incoming).writes.is_empty());
+    driver.now = Box::new(move || now + std::time::Duration::from_secs(29));
+    assert_eq!(
+        driver.later().again,
+        Some(std::time::Duration::from_secs(1))
+    );
+    driver.now = Box::new(move || now + std::time::Duration::from_secs(30));
+    let expired = driver.later();
+    assert!(expired.fatal.is_some());
+    assert_eq!(expired.writes.len(), 1);
+    assert!(expired.writes[0].contains("cancelled"));
 }
 
 #[test]

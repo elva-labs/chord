@@ -588,7 +588,10 @@ impl Call {
 /// One session's side of ACP.
 struct AcpDriver {
     policy: Option<crate::conversation_policy::Selection>,
+    now: Box<dyn Fn() -> std::time::Instant + Send>,
     reassert_by: Option<std::time::Instant>,
+    /// Validated cards in arrival order. Their requests count against ASKED_KEEP.
+    paused: Vec<(String, Event)>,
     registry: crate::adapter::Registry,
     profile: &'static Profile,
     /// The folder the session runs in, by its resolved path, as the agent
@@ -725,7 +728,9 @@ impl AcpDriver {
             .map(str::to_string);
         Self {
             policy: launch.policy,
+            now: Box::new(std::time::Instant::now),
             reassert_by: None,
+            paused: Vec::new(),
             registry: launch.registry.clone(),
             profile,
             project: dunce::canonicalize(launch.project)
@@ -1277,6 +1282,17 @@ impl AcpDriver {
         }
         if self.policy.is_some() && setting == Setting::Mode && out.fatal.is_none() {
             self.finish_if_confirmed(out);
+            if !self.awaiting_hold() {
+                for (key, card) in std::mem::take(&mut self.paused) {
+                    if let Some(reason) = self.approval_held(&key) {
+                        if let Ok(line) = self.answer(&key, Choice::Deny, None) {
+                            self.turn_down(line, reason, out);
+                        }
+                    } else {
+                        out.events.push(card);
+                    }
+                }
+            }
         }
     }
 
@@ -1383,7 +1399,7 @@ impl AcpDriver {
                     return;
                 };
                 let timeout = std::time::Duration::from_secs(30);
-                self.reassert_by = Some(std::time::Instant::now() + timeout);
+                self.reassert_by = Some((self.now)() + timeout);
                 out.again = Some(timeout);
                 out.writes.push(line);
                 out.events.push(Event::Notice {
@@ -1844,6 +1860,7 @@ impl AcpDriver {
         let Some(turn) = self.turn.take() else {
             return;
         };
+        self.cancel_paused(out);
         // Nothing answers what the agent still asks once its turn is over.
         for (request, asked) in std::mem::take(&mut self.asked) {
             out.writes.push(asked.cancelled());
@@ -2446,8 +2463,7 @@ impl AcpDriver {
             options
                 .offers
                 .retain(|offer| offer.choice != Choice::AllowAlways);
-            if self.awaiting_hold()
-                || kind.as_deref() == Some("switch_mode")
+            if kind.as_deref() == Some("switch_mode")
                 || open.is_some_and(|o| o.kind.as_deref() == Some("switch_mode"))
             {
                 self.turn_down(
@@ -2536,7 +2552,7 @@ impl AcpDriver {
             });
         }
         let key = self.ask_key();
-        out.events.push(Event::PermissionAsked {
+        let card = Event::PermissionAsked {
             request: key.clone(),
             call: call_id.filter(|_| !foreign),
             parent: None,
@@ -2550,7 +2566,12 @@ impl AcpDriver {
             choices: options.offers.clone(),
             page: None,
             before_restart: false,
-        });
+        };
+        if self.awaiting_hold() {
+            self.paused.push((key.clone(), card));
+        } else {
+            out.events.push(card);
+        }
         self.asked.insert(
             key,
             Asked {
@@ -2627,9 +2648,12 @@ impl AcpDriver {
             .map(|(key, _)| key.clone());
         if let Some(asked) = found.as_ref().and_then(|key| self.asked.remove(key)) {
             out.writes.push(asked.cancelled());
-            out.events.push(Event::Withdrawn {
-                request: found.expect("the key"),
-            });
+            let request = found.expect("the key");
+            if let Some(at) = self.paused.iter().position(|(key, _)| *key == request) {
+                self.paused.remove(at);
+            } else {
+                out.events.push(Event::Withdrawn { request });
+            }
         }
     }
 
@@ -2652,16 +2676,26 @@ impl AcpDriver {
         lines
     }
 
+    fn cancel_paused(&mut self, out: &mut Reading) {
+        for (request, _) in self.paused.drain(..) {
+            if let Some(asked) = self.asked.remove(&request) {
+                out.writes.push(asked.cancelled());
+            }
+        }
+    }
+
     /// Answers every request that waits for the user as cancelled; the
     /// window is told at the next line read.
     fn cancel_asked(&mut self) -> Vec<String> {
+        let mut out = Reading::default();
+        self.cancel_paused(&mut out);
         let asked = std::mem::take(&mut self.asked);
-        asked
+        out.writes
             .into_iter()
-            .map(|(request, asked)| {
+            .chain(asked.into_iter().map(|(request, asked)| {
                 self.withdrawn.push(request);
                 asked.cancelled()
-            })
+            }))
             .collect()
     }
 }
@@ -3109,7 +3143,10 @@ impl Driver for AcpDriver {
     fn later(&mut self) -> Reading {
         let mut out = Reading::default();
         if let Some(deadline) = self.reassert_by {
-            match deadline.checked_duration_since(std::time::Instant::now()) {
+            match deadline
+                .checked_duration_since((self.now)())
+                .filter(|left| !left.is_zero())
+            {
                 Some(left) => out.again = Some(left),
                 None => {
                     out.fatal = Some((
@@ -3118,6 +3155,9 @@ impl Driver for AcpDriver {
                     ))
                 }
             }
+        }
+        if out.fatal.is_some() {
+            self.cancel_paused(&mut out);
         }
         out
     }
@@ -3163,6 +3203,9 @@ impl Driver for AcpDriver {
                 }
                 (Sent::Close, _) => {}
             },
+        }
+        if out.fatal.is_some() {
+            self.cancel_paused(&mut out);
         }
         out
     }
@@ -3369,6 +3412,18 @@ impl Driver for AcpDriver {
     fn closing(&mut self) -> Vec<String> {
         let mut lines = self.cancel_asked();
         self.withdrawn.clear();
+        // Shutdown drains the writer in order before closing stdin. No
+        // subsequent notification should reassert Plan over the reset.
+        if self.policy.is_some() && !self.profile.modeless {
+            self.ready = false;
+            if self.rpc_waits_on_mode() || self.current_mode() != self.wanted_mode {
+                if let Some(target) = self.wanted_mode.clone() {
+                    if let Some((line, _)) = self.set(Setting::Mode, &target, Why::HeldBack) {
+                        lines.push(line);
+                    }
+                }
+            }
+        }
         if let Some(session) = self.session.clone().filter(|_| self.caps.close) {
             let (line, _) = self.rpc.request(
                 "session/close",
