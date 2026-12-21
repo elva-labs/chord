@@ -97,6 +97,10 @@ pub(crate) fn open_with_key(
 
 /// What a content key is derived for, with the place it binds.
 enum Content<'a> {
+    Notification {
+        event: &'a Id,
+        host: &'a Id,
+    },
     Record {
         kind: &'a str,
         id: &'a str,
@@ -129,6 +133,7 @@ impl Content<'_> {
             Content::Record { kind, .. } | Content::Tombstone { kind, .. } => ByteString::default()
                 .raw(b"chord record v1 ")
                 .raw(kind.as_bytes()),
+            Content::Notification { .. } => ByteString::default().raw(b"chord notification v1"),
             Content::Label { .. } => ByteString::default().raw(b"chord device label v1"),
             Content::Segment { .. } => ByteString::default().raw(b"chord transcript v1"),
             Content::Asset { .. } => ByteString::default().raw(b"chord asset v1"),
@@ -166,6 +171,12 @@ impl Content<'_> {
                 .u64(*version)
                 .u32(epoch)
                 .u32(*schema),
+            Content::Notification { event, host } => ByteString::default()
+                .lp(b"chord notification v1")
+                .lp(account)
+                .lp(event.as_bytes())
+                .lp(host.as_bytes())
+                .u32(epoch),
             Content::Label { device } => ByteString::default()
                 .lp(b"chord device label v1")
                 .lp(account)
@@ -593,4 +604,86 @@ pub(crate) fn unpad_label(padded: &[u8]) -> Result<String, Error> {
     std::str::from_utf8(name)
         .map(str::to_owned)
         .map_err(|_| Error::Malformed("label text"))
+}
+
+use super::wire::{NotificationContent, NOTIFICATION_PADDED_BYTES};
+
+/// A fixed-size envelope bound to the creating device and opaque event id.
+pub fn seal_notification(
+    keys: &EpochKeys,
+    account: &Id,
+    event: &Id,
+    body: &NotificationContent,
+) -> Result<Vec<u8>, Error> {
+    seal_notification_with(&mut rng::os(), keys, account, event, body)
+}
+
+fn seal_notification_with(
+    random: &mut impl CryptoRng,
+    keys: &EpochKeys,
+    account: &Id,
+    event: &Id,
+    body: &NotificationContent,
+) -> Result<Vec<u8>, Error> {
+    let mut bytes =
+        Zeroizing::new(serde_json::to_vec(body).map_err(|_| Error::Malformed("notification"))?);
+    if bytes.len() >= NOTIFICATION_PADDED_BYTES {
+        return Err(Error::Malformed("notification length"));
+    }
+    bytes.push(0x80);
+    bytes.resize(NOTIFICATION_PADDED_BYTES, 0);
+    seal_content(
+        random,
+        keys,
+        account,
+        &Content::Notification {
+            event,
+            host: &body.host,
+        },
+        &bytes,
+    )
+}
+
+#[test]
+fn notification_matches_wire_vector() {
+    use super::keyring::EpochKey;
+    let v: serde_json::Value =
+        serde_json::from_str(include_str!("notification-vector.json")).unwrap();
+    let bytes = |field: &str| hex::decode(v[field].as_str().unwrap()).unwrap();
+    let keys = EpochKeys::from_keys(vec![
+        EpochKey::from_bytes(1, &mut [1; 32]),
+        EpochKey::from_bytes(2, &mut [0x22; 32]),
+    ])
+    .unwrap();
+    let body = serde_json::from_slice(&bytes("content")).unwrap();
+    let sealed = seal_notification_with(
+        &mut rng::Fixed::new(&bytes("nonce")),
+        &keys,
+        &Id::from([0xa0; 16]),
+        &Id::from([0xe7; 16]),
+        &body,
+    )
+    .unwrap();
+    assert_eq!(sealed, bytes("envelope"));
+}
+
+/// Opens a queued host envelope for sealing under a newer epoch.
+pub fn open_notification(
+    keys: &EpochKeys,
+    account: &Id,
+    event: &Id,
+    host: &Id,
+    sealed: &[u8],
+) -> Result<NotificationContent, Error> {
+    let bytes = open_content(
+        keys,
+        account,
+        &Content::Notification { event, host },
+        sealed,
+    )?;
+    let end = bytes.iter().rposition(|b| *b != 0).ok_or(Error::Open)?;
+    if bytes.len() != NOTIFICATION_PADDED_BYTES || bytes[end] != 0x80 {
+        return Err(Error::Open);
+    }
+    serde_json::from_slice(&bytes[..end]).map_err(|_| Error::Open)
 }

@@ -74,12 +74,17 @@ pub struct Account {
 /// Called with the phone's account once it is paired, and told when the
 /// phone leaves it.
 pub trait Follower: Send + Sync {
+    /// Installs local account state before the paired view can reach the page.
+    fn prepare(&self, _generation: u64, _account: &chord_link::account_crypto::wire::Id) {}
     /// Follows the account `client` is in, saying hello to each machine as
     /// `label`. `gone` is called when the phone finds itself removed.
     fn follow(&self, client: Client, label: String, gone: Gone);
     /// Stops following, and returns once nothing writes what the phone
     /// keeps of the account any more.
     fn stop(&self) -> bool;
+    fn clear_record(&self) -> bool {
+        true
+    }
 }
 
 /// Called when the phone finds itself removed from its account.
@@ -308,6 +313,15 @@ impl Pairing {
             ));
         }
         call()
+    }
+
+    /// Runs a network operation without holding the pairing state lock.
+    pub(crate) fn conversation_operation<T>(
+        &self,
+        generation: u64,
+        call: impl FnOnce() -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        self.account_call(generation, |_| call())
     }
 
     /// Runs account IO without holding the pairing state. Wiping waits
@@ -1037,7 +1051,19 @@ impl Shared {
     }
 
     fn follow(self: &Arc<Self>, run: u64, account: &Arc<Account>, login: Option<String>) {
-        let name = lock(&self.state).name.clone();
+        let record = account.store.load().ok().flatten();
+        let name = {
+            let state = lock(&self.state);
+            if state.run != run {
+                return;
+            }
+            if !state.cancelled {
+                if let Some(record) = record {
+                    self.follower.prepare(run, record.id());
+                }
+            }
+            state.name.clone()
+        };
         if !self.set_view(Some(run), View::Paired { login }) {
             if self.cancelled() {
                 self.undo(run, account);
@@ -1107,7 +1133,7 @@ impl Shared {
     fn wipe_then(&self, run: u64, account: &Arc<Account>, ended: Option<Ended>) {
         let stopped = self.follower.stop();
         let _calling = lock(&account.calls);
-        if stopped && wipe(&account.store) {
+        if stopped && self.follower.clear_record() && wipe(&account.store) {
             let _ = std::fs::remove_file(account.store.folder().join(LEAVING));
             self.set_view(Some(run), View::Unpaired { ended });
         } else {

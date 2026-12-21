@@ -215,6 +215,7 @@ fn json_of(value: &impl Serialize) -> Value {
 fn the_account_s_calls_send_their_requests() {
     let s = setup();
     let account = Account {
+        notifications: None,
         id: id(1),
         created: 1_700_000_000,
         terms_version: "2026-11".into(),
@@ -1426,4 +1427,40 @@ fn removals_are_read_a_page_at_a_time_from_after() {
     let appended = api.removals(5, None).unwrap();
     assert_eq!(appended.removals, vec![removal(6)]);
     assert_eq!(api.removals(6, None).unwrap().removals, vec![]);
+}
+
+#[test]
+fn notification_calls_send_only_sealed_bytes_and_bodyless_updates() {
+    use crate::account_crypto::wire::{
+        CreateNotification, Notification, NotificationState, NOTIFICATION_ENVELOPE_BYTES,
+    };
+    let s = setup();
+    let event = CreateNotification {
+        id: id(7),
+        sealed: Bytes(vec![1; NOTIFICATION_ENVELOPE_BYTES]),
+    };
+    let accepted = Notification {
+        id: event.id,
+        host: id(1),
+        state: NotificationState::Waiting,
+        created: 1,
+        expires: 86401,
+        sealed: None,
+    };
+    s.fake.answer(200, &accepted).empty(204).empty(204);
+    assert_eq!(s.api.create_notification(&event).unwrap(), accepted);
+    s.api.notification_seen(&event.id).unwrap();
+    s.api.resolve_notification(&event.id).unwrap();
+    let calls = s.fake.sent();
+    assert_eq!(calls.len(), 3);
+    assert!(calls.iter().all(|c| c.method == Method::Post));
+    assert_eq!(calls[0].path(), "/v1/notifications");
+    assert_eq!(calls[0].json(), json!(event));
+    for (call, action) in calls[1..].iter().zip(["seen", "resolve"]) {
+        assert_eq!(
+            call.path(),
+            format!("/v1/notifications/{}/{action}", event.id)
+        );
+        assert!(call.body.is_none());
+    }
 }

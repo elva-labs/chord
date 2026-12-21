@@ -661,7 +661,7 @@ dependencies = [
 
 [[package]]
 name = "chord"
-version = "1.0.0-beta.30"
+version = "1.0.0-beta.33"
 dependencies = [
  "block2",
  "chord-core",
@@ -695,8 +695,8 @@ dependencies = [
 
 [[package]]
 name = "chord-account-wire"
-version = "0.4.0"
-source = "git+https://github.com/elva-labs/chord-account?tag=wire-v0.4.0#51d3cb85150cad4c90e8a10b9965cedeef72fc67"
+version = "0.5.0"
+source = "git+https://github.com/elva-labs/chord-account?tag=wire-v0.5.0#c51f5adfa2340b5c972af00c269e3f08a25d07dc"
 dependencies = [
  "base64 0.23.1",
  "serde",
@@ -704,7 +704,7 @@ dependencies = [
 
 [[package]]
 name = "chord-core"
-version = "1.0.0-beta.30"
+version = "1.0.0-beta.33"
 dependencies = [
  "base64 0.23.1",
  "chord-account-wire",
@@ -735,6 +735,7 @@ dependencies = [
  "url",
  "uuid",
  "windows-sys 0.101.0",
+ "zbus 6.4.0",
  "zeroize",
  "zip",
  "zstd",
@@ -742,7 +743,7 @@ dependencies = [
 
 [[package]]
 name = "chord-link"
-version = "1.0.0-beta.30"
+version = "1.0.0-beta.33"
 dependencies = [
  "android-native-keyring-store",
  "apple-native-keyring-store",
@@ -773,8 +774,10 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "socket2",
  "spake2",
  "subtle",
+ "tokio",
  "tungstenite 0.30.0",
  "ureq",
  "url",
@@ -788,7 +791,7 @@ dependencies = [
 
 [[package]]
 name = "chord-phone"
-version = "1.0.0-beta.30"
+version = "1.0.0-beta.33"
 dependencies = [
  "chord-link",
  "getrandom 0.4.3",

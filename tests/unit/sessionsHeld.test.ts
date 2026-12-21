@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { flushSync } from "svelte";
 import { handleOf, launch, listenIntegrated, resetIntegrated } from "$lib/integrated.svelte";
-import { byKey, create, lastActive, reset as resetSessions, started, type Session } from "$lib/sessions.svelte";
+import { loadWaiting, byKey, create, lastActive, reset as resetSessions, started, type Session } from "$lib/sessions.svelte";
 import { applyDetect, resetHarnesses } from "$lib/harness.svelte";
 import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
 import { followReadMarks, heldRowOf, shareReadMarks } from "$lib/sessionsHeld.svelte";
@@ -190,6 +190,47 @@ describe("read marks sent to the machine a session runs on", () => {
     expect(sent).toEqual([{ project: B, token: there.token, turn: 1_234 }]);
     stopReads();
     stopShare();
+  });
+
+  it("accepts an explicit remote read after a restart and a row refresh", async () => {
+    loadWaiting({ rows: { waiting: true }, waiting: { old: { unread: true, at: 1, turn: 100, note: null, notice: null } } });
+    const row = create(B, "old");
+    row.activeAt = null;
+    row.changedAt = 110;
+    const stopReads = await followReadMarks();
+    const report = (seenTurn: number) => heldChanged({ host: "chord://box", gone: [],
+      rows: [theirRow(row.token, { lastTurn: 100, seenTurn, unread: false })] });
+    report(99);
+    expect(row.unread).toBe(true);
+    report(100);
+    expect(row.unread).toBe(false);
+    expect(heldRowOf(row).seenTurn).toBe(100);
+    stopReads();
+  });
+
+  it("does not mistake the first stored snapshot for a read", async () => {
+    loadWaiting({ rows: { waiting: true }, waiting: { old: { unread: true, at: 1, note: null, notice: null } } });
+    const row = create(A, "old");
+    const stopReads = await followReadMarks();
+    heldChanged({ rows: [theirRow(row.token, { lastTurn: 10, unread: false })], gone: [] });
+    expect(row.unread).toBe(true);
+    stopReads();
+  });
+
+  it.each([null, 5])("uses the host clock for a read transition with seenTurn %s", async (seenTurn) => {
+    const row = create(B, "old");
+    row.changedAt = 110;
+    row.unread = true;
+    const stopReads = await followReadMarks();
+    const report = (unread: boolean) => heldChanged({
+      host: "chord://box",
+      gone: [],
+      rows: [theirRow(row.token, { lastTurn: 5, unread, ...(unread || seenTurn === null ? {} : { seenTurn }) })],
+    });
+    report(true);
+    report(false);
+    expect(row.unread).toBe(false);
+    stopReads();
   });
 
   it("marks read here a session read on the machine it runs on, and not one that machine never held unread", async () => {

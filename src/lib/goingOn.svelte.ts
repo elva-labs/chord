@@ -17,6 +17,8 @@
  * its row draws the old conversation's messages above its own after a
  * restart too, and what the window keeps by the old id follows it.
  */
+import { SvelteSet } from "svelte/reactivity";
+import { choseDefault } from "$lib/sessionModels";
 import { dirFor, known } from "$lib/accounts.svelte";
 import { writeContinuation, onContinuationSnapshot } from "$lib/continuationStore";
 import { hiddenAncestors } from "$lib/continuationVisibility";
@@ -32,7 +34,7 @@ import type { Session } from "$lib/sessions.svelte";
     marks a run that did something for a command, which stays spoken to
     whatever becomes of the briefing. `lost` marks a run whose `from` holds
     nothing stored: there is nothing to resume whole. Its ancestry stays
-    where the core still lists an earlier conversation. `alone` marks one whose row went on from
+    with the row. `alone` marks one whose row went on from
     nothing before it, so nothing kept by `from` moves to the fresh run.
     `id` is the fresh run's own, once known. `given` is the briefing
     once it went, which a going back to before it gives back. `sending`
@@ -40,6 +42,7 @@ import type { Session } from "$lib/sessions.svelte";
     kept by the id until the message has gone, so a reload meanwhile
     still briefs the run. */
 export interface Went {
+  model?: string;
   from: string;
   context: number | null;
   briefing: string | null;
@@ -52,6 +55,7 @@ export interface Went {
   sending?: string;
 }
 
+const SKIPPED_KEY = "chord.skippedSuccessors";
 const LINEAGE_KEY = "chord.wentOn";
 /** The conversations a going back started, by id, with the one each
     replaced. */
@@ -104,6 +108,9 @@ const externalStarts = new Map<string, { from: string; briefing?: string }>();
 const graphEpoch = $state({ value: 0 });
 const hostLinks = new Map<string | null, Record<string, SessionContinuation>>();
 const projects = new Map<string, string>();
+/** A row resumed an ancestor instead of these unavailable successors.
+    They still own their history, but do not redirect requests for the ancestor. */
+const skipped = new SvelteSet<string>();
 const listedByHost = new Map<string | null, Set<string>>();
 const listedByProject = new Map<string, Set<string>>();
 
@@ -112,7 +119,12 @@ export function takeListedTranscripts(project: string, ids: string[], times: Rec
   load();
   for (const [id, at] of Object.entries(times)) modified.set(id, at);
   listedByProject.set(project, new Set(ids));
-  for (const id of ids) projects.set(id, project);
+  const before = skipped.size;
+  for (const id of ids) {
+    projects.set(id, project);
+    skipped.delete(id);
+  }
+  if (skipped.size !== before) saveSkipped();
 }
 const supported = new Set<string | null>();
 const persisted = new Map<string, SessionContinuation>();
@@ -186,6 +198,22 @@ function load() {
   read(LINEAGE_KEY, going.lineage);
   read(BACK_KEY, going.back);
   read(TOOK_KEY, going.took);
+  try {
+    const ids: unknown = JSON.parse(localStorage.getItem(SKIPPED_KEY) ?? "[]");
+    if (Array.isArray(ids)) {
+      for (const id of ids) if (typeof id === "string" && id !== "") skipped.add(id);
+    }
+  } catch {
+    // An unreadable list leaves all successors eligible.
+  }
+}
+
+function saveSkipped() {
+  try {
+    localStorage.setItem(SKIPPED_KEY, JSON.stringify([...skipped]));
+  } catch {
+    // The window still skips unavailable successors for this run.
+  }
 }
 
 /** Reads a record of ids by id into `into`. An unreadable one only means
@@ -449,6 +477,8 @@ async function judge(session: Session, id: string, always: boolean): Promise<Goi
 
 /** Acts on the judgement of a conversation that is stored. */
 function took(session: Session, from: string, judged: GoingOn, always: boolean, extra: Record<string, unknown> = {}) {
+  if (session.model === null && session.workflow === null && session.profile === null && judged.model && !choseDefault(from, session.agent))
+    session.model = judged.model;
   const goes = judged.goesOn && judged.briefing !== null;
   logUsage(session, "resume", {
     from,
@@ -459,7 +489,7 @@ function took(session: Session, from: string, judged: GoingOn, always: boolean, 
     ...extra,
   });
   if (!goes) return from;
-  going.runs[session.key] = { from, context: judged.context, briefing: judged.briefing, spoken: false };
+  keepBriefing(session, from, judged);
   return null;
 }
 
@@ -480,7 +510,14 @@ export async function judgeAtFigure(session: Session, id: string): Promise<{ jud
     whose context reached its figure, with what the core judged of it. */
 export function goOnAtFigure(session: Session, from: string, judged: GoingOn) {
   projects.set(from, session.project);
-  going.runs[session.key] = { from, context: judged.context, briefing: judged.briefing, spoken: false };
+  keepBriefing(session, from, judged);
+}
+
+function keepBriefing(session: Session, from: string, judged: GoingOn) {
+  going.runs[session.key] = {
+    from, context: judged.context, briefing: judged.briefing, spoken: false,
+    ...(judged.model ? { model: judged.model } : {}),
+  };
 }
 
 /** A fresh local session goes on from another machine's known conversation.
@@ -525,8 +562,8 @@ async function takeUpStored(
       }
       earlier = null;
     }
-    for (const gone of dead) { projects.set(gone, session.project); delete going.lineage[gone]; }
-    save();
+    for (const gone of dead) skipped.add(gone);
+    saveSkipped();
     movedOn(missing, id, session.key);
     if (!never || dead.length > 1) lost[session.key] = { id: missing, to: id, earlier: true, notes: false };
     // One that could not be judged is resumed whole.
@@ -536,9 +573,6 @@ async function takeUpStored(
     }
     return took(session, id, earlier, always, { lost: missing });
   }
-  // Missing transcripts can still belong to conversations the core lists.
-  for (const gone of dead) if (dead.includes(going.lineage[gone] ?? "") && !listed(going.lineage[gone])) delete going.lineage[gone];
-  save();
   const notes = judged.briefing !== null;
   const earlier = chain.length > 1;
   logUsage(session, "resume", { from: missing, whole: false, lost: missing, ...(always ? { afterLimit: true } : {}) });
@@ -670,7 +704,10 @@ export function identified(key: string, id: string) {
   const project = projects.get(went.from);
   if (project !== undefined) projects.set(id, project);
   load();
-  if ((went.lost !== true || lineageOf(went.from).some(listed)) && !lineageOf(went.from).includes(id)) going.lineage[id] = went.from;
+  const ancestors = lineageOf(went.from);
+  if ((went.alone !== true || listed(went.from)) && !ancestors.includes(id)) {
+    going.lineage[id] = went.from;
+  }
   going.took[id] = went.from;
   save();
   if (went.alone !== true) movedOn(went.from, id, key);
@@ -701,7 +738,7 @@ export function hiddenConversations(project: string, visible: ReadonlySet<string
 /** Every step from a conversation to the one that went on from it or took
     its place, as [that one, the conversation]. */
 function steps(): [string, string][] {
-  return [...Object.entries(going.lineage), ...Object.entries(going.back)];
+  return [...Object.entries(going.lineage), ...Object.entries(going.back)].filter(([id]) => !skipped.has(id));
 }
 
 /**
@@ -837,6 +874,7 @@ export function lineageOf(id: string, project?: string, limit = CHAIN_MOST): str
     a session for as long as it exists, as media does. */
 export function wholeLineageOf(id: string, project?: string): string[] {
   load();
+  if (project !== undefined) void graphEpoch.value;
   const graph = project === undefined ? undefined : hostLinks.get(hostOf(project));
   const from = (id: string) => graph === undefined ? going.lineage[id] : graph[id]?.from ?? undefined;
   const back = (id: string) => graph === undefined ? going.back[id] : graph[id]?.back ?? undefined;
@@ -906,6 +944,7 @@ export function resetGoingOn() {
   graphEpoch.value++;
   hostLinks.clear();
   projects.clear();
+  skipped.clear();
   listedByHost.clear();
   listedByProject.clear();
   supported.clear();

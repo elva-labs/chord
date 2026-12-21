@@ -1,0 +1,594 @@
+use super::outbox::{Answer, Operation, Sender};
+use super::*;
+use crate::integrated::{Event, Question};
+use crate::scratch::Scratch;
+use serde_json::json;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const NOW: u64 = 1_764_316_800_000;
+fn configured(home: &Path, clock: &Arc<AtomicU64>) -> Arc<Host> {
+    let mut host = Host::new(home, false).unwrap();
+    let time = clock.clone();
+    Arc::get_mut(&mut host).unwrap().clock = Box::new(move || time.load(Ordering::SeqCst));
+    configure(&host);
+    host
+}
+pub(super) fn configure(host: &Host) {
+    *host.account.lock().unwrap() = Some(Arc::new(Account {
+        account: Id::from([1; 16]),
+        host: Id::from([2; 16]),
+        keys: EpochKeys::first(),
+        phones: vec![Choices {
+            on: true,
+            ..Default::default()
+        }],
+        projects: Box::new(|path| {
+            (path == "/project").then(|| vec!["project-id".into(), "alias".into()])
+        }),
+    }));
+}
+fn setup() -> (Scratch, Arc<Host>, Arc<AtomicU64>) {
+    let home = Scratch::new("notification");
+    let clock = Arc::new(AtomicU64::new(NOW));
+    let host = configured(home.path(), &clock);
+    (home, host, clock)
+}
+pub(super) fn ask(id: &str) -> Wait {
+    Wait {
+        session: Session {
+            token: "token".into(),
+            project: "/project".into(),
+            title: "A\nname".into(),
+            starter: None,
+        },
+        kind: NotificationKind::Question,
+        request: id.into(),
+        text: Some("what?\nprivate".into()),
+    }
+}
+fn finished() -> Wait {
+    Wait {
+        kind: NotificationKind::Finished,
+        ..ask("")
+    }
+}
+pub(super) fn count(host: &Host) -> i64 {
+    host.db
+        .lock()
+        .unwrap()
+        .query_row("SELECT count(*) FROM outbox", [], |row| row.get(0))
+        .unwrap()
+}
+impl<F: Fn(Operation) -> Answer> Sender for F {
+    fn send(&self, op: Operation) -> Answer {
+        self(op)
+    }
+}
+fn drain(host: &Host, f: impl Fn(Operation) -> Answer) {
+    host.drain(Id::from([1; 16]), Id::from([2; 16]), &f)
+        .unwrap();
+}
+fn create(op: Operation) -> CreateNotification {
+    let Operation::Create(event) = op else {
+        panic!("expected a create")
+    };
+    event
+}
+fn open(host: &Host, event: &CreateNotification) -> NotificationContent {
+    let guard = host.account.lock().unwrap();
+    let a = guard.as_ref().unwrap();
+    assert_eq!(event.sealed.as_slice().len(), NOTIFICATION_ENVELOPE_BYTES);
+    crate::account_crypto::envelope::open_notification(
+        &a.keys,
+        &a.account,
+        &event.id,
+        &a.host,
+        event.sealed.as_slice(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn restart_retries_identical_bytes_and_seen_overtakes_an_uncertain_create() {
+    let (home, host, clock) = setup();
+    host.wait(ask("one")).unwrap();
+    let sent = Mutex::new(None);
+    drain(&host, |op| {
+        *sent.lock().unwrap() = Some(create(op));
+        Answer::Retry
+    });
+    let first = sent.into_inner().unwrap().unwrap();
+    let body = open(&host, &first);
+    assert_eq!(body.title, "Aname");
+    assert_eq!(body.text.as_deref(), Some("what?"));
+    assert_eq!(body.expires - body.created, NOTIFICATION_SECONDS);
+    assert_eq!(body.project, "project-id");
+    drop(host);
+    let host = configured(home.path(), &clock);
+    host.wait(ask("one")).unwrap();
+    drain(&host, |_| panic!("backoff"));
+    clock.fetch_add(1000, Ordering::SeqCst);
+    let calls = Mutex::new(Vec::new());
+    drain(&host, |op| {
+        match op {
+            Operation::Create(again) => {
+                assert_eq!(again, first);
+                host.seen("token", None, &["one".into()]).unwrap();
+                calls.lock().unwrap().push("create");
+            }
+            Operation::Resolve(id) => {
+                assert_eq!(id, first.id);
+                calls.lock().unwrap().push("resolve");
+            }
+            _ => panic!(),
+        }
+        Answer::Ok
+    });
+    assert_eq!(calls.into_inner().unwrap(), ["create", "resolve"]);
+    assert_eq!(count(&host), 0);
+}
+
+#[test]
+fn only_interested_phones_choose_text_and_muted_projects_stay_silent() {
+    let (_home, host, _) = setup();
+    let host_id = Id::from([2; 16]).to_string();
+    let phones = json!([{"on":true,"text":false},{"on":true,"machines":[host_id]},
+        {"on":true,"projects":{(host_id):["alias"]}},{"on":true,"question":false},{}]);
+    Arc::get_mut(host.account.lock().unwrap().as_mut().unwrap())
+        .unwrap()
+        .phones = serde_json::from_value(phones).unwrap();
+    let mut request = ask("one");
+    request.session.title = "界".repeat(120);
+    host.wait(request).unwrap();
+    let mut excluded = ask("two");
+    excluded.session.project = "/off".into();
+    host.wait(excluded).unwrap();
+    assert_eq!(count(&host), 1);
+    drain(&host, |op| {
+        let body = open(&host, &create(op));
+        assert_eq!(body.title.len(), 255);
+        assert!(body.text.is_none());
+        Answer::Ok
+    });
+    assert_eq!(clean(&"💡".repeat(161), 640).len(), 640);
+}
+
+#[test]
+fn quiet_decision_is_once_and_open_reports_expire_or_close_independently() {
+    let (_home, host, clock) = setup();
+    host.quiet.lock().unwrap().idle = Some(Arc::new(|| 179_999));
+    host.wait(ask("quiet")).unwrap();
+    host.flush().unwrap();
+    host.quiet.lock().unwrap().idle = None;
+    host.wait(ask("quiet")).unwrap();
+    for client in ["a", "b"] {
+        host.report_open("token", client.into(), true).unwrap();
+    }
+    host.wait(ask("seen")).unwrap();
+    host.seen("token", None, &["seen".into()]).unwrap();
+    host.wait(ask("gone")).unwrap();
+    host.resolve("token", Some("gone")).unwrap();
+    host.wait(ask("open")).unwrap();
+    host.report_open("token", "a".into(), false).unwrap();
+    assert_eq!(count(&host), 0);
+    clock.fetch_add(5000, Ordering::SeqCst);
+    host.flush().unwrap();
+    assert_eq!(count(&host), 1);
+    host.wait(ask("close")).unwrap();
+    host.report_open("token", "b".into(), false).unwrap();
+    assert_eq!(count(&host), 2);
+    host.report_open("token", "a".into(), true).unwrap();
+    clock.fetch_add(29_999, Ordering::SeqCst);
+    host.wait(ask("expires")).unwrap();
+    assert_eq!(count(&host), 2);
+    clock.fetch_add(1, Ordering::SeqCst);
+    host.flush().unwrap();
+    assert_eq!(count(&host), 3);
+}
+
+#[test]
+fn no_create_after_answer_or_retry_deadline_and_no_updates_after_expiry() {
+    let (_home, host, clock) = setup();
+    host.wait(ask("gone")).unwrap();
+    host.resolve("token", Some("gone")).unwrap();
+    assert_eq!(count(&host), 0);
+    host.wait(ask("lost")).unwrap();
+    drain(&host, |op| {
+        create(op);
+        Answer::Retry
+    });
+    clock.fetch_add(3_600_000, Ordering::SeqCst);
+    drain(&host, |op| {
+        assert!(matches!(op, Operation::Resolve(_)));
+        Answer::Retry
+    });
+    assert_eq!(count(&host), 1);
+    clock.store(NOW + NOTIFICATION_SECONDS * 1000, Ordering::SeqCst);
+    drain(&host, |_| panic!());
+    assert_eq!(count(&host), 0);
+}
+
+#[test]
+fn failed_enqueue_rolls_back_the_turn_and_its_request_resolution() {
+    let (_home, host, _) = setup();
+    host.wait(ask("open")).unwrap();
+    host.db
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER broken BEFORE INSERT ON outbox BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    assert!(host.wait(finished()).is_err());
+    assert_eq!(count(&host), 1);
+    host.resolve("token", Some("open")).unwrap();
+    assert_eq!(count(&host), 0);
+}
+
+#[test]
+fn shared_seen_uses_host_turns_and_exact_requests_legacy_reads_end_nothing() {
+    let home = Scratch::new("notification-seen");
+    let core = crate::Core::in_home(
+        Arc::new(crate::events::testing::Recorder::default()),
+        home.to_path_buf(),
+    );
+    let host = core.integrated.notifications.as_ref().unwrap();
+    configure(host);
+    core.sessions_held_here(vec![serde_json::from_value(
+        json!({"token":"token","project":"/project","harness":"test","lastTurn":42,"unread":true}),
+    )
+    .unwrap()]);
+    let dispatch = |method, params| {
+        crate::protocol::dispatch(&core, method, params, |_| Box::new(|_| true)).unwrap()
+    };
+    let hello = dispatch("hello", json!({"protocol":[1,1]}));
+    assert!(crate::protocol::can(
+        &hello,
+        chord_link::protocol::NOTIFICATIONS
+    ));
+    host.wait(finished()).unwrap();
+    let turn = core.sessions_held()[0].event_turn.unwrap();
+    assert_eq!(core.sessions_held()[0].last_turn, Some(42));
+    dispatch("sessions_held_read", json!({"token":"token","turn":41}));
+    assert!(core.sessions_held()[0].unread);
+    dispatch("sessions_held_seen", json!({"token":"token","turn":turn-1}));
+    assert_eq!(count(host), 1);
+    drain(host, |op| {
+        assert!(open(host, &create(op)).text.is_none());
+        Answer::Ok
+    });
+    dispatch(
+        "sessions_held_seen",
+        json!({"token":"token","turn":turn+99999}),
+    );
+    assert!(!core.sessions_held()[0].unread);
+    drain(host, |op| {
+        assert!(matches!(op, Operation::Seen(_)));
+        Answer::Ok
+    });
+    host.resolve("token", Some("")).unwrap();
+    drain(host, |op| {
+        assert!(matches!(op, Operation::Resolve(_)));
+        Answer::Ok
+    });
+    host.wait(ask("one")).unwrap();
+    host.wait(ask("two")).unwrap();
+    dispatch(
+        "sessions_held_seen",
+        json!({"token":"token","turn":turn-1,"requests":["two"]}),
+    );
+    let row = &core.sessions_held()[0];
+    assert_eq!(row.seen_event_turn, Some(turn));
+    assert_eq!(row.seen_turn, Some(42));
+    assert_eq!(row.seen_requests, ["two"]);
+    assert_eq!(count(host), 1);
+    host.wait(finished()).unwrap();
+    dispatch("sessions_held_seen", json!({"token":"token","turn":turn}));
+    assert_eq!(count(host), 1);
+    assert!(core.sessions_held()[0].event_turn.unwrap() > turn);
+}
+
+#[test]
+fn delegated_questions_and_completions_are_silent_permissions_go_to_parent_once() {
+    let (_home, host, _) = setup();
+    host.start(
+        "parent",
+        "lead",
+        "/project",
+        None,
+        None,
+        Some("agent-id"),
+        false,
+    );
+    host.start(
+        "child",
+        "work",
+        "/project",
+        Some("Work"),
+        Some("agent-id"),
+        None,
+        false,
+    );
+    let emit = |event| host.integrated("child", &event).unwrap();
+    emit(Event::QuestionAsked {
+        request: "q".into(),
+        call: None,
+        parent: None,
+        questions: Vec::<Question>::new(),
+        before_restart: false,
+    });
+    assert_eq!(count(&host), 0);
+    for before_restart in [false, false, true] {
+        emit(Event::PermissionAsked {
+            request: "p".into(),
+            call: None,
+            parent: None,
+            tool: "Read".into(),
+            requested: None,
+            input: json!({}),
+            truncated: false,
+            description: None,
+            path: None,
+            reads_only: false,
+            choices: vec![],
+            page: None,
+            before_restart,
+        });
+    }
+    assert_eq!(count(&host), 1);
+    drain(&host, |op| {
+        let body = open(&host, &create(op));
+        assert_eq!(body.session, "work");
+        assert_eq!(body.conversation.as_deref(), Some("lead"));
+        Answer::Ok
+    });
+    emit(Event::Withdrawn {
+        request: "p".into(),
+    });
+    drain(&host, |op| {
+        assert!(matches!(op, Operation::Resolve(_)));
+        Answer::Ok
+    });
+    assert_eq!(count(&host), 0);
+}
+
+#[test]
+fn terminal_hooks_only_create_for_owned_sessions_and_distinct_turns() {
+    let (_home, host, _) = setup();
+    let hook = |kind| {
+        host.terminal(
+            crate::activity::SESSION_EVENT,
+            &json!({"kind":kind,"sessionId":"chat"}),
+        )
+        .unwrap()
+    };
+    hook("prompt");
+    hook("stop");
+    assert_eq!(count(&host), 0);
+    host.start(
+        "pty",
+        "local",
+        "/project",
+        Some("Run"),
+        None,
+        Some("chat"),
+        true,
+    );
+    hook("prompt");
+    hook("permission");
+    hook("permission");
+    assert_eq!(count(&host), 1);
+    hook("stop");
+    hook("idle");
+    let turns = Mutex::new(Vec::new());
+    let take = |op| {
+        let body = open(&host, &create(op));
+        turns.lock().unwrap().push(body.turn.unwrap());
+        Answer::Ok
+    };
+    drain(&host, take);
+    hook("prompt");
+    drain(&host, |op| {
+        assert!(matches!(op, Operation::Resolve(_)));
+        Answer::Ok
+    });
+    hook("failed");
+    drain(&host, take);
+    assert_eq!(turns.into_inner().unwrap(), [NOW, NOW + 1]);
+}
+
+#[test]
+fn a_different_host_preserves_prior_work_and_each_pass_is_bounded() {
+    let (_home, host, _) = setup();
+    for index in 0..20 {
+        host.wait(ask(&index.to_string())).unwrap();
+    }
+    let sent = AtomicU64::new(0);
+    drain(&host, |_| {
+        sent.fetch_add(1, Ordering::SeqCst);
+        Answer::Ok
+    });
+    assert_eq!(sent.into_inner(), 16);
+    host.drain(Id::from([1; 16]), Id::from([9; 16]), &|_| panic!())
+        .unwrap();
+    assert_eq!(count(&host), 20);
+    host.reconcile(&[]).unwrap();
+    assert_eq!(count(&host), 16);
+}
+
+#[cfg(unix)]
+#[test]
+fn headless_run_records_the_request_before_any_client_receives_it() {
+    use crate::events::testing::{Recorder, Waits};
+    use crate::integrated::{
+        self,
+        tests::{bare, ready, says, Minting},
+    };
+    let home = Scratch::new("notification-run");
+    let recorder = Arc::new(Recorder::default());
+    let core = crate::Core::in_home(recorder.clone(), home.to_path_buf());
+    let host = core.integrated.notifications.as_ref().unwrap().clone();
+    configure(&host);
+    let source = host.clone();
+    let started = integrated::start(
+        recorder.clone(),
+        core.integrated.clone(),
+        &Minting,
+        &bare(&HashMap::new()),
+        Box::new(move |run| source.start(&run.id, "token", "/project", None, None, None, false)),
+        Box::new(|_| {}),
+    )
+    .unwrap();
+    ready(&core.integrated, &started.id, "chat");
+    says(&core.integrated, &started.id, "question q-1");
+    let events = || {
+        recorder
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, value)| value.clone())
+            .collect::<Vec<_>>()
+    };
+    let waits = Waits::default();
+    waits.until(events, |e| e["type"] == "questionAsked");
+    assert_eq!(count(&host), 1);
+    integrated::stop(&core.integrated, &started.id).unwrap();
+    waits.until(events, |e| e["type"] == "ended");
+    assert_eq!(count(&host), 0);
+}
+
+#[test]
+fn message_ownership_is_decided_when_taken_and_ends_with_the_turn() {
+    use crate::integrated::{MessageSender, MessageState, Outcome};
+    let (_home, host, _) = setup();
+    host.start("agent", "local", "/project", None, None, None, false);
+    let emit = |event| host.integrated("agent", &event).unwrap();
+    let mut delegated = Event::message("agent", MessageState::Queued, None);
+    if let Event::Message { sender, .. } = &mut delegated {
+        *sender = Some(Some(MessageSender::Session {
+            token: "parent".into(),
+            name: "parent".into(),
+        }));
+    }
+    emit(delegated);
+    let end = || {
+        emit(Event::TurnEnded {
+            outcome: Outcome::Done,
+            error: None,
+            total_cost_usd: None,
+            duration_ms: None,
+            usage: None,
+            activity: None,
+        })
+    };
+    let start = |id: &str| {
+        emit(Event::TurnStarted {
+            messages: vec![id.into()],
+        })
+    };
+    emit(Event::message("user", MessageState::Sent, None));
+    start("user");
+    end();
+    assert_eq!(count(&host), 1);
+    start("agent");
+    assert_eq!(count(&host), 0);
+    emit(Event::QuestionAsked {
+        request: "private".into(),
+        call: None,
+        parent: None,
+        questions: vec![],
+        before_restart: false,
+    });
+    assert_eq!(count(&host), 0);
+    end();
+    assert_eq!(count(&host), 0);
+    emit(Event::message("next", MessageState::Sent, None));
+    start("next");
+    end();
+    assert_eq!(count(&host), 1);
+}
+
+#[test]
+fn retry_after_is_a_deadline_for_resolves() {
+    let (_home, host, time) = setup();
+    host.wait(ask("one")).unwrap();
+    drain(&host, |_| Answer::Ok);
+    host.resolve("token", None).unwrap();
+    drain(&host, |_| Answer::After(std::time::Duration::from_secs(99)));
+    assert_eq!(host.next_due(Id::from([2; 16])).unwrap(), Some(NOW + 99000));
+    time.fetch_add(98999, Ordering::SeqCst);
+    drain(&host, |_| panic!("too early"));
+    time.fetch_add(1, Ordering::SeqCst);
+    drain(&host, |_| Answer::Ok);
+    assert_eq!(count(&host), 0);
+}
+
+#[test]
+fn input_fallback_is_read_outside_the_lock_and_a_failed_flush_keeps_the_queue() {
+    let (_home, host, time) = setup();
+    let weak = Arc::downgrade(&host);
+    host.quiet.lock().unwrap().idle = Some(Arc::new(move || {
+        assert!(weak.upgrade().unwrap().quiet.try_lock().is_ok());
+        u64::MAX
+    }));
+    host.input.store(NOW, Ordering::Relaxed);
+    host.wait(ask("active")).unwrap();
+    host.flush().unwrap();
+    time.fetch_add(180000, Ordering::SeqCst);
+    host.wait(ask("one")).unwrap();
+    host.wait(ask("two")).unwrap();
+    host.db
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER broken BEFORE INSERT ON outbox BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    assert!(host.flush().is_err());
+    host.db
+        .lock()
+        .unwrap()
+        .execute_batch("DROP TRIGGER broken")
+        .unwrap();
+    host.flush().unwrap();
+    assert_eq!(count(&host), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn sign_out_forgets_choices_and_cancels_the_grace_period() {
+    let (_home, host, _) = setup();
+    host.relay_sync(Some((Id::from([1; 16]), Id::from([2; 16]))), None);
+    configure(&host);
+    host.report_open("token", "client".into(), true).unwrap();
+    host.wait(ask("one")).unwrap();
+    host.relay_sync(None, None);
+    assert!(host.account.lock().unwrap().is_none());
+    assert!(host.quiet.lock().unwrap().pending.is_empty());
+}
+
+#[test]
+fn first_inventory_resolves_orphans_before_delivery_and_reclaims_absent_turns() {
+    let (home, host, clock) = setup();
+    host.wait(finished()).unwrap();
+    drain(&host, |_| Answer::Retry);
+    drop(host);
+    let host = configured(home.path(), &clock);
+    assert!(host.inventory.get().is_none());
+    let mut row: crate::sessions_held::HeldRow =
+        serde_json::from_value(json!({"token":"token","project":"/project","harness":"test"}))
+            .unwrap();
+    host.reconcile(std::slice::from_ref(&row)).unwrap();
+    assert!(host.inventory.get().is_some());
+    drain(&host, |op| {
+        assert!(matches!(op, Operation::Resolve(_)));
+        Answer::Ok
+    });
+    assert_eq!(count(&host), 0);
+    host.annotate(std::slice::from_mut(&mut row)).unwrap();
+    assert_eq!(row.event_turn, Some(NOW));
+    host.reconcile(&[]).unwrap();
+    host.annotate(std::slice::from_mut(&mut row)).unwrap();
+    assert_eq!(row.event_turn, None);
+}

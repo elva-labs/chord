@@ -2967,7 +2967,6 @@ impl Store {
             *announced = Some(self.styles());
         }
         before_registration();
-        let sheet = styles::styles_path(&self.home);
         let (sender, receiver) = channel::<notify::Result<notify::Event>>();
         let watcher = backend
             .subscribe(directory, RecursiveMode::NonRecursive, move |event| {
@@ -2986,41 +2985,28 @@ impl Store {
             }
             store.restyle();
             while let Ok(event) = receiver.recv() {
-                let mut touched = concerns(&event, &store.path);
-                let mut restyled = concerns(&event, &sheet);
-                // Coalesce a burst: whatever arrived is read in one go.
-                while let Ok(event) = receiver.try_recv() {
-                    touched |= concerns(&event, &store.path);
-                    restyled |= concerns(&event, &sheet);
-                }
-                if touched {
-                    store.reread();
-                }
-                if restyled {
-                    store.restyle();
-                }
+                // Coalesce the events already queued, then read disk once.
+                store.heed(std::iter::once(event).chain(receiver.try_iter()));
             }
         });
         Ok(())
     }
-}
 
-/// Whether an event in the directory is about this file.
-fn concerns(event: &notify::Result<notify::Event>, path: &Path) -> bool {
-    let Ok(event) = event else {
-        return false;
-    };
-    if event.need_rescan() {
-        return crate::watch::rescans(event, path);
+    fn heed(&self, events: impl Iterator<Item = notify::Result<notify::Event>>) {
+        let sheet = styles::styles_path(&self.home);
+        let mut touched = false;
+        let mut restyled = false;
+        for event in events {
+            touched |= crate::watch::concerns(&event, &self.path);
+            restyled |= crate::watch::concerns(&event, &sheet);
+        }
+        if touched {
+            self.reread();
+        }
+        if restyled {
+            self.restyle();
+        }
     }
-    if matches!(event.kind, notify::EventKind::Access(_)) {
-        return false;
-    }
-    let name = path.file_name();
-    event
-        .paths
-        .iter()
-        .any(|touched| touched.file_name() == name)
 }
 
 #[cfg(test)]
@@ -4929,9 +4915,12 @@ mod tests {
         let home = home("rescan");
         let file = settings_path(&home);
         let event = Ok(crate::watch::rescan(file.parent().unwrap()));
-        assert!(concerns(&event, &file));
-        assert!(concerns(&event, &styles::styles_path(&home)));
-        assert!(!concerns(&event, &home.join("elsewhere/settings.json")));
+        assert!(crate::watch::concerns(&event, &file));
+        assert!(crate::watch::concerns(&event, &styles::styles_path(&home)));
+        assert!(!crate::watch::concerns(
+            &event,
+            &home.join("elsewhere/settings.json")
+        ));
     }
 
     #[test]
@@ -4943,7 +4932,7 @@ mod tests {
             AccessKind::Close(AccessMode::Read),
         ] {
             let event = notify::Event::new(notify::EventKind::Access(access)).add_path(path.into());
-            assert!(!concerns(&Ok(event), path));
+            assert!(!crate::watch::concerns(&Ok(event), path));
         }
     }
 
@@ -4972,6 +4961,62 @@ mod tests {
             |value| value["css"] == "body { color: red; }",
         );
         assert_eq!(changes(&recorder)[0]["palette"], "rose");
+        assert_eq!(
+            recorder
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(name, _)| name == USER_STYLES_CHANGED)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn lost_and_coalesced_settings_events_reconcile_without_duplicates() {
+        let home = home("watch-rescan");
+        let recorder = Arc::new(Recorder::default());
+        let store = Store::new(&home, recorder.clone());
+        store.set(&json!({"palette":"rose"})).unwrap();
+        store.set_styles("header { color: red; }").unwrap();
+        recorder.events.lock().unwrap().clear();
+        std::fs::write(&store.path, r#"{"palette":"indigo"}"#).unwrap();
+        std::fs::write(styles::styles_path(&home), "body { background: url(x); }").unwrap();
+        let rescan = || {
+            Ok(notify::Event::new(notify::EventKind::Other).set_flag(notify::event::Flag::Rescan))
+        };
+        store.heed([rescan(), rescan()].into_iter());
+        assert_eq!(changes(&recorder).len(), 1);
+        assert_eq!(changes(&recorder)[0]["palette"], "indigo");
+        let events = recorder.events.lock().unwrap();
+        let styled: Vec<_> = events
+            .iter()
+            .filter(|(name, _)| name == USER_STYLES_CHANGED)
+            .collect();
+        assert_eq!(styled.len(), 1);
+        assert_eq!(styled[0].1["css"], "");
+        assert!(styled[0].1["problem"].as_str().unwrap().contains("url()"));
+        drop(events);
+        std::fs::write(&store.path, r#"{"palette":"amber"}"#).unwrap();
+        let access = notify::Event::new(notify::EventKind::Access(notify::event::AccessKind::Read))
+            .add_path(store.path.clone());
+        store.heed([Ok(access)].into_iter());
+        assert_eq!(changes(&recorder).len(), 1);
+        let directory = notify::Event::new(notify::EventKind::Modify(
+            notify::event::ModifyKind::Metadata(notify::event::MetadataKind::Any),
+        ))
+        .add_path(store.path.parent().unwrap().to_path_buf());
+        store.heed([Ok(directory)].into_iter());
+        assert_eq!(changes(&recorder).len(), 2);
+        std::fs::write(&store.path, r#"{"palette":"mono"}"#).unwrap();
+        store.heed([Err(notify::Error::generic("events lost"))].into_iter());
+        assert_eq!(changes(&recorder).len(), 3);
+        assert_eq!(changes(&recorder)[1]["palette"], "amber");
+        assert_eq!(changes(&recorder)[2]["palette"], "mono");
+        store.set(&json!({"palette":"rose"})).unwrap();
+        store.heed([rescan()].into_iter());
+        assert_eq!(changes(&recorder).len(), 4);
     }
 
     #[test]

@@ -18,6 +18,7 @@ import { adoptAccounts, reset as resetAccounts } from "$lib/accounts.svelte";
 import { register, resetScreens } from "$lib/screens";
 import { bodyFor } from "$lib/notify.svelte";
 import { going, lineageOf, resetGoingOn } from "$lib/goingOn.svelte";
+import { loadWaiting, waitingRecord } from "$lib/sessions.svelte";
 import { keepRun, ranOn } from "$lib/sessionModels";
 import { ago } from "$lib/thread";
 import { earlier, inEarlier, moveToEarlier, resetEarlier } from "$lib/earlier.svelte";
@@ -1327,7 +1328,7 @@ describe("a terminal row whose conversation holds nothing", () => {
     await launch(session.key, 80, 24, () => {});
     expect(spawned.at(-1)).toMatchObject({ session: "stored-1" });
     expect(byKey(session.key)!.resumedFrom).toBe("stored-1");
-    expect(lineageOf("dead-1")).toEqual(["dead-1"]);
+    expect(lineageOf("dead-1")).toEqual(["stored-1", "dead-1"]);
   });
 
   it("starts fresh, briefed from its notes, where nothing of its chain is stored", async () => {
@@ -1339,7 +1340,7 @@ describe("a terminal row whose conversation holds nothing", () => {
     await launch(session.key, 80, 24, () => {});
     expect(spawned.at(-1)?.session).toBeUndefined();
     expect(spawned.at(-1)?.prompt).toMatch(/^NOTES ALONE\n\n/);
-    expect(lineageOf("dead-1")).toEqual(["dead-1"]);
+    expect(lineageOf("dead-1")).toEqual(["dead-0", "dead-1"]);
     // On the model the conversation ran on, which the fresh run keeps.
     expect(spawned.at(-1)?.model).toBe("claude-opus-5-5");
     expect(ranOn(byKey(session.key)!.id!, "claude-code")?.model).toBe("claude-opus-5-5");
@@ -2609,6 +2610,8 @@ describe("working, and waiting for you", () => {
     const session = live(A, "pty-1");
     session.unread = true;
     exact("session-pty-1", "prompt");
+    expect(session.unread).toBe(true);
+    typed("pty-1", "reply\r");
     expect(session.unread).toBe(false);
     expect(() => exact("nope", "stop")).not.toThrow();
   });
@@ -3210,6 +3213,16 @@ describe("how long past sessions stay listed", () => {
     expect(historyFor(A)).toHaveLength(1);
   });
 
+  it("keeps an unread dormant row past the history span", async () => {
+    const row = reopened(A, "old", "claude-code", null, null, null);
+    ours("old");
+    markUnread(row.key);
+    historyAnswer = [transcript("old", now - 10 * DAY)];
+    await loadHistory(A);
+    setPastSessions("week");
+    expect(forProject(A).map((s) => s.id)).toEqual(["old"]);
+  });
+
   it("lets a row left from the last quit go behind the fold once its transcript has aged", async () => {
     reopened(A, "stale", "claude-code", null, null, null);
     reopened(A, "fresh", "claude-code", null, null, null);
@@ -3651,6 +3664,20 @@ describe("following a workflow", () => {
     expect(spawned.at(-1)).not.toHaveProperty("afresh");
   });
 
+  it("drops records only for missing conversations after complete history", async () => {
+    const ids = ["gone", "here", "open", "restoring"];
+    create(P, "open");
+    for (const id of ids) keepRun(id, "claude-code", "opus", null, P);
+    loadWaiting({ rows: { waiting: true, open: [{ id: "restoring" }] }, waiting: Object.fromEntries(ids.map(id =>
+      [id, { project: P, unread: true, at: 1, note: null, notice: null }])) });
+    historyAnswer = [{ id: "here", title: "Listed", modified: 1, size: 100, cwd: null }];
+    await loadHistory(P);
+    expect(ids.map(id => ranOn(id, "claude-code")?.model)).toEqual([undefined, "opus", "opus", "opus"]);
+    expect(waitingRecord().restoring).toBeDefined();
+    expect(waitingRecord().gone).toBeUndefined();
+    expect(waitingRecord().here).toBeDefined();
+  });
+
   it("lets go of what is kept for a session gone from its project's history", async () => {
     sessions.workflows["gone"] = { workflow: defaultWorkflow(), told: null, project: P };
     sessions.workflows["here"] = { workflow: defaultWorkflow(), told: null, project: P };
@@ -3864,7 +3891,7 @@ describe("marking a session unread", () => {
     look(behind.key);
     markUnread(behind.key);
 
-    // The user types a prompt into it: read, and the mark is over.
+    typed(behind.ptyId!, "reply\r");
     exact("session-pty-2", "prompt");
     expect(behind.unread).toBe(false);
     attention.focused = false;

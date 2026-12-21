@@ -1,3 +1,5 @@
+import { desktopWriter, installedWindow, type Snapshot } from "$lib/desktopSnapshot";
+import { modelRecords, restoreModels } from "$lib/sessionModels";
 import { hiddenConversations } from "$lib/goingOn.svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { core, type HarnessId, type SessionFork } from "$lib/core";
@@ -12,6 +14,9 @@ import { turnGoesOn } from "$lib/cutTurn.svelte";
 import { goOnAfterUpdate, stoppedForRestart } from "$lib/reconnect.svelte";
 import { pluginStarted, pluginStartOf, type PluginStart } from "$lib/pluginStarts.svelte";
 import {
+  loadWaiting,
+  waitingRecord,
+  checkWaitingStore,
   activeSession,
   byKey,
   forProject,
@@ -271,7 +276,7 @@ function activeOf(session: Session): { active?: number } {
 function onRecord(session: Session): boolean {
   return (
     (session.id !== null || unprompted(session)) &&
-    (session.status === "dormant" ||
+    (session.unread || session.status === "dormant" ||
       session.status === "starting" ||
       session.status === "running")
   );
@@ -338,12 +343,69 @@ interface Writer {
   run: string | null;
 }
 
-/** What was on record at the last quit, with the app that wrote it. A
-    corrupt record is nothing open. */
+let restoredDesktop: Snapshot | undefined;
+let saveDesktop: ((snapshot: Snapshot) => void) | undefined;
+
+function validDesktop(value: unknown): value is Snapshot {
+  const snapshot = value as Snapshot | undefined;
+  return Array.isArray(snapshot?.rows?.open) && snapshot.rows.open.every(isOpenEntry) &&
+    typeof snapshot.waiting === "object" && snapshot.waiting !== null && !Array.isArray(snapshot.waiting) &&
+    (snapshot.rows.savedAt === undefined || Number.isFinite(snapshot.rows.savedAt));
+}
+
+function mirror(snapshot: Snapshot) {
+  try {
+    const rows = snapshot.rows;
+    localStorage.setItem(KEY, JSON.stringify({ ...rows, marks: snapshot.waiting, models: snapshot.models }));
+    if (rows.run) localStorage.setItem("chord.desktopRun", rows.run);
+  } catch {
+    // The local core still has the complete copy.
+  }
+}
+
+/** Development windows have their own origin and use only its storage. */
+export async function restoreDesktop() {
+  restoredDesktop = undefined;
+  saveDesktop = undefined;
+  if (!installedWindow(import.meta.env.DEV, !!window.__CHORD_CORE__)) return;
+  let held: Snapshot | undefined;
+  let run: string | null = null;
+  try {
+    const rows = JSON.parse(localStorage.getItem(KEY) ?? "null");
+    const value = { rows, waiting: rows?.marks ?? JSON.parse(localStorage.getItem("chord.waiting") ?? "{}"),
+      models: rows?.models };
+    if (validDesktop(value)) held = value;
+    run = localStorage.getItem("chord.desktopRun");
+  } catch {
+    // A missing window mirror leaves the core copy.
+  }
+  const local = core();
+  const writer = await desktopWriter({
+    valid: validDesktop,
+    mirror,
+    async read() {
+      const stored = await local.sessionStoreGet("");
+      if (!stored.stored || stored.unreadable) throw new Error("Session store unavailable");
+      return stored.data;
+    },
+    async write(snapshot) {
+      await local.sessionStoreUpdate("", { op: "desktop", snapshot });
+    },
+  }, held, run);
+  saveDesktop = writer.save;
+  restoredDesktop = writer.initial;
+  if (writer.preferWindow) restoreModels(writer.data?.desktop?.models, true);
+  if (restoredDesktop) {
+    restoreModels(restoredDesktop.models);
+    loadWaiting(restoredDesktop);
+    if (writer.data) checkWaitingStore(writer.data);
+  }
+}
+
 function read(): { open: Open[]; active: string | null } & Writer {
   const none = { open: [], active: null, version: null, run: null };
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = restoredDesktop ? JSON.stringify(restoredDesktop.rows) : localStorage.getItem(KEY);
     if (raw === null) return none;
     const stored: unknown = JSON.parse(raw);
     if (typeof stored !== "object" || stored === null) return none;
@@ -370,19 +432,18 @@ function read(): { open: Open[]; active: string | null } & Writer {
     the rows' waiting is older than the rows. Where each row runs is
     written as its project's machine names it, which every version reads. */
 function write(open: Open[], active: string | null, { version, run }: Writer) {
+  const rows = {
+    open: open.map((entry) => ({ ...entry, startIn: entry.startIn === null ? null : pathOn(entry.startIn) })),
+    active,
+    waiting: true,
+    ...(version === null ? {} : { version }),
+    ...(run === null ? {} : { run }),
+  };
+  if (saveDesktop) return saveDesktop({ rows, waiting: waitingRecord(), models: modelRecords() });
   try {
-    localStorage.setItem(
-      KEY,
-      JSON.stringify({
-        open: open.map((entry) => ({ ...entry, startIn: entry.startIn === null ? null : pathOn(entry.startIn) })),
-        active,
-        waiting: true,
-        ...(version === null ? {} : { version }),
-        ...(run === null ? {} : { run }),
-      }),
-    );
+    localStorage.setItem(KEY, JSON.stringify(rows));
   } catch {
-    // Non-fatal: the sessions do not come back after a restart.
+    // Older versions only have the window copy.
   }
 }
 
@@ -592,7 +653,7 @@ export function reopen(
   const here = (project: string) => isOpen(project) || known.has(project);
   const hiddenByProject = new Map<string, Set<string>>();
   const stored = (key: string): Record<string, unknown> => { try { const value:unknown = JSON.parse(localStorage.getItem(key) ?? "{}"); return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string,unknown> : {}; } catch { return {}; } };
-  const marks = stored("chord.waiting"), drafts = stored("chord.askDrafts");
+  const marks = waitingRecord(), drafts = stored("chord.askDrafts");
   for (const project of new Set(open.map((row) => row.project))) {
     const saved = open.filter(row => row.project === project && row.id !== null);
     const history = sessions.history[project] ?? [];

@@ -1,4 +1,5 @@
-import { accountPhone } from "./phone";
+import { joinHistory, type ReadHistory } from "./historyParts";
+import { accountPhone, connected } from "./phone";
 import { following } from "./sessions.svelte";
 /**
  * The conversation the phone shows: one session of one machine, built
@@ -15,7 +16,7 @@ import { following } from "./sessions.svelte";
  * after the app was locked, has the page ask for those it missed; where
  * they are gone, where the machine could not send what came while its
  * connection was down, or where the session went on another run or ended,
- * the conversation is read again whole, and once more where it was told
+ * the conversation is read again from its last known item, and once more where it was told
  * so while it was read.
  *
  * Every call names the session it is of. What the user writes goes through
@@ -35,6 +36,11 @@ import type { HistoryOf, IntegratedHistory, IntegratedImage, IntegratedRunsOn, I
 import { onceOpen } from "./gate.svelte";
 import { outboxOf, type Outbox } from "./outbox.svelte";
 import { ANOTHER_RUN, unsure, completed, NO_CONVERSATION, NOT_RUNNING, words, type ConversationItem, type ConversationMethod, type FollowedEvent, type Phone } from "./phone";
+
+/** Stream sequence and run id are separate from the request in a snapshot. */
+function content(asked: Request["asked"]) {
+  return JSON.stringify({ ...asked, id: undefined, seq: undefined });
+}
 
 async function evidence(params: Record<string, unknown>, reply: boolean, secrets: number[]): Promise<string> {
   const answers = Array.isArray(params.answers) ? params.answers.map((value, at) => secrets.includes(at) ? null : value) : null;
@@ -81,6 +87,7 @@ export class Talk {
   configureError = $state<string | null>(null);
 
   run = $state<string | null>(null);
+  reconnectingRequest = $state.raw<Request["asked"] | null>(null);
   answerNotice = $state<string | null>(null);
   get #answers() { return this.#outbox.deliveries; }
   #timers = new Set<ReturnType<typeof setTimeout>>();
@@ -102,6 +109,73 @@ export class Talk {
   /** The place of the snapshot laid last, where its core says. */
   #laid: number | undefined;
   #reading: Promise<void> | null = null;
+  #history: ReadHistory | null = null;
+  #sentAfterCursor = new Map<string, string>();
+  #live: IntegratedHistory["items"] = [];
+  #boundaryTries = 0;
+  #readAfterCompaction = false;
+  #turnWithoutMessages = false;
+  #provisional = new Set<string>();
+
+  #dropProvisional(keys: Set<string>) {
+    this.conversation.entries = this.conversation.entries.filter(e => !keys.has(e.key));
+    for (const key of keys) this.#provisional.delete(key);
+  }
+
+  #saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+  #keepHistory() {
+    if (!this.#phone.historyCache || !this.#history || this.#closed) return;
+    if (this.#saveTimer !== null) return;
+    this.#saveTimer = setTimeout(() => {
+      this.#saveTimer = null;
+      if (!this.#closed && this.#history) void this.#phone.historyCache!(this.machine, this.token, { ...this.#history, live: this.#live.filter(item => !["compacting", "compacted"].includes(item.event.type)), models: $state.snapshot(this.conversation.ready?.models ?? this.conversation.inheritedModels) }).catch(() => {});
+    }, 3000);
+  }
+  #saveNow() {
+    if (this.#saveTimer !== null) clearTimeout(this.#saveTimer);
+    this.#saveTimer = null;
+    if (!this.#closed && this.#history) void this.#phone.historyCache?.(this.machine, this.token, { ...this.#history, live: this.#live.filter(item => !["compacting", "compacted"].includes(item.event.type)), models: $state.snapshot(this.conversation.ready?.models ?? this.conversation.inheritedModels) }).catch(() => {});
+  }
+  #earlierRetryAt = 0;
+  hasEarlier = $state(false);
+  readingEarlier = $state(false);
+
+  #earlierState() {
+    this.conversation.earlierMore = this.hasEarlier ? (beforeLay) => this.earlier(beforeLay) : null;
+    this.conversation.earlierMoreLoading = this.readingEarlier;
+    this.conversation.earlierCut = !this.hasEarlier && (this.#history?.cut ?? false);
+  }
+
+  /** Rebuilds the joined history with its visible entry anchored. */
+  async earlier(beforeLay?: () => void) {
+    const kept = this.#history;
+    if (Date.now() < this.#earlierRetryAt || !kept?.part || !this.hasEarlier || this.readingEarlier || this.#reading || !this.#active || this.#closed) return;
+    const provisionalBefore = new Set(this.#provisional);
+    this.readingEarlier = true;
+    this.conversation.earlierMoreWhy = null;
+    this.#earlierState();
+    try {
+      const read = await this.#call<ReadHistory | null>("integrated_history", { part: { before: kept.part.ids[0] } });
+      if (this.#closed || this.#history !== kept || read === null) return;
+      if (!read.part || read.part.missing) { this.#history = null; await this.#readAgain(); return; }
+      this.#history = joinHistory(kept, read, "before");
+      const of: HistoryOf = { agent: "claude-code", project: this.machine, session: this.token };
+      this.#dropProvisional(provisionalBefore);
+      beforeLay?.();
+      // The thread tells messages, replies and calls it has from new ones
+      // by their names. These have none, and stand there already.
+      const known = new Set(kept.items);
+      const unnamed = ["plan", "compacted", "notice", "goal", "reviewStarted", "reviewed"];
+      this.conversation.lay({ items: this.#history.items.filter((item) => !known.has(item) || !unnamed.includes(item.event.type)).map((item) => withImagesOf(item, of)), cut: this.#history.cut }, null);
+      this.hasEarlier = read.part.before;
+      this.#keepHistory();
+    } catch (error) {
+      this.conversation.earlierMoreWhy = words(error);
+      this.#earlierRetryAt = Date.now() + 3000;
+    }
+    finally { this.readingEarlier = false; this.#earlierState(); }
+  }
   catchingUp = $state(false);
   #retryTimer: ReturnType<typeof setTimeout> | null = null;
   #retryDelay = 1000;
@@ -121,6 +195,7 @@ export class Talk {
       if (this.#retryTimer !== null) clearTimeout(this.#retryTimer);
       this.#retryTimer = null;
     } else if (!was && !this.#closed) {
+      this.reconnectingRequest = null;
       this.#retryDelay = 1000;
       for (const work of this.#deferred) work();
       this.#deferred.clear();
@@ -148,18 +223,26 @@ export class Talk {
   constructor(phone: Phone, machine: string, token: string) {
     this.#phone = accountPhone(phone);
     const list = following.list;
-    if (list !== null) this.#connected = list.relay.state === "connected" && list.machines.some((row) => row.device === machine && row.follows === "held");
+    if (list !== null) this.#connected = connected(list, machine);
     this.machine = machine;
     this.token = token;
     this.#outbox = outboxOf(machine, token);
     this.#outbox.shown = {
-      failed: (id, error) => this.conversation.sendFailed(id, error),
+      failed: (id, error) => {
+        const message = this.conversation.messages[id];
+        if (message?.state === "queued") message.state = "sending";
+        this.conversation.sendFailed(id, error);
+      },
+      uncertain: (id, error) => this.conversation.apply({ type: "message", message: id, state: "dropped", error, text: null, images: [] }),
+      sending: (id) => { const message = this.conversation.messages[id]; if (message) message.state = "sending"; },
+      waiting: (id) => { const message = this.conversation.messages[id]; if (message) message.state = "queued"; },
       starting: () => this.#starts(),
       started: (runs) => void this.#started(runs),
       readAgain: () => {
         if (!this.#closed) void this.#readAgain();
       },
     };
+    this.#showUnsent(this.conversation);
   }
 
   get closed(): boolean {
@@ -173,19 +256,49 @@ export class Talk {
 
   /** Follows the session and reads its conversation. */
   async open() {
+    try {
+      const cached = await this.#phone.historyCache?.(this.machine, this.token);
+      if (this.#closed) return;
+      if (cached && this.phase !== "open") {
+        const { live, ...history } = cached;
+        this.#history = history;
+        this.conversation.inheritedModels = cached.models ?? [];
+        this.#live = (live ?? []).filter(item => !["compacting", "compacted"].includes(item.event.type));
+        const of: HistoryOf = { agent: "claude-code", project: this.machine, session: this.token };
+        this.conversation.lay({ items: [...cached.items, ...this.#live].map((item) => withImagesOf(item, of)), cut: cached.cut }, null);
+        this.#showUnsent(this.conversation);
+        this.hasEarlier = cached.part?.before ?? false;
+        this.phase = "open";
+        this.#earlierState();
+      }
+    } catch { /* An unavailable cache leaves the live read available. */ }
     const stop = await this.#phone.onConversation((item) => this.#heard(item));
     if (this.#closed) {
       stop();
       return;
     }
-    const gate = await this.#phone.onGate((view) => this.#activity(() => { this.#unlocked = view.state === "open"; }));
+    // A newer event wins over a snapshot requested during open or unlock.
+    let revision = 0;
+    const refresh = async () => {
+      const requested = ++revision;
+      const list = await this.#phone.sessions().catch(() => null);
+      if (this.#closed || revision !== requested || !list?.inAccount) return;
+      this.#activity(() => { this.#connected = connected(list, this.machine); });
+    };
+    const gate = await this.#phone.onGate((view) => {
+      revision++;
+      this.#activity(() => { this.#unlocked = view.state === "open"; });
+      if (view.state === "open") void refresh();
+    });
     const sessions = await this.#phone.onSessions((list) => this.#activity(() => {
-      this.#connected = list.relay.state === "connected" && list.machines.some((machine) => machine.device === this.machine && machine.follows === "held");
+      revision++;
+      this.#connected = connected(list, this.machine);
     }));
-    const visibility = () => this.#activity(() => { this.#visible = document.visibilityState !== "hidden"; });
+    const visibility = () => { if (document.visibilityState === "hidden") this.#saveNow(); this.#activity(() => { this.#visible = document.visibilityState !== "hidden"; }); };
     document.addEventListener("visibilitychange", visibility);
     this.#stop = () => { stop(); gate(); sessions(); document.removeEventListener("visibilitychange", visibility); };
     if (this.#closed) { this.#stop(); return; }
+    await refresh();
     await this.#readAgain();
   }
 
@@ -199,8 +312,10 @@ export class Talk {
   /** Lets the session go. What was written to it stays in its outbox. */
   close() {
     if (this.#closed) return this.#closing;
+    this.#saveNow();
     this.#closed = true;
     if (this.#retryTimer !== null) clearTimeout(this.#retryTimer);
+    if (this.#saveTimer !== null) clearTimeout(this.#saveTimer);
     this.#deferred.clear();
     this.#outbox.shown = null;
     this.#stop();
@@ -229,13 +344,27 @@ export class Talk {
       return;
     }
     if (item.event === undefined) return;
+    if (item.event.type === "turnStarted") this.#turnWithoutMessages = item.event.messages.length === 0;
+    if (item.event.type === "compacted") {
+      this.#boundaryTries = 3;
+      this.#readAfterCompaction = true;
+    }
+    const readAfterTurn = item.event.type === "turnEnded" && this.#readAfterCompaction;
+    if (readAfterTurn) {
+      this.#readAfterCompaction = this.#turnWithoutMessages;
+      this.#boundaryTries = 3;
+    }
+    if (item.event.type === "turnEnded") this.#turnWithoutMessages = false;
     if (this.#held !== null) this.#held.push(item.event);
     else this.#apply(this.conversation, item.event);
+    if (readAfterTurn) void this.#readAgain();
   }
 
   #apply(conversation: Conversation, event: FollowedEvent) {
     // What it says of a message counts also where the snapshot has it.
     const { id: _run, ...body } = event;
+    const local = body.type === "message" && this.#outbox.unsent.some((message) => message.id === body.message && message.state === "waiting");
+    if (local && body.type === "message" && this.conversation.messages[body.message]) this.conversation.messages[body.message].state = "sending";
     const gotThere = this.#outbox.heard(body);
     const seq = seqOf(event);
     // The snapshot laid holds it already.
@@ -248,7 +377,20 @@ export class Talk {
         message.error = null;
       }
     }
+    const wasCompacting = conversation.compacting;
     conversation.apply(body);
+    if (body.type === "compacted") {
+      const entry = conversation.entries.findLast(e => e.kind === "compaction");
+      if (entry) this.#provisional.add(entry.key);
+    }
+    if ((conversation === this.conversation || body.type === "compacted") && ["message", "turnStarted", "turnEnded", "text", "thinking", "toolStarted", "toolInput", "toolFinished", "command", "commandOutput", "compacting", "compacted", "compactFailed"].includes(body.type)) {
+      if (!["compacted", "compacting"].includes(body.type)) this.#live.push({ at: Date.now(), event: body });
+      if (body.type === "turnEnded") this.#saveNow(); else this.#keepHistory();
+    }
+    if (body.type === "compacted" || (wasCompacting && (body.type === "turnEnded" || (body.type === "state" && body.state === "idle")))) {
+      this.#saveNow();
+      void this.#readAgain();
+    }
     if (body.type === "turnEnded" && event.id === this.run) this.#stopping = null;
     if (body.type === "answered" && event.id === this.run) {
       const key = this.askKey(body.request);
@@ -301,7 +443,7 @@ export class Talk {
     if (gone) await this.#readAgain();
   }
 
-  /** Follows anew and reads the conversation whole, once at a time, and
+  /** Follows anew and reads from the last known history item, once at a time, and
       again where it is told to while it reads. */
   #readAgain(quiet = false): Promise<void> {
     if (this.#retryTimer !== null) clearTimeout(this.#retryTimer);
@@ -336,10 +478,11 @@ export class Talk {
   }
 
   async #readOnce() {
+    const provisionalBefore = new Set(this.#provisional);
     this.#held = [];
     this.#refollowing = true;
     try {
-      const followed = await onceOpen(() => this.#phone.conversationFollow(this.machine, this.token));
+      const followed = await onceOpen(() => this.#closed ? Promise.resolve(this.#last) : this.#phone.conversationFollow(this.machine, this.token));
       this.#last = Math.max(this.#last, followed);
     } finally { this.#refollowing = false; }
     if (this.#closed) return;
@@ -351,8 +494,9 @@ export class Talk {
       if (words(error) === NOT_RUNNING) return null;
       throw error;
     });
+    const keptHistory = this.#history;
     const reading = () =>
-      this.#call<IntegratedHistory | null>("integrated_history").then(
+      this.#call<ReadHistory | null>("integrated_history", { part: keptHistory?.part?.ids.length ? { after: (keptHistory.part.cursor ?? keptHistory.part.ids.at(-1)) } : {} }).then(
         (read) => ({ read, why: null }),
         (error: unknown) => ({ read: null, why: words(error) }),
       );
@@ -360,24 +504,46 @@ export class Talk {
     const [snapshot, first] = await Promise.all([snapshotting, history]);
     if (this.#closed || this.#again) return;
     const waiting = snapshot?.messages ?? [];
-    let earlier = first;
+    let readSince: IntegratedHistory["items"] = [];
+    let completeSince = false;
+    const collect = async (read: ReadHistory | null): Promise<ReadHistory | null> => {
+      readSince = read?.items ?? [];
+      completeSince = read?.part !== undefined && !read.part.missing && !read.part.shortened;
+      let combined = read === null ? null : joinHistory(this.#history ?? keptHistory, read, "after");
+      while (combined?.part?.after) {
+        const next = await this.#call<ReadHistory | null>("integrated_history", { part: { after: (combined.part.cursor ?? combined.part.ids.at(-1)) } });
+        if (this.#closed || this.#again) return combined;
+        if (!next) throw new Error("History was unavailable during catch-up.");
+        if (next.part?.after && (next.part.cursor ?? next.part.ids.at(-1)) === (combined.part.cursor ?? combined.part.ids.at(-1))) throw new Error("History did not advance.");
+        readSince = [...readSince, ...next.items];
+        completeSince &&= next.part !== undefined && !next.part.missing && !next.part.shortened;
+        combined = joinHistory(combined, next, "after");
+      }
+      return combined;
+    };
+    let earlier = { ...first, read: await collect(first.read) };
+    if (this.#closed || this.#again) return;
     // Taken between the two answers: the run no longer has it, and the
     // history had it only after.
     if (earlier.why === null && this.#outbox.missing(held, { history: earlier.read, waiting }).length > 0) {
       const later = await reading();
       if (this.#closed || this.#again) return;
-      if (later.why === null) earlier = later;
+      if (later.why === null) earlier = { ...later, read: await collect(later.read) };
+      if (this.#closed || this.#again) return;
     }
     if (earlier.why !== null && earlier.why !== NO_CONVERSATION) throw { message: earlier.why };
-    const incomplete = earlier.read === null || (earlier.read.items.length === 0 && (this.conversation.entries.length > 0 || this.conversation.below.length > 0));
+    const reset = earlier.read?.part?.missing === true;
+    const incomplete = earlier.read === null || (!reset && earlier.read.items.length === 0 && (this.conversation.entries.length > 0 || this.conversation.below.length > 0));
     // An empty read cannot erase messages already shown.
     const stays = incomplete && (snapshot !== null || this.phase === "open");
+    this.#dropProvisional(provisionalBefore);
     const fresh = stays ? this.conversation : new Conversation();
+    fresh.inheritedModels = this.conversation.ready?.models ?? this.conversation.inheritedModels;
     // The images of what was read come apart and are read when drawn, by
     // the session they are of.
     const of: HistoryOf = { agent: "claude-code", project: this.machine, session: this.token };
     if (earlier.read === null && fresh !== this.conversation) fresh.unread(earlier.why);
-    else if (earlier.read !== null && earlier.read.items.length > 0)
+    else if (earlier.read !== null && (earlier.read.items.length > 0 || reset))
       fresh.lay(
         { items: earlier.read.items.map((item) => withImagesOf(item, of)), cut: earlier.read.cut },
         snapshot === null ? null : runOf(snapshot),
@@ -385,7 +551,11 @@ export class Talk {
     this.#lay(fresh, snapshot);
     // A session with nothing said in it has an empty history.
     const none = earlier.why === null || earlier.why === NO_CONVERSATION;
-    this.#outbox.reconcile(held, { history: stays ? null : earlier.read ?? (none ? { items: [], cut: false } : null), waiting });
+    const covered = completeSince ? [...this.#sentAfterCursor].filter(([id, cursor]) =>
+      cursor === (keptHistory?.part?.cursor ?? keptHistory?.part?.ids.at(-1)) && !readSince.some(({ event }) =>
+        event.type === "message" && event.text?.trim() === this.#outbox.unsent.find((message) => message.id === id)?.text.trim()),
+    ).map(([id]) => id) : [];
+    this.#outbox.reconcile(held, { history: stays ? null : earlier.read ?? (none ? { items: [], cut: false } : null), waiting, covered, partial: earlier.read?.part !== undefined && (earlier.read.part.before || earlier.read.part.shortened) });
     this.#showUnsent(fresh);
     for (const id of this.#outbox.asked) {
       if (!fresh.open.some((request) => this.askKey(request.request) === id)) this.#returnDraft(id);
@@ -407,29 +577,39 @@ export class Talk {
     if (!incomplete) this.#emptyTries = 0;
     this.catchingUp = false;
     this.#retryDelay = 1000;
+    if (earlier.read !== null && !stays) { this.#history = earlier.read; this.#live = []; }
+    this.hasEarlier = this.#history?.part?.before ?? false;
     this.conversation = fresh;
+    this.#earlierState();
     this.running = snapshot !== null;
     this.phase = "open";
     this.why = null;
-    if (stays && this.#emptyTries++ < 3) this.#scheduleRetry();
+    this.#keepHistory();
+    if ((stays && this.#emptyTries++ < 3) || this.#boundaryTries > 0) {
+      this.#boundaryTries = Math.max(0, this.#boundaryTries - 1);
+      this.#scheduleRetry();
+    }
   }
 
   /** Shows the messages the agent has not taken under what was read. */
   #showUnsent(conversation: Conversation) {
-    for (const { id, text, images, state, error } of this.#outbox.unsent) {
+    for (const { id, text, images, state, error, at } of this.#outbox.unsent) {
       const known = conversation.messages[id];
       if (known !== undefined) {
         // Let go of in an event that does not repeat its words.
         if (known.text === "" && known.images.length === 0) Object.assign(known, { text, images });
+        if (at !== undefined && !known.placed) known.at = at;
         continue;
       }
       if (state === "dropped") {
-        conversation.apply({ type: "message", message: id, state, error, text, images });
+        conversation.apply({ type: "message", message: id, state, error, text, images }, at);
         continue;
       }
       conversation.sending(id, text, images);
+      if (at !== undefined) conversation.messages[id].at = at;
       if (state === "failed") conversation.sendFailed(id, error ?? "");
       if (state === "held") conversation.messages[id].state = "sent";
+      if (state === "waiting") conversation.messages[id].state = "queued";
     }
   }
 
@@ -563,19 +743,37 @@ export class Talk {
     this.#timers.add(timer);
   }
 
-  async #answer(request: string, method: ConversationMethod, params: Record<string, unknown>) {
+  async #answer(request: string, method: "integrated_answer" | "integrated_reply", params: Record<string, unknown>) {
     const run = this.run;
     const key = this.askKey(request);
-    if (this.#closed || run === null || !this.conversation.open.some((ask) => ask.request === request) || (this.#answers.has(key) && this.#answers.get(key)?.error === null)) return;
+    const asked = this.conversation.open.find(ask => ask.request === request)?.asked;
+    if (this.#closed || run === null || !asked || this.#answers.get(key)?.error === null) return;
+    if (!this.#active) {
+      this.reconnectingRequest = asked;
+      return;
+    }
+    const original = content(asked);
     const answer = { run, state: "flight" as "flight" | "taken" | "unsure", error: null as string | null, evidence: null as string | null, reply: method === "integrated_reply", secrets: [] as number[] };
     this.#answers.set(key, answer);
     this.conversation.answering(request, true);
     const instance = this.instance;
     try {
-      const asked = this.conversation.open.find((ask) => ask.request === request)?.asked;
-      answer.secrets = asked?.type === "questionAsked" ? asked.questions.flatMap((question, at) => question.secret ? [at] : []) : [];
+      answer.secrets = asked.type === "questionAsked" ? asked.questions.flatMap((question, at) => question.secret ? [at] : []) : [];
       answer.evidence = await evidence(params, answer.reply, answer.secrets);
+      if (this.#answers.get(key) !== answer) return;
       if (this.#closed || this.run !== run || this.instance !== instance) { this.#answers.delete(key); return; }
+      const current = this.conversation.open.find(ask => ask.request === request);
+      if (!current || content(current.asked) !== original) {
+        this.#answers.delete(key);
+        if (current) this.conversation.answering(request, false, "Couldn't verify the request. Answer again.");
+        return;
+      }
+      if (!this.#active) {
+        this.#answers.delete(key);
+        this.conversation.answering(request, false);
+        this.reconnectingRequest = current.asked;
+        return;
+      }
       await this.#phone.conversationCall(this.machine, this.token, method, { ...params, request, run, instance });
       answer.state = "taken";
       answer.evidence = null;
@@ -626,11 +824,16 @@ export class Talk {
       process. */
   async send(text: string, images: IntegratedImage[] = []) {
     const id = this.#outbox.idFor(text, images);
-    const alike = Object.values(this.conversation.messages).filter(
+    const cursor = (this.#history?.part?.cursor ?? this.#history?.part?.ids.at(-1));
+    if (cursor) this.#sentAfterCursor.set(id, cursor);
+    const alike = this.phase !== "open" || this.catchingUp || this.#history?.cut || this.#history?.part?.shortened ? -1 : Object.values(this.conversation.messages).filter(
       (message) => message.placed && message.text.trim() === text.trim(),
     ).length;
+    this.markRead(this.#marked, true);
     this.conversation.sending(id, text, images);
-    await this.#outbox.send(this.#phone, id, text, images, alike);
+    const sending = this.#outbox.send(this.#phone, id, text, images, alike);
+    this.#showUnsent(this.conversation);
+    await sending;
   }
 
   /** Puts a message that was not sent, or not answered, back into the
@@ -648,12 +851,12 @@ export class Talk {
   /** Takes a message that waits back into the composer, once the agent
       let go of it. */
   async takeBack(message: Message) {
-    const { text, images } = message;
+    this.#outbox.withdrawing(message);
     await this.#call("integrated_withdraw", { message: message.id }).catch((error) => {
-      if (!completed(error)) throw error;
+      if (!completed(error)) { this.answerNotice = words(error); throw error; }
     });
-    this.#outbox.settle(message.id);
-    if (message.sender == null) this.#outbox.draft(text, images);
+    this.#outbox.withdrawn(message.id);
+    this.conversation.forget(message.id);
   }
 
   /** Switches the model, effort or permission mode. */
@@ -685,8 +888,8 @@ export class Talk {
 
   /** Marks the session read on its machine, as far as its turn at `turn`,
       by the machine's clock, once for each turn. */
-  markRead(turn: number | null) {
-    if (this.#closed || (turn !== null && this.#marked === turn)) return;
+  markRead(turn: number | null, writing = false) {
+    if (this.#closed || (!writing && turn !== null && this.#marked === turn)) return;
     this.#marked = turn;
     void this.#call("sessions_held_read", { turn }).catch((error) => {
       if (!completed(error)) this.#marked = null;

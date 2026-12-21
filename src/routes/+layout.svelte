@@ -40,7 +40,8 @@
   import { followSessionStore, followWaiting, loadRemembered } from "$lib/sessions.svelte";
   import { followGoals } from "$lib/goals.svelte";
   import { loadUsed } from "$lib/projects.svelte";
-  import { appEnding, reopen, settleWhen } from "$lib/reopen.svelte";
+  import { appEnding, reopen, restoreDesktop, settleWhen } from "$lib/reopen.svelte";
+  import { repairMedia } from "$lib/media.svelte";
   import { core } from "$lib/core";
   import { followClients } from "$lib/clients.svelte";
   import { dirKnown } from "$lib/orchestratorFolder.svelte";
@@ -123,9 +124,12 @@
       },
       () => {},
     );
-    const sessionStoreReady = followSessionStore().then((stop) => {
+    const sessionStoreReady = followSessionStore(repairMedia).then((stop) => {
       if (closed) stop();
-      else stopSessionStore = stop;
+      else {
+        stopSessionStore = stop;
+        return restoreDesktop().catch(() => console.warn("Could not restore open sessions"));
+      }
     });
     // The projects the window opened with are asked about together: those
     // on this machine when they are in, and each other machine's when its

@@ -22,7 +22,7 @@ export type DragEvent =
   | { type: "leave" };
 
 export const drops = $state({
-  /** The terminal a drag is hovering over, by id. */
+  /** The terminal or composer a drag is hovering over, by id. */
   over: null as string | null,
 });
 
@@ -40,6 +40,11 @@ interface Target {
   terminal: Taker | Terminal;
 }
 
+/** A closing quick window can still be fading out when the pane mounts. */
+export function quickDropId(key: string) {
+  return `quick:${key}`;
+}
+
 const targets = new Map<string, Target>();
 
 /** A terminal, or a composer, that can take a drop. Called by the view when
@@ -53,15 +58,14 @@ export function unregister(id: string) {
   if (drops.over === id) drops.over = null;
 }
 
-/** The terminal under a point, or the one with the keyboard when there is
-    none there: dropping on the pane's header still means this pane. */
+/** A marked surface owns the point even when it has no composer.
+    Only ordinary window chrome falls back to the focused pane. */
 export function targetAt(x: number, y: number): string | null {
   const element = document.elementFromPoint(x, y);
   const host = element?.closest<HTMLElement>("[data-terminal], [data-drop]");
   const named = host?.dataset.terminal ?? host?.dataset.drop;
-  if (named !== undefined && targets.has(named)) {
-    return named;
-  }
+  if (named !== undefined) return targets.has(named) ? named : null;
+  if (element?.closest('dialog, [role="dialog"], [role="alertdialog"], .scrim, .s-scrim')) return null;
   const focused = layout.focus === "terminal" ? terminals.active : sessions.active;
   return focused !== null && targets.has(focused) ? focused : null;
 }

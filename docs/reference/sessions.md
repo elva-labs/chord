@@ -308,8 +308,8 @@ One the quit cut off at work stays until its starter lists its end, it is
 woken, closed or stopped; see
 [orchestrator](../orchestrator.md#when-the-work-is-over).
 
-Restored unread marks are checked against the core's account of the last
-turn and whether it was read, and against newer records of rows put away.
+An initial snapshot alone cannot clear a restored mark. Chord checks
+reads reported by other devices and newer records of rows put away.
 A read of an older turn does not clear a newer unseen turn. A mark made by
 hand also stays when the core reports only the same turn read. An unanswered
 question keeps its mark. Restoring several marks together logs their
@@ -347,20 +347,17 @@ a row that was read comes back read, and none of its lines is kept, so
 marking it unread then puts no line back. A mark made by hand comes back
 with its rule. This holds for a terminal and an in-Chord session, whether
 its harness is started again or the row is left as it was, and for a session
-another session started. A row that has not come back within a week, as
-when its project does not open again, is let go, and comes back read if it
-ever does. What waits is kept as it changes, not on the way out, so a crash
-keeps it as a quit does. It counts at once in the status bar, on the app's
+another session started. The local core keeps open rows and unread marks
+together as they change. Unread marks have no age or count limit. A mark counts at once in the status bar, on the app's
 icon and for the shortcut to the next session that needs you, and coming
 back says nothing through the system: what was unread was news before the
 quit. What happens after it is news as it would have been before. The
 session the restore puts on screen is not read by being put there, nor by
 the window being looked at: unread, it waits as a mark made on screen does,
 until another session has been on screen and the user comes back to it,
-writes to it, or marks it read. A session that ended before the quit is not
-among the rows that come back, and its unread with it, a session another
-session started as much as any other. A version that does not keep what
-waits, run in between, leaves the rows to come back read.
+writes to it, or marks it read. An unread row stays even when its process
+ends or its conversation goes on from notes. Reading, closing or archiving
+the session clears it.
 
 ## What a row says
 
@@ -402,9 +399,11 @@ same way; what an agent is told, and the model the start tool is given,
 stay ids. A Claude Code session's model is the one it was started on,
 when the app knows it. A conversation taken up again, resumed whole or
 gone on from its notes, runs on the model it last ran on and, in Chord,
-at the effort it last ran at, unless what takes it up names another; one
-that ran on its agent's own model, or follows a workflow, starts on what
-those name. A Codex session's is the one Codex says it runs on
+at the effort it last ran at, unless the new run specifies another.
+The local core keeps these choices without a count limit. When no choice
+is recorded, Chord uses the last model it can read from the Claude Code
+conversation before falling back to the agent's default. A workflow
+supplies its own model. A Codex session's is the one Codex says it runs on
 once it is up: the one chosen for it, or where none was, the one Codex's
 own configuration names, so a session on Codex's default names that model
 too while the composer still calls it the default. A row brought back
@@ -1227,7 +1226,14 @@ wherever the line does not say all of it. What the request holds scrolls
 between its line and its choices, which stay in sight whatever it holds.
 Allow once allows the call once and remembers
 nothing; Allow for this session keeps it for the session, and Don't allow
-refuses it, with words for the agent if the user wants. Always allow and
+refuses it, with words for the agent if the user wants. For Claude Code,
+the remembered offer names every suggested allow rule, including any rule
+for a path the command reads, and sends each suggestion back separately.
+Allow for this session keeps every rule for the session. Always allow
+keeps rules in the project's uncommitted local settings, except for those
+the harness suggested for the session, which stay for the session alone.
+The offer says which rules it keeps in settings and which for the rest of
+the session. Always allow and
 Don't allow, and stop, which refuses it and stops the turn, wait behind
 More. The keys follow the order shown: 1 Allow once, 2 Allow for this
 session, 3 Don't allow, 4 Always allow and 5 Don't allow, and stop. A key
@@ -1351,6 +1357,8 @@ The composer under the dock takes several lines and files: an image
 dropped, pasted or picked with the paper clip goes with the message as a
 picture, and any other file dropped or picked goes as a mention of it (see
 below), shown as a card with its name and size until the message is sent.
+Pasting a file other than an image makes the same card when the clipboard
+includes the file and its local file URL.
 A file from outside the project goes by its full path, and its card says
 which folder it is from; the harness's own rules on reading outside its
 folder then apply, as Claude Code's do by asking. A session on another
@@ -1983,15 +1991,19 @@ ignore the optional field. Authors are never inferred from message text.
 
 ## Dropping files
 
-A file dropped on a terminal is its path, typed there with spaces and shell
-characters escaped the way a terminal app does it. Dropped anywhere else on
-the window, it goes to the terminal the keyboard is in. Claude Code reads a
-pasted path and shows an image file as an attachment, so a screenshot
-dragged in arrives the way it would in a plain terminal. The webview never
-sees the drag: the window takes it and reports paths with a position, and
-the terminal under a drag shows an accent inset while it lasts. Dropped on
-an in-Chord session, an image goes with the next message and any other
-file is its path in the text.
+A terminal takes a dropped file as its path, with spaces and shell
+characters escaped. Claude Code reads a pasted path and shows an image
+file as an attachment. In a conversation, an image goes with the next
+message and any other file appears as a card for its path.
+
+The window reports the paths and the pointer position. The terminal or
+composer under the pointer lights up during the drag and takes focus on
+drop. Anywhere in the quick chats window, including its header and dock,
+the files go to the chat shown there. The bubble, the chat list and a
+chat that cannot take files ignore the drop. Dialogs and the palette also
+ignore drops. Elsewhere, including the status bar, a drop goes to the
+active shell when the terminal panel has focus or to the active session
+otherwise.
 
 ## Secrets
 
@@ -2083,12 +2095,20 @@ core asks the operating system which process called, and works out the
 session as it takes the connection, before it reads any of the call: the
 session whose harness that process descends from, while that harness is
 still running as the core's own process, so a harness's process id given to
-another process after the harness ended names no session. From the moment
-the core takes the connection it pins the calling process, so that a pid
-that has come to name another process by then is refused: by the pid
-version in the caller's audit token on macOS, a pidfd on Linux (the
-process's start time on kernels before 6.5), and a handle to the process on
-Windows. Only Linux 6.5 and later record the process when it connects. On
+another process after the harness ended names no session.
+
+The core checks each parent along the way. Windows retains the parent's
+process id after the parent exits, so the core follows that id only when
+the process holding it started before the child. On macOS and Linux the
+core also stops at a newer process. When both processes started in the
+same clock tick, it checks that the child still names the same parent,
+since these systems give the child a new parent when the old one exits.
+
+When the core takes the connection, it pins the calling process so it can
+detect a change in which process holds that id. It uses the pid version
+in the caller's audit token on macOS, a pidfd on Linux (the process's
+start time on kernels before 6.5), and a process handle on Windows.
+Only Linux 6.5 and later record the process when it connects. On
 macOS, on Windows and on older Linux, a process that connects and ends
 before the core takes the connection leaves a moment in which another
 process could be given its pid; a process of the user able to stop the core
@@ -2308,8 +2328,10 @@ the same machine leads back to it. Missing successors and real cycles stay
 visible. Back replacements fold under the conversation that replaced them. Clean saved rows fold too; a run,
 cut turn, live handle or pty, draft, question, unread mark or later activity
 keeps its own row.
-When a row falls back from an unstored successor to its earlier conversation,
-the successor's link is dropped. The thread first reads the last eight
+When a row falls back to an earlier conversation, the missing successor
+keeps its ancestry. The window skips it when redirecting requests for
+the earlier conversation until its transcript is listed again.
+The thread first reads the last eight
 conversations. The quiet Show earlier messages line at the top reads the
 next eight and prepends them without reading the newer conversations again. The whole chain remains with the row.
 
@@ -2433,8 +2455,7 @@ words, and Resume asks for the same conversation again.
 
 Where nothing is stored under the id, the row goes on with the newest
 conversation it went on through that is stored, judged as its own would
-be. The ids that held nothing are no longer counted as going on from
-anything. A conversation in that walk that cannot be judged is resumed
+be. A conversation in that walk that cannot be judged is resumed
 whole. Where none is stored, the row goes on as a fresh conversation
 under a new id, briefed from its notes where it has any, the briefing
 saying no transcript was found, and Resume whole is not offered. With
@@ -2962,6 +2983,13 @@ read off the lines around it. The events are:
 - **start**: a session another session started came up, with its
   starter's token and whether it runs one model below its starter's.
 
+Once per machine, the window fills in missing session tokens on Media
+rows when the session record loads, at startup for the local machine and
+on connection for a remote machine. The core returns only conversation
+ids recorded under exactly one token in the usage logs and the token for
+each. The window skips ids in quarantine and ids whose session record
+gives a different token.
+
 ## Past sessions
 
 Under the live sessions sit the ones the harness has already had in this
@@ -2981,6 +3009,14 @@ that opens a dialog over them, with a filter that takes every word you type agai
 session's name, its id and the worktree it ran in, and Enter or a click on
 one to resume it. With more than one harness installed, the dialog says
 whose each one is. Resuming one adopts it.
+
+A session started by another stays in Earlier once its row is gone,
+regardless of its login or whether a restart left its end unrecorded.
+Resuming the session while its starter is open puts it under that starter.
+When a fresh run from notes left no transcript, the earlier conversation
+stays in Earlier too. Opening that earlier conversation by hand gives it
+a row of its own under the project.
+
 How long lately is, is a [setting](settings.md#sessions): forever to begin
 with, or a span after which a session of the app's own that has not changed
 goes behind the Earlier line with the rest, and a row left from the last quit with
@@ -2993,6 +3029,19 @@ A session run in a directory under the project, a worktree the agent made
 most of all, is filed by the harness under that directory rather than the
 project. Both lists take those in as the project's own, marked with the
 worktree's name, and resuming one starts the harness in that worktree again.
+
+A project opened through a symlink is matched by its resolved path and by
+its path as opened. Claude Code transcripts are looked for under both
+folder names, including for history, resuming, forking and following the
+log. History, listing and export choose the newest copy. Export searches
+only the session's folder spellings. New transcripts placed by Chord use
+the resolved path's folder name. On Windows, a folder that resolves to an
+extended path keeps its original spelling when placing or migrating
+transcripts.
+Codex's index is searched under both paths, and Antigravity CLI matches
+both paths against the folders in its index. Listed root sessions have no
+separate working folder; subfolders are shown under the registered project
+path.
 
 The lists are built on filenames and stat data, not contents: the filename
 is the session id, mtime is recency, size a rough length. Titles are the
@@ -3026,7 +3075,7 @@ A click opens a chat asking first, then one unread, then the chat used last, or 
 
 The window is 400 by 520 pixels, 8 pixels above the bubble in every pane width, or above the status bar in compact mode. It can cover the session's composer. It becomes shorter to stay inside the app. Its composer takes focus on open; putting it away restores the previous focus. Clicking outside leaves it open. Drafts remain per chat when it is put away. Drag the header to move it and any edge to resize it. The geometry is saved at the end of the gesture and restored when the app opens again; a double click on the header puts it back above the bubble. Opening the bubble while that chat is in the middle restores the session or project that was behind it. The bubble's tooltip stays away while the window is open.
 
-The title opens a searchable list of open and past chats. The plus starts a new chat. Open in the middle moves the conversation into the middle, and Float returns it to the window. Something presented is a card in the turn that presented it, with a thumbnail, file name, kind and Open, which shows it in the viewer. Later turns leave that card in its original place.
+The whole window takes [file drops](#dropping-files) for the chat on screen. The title opens a searchable list of open and past chats. The plus starts a new chat. Open in the middle moves the conversation into the middle, and Float returns it to the window. Something presented is a card in the turn that presented it, with a thumbnail, file name, kind and Open, which shows it in the viewer. Later turns leave that card in its original place.
 
 Shift+Cmd+C, or Ctrl+Shift+M off macOS, shows the window, focuses it from beside it, or puts it away when it has focus. Cmd+N starts a chat and Cmd+K opens the list inside the window; elsewhere they retain their meaning. In the Vim preset Cmd+K focuses the agent, so the list uses Shift+Cmd+K. Escape closes a menu or stops a turn first; at rest it puts the window away. Closing stops no work. The entrance takes 160 milliseconds with a fade and slight scale; reduced motion uses only a short fade.
 

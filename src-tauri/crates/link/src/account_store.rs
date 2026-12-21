@@ -225,6 +225,20 @@ struct Held<'a> {
 }
 
 impl AccountStore {
+    /// Observes the epoch keys actually read or saved by this store. The
+    /// observer runs under the store lock and must never call back into it.
+    pub fn watch_epochs(
+        &self,
+        observe: impl Fn(&Id, Option<&crate::account_crypto::keyring::EpochKeys>)
+            + Send
+            + Sync
+            + 'static,
+    ) {
+        let _ = self.shared.built.watch.set(Box::new(move |account| {
+            observe(account.id(), account.epoch_keys())
+        }));
+    }
+
     /// The app's folder, which the store keeps its files in and which
     /// names it.
     pub fn folder(&self) -> &Path {

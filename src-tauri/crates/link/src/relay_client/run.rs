@@ -26,6 +26,8 @@ use crate::relay::records::Outgoing;
 use crate::relay::resend::Sent;
 use crate::relay::session::{handshake_frame, refusal_frame, End, Opening, SeenOpens, Session};
 
+use crate::relay::journal::{Event as Recorded, Journal};
+
 use super::answering::{self, Checks, RecordVersions};
 use super::bridge::{incoming_line, Lines, Writer};
 use super::{
@@ -121,15 +123,19 @@ pub enum Event<H: Hosts> {
     Look,
     /// The machine woke: the connection may have died while it slept.
     Woke,
-    /// The app came to the front: the connection and its sessions are asked
-    /// for a sign of life, and one that gives none is replaced.
+    /// The app came to the front: the broker is asked for a sign of life,
+    /// and a connection that gives none is replaced.
     Check,
+    /// The window entered or left the foreground.
+    Foreground(bool),
     /// The machine is on another network.
     Network,
     /// Say `here` under the next connection number without connecting
     /// again, as a connection made again after a drop says it.
     #[cfg(any(test, feature = "test-support"))]
     Reannounce,
+    #[cfg(any(test, feature = "test-support"))]
+    PaceForTest(usize, mpsc::Sender<()>),
     Stop,
     /// Stop, saying so once every machine attached was told.
     Quit(mpsc::Sender<()>),
@@ -152,6 +158,7 @@ fn line_event<H: Hosts>(session: Id, line: String) -> Event<H> {
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn start<H: Hosts>(
+    journal: Journal,
     account: Arc<dyn HostAccount>,
     host: H,
     carriers: Vec<Carrier>,
@@ -166,6 +173,7 @@ pub(super) fn start<H: Hosts>(
         .name("relay-client".into())
         .spawn(move || {
             Running {
+                journal,
                 account,
                 carriers,
                 removals,
@@ -211,9 +219,34 @@ struct Up {
     /// A renewal of this connection failed, so the next one cannot count
     /// on it having stayed open.
     renewal_failed: bool,
-    check_due: Option<Instant>,
+    check_due: Option<Check>,
     token: String,
     config: RelayConfig,
+}
+
+/// A queued check has a hard bound even when the writer makes no progress.
+#[derive(Clone, Copy)]
+struct Check {
+    hard: Instant,
+    sent: Option<Instant>,
+    issued: bool,
+}
+
+impl Check {
+    fn new(now: Instant) -> Self {
+        Self {
+            hard: now + CONNECT_TIMEOUT,
+            sent: None,
+            issued: false,
+        }
+    }
+
+    fn deadline(&self, last_progress: Instant) -> Instant {
+        self.sent.map_or(self.hard, |sent| {
+            self.hard
+                .min(sent.max(last_progress) + Duration::from_secs(3))
+        })
+    }
 }
 
 /// An `open` sent, waiting for its `accept`.
@@ -230,12 +263,14 @@ struct Held {
     session: Session,
     lines: mpsc::Sender<String>,
     why: Arc<Mutex<String>>,
-    /// Whether a probe waits for a frame of the session to open, once the
-    /// peer was heard on a new connection.
+    /// A queued probe or the deadline for its answer.
     probed: Option<Probe>,
+    /// Foreground liveness accepts any verified presence or held-session
+    /// frame from the peer. Connection-renewal probes require this session.
+    life_probe: bool,
 }
 
-/// A probe of a session, waiting for a frame of it to open.
+/// A probe waiting in the outbox or awaiting proof from the peer.
 #[derive(Debug, Clone, Copy)]
 enum Probe {
     /// The `ping` waits in the outbox, and has left once this many frames
@@ -252,6 +287,7 @@ enum Ended {
 }
 
 struct Running<H: Hosts> {
+    journal: Journal,
     account: Arc<dyn HostAccount>,
     carriers: Vec<Carrier>,
     /// Where the removals this client verified are kept, so that a server
@@ -455,6 +491,7 @@ impl<H: Hosts> Running<H> {
         let up = self.connect(&me, config, token)?;
         let number = up.number;
         self.up = Some(up);
+        self.journal.record(Recorded::Connected);
         self.me = Some(me);
         self.sync_host();
         self.say_here(number, false);
@@ -557,17 +594,36 @@ impl<H: Hosts> Running<H> {
                 // across the change. Only the end of the connection that is
                 // up ends the serving.
                 Ok(Event::Heard(seq, heard)) => match heard {
-                    Got::Checked => {
+                    Got::CheckSent => {
+                        self.journal.record(Recorded::CheckSent);
                         if let Some(up) = self.up.as_mut().filter(|up| up.seq == seq) {
-                            up.check_due = None;
+                            if let Some(check) = &mut up.check_due {
+                                check.sent = Some(now);
+                            }
+                        }
+                    }
+                    Got::Checked => {
+                        self.journal.record(Recorded::CheckAnswered);
+                        if let Some(up) = self.up.as_mut().filter(|up| up.seq == seq) {
+                            if up.check_due.take().is_some() {
+                                let ids: Vec<_> = self
+                                    .sessions
+                                    .iter()
+                                    .filter(|(_, held)| held.probed.is_none())
+                                    .map(|(id, held)| (*id, held.peer))
+                                    .collect();
+                                for (_, peer) in &ids {
+                                    self.probe(*peer, now);
+                                }
+                                for (id, _) in ids {
+                                    if let Some(held) = self.sessions.get_mut(&id) {
+                                        held.life_probe = true;
+                                    }
+                                }
+                            }
                         }
                     }
                     Got::Frame { topic, frame } => {
-                        // The broker's answer to a check waits behind the
-                        // frames it sends, and each of them says as much.
-                        if let Some(up) = self.up.as_mut().filter(|up| up.seq == seq) {
-                            up.check_due = None;
-                        }
                         self.host_heard(&topic, &frame, now);
                         self.heard(&topic, &frame, now);
                     }
@@ -610,6 +666,7 @@ impl<H: Hosts> Running<H> {
                     }
                 }
                 Ok(Event::Network) => {
+                    self.journal.record(Recorded::NetworkRenewal);
                     // The sessions go on across a renewed connection. Where
                     // none can be made, the old one's network is gone.
                     let old = self.up.as_ref().map(|up| up.seq);
@@ -620,17 +677,23 @@ impl<H: Hosts> Running<H> {
                         return Ended::Reconnect("the network changed");
                     }
                 }
+                Ok(Event::Foreground(foreground)) => self.journal.record(if foreground {
+                    Recorded::Foreground
+                } else {
+                    Recorded::Background
+                }),
+                #[cfg(any(test, feature = "test-support"))]
+                Ok(Event::PaceForTest(frames, done)) => {
+                    self.pace = Turns::limited(frames);
+                    let _ = done.send(());
+                }
                 Ok(Event::Check) => {
-                    let due = now + Duration::from_secs(3);
+                    let due = Check::new(now);
                     if let Some(up) = &mut self.up {
                         if up.check_due.is_none() {
-                            up.connection.check();
+                            self.journal.record(Recorded::CheckQueued);
                             up.check_due = Some(due);
                         }
-                    }
-                    let peers: Vec<_> = self.sessions.values().map(|held| held.peer).collect();
-                    for peer in peers {
-                        self.probe(peer, now);
                     }
                 }
                 Ok(Event::Woke) => {
@@ -645,13 +708,13 @@ impl<H: Hosts> Running<H> {
                 Ok(Event::Line(session, line)) => self.send(session, &line, now),
                 Ok(Event::Gone(session)) => self.end(session, End::Close(CloseReason::Done), ""),
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if self
-                        .up
-                        .as_ref()
-                        .is_some_and(|up| up.check_due.is_some_and(|due| now >= due))
-                    {
+                    if self.up.as_ref().is_some_and(|up| {
+                        up.check_due
+                            .is_some_and(|check| now >= check.deadline(up.connection.last_read()))
+                    }) {
                         self.up = None;
                         self.replaced.clear();
+                        self.journal.record(Recorded::CheckExpired);
                         return Ended::Reconnect("broker liveness deadline");
                     }
                     if self.up.as_ref().is_some_and(|up| now >= up.renew_at) {
@@ -693,7 +756,7 @@ impl<H: Hosts> Running<H> {
         if let Some(up) = &self.up {
             deadline = deadline.min(up.renew_at);
             if let Some(due) = up.check_due {
-                deadline = deadline.min(due);
+                deadline = deadline.min(due.deadline(up.connection.last_read()));
             }
         }
         if let Some(due) = self.discovery.as_ref().and_then(Discovery::deadline) {
@@ -738,9 +801,19 @@ impl<H: Hosts> Running<H> {
                     self.quitting = Some(done);
                     return true;
                 }
+                Ok(Event::Foreground(foreground)) => self.journal.record(if foreground {
+                    Recorded::Foreground
+                } else {
+                    Recorded::Background
+                }),
                 Ok(Event::Look | Event::Woke | Event::Check | Event::Network) => {
                     backoff.reset();
                     return false;
+                }
+                #[cfg(any(test, feature = "test-support"))]
+                Ok(Event::PaceForTest(frames, done)) => {
+                    self.pace = Turns::limited(frames);
+                    let _ = done.send(());
                 }
                 Ok(Event::Open(_, reply)) => {
                     let _ = reply.send(Err(unreachable_why(&lock(&self.shared).standing)));
@@ -833,6 +906,7 @@ impl<H: Hosts> Running<H> {
                 if let Some(pending) = self.opening.remove(&header.session) {
                     if pending.peer == from {
                         let reason = CloseReason::from(body.first().copied().unwrap_or(0));
+                        self.journal.record(Recorded::ended(End::Closed(reason)));
                         let _ = pending.reply.send(Err(refusal(reason)));
                     } else {
                         self.opening.insert(header.session, pending);
@@ -918,6 +992,16 @@ impl<H: Hosts> Running<H> {
     /// Takes `from` as online with what its `here` says, which may probe the
     /// sessions held with it, as [`probes`] says.
     fn present(&mut self, from: Id, connection: u64, here: Here, to_all: bool, now: Instant) {
+        // Frames from both subscriptions can arrive during renewal. Keep
+        // the same per-device ordering as the broker's disconnect wills.
+        if self
+            .connections
+            .get(&from)
+            .is_some_and(|&on| connection < on)
+        {
+            return;
+        }
+        self.peer_lives(from);
         let before = self.connections.insert(from, connection);
         if before.is_some_and(|before| before != connection) {
             self.send_again(Some(from), now);
@@ -972,10 +1056,14 @@ impl<H: Hosts> Running<H> {
             .map(|(id, _)| *id)
             .collect();
         for id in ids {
+            if let Some(held) = self.sessions.get_mut(&id) {
+                held.life_probe = false;
+            }
             self.send(id, PROBE, now);
             let left = self.published + self.outbox.len() as u64;
             if let Some(held) = self.sessions.get_mut(&id) {
                 held.probed = Some(Probe::Queued(left));
+                self.journal.record(Recorded::ProbeQueued);
             }
         }
     }
@@ -1064,6 +1152,7 @@ impl<H: Hosts> Running<H> {
         let (opened, _) = match pending.opening.finish(&pending.dsk, body, now) {
             Ok(finished) => finished,
             Err(error) => {
+                self.journal.record(Recorded::HandshakeFailed);
                 let _ = pending
                     .reply
                     .send(Err(format!("the machine's answer did not verify: {error}")));
@@ -1097,8 +1186,20 @@ impl<H: Hosts> Running<H> {
                 lines,
                 why,
                 probed: None,
+                life_probe: false,
             },
         );
+    }
+
+    fn peer_lives(&mut self, peer: Id) {
+        for held in self
+            .sessions
+            .values_mut()
+            .filter(|held| held.peer == peer && held.life_probe)
+        {
+            held.probed = None;
+            held.life_probe = false;
+        }
     }
 
     fn session_frame(&mut self, from: Id, header: &FrameHeader, body: &[u8], now: Instant) {
@@ -1109,11 +1210,14 @@ impl<H: Hosts> Running<H> {
             return;
         }
         let received = held.session.receive(header, body, now);
-        if received.opened {
-            held.probed = None;
+        if received.opened && held.probed.take().is_some() {
+            self.journal.record(Recorded::ProbeAnswered);
         }
         for incoming in received.incoming {
             let _ = held.lines.send(incoming_line(incoming));
+        }
+        if received.opened {
+            self.peer_lives(from);
         }
         if let Some(end) = received.end {
             let why = match end {
@@ -1149,6 +1253,7 @@ impl<H: Hosts> Running<H> {
             .collect();
         for id in late {
             if let Some(pending) = self.opening.remove(&id) {
+                self.journal.record(Recorded::AcceptExpired);
                 eprintln!("chord-relay: session ended accept-deadline");
                 let _ = pending.reply.send(Err(
                     "the machine did not answer through the relay: it is asleep, offline, or its Chord is not running".into(),
@@ -1187,6 +1292,12 @@ impl<H: Hosts> Running<H> {
         let Some(mut held) = self.sessions.remove(&session) else {
             return;
         };
+        self.journal
+            .record(if why.starts_with("the machine no longer holds") {
+                Recorded::ProbeExpired
+            } else {
+                Recorded::ended(end)
+            });
         if why.starts_with("the machine no longer holds") {
             eprintln!("chord-relay: session ended probe-deadline");
         } else {
@@ -1203,6 +1314,7 @@ impl<H: Hosts> Running<H> {
 
     /// The connection dropped: every session and every open with it.
     fn dropped(&mut self, why: &str) {
+        self.journal.record(Recorded::Dropped);
         self.discovery = None;
         lock(&self.shared).discovering = false;
         for (_, held) in self.sessions.drain() {
@@ -1211,6 +1323,7 @@ impl<H: Hosts> Running<H> {
                 "the network changed" => "network-replaced",
                 _ => "broker-disconnected",
             };
+            self.journal.record(Recorded::BrokerSessionEnded);
             eprintln!("chord-relay: session ended {reason}");
             *lock(&held.why) = why.to_string();
         }
@@ -1250,6 +1363,14 @@ impl<H: Hosts> Running<H> {
                     let _ = self.publish(now, to, frame);
                 }
                 None => break,
+            }
+        }
+        if self.outbox.is_empty() && self.host.waiting().is_none() {
+            if let Some(up) = self.up.as_mut() {
+                if let Some(check) = up.check_due.as_mut().filter(|check| !check.issued) {
+                    check.issued = true;
+                    up.connection.check();
+                }
             }
         }
         for held in self.sessions.values_mut() {
@@ -1382,6 +1503,7 @@ impl<H: Hosts> Running<H> {
             .collect();
         for id in pending {
             if let Some(pending) = self.opening.remove(&id) {
+                self.journal.record(Recorded::AuthorizationChanged);
                 eprintln!("chord-relay: session ended authorization-changed");
                 let why = if self.withheld {
                     WITHHELD.to_string()
@@ -1459,6 +1581,7 @@ impl<H: Hosts> Running<H> {
             }
         };
         let Ok(token) = self.account.token(Some(&stale)) else {
+            self.journal.record(Recorded::RenewalFailed);
             retry(&mut self.up);
             return;
         };
@@ -1471,14 +1594,19 @@ impl<H: Hosts> Running<H> {
                 if let Some(old) = self.up.replace(up) {
                     self.replaced.push((old.seq, old.connection));
                 }
+                self.journal.record(Recorded::Renewed);
                 self.send_again(None, Instant::now());
                 self.say_here(number, renewing);
             }
-            Err(_) => retry(&mut self.up),
+            Err(_) => {
+                self.journal.record(Recorded::RenewalFailed);
+                retry(&mut self.up);
+            }
         }
     }
 
     fn quit(&mut self) {
+        self.journal.record(Recorded::Stopped);
         self.host_quit(Instant::now());
         let ids: Vec<Id> = self.sessions.keys().copied().collect();
         for id in ids {
@@ -1580,4 +1708,23 @@ fn random() -> u32 {
     let mut bytes = [0u8; 4];
     let _ = getrandom::fill(&mut bytes);
     u32::from_le_bytes(bytes)
+}
+
+#[cfg(test)]
+mod check_tests {
+    use super::*;
+
+    #[test]
+    fn socket_progress_extends_a_sent_check_but_never_past_thirty_seconds() {
+        let now = Instant::now();
+        let mut check = Check::new(now);
+        let seconds = Duration::from_secs;
+        assert_eq!(check.deadline(now), now + seconds(30));
+        assert_eq!(check.deadline(now + seconds(100)), now + seconds(30));
+        check.sent = Some(now + seconds(4));
+        assert_eq!(check.deadline(now), now + seconds(7));
+        assert_eq!(check.deadline(now + seconds(6)), now + seconds(9));
+        assert_eq!(check.deadline(now + seconds(29)), now + seconds(30));
+        assert_eq!(check.deadline(now + seconds(100)), now + seconds(30));
+    }
 }

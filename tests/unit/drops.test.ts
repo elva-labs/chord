@@ -1,6 +1,6 @@
 import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { drops, handle, pasteFor, register, resetDrops, shellPath, targetAt, unregister } from "$lib/drops.svelte";
+import { drops, handle, pasteFor, quickDropId, register, resetDrops, shellPath, targetAt, unregister } from "$lib/drops.svelte";
 import { layout } from "$lib/layout.svelte";
 import { create, reset as resetSessions, started } from "$lib/sessions.svelte";
 import { create as createShell, reset as resetShells, started as shellStarted } from "$lib/terminals.svelte";
@@ -95,6 +95,48 @@ describe("where a drop lands", () => {
     expect(taken).toEqual([["/tmp/a b.png", "/tmp/notes.md"]]);
     expect(pasted).toEqual([]);
   });
+
+  it("routes the quick window independently of a pane for the same session", () => {
+    const { key } = create("/p");
+    started(key, "pty-1", "id");
+    const pane = { paste: vi.fn(), focus: vi.fn(), take: vi.fn() };
+    const quick = { paste: vi.fn(), focus: vi.fn(), take: vi.fn() };
+    const panel = document.createElement("div");
+    panel.dataset.drop = quickDropId(key);
+    panel.setAttribute("role", "dialog");
+    const header = panel.appendChild(document.createElement("header"));
+    register(panel.dataset.drop, panel, quick);
+    register(key, document.createElement("div"), pane);
+    under(header);
+    handle({ type: "over", x: 1, y: 1 });
+    expect(drops.over).toBe(panel.dataset.drop);
+    const paths = ["/shot.png", "/notes.md"];
+    handle({ type: "drop", paths, x: 1, y: 1 });
+    expect(quick.take).toHaveBeenCalledWith(paths);
+    expect(quick.focus).toHaveBeenCalledOnce();
+    expect(pane.take).not.toHaveBeenCalled();
+    unregister(panel.dataset.drop);
+    expect(targetAt(1, 1)).toBeNull();
+    under(null);
+    expect(targetAt(1, 1)).toBe(key);
+  });
+
+  it.each(['data-drop=""', 'data-drop="quick:unavailable"', 'role="dialog"', 'role="alertdialog"', 'class="scrim"'])(
+    "blocks fallback over %s", (marker) => {
+      const { key } = create("/p");
+      started(key, "pty-1", "id");
+      const pane = { paste: vi.fn(), focus: vi.fn(), take: vi.fn() };
+      register(key, document.createElement("div"), pane);
+      expect(targetAt(1, 1)).toBe(key);
+      document.body.innerHTML = `<div ${marker}><span></span></div>`;
+      under(document.querySelector("span"));
+      handle({ type: "over", x: 1, y: 1 });
+      expect(drops.over).toBeNull();
+      handle({ type: "drop", paths: ["/notes.md"], x: 1, y: 1 });
+      expect(pane.take).not.toHaveBeenCalled();
+      expect(pane.focus).not.toHaveBeenCalled();
+    },
+  );
 
   it("goes to the terminal under the pointer", () => {
     const term = fakeTerminal();

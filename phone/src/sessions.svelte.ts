@@ -15,7 +15,7 @@
  * A machine that is away says so under each of its projects, as the
  * desktop does for a remote one: asleep or offline with when it was last
  * seen and Try now, closed to other machines with how to open it, too old
- * with what to update. Its rows are those that sync, drawn dimmed. The
+ * with what to update. Its rows come from sync and its last read, drawn dimmed. The
  * card of a machine asleep or offline can be put away; it stays away, across
  * starts too, until the machine is seen online again. While the relay is
  * not connected one line at the top says so in place of every machine's.
@@ -23,7 +23,10 @@
  * The view and the cards put away are kept in the page's storage.
  */
 
+import { Display } from "./recovery.svelte";
 import type { FollowedMachine, ListedSession, Phone, SessionsList } from "./phone";
+
+export const display = new Display();
 
 export type Grouping = "needs" | "project";
 export type Ordering = "used" | "name";
@@ -98,6 +101,7 @@ export function showMachine(device: string | null) {
 /** Takes in a new list: a machine seen online has its card shown again the
     next time it is away. */
 export function take(list: SessionsList) {
+  display.update(list, following.list);
   following.list = list;
   let forgot = false;
   for (const machine of list.machines) {
@@ -111,22 +115,23 @@ export function take(list: SessionsList) {
 }
 
 /** Follows the list the app gives until the returned function is called. */
-export async function followSessions(phone: Phone): Promise<() => void> {
+export async function followSessions(phone: Phone, signal?: AbortSignal): Promise<() => void> {
   loadView();
   following.failed = false;
   let heard = false;
   let stop = () => {};
   try {
     stop = await phone.onSessions((list) => {
+      if (signal?.aborted) return;
       heard = true;
       take(list);
     });
     const now = await phone.sessions();
     // A list the event brought meanwhile is newer.
-    if (!heard) take(now);
+    if (!heard && !signal?.aborted) take(now);
   } catch {
     // The event may still bring it.
-    following.failed = true;
+    if (!signal?.aborted) following.failed = true;
   }
   return stop;
 }
@@ -211,6 +216,7 @@ export function awayOf(machine: FollowedMachine, now: number): Away | null {
     tryNow: true,
     closable,
   });
+  if (machine.follows === "connecting") return card(`Connecting to ${name}…`, false, false);
   if (machine.state === "looking") return card(`Looking for ${name}…`, false, false);
   if (machine.state === "app_update")
     return card(`This app is too old for Chord on ${name}. Update it to see all of ${name}'s sessions here.`, false, false);
@@ -256,14 +262,14 @@ export function relayLine(list: SessionsList): { text: string; tryNow: boolean }
     case "starting":
     case "connecting":
     case "signed_out":
-      return { text: "Reaching your machines. Showing the sessions that sync.", tryNow: false };
+      return { text: "Reaching your machines.", tryNow: false };
     case "waiting":
-      return { text: "Can't reach your machines. Showing the sessions that sync.", tryNow: true };
+      return { text: "Can't reach your machines.", tryNow: true };
     case "upgrade":
       return { text: "This app is too old to reach your machines. Update it to see all their sessions.", tryNow: false };
     default:
       return {
-        text: "Opening machines through your Chord account is off for now. Showing the sessions that sync.",
+        text: "Opening machines through your Chord account is off for now.",
         tryNow: true,
       };
   }
@@ -299,6 +305,7 @@ export function drawn(
   list: SessionsList,
   shown: Pick<typeof view, "group" | "order" | "machine" | "query" | "putAway">,
   now: number,
+  recovery?: Display,
 ): Drawn {
   const machines = new Map(list.machines.map((machine) => [machine.device, machine]));
   const relay = relayLine(list);
@@ -316,7 +323,7 @@ export function drawn(
   const needs = pinned ? sessions.filter(needsYou) : [];
   const groups = new Map<string, ProjectGroup>();
   const away = (machine: FollowedMachine | undefined) => {
-    if (machine === undefined || relay !== null) return null;
+    if (machine === undefined || relay !== null || recovery?.pending(machine.device)) return null;
     const card = awayOf(machine, now);
     if (card === null || (card.closable && shown.putAway[machine.device] === machine.lastSeen)) return null;
     return card;
@@ -333,7 +340,7 @@ export function drawn(
         sessions: [],
         trees: [],
         away: away(machine),
-        dim: machine !== undefined && machine.follows !== "held",
+        dim: machine !== undefined && machine.follows !== "held" && !recovery?.pending(machine.device),
         activeAt: 0,
       };
       groups.set(key, group);
@@ -415,6 +422,7 @@ export function putAway(away: Away) {
 
 /** Test seam. */
 export function resetSessions() {
+  display.clear();
   following.list = null;
   following.failed = false;
   view.group = "needs";

@@ -157,8 +157,10 @@ test("a machine that is away says the conversation opens when it is back", async
   await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() }, {
     sessions: list({ held: false, live: false }, { state: "asleep", follows: "synced" }),
   });
-  await expect(page.getByTestId("conversation-away")).toHaveText("Opens when studio is back.");
+  await expect(page.getByTestId("conversation-reading")).toHaveText("Opens when studio is back.");
+  await expect(page.getByTestId("composer-field")).toBeVisible();
   expect((await heard(page)).followed).toBeNull();
+  expect((await heard(page)).calls).toEqual([]);
   await shoot(page, "conversation-away-light");
 
   await setSessions(page, list());
@@ -607,21 +609,31 @@ for (const scheme of ["light", "dark"] as const) for (const large of [false, tru
     const scope = `${"dangerous-scope ".repeat(150)}LAST-SCOPE-WORDS`;
     await openConversation(page, { snapshot: { ...relaySnapshot(), requests: [{ ...ASKS_TO_RUN, choices: [{ choice: "allowSession", remembers: scope, message: false }, { choice: "deny", remembers: null, message: true }] }] }, history: relayHistory() }, { scheme });
     await moveInsets(page, { top: 24, right: 0, bottom: 24, left: 0, keyboard: 330 });
-    if (large) await twiceTheText(page, ".dock, .dock *");
     const reading = page.getByTestId("permission-reading");
     const allow = page.getByTestId("choice-allowSession");
     await expect(allow).toBeVisible();
-    const bounds = await reading.boundingBox();
-    expect(bounds!.height).toBeGreaterThan(70);
+    if (large) await twiceTheText(page, ".dock, .dock *");
+    await page.evaluate(() => document.fonts.ready);
     await reading.focus();
+    await reading.evaluate(element => {
+      element.addEventListener("scrollend", () => { element.dataset.scrolled = "yes"; }, { once: true });
+    });
     await page.keyboard.press("End");
-    await page.clock.runFor(500);
-    await expect.poll(() => reading.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
-    await expect.poll(async () => { const end = await page.getByTestId("choice-keeps").last().boundingBox(); return end!.y + end!.height; }).toBeLessThanOrEqual(bounds!.y + bounds!.height + 1);
+    await expect(reading).toHaveAttribute("data-scrolled", "yes");
+    const bottom = await reading.evaluate(element => {
+      const bounds = element.getBoundingClientRect();
+      const last = Array.from(element.querySelectorAll('[data-testid="choice-keeps"]')).at(-1)!;
+      return { height: bounds.height, overflow: last.getBoundingClientRect().bottom - bounds.bottom };
+    });
+    expect(bottom.height).toBeGreaterThan(70);
+    expect(bottom.overflow).toBeLessThanOrEqual(1);
     await shoot(page, `scope-${scheme}${large ? "-large" : ""}`);
-    await reading.evaluate((element) => { element.scrollTop = 0; });
-    const command = await page.getByTestId("permission-object").boundingBox();
-    expect(command!.y).toBeGreaterThanOrEqual(bounds!.y);
+    const offset = await reading.evaluate(element => {
+      element.scrollTo({ top: 0, behavior: "instant" });
+      const command = element.querySelector('[data-testid="permission-object"]')!;
+      return command.getBoundingClientRect().top - element.getBoundingClientRect().top;
+    });
+    expect(offset).toBeGreaterThanOrEqual(0);
     expect((await allow.boundingBox())!.y + (await allow.boundingBox())!.height).toBeLessThanOrEqual(585);
   });
 }
@@ -682,7 +694,7 @@ test("reports alone have a fold without a user header or bubble", async ({ page 
   await expect(report.getByTestId("workbench-reports-text")).toBeVisible();
 });
 
-test("a removed session becomes read-only after its grace", async ({ page }) => {
+test("a missing session keeps its composer after its grace", async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
   await expect(page.getByText("Both sides are capped")).toBeVisible();
   await setSessions(page, { ...list(), sessions: [] });
@@ -690,7 +702,7 @@ test("a removed session becomes read-only after its grace", async ({ page }) => 
   await page.clock.runFor(5000);
   await expect(page.getByTestId("conversation-gone")).toBeVisible();
   await expect(page.getByText("Both sides are capped")).toBeVisible();
-  await expect(page.getByTestId("composer-field")).toHaveCount(0);
+  await expect(page.getByTestId("composer-field")).toBeVisible();
 });
 
 test("a failed refresh keeps a draft and recovers when the connection returns", async ({ page }) => {
@@ -707,6 +719,7 @@ test("a failed refresh keeps a draft and recovers when the connection returns", 
     };
   });
   await tellAgain(page);
+  await page.clock.fastForward(12000);
   await expect(page.getByTestId("conversation-catching-up")).toBeVisible();
   await expect(page.getByText("Both sides are capped")).toBeVisible();
   await expect(page.getByTestId("composer-field")).toHaveValue("Keep while catching up");
@@ -785,10 +798,11 @@ test("a returning session after its omission expired retains the thread through 
   await expect(page.getByTestId("conversation-gone")).toBeVisible();
   await setConversation(page, RELAY, { snapshot: relaySnapshot(false), history: null, historyError: "connection closed" });
   await setSessions(page, list());
+  await page.clock.fastForward(12000);
   await expect(page.getByTestId("conversation-catching-up")).toBeVisible();
   await expect(page.getByText("Both sides are capped")).toBeVisible();
   await setConversation(page, RELAY, { snapshot: relaySnapshot(false), history: relayHistory() });
-  await page.clock.runFor(1000);
+  await page.clock.fastForward(16000);
   await expect(page.getByText("Doing the host side now")).toBeVisible();
   await expect(page.getByText("Both sides are capped")).toBeHidden();
 });
@@ -803,6 +817,56 @@ test("a rebuilt webview starts afresh and reads the conversation from the deskto
   await page.locator(`[data-testid="session-row"][data-token="${RELAY}"]`).click();
   await expect(page.getByText("Both sides are capped")).toBeVisible();
 });
+
+for (const takeBack of [true, false]) {
+  test(`offline writing ${takeBack ? "can be taken back" : "goes when following returns"}`, async ({ page }) => {
+    await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() }, {
+      sessions: list({ held: false, live: false }, { state: "asleep", follows: "synced" }),
+    });
+    await page.getByTestId("composer-field").fill("Keep these words");
+    await page.getByTestId("send").click();
+    await expect(page.getByTestId("message-waiting")).toContainText("Goes when studio is back");
+    expect((await heard(page)).calls.filter((call) => call.method === "integrated_send")).toHaveLength(0);
+    if (takeBack) {
+      await page.getByTestId("take-back").click();
+      await expect(page.getByTestId("composer-field")).toHaveValue("Keep these words");
+    }
+    await setSessions(page, list());
+    await page.clock.runFor(2000);
+    if (!takeBack) await expect.poll(async () => (await heard(page)).calls.filter((call) => call.method === "integrated_send").length).toBe(1);
+    else expect((await heard(page)).calls.filter((call) => call.method === "integrated_send")).toHaveLength(0);
+  });
+}
+
+for (const queued of [false, true]) {
+  test(`sealed ${queued ? "waiting messages" : "drafts"} restore in a fresh page`, async ({ page, context }) => {
+    const away = list({ held: false, live: false }, { state: "asleep", follows: "synced" });
+    const conversation = { snapshot: relaySnapshot(false), history: relayDone() };
+    await openConversation(page, conversation, { sessions: away });
+    await page.getByTestId("composer-field").fill("Words that survive closing");
+    if (queued) {
+      await page.getByTestId("send").click();
+      await expect(page.getByTestId("message-waiting")).toBeVisible();
+    }
+    await page.clock.runFor(300);
+    await expect.poll(async () => (await heard(page)).outgoing).toContain("Words that survive closing");
+    const sealed = (await heard(page)).outgoing!;
+    await page.close();
+    const reopened = await context.newPage();
+    await reopened.clock.install({ time: NOW });
+    await installFakePhone(reopened, { sessions: away, outgoing: sealed, conversations: { [RELAY]: conversation } });
+    await reopened.goto("/");
+    await reopened.locator(`[data-testid="session-row"][data-token="${RELAY}"]`).click();
+    if (!queued) await expect(reopened.getByTestId("composer-field")).toHaveValue("Words that survive closing");
+    else {
+      await expect(reopened.getByTestId("message-waiting")).toBeVisible();
+      await setSessions(reopened, list());
+      await reopened.clock.runFor(2000);
+      await expect.poll(async () => (await heard(reopened)).calls.filter((call) => call.method === "integrated_send").length).toBe(1);
+    }
+    await reopened.close();
+  });
+}
 
 for (const width of [360, 412]) for (const scheme of ["light", "dark"] as const) {
   test(`composer controls at ${width} px in ${scheme}`, async ({ page }) => {
@@ -876,4 +940,198 @@ test("compact during a turn says it waits and preserves the draft", async ({ pag
   await page.getByRole("button", { name: "Compact after this turn", exact: true }).click();
   await expect.poll(async () => (await heard(page)).calls.some(call => call.method === "integrated_compact")).toBe(true);
   await expect(page.getByTestId("composer-field")).toHaveValue("Keep this draft");
+});
+
+const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+function imageConversation(): FakeConversation {
+  const history = relayDone();
+  history.items.push({ at: NOW, event: { type: "message", message: "photo", state: "sent", error: null, text: "See this photo", images: [{ mediaType: "image/png", data: "", ref: "photo/0" }] } });
+  return { snapshot: relaySnapshot(false), history, images: { "photo/0": { mediaType: "image/png", data: PIXEL } } };
+}
+
+test("a fresh page reads a sent image from the computer again after reload", async ({ page }) => {
+  await openConversation(page, imageConversation());
+  const picture = page.getByRole("log").locator("img");
+  await expect(picture).toBeVisible();
+  await expect.poll(() => picture.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+  await page.reload();
+  const row = page.getByTestId("session-row");
+  await expect(row.or(page.getByTestId("conversation"))).toBeVisible();
+  if (await row.isVisible()) await row.click();
+  await expect(picture).toBeVisible();
+  await expect.poll(() => picture.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+  expect((await heard(page)).calls.some((call) => call.method === "history_images")).toBe(true);
+});
+
+test("an image read interrupted by the computer going away recovers on its return", async ({ page }) => {
+  const conversation = { ...imageConversation(), imageError: "The machine is not reachable." };
+  await openConversation(page, conversation);
+  await expect(page.getByTestId("image-unread")).toBeVisible();
+  await setSessions(page, list({}, { follows: "synced", state: "offline" }));
+  await page.clock.fastForward(12000);
+  await expect(page.getByTestId("image-away")).toContainText("not kept on this phone");
+  await expect(page.getByTestId("image-away")).toContainText("studio");
+  await setConversation(page, RELAY, imageConversation());
+  await setSessions(page, list());
+  await expect(page.getByRole("log").locator("img")).toBeVisible();
+});
+
+test("a failed first image pick explains the failure and keeps the words until retry", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
+  await page.getByTestId("composer-field").fill("Keep these words");
+  await page.getByTestId("attach-input").setInputFiles({ name: "broken.png", mimeType: "image/png", buffer: Buffer.from("not an image") });
+  await expect(page.getByTestId("attach-error")).toBeVisible();
+  await expect(page.getByTestId("send")).toBeDisabled();
+  await expect(page.getByTestId("composer-field")).toHaveValue("Keep these words");
+  await page.getByTestId("attach-input").setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: Buffer.from(PIXEL, "base64") });
+  await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
+  await expect(page.getByTestId("attach-error")).toHaveCount(0);
+  await page.getByTestId("send").click();
+  expect((await sent(page))[0].params.images).toHaveLength(1);
+});
+
+test("the first picked image decodes even without a MIME type or the bitmap decoder", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
+  await page.evaluate(() => { window.createImageBitmap = async () => { throw new Error("Decoder unavailable"); }; });
+  await page.getByTestId("attach-input").setInputFiles({ name: "photo", mimeType: "", buffer: Buffer.from(PIXEL, "base64") });
+  await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
+  await page.getByTestId("send").click();
+  expect((await sent(page))[0].params.images).toHaveLength(1);
+});
+
+test("a transient image read failure retries while the computer remains connected", async ({ page }) => {
+  await openConversation(page, { ...imageConversation(), imageError: "The connection closed." });
+  await expect(page.getByTestId("image-unread")).toBeVisible();
+  await setConversation(page, RELAY, imageConversation());
+  await page.clock.runFor(1000);
+  await expect(page.getByRole("log").locator("img")).toBeVisible();
+});
+
+test("a pending attachment survives locking and remounting the conversation", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
+  await page.getByTestId("composer-field").fill("Keep the photo");
+  await page.evaluate(() => {
+    const decode = window.createImageBitmap;
+    window.createImageBitmap = (blob: ImageBitmapSource) => new Promise<ImageBitmap>((resolve, reject) => {
+      (window as unknown as { __FINISH_PHOTO__: () => void }).__FINISH_PHOTO__ = () => { void decode(blob).then(resolve, reject); };
+    });
+  });
+  await page.getByTestId("attach-input").setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: Buffer.from(PIXEL, "base64") });
+  await expect(page.getByTestId("send")).toBeDisabled();
+  await tellGate(page, { state: "locked", ask: false });
+  await expect(page.getByTestId("composer")).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as { __FINISH_PHOTO__: () => void }).__FINISH_PHOTO__());
+  await tellGate(page, { state: "open", ask: false });
+  await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
+  await expect(page.getByTestId("composer-field")).toHaveValue("Keep the photo");
+  await page.getByTestId("send").click();
+  expect((await sent(page))[0].params.images).toHaveLength(1);
+});
+
+test("the phone's missing-image text fits its frame", async ({ page }) => {
+  await openConversation(page, { ...imageConversation(), images: {} });
+  const tile = page.getByTestId("image-unread");
+  await expect(tile).toHaveText("Image unavailable.");
+  await expect(tile).toBeVisible();
+  const size = await tile.evaluate(element => {
+    const box = element.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const lines = [...range.getClientRects()];
+    return { width: box.width, height: box.height, fits: element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight, lines: lines.length, textHeight: range.getBoundingClientRect().height };
+  });
+  expect(size.width).toBe(120);
+  expect(size.height).toBe(90);
+  expect(size.fits).toBe(true);
+  expect(size.lines).toBeLessThanOrEqual(2);
+  expect(size.textHeight).toBeLessThan(82);
+});
+
+test("retained live rows keep a foreground conversation usable through a short retry", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() });
+  await page.getByTestId("composer-field").fill("Keep writing through reconnect");
+  await tellGate(page, { state: "locked", ask: false });
+  await setSessions(page, list());
+  await tellGate(page, { state: "open", ask: false });
+  await expect(page.getByTestId("composer-field")).toHaveValue("Keep writing through reconnect");
+  await expect(page.getByTestId("conversation-away")).toBeHidden();
+  await expect(page.getByTestId("composer-field")).toBeVisible();
+  await page.getByTestId("composer-field").fill("Still writing during the first retry");
+  await expect(page.getByTestId("composer-field")).toHaveValue("Still writing during the first retry");
+  await page.getByTestId("back").click();
+  await expect(page.getByTestId("session-row").getByTestId("session-dot")).toHaveAttribute("data-dot", /live/);
+  await setSessions(page, list({ held: false, live: false }, { follows: "synced", state: "offline" }));
+  await expect(page.getByTestId("session-row").getByTestId("session-dot")).toHaveAttribute("data-dot", /live/);
+  await page.clock.fastForward(12000);
+  await expect(page.getByTestId("session-row").getByTestId("session-dot")).toHaveAttribute("data-dot", /^away/);
+  await page.getByTestId("session-row").click();
+  await expect(page.getByTestId("conversation-away")).toBeHidden();
+  await expect(page.getByTestId("composer-field")).toBeVisible();
+  await page.getByTestId("composer-field").fill("Keep writing while away");
+  await expect(page.getByTestId("composer-field")).toHaveValue("Keep writing while away");
+});
+
+test("a session gone mid-turn stops showing work", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() });
+  await expect(page.getByTestId("now")).toBeVisible();
+  await setSessions(page, { ...list(), sessions: [] });
+  await page.clock.runFor(5000);
+  await expect(page.getByTestId("conversation-gone")).toBeVisible();
+  await expect(page.getByTestId("now")).toHaveCount(0);
+});
+
+const interrupted = () => list({ held: false, live: false }, { state: "looking", follows: "synced" });
+
+test("a message during grace waits without an away label and goes once", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
+  await expect(page.getByText("Both sides are capped")).toBeVisible();
+  await setSessions(page, interrupted());
+  await page.getByTestId("composer-field").fill("Wait for the connection");
+  await page.getByTestId("send").click();
+  await expect(page.getByTestId("message-waiting")).toContainText("Waiting to send");
+  const sends = async () => (await heard(page)).calls.filter(c => c.method === "integrated_send");
+  expect(await sends()).toHaveLength(0);
+  await setSessions(page, list());
+  await page.clock.runFor(2000);
+  await expect.poll(sends).toHaveLength(1);
+});
+
+for (const question of [false, true]) {
+  test(`a ${question ? "question" : "permission"} during grace needs a fresh tap when connected`, async ({ page }) => {
+    const ask = question ? { type: "questionAsked" as const, request: "q", call: null, parent: null, questions: [{ question: "Which?", header: null, multiple: false, secret: false, other: true, options: [] }] } : ASKS_TO_RUN;
+    await openConversation(page, { snapshot: { ...relaySnapshot(), instance: "boot", state: "asking", requests: [ask] }, history: relayHistory() });
+    const button = page.getByTestId(question ? "question-send" : "choice-allow");
+    await expect(button).toBeVisible();
+    await page.clock.runFor(500);
+    await setSessions(page, interrupted());
+    if (question) await page.getByTestId("question-words").fill("Both");
+    await expect(button).toBeEnabled();
+    await button.click();
+    const calls = async () => (await heard(page)).calls.filter(c => c.method === (question ? "integrated_reply" : "integrated_answer"));
+    expect(await calls()).toHaveLength(0);
+    const notice = page.getByTestId("dock-error");
+    await expect(notice).toHaveText("Not sent. studio is reconnecting. Answer again when it is back.");
+    await expect(button).toBeEnabled();
+    await setSessions(page, list());
+    await expect(notice).toHaveCount(0);
+    await tellAgain(page);
+    await page.clock.runFor(500);
+    expect(await calls()).toHaveLength(0);
+    await button.click();
+    await expect.poll(calls).toHaveLength(1);
+    await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
+  });
+}
+
+test("a replacement request clears the reconnecting notice", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await openConversation(page, { snapshot: { ...relaySnapshot(), requests: [ASKS_TO_RUN] }, history: relayHistory() });
+  const button = page.getByTestId("choice-allow");
+  await expect(button).toBeEnabled();
+  await setSessions(page, interrupted());
+  await button.click();
+  await expect(page.getByTestId("dock-error")).toHaveText("Not sent. studio is reconnecting.");
+  await tellEvent(page, { ...ASKS_TO_RUN, input: { command: "different" } });
+  await expect(page.getByTestId("permission-object")).toContainText("different");
+  await expect(page.getByTestId("dock-error")).toHaveCount(0);
 });

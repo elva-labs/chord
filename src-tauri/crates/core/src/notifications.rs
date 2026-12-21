@@ -1,0 +1,430 @@
+//! Host-owned waits. A wait exists even when no phone wants an event.
+//! The durable transition and its outgoing work share a transaction.
+use crate::account_crypto::{envelope::seal_notification, keyring::EpochKeys, wire::*};
+use rusqlite::{params, Connection, Result, Transaction, TransactionBehavior};
+use serde::Deserialize;
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+mod delivery;
+mod outbox;
+mod source;
+#[cfg(test)]
+mod tests;
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Choices {
+    on: bool,
+    question: Option<bool>,
+    permission: Option<bool>,
+    finished: Option<bool>,
+    text: Option<bool>,
+    machines: Vec<String>,
+    projects: BTreeMap<String, Vec<String>>,
+}
+
+type Projects = Box<dyn Fn(&str) -> Option<Vec<String>> + Send + Sync>;
+
+struct Account {
+    account: Id,
+    host: Id,
+    keys: EpochKeys,
+    phones: Vec<Choices>,
+    projects: Projects,
+}
+impl Account {
+    fn wants(&self, path: &str, kind: NotificationKind) -> Option<(String, bool)> {
+        if self.phones.is_empty() {
+            return None;
+        }
+        let ids = (self.projects)(path)?;
+        let host = self.host.to_string();
+        let mut text = None;
+        for phone in &self.phones {
+            let enabled = match kind {
+                NotificationKind::Question => phone.question,
+                NotificationKind::Permission => phone.permission,
+                NotificationKind::Finished => phone.finished,
+                NotificationKind::Unknown => return None,
+            };
+            if phone.on
+                && enabled != Some(false)
+                && !phone.machines.contains(&host)
+                && !phone
+                    .projects
+                    .get(&host)
+                    .is_some_and(|off| ids.iter().any(|id| off.contains(id)))
+            {
+                text = Some(text.unwrap_or(false) || phone.text.unwrap_or(true));
+            }
+        }
+        Some((ids.first()?.clone(), text?))
+    }
+}
+
+#[derive(Clone)]
+struct Session {
+    token: String,
+    project: String,
+    title: String,
+    starter: Option<String>,
+}
+#[derive(Clone)]
+struct Wait {
+    session: Session,
+    kind: NotificationKind,
+    request: String,
+    text: Option<String>,
+}
+impl Wait {
+    fn conversation(&self) -> &str {
+        self.session
+            .starter
+            .as_deref()
+            .unwrap_or(&self.session.token)
+    }
+}
+
+struct Pending {
+    check_input: bool,
+    due: u64,
+    wait: Wait,
+    turn: Option<i64>,
+    expires: u64,
+}
+#[derive(Default)]
+struct Quiet {
+    discovering: bool,
+    idle: Option<Arc<dyn Fn() -> u64 + Send + Sync>>,
+    open: HashMap<(String, String), u64>,
+    pending: Vec<Pending>,
+}
+impl Quiet {
+    fn open(&mut self, token: &str, now: u64) -> bool {
+        self.open.retain(|_, expiry| *expiry > now);
+        self.open.keys().any(|(session, _)| session == token)
+    }
+}
+
+pub(crate) struct Host {
+    pub(crate) daemon: bool,
+    inventory: std::sync::OnceLock<()>,
+    held: Mutex<Option<(Id, Option<EpochKeys>)>>,
+    sender: std::sync::OnceLock<std::thread::Thread>,
+    timer: std::sync::OnceLock<std::thread::Thread>,
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    sync: Mutex<delivery::SyncState>,
+    input: std::sync::atomic::AtomicU64,
+    db: Mutex<Connection>,
+    clock: Box<dyn Fn() -> u64 + Send + Sync>,
+    quiet: Mutex<Quiet>,
+    account: Mutex<Option<Arc<Account>>>,
+    runs: Mutex<HashMap<String, source::Run>>,
+}
+fn clean(text: &str, limit: usize) -> String {
+    let mut line = String::new();
+    for c in text.chars().filter(|c| !c.is_control()) {
+        if line.len() + c.len_utf8() > limit {
+            break;
+        }
+        line.push(c);
+    }
+    line
+}
+
+impl Host {
+    pub(crate) fn new(home: &Path, daemon: bool) -> Option<Arc<Self>> {
+        let dir = crate::home::dir(home);
+        std::fs::create_dir_all(&dir).ok()?;
+        let db = crate::stores::NOTIFICATIONS
+            .open(&dir.join(if daemon {
+                "remote-notifications.db"
+            } else {
+                "notifications.db"
+            }))
+            .ok()?;
+        Some(Arc::new(Self {
+            daemon,
+            inventory: Default::default(),
+            held: Default::default(),
+            sender: Default::default(),
+            timer: Default::default(),
+            #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+            sync: Default::default(),
+            input: Default::default(),
+            db: Mutex::new(db),
+            clock: Box::new(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64
+            }),
+            quiet: Mutex::default(),
+            account: Mutex::default(),
+            runs: Mutex::default(),
+        }))
+    }
+    fn now(&self) -> u64 {
+        (self.clock)()
+    }
+    fn write<T>(&self, f: impl FnOnce(&Transaction) -> Result<T>) -> Result<T> {
+        let result = self.transaction(f)?;
+        if let Some(worker) = self.sender.get() {
+            worker.unpark()
+        }
+        Ok(result)
+    }
+    fn transaction<T>(&self, f: impl FnOnce(&Transaction) -> Result<T>) -> Result<T> {
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let result = f(&tx)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    fn wait(&self, wait: Wait) -> Result<()> {
+        let now = self.now();
+        let token = &wait.session.token;
+        let conversation = wait.conversation();
+        let mut quiet = self.quiet.lock().unwrap();
+        let account = self.account.lock().unwrap().clone();
+        let delayed = quiet.open(conversation, now);
+        self.write(|tx| {
+            let turn = if wait.kind == NotificationKind::Finished {
+                Self::end(tx, token, None)?;
+                Some(tx.query_row(
+                    "INSERT INTO turns(token,last,seen) VALUES(?,?,0)
+                    ON CONFLICT(token) DO UPDATE SET last=max(last+1,excluded.last) RETURNING last",
+                    params![token, now as i64],
+                    |row| row.get::<_, i64>(0),
+                )?)
+            } else {
+                None
+            };
+            let inserted = tx.execute(
+                "INSERT OR IGNORE INTO waits(session,conversation,request,turn) VALUES(?,?,?,?)",
+                params![token, conversation, wait.request, turn],
+            )?;
+            if inserted == 0
+                || [token.as_str(), conversation, &wait.request]
+                    .iter()
+                    .any(|s| s.len() > NOTIFICATION_TOKEN_BYTES || s.chars().any(char::is_control))
+            {
+                return Ok(());
+            }
+            if account.is_none() && !quiet.discovering {
+                return Ok(());
+            }
+            if delayed || quiet.idle.is_some() || account.is_none() {
+                let check_input = quiet.idle.is_some();
+                quiet.pending.push(Pending {
+                    check_input,
+                    due: now + if delayed { 5000 } else { 0 },
+                    wait: wait.clone(),
+                    turn,
+                    expires: now + 3_600_000,
+                });
+                if let Some(timer) = self.timer.get() {
+                    timer.unpark()
+                }
+                Ok(())
+            } else if let Some(account) = account {
+                self.create(tx, &account, &wait, turn, now)
+            } else {
+                Ok(())
+            }
+        })
+    }
+
+    fn create(
+        &self,
+        tx: &Transaction,
+        account: &Account,
+        wait: &Wait,
+        turn: Option<i64>,
+        now: u64,
+    ) -> Result<()> {
+        let Some((project, text)) = account.wants(&wait.session.project, wait.kind) else {
+            return Ok(());
+        };
+        let token = &wait.session.token;
+        let conversation = wait.conversation();
+        let mut content = NotificationContent {
+            version: NOTIFICATION_CONTENT_VERSION,
+            kind: wait.kind,
+            host: account.host,
+            project,
+            session: token.clone(),
+            conversation: (conversation != token).then(|| conversation.to_owned()),
+            turn: turn.map(|t| t as u64),
+            request: turn.is_none().then(|| wait.request.clone()),
+            title: clean(&wait.session.title, NOTIFICATION_TITLE_BYTES),
+            text: wait
+                .text
+                .as_deref()
+                .filter(|_| text && turn.is_none())
+                .and_then(|s| s.lines().next())
+                .map(|s| clean(s, NOTIFICATION_TEXT_BYTES))
+                .filter(|s| !s.is_empty()),
+            created: 0,
+            expires: 0,
+        };
+        let id = outbox::new_id()?;
+        let changed = tx.execute(
+            "UPDATE waits SET event=? WHERE session=? AND request=? AND turn IS ? AND seen=0 AND event IS NULL",
+            params![id.to_string(), content.session, content.request.as_deref().unwrap_or(""), content.turn.map(|t| t as i64)],
+        )?;
+        if changed == 0 {
+            return Ok(());
+        }
+        content.created = now / 1000;
+        content.expires = content.created + NOTIFICATION_SECONDS;
+        let held = self.held.lock().unwrap();
+        let keys = match held.as_ref() {
+            Some((id, Some(keys))) if *id == account.account => keys,
+            None => &account.keys,
+            _ => return Err(rusqlite::Error::InvalidQuery),
+        };
+        let sealed = seal_notification(keys, &account.account, &id, &content)
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        outbox::enqueue(
+            tx,
+            account.account,
+            &CreateNotification {
+                id,
+                sealed: Bytes(sealed),
+            },
+            account.host,
+            now as i64,
+        )
+    }
+
+    fn flush(&self) -> Result<()> {
+        let read = {
+            let q = self.quiet.lock().unwrap();
+            if q.pending.iter().any(|p| p.check_input) {
+                q.idle.clone()
+            } else {
+                None
+            }
+        };
+        let activity = read.map(|read| {
+            let idle = read();
+            if idle == u64::MAX {
+                self.now()
+                    .saturating_sub(self.input.load(std::sync::atomic::Ordering::Relaxed))
+            } else {
+                idle
+            }
+        });
+        let now = self.now();
+        let mut quiet = self.quiet.lock().unwrap();
+        let mut index = 0;
+        while index < quiet.pending.len() {
+            if quiet.pending[index].check_input {
+                let Some(idle) = activity else { break };
+                if idle < 180_000 {
+                    quiet.pending.swap_remove(index);
+                    continue;
+                }
+                quiet.pending[index].check_input = false;
+            }
+            let pending = &quiet.pending[index];
+            if now >= pending.expires {
+                quiet.pending.swap_remove(index);
+                continue;
+            }
+            let Some(account) = self.account.lock().unwrap().clone() else {
+                index += 1;
+                continue;
+            };
+            let token = pending.wait.conversation().to_owned();
+            if now < pending.due && quiet.open(&token, now) {
+                index += 1;
+                continue;
+            }
+            let pending = &quiet.pending[index];
+            self.write(|tx| self.create(tx, &account, &pending.wait, pending.turn, now))?;
+            quiet.pending.swap_remove(index);
+        }
+        Ok(())
+    }
+
+    fn end(tx: &Transaction, token: &str, request: Option<&str>) -> Result<()> {
+        let mut stmt = tx.prepare(
+            "DELETE FROM waits WHERE session=? AND (? IS NULL OR request=?) RETURNING event",
+        )?;
+        for event in stmt.query_map(params![token, request, request], |r| {
+            r.get::<_, Option<String>>(0)
+        })? {
+            if let Some(id) = event? {
+                outbox::advance(tx, &id, true)?
+            }
+        }
+        Ok(())
+    }
+    fn resolve(&self, token: &str, request: Option<&str>) -> Result<()> {
+        let mut quiet = self.quiet.lock().unwrap();
+        self.write(|tx| Self::end(tx, token, request))?;
+        quiet.pending.retain(|p| {
+            p.wait.session.token != token || request.is_some_and(|id| p.wait.request != id)
+        });
+        Ok(())
+    }
+
+    pub(crate) fn seen(&self, token: &str, turn: Option<u64>, requests: &[String]) -> Result<()> {
+        let turn = turn.and_then(|t| i64::try_from(t).ok());
+        self.write(|tx| {
+            if let Some(turn) = turn {
+                tx.execute(
+                    "UPDATE turns SET seen=max(seen,min(last,?)) WHERE token=?",
+                    params![turn, token],
+                )?;
+            }
+            let mut stmt = tx.prepare(
+                "UPDATE waits SET seen=1 WHERE conversation=? AND seen=0 AND
+                 ((turn IS NOT NULL AND turn<=? AND turn=(SELECT last FROM turns WHERE token=? AND seen=last))
+                 OR (turn IS NULL AND request=?)) RETURNING event",
+            )?;
+            for request in std::iter::once(None).chain(requests.iter().map(Some)) {
+                let events = stmt.query_map(params![token, turn, token, request], |r| {
+                    r.get::<_, Option<String>>(0)
+                })?;
+                for event in events {
+                    if let Some(id) = event? {
+                        outbox::advance(tx, &id, false)?;
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn report_open(&self, token: &str, client: String, open: bool) -> Result<()> {
+        let key = (token.to_string(), client);
+        let mut quiet = self.quiet.lock().unwrap();
+        if open {
+            quiet.open.insert(key, self.now() + 30_000);
+        } else {
+            quiet.open.remove(&key);
+        }
+        drop(quiet);
+        if let Some(timer) = self.timer.get() {
+            timer.unpark();
+            Ok(())
+        } else {
+            self.flush()
+        }
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        for thread in [self.sender.get(), self.timer.get()].into_iter().flatten() {
+            thread.unpark()
+        }
+    }
+}

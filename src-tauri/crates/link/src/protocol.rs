@@ -140,8 +140,13 @@ pub fn unknown_method(error: &str) -> bool {
 /// change of permission mode and a compaction from a phone.
 pub const PHONE_COMPOSER: &str = "phoneComposer";
 
+pub const NOTIFICATIONS: &str = "notifications";
+
 /// Says a history and its images are read by the name of their account.
 pub const HISTORY_BY_ACCOUNT: &str = "historyByAccount";
+
+/// The core answers bounded, turn-aligned history parts with item cursors.
+pub const HISTORY_PARTS: &str = "historyParts";
 
 /// Whether the answer to a hello names `what` among what its core can do.
 pub fn can(answer: &Value, what: &str) -> bool {
@@ -164,6 +169,8 @@ pub const PHONE_METHODS: &[&str] = &[
     "running",
     "sessions_held",
     "sessions_held_read",
+    "sessions_held_seen",
+    "sessions_held_open",
     "sessions_held_unread",
     "sessions_held_resume",
     "integrated_snapshot",

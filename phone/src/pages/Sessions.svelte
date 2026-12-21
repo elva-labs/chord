@@ -8,6 +8,7 @@
    * Starting a session is not on the phone, so there is no + on the list or
    * on the projects.
    */
+  import { outgoing, pendingOutboxes } from "../outbox.svelte";
   import { onMount } from "svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
   import AccountGlyph from "$lib/components/AccountGlyph.svelte";
@@ -19,6 +20,7 @@
   import { phone, type ListedSession } from "../phone";
   import { push } from "../route.svelte";
   import {
+    display,
     drawn,
     following,
     machineName,
@@ -36,8 +38,8 @@
     return () => clearInterval(tick);
   });
 
-  const list = $derived(following.list);
-  const shown = $derived(list === null ? null : drawn(list, view, now));
+  const list = $derived(display.list(following.list));
+  const shown = $derived(list === null ? null : drawn(list, view, now, display));
   const names = $derived(new Map((list?.machines ?? []).map((machine) => [machine.device, machineName(machine)])));
 
   function open(session: ListedSession) {
@@ -73,6 +75,10 @@
   {/if}
 
   <div class="list">
+    {#if outgoing.error}<p class="relay" role="status">{outgoing.error}</p>{/if}
+    {#each pendingOutboxes().filter((box) => !list?.sessions.some((session) => session.machine === box.machine && session.token === box.token)) as box}
+      <button class="btn" data-testid="outgoing-session" onclick={() => push({ screen: "session", machine: box.machine, token: box.token })}>Waiting messages · {names.get(box.machine) ?? "another machine"}</button>
+    {/each}
     <label class="search">
       <Icon name="search" size={17} />
       <input
@@ -95,9 +101,9 @@
             class:on={view.machine === machine.device}
             aria-pressed={view.machine === machine.device}
             data-testid="machine-chip"
-            data-state={machine.state}
+            data-state={display.unknown(machine.device) ? undefined : machine.state}
             onclick={() => showMachine(view.machine === machine.device ? null : machine.device)}
-            ><i class="cdot {chipDot(machine.state)}"></i>{machineName(machine)}</button
+            >{#if !display.unknown(machine.device)}<i class="cdot {chipDot(machine.state)}"></i>{/if}{machineName(machine)}</button
           >
         {/each}
       </div>
@@ -160,9 +166,13 @@
       {/if}
 
       {#if shown.needs.length === 0 && shown.projects.length === 0 && shown.inactive.length === 0}
-        <p class="empty" data-testid="sessions-empty">
-          {view.query.trim() !== "" ? "No session or project holds that." : "No sessions yet. Sessions you start on your machines show here."}
-        </p>
+        {#if list && !view.query.trim() && display.reaching(list, view.machine)}
+          <p class="empty" data-testid="sessions-loading">Loading sessions…</p>
+        {:else if shown.relay === null}
+          <p class="empty" data-testid="sessions-empty">
+            {view.query.trim() !== "" ? "No session or project holds that." : "No sessions yet. Sessions you start on your machines show here."}
+          </p>
+        {/if}
       {/if}
     {/if}
   </div>

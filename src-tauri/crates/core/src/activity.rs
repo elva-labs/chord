@@ -1,7 +1,7 @@
 //! What the session hooks say, as it lands.
 //!
 //! Every harness's hooks append their stdin to one log, a JSON object per
-//! line, and this tails it: a watcher on the file, a remembered offset, and
+//! line, and this tails it: a watch on its directory, a remembered offset, and
 //! one event to the window per line that is one of the transitions a row
 //! shows. The log is the agents' format, quarantined here like the
 //! transcripts: a line that does not parse is skipped, never fatal, and
@@ -470,14 +470,6 @@ pub(crate) fn watch_log_with(
     watch_tail(backend, sink, Tail::reading(path, rotate_at, classify))
 }
 
-fn wakes_tail(event: &notify::Result<notify::Event>) -> bool {
-    // Each tail has its own subscription. A rescan always covers that log.
-    if event.as_ref().is_ok_and(notify::Event::need_rescan) {
-        return true;
-    }
-    !matches!(event, Ok(event) if matches!(event.kind, notify::EventKind::Access(_)))
-}
-
 fn watch_tail(backend: Backend, sink: Arc<dyn Sink>, tail: Tail) -> Result<(), String> {
     let path = tail.path.clone();
     if let Some(parent) = path.parent() {
@@ -489,11 +481,13 @@ fn watch_tail(backend: Backend, sink: Arc<dyn Sink>, tail: Tail) -> Result<(), S
         .append(true)
         .open(&path)
         .map_err(|e| format!("could not open {path:?}: {e}"))?;
-    let (sender, receiver) = channel::<notify::Result<notify::Event>>();
+    let (sender, receiver) = channel();
+    let folder = path.parent().unwrap_or(&path);
+    let log = path.clone();
     let watcher = backend
-        .subscribe(&path, RecursiveMode::NonRecursive, move |event| {
-            if wakes_tail(&event) {
-                let _ = sender.send(event);
+        .subscribe(folder, RecursiveMode::NonRecursive, move |event| {
+            if crate::watch::concerns(&event, &log) {
+                let _ = sender.send(());
             }
         })
         .map_err(|e| format!("could not watch {}: {e}", path.display()))?;
@@ -520,7 +514,10 @@ mod tests {
 
     #[test]
     fn a_directory_rescan_wakes_the_log_reader() {
-        assert!(wakes_tail(&Ok(crate::watch::rescan(Path::new("logs")))));
+        assert!(crate::watch::concerns(
+            &Ok(crate::watch::rescan(Path::new("logs"))),
+            Path::new("logs/log")
+        ));
     }
 
     #[test]
@@ -530,9 +527,10 @@ mod tests {
             AccessKind::Open(AccessMode::Read),
             AccessKind::Close(AccessMode::Read),
         ] {
-            assert!(!wakes_tail(&Ok(notify::Event::new(
-                notify::EventKind::Access(access)
-            ))));
+            assert!(!crate::watch::concerns(
+                &Ok(notify::Event::new(notify::EventKind::Access(access)).add_path("log".into())),
+                Path::new("log")
+            ));
         }
     }
 

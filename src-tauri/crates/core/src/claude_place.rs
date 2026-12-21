@@ -12,9 +12,10 @@
 //! inside Claude's own `projects/<folder>/`, the primary transcript moved in
 //! last.
 //!
-//! The target folder's name comes from the text of `Target::folder`, so the
-//! caller passes it canonical. A conversation already here in another project
-//! folder is refused; the caller places it into the folder it is in.
+//! New records use the resolved target folder, with the original drive spelling
+//! retained on Windows when resolution yields an extended path. A copy in
+//! another project folder is refused, including one under an alias's name;
+//! the caller must resolve that conflict before placing.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -135,7 +136,7 @@ fn target_files(
     if carried.files.len() > MAX_FILES || !carried.files.iter().any(|f| f.path == primary) {
         return Err(Error::Failed("The conversation is incomplete".into()));
     }
-    let target_folder = crate::claude_records::folder_name(&to.folder);
+    let target_folder = crate::claude_records::writing_name(&to.folder);
     let conversation = Conversation::new(1, serde_json::json!({"id": id, "folder": target_folder}));
     handle(&conversation)?;
     let map = PathMap::new(from, to);
@@ -364,6 +365,23 @@ mod tests {
             }
             placed
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn review_placing_resolves_a_symlink_target() {
+        let machine = Machine::new();
+        let real = machine.state.join("real");
+        let link = machine.state.join("link");
+        std::fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let mut to = target();
+        to.folder = link;
+        let (_, files) = target_files(&carried(FIRST, None), &origin(), &to).unwrap();
+        let name = crate::claude_records::folder_name(&dunce::canonicalize(real).unwrap());
+        assert!(files
+            .iter()
+            .all(|(path, _)| path.as_str().starts_with(&format!("projects/{name}/"))));
     }
 
     fn origin() -> Origin {

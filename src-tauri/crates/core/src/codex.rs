@@ -80,25 +80,33 @@ pub fn list_many(codex_home: &Path, projects: &[PathBuf]) -> Vec<Vec<Transcript>
     projects
         .iter()
         .map(|project| {
-            let root = project.to_string_lossy().to_string();
-            let under = format!("{root}/%");
-            let rows = statement.query_map([root.clone(), under], |row| {
-                let cwd: String = row.get(6)?;
-                Ok(Transcript {
-                    id: row.get(0)?,
-                    title: name_of(row.get(1)?, row.get(2)?, row.get(3)?),
-                    modified: row.get::<_, i64>(4).map(|s| s.max(0) as u64)?,
-                    active: row
-                        .get::<_, Option<String>>(7)?
-                        .and_then(|path| last_message_at(Path::new(&path))),
-                    size: row.get::<_, i64>(5).map(|s| s.max(0) as u64)?,
-                    cwd: (cwd != root).then_some(cwd),
-                })
-            });
-            match rows {
-                Ok(rows) => rows.filter_map(Result::ok).collect(),
-                Err(_) => Vec::new(),
+            let mut found = Vec::new();
+            let roots = crate::transcripts::forms(project);
+            let mut cwd_forms = crate::transcripts::CwdForms::default();
+            for path in &roots {
+                let root = path.to_string_lossy().to_string();
+                let under = format!("{root}/%");
+                let rows = statement.query_map([root.clone(), under], |row| {
+                    let cwd: String = row.get(6)?;
+                    Ok(Transcript {
+                        id: row.get(0)?,
+                        title: name_of(row.get(1)?, row.get(2)?, row.get(3)?),
+                        modified: row.get::<_, i64>(4).map(|s| s.max(0) as u64)?,
+                        active: row
+                            .get::<_, Option<String>>(7)?
+                            .and_then(|path| last_message_at(Path::new(&path))),
+                        size: row.get::<_, i64>(5).map(|s| s.max(0) as u64)?,
+                        cwd: cwd_forms.shown(project, &roots, &cwd),
+                    })
+                });
+                if let Ok(rows) = rows {
+                    found.extend(rows.filter_map(Result::ok));
+                }
             }
+            found.sort_by_key(|item| std::cmp::Reverse(item.modified));
+            let mut seen = std::collections::HashSet::new();
+            found.retain(|item| seen.insert(item.id.clone()));
+            found
         })
         .collect()
 }
@@ -175,16 +183,27 @@ pub fn started_since(
     since: u64,
 ) -> Option<(String, Option<String>)> {
     let connection = open(codex_home)?;
-    let cwd = project.to_string_lossy().to_string();
-    connection
-        .query_row(
-            "SELECT id, name, title, first_user_message FROM threads \
+    crate::transcripts::forms(project)
+        .into_iter()
+        .filter_map(|path| {
+            connection
+                .query_row(
+                    "SELECT id, name, title, first_user_message, created_at FROM threads \
              WHERE cwd = ?1 AND created_at >= ?2 AND source NOT LIKE '{\"subagent\"%' \
              ORDER BY created_at DESC LIMIT 1",
-            rusqlite::params![cwd, since as i64],
-            |row| Ok((row.get(0)?, name_of(row.get(1)?, row.get(2)?, row.get(3)?))),
-        )
-        .ok()
+                    rusqlite::params![path.to_string_lossy(), since as i64],
+                    |row| {
+                        Ok((
+                            row.get::<_, i64>(4)?,
+                            row.get::<_, String>(0)?,
+                            name_of(row.get(1)?, row.get(2)?, row.get(3)?),
+                        ))
+                    },
+                )
+                .ok()
+        })
+        .max_by_key(|(created, ..)| *created)
+        .map(|(_, id, title)| (id, title))
 }
 
 /// What a thread is called now. None for a thread that is not there.
@@ -626,6 +645,70 @@ mod tests {
                 )
                 .unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_projects_list_and_discover_threads_under_either_path() {
+        let dir = codex_home("symlink-project");
+        let real = dir.join("real");
+        let link = dir.join("link");
+        std::fs::create_dir_all(real.join("nested")).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let real = dunce::canonicalize(real).unwrap();
+        let nested = real.join("nested");
+        seed(
+            &dir,
+            5,
+            &[
+                (
+                    "resolved",
+                    real.to_str().unwrap(),
+                    "",
+                    "",
+                    "",
+                    20,
+                    20,
+                    0,
+                    "cli",
+                ),
+                (
+                    "original",
+                    link.to_str().unwrap(),
+                    "",
+                    "",
+                    "",
+                    10,
+                    10,
+                    0,
+                    "cli",
+                ),
+                (
+                    "nested",
+                    nested.to_str().unwrap(),
+                    "",
+                    "",
+                    "",
+                    30,
+                    30,
+                    0,
+                    "cli",
+                ),
+            ],
+        );
+        let found = list_many(&dir, &[link.clone(), real]);
+        assert_eq!(
+            found[0].iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            ["nested", "resolved", "original"]
+        );
+        assert_eq!(found[1].len(), 2);
+        assert!(found[0]
+            .iter()
+            .filter(|t| t.id != "nested")
+            .all(|t| t.cwd.is_none()));
+        assert_eq!(found[0][0].cwd.as_deref(), link.join("nested").to_str());
+        assert_eq!(started_since(&dir, &link, 15).unwrap().0, "resolved");
+        assert_eq!(started_since(&dir, &link, 25), None);
     }
 
     const P: &str = "/home/ada/dev/demo";

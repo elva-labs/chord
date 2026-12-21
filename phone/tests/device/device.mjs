@@ -73,7 +73,7 @@ export class Page {
   #next = 1;
   #waiting = new Map();
 
-  static async open(port = 9333) {
+  static async open(port = Number(process.env.CHORD_DEVTOOLS_PORT ?? 9333)) {
     const id = await until("the app's process", () => pid());
     const socketName = await until("the WebView's debugging socket", () => {
       const names = shell("cat /proc/net/unix");

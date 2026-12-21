@@ -13,7 +13,7 @@
   import "./app.css";
   import { followAppearance } from "./appearance.svelte";
 
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import CheckDigits from "./pages/CheckDigits.svelte";
   import Conversation from "./pages/Conversation.svelte";
   import Finishing from "./pages/Finishing.svelte";
@@ -30,10 +30,10 @@
   import { followGate, lock } from "./gate.svelte";
   import { followPairing, pairing } from "./pairing.svelte";
   import { phone } from "./phone";
-  import { clearOutboxes } from "./outbox.svelte";
+  import { clearOutboxes, followOutgoing, outgoing } from "./outbox.svelte";
   import { current, followHistory } from "./route.svelte";
   import { followScreen } from "./screen.svelte";
-  import { followSessions, following } from "./sessions.svelte";
+  import { display, followSessions, following } from "./sessions.svelte";
   import { loadStage } from "./stage.svelte";
   import { closeTalk } from "./talk.svelte";
 
@@ -50,16 +50,25 @@
   // locked.
   $effect(() => {
     if (!open) return;
+    const leave = () => untrack(() => display.leave(following.list));
+    const resume = () => {
+      if (document.visibilityState === "visible") untrack(() => display.resume());
+      else leave();
+    };
+    resume();
+    document.addEventListener("visibilitychange", resume);
     void loadStage(phone());
     const unfollowPairing = followPairing(phone());
-    let gone = false;
+    const controller = new AbortController();
     let stop = () => {};
-    void followSessions(phone()).then((unfollow) => {
-      if (gone) unfollow();
+    void followSessions(phone(), controller.signal).then((unfollow) => {
+      if (controller.signal.aborted) unfollow();
       else stop = unfollow;
     });
     return () => {
-      gone = true;
+      leave();
+      document.removeEventListener("visibilitychange", resume);
+      controller.abort();
       stop();
       unfollowPairing();
     };
@@ -69,11 +78,13 @@
     if (open && pairing.view.state === "paired") return followAppearance(phone());
   });
 
+  $effect(() => { if (open && pairing.view.state === "paired" && following.list?.inAccount) return followOutgoing(phone()); });
+
   const paired = $derived(pairing.view);
   /** The app has not said yet where the pairing stands, or a paired phone
       has no sessions list yet. */
   const asking = $derived(
-    paired.state === "starting" || (paired.state === "paired" && following.list === null && !following.failed),
+    (paired.state === "paired" && following.list?.inAccount === true && !outgoing.ready) || paired.state === "starting" || (paired.state === "paired" && following.list === null && !following.failed),
   );
   const follows = $derived(following.list?.inAccount === true);
   const top = $derived(current());
@@ -94,7 +105,7 @@
 </script>
 
 {#if open && asking}
-  <Page testid="starting">{""}</Page>
+  <Page testid="starting">{outgoing.error ?? ""}</Page>
 {:else if open && paired.state === "joined"}
   <CheckDigits digits={paired.digits} desktop={paired.desktop} name={paired.phone} trouble={paired.trouble} />
 {:else if open && paired.state === "finishing"}
@@ -124,5 +135,5 @@
 {:else if lock.state === "unavailable"}
   <Unavailable />
 {:else}
-  <Page testid="starting">{""}</Page>
+  <Page testid="starting">{outgoing.error ?? ""}</Page>
 {/if}

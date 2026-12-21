@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::claude_records::{mangle, FOLDER_MOST};
+use crate::claude_records::{ProjectFolders, FOLDER_MOST};
 use crate::claude_stream::{
     file_changes, is_delivery_notice, steps, text_of, tool_kind, usage_limit, PLAN_TOOL, TODO_TOOL,
 };
@@ -114,22 +114,13 @@ pub fn locate(
     {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
-    let under = format!("{}-", mangle(project));
-    let named: Vec<String> = std::iter::once(project)
+    let project_folders = ProjectFolders::new(project);
+    let mut unsettled: Vec<String> = std::iter::once(project)
         .chain(cwd)
-        .map(crate::claude_records::folder_name)
-        .collect();
-    // A shortened name ends in a hash, so a folder of the project or of a
-    // path under it is taken by the head it shares with it.
-    let heads: Vec<String> = named
-        .iter()
-        .filter(|name| name.len() > FOLDER_MOST)
-        .map(|name| name[..=FOLDER_MOST].to_string())
-        .collect();
-    let mut shortened: Vec<&String> = named
-        .iter()
+        .map(|path| crate::claude_records::folder_names(path)[0].clone())
         .filter(|name| name.len() > FOLDER_MOST)
         .collect();
+    let cwd_folders = cwd.map(ProjectFolders::new);
     let file = format!("{session}.jsonl");
     let mut newest: Option<(Option<std::time::SystemTime>, PathBuf)> = None;
     let folders = match std::fs::read_dir(claude_dir.join("projects")) {
@@ -141,10 +132,9 @@ pub fn locate(
     for entry in folders {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().to_string();
-        shortened.retain(|short| **short != name);
-        if !(named.contains(&name)
-            || name.starts_with(&under)
-            || heads.iter().any(|head| name.starts_with(head)))
+        unsettled.retain(|pending| *pending != name);
+        if !(project_folders.matches(&name)
+            || cwd_folders.as_ref().is_some_and(|cwd| cwd.matches(&name)))
         {
             continue;
         }
@@ -165,13 +155,16 @@ pub fn locate(
             continue;
         }
         let modified = meta.modified().ok();
-        if newest.as_ref().is_none_or(|(newer, _)| modified >= *newer) {
+        if newest.as_ref().is_none_or(|(newer, newer_path)| {
+            crate::claude_records::copy_order(modified, &path)
+                >= crate::claude_records::copy_order(*newer, newer_path)
+        }) {
             newest = Some((modified, path));
         }
     }
     // A shortened name is Claude Code's own form, read from it rather than
     // promised, so a look that never met the folder it names says nothing.
-    if newest.is_none() && !shortened.is_empty() {
+    if newest.is_none() && !unsettled.is_empty() {
         return Err(std::io::Error::other(
             "no folder under the name Claude Code shortens the path to",
         ));
@@ -269,15 +262,31 @@ pub fn held_line(path: &Path, at: &str) -> Option<HashSet<String>> {
 /// request was. The cache lifetime is the last one a request wrote, an
 /// hour where none says.
 pub fn standing(path: &Path, line: Option<&HashSet<String>>) -> Option<Standing> {
-    let length = std::fs::metadata(path).ok()?.len();
+    standing_and_model(path, line).0
+}
+
+/// Read both from the same transcript tail. A refused request can report
+/// a synthetic model, and a model can be known without usage figures.
+pub(crate) fn standing_and_model(
+    path: &Path,
+    line: Option<&HashSet<String>>,
+) -> (Option<Standing>, Option<String>) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return (None, None);
+    };
+    let length = meta.len();
     let span = Span {
         start: length.saturating_sub(TAIL_KEEP),
         end: length,
     };
+    let mut model = None;
     let mut last: Option<Standing> = None;
     let mut hour = true;
     lines(path, Some(span), |bytes| {
-        if !bytes.windows(7).any(|window| window == b"\"usage\"") {
+        if !bytes
+            .windows(7)
+            .any(|window| matches!(window, b"\"usage\"" | b"\"model\""))
+        {
             return;
         }
         let Ok(entry) = serde_json::from_slice::<Value>(bytes) else {
@@ -285,6 +294,14 @@ pub fn standing(path: &Path, line: Option<&HashSet<String>>) -> Option<Standing>
         };
         if entry["type"] != "assistant" || !main_chain(&entry) || !on_line(&entry, line) {
             return;
+        }
+        if let Some(name) = entry["message"]["model"].as_str().filter(|name| {
+            name.starts_with("claude-")
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
+        }) {
+            model = Some(name.to_owned());
         }
         let usage = &entry["message"]["usage"];
         if !usage.is_object() {
@@ -312,7 +329,7 @@ pub fn standing(path: &Path, line: Option<&HashSet<String>>) -> Option<Standing>
             .and_then(millis)
             .map(|at| Standing { context, at, hour });
     });
-    last.map(|standing| Standing { hour, ..standing })
+    (last.map(|standing| Standing { hour, ..standing }), model)
 }
 
 /// A message of the conversation, the user's or the agent's, as the
@@ -452,6 +469,43 @@ pub fn read_until(path: &Path, until: Option<&str>) -> History {
 /// image's data left out as it is read and a ref in its place that
 /// [`images_in`] reads it by.
 pub fn read_from(path: &Path, until: Option<&str>, images_apart: bool) -> History {
+    crate::history_read_cache::read(
+        path,
+        format!(
+            "{until:?}:{images_apart}:{:?}",
+            subagent_stamp(&path.with_extension("").join("subagents"))
+        ),
+        || read_uncached(path, until, images_apart),
+    )
+}
+
+fn subagent_stamp(folder: &Path) -> Vec<(PathBuf, u64, Option<std::time::SystemTime>)> {
+    fn visit(
+        folder: &Path,
+        depth: usize,
+        found: &mut Vec<(PathBuf, u64, Option<std::time::SystemTime>)>,
+    ) {
+        if depth == 0 {
+            return;
+        }
+        if let Ok(entries) = std::fs::read_dir(folder) {
+            for entry in entries.flatten() {
+                let Ok(meta) = entry.metadata() else { continue };
+                if meta.is_dir() {
+                    visit(&entry.path(), depth - 1, found);
+                } else {
+                    found.push((entry.path(), meta.len(), meta.modified().ok()));
+                }
+            }
+        }
+    }
+    let mut found = Vec::new();
+    visit(folder, 8, &mut found);
+    found.sort();
+    found
+}
+
+fn read_uncached(path: &Path, until: Option<&str>, images_apart: bool) -> History {
     let found = survey(path);
     let Some(span) = found.span else {
         return History::default();
@@ -1175,6 +1229,8 @@ impl Reader {
         let Some(turn) = self.turn.take() else {
             return;
         };
+        let next_at = self.at;
+        self.at = self.items.last().map_or(self.at, |item| item.at);
         for call in turn.open {
             self.push(failed(call, None));
         }
@@ -1198,6 +1254,7 @@ impl Reader {
             usage: None,
             activity: None,
         });
+        self.at = next_at;
     }
 
     /// A message of the user's starts a turn, or joins the one it opened

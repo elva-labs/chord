@@ -222,11 +222,11 @@ impl Hosts for Desktop {
                 }
                 Hosted::Done
             }
-            Out::Detach { session } => {
+            Out::Detach { session, end } => {
                 if let Some(hosting) = &mut self.hosting {
                     hosting.link.detach(session);
                 }
-                Hosted::Attached
+                Hosted::Ended(chord_link::relay::journal::Event::ended(end))
             }
             Out::ReadRemovals { from, head } => Hosted::ReadRemovals { from, head },
             Out::ReadDevices => Hosted::ReadDevices,

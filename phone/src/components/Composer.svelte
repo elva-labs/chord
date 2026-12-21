@@ -1,5 +1,6 @@
 <script lang="ts">
   /** The phone's draft, attachments and session controls inside its card. */
+  import { onMount } from "svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
   import type { Conversation } from "$lib/conversation.svelte";
   import { effortChoices, effortName, modelChoices, type Choice } from "$lib/runChoices";
@@ -8,7 +9,7 @@
   import ControlSheet from "./ControlSheet.svelte";
   import ChoiceSheet from "./ChoiceSheet.svelte";
   import type { IntegratedImage, IntegratedSettings, HarnessMode } from "../core";
-  import { readyImage } from "../images";
+  import { Attachments } from "../attachments.svelte";
   import { screen } from "../screen.svelte";
 
   interface Props {
@@ -28,10 +29,10 @@
     onConfigure: (change: Partial<Pick<IntegratedSettings, "model" | "effort" | "mode">>) => void;
     /** What is written, bound so a message taken back comes into it. */
     text?: string;
-    images?: IntegratedImage[];
+    attachments?: Attachments;
   }
 
-  let { conversation, agent, running, off = null, onCompact, compactAvailable = false, controlsAvailable = false, harnessModes = [], onStop, onSend, onConfigure, text = $bindable(""), images = $bindable([]) }: Props = $props();
+  let { conversation, agent, running, off = null, onCompact, compactAvailable = false, controlsAvailable = false, harnessModes = [], onStop, onSend, onConfigure, text = $bindable(""), attachments = new Attachments() }: Props = $props();
 
   let field = $state<HTMLTextAreaElement | null>(null);
   let picker = $state<HTMLInputElement | null>(null);
@@ -46,7 +47,9 @@
   }));
   const mode = $derived(conversation.settings.mode);
   const commands = $derived((conversation.ready?.commands ?? []).filter((command) => `${command.name} ${command.description ?? ""}`.toLowerCase().includes(search.toLowerCase())));
-  let reading = $state(0);
+  const images = $derived(attachments.images);
+  const reading = $derived(attachments.reading);
+  const attachError = $derived(attachments.failed);
 
   const models = $derived(modelChoices(conversation));
   const efforts = $derived(effortChoices(conversation));
@@ -60,7 +63,7 @@
     models.find((choice) => choice.on)?.name ?? nameOfModel(conversation, conversation.settings.model ?? lastModel),
   );
   const effort = $derived(conversation.settings.effort);
-  const canSend = $derived(off === null && reading === 0 && (text.trim() !== "" || images.length > 0));
+  const canSend = $derived(off === null && reading === 0 && !attachError && (text.trim() !== "" || images.length > 0));
 
   const context = $derived.by(() => {
     const used = conversation.context?.used ?? null;
@@ -114,23 +117,34 @@
     }
     onSend(text.trim(), images);
     text = "";
-    images = [];
+    attachments.images = [];
     field?.focus();
   }
+
+  onMount(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const returned = () => {
+      clearTimeout(timer);
+      if (document.visibilityState !== "hidden" && attachments.awaitingPicker)
+        timer = setTimeout(() => attachments.returnedWithoutResult(), 1000);
+    };
+    window.addEventListener("focus", returned);
+    document.addEventListener("visibilitychange", returned);
+    returned();
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("focus", returned);
+      document.removeEventListener("visibilitychange", returned);
+    };
+  });
 
   async function picked(event: Event) {
     const input = event.currentTarget as HTMLInputElement;
     const files = [...(input.files ?? [])];
     input.value = "";
-    for (const file of files) {
-      reading += 1;
-      try {
-        const image = await readyImage(file);
-        if (image !== null) images = [...images, image];
-      } finally {
-        reading -= 1;
-      }
-    }
+    if (files.length === 0) console.warn("chord-phone: picker-empty-result");
+    if (files.some(file => file.size === 0)) console.warn("chord-phone: picker-zero-byte-file");
+    await attachments.pick(files);
   }
 
   function choose(kind: "model" | "effort" | "mode", choices: Choice[]) {
@@ -149,12 +163,15 @@
             class="drop"
             aria-label="Remove image {at + 1}"
             data-testid="remove-image"
-            onclick={() => (images = images.filter((_, other) => other !== at))}><Icon name="x" size={10} /></button
+            onclick={() => (attachments.images = images.filter((_, other) => other !== at))}><Icon name="x" size={10} /></button
           >
         </span>
       {/each}
       {#if reading > 0}<span class="thumb reading" aria-label="Reading the image"></span>{/if}
     </div>
+  {/if}
+  {#if attachError}
+    <p class="attach-error" role="alert" data-testid="attach-error">Could not attach an image. Pick it again, or <button onclick={() => (attachments.failed = false)}>continue without it</button>.</p>
   {/if}
   <textarea
     bind:this={field}
@@ -168,8 +185,8 @@
   ></textarea>
   <div class="ctl">
     <div class="picks">
-      <button class="clip tap" aria-label="Attach images" data-testid="attach" onclick={() => picker?.click()}><Icon name="clip" size={18} /></button>
-      <input bind:this={picker} type="file" accept="image/*" multiple hidden data-testid="attach-input" onchange={picked} />
+      <button class="clip tap" aria-label="Attach images" data-testid="attach" disabled={reading > 0} onclick={() => { attachments.opened(); picker?.click(); }}><Icon name="clip" size={18} /></button>
+      <input bind:this={picker} type="file" accept="image/*" multiple hidden data-testid="attach-input" onchange={picked} oncancel={() => (attachments.awaitingPicker = false)} />
       {#if mode !== null}
         <button class="pill mode" aria-label="Permission mode: {modeName(conversation, mode)}" data-testid="mode-pill" onclick={() => (sheet = "mode")}><Icon name={conversation.readsOnly ? "lock" : (modes.find(choice => choice.value === mode)?.icon ?? "shield")} size={14} /><span class="name">{conversation.readsOnly ? "Reads only" : modeWord(conversation, mode)}</span><Icon name="down" size={12} /></button>
       {/if}
@@ -233,6 +250,8 @@
 {/if}
 
 <style>
+  .attach-error { margin: 0 0 10px; color: var(--del); font-size: 0.9rem; }
+  .attach-error button { min-height: 48px; color: inherit; background: none; border: 0; text-decoration: underline; font: inherit; }
   .more { flex: none; width: 48px; height: 48px; border: 0; background: none; color: var(--ink-2); font: inherit; font-size: 24px; }
   .pill.mode { min-width: 48px; min-height: 48px; flex: 0 1 auto; }
   .composer {

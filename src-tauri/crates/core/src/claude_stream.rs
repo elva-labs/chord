@@ -505,11 +505,15 @@ struct Asked {
 }
 
 impl Asked {
-    /// The first suggestion that adds an allow rule.
-    fn rule(&self) -> Option<&Value> {
+    /// Each well-formed allow suggestion, with its original destination.
+    fn rules(&self) -> Vec<Value> {
         self.suggestions
             .iter()
-            .find(|s| s["type"] == "addRules" && s["behavior"] == "allow")
+            .filter(|s| {
+                s["type"] == "addRules" && s["behavior"] == "allow" && s["rules"].is_array()
+            })
+            .cloned()
+            .collect()
     }
 
     /// The first suggestion that switches the permission mode, for a tool
@@ -520,12 +524,13 @@ impl Asked {
             .find(|s| s["type"] == "setMode" && s["mode"].is_string())
     }
 
-    /// The rules of the suggested rule as the agent writes them in its
+    /// The allow rules for a destination as the agent writes them in its
     /// settings, `Bash(touch x)`.
-    fn described(&self) -> Option<String> {
-        let rules = self.rule()?["rules"].as_array()?;
-        let named: Vec<String> = rules
+    fn described(suggestions: &[Value], destination: &str) -> Option<String> {
+        let named: Vec<String> = suggestions
             .iter()
+            .filter(|s| s["destination"] == destination)
+            .flat_map(|s| s["rules"].as_array().into_iter().flatten())
             .filter_map(|rule| {
                 let tool = rule["toolName"].as_str()?;
                 Some(match rule["ruleContent"].as_str() {
@@ -537,34 +542,44 @@ impl Asked {
         (!named.is_empty()).then(|| named.join(", "))
     }
 
-    /// The suggestion a choice remembers, sent back with the destination
-    /// the choice means, and what it remembers in words. None for a choice
-    /// that has nothing the agent suggested to remember.
-    fn remembered(&self, choice: Choice) -> Option<(Value, String)> {
+    /// The suggestions a choice remembers, with their destinations and
+    /// what they remember in words. Session-only suggestions stay that way
+    /// even when the choice keeps other rules in the project's settings.
+    fn remembered(&self, choice: Choice) -> Option<(Vec<Value>, String)> {
+        let mut suggestions = self.rules();
         match choice {
             Choice::AllowSession => {
-                if let Some(rule) = self.described() {
-                    let mut suggestion = self.rule()?.clone();
+                for suggestion in &mut suggestions {
                     suggestion["destination"] = json!("session");
-                    Some((suggestion, format!("{rule} for the rest of this session")))
+                }
+                if let Some(rules) = Self::described(&suggestions, "session") {
+                    Some((suggestions, format!("{rules} for the rest of this session")))
                 } else {
                     let mut suggestion = self.mode()?.clone();
                     let mode = suggestion["mode"].as_str()?.to_string();
                     suggestion["destination"] = json!("session");
                     Some((
-                        suggestion,
+                        vec![suggestion],
                         format!("the {mode} permission mode for the rest of this session"),
                     ))
                 }
             }
             Choice::AllowAlways => {
-                let rule = self.described()?;
-                let mut suggestion = self.rule()?.clone();
-                suggestion["destination"] = json!("localSettings");
-                Some((
-                    suggestion,
-                    format!("{rule} in this project's uncommitted local settings"),
-                ))
+                for suggestion in &mut suggestions {
+                    if suggestion["destination"] != "session" {
+                        suggestion["destination"] = json!("localSettings");
+                    }
+                }
+                let mut descriptions = Vec::new();
+                if let Some(rules) = Self::described(&suggestions, "localSettings") {
+                    descriptions.push(format!(
+                        "{rules} in this project's uncommitted local settings"
+                    ));
+                }
+                if let Some(rules) = Self::described(&suggestions, "session") {
+                    descriptions.push(format!("{rules} for the rest of this session"));
+                }
+                (!descriptions.is_empty()).then(|| (suggestions, descriptions.join("; ")))
             }
             _ => None,
         }
@@ -3373,13 +3388,13 @@ impl Driver for Stream {
         let response = match choice {
             Choice::Allow => json!({ "behavior": "allow", "updatedInput": asked.input }),
             Choice::AllowSession | Choice::AllowAlways => {
-                let (suggestion, _) = asked
+                let (suggestions, _) = asked
                     .remembered(choice)
                     .ok_or("that choice was not offered for this request")?;
                 json!({
                     "behavior": "allow",
                     "updatedInput": asked.input,
-                    "updatedPermissions": [suggestion],
+                    "updatedPermissions": suggestions,
                 })
             }
             Choice::Deny => json!({
@@ -5284,6 +5299,62 @@ mod tests {
             serde_json::from_str(&stream.answer(request, choice, message).unwrap()).unwrap();
         assert_eq!(line["response"]["request_id"], request);
         line["response"]["response"].clone()
+    }
+
+    #[test]
+    fn remembered_permissions_keep_separate_suggestions_and_their_scopes() {
+        let command = "head -c 15000 /dev/urandom | base64 | fold -w 100";
+        let mut stream = stream();
+        let bash = json!({"type":"addRules","rules":[{"toolName":"Bash","ruleContent":command}],"behavior":"allow","destination":"localSettings"});
+        let read = json!({"type":"addRules","rules":[{"toolName":"Read","ruleContent":"//dev/**"}],"behavior":"allow","destination":"session"});
+        let asked = json!({"type":"control_request","request_id":"pipeline","request":{
+        "subtype":"can_use_tool","tool_name":"Bash","input":{"command":command},
+        "permission_suggestions":[bash, read,
+            {"type":"setMode","mode":"acceptEdits","destination":"session"}
+        ]}});
+        for (choice, destination, description) in [
+            (Choice::AllowSession, "session", format!("Bash({command}), Read(//dev/**) for the rest of this session")),
+            (Choice::AllowAlways, "localSettings", format!("Bash({command}) in this project's uncommitted local settings; Read(//dev/**) for the rest of this session")),
+        ] {
+            let out = events(&mut stream, std::slice::from_ref(&asked));
+            assert_eq!(offered(&out).into_iter().find(|(c, _)| *c == choice).unwrap().1, Some(description));
+            let response = answered(&mut stream, "pipeline", choice, None);
+            let mut expected_bash = bash.clone();
+            expected_bash["destination"] = json!(destination);
+            assert_eq!(response["updatedInput"]["command"], command);
+            assert_eq!(response["updatedPermissions"], json!([expected_bash, read]));
+        }
+    }
+
+    #[test]
+    fn malformed_rule_suggestions_do_not_hide_valid_rules() {
+        let good = json!({"type":"addRules","rules":[{"toolName":"Read","ruleContent":"//dev/**"}],"behavior":"allow","destination":"session"});
+        for bad in [
+            json!({"type":"addRules","behavior":"allow"}),
+            json!({"type":"addRules","behavior":"allow","rules":"invalid"}),
+        ] {
+            for suggestions in [vec![good.clone(), bad.clone()], vec![bad, good.clone()]] {
+                let mut stream = stream();
+                let asked = json!({"type":"control_request","request_id":"p","request":{
+                    "subtype":"can_use_tool","tool_name":"Bash","input":{"command":"head /dev/urandom"},
+                    "permission_suggestions":suggestions}});
+                for choice in [Choice::AllowSession, Choice::AllowAlways] {
+                    let out = events(&mut stream, std::slice::from_ref(&asked));
+                    assert_eq!(
+                        offered(&out)
+                            .into_iter()
+                            .find(|(c, _)| *c == choice)
+                            .unwrap()
+                            .1,
+                        Some("Read(//dev/**) for the rest of this session".into())
+                    );
+                    assert_eq!(
+                        answered(&mut stream, "p", choice, None)["updatedPermissions"],
+                        json!([good])
+                    );
+                }
+            }
+        }
     }
 
     #[test]

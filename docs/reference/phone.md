@@ -50,7 +50,9 @@ local images, data URLs and blobs, with no other web image hosts.
 
 Machines counts and lists computers, leaving phones out. The account's
 encrypted labels supply their names; the followed machines supply online,
-looking, asleep and offline status. While discovering, the phone says it is looking for an unheard computer. After 31 seconds it shows that computer offline. Only a computer that says it refuses is shown as refusing. Labels are display names and do not prove a
+looking, asleep and offline status. Discovery lasts 31 seconds. An unheard
+computer is offline when discovery ends. Only a computer that says it
+refuses is shown as refusing. Labels are display names and do not prove a
 device's identity.
 
 The Name row renames this phone through its encrypted device label. A name
@@ -105,9 +107,13 @@ not receive biometric data or the phone's PIN.
 
 When a phone follows an account, local account data includes device identity,
 tokens and encrypted copies of synced records. Records are opened in memory.
-Conversation contents and unsent messages are held in memory while the app
-is running. The app clears its conversation and outgoing messages when it
-no longer follows the account or the phone has no screen lock.
+Drafts, untaken words and read conversation text are sealed in app-private
+storage excluded from backup. An independent random key lives in
+Android's Keystore-backed keychain. Conversation history uses a separate envelope
+bound to the account and purpose, under the same key as outgoing words.
+Images are never saved there. The app deletes that key before clearing
+saved words and history when it leaves the account, is removed, or the
+phone has no screen lock.
 
 The account service handles device registration, public keys, tokens and
 connection information. Synced record contents are end-to-end encrypted;
@@ -140,56 +146,208 @@ references to them unresolved.
 
 ## Connection recovery
 
-Returning to the foreground checks the broker and every open machine
-session, including after a stay shorter than the 30-second background close
-delay. The broker has three seconds to answer, by the acknowledgement of a
-subscription or any frame, and is connected to anew where it does not. A
-machine session is asked with its ping, under the same wait as after any
-reconnection. Connections that answer stay open.
+The sessions list and open conversation allow 12 seconds for each computer
+to reconnect. The phone keeps the last live rows and their colours during
+that time. A relay restart, a discovery reply and a failed attempt to open
+the computer all share that time. Returning to the foreground or unlocking
+the phone gives a computer a fresh 12 seconds when it was connected on
+leaving or within the past three minutes. A computer already shown as
+offline or asleep keeps its card and dimmed rows. A connection that
+returns shows live rows immediately. After three continuous seconds, the
+length of the first two retry pauses together, a new interruption gets
+its own 12 seconds. Discovery asks again after 1, 3 and 7 seconds. The
+interval also allows for a ten-second peer check, a one-second retry pause
+and a second for the reply.
 
-Android reports the default network's identity as well as whether it is
-online and metered. On another network the connection is renewed at once and
-the sessions go on across it. Where none can be made, the old one is let go
-and connecting starts over. Foreground checks, network changes and the
-broker's return restart the machines' retry delays. Conversation retries
-restart at one second when visibility or connectivity returns.
+After 12 seconds the list dims the rows and offers Try now on the computer's
+card. “Looking for” means the computer has yet to answer discovery.
+“Connecting to” means the computer has answered and the phone is opening
+the connection or reading the first rows. While the relay itself is
+unreachable, one line above the list replaces the individual cards.
+Settings observes the same grace. “Loading sessions…” appears only
+during initial discovery with no rows and an empty search. A reconnect
+leaves an empty list or search result in place. Removal, refusal, an
+incompatible version and an explicit sleep report take effect immediately.
+Each call needs an authorized live session throughout.
 
-A session's end writes its reason to the app log, in fixed words without
-device names, credentials, addresses or conversation text. The end of
-opening, of a peer's probe and of the broker's check have words of their
-own.
+A foreground check waits at most 30 seconds altogether, including a queued
+upload. After the broker check is sent, only socket reads extend its three-second
+response window. The broker's reply starts ten-second peer probes. Any
+valid session frame or verified presence from a peer counts as life.
+A peer on a new connection still has to demonstrate possession of its
+retained sessions.
+
+A metered flag change under one network handle checks the broker without
+renewing. A new handle, or online after offline, renews once. Repeated
+reports neither renew nor add journal entries. A local VPN can conceal
+underlying moves, so socket failure and foreground checks remain necessary.
+
+| Loss or lifecycle event | Detection limit | Visible result |
+| --- | --- | --- |
+| Idle broker stops replying | Normally the next 60-second ping and following 60-second response window; blocked TCP writes can take longer | Reconnect begins and retains rows during grace. |
+| Foreground broker check | 3 seconds after check, extended by reads; 30 seconds overall | Retry retains the rows and their colours. |
+| Silent peer after a broker reply | 10 seconds after its probe leaves the outbox | The phone retries and keeps the conversation and draft open. |
+| Interrupted relay or computer connection | 12 seconds from the first interrupted list | The list and conversation report continuing trouble. |
+| Discovery after broker return | 31 seconds | An unheard computer shows as offline. |
+| Missing frame exposed by a later frame | 2 seconds | Session ends and retries. |
+| Background | 3 minutes | Connections close; returning retains rows and reconnects immediately. |
+| Explicit removal, refusal, sleep or incompatible version | Immediate | Machine state changes immediately. |
+
+Keeping an idle background connection uses an MQTT ping request and response
+after 60 seconds without outgoing traffic, plus the socket's TCP/TLS overhead.
+Account records refresh every 60 seconds and the relay device list every five
+minutes. Subscribed session activity continues to arrive. No periodic
+application session ping is added for background retention. Android may
+suspend the app earlier; three minutes is a retention limit, not a wake lock.
+
+Sessions continue across a successful renewal. The phone ignores presence
+and disconnect messages from connections older than the latest verified
+one for that computer. A failed network switch closes the old connection
+and starts connecting again. A failed scheduled token renewal keeps the
+old connection and retries after 15 seconds. Foreground checks,
+network changes and the broker's return restart the machines' retry delays.
+Conversation retries restart at one second when visibility or connectivity
+returns.
 
 A gap in the frames may last two seconds and hold at most 256 later frames.
-A receiver that pauses takes the frames it finds in order and goes on, so
-only frames lost or out of order end a session this way.
+The two seconds begin when a later frame first exposes the gap. A receiver
+that pauses takes the frames it finds in order and goes on. A missing frame
+or a reorder gap that outlasts the window ends the session.
+
+A receive queue holds at most 800 frames or 4,096,000 bytes. It pauses
+socket reads when full and resumes when the consumer releases space. A
+queue overflow never deliberately discards part of a reply. Ending the
+connection releases a paused producer without waiting for the consumer.
+
+A frame lost by the broker still ends the session at the gap deadline.
+There is no acknowledgement or retransmission request inside a session.
+Renewal republishes only the bounded three-second cache; it cannot repair
+an older gap. A large record and later replies share one ordered stream,
+so later replies wait for that record. A call's response timeout does not
+itself end the session.
+
+### Connection records
+
+Both apps keep `relay-events.log`, at most 32 KiB, containing Unix millisecond
+times and fixed connection, renewal, lifecycle, network and session-ending
+categories. It contains no device names, identifiers, addresses or message
+contents. Older complete lines are discarded as the file fills. On a desktop
+it sits beside the other relay state in `~/.chord/remote`; it can be read with
+`cat ~/.chord/remote/relay-events.log`. Android keeps it in the app's private
+no-backup folder. A debuggable build can read it with
+`adb shell run-as <application-package> cat no_backup/relay-events.log`.
+For a release build, an authorized ADB shell can request a copy in logcat:
+`adb shell am broadcast -n com.elvalabs.chord/.RelayDiagnosticsReceiver -a com.elvalabs.chord.RELAY_DIAGNOSTICS`,
+then `adb logcat -d -v raw -s ChordRelay:I '*:S'`. The receiver requires
+Android's privileged `DUMP` permission; ordinary apps cannot invoke it.
+It reads only the bounded connection journal. There is no diagnostics screen.
+
+## Last listed sessions
+
+The phone keeps the last rows listed by each connected computer, including
+sessions in projects that do not sync. Computer labels are kept too, so
+those computers and rows remain available after an offline restart.
+
+Synced projects supply their own session rows. Session identity establishes
+which full folder belongs to a synced record; display names do not. That
+relationship remains known when the last synced session is deleted, but is
+removed when the project stops syncing. Saved rows supplement only
+projects without synced rows, while a computer is offline, asleep, being
+looked for or connecting. Refusing computers and computers requiring an
+update show only synced rows. Closing access discards saved private rows. Restored rows are dimmed, with no unread
+attention, running turn or pending requests. Opening one reads the phone's
+conversation copy when available. A live list replaces its saved rows,
+including an empty list.
+
+A successful account listing removes saved data for computers no longer in
+that account. A failed listing keeps the previous copy. A failed synced-record read also
+keeps the last successful record view and its project mappings. Online observations
+are checkpointed at most every three minutes, with immediate saves for row
+changes and when a computer goes away. Online rows keep the account's
+last-seen value; an away row also uses the phone's latest observation.
+
+The saved labels, identifiers and last activity share the bounded,
+account-bound sealed history store. Sign-out and removal of the screen lock
+clear it. An oversized refused list save is logged and discards the previous
+list rather than retaining stale labels. The list holds no conversation
+text or images.
 
 ## Catching up an open conversation
 
-A conversation stays on screen while the phone reads it again after a gap
-or a lost connection. A failed history or snapshot read leaves the thread,
-unsent message and pending answer in place. The phone retries with growing
-pauses, up to a minute, and tries immediately when it catches up after
-reconnecting. Retries pause while the app is locked or hidden or the machine
-is disconnected. A nonempty history replaces the old one once its snapshot has also been
-read, even when the history is shorter or cut. An empty or missing history
-keeps messages already shown, including across a new run or instance, and
-is checked three more times in the background. A snapshot alone updates
-live state without replacing the thread.
+A conversation opens on its last part. Scrolling near the top reads earlier
+turns above it while the visible message stays in place. Show earlier
+messages also reads the next part. A desktop without parts returns the
+whole conversation.
 
-The displayed conversation is kept in memory when the page is remounted,
-as through a lock or while its machine is offline. Restarting its follow
-also keeps the thread until the replacement read succeeds. Leaving the
-account or removing the screen lock still clears it. Destroying the
-WebView destroys this memory; a new WebView reads from the desktop again.
+Compaction uses the same divider as the desktop, with its reason and token
+counts when reported. Earlier items stay above that divider. When a
+compaction ends, the phone reads the transcript again. A live divider is
+provisional and is never saved. A successful history read drops provisional
+dividers that were present when it began. The transcript alone supplies
+lasting dividers and the sealed copy. The phone retries a lagging transcript and reads again when the next turn
+ends after a compaction;
+a harness that records no boundary leaves no lasting divider. Reading
+earlier parts keeps each transcript boundary once.
+
+After a gap or lost connection, the phone asks from the last history item
+it read. An item the desktop no longer knows replaces the thread with the
+tail, so rewinds and compaction do not leave obsolete turns on screen.
+The phone commits a read together with its snapshot and the events around
+it. A failed read preserves the thread, its cursor, the outgoing message
+and the delivery status of an answer in flight. Absence proves a held
+message was not taken only when the phone read its
+cursor before sending and has joined every item since it without a missing
+cursor or shortened content. Otherwise delivery needs more evidence;
+a shortened read without a current receipt asks the person to decide. Before declaring a message absent, the phone reads once more.
+
+The phone retries with growing pauses, up to a minute, and tries immediately
+when it catches up after reconnecting. Retries pause while the app is locked
+or hidden or the machine is disconnected. An empty or missing history keeps
+messages already shown and is checked three more times in the background.
+A snapshot alone updates live state without replacing the thread.
+
+A previously opened conversation shows its saved text immediately, including
+while its computer is away. A refresh that still needs retrying after 12
+seconds shows “Catching up…” while the computer is reachable. Losing the
+connection clears that notice. Once the computer is reported away, a single
+line names it and says the conversation goes on when it is back.
+
+History saves run on a worker without
+holding the page or the account lock. At most 1 MiB is kept per conversation
+and 8 MiB in all, before sealing. Older complete turns leave a conversation
+first; the least recently opened conversations leave the cache first.
+Opening a conversation updates that order; background saves do not.
+A damaged cache is ignored and can be replaced by a live read.
 
 A missing session stays visible while its machine is away and for five
 seconds while the machine is followed. If it is still missing, the phone
-says it is gone, keeps its conversation readable and removes the composer.
+says it is gone, stops showing work in progress and keeps the conversation
+and composer available.
 Opening a conversation while its machine is disconnected waits for the
 connection and reads it automatically when it returns. A first read
 interrupted by disconnection also waits. Other first-read failures explain
 the error and offer Try again. Returning to an active conversation resets
 its retry delay to one second after the immediate attempt.
+
+## Reading parts of a conversation
+
+A desktop advertising `historyParts` accepts a `part` on its history read.
+An empty part asks for the tail; `before` and `after` name an item's opaque
+cursor. Each answer includes the cursors of its items, whether there is
+more before or after, and whether the named item was missing. A missing
+cursor returns the tail. A cursor names content, so a rewind cannot reuse
+it for different words. Without a part, the desktop returns the whole
+history as before. A desktop that predates parts ignores the part request
+and returns the whole history.
+
+History cursors also identify the prefix already read. A changed prefix returns a missing cursor; newly appended subagent events can arrive as additions to that prefix. The phone joins additions by item identity and rebuilds the joined history so that a call and its result belong together across pages. Transcript reuse includes the subagents’ file metadata.
+
+Parts prefer complete turns and target at most 60 KiB compressed with
+Zstandard level 3, with a second bound of 512 KiB before compression.
+This leaves room for framing within one second at 512 kbit/s. An oversized turn spans item pages with continuous cursors. Tool details
+are shortened oldest first before splitting; spoken words are shortened
+only when one item cannot fit. A page reports shortening explicitly. Images come as
+references. The readers' own retained-history limit still applies.
 
 A relay reply can carry at most 16 MiB before compression, including its
 record header. A larger reply reports the size limit while keeping the
@@ -224,12 +382,90 @@ is on another machine. A child whose starter is absent stands on its own,
 with the starter's name when known. Cyclic starter relationships leave all
 sessions reachable.
 
+## Answers during reconnection
+
+Permission and question buttons stay usable during the 12 seconds allowed
+for reconnection. A tap without a live connection sends and queues nothing.
+The card says “Not sent. Studio is reconnecting. Answer again when it is
+back.” Narrow screens omit the last sentence. The notice clears when the
+connection returns or the request changes. The owner must tap again.
+Before sending, the phone checks that the same process, run and request
+are still current. Locking the phone or leaving
+the conversation clears secret drafts.
+
+## Outgoing messages
+
+During reconnection a queued message says “Waiting to send”. After the
+grace period it says “Goes when … is back”. The writer can take it back
+into the composer while offline.
+Messaging sessions keep their composer while history is unavailable or a
+session is missing from the list. Terminal sessions stay on the desktop.
+
+Following wakes delivery when the machine returns. Failed attempts while
+it is reachable wait two seconds before trying again, without a retry
+limit. Messages go in the order written. A machine or agent refusal is
+marked as not sent; a lost connection or unanswered call keeps waiting.
+
+Every attempt uses the same message id. After an unanswered attempt the
+phone checks the run's receipts, then history, before sending again, also
+when the run ended or the desktop restarted. A receipt or a matching
+history entry prevents another send. A text match from a harness that
+renumbers messages counts only when the phone knew the earlier number of
+matches. Missing or truncated history, or an unknown earlier count, asks the
+person to put the message back and send it explicitly. An already-sent
+reply triggers a fresh read to find whether the agent took the message.
+
+Drafts and untaken messages survive process death. Writes follow a
+300-millisecond typing pause, flush when the page goes into the background,
+and run alongside delivery. A failed save does not prevent sending.
+Account generation checks prevent a late write from entering another account. Removing the screen lock erases
+these words, including when removal is discovered at startup; leaving the
+account deletes the independent key first, then the current, temporary and
+set-aside files. Ordinary locking keeps them sealed and refuses reads
+until unlock. A key without its file, or a file without its key, is an
+empty outbox. The record envelope binds the file to its purpose and account.
+
+A failed read is retried before any save is allowed. A failed key query
+leaves the file in place. Words written while loading is retried stay in
+the composer alongside the saved draft. Saved messages precede newer
+queued messages, with one entry per message id. Delivery waits for loading
+to finish. A listed destination is admitted for delivery without taking
+the conversation follow from the session on screen.
+
+Saving runs off the app thread, uses no account lock and releases the app
+lock before writing. It never rewrites the account’s keys. A save
+writes a temporary file, syncs it, renames it over the current file, and
+syncs the containing directory. An error is reported as an unconfirmed
+save, while sending remains available. Unreadable files are renamed beside
+the current file, with at most one set-aside copy. A second unreadable
+file replaces the previous set-aside copy so saving can continue.
+
+The saved envelope contains session destinations, draft text, untaken
+message text, ids, delivery state and receipt evidence. Conversation
+history, images and request answers are excluded, including secret answers.
+A draft or message that had images keeps its words and asks for its images
+to be attached again after reopening. Such messages are not sent
+automatically. Continuous typing is saved at least every three seconds.
+An unreadable saved copy stays untouched while the app remains usable.
+
 ## Composer controls
 
 The composer stays inside the conversation card. Its paperclip picks images;
 its permission pill shows the harness's mode, and its ellipsis opens the
 composer controls. Model, effort and context details are in that sheet.
 Every control has a touch target of at least 48 pixels.
+
+A picked image shows a thumbnail before it can be sent. A failed attachment
+keeps the draft and asks for another pick or a choice to continue without
+that image. Pending reads stay with the draft when the conversation screen
+closes. Images are scaled before sending.
+
+Sent images are read from the computer's transcript when needed again.
+They are not kept on the phone between app starts. While the computer is
+away, an image that has not been loaded explains this; it loads when the
+computer returns. Interrupted reads retry while the conversation is open. An image no longer
+held by the transcript says so and is not retried.
+
 
 Permission modes use the harness's names and descriptions. Changing one asks
 for confirmation on the phone. A reading-only hold stays on when the
@@ -250,3 +486,57 @@ model and effort. It can also request compaction of that run. It cannot
 supply another run's identity, compaction instructions, reading-only changes,
 or harness-specific settings through those requests. Existing restrictions
 on starting sessions, terminal access and reading files remain in effect.
+
+File-backed transcript reads are reused for five seconds when the file's
+path, size, modification time and creation time agree. At most eight reads
+and 64 MiB of serialized history are retained. The parsing work runs without
+the cache lock. Changes to a file invalidate its retained read.
+
+Cache binding admits outgoing words before requesting a key. The history
+worker reads the existing outgoing key, retries transient failures and
+never creates a key after account removal. No keychain read is needed while
+holding the app or pairing state lock. Streamed text is saved at most once
+every three seconds, at a turn's end and when the page is hidden or closed.
+
+## Host notifications
+
+The machine that runs a session keeps track of each question or permission
+waiting for a person and each turn the person started or answered. It does
+so with or without a window. An automatic answer or a turn another session
+answers for needs no notification. A permission passed to the person
+belongs in the conversation where they answer it.
+
+The host creates an event only when the account service offers notifications,
+the project shares its sessions and a phone wants the event. Computer input
+in the last three minutes holds it back. With a current
+[open report](../remote.md#notification-reports), the host waits up to five
+seconds for the person to see the request or turn. Closing the last open
+conversation ends the delay. Nothing is sent for a wait that ended or was
+seen in that time. A restart during those five seconds drops the pending
+notification.
+
+The host checks the service once an hour after an answer and after a minute
+when the check fails. While the first answer or device list is missing, it
+keeps waits in memory for up to an hour. A restart drops these candidates.
+The daemon refreshes phone choices when it refreshes relay peers.
+
+The host seals the session title, the kind of event, the machine and project
+ids and the destination under the account's newest key. A request can include
+a line of at most 640 bytes when a phone that wants the event wants the line.
+The service receives a random id and a 4,096 byte envelope. A retry sends the
+same bytes, including after a restart. The host gives up creating the event
+after an hour. A push message has fifteen minutes to arrive and an event
+expires after a day.
+
+When the host receives a new key, it seals unsent events again under that
+key before sending them. A create already attempted may have reached the
+service. The host queues a resolve for the old id. For a wait still unseen
+and unanswered, it queues the event under a new id and key in the same
+transaction. The original retry and expiry deadlines still apply.
+Signing out or changing accounts clears the host's queue.
+
+Seeing a turn or request clears its notice. An answer, withdrawal or turn
+end resolves a request. Starting the next turn resolves the previous turn's
+notice. The host keeps these changes together with the work left to send.
+When a create may still arrive after the wait ends, the host sends a resolve
+under the same id so that the late create wakes nobody.

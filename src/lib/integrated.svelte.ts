@@ -53,11 +53,11 @@ import { reservedName, shown } from "$lib/unseen";
 import { failureOf } from "$lib/turnFailure";
 import { leftOut, leftOutOf, senderFor, senderOf, sentAt, sentBy, sentFrom, starterOf, typedAs, typedOf, WORKBENCH } from "$lib/senders.svelte";
 import { pluginMarkFor } from "$lib/pluginStarts.svelte";
-import { keepRunSettings, ranOn } from "$lib/sessionModels";
+import { choseDefault, keepRunSettings, ranOn } from "$lib/sessionModels";
 import { keepMode, modeOf } from "$lib/sessionModes";
 import { asksUserInSandbox, modeName as nameOfMode, nextNarrower } from "$lib/modeFit";
 import { chosenFor, heardOffers, modelToStart } from "$lib/lastChosen.svelte";
-import { limitEnded, runOver, setHands, settle as settleAutoResume, turnMoved } from "$lib/autoResume.svelte";
+import { autoResume, limitEnded, runOver, setHands, settle as settleAutoResume, turnMoved } from "$lib/autoResume.svelte";
 import { modelLabel } from "$lib/models";
 import { capsOf, harnessDescriptor, harnessLabel } from "$lib/harness.svelte";
 import { heardCatalog } from "$lib/modelCatalog.svelte";
@@ -690,8 +690,16 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   if (backRun !== undefined) link.commandsBack.delete(backRun.id);
   const granting = body.type === "answered" && body.choice === "allowSession" ? grantOf(link, body.request) : null;
   if (body.type === "turnEnded" || body.type === "turnStarted" || body.type === "ended") clearStop(link);
+  const ending = body.type === "turnEnded" ? link.conversation.turn : null;
   link.conversation.apply(body);
   heardAnswer(link, body);
+  // A turn started by a notification can take a user's message midway.
+  // Main-thread output also means the agent has gone on by itself.
+  if (autoResume.limited[key] !== undefined) {
+    const taken = body.type === "message" && body.state === "taken" && senderOf(link.conversation.messages[body.message]) === null;
+    const worked = (body.type === "text" || body.type === "thinking" || body.type === "toolStarted") && body.parent === null;
+    if (taken || worked) turnMoved(key, true);
+  }
   const reviewing = link.conversation.reviewing;
   if (reviewing === null) reviewingNow.delete(key);
   else if (reviewingNow.get(key) !== reviewing) reviewingNow.set(key, reviewing);
@@ -802,7 +810,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
         if (body.model !== session.runsOn) session.model = body.model;
         session.runsOn = body.model;
       }
-      if (session.id !== null) keepRanOn(session, session.id, body.effort);
+      if (session.id !== null) keepRanOn(session, session.id, body.effort, link.modelChosen);
       keepRunMode(session, link);
       break;
     case "agentSettings":
@@ -842,7 +850,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
       link.limitReached = null;
       // A reviewer taken up again after its limit answers for itself.
       reviewTakeovers.delete(session.token);
-      turnMoved(key, true);
+      turnMoved(key, true, body.messages.every((id) => senderOf(link.conversation.messages[id]) !== null));
       beganTurn(session);
       break;
     case "turnEnded":
@@ -860,7 +868,15 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
       // is taken as that: the event just before a turn that failed.
       if (body.outcome === "failed" && link.limitReached !== null && !reviewTakeovers.has(session.token))
         limitEnded(key, link.limitReached.window, link.limitReached.resetsAt);
-      else turnMoved(key, false);
+      else {
+        const empty = body.outcome === "done" && !body.usage?.outputTokens && !body.usage?.reasoningTokens;
+        turnMoved(key, false, empty);
+        const reset = autoResume.stopped[key]?.resetsAt ?? autoResume.limited[key];
+        if (reset !== undefined) {
+          if (ending !== null) ending.notificationOnly = true;
+          link.conversation.stoppedAt = { window: "session", resetsAt: reset / 1000 };
+        }
+      }
       link.limitReached = null;
       break;
     case "ended":
@@ -2349,6 +2365,7 @@ export interface Note {
   text: string;
   deliver: () => void;
   untold?: () => void;
+  lost?: () => void;
 }
 
 let noteFor: (key: string) => Note | null = () => null;
@@ -2566,6 +2583,7 @@ export function send(
         if (continued !== null) lineDelivered(token, id);
       },
       lost: () => {
+        note?.lost?.();
         tellFilesAgain(link, files);
         turned?.back();
         if (continued !== null) lineBack(token, id);
@@ -2826,6 +2844,8 @@ export function run(key: string, text: string, offered = false): string | null {
   if (line === "") return null;
   const id = crypto.randomUUID();
   if (offered) link.offered.add(id);
+  turnMoved(key, true);
+  link.conversation.stoppedAt = null;
   link.conversation.running(id, line);
   link.backSaid = null;
   link.nowError = null;
@@ -3091,6 +3111,8 @@ async function startFresh(
   handle: string,
   afterLimit: number | null,
 ): Promise<boolean> {
+  if (row.workflow === null && row.profile === null && !choseDefault(id, row.agent))
+    row.model ??= ranOn(id, row.agent)?.model ?? wentOn(key)?.model ?? null;
   row.title ??= knownName({ ...row, resumedFrom: id });
   row.resumedFrom = id;
   link.conversation.wentOn = true;
@@ -3277,7 +3299,7 @@ async function weighFigure(key: string, unknown = false): Promise<void> {
 function compactAtFigure(key: string) {
   if (compactedAtFigure.has(key)) return;
   compactedAtFigure.add(key);
-  void compact(key);
+  void compact(key, "", true);
 }
 
 /** Whether a message sent to the row now waits for its run to be weighed
@@ -3378,7 +3400,7 @@ export async function resumeWhole(key: string): Promise<boolean> {
 /** Compacts the conversation through the agent's own compaction, with
     what the summary should keep. Resolves true once the core has asked
     for it, and false when it could not, saying why. */
-export async function compact(key: string, instructions = ""): Promise<boolean> {
+export async function compact(key: string, instructions = "", automatic = false): Promise<boolean> {
   const link = links.get(key);
   const session = byKey(key);
   if (link === undefined || link.handle === null || session === null) return false;
@@ -3390,6 +3412,7 @@ export async function compact(key: string, instructions = ""): Promise<boolean> 
     link.compactError = `${harnessLabel(session.agent)} has nothing to compact yet`;
     return false;
   }
+  if (!automatic) turnMoved(key, true);
   link.compactAsked = link.conversation.current !== null;
   try {
     await core().integratedCompact(link.handle, words === "" ? undefined : words);
@@ -3408,6 +3431,7 @@ export async function review(key: string, target: ReviewTarget): Promise<boolean
   const session = byKey(key);
   if (link === undefined || link.handle === null || session === null) return false;
   link.reviewError = null;
+  turnMoved(key, true);
   link.conversation.reviewAsked(target);
   try {
     await core().integratedReview(link.handle, target);

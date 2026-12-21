@@ -534,6 +534,7 @@ pub fn keep_own_name(client: &Client, http: impl Http + 'static, folder: &Path) 
 /// The account as `chord-remote`'s host reads it, keeping this machine's
 /// name each time the host reads the devices.
 pub struct NamingAccount {
+    pub(crate) notifications: Option<std::sync::Weak<crate::notifications::Host>>,
     inner: ClientAccount,
     client: Client,
     folder: PathBuf,
@@ -543,6 +544,7 @@ impl NamingAccount {
     /// Over `client`, keeping the name in `folder`, the app's folder.
     pub fn new(client: Client, folder: PathBuf) -> Self {
         NamingAccount {
+            notifications: None,
             inner: ClientAccount::new(client.clone()),
             client,
             folder,
@@ -552,7 +554,15 @@ impl NamingAccount {
 
 impl HostAccount for NamingAccount {
     fn identity(&self) -> Result<HostIdentity, Unready> {
-        self.inner.identity()
+        let result = self.inner.identity();
+        if let Some(host) = self.notifications.as_ref().and_then(|w| w.upgrade()) {
+            match &result {
+                Ok(me) => host.relay_sync(Some((me.account, me.device)), None),
+                Err(Unready::SignedOut) => host.relay_sync(None, None),
+                _ => (),
+            }
+        }
+        result
     }
 
     fn token(&self, stale: Option<&str>) -> Result<Token, Unready> {
@@ -565,6 +575,9 @@ impl HostAccount for NamingAccount {
 
     fn devices(&self) -> Result<DeviceList, Unready> {
         let list = self.inner.devices()?;
+        if let Some(host) = self.notifications.as_ref().and_then(|w| w.upgrade()) {
+            host.relay_devices(&list);
+        }
         keep_listed_name(&self.client, &self.folder, &list.devices);
         Ok(list)
     }

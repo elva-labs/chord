@@ -5,6 +5,7 @@
   import { fade } from "svelte/transition";
   import { tick, untrack, onMount } from "svelte";
   import { chats, chatRows, pastChats } from "$lib/chats.svelte";
+  import { drops, quickDropId } from "$lib/drops.svelte";
   import { quickChats, clickChat, toggleQuickChats, windowKey } from "$lib/quickChats.svelte";
   import { byKey, create, historyLabel, sessions, shownName, markRead, loadHistory, activeShown, since, turnAt, type Session, type HistoryEntry } from "$lib/sessions.svelte";
   import { focusPane } from "$lib/layout.svelte";
@@ -94,6 +95,7 @@
   let now = $state(Date.now());
   onMount(() => { const timer = setInterval(() => now = Date.now(), 30_000); return () => clearInterval(timer); });
   let current = $derived(quickChats.key === null ? null : byKey(quickChats.key));
+  let dropId = $derived(!list && current ? quickDropId(current.key) : "");
   let target = $derived(clickChat());
   let asking = $derived(target?.needs === "permission");
   let title = $derived(target === null ? "New chat" : shownName(target));
@@ -286,7 +288,7 @@
 {/snippet}
 
 {#if chats.dir !== null}
-  <div class="launcher" class:window-open={quickChats.open} class:compact={compact.on} style:bottom={`${bubbleBottom}px`} style:max-width={`${compact.on ? 400 : Math.max(34, paneWidth - 24)}px`}>
+  <div class="launcher" data-drop="" class:window-open={quickChats.open} class:compact={compact.on} style:bottom={`${bubbleBottom}px`} style:max-width={`${compact.on ? 400 : Math.max(34, paneWidth - 24)}px`}>
     <button bind:this={bubble} class="bubble" class:asking class:pressed={quickChats.open}
       aria-label={`${title}${asking ? ", asking" : target?.unread ? ", unread" : ""}`} aria-expanded={quickChats.open}
       aria-describedby="quick-chats-tip" data-testid="quick-chats-bubble"
@@ -302,6 +304,7 @@
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div tabindex="-1" bind:this={panel} class="window" style:left={`${left}px`} style:bottom={`${moved ? movedBottom : bottom}px`} style:width={`${Math.min(width, innerWidth - 16)}px`} style:height={`${Math.max(height, askingHeight)}px`} out:fade={{ duration: 110 }}
     style:max-height={`calc(100dvh - ${(moved ? movedBottom : bottom) + 8}px)`} role="dialog" aria-label="Quick chats"
+    data-drop={dropId} class:target={drops.over === dropId}
     data-testid="quick-chats-window" onfocusin={() => quickChats.focused = true} onfocusout={(e) => { if (!panel?.contains(e.relatedTarget as Node)) quickChats.focused = false; }} onkeydown={keys}>
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <header data-testid="quick-chats-header" onpointerdown={drag} ondblclick={resetGeometry}>

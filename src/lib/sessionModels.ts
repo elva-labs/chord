@@ -4,17 +4,19 @@
  * chosen for it, by the conversation's id, so
  * that one taken up again on a row of its own, resumed whole or gone on
  * from its notes, after a restart too, runs on them again unless what
- * takes it up names another. A run on the agent's own default model keeps
- * no model, and one taken up again runs on the default again.
- *
- * A record is its harness's, and is never taken for a run on another. The
- * newest few hundred are kept.
+ * takes it up names another. A record is its harness's and stays available
+ * however many other conversations run.
  */
 
+import { createSubscriber } from "svelte/reactivity";
 import type { AgentValues, HarnessId } from "$lib/core";
 
 const KEY = "chord.models";
-const MOST = 500;
+let changed: (() => void) | undefined;
+const track = createSubscriber((update) => {
+  changed = update;
+  return () => { changed = undefined; };
+});
 
 export interface RanOn {
   model: string | null;
@@ -25,6 +27,8 @@ export interface RanOn {
 
 interface Kept extends RanOn {
   agent: string;
+  choseDefault?: boolean;
+  project?: string;
 }
 
 let kept: Map<string, Kept> | null = null;
@@ -41,41 +45,68 @@ function valuesOf(value: unknown): AgentValues {
   );
 }
 
-function read(): Map<string, Kept> {
+/** Merge by conversation. A downgrade may have kept only the latest choices. */
+export function restoreModels(records: unknown, preferWindow = false) {
+  if (!Array.isArray(records)) return;
+  const windowRuns = read();
+  kept = null;
+  const coreRuns = read(records);
+  kept = new Map(preferWindow ? [...coreRuns, ...windowRuns] : [...windowRuns, ...coreRuns]);
+  write();
+}
+
+export function choseDefault(id: string, agent: HarnessId) {
+  const run = read().get(id);
+  return run?.agent === agent && run.choseDefault === true;
+}
+
+export function pruneModels(gone: (id: string, project: string | undefined) => boolean) {
+  const runs = read();
+  const before = runs.size;
+  for (const [id, run] of runs) if (gone(id, run.project)) runs.delete(id);
+  if (runs.size !== before) write();
+}
+
+function read(records?: unknown[]): Map<string, Kept> {
   if (kept !== null) return kept;
   kept = new Map();
   try {
-    const raw = localStorage.getItem(KEY);
-    const stored: unknown = raw === null ? null : JSON.parse(raw);
+    const stored: unknown = records ?? JSON.parse(localStorage.getItem(KEY) ?? "null");
     if (Array.isArray(stored))
       for (const entry of stored) {
         if (!Array.isArray(entry) || typeof entry[0] !== "string" || typeof entry[1] !== "string") continue;
         if (!named(entry[2]) || !named(entry[3])) continue;
-        kept.set(entry[0], { agent: entry[1], model: entry[2], effort: entry[3], agentSettings: valuesOf(entry[4]) });
+        kept.set(entry[0], { agent: entry[1], model: entry[2], effort: entry[3], agentSettings: valuesOf(entry[4]),
+          choseDefault: entry[2] === null && entry[5] === true,
+          project: typeof entry[6] === "string" ? entry[6] : undefined });
       }
   } catch {
-    // None is kept, then: a conversation taken up again runs on its
-    // agent's defaults.
+    // A missing model can still be recovered from the transcript.
   }
   return kept;
 }
 
-function write(runs: Map<string, Kept>) {
+/** The first four fields also read in versions without agent settings. */
+export function modelRecords() {
+  track();
+  return recordsOfRuns();
+}
+
+function recordsOfRuns() {
+  return [...read()].map(([id, { agent, model, effort, agentSettings, choseDefault, project }]) =>
+    project || choseDefault ? [id, agent, model, effort, agentSettings, !!choseDefault, project ?? null] :
+    Object.keys(agentSettings).length === 0
+      ? [id, agent, model, effort]
+      : [id, agent, model, effort, agentSettings],
+  );
+}
+
+function write() {
+  changed?.();
   try {
-    // The agent's own settings go last, so a version that reads four
-    // fields reads the rest as before.
-    localStorage.setItem(
-      KEY,
-      JSON.stringify(
-        [...runs].map(([id, { agent, model, effort, agentSettings }]) =>
-          Object.keys(agentSettings).length === 0
-            ? [id, agent, model, effort]
-            : [id, agent, model, effort, agentSettings],
-        ),
-      ),
-    );
+    localStorage.setItem(KEY, JSON.stringify(recordsOfRuns()));
   } catch {
-    // Non-fatal: the models do not outlast the window.
+    // The local core still keeps the record.
   }
 }
 
@@ -89,9 +120,9 @@ export function ranOn(id: string, agent: HarnessId): RanOn | null {
 
 /** The conversation runs on `agent`, on `model` at `effort`, null for the
     agent's own. */
-export function keepRun(id: string, agent: HarnessId, model: string | null, effort: string | null) {
+export function keepRun(id: string, agent: HarnessId, model: string | null, effort: string | null, project?: string, explicit = true) {
   const was = read().get(id);
-  keep(id, { agent, model, effort, agentSettings: was?.agent === agent ? was.agentSettings : {} });
+  keep(id, { agent, model, effort, project: project ?? was?.project, choseDefault: explicit && model === null, agentSettings: was?.agent === agent ? was.agentSettings : {} });
 }
 
 /** The conversation runs on `agent` with `values` chosen for the agent's
@@ -99,7 +130,7 @@ export function keepRun(id: string, agent: HarnessId, model: string | null, effo
 export function keepRunSettings(id: string, agent: HarnessId, values: AgentValues) {
   const was = read().get(id);
   const same = was?.agent === agent;
-  keep(id, { agent, model: same ? was.model : null, effort: same ? was.effort : null, agentSettings: values });
+  keep(id, { agent, project: was?.project, choseDefault: same && was.choseDefault, model: same ? was.model : null, effort: same ? was.effort : null, agentSettings: values });
 }
 
 function keep(id: string, next: Kept) {
@@ -108,16 +139,16 @@ function keep(id: string, next: Kept) {
   if (
     was?.agent === next.agent &&
     was.model === next.model &&
+    !!was.choseDefault === !!next.choseDefault && was.project === next.project &&
     was.effort === next.effort &&
     sameValues(was.agentSettings, next.agentSettings)
   )
     return;
-  // The newest last, so the oldest go first.
+  // Keep the newest last for versions that bound their window mirror.
   runs.delete(id);
-  if (next.model !== null || next.effort !== null || Object.keys(next.agentSettings).length > 0)
+  if (next.choseDefault || next.model !== null || next.effort !== null || Object.keys(next.agentSettings).length > 0)
     runs.set(id, { ...next, agentSettings: { ...next.agentSettings } });
-  while (runs.size > MOST) runs.delete(runs.keys().next().value!);
-  write(runs);
+  write();
 }
 
 function sameValues(a: AgentValues, b: AgentValues): boolean {

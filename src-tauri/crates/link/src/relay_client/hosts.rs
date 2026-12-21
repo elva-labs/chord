@@ -22,6 +22,8 @@ pub enum Hosted {
     Publish { to: Option<Id>, frame: Vec<u8> },
     /// Which devices are attached may have changed.
     Attached,
+    /// A hosted session ended, with a fixed diagnostic reason.
+    Ended(crate::relay::journal::Event),
     /// Read the removal log until it holds `head`, as `from` said it does.
     ReadRemovals { from: Id, head: RemovalHead },
     /// Read the device list again, unless it was read a moment ago.

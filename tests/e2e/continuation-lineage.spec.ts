@@ -28,3 +28,35 @@ test("saved ancestors remain visible beyond the legacy limit", async ({ page }) 
     if (pass === 0) await page.reload();
   }
 });
+
+test("Media recovers presentations across a broken chain and keeps them after restart", async ({ page }) => {
+  await installFakeCore(page, { open: [PROJECT], transcripts: [
+    { id: "current", title: "Current", modified: Math.floor(Date.now() / 1000), size: 100 },
+  ] });
+  await page.addInitScript(({ project, file }) => {
+    if (localStorage.getItem(file) !== null) {
+      localStorage.removeItem("fake.usageTokens");
+      return;
+    }
+    localStorage.setItem(file, JSON.stringify({
+      version: 1, revision: 1, mine: { [project]: ["current"] }, names: { current: "Current" },
+      ownNames: [], placeholderNames: [], tokens: { current: { token: "stable", project } },
+    }));
+    localStorage.setItem("chord.open", JSON.stringify({
+      open: [{ project, id: "current", agent: "claude-code", startIn: null, model: null }], active: "current",
+    }));
+    localStorage.setItem("fake.usageTokens", JSON.stringify({ first: "stable" }));
+    localStorage.setItem("chord.media", JSON.stringify(["first", "unrelated", "current"].map((id) => ({
+      id, owner: id, project, files: [project + "/" + id + ".png"], caption: id + " mockup", at: 1,
+    }))));
+  }, { project: PROJECT, file: SESSION_STORE_FILE });
+  await page.goto("/");
+  for (let pass = 0; pass < 2; pass++) {
+    const fold = page.getByTestId("media-fold");
+    await expect(fold).toContainText("Media (2)");
+    if (await fold.getAttribute("aria-expanded") === "false") await fold.click();
+    await expect(page.getByText("first mockup", { exact: true })).toBeVisible();
+    await expect(page.getByText("unrelated mockup", { exact: true })).toHaveCount(0);
+    if (pass === 0) await page.reload();
+  }
+});

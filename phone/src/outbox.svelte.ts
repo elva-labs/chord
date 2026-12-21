@@ -1,4 +1,3 @@
-import { accountPhone } from "./phone";
 /**
  * What the user wrote to a session and its agent has not taken yet, per
  * session: the draft in its composer, the messages on their way, waiting
@@ -11,6 +10,19 @@ import { accountPhone } from "./phone";
  * back, so one that could not be sent, or whose run ended before the agent
  * took it, is there again, marked, when its session is opened.
  *
+ * Delivery evidence              Next state
+ * Run says taken/withdrawn       Settled
+ * Run says queued/sent           Held
+ * Run says dropped              Dropped, words available
+ * History proves taken          Settled
+ * Formerly held, full absence   Dropped, never resent automatically
+ * Same run and instance         Retry the same id through its receipt ledger
+ * Missing/ambiguous history     Ask before sending again
+ * Full absence, never held      Retry the same id
+ *
+ * Connection failures wait for following and retry without a limit, with
+ * two seconds between attempts while reachable. Refusals are marked not
+ * sent. Unanswered attempts check receipts and history before retrying.
  * Messages go one at a time, in the order written, each once the one
  * before it was answered.
  *
@@ -23,12 +35,20 @@ import { accountPhone } from "./phone";
  * request: what is picked, and the words written. Where the request is
  * settled without it, the words go into the composer.
  *
- * It is kept in memory only. An ordinary lock of the phone leaves it as it
+ * A delayed restore merges saved words with edits already made. Delivery
+ * waits for the read and sends saved messages before newer queued ones.
+ *
+ * Drafts and untaken words are sealed in an account-bound no-backup file.
+ * Its independent random key is held by the platform keychain. Request
+ * answers remain in memory. An ordinary lock of the phone leaves it as it
  * is, and a message the app refused while locked goes out once it opens.
  * It is cleared when the phone's screen lock is removed and when the phone
  * leaves the account.
  */
 
+import { untrack } from "svelte";
+import { Attachments } from "./attachments.svelte";
+import { outOfReach, unsure, accountPhone, connected } from "./phone";
 import type { Message } from "$lib/conversation.svelte";
 import { onceOpen } from "./gate.svelte";
 import { NO_CONVERSATION, NOT_RUNNING, completed, words, type ConversationMethod, type Phone } from "./phone";
@@ -47,26 +67,34 @@ export interface AskDraft {
 
 /** A message its agent has not taken. */
 export interface Unsent {
+  /** When the words were written, in milliseconds. Older copies may omit it. */
+  at?: number;
   id: string;
   text: string;
   images: IntegratedImage[];
   /** On its way; with the machine, for the agent to take; not sent, or
       its answer lost; or let go of by a run that had not taken it. */
-  state: "sending" | "held" | "failed" | "dropped";
+  state: "waiting" | "sending" | "held" | "failed" | "dropped";
   /** Why it was not sent or not taken. */
   error: string | null;
   /** How many messages of the same words stood in the thread when it was
-      written. */
+      written; -1 where history had not been read. */
   alike: number;
   /** It may have got there without the phone having heard so. */
   doubtful: boolean;
   /** The user was asked whether to send it without knowing what became of
       those before it. */
   asked: boolean;
+  heldBefore?: boolean;
+  missingImages?: boolean;
+  run?: string | null;
+  instance?: string | null;
 }
 
 /** Where a session's history was read and what waits in its run. */
 export interface Read {
+  partial?: boolean;
+  covered?: readonly string[];
   history: IntegratedHistory | null;
   /** The messages that wait, by the snapshot of the run; none without
       one. */
@@ -76,11 +104,11 @@ export interface Read {
 /** Why a message is marked that neither the history nor the run has. */
 const NOT_TAKEN = "the agent did not take it";
 
-/** Why one is marked where the history could not be read. */
-const UNSEEN = "the history could not be read, so whether the agent took it is not known";
+/** Why neither the run nor history can establish the delivery. */
+const UNSEEN = "whether the agent took it is not known";
 
 const ASK_AGAIN =
-  "an earlier try may have got there, and the history could not be read. Put it back and send it to send it anyway";
+  "an earlier try may have got there, and the history does not say for sure. Put it back and send it to send it anyway";
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -96,16 +124,34 @@ function took(history: IntegratedHistory, message: Unsent): boolean {
     if (event.message === message.id) return true;
     if (!UUID.test(event.message) && event.text?.trim() === message.text.trim()) alike += 1;
   }
-  return message.state !== "sending" && alike > message.alike;
+  return message.alike >= 0 && alike > message.alike;
+}
+
+/** Delivery evidence is read in this order; an absent receipt alone proves nothing. */
+export function deliveryDecision(message: Unsent, { waiting, history, partial, covered }: Read, sameRun = false): "taken" | "held" | "dropped" | "ask" | "retry" {
+  const receipt = waiting.find((receipt) => receipt.message === message.id);
+  if (receipt?.state === "taken" || receipt?.state === "withdrawn") return "taken";
+  if (receipt?.state === "dropped") return "dropped";
+  if (receipt !== undefined) return "held";
+  if (history !== null && took(history, message)) return "taken";
+  if (partial && (message.heldBefore || message.state === "held")) return covered?.includes(message.id) ? "dropped" : "ask";
+  const ambiguous = message.alike < 0 && history?.items.some(({ event }) => event.type === "message" && !UUID.test(event.message) && event.text?.trim() === message.text.trim());
+  if (ambiguous) return "ask";
+  if (message.heldBefore || message.state === "held") return history !== null && !history.cut ? "dropped" : "ask";
+  if (sameRun) return "retry";
+  return history === null || history.cut ? "ask" : "retry";
 }
 
 const same = (message: Unsent, text: string, images: readonly IntegratedImage[]) =>
-  message.text.trim() === text.trim() && JSON.stringify(message.images) === JSON.stringify(images);
+  message.text.trim() === text.trim() && (message.missingImages === true || JSON.stringify(message.images) === JSON.stringify(images));
 
 /** The conversation on screen, told what becomes of its messages and of
     the start they share. */
 export interface Shown {
   failed(id: string, error: string): void;
+  waiting?(id: string): void;
+  sending?(id: string): void;
+  uncertain?(id: string, error: string): void;
   starting(): void;
   /** The start ended: with a new run, or with none. */
   started(runs: boolean): void;
@@ -123,13 +169,16 @@ export class Outbox {
   readonly token: string;
   /** What is written in the composer. */
   text = $state("");
-  images = $state<IntegratedImage[]>([]);
+  readonly attachments = new Attachments();
+  get images() { return this.attachments.images; }
+  set images(value: IntegratedImage[]) { this.attachments.images = value; }
   /** The session is being started again. */
   starting = $state(false);
   /** The conversation on screen, while the session's is. */
   shown: Shown | null = null;
 
-  #unsent: Unsent[] = [];
+  #unsent = $state<Unsent[]>([]);
+  #wake: ((id?: string) => void) | null = null;
   /** The answers not sent yet, by the request each is for. */
   #asks = new Map<string, AskDraft>();
   /** Messages put back into the composer that may have got there. */
@@ -137,6 +186,8 @@ export class Outbox {
   /** The delivery of the last message written. */
   #last: Promise<void> = Promise.resolve();
   #cleared = false;
+  notice = $state<string | null>(null);
+  #draftImagesMissing = false;
 
   constructor(machine: string, token: string) {
     this.machine = machine;
@@ -205,6 +256,7 @@ export class Outbox {
   /** The agent took the message, or the user took it back. */
   settle(id: string) {
     this.#unsent = this.#unsent.filter((message) => message.id !== id);
+    this.#wake?.(id);
   }
 
   /** Takes in what an event says of the messages here. Answers whether it
@@ -218,7 +270,8 @@ export class Outbox {
     const { message: id, state } = event;
     const message = this.#unsent.find((unsent) => unsent.id === id);
     const failed = message?.state === "failed";
-    if (state === "taken" || state === "withdrawn") this.settle(id);
+    if (state === "withdrawn") this.withdrawn(id);
+    else if (state === "taken") this.settle(id);
     else if (message !== undefined && state === "dropped") {
       message.state = "dropped";
       message.error = event.error ?? NOT_TAKEN;
@@ -227,6 +280,20 @@ export class Outbox {
     // A run that let one go takes the same words under a new id.
     if (state === "dropped" || state === "withdrawn") this.#doubts = this.#doubts.filter((doubt) => doubt.id !== id);
     return failed;
+  }
+
+  #withdrawals = new Map<string, { text: string; images: IntegratedImage[] }>();
+
+  withdrawing(message: Message) {
+    if (message.sender == null && !this.#withdrawals.has(message.id)) this.#withdrawals.set(message.id, { text: message.text, images: message.images });
+  }
+
+  withdrawn(id: string) {
+    const draft = this.#withdrawals.get(id);
+    this.#withdrawals.delete(id);
+    this.#doubts = this.#doubts.filter((doubt) => doubt.id !== id);
+    this.settle(id);
+    if (draft) this.draft(draft.text, draft.images);
   }
 
   #held(message: Unsent) {
@@ -252,20 +319,28 @@ export class Outbox {
   /** Lets go of the messages the history has, and marks those of `held`
       that neither it nor the run has as not taken. */
   reconcile(held: readonly string[], read: Read) {
-    const missing = this.missing(held, read);
     for (const message of [...this.#unsent]) {
-      const receipt = read.waiting.find((told) => told.message === message.id);
-      if (receipt?.state === "taken") this.settle(message.id);
-      else if (receipt?.state === "dropped") {
-        message.state = "dropped";
-        message.error = receipt.error;
-        message.doubtful = false;
-      } else if (receipt !== undefined) this.#held(message);
-      else if (read.history !== null && took(read.history, message)) this.settle(message.id);
-      else if (missing.includes(message.id)) {
-        message.state = "dropped";
-        message.error = read.history === null ? UNSEEN : NOT_TAKEN;
-        message.doubtful = read.history === null;
+      const receipt = read.waiting.find((receipt) => receipt.message === message.id);
+      const inHistory = read.history !== null && took(read.history, message);
+      // A read started before this delivery cannot declare its receipt missing.
+      if (receipt === undefined && !inHistory && !(message.state === "held" && held.includes(message.id))) continue;
+      switch (deliveryDecision(message, read)) {
+        case "taken":
+          if (receipt?.state === "withdrawn") this.withdrawn(message.id);
+          else this.settle(message.id);
+          break;
+        case "held": this.#held(message); break;
+        case "dropped":
+          message.state = "dropped";
+          message.error = receipt?.error ?? NOT_TAKEN;
+          message.doubtful = false;
+          break;
+        case "ask":
+          message.state = "dropped";
+          message.error = UNSEEN;
+          message.doubtful = true;
+          break;
+        case "retry": break;
       }
     }
   }
@@ -273,53 +348,143 @@ export class Outbox {
   /** The id to send a message under: the one it had where it was put back
       and is unchanged, and its machine may have it. */
   idFor(text: string, images: readonly IntegratedImage[]): string {
-    return this.#doubts.find((doubt) => same(doubt, text, images))?.id ?? crypto.randomUUID();
+    return this.#doubts.find((doubt) => same(doubt, text, images) && !this.#unsent.some((message) => message.id === doubt.id))?.id ?? crypto.randomUUID();
   }
 
   /** Delivers a message once those before it were, starting the session
       again first where it runs no process. Resolves once it is sent or
       marked as not sent. */
-  send(phone: Phone, id: string, text: string, images: IntegratedImage[], alike: number): Promise<void> {
-    const message: Unsent = { id, text, images, state: "sending", error: null, alike, doubtful: false, asked: false };
+  send(phone: Phone, id: string, text: string, images: IntegratedImage[], alike: number, prepare?: () => Promise<unknown>): Promise<void> {
+    this.#draftImagesMissing = false;
+    this.notice = null;
+    const behind = this.#unsent.some((message) => message.state === "sending" || message.state === "waiting");
+    let message: Unsent = { at: Date.now(), id, text, images, state: behind ? "waiting" : "sending", error: null, alike, doubtful: false, asked: false };
     this.#unsent.push(message);
+    message = this.#unsent[this.#unsent.length - 1];
+    if (behind) this.shown?.waiting?.(id);
     const scoped = accountPhone(phone);
-    const last = this.#last.then(() => this.#deliver(scoped, message));
+    const last = this.#last.then(async () => {
+      await loadingWords;
+      if (prepare) {
+        try { await prepare(); } catch (error) { this.#fail(message, words(error)); return; }
+      }
+      await this.#deliver(scoped, message);
+    });
     this.#last = last;
     return last;
   }
 
   async #deliver(phone: Phone, message: Unsent) {
-    const waits = () => message.state === "sending" && this.#unsent.includes(message);
+    const waits = () => (message.state === "sending" || message.state === "waiting") && this.#unsent.includes(message);
     // A start that failed before it failed it too.
     if (!waits()) return;
     const { id, text, images } = message;
-    try {
-      if (await this.#gotThere(phone, message)) {
-        if (waits()) this.#held(message);
-        this.shown?.readAgain();
-        return;
-      }
-      const params = { message: id, text, images };
-      message.doubtful = true;
-      try {
-        await this.#call(phone, "integrated_send", params);
-      } catch (error) {
-        if (words(error) !== NOT_RUNNING) throw error;
-        await this.#startAgain(phone);
-        await this.#call(phone, "integrated_send", params);
-      }
-      if (waits()) this.#held(message);
-    } catch (error) {
-      if (!waits()) return;
-      const why = words(error);
-      if (why === `message ${id} was sent already`) {
-        this.#held(message);
-        this.shown?.readAgain();
-      } else this.#fail(message, why);
+    const list = await phone.sessions().catch(() => null);
+    if (list?.inAccount && !connected(list, this.machine)) {
+      message.state = "waiting";
+      this.shown?.waiting?.(id);
+      await this.#whenBack(phone, message);
     }
+    for (;;) {
+      if (!waits()) return;
+      const earlier = this.#unsent.slice(0, this.#unsent.indexOf(message)).find((item) => item.state === "sending" || item.state === "waiting");
+      if (earlier) { await this.#deliver(phone, earlier); continue; }
+      try {
+        if (await this.#gotThere(phone, message)) {
+          if (waits()) this.#held(message);
+          this.shown?.readAgain();
+          return;
+        }
+        if (!waits()) return;
+        if (message.missingImages) { message.state = "dropped"; message.error = "Attach the images again. Their words were kept."; return; }
+        const params = { message: id, text, images };
+        if (message.run === undefined) {
+          const snapshot = await this.#call<IntegratedSnapshot>(phone, "integrated_snapshot").catch(() => null);
+          message.run = snapshot?.run ?? null;
+          message.instance = snapshot?.instance ?? null;
+        }
+        const previouslyDoubtful = message.doubtful;
+        message.doubtful = true;
+        try { await persistNow?.(); }
+        catch { /* The in-memory delivery remains available when sealing fails. */ }
+        if (!waits()) return;
+        message.state = "sending";
+        this.shown?.sending?.(id);
+        try {
+          await this.#call(phone, "integrated_send", params).catch((error) => { if (outOfReach(error) && !previouslyDoubtful) message.doubtful = false; throw error; });
+        } catch (error) {
+          if (words(error) !== NOT_RUNNING) throw error;
+          message.doubtful = previouslyDoubtful;
+          await this.#startAgain(phone);
+          if (!waits()) return;
+          const snapshot = await this.#call<IntegratedSnapshot>(phone, "integrated_snapshot").catch(() => null);
+          message.run = snapshot?.run ?? null;
+          message.instance = snapshot?.instance ?? null;
+          message.doubtful = true;
+          try { await persistNow?.(); } catch { /* Sending remains available when a save fails. */ }
+          if (!waits()) return;
+          await this.#call(phone, "integrated_send", params);
+        }
+        if (waits()) this.#held(message);
+        return;
+      } catch (error) {
+        if (!waits()) return;
+        const why = words(error);
+        if (outOfReach(error) || unsure(error)) {
+          if (unsure(error) && message.doubtful) this.#doubts = [...this.#doubts.filter((doubt) => doubt.id !== id), message];
+          message.state = "waiting";
+          this.shown?.waiting?.(id);
+          await this.#whenBack(phone, message);
+          continue;
+        }
+        if (why === "that message was sent already" || why === `message ${id} was sent already`) {
+          this.#held(message);
+          this.shown?.readAgain();
+        } else this.#fail(message, why);
+        return;
+    }
+    }
+  }
+  /** Waits for following to report the machine, spacing failures while up. */
+  async #whenBack(phone: Phone, message: Unsent) {
+    await new Promise<void>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      let stop = () => {};
+      let gateStop = () => {};
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (timer !== null) clearTimeout(timer);
+        stop();
+        gateStop();
+        this.#wake = null;
+        resolve();
+      };
+      this.#wake = (id) => { if (id === undefined || id === message.id) finish(); };
+      const check = (list: import("./phone").SessionsList) => {
+        const up = connected(list, this.machine);
+        if (!up && timer !== null) { clearTimeout(timer); timer = null; }
+        if (up && timer === null) timer = setTimeout(finish, 2000);
+      };
+      void phone.onGate((view) => {
+        if (view.state === "open" && !done) void phone.sessions().then(check).catch(() => {});
+      }).then((stop) => { gateStop = stop; if (done) stop(); });
+      void phone.onSessions(check).then((unlisten) => {
+        stop = unlisten;
+        if (done) stop();
+        else void phone.sessions().then(check).catch(() => {});
+      });
+    });
   }
 
   #fail(message: Unsent, why: string) {
+    if (message.asked) {
+      message.state = "dropped";
+      message.error = why;
+      this.shown?.uncertain?.(message.id, why);
+      return;
+    }
     message.state = "failed";
     message.error = why;
     this.shown?.failed(message.id, why);
@@ -330,15 +495,20 @@ export class Outbox {
       answers and its history cannot be read, the user is asked once
       whether to send `message` anyway. */
   async #gotThere(phone: Phone, message: Unsent): Promise<boolean> {
-    const doubts = this.#doubts;
+    const doubts = this.#doubts.filter((doubt) => doubt.id === message.id || !this.#unsent.some((pending) => pending.id === doubt.id));
     const settled = () => (this.#doubts = this.#doubts.filter((doubt) => !doubts.includes(doubt)));
     if (doubts.every((doubt) => doubt.asked)) {
       settled();
       return false;
     }
+    let run: string | null = null;
+    let instance: string | null = null;
     const waiting = async () => {
       try {
-        return (await this.#call<IntegratedSnapshot>(phone, "integrated_snapshot")).messages;
+        const snapshot = await this.#call<IntegratedSnapshot>(phone, "integrated_snapshot");
+        run = snapshot.run ?? null;
+        instance = snapshot.instance ?? null;
+        return snapshot.messages;
       } catch (error) {
         if (words(error) === NOT_RUNNING) return [];
         throw error;
@@ -346,11 +516,22 @@ export class Outbox {
     };
     // The run first: what it has no longer is in the history by then.
     const waits = await waiting();
+    if (waits.some((receipt) => receipt.message === message.id && (receipt.state === "taken" || receipt.state === "withdrawn"))) {
+      if (waits.some((receipt) => receipt.message === message.id && receipt.state === "withdrawn")) this.withdrawn(message.id);
+      else this.settle(message.id);
+      this.#doubts = this.#doubts.filter((doubt) => doubt.id !== message.id);
+      return true;
+    }
+    if (waits.some((receipt) => receipt.message === message.id && receipt.state !== "dropped" && receipt.state !== "withdrawn")) {
+      this.#doubts = this.#doubts.filter((doubt) => doubt.id !== message.id);
+      return true;
+    }
     let history: IntegratedHistory | null = null;
     try {
       history = await this.#call<IntegratedHistory | null>(phone, "integrated_history");
     } catch (error) {
       if (words(error) !== NO_CONVERSATION) {
+        if (outOfReach(error) || unsure(error)) throw error;
         // Fails where the machine is away, and the doubts stay.
         await waiting();
         settled();
@@ -358,11 +539,24 @@ export class Outbox {
         throw { message: ASK_AGAIN };
       }
     }
-    const got = doubts.filter(
-      (doubt) => waits.some((told) => told.message === doubt.id) || (history !== null && took(history, doubt)),
-    );
+    const sameRun = run !== null && instance !== null && run === message.run && instance === message.instance;
+    const decisions = doubts.map((doubt) => ({ doubt, next: deliveryDecision(doubt, { waiting: waits, history }, sameRun && doubt.id === message.id) }));
+    for (const { doubt, next } of decisions) if (next === "taken") this.settle(doubt.id);
+    const got = decisions.filter(({ next }) => next === "taken" || next === "held").map(({ doubt }) => doubt);
     settled();
     if (got.some((doubt) => doubt.id === message.id)) return true;
+    const own = decisions.find(({ doubt }) => doubt.id === message.id);
+    if (own?.next === "dropped") {
+      message.state = "dropped";
+      message.error = NOT_TAKEN;
+      message.doubtful = false;
+      this.shown?.uncertain?.(message.id, NOT_TAKEN);
+      return true;
+    }
+    if (decisions.some(({ next }) => next === "ask")) {
+      message.asked = true;
+      throw { message: ASK_AGAIN };
+    }
     if (got.length > 0) this.shown?.readAgain();
     return false;
   }
@@ -394,7 +588,8 @@ export class Outbox {
         throw { message: "Another session was started." };
       runs = true;
     } catch (error) {
-      for (const message of this.#unsent) if (message.state === "sending") this.#fail(message, words(error));
+      if (!outOfReach(error) && !unsure(error))
+        for (const message of this.#unsent) if (message.state === "sending" || message.state === "waiting") this.#fail(message, words(error));
       throw error;
     } finally {
       this.starting = false;
@@ -402,19 +597,70 @@ export class Outbox {
     }
   }
 
+  /** Tracks edits without encoding large attachments on each keystroke. */
+  edited() {
+    void this.text;
+    void this.images.length;
+    for (const message of this.#unsent) {
+      void message.state; void message.error; void message.doubtful; void message.asked;
+    }
+  }
+
+  /** The durable words exclude all answers to requests. */
+  saved() {
+    const keep = (message: Unsent) => {
+      const kept: IntegratedImage[] = [];
+      return { ...message, images: kept, missingImages: message.missingImages === true || kept.length !== message.images.length };
+    };
+    const kept: IntegratedImage[] = [];
+    if (this.images.length > 0) this.#draftImagesMissing = false;
+    if (kept.length !== this.images.length) this.notice = "Images are kept while Chord is open. Attach them again after reopening.";
+    return { machine: this.machine, token: this.token, text: this.text, images: kept,
+      missingImages: this.#draftImagesMissing || kept.length !== this.images.length, unsent: this.#unsent.map(keep), doubts: this.#doubts.map(keep) };
+  }
+
+  /** Restores words and checks uncertain deliveries before any retry. */
+  restore(phone: Phone, saved: ReturnType<Outbox["saved"]>) {
+    this.text = [saved.text, this.text].filter((text) => text !== "").join("\n");
+    const pending = [...this.#unsent];
+    this.#draftImagesMissing ||= saved.missingImages || saved.images.length > 0;
+    this.notice = this.#draftImagesMissing ? "Attach the images again. Their words were kept." : null;
+    this.#doubts = [...saved.doubts.filter((saved) => !this.#doubts.some((live) => live.id === saved.id)), ...this.#doubts];
+    const restored = saved.unsent.filter((saved) => !pending.some((live) => live.id === saved.id)).map((message) => {
+      if ((message.missingImages || message.images.length > 0) && message.state !== "held") return { ...message, images: [], missingImages: true, state: "dropped" as const, error: "Attach the images again. Their words were kept.", doubtful: true };
+      if (message.state === "sending" || message.state === "waiting" || message.state === "held") {
+        return { ...message, state: "waiting" as const, doubtful: message.doubtful || message.state === "held", heldBefore: message.state === "held" || message.heldBefore };
+      }
+      return message;
+    });
+    const merged = new Map([...restored, ...pending].map((message) => [message.id, message]));
+    const order = new Set([...saved.unsent, ...pending].map((message) => message.id));
+    this.#unsent = [...order].map((id) => merged.get(id)!);
+    this.#wake?.();
+    const scoped = accountPhone(phone);
+    for (const message of this.#unsent.filter((message) => restored.some((saved) => saved.id === message.id))) {
+      if (message.state !== "waiting") continue;
+      if (message.doubtful) this.#doubts.push(message);
+      this.#last = this.#last.then(() => this.#deliver(scoped, message));
+    }
+  }
+
   /** Forgets all of it. A message on its way is sent no more. */
   clear() {
     this.#cleared = true;
+    this.#wake?.();
     this.#unsent = [];
     this.#doubts = [];
     this.#asks.clear();
+    this.#withdrawals.clear();
     this.deliveries.clear();
     this.text = "";
-    this.images = [];
+    this.attachments.clear();
   }
 }
 
 const boxes = new Map<string, Outbox>();
+let revision = $state(0);
 
 /** What was written to the session `token` of `machine`. */
 export function outboxOf(machine: string, token: string): Outbox {
@@ -423,6 +669,7 @@ export function outboxOf(machine: string, token: string): Outbox {
   if (box === undefined) {
     box = new Outbox(machine, token);
     boxes.set(key, box);
+    queueMicrotask(() => { revision += 1; });
   }
   return box;
 }
@@ -431,4 +678,98 @@ export function outboxOf(machine: string, token: string): Outbox {
 export function clearOutboxes() {
   for (const box of boxes.values()) box.clear();
   boxes.clear();
+  loaded = false;
+  finishLoading?.();
+  finishLoading = null;
+  loadingWords = null;
+  outgoing.ready = false;
+  outgoing.error = null;
+  revision = untrack(() => revision + 1);
+}
+
+export const outgoing = $state({ ready: false, error: null as string | null });
+let loaded = false;
+let loadingWords: Promise<void> | null = null;
+let finishLoading: (() => void) | null = null;
+let persistNow: (() => Promise<void>) | null = null;
+
+export function savedOutboxes() {
+  void revision;
+  return JSON.stringify({ version: 1, boxes: [...boxes.values()].map((box) => box.saved()) });
+}
+
+/** How many reads of the saved words may fail before messages go without
+    them. Reading goes on, and nothing is saved until it succeeds. */
+const READS_BEFORE_SENDING = 3;
+
+/** Loads sealed words before editing, then writes after a pause and on background. */
+export function followOutgoing(phone: Phone): () => void {
+  const scoped = accountPhone(phone);
+  let stopped = false;
+  if (!loaded && loadingWords === null) loadingWords = new Promise<void>((resolve) => { finishLoading = resolve; });
+  let dispose = () => {};
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let writes = Promise.resolve();
+  let tracked = false;
+  let failedReads = 0;
+  let checkpoint: ReturnType<typeof setTimeout> | null = null;
+
+  const flush = () => {
+    if (!loaded || stopped) return Promise.resolve();
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    if (checkpoint !== null) clearTimeout(checkpoint);
+    checkpoint = null;
+    const words = untrack(savedOutboxes);
+    const write = writes.then(async () => { await scoped.outgoing?.(words); if (!stopped) outgoing.error = null; });
+    writes = write.catch(() => { if (!stopped) outgoing.error = "What is written could not be kept on this phone. Keep Chord open and try again."; });
+    return write;
+  };
+  const hidden = () => { if (document.visibilityState === "hidden") void flush().catch(() => {}); };
+  const load = async () => {
+    try {
+      if (!loaded && scoped.outgoing) {
+        const words = await scoped.outgoing();
+        if (stopped) return;
+        if (words !== null) {
+          const saved = JSON.parse(words) as { version: number; boxes: ReturnType<Outbox["saved"]>[] };
+          if (saved.version !== 1 || !Array.isArray(saved.boxes)) throw new Error("Unknown saved words");
+          for (const box of saved.boxes) outboxOf(box.machine, box.token).restore(scoped, box);
+        }
+      }
+    } catch {
+      outgoing.ready = true;
+      outgoing.error = "The saved words could not be read. Trying again…";
+      failedReads += 1;
+      if (failedReads >= READS_BEFORE_SENDING) finishLoading?.();
+      if (!stopped) timer = setTimeout(() => void load(), 2000);
+      return;
+    }
+    if (stopped) return;
+    loaded = true;
+    finishLoading?.();
+    finishLoading = null;
+    loadingWords = null;
+    persistNow = flush;
+    outgoing.ready = true;
+    dispose = $effect.root(() => {
+      $effect(() => {
+        void revision;
+        for (const box of boxes.values()) box.edited();
+        tracked = true;
+        if (timer !== null) clearTimeout(timer);
+        timer = setTimeout(() => void flush().catch(() => {}), 300);
+        checkpoint ??= setTimeout(() => void flush().catch(() => {}), 3000);
+      });
+    });
+    document.addEventListener("visibilitychange", hidden);
+  };
+  void load();
+  return () => { if (loaded && tracked) void flush().catch(() => {}); persistNow = null; stopped = true; dispose(); document.removeEventListener("visibilitychange", hidden); if (timer !== null) clearTimeout(timer); if (checkpoint !== null) clearTimeout(checkpoint); };
+}
+
+/** Sessions whose words still need the person, even when absent from the list. */
+export function pendingOutboxes() {
+  void revision;
+  return [...boxes.values()].filter((box) => box.unsent.length > 0 || box.text !== "");
 }

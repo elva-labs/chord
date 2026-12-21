@@ -495,6 +495,7 @@ const tauriCore: Core = {
   async onRunChanged(handler) {
     return listen<{ lead: string }>("run_changed", (event) => handler(event.payload));
   },
+  usageTokens: (project) => invoke<Record<string, string>>("usage_tokens", { project }),
   usageLog: (project, token, entry, transcript) =>
     invoke<void>("usage_log", { project, token, entry, transcript: transcript ?? null }),
   goingOn: (options) => invoke<GoingOn>("going_on", { ...options }),
@@ -543,6 +544,9 @@ const tauriCore: Core = {
     return listen<ConductRequest>("conduct_request", (event) =>
       handler(event.payload),
     );
+  },
+  async onConductReceipt(handler) {
+    return listen<{ id: string; read: boolean }>("conduct_receipt", (event) => handler(event.payload));
   },
   async onConductCancel(handler) {
     return listen<ConductCancel>("conduct_cancel", (event) =>
@@ -1211,6 +1215,7 @@ const detachedCore: Core = {
   async onRunChanged() {
     return () => {};
   },
+  async usageTokens() { return {}; },
   async usageLog() {},
   async goingOn() {
     return { context: null, idle: null, goesOn: false, briefing: null, missing: false };
@@ -1265,6 +1270,9 @@ const detachedCore: Core = {
     return () => {};
   },
   async onConductRequest() {
+    return () => {};
+  },
+  async onConductReceipt() {
     return () => {};
   },
   async onConductCancel() {

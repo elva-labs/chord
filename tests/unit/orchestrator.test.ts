@@ -185,6 +185,25 @@ describe("a project's sessions", () => {
     expect(keys(childrenOf(lead))).toEqual([helper.key]);
   });
 
+  it("draws a manually resumed earlier conversation and the session it starts", async () => {
+    const { going } = await import("$lib/goingOn.svelte");
+    const lead = live(A, "pty-1", "lead");
+    conductor.started[lead.token] = [
+      { id: "fresh", project: A, worktree: null, agent: "claude-code", name: null, left: "ended" },
+    ];
+    going.lineage.fresh = "earlier";
+    try {
+      const resumed = create(A, "earlier", "claude-code");
+      started(resumed.key, "pty-2", "earlier");
+      const helper = startedIn(A, resumed, "pty-3", "helper");
+      expect(keys(ownFor(A))).toEqual([lead.key, resumed.key]);
+      expect(keys(childrenOf(resumed))).toEqual([helper.key]);
+      expect(parentOf(helper)?.key).toBe(resumed.key);
+    } finally {
+      delete going.lineage.fresh;
+    }
+  });
+
   it("stands a session whose starter is gone in its own project", () => {
     const session = live(A, "pty-1", "sid-1");
     conductor.startedBy[session.key] = "sid-gone";

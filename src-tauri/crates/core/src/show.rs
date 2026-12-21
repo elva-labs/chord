@@ -32,6 +32,7 @@ pub const TERMINAL_REQUEST: &str = "terminal_request";
 pub const NOTIFY_REQUEST: &str = "notify_request";
 pub const NAME_REQUEST: &str = "name_request";
 pub const CONDUCT_REQUEST: &str = "conduct_request";
+pub const CONDUCT_RECEIPT: &str = "conduct_receipt";
 pub const CONDUCT_CANCEL: &str = "conduct_cancel";
 pub const BROWSER_REQUEST: &str = "browser_request";
 pub const SETTINGS_REQUEST: &str = "settings_request";
@@ -444,6 +445,11 @@ pub enum Request {
     Tool(ToolRequest),
     Conduct(ConductRequest),
     ConductCancel(ConductCancel),
+    /// Whether the tool server or prompt hook took the answer.
+    ConductReceipt {
+        id: String,
+        read: bool,
+    },
     Browser(BrowserRequest),
     Settings(SettingsRequest),
     Run(RunChanged),
@@ -503,7 +509,10 @@ const DEADLINE_KEPT: u64 = 60_000;
 /// seconds it asked for.
 pub const CONDUCT_WAIT: &str = "wait";
 
-/// The prompt and wait calls the window has not answered yet, each with
+/// A listing can also carry notices that count as told once written.
+pub const CONDUCT_SESSIONS: &str = "sessions";
+
+/// The prompt, listing and wait calls the window has not answered yet, each with
 /// the time, in milliseconds since the epoch on this machine's clock,
 /// after which whoever made it no longer reads an answer. The hook, the
 /// tool server and this core share the machine, and so the clock.
@@ -511,9 +520,12 @@ pub const CONDUCT_WAIT: &str = "wait";
 pub struct Deadlines(Mutex<HashMap<String, u64>>);
 
 impl Deadlines {
-    /// Keeps the deadline a prompt or wait call carries.
+    /// Keeps the deadline a prompt, listing or wait call carries.
     pub fn note(&self, request: &ConductRequest) {
-        if request.tool != CONDUCT_PROMPT && request.tool != CONDUCT_WAIT {
+        if !matches!(
+            request.tool.as_str(),
+            CONDUCT_PROMPT | CONDUCT_WAIT | CONDUCT_SESSIONS
+        ) {
             return;
         }
         let Some(deadline) = request
@@ -654,6 +666,9 @@ pub fn classify(line: &str) -> Option<Request> {
             }
             Some(Request::Conduct(conduct))
         }
+        Request::ConductReceipt { id, read } => {
+            valid_id(&id).then_some(Request::ConductReceipt { id, read })
+        }
         Request::ConductCancel(cancel) => {
             if !valid_id(&cancel.id) || cancel.cwd.is_empty() {
                 return None;
@@ -778,6 +793,10 @@ fn watch_with(
                 on_conduct(conduct);
                 None
             }
+            Request::ConductReceipt { id, read } => Some((
+                CONDUCT_RECEIPT.to_string(),
+                serde_json::json!({ "id": id, "read": read }),
+            )),
             Request::ConductCancel(cancel) => serde_json::to_value(cancel)
                 .ok()
                 .map(|value| (CONDUCT_CANCEL.to_string(), value)),
@@ -911,6 +930,7 @@ mod tests {
             | Request::Name(_)
             | Request::Tool(_)
             | Request::Conduct(_)
+            | Request::ConductReceipt { .. }
             | Request::ConductCancel(_)
             | Request::Browser(_)
             | Request::Settings(_)
@@ -1077,7 +1097,7 @@ mod tests {
         }
     }
 
-    // An answer to a prompt or wait call may be left only while whoever
+    // An answer to a prompt, listing or wait call may be left only while whoever
     // made it still waits; any other call's answer may always be left.
     #[test]
     fn a_prompt_call_takes_an_answer_only_before_its_deadline() {
@@ -1090,11 +1110,13 @@ mod tests {
             ..prompt_call(id, Some(now_ms() - 1))
         };
         deadlines.note(&tool("a-wait-given-up", CONDUCT_WAIT));
+        deadlines.note(&tool("late-listing", CONDUCT_SESSIONS));
         deadlines.note(&tool("a-send", "send"));
         assert!(deadlines.open("waiting"));
         assert!(!deadlines.open("gone"));
         assert!(deadlines.open("undated"));
         assert!(!deadlines.open("a-wait-given-up"));
+        assert!(!deadlines.open("late-listing"));
         assert!(deadlines.open("a-send"));
         assert!(deadlines.open("a-browser-call"));
         // Forgotten once answered.

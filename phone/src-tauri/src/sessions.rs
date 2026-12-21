@@ -1,7 +1,7 @@
 //! The sessions list: every session of the account's machines the phone can
 //! show, and where each machine stands.
 //!
-//! Two sources make it. The account's synced records, read by
+//! The account's synced records, read by
 //! [`chord_link::account_records::Reader`], name the sessions of projects
 //! that sync and the machine each lives on, and work with no network. The
 //! relay reaches each machine that is online and lets others open it: the
@@ -11,9 +11,9 @@
 //! on, and whether it is unread there.
 //!
 //! A machine whose rows the phone holds is listed by them alone. Any other
-//! machine, asleep, offline, closed to others, too old to tell, or not
-//! reached yet, is listed by its synced sessions, so only projects that
-//! sync show while it is away.
+//! machine uses synced sessions. Saved rows supplement disconnected machines
+//! where their projects have no synced rows. Refusal and update states never
+//! restore private rows.
 //!
 //! The page is given the [`List`] whole each time it changes. It holds no
 //! key and no token: the relay's standing, the machines' names and states,
@@ -22,7 +22,9 @@
 pub mod account;
 pub mod follow;
 pub mod held;
+mod last_read;
 pub mod machine;
+pub mod recovery;
 pub mod watch;
 
 use std::collections::{BTreeMap, HashMap};
@@ -32,9 +34,10 @@ use std::time::Duration;
 
 use chord_link::account_records::{Reader, Synced};
 use chord_link::account_signin::Client;
+use chord_link::relay::journal::{Event as Recorded, Journal};
 use chord_link::relay_client::{Row, Standing};
 use chord_link::wait_line::WaitLine;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::platform::Network;
@@ -52,9 +55,10 @@ pub enum Follows {
     /// It is online, and the phone is opening a connection to it.
     Connecting,
     /// Its Chord is from before `sessions_held`, or speaks no protocol the
-    /// phone does: its synced sessions are shown.
+    /// phone does: only synced sessions are shown.
     Update,
-    /// It is away or closed to others: its synced sessions are shown.
+    /// It is away or closed to others: synced sessions are shown, supplemented
+    /// with last-read rows only while disconnected.
     Synced,
 }
 
@@ -75,7 +79,7 @@ pub struct MachineView {
 }
 
 /// One session, as a row of the list.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionView {
     /// The token of the session that started this one, when known.
@@ -102,8 +106,9 @@ pub struct SessionView {
     pub terminal: bool,
     pub waits: Option<Waits>,
     /// What it waits for, in one line, where its machine says.
+    #[serde(default, deserialize_with = "chord_link::wait_line::read")]
     pub waits_for: Option<WaitLine>,
-    /// The machine told it; a synced one is from the account's records.
+    /// The machine tells it live; false for synced and last-read rows.
     pub held: bool,
 }
 
@@ -134,7 +139,7 @@ impl List {
 
 /// How long the app stays connected in the background before it closes
 /// its connections to the relay and to every machine.
-pub const CLOSE_IN_BACKGROUND: Duration = Duration::from_secs(30);
+pub const CLOSE_IN_BACKGROUND: Duration = Duration::from_secs(180);
 
 /// How long leaving the account waits for following to stop.
 const STOP_WITHIN: Duration = Duration::from_secs(5);
@@ -168,6 +173,8 @@ struct State {
 /// and tries every machine.
 pub struct Sessions {
     stopping: Mutex<()>,
+    journal: Mutex<Option<Journal>>,
+    cache: Mutex<Option<Arc<crate::history_cache::Cache>>>,
     state: Arc<Mutex<State>>,
     close_after: Duration,
     network: NetworkWatch,
@@ -186,11 +193,17 @@ impl Sessions {
     pub fn closing_after(close_after: Duration) -> Self {
         Sessions {
             stopping: Mutex::new(()),
+            journal: Mutex::new(None),
+            cache: Mutex::new(None),
             state: Arc::default(),
             close_after,
             network: NetworkWatch::default(),
             watch: Arc::default(),
         }
+    }
+
+    pub fn remember_in(&self, cache: Arc<crate::history_cache::Cache>) {
+        *self.cache.lock().unwrap_or_else(PoisonError::into_inner) = Some(cache);
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -212,6 +225,12 @@ impl Sessions {
         gone: account::Gone,
         changed: follow::Changed,
     ) {
+        let journal = self
+            .journal
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(|| Journal::new(&folder.join("remote")))
+            .clone();
         let reader = Arc::new(Reader::new(client.clone()));
         let records: Arc<dyn follow::Records> = Arc::new(account::AccountRecords {
             reader: Arc::clone(&reader),
@@ -228,6 +247,7 @@ impl Sessions {
                     Arc::clone(&listing),
                     &folder,
                     changed,
+                    journal.clone(),
                 ))
             },
             records,
@@ -248,16 +268,27 @@ impl Sessions {
         emit: follow::Emit,
     ) {
         let synced = follow::LastSynced::default();
+        let mut remembering = recovery::Recovery::default();
+        if let Some(cache) = self
+            .cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        {
+            remembering.remember_in(cache);
+        }
+        let recovery = Arc::new(Mutex::new(remembering));
         let watch = Arc::clone(&self.watch);
         let tell: follow::Tell = Arc::new(move |device, said| watch.heard(device, said));
         self.follow_with(Arc::new(move || {
-            follow::Following::start(
+            follow::Following::start_recovering(
                 &relay,
                 Arc::clone(&records),
                 Arc::clone(&synced),
                 label.clone(),
                 Arc::clone(&emit),
                 Arc::clone(&tell),
+                Arc::clone(&recovery),
             )
         }));
     }
@@ -319,6 +350,7 @@ impl Sessions {
     pub fn stop(&self) -> bool {
         let _stopping = self.stopping.lock().unwrap_or_else(PoisonError::into_inner);
         self.watch.forget();
+        *self.cache.lock().unwrap_or_else(PoisonError::into_inner) = None;
         let following = {
             let mut state = self.state();
             state.start = None;
@@ -390,14 +422,52 @@ impl Sessions {
     /// The platform reports the network the phone is on: a move onto a
     /// network from another, or from none, connects again.
     pub fn network(&self, network: Network) {
-        if self.network.moved(network) {
+        let (moved, event) = self.network.report(network);
+        if event != Recorded::NetworkRepeated {
+            self.record(event);
+        }
+        if event == Recorded::NetworkProperties {
+            if let Some(following) = self.following() {
+                following.foreground();
+            }
+        }
+        if moved {
             self.network_changed();
         }
     }
 
-    /// The app went into the background: its connections close after
-    /// [`Sessions::closing_after`] unless it comes back first.
+    /// Deletes the journal once account writers have stopped.
+    pub fn clear_record(&self) -> bool {
+        let mut slot = self.journal.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot
+            .as_ref()
+            .is_some_and(|journal| journal.clear().is_err())
+        {
+            return false;
+        }
+        *slot = None;
+        true
+    }
+
+    /// Keeps diagnostics in the platform's private no-backup folder.
+    pub fn record_in(&self, folder: &Path) {
+        *self.journal.lock().unwrap_or_else(PoisonError::into_inner) = Some(Journal::new(folder));
+    }
+
+    fn record(&self, event: Recorded) {
+        if let Some(journal) = self
+            .journal
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            journal.record(event);
+        }
+    }
+
+    /// Closes connections after the background interval unless resumed.
     pub fn background(&self) {
+        self.record(Recorded::Background);
         let moved = {
             let mut state = self.state();
             state.moved += 1;
@@ -415,6 +485,11 @@ impl Sessions {
     fn close_later(&self, moved: u64) {
         let shared = Arc::clone(&self.state);
         let after = self.close_after;
+        let journal = self
+            .journal
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         std::thread::spawn(move || {
             std::thread::sleep(after);
             let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
@@ -422,6 +497,9 @@ impl Sessions {
                 return;
             }
             if let Some(following) = state.following.take() {
+                if let Some(journal) = journal {
+                    journal.record(Recorded::BackgroundClosed);
+                }
                 // Read while it still follows, since a machine let go of
                 // has no sessions open.
                 state.kept = Some(following.list());
@@ -435,6 +513,7 @@ impl Sessions {
     /// closed in the background, on a thread of its own since it reads the
     /// disk. The list stays as it stood until it has started.
     pub fn foreground(&self) {
+        self.record(Recorded::Foreground);
         if let Some(following) = self.following() {
             following.foreground();
         }
@@ -471,8 +550,35 @@ impl NetworkWatch {
     /// this same one before. With nothing known before, a report says only
     /// where the phone is.
     pub fn moved(&self, network: Network) -> bool {
+        self.report(network).0
+    }
+
+    fn report(&self, network: Network) -> (bool, Recorded) {
         let last = self.last().replace(network);
-        matches!(network, Network::Online { .. }) && last.is_some_and(|last| last != network)
+        let moved = match (last, network) {
+            (Some(Network::Offline), Network::Online { .. }) => true,
+            (
+                Some(Network::Online {
+                    identity: before, ..
+                }),
+                Network::Online {
+                    identity: after, ..
+                },
+            ) => before != after,
+            _ => false,
+        };
+        let event = if last == Some(network) {
+            Recorded::NetworkRepeated
+        } else if moved {
+            Recorded::NetworkChanged
+        } else if matches!(network, Network::Offline) {
+            Recorded::NetworkOffline
+        } else if last.is_some_and(|last| last != network) {
+            Recorded::NetworkProperties
+        } else {
+            Recorded::NetworkRepeated
+        };
+        (moved, event)
     }
 }
 
@@ -786,7 +892,11 @@ mod tests {
         };
         assert!(!watch.moved(wifi), "the first report says where it is");
         assert!(!watch.moved(wifi));
-        assert!(watch.moved(cell));
+        assert!(
+            !watch.moved(cell),
+            "metering alone does not move the socket"
+        );
+        assert!(!watch.moved(cell), "a repeated report does not renew");
         assert!(!watch.moved(Network::Offline));
         assert!(watch.moved(cell));
     }
@@ -815,7 +925,7 @@ mod tests {
         };
         let cell = Network::Online {
             metered: true,
-            identity: 0,
+            identity: 1,
         };
         let watch = NetworkWatch::default();
         watch.starts_on(wifi);
@@ -999,11 +1109,11 @@ mod tests {
                 self.refreshed.fetch_add(1, Ordering::SeqCst);
                 false
             }
-            fn read(&self) -> Synced {
+            fn read(&self) -> Option<Synced> {
                 if self.slow.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(100));
                 }
-                synced()
+                Some(synced())
             }
         }
 
@@ -1073,6 +1183,56 @@ mod tests {
         }
 
         #[test]
+        fn returning_after_background_close_requires_a_live_follow_for_calls() {
+            let sessions = Sessions::closing_after(Duration::from_millis(1));
+            let starts = AtomicUsize::new(0);
+            let (started, opened) = std::sync::mpsc::channel();
+            let (release, wait) = std::sync::mpsc::channel();
+            let wait = Arc::new(Mutex::new(wait));
+            sessions.follow_account(
+                move |changed| {
+                    let relay = FakeRelay::new();
+                    *relay.changed.lock().unwrap() = Some(changed);
+                    if starts.fetch_add(1, Ordering::SeqCst) == 0 {
+                        relay
+                            .far
+                            .lock()
+                            .unwrap()
+                            .insert("studio".into(), serving(&["a"]));
+                    } else {
+                        let (started, wait) = (started.clone(), Arc::clone(&wait));
+                        relay.far.lock().unwrap().insert(
+                            "studio".into(),
+                            Box::new(move || {
+                                let _ = started.send(());
+                                let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(30));
+                                Err("first retry failed".into())
+                            }),
+                        );
+                    }
+                    relay.set(vec![machine("studio", "online")]);
+                    relay
+                },
+                Arc::new(NoRecords),
+                "phone".into(),
+                Arc::new(|_| {}),
+            );
+            until("initial live rows", || sessions.list().sessions.len() == 1);
+            sessions.background();
+            until("background connections closed", || {
+                sessions.following().is_none()
+            });
+            sessions.foreground();
+            opened.recv_timeout(Duration::from_secs(30)).unwrap();
+            until("new following installed", || sessions.following().is_some());
+            assert!(!held(&sessions));
+            release.send(()).unwrap();
+            until("the failed retry is reflected", || {
+                sessions.list().sessions.is_empty()
+            });
+        }
+
+        #[test]
         fn coming_back_in_time_keeps_the_connections() {
             let (sessions, relays) = sessions(Duration::from_millis(50));
             sessions.background();
@@ -1091,6 +1251,59 @@ mod tests {
             let (sessions, relays) = sessions(CLOSE_IN_BACKGROUND);
             sessions.network_changed();
             assert_eq!(*relays.lock().unwrap()[0].reconnected.lock().unwrap(), 1);
+        }
+
+        #[test]
+        fn vpn_network_reports_renew_once_and_record_only_fixed_categories() {
+            let scratch = chord_link::scratch::Scratch::new("vpn-reports");
+            let (sessions, relays) = sessions(CLOSE_IN_BACKGROUND);
+            sessions.record_in(scratch.path());
+            let vpn = Network::Online {
+                identity: 906,
+                metered: false,
+            };
+            let metered = Network::Online {
+                identity: 906,
+                metered: true,
+            };
+            let restarted = Network::Online {
+                identity: 907,
+                metered: true,
+            };
+            for network in [vpn, vpn, metered, metered] {
+                sessions.network(network);
+            }
+            assert_eq!(*relays.lock().unwrap()[0].reconnected.lock().unwrap(), 0);
+            sessions.network(restarted);
+            sessions.network(restarted);
+            assert_eq!(*relays.lock().unwrap()[0].reconnected.lock().unwrap(), 1);
+            sessions.network(Network::Offline);
+            sessions.network(Network::Offline);
+            sessions.network(restarted);
+            sessions.network(restarted);
+            assert_eq!(*relays.lock().unwrap()[0].reconnected.lock().unwrap(), 2);
+            sessions.background();
+            sessions.foreground();
+            let log = std::fs::read_to_string(scratch.path().join("relay-events.log")).unwrap();
+            let words: Vec<_> = log
+                .lines()
+                .map(|line| {
+                    let (time, words) = line.split_once(' ').unwrap();
+                    assert!(time.parse::<u128>().is_ok());
+                    words
+                })
+                .collect();
+            assert_eq!(
+                words,
+                [
+                    "network-properties",
+                    "network-changed",
+                    "network-offline",
+                    "network-changed",
+                    "background",
+                    "foreground"
+                ]
+            );
         }
 
         #[test]
@@ -1184,6 +1397,58 @@ mod tests {
             sessions.foreground();
             assert_eq!(relays.lock().unwrap().len(), 1);
             assert_eq!(sessions.list(), List::signed_out());
+        }
+        /// Under a local VPN a move from wifi to the cell keeps the handle and
+        /// changes the metered flag alone. Not renewing is right; not even asking
+        /// the broker leaves the dead connection up.
+        #[test]
+        fn a_metered_change_under_one_identity_at_least_checks_the_connection() {
+            let (sessions, relays) = sessions(CLOSE_IN_BACKGROUND);
+            sessions.network(Network::Online {
+                identity: 906,
+                metered: false,
+            });
+            sessions.network(Network::Online {
+                identity: 906,
+                metered: true,
+            });
+            let relay = relays.lock().unwrap()[0].clone();
+            let (renewed, checked) = (
+                *relay.reconnected.lock().unwrap(),
+                *relay.checked.lock().unwrap(),
+            );
+            assert!(renewed + checked > 0, "neither renewed nor checked");
+        }
+        // Identical capability reports preserve earlier diagnostic events.
+        #[test]
+        fn repeated_network_reports_do_not_push_the_drop_out_of_the_record() {
+            let scratch = chord_link::scratch::Scratch::new("journal-repeats");
+            let (sessions, _relays) = sessions(CLOSE_IN_BACKGROUND);
+            sessions.record_in(scratch.path());
+            sessions.record(Recorded::Dropped);
+            for _ in 0..1200 {
+                sessions.network(Network::Online {
+                    identity: 906,
+                    metered: false,
+                });
+            }
+            let log = std::fs::read_to_string(scratch.path().join("relay-events.log")).unwrap();
+            assert!(
+                log.contains(" dropped\n"),
+                "the drop is gone; {} lines kept",
+                log.lines().count()
+            );
+        }
+        #[test]
+        fn signing_out_clears_the_connection_record() {
+            let scratch = chord_link::scratch::Scratch::new("clear-relay-record");
+            let (sessions, _) = sessions(CLOSE_IN_BACKGROUND);
+            sessions.record_in(scratch.path());
+            sessions.record(Recorded::Dropped);
+            assert!(sessions.clear_record());
+            sessions.record(Recorded::NetworkChanged);
+            assert!(!scratch.path().join("relay-events.log").exists());
+            assert_eq!(CLOSE_IN_BACKGROUND, Duration::from_secs(180));
         }
     }
 }

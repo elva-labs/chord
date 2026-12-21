@@ -274,3 +274,60 @@ test("a presented card stays in the turn that presented it after a later answer"
   await expect(page.getByTestId("media-stack")).toBeVisible();
   await expect(panel).toBeVisible();
 });
+
+test("drops and paste go to the quick chat over the main conversation", async ({ page }) => {
+  await installFakeCore(page, { open: [PROJECT], settings: { ...NO_WORKFLOW, integrated: ["claude-code"] } });
+  await page.goto("/");
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  const main = page.locator("section[data-pane=agent]");
+  const middle = main.getByTestId("composer-input");
+  await expect(middle).toBeFocused();
+  const bubble = page.getByTestId("quick-chats-bubble");
+  const panel = page.getByTestId("quick-chats-window");
+  const input = panel.getByTestId("composer-input");
+  const drag = async (testId: string, type: "over" | "drop") => {
+    await page.getByTestId(testId).evaluate((el, type) => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      (window as unknown as { __fileDrag: (drag: unknown) => void }).__fileDrag({
+        type, x: x + width / 2, y: y + height / 2, paths: ["/home/ada/shot.png", "/home/ada/notes.md"],
+      });
+    }, type);
+  };
+  await drag("quick-chats-bubble", "drop");
+  await bubble.click();
+  await expect(input).toBeFocused();
+  await panel.evaluate(async el => { await Promise.all(el.getAnimations().map(a => a.finished)); });
+  await input.fill("!pwd");
+  await middle.focus();
+  await drag("quick-chats-header", "drop");
+  await expect(middle).toBeFocused();
+  await expect(panel.getByTestId("attachments")).toHaveCount(0);
+  await input.fill("");
+  await middle.focus();
+  await drag("quick-chats-header", "over");
+  const highlight = /inset.*2px|2px.*inset/;
+  await expect(panel.getByTestId("composer")).toHaveCSS("box-shadow", highlight);
+  await expect(main.getByTestId("composer")).not.toHaveCSS("box-shadow", highlight);
+  await drag("quick-chats-header", "drop");
+  await expect(input).toBeFocused();
+  await expect(panel.getByTestId("composer")).not.toHaveCSS("box-shadow", highlight);
+  await expect(panel.getByTestId("attached-file")).toContainText("notes.md");
+  await expect(panel.getByTestId("attachments").locator("img")).toHaveCount(1);
+  await input.evaluate(field => {
+    const data = new DataTransfer();
+    data.items.add(new File(["image"], "paste.png", { type: "image/png" }));
+    data.items.add(new File(["text"], "paste.md", { type: "text/plain" }));
+    data.setData("text/uri-list", "file:///home/ada/paste.md");
+    field.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  });
+  await expect(panel.getByTestId("attachments").locator("img")).toHaveCount(2);
+  await expect(panel.getByTestId("attached-file")).toHaveCount(2);
+  await page.getByTestId("quick-chats-title").click();
+  const search = panel.getByRole("textbox", { name: "Search chats" });
+  await expect(search).toBeFocused();
+  await drag("quick-chats-header", "drop");
+  await expect(search).toBeFocused();
+  await expect(main.getByTestId("attachments")).toHaveCount(0);
+  await expect(main.getByTestId("attached-file")).toHaveCount(0);
+});

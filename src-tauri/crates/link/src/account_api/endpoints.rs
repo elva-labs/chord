@@ -3,13 +3,13 @@
 use super::{check_kind, check_record_id, record_path, ApiClient, Call, Error};
 use crate::account_crypto::wire::{
     Account, AccountKeys, AccountSettings, AnswerPairing, AnswerPhonePairing, Asset, AssetList,
-    BeginAsset, BeginSegment, Changes, CommitResult, CreateKeys, DeclinePairing, Device,
-    DeviceList, DeviceTicket, Download, EvictResult, EvictTranscripts, FinishPairing, HistoryList,
-    Id, JoinPhonePairing, OpenPhonePairing, Pairing, PairingList, PhonePairing, PhonePairingOffer,
-    PhonePairingSecret, PhonePairingStatus, PutRecord, Record, RecordPage, RegisterDevice,
-    RelayConfig, RemovalPage, RemoveDevice, RequestDeviceTicket, RevealPhonePairing, RotateKeys,
-    SealedAccountKey, SignOutEverywhere, StartPairing, Transcript, TranscriptPage, UpdateDevice,
-    Upload, WriteResult,
+    BeginAsset, BeginSegment, Changes, CommitResult, CreateKeys, CreateNotification,
+    DeclinePairing, Device, DeviceList, DeviceTicket, Download, EvictResult, EvictTranscripts,
+    FinishPairing, HistoryList, Id, JoinPhonePairing, Notification, OpenPhonePairing, Pairing,
+    PairingList, PhonePairing, PhonePairingOffer, PhonePairingSecret, PhonePairingStatus,
+    PutRecord, Record, RecordPage, RegisterDevice, RelayConfig, RemovalPage, RemoveDevice,
+    RequestDeviceTicket, RevealPhonePairing, RotateKeys, SealedAccountKey, SignOutEverywhere,
+    StartPairing, Transcript, TranscriptPage, UpdateDevice, Upload, WriteResult,
 };
 use crate::account_signin::http::Method;
 
@@ -444,5 +444,23 @@ impl ApiClient<'_> {
                 .anonymous()
                 .json(request)?,
         )
+    }
+}
+
+impl ApiClient<'_> {
+    pub fn create_notification(&self, event: &CreateNotification) -> Result<Notification, Error> {
+        self.call(Call::change(Method::Post, "notifications".into()).json(event)?)
+    }
+    pub fn notification_seen(&self, id: &Id) -> Result<(), Error> {
+        self.call_empty(Call::change(
+            Method::Post,
+            format!("notifications/{id}/seen"),
+        ))
+    }
+    pub fn resolve_notification(&self, id: &Id) -> Result<(), Error> {
+        self.call_empty(Call::change(
+            Method::Post,
+            format!("notifications/{id}/resolve"),
+        ))
     }
 }

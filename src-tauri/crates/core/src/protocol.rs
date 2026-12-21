@@ -19,7 +19,8 @@ use crate::Core;
 
 pub use chord_link::protocol::{
     agreed, can, output_bytes, pick, refusal, refused, unknown_method, Behind, Message, Request,
-    HISTORY_BY_ACCOUNT, NO_SUCH_METHOD, PHONE_METHODS, PROTOCOL, PROTOCOL_OLDEST, PTY_OUTPUT,
+    HISTORY_BY_ACCOUNT, HISTORY_PARTS, NO_SUCH_METHOD, PHONE_METHODS, PROTOCOL, PROTOCOL_OLDEST,
+    PTY_OUTPUT,
 };
 
 /// How long a terminal hung up on by `sessions_stop_all` has to go before
@@ -43,6 +44,9 @@ pub const RELEASES: &[(&str, u32)] = &[
     ("1.0.0-beta.28", 1),
     ("1.0.0-beta.29", 1),
     ("1.0.0-beta.30", 1),
+    ("1.0.0-beta.31", 1),
+    ("1.0.0-beta.32", 1),
+    ("1.0.0-beta.33", 1),
 ];
 
 /// The last release from before protocol numbers, which knows no `hello`.
@@ -70,7 +74,7 @@ fn hello(core: &Core, params: Value) -> Result<Value, String> {
             "protocol": protocol,
             "version": version,
             "resumed": false,
-            "can": [HISTORY_BY_ACCOUNT, chord_link::protocol::PHONE_COMPOSER],
+            "can": [HISTORY_BY_ACCOUNT, HISTORY_PARTS, chord_link::protocol::PHONE_COMPOSER, chord_link::protocol::NOTIFICATIONS],
             "composerHarnesses": core.harnesses().iter().map(|h| json!({
                 "id": h.id, "modes": h.modes, "readsOnly": h.reads_only,
                 "compact": h.caps.compacts_when_asked,
@@ -301,6 +305,8 @@ struct IntegratedHistoryParams {
     /// The images are sent apart, each with a ref `history_images` takes.
     #[serde(default)]
     images_apart: bool,
+    #[serde(default)]
+    part: Option<crate::history_part::Read>,
 }
 
 #[derive(Deserialize)]
@@ -807,6 +813,18 @@ struct TokenParams {
 }
 
 #[derive(Deserialize)]
+struct SeenParams {
+    token: String,
+    turn: Option<u64>,
+    #[serde(default)]
+    requests: Vec<String>,
+}
+#[derive(Deserialize)]
+struct OpenParams {
+    token: String,
+    open: bool,
+}
+#[derive(Deserialize)]
 struct ReadParams {
     token: String,
     /// When the last turn the reader saw was, in milliseconds.
@@ -1103,6 +1121,12 @@ fn run(
     params: Value,
     make_output: impl FnOnce(&str) -> Output,
 ) -> Result<Value, String> {
+    #[cfg(test)]
+    if method == "relay_test_history" {
+        let mut answer: Value =
+            serde_json::from_str(&chord_link::relay::fake_broker::large_history()).unwrap();
+        return Ok(answer["result"].take());
+    }
     match method {
         "hello" => hello(core, params),
         "ping" => Ok(json!({ "version": env!("CARGO_PKG_VERSION") })),
@@ -1336,19 +1360,23 @@ fn run(
         "integrated_history" => {
             let p: IntegratedHistoryParams = parse(params)?;
             let config_dir = history_dir(core, &p.agent, p.config_dir, p.account.as_deref())?;
-            let read = if p.images_apart {
+            let read = if p.images_apart || p.part.is_some() {
                 Core::integrated_history_apart
             } else {
                 Core::integrated_history
             };
-            value(read(
+            let history = read(
                 core,
                 &p.agent,
                 &p.project,
                 p.cwd.as_deref(),
                 &p.session,
                 config_dir.as_deref(),
-            )?)
+            )?;
+            match (history, p.part) {
+                (Some(history), Some(part)) => crate::history_part::read(history, part),
+                (history, _) => value(history),
+            }
         }
         "history_images" => {
             let p: HistoryImagesParams = parse(params)?;
@@ -1457,6 +1485,16 @@ fn run(
         "sessions_held_unread" => {
             let p: TokenParams = parse(params)?;
             core.sessions_held_unread(&p.token)?;
+            Ok(Value::Null)
+        }
+        "sessions_held_seen" => {
+            let p: SeenParams = parse(params)?;
+            core.sessions_held_seen(&p.token, p.turn, &p.requests)?;
+            Ok(Value::Null)
+        }
+        "sessions_held_open" => {
+            let p: OpenParams = parse(params)?;
+            core.sessions_held_open(&p.token, p.open)?;
             Ok(Value::Null)
         }
         "sessions_held_read" => {
@@ -1801,6 +1839,7 @@ fn run(
             let p: RunWaiveParams = parse(params)?;
             value(core.run_waive(&p.token, p.gate, &p.reason, &p.seen)?)
         }
+        "usage_tokens" => value(core.usage_tokens()?),
         "usage_log" => {
             let p: UsageLogParams = parse(params)?;
             let transcript = p.transcript.as_ref().map(|of| crate::api::UsageTranscript {
@@ -2490,6 +2529,32 @@ mod tests {
         // Counted: everything but the images' bytes, a few KB at most.
         let apart_bytes = apart.to_string().len();
         assert!(apart_bytes < 4 * 1024, "{apart_bytes} bytes");
+        assert!(whole.get("part").is_none());
+        let mut part_params = params.clone();
+        part_params["part"] = json!({});
+        let part = dispatch(
+            &core(),
+            "integrated_history",
+            part_params.clone(),
+            no_output,
+        )
+        .unwrap();
+        assert_eq!(part["items"], apart["items"]);
+        assert_eq!(part["part"]["missing"], false);
+        let last = part["part"]["ids"].as_array().unwrap().last().unwrap();
+        part_params["part"] = json!({"after":last});
+        let delta = dispatch(
+            &core(),
+            "integrated_history",
+            part_params.clone(),
+            no_output,
+        )
+        .unwrap();
+        assert_eq!(delta["items"], json!([]));
+        part_params["part"] = json!({"before":"forgotten"});
+        let reset = dispatch(&core(), "integrated_history", part_params, no_output).unwrap();
+        assert_eq!(reset["part"]["missing"], true);
+        assert_eq!(reset["items"], part["items"]);
         let messages: Vec<&Value> = apart["items"]
             .as_array()
             .unwrap()
@@ -2779,6 +2844,7 @@ mod tests {
         assert_eq!(answer["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(answer["resumed"], false);
         assert!(can(&answer, HISTORY_BY_ACCOUNT));
+        assert!(can(&answer, HISTORY_PARTS));
         assert!(can(&answer, chord_link::protocol::PHONE_COMPOSER));
 
         let newer = json!({"client": "c", "label": "laptop", "protocol": [PROTOCOL, PROTOCOL + 5]});

@@ -71,11 +71,15 @@ pub fn start(
     };
     let status = Arc::new(Status::default());
     served.host_over_relay(&machine, Arc::clone(&status));
+    let mut account =
+        crate::remote_signin::NamingAccount::new(client.clone(), crate::home::dir(home));
+    if let Some(host) = &served.core.integrated.notifications {
+        served.core.sessions_held();
+        account.notifications = Some(Arc::downgrade(host));
+        host.worker(client, home);
+    }
     let runner = Runner {
-        account: Arc::new(crate::remote_signin::NamingAccount::new(
-            client,
-            crate::home::dir(home),
-        )),
+        account: Arc::new(account),
         served: Arc::clone(served),
         status,
         removals: removals_path(&crate::home::dir(home)),

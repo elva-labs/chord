@@ -326,14 +326,19 @@ impl Reader {
     /// Opens the records held and says what they hold. Empty before the
     /// first refresh. It makes no network call.
     pub fn read(&self) -> Result<Synced, Error> {
+        self.read_cached().map(Option::unwrap_or_default)
+    }
+
+    /// Reads only an available record cache, distinguishing it from no readable file.
+    pub fn read_cached(&self) -> Result<Option<Synced>, Error> {
         let record = keys::held(&self.client)?;
         Ok(
             match (self.kept(record.id()), record.epoch_keys(), record.key()) {
                 (Some(kept), Some(keys), Some(key)) => {
                     let ids = Ids::with_account_key(keys, key, record.id());
-                    opened(&kept, keys, ids.as_ref())
+                    Some(opened(&kept, keys, ids.as_ref()))
                 }
-                _ => Synced::default(),
+                _ => None,
             },
         )
     }
@@ -723,3 +728,23 @@ fn project(identity: ProjectIdentity, group: Group) -> Project {
 #[cfg(test)]
 #[path = "account_records/tests.rs"]
 pub(crate) mod tests;
+
+/// Opens a host's project listing with the same identity checks and merge
+/// rules as a follower. No record or opened field is cached here.
+pub fn listed_projects(
+    account: Id,
+    keys: &EpochKeys,
+    ids: &Ids,
+    records: Vec<Record>,
+) -> Vec<Project> {
+    let mut listing = Kept {
+        format: FORMAT,
+        account,
+        feed: 0,
+        records: BTreeMap::new(),
+    };
+    for record in records.into_iter().filter(|r| r.kind == PROJECT) {
+        listing.take(record);
+    }
+    opened(&listing, keys, Some(ids)).projects
+}

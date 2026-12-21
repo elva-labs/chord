@@ -14,6 +14,16 @@ follow the children, or use search to find one directly. The
 [sessions list reference](reference/phone.md#sessions-started-by-sessions)
 explains attention requests, filters and nested folds.
 
+A conversation opens on its last turns and reads earlier messages as you
+scroll up. The phone keeps previously read text sealed and available offline.
+The list and conversation stay quiet through short interruptions. The
+[connection reference](reference/phone.md#connection-recovery) describes
+the 12 seconds allowed for reconnection. The [conversation reference](reference/phone.md#catching-up-an-open-conversation)
+explains recovery, storage bounds and older desktops. The last listed
+sessions stay in the list while the computer is away. The
+[last listed sessions reference](reference/phone.md#last-listed-sessions)
+explains how that list is restored and cleared.
+
 ## Account settings
 
 Settings shows the account, its computers and this phone's registration.
@@ -23,3 +33,6 @@ desktop. Text size follows Android's font size setting.
 
 The [account settings reference](reference/phone.md#account-settings)
 explains device names, appearance and signing out.
+
+[Host notifications](reference/phone.md#host-notifications) explains
+which waits the machine records and what it shares with the account.

@@ -15,8 +15,10 @@
 //! the machine can be asked over it.
 //!
 //! Every call the page makes names its session. The followed one takes
-//! every method. One the page followed before takes a message and the
-//! start a message needs, so a message still goes to the session it was
+//! every method. One admitted by a prior follow, restored words or the
+//! phone’s list takes a message and the start it needs, with snapshot and
+//! history reads to check delivery.
+//! A message still goes to the session it was
 //! written to once the page has left it. Any other is refused.
 //!
 //! While the phone starts a session again, the events of runs it does not
@@ -142,6 +144,11 @@ impl Watch {
         *self.emit.lock().unwrap_or_else(PoisonError::into_inner) = Some(emit);
     }
 
+    /// Admits delivery checks for a session restored from sealed outgoing words.
+    pub fn remember(&self, machine: &str, token: &str) {
+        self.state().opened.insert(key(machine, token));
+    }
+
     /// Follows `token` of `machine`, whose row names `run`. Answers the
     /// number of the last item, after which its items come.
     pub fn follow(&self, machine: &str, token: &str, run: Option<String>) -> u64 {
@@ -194,8 +201,8 @@ impl Watch {
             .filter(|followed| followed.is(machine, token))
     }
 
-    /// The session `token` of `machine`, followed now or before, to write
-    /// to. `row` is its row's run.
+    /// The session `token` of `machine`, followed or admitted for delivery,
+    /// to write to. `row` is its row's run.
     pub fn writing(&self, machine: &str, token: &str, row: Option<&str>) -> Option<Followed> {
         let state = self.state();
         if let Some(followed) = &state.followed {
@@ -571,6 +578,39 @@ mod tests {
             })
         );
         assert!(watch.since(from).unwrap().is_empty());
+        let written = watch.writing("studio", "t-1", None).unwrap();
+        assert_eq!(written.run.as_deref(), Some("int-3"));
+        assert_eq!(watch.writing("lab", "t-1", None), None, "never followed");
+    }
+
+    #[test]
+    fn background_delivery_preserves_visible_events_and_answer_capability() {
+        let watch = Watch::default();
+        watch.follow("studio", "t-1", None);
+        assert!(watch.resuming("studio", "t-1"));
+        let from = watch.follow("lab", "t-2", Some("int-3".into()));
+        watch.heard("studio", event("int-3", "the other machine's"));
+        watch.resumed("studio", "t-1", Some("int-3"));
+        assert_eq!(
+            watch.followed(),
+            Some(Followed {
+                machine: "lab".into(),
+                token: "t-2".into(),
+                run: Some("int-3".into()),
+            })
+        );
+        watch.heard("lab", event("int-3", "still visible"));
+        assert_eq!(texts(&watch.since(from).unwrap()), ["still visible"]);
+        assert_eq!(watch.followed().unwrap().run.as_deref(), Some("int-3"));
+        let answer = crate::conversation::shape(
+            "integrated_answer",
+            &serde_json::json!({"run":"int-3", "request":"ask-1", "choice":"yes"}),
+            &watch.followed().unwrap(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(answer["id"], "int-3");
+        assert_eq!(answer["request"], "ask-1");
         let written = watch.writing("studio", "t-1", None).unwrap();
         assert_eq!(written.run.as_deref(), Some("int-3"));
         assert_eq!(watch.writing("lab", "t-1", None), None, "never followed");

@@ -17,3 +17,14 @@ pub const DIR: &str = ".chord";
 pub fn dir(home: &Path) -> PathBuf {
     crate::migrate::unmoved(home).unwrap_or_else(|| home.join(DIR))
 }
+
+/// The per-account sync folder, also readable by a host without a sync engine.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+pub(crate) fn account_folder(home: &Path, account: &crate::account_crypto::wire::Id) -> PathBuf {
+    let hex: String = account
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    dir(home).join("account").join(hex)
+}

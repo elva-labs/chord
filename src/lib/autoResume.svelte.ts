@@ -19,9 +19,11 @@
  * one that finished, one that failed otherwise, a week's limit and a
  * session waiting on an answer are left as they are. What is waited for is
  * held in the window alone, so quitting the app ends it, and so does the
- * run ending or a turn beginning. Turning the choice off on the composer,
- * or moving the conversation to an account with no session window, ends
- * it for good: turned on again there, only a turn the limit cuts short
+ * run ending, user input taken into a turn or the agent doing work.
+ * A command or compaction the user asks for ends the wait too.
+ * Turning the choice off on the composer or moving the conversation to
+ * an account with no session window ends the wait for good. Once the
+ * choice is on again, only a turn the limit cuts short
  * after that is waited for. The notice the conversation shows under the
  * turn the limit cut short is the other way to choose: continuing from it
  * turns the conversation's choice on and waits for that turn, and
@@ -63,8 +65,7 @@ import { switches } from "$lib/switches.svelte";
 export interface Stopped {
   /** When the window starts over, in milliseconds. */
   resetsAt: number;
-  /** The usage is being read, or the run started again, right now. */
-  going: boolean;
+  phase: "waiting" | "reading" | "starting";
   /** When the unbroken run of tries to read the usage since the reset
       began, and when its latest was made, in milliseconds. */
   tries?: { first: number; latest: number };
@@ -97,10 +98,10 @@ export const autoResume = $state({
   next: false,
   /** Each conversation's own choice, by row key, once it has one. */
   rows: {} as Record<string, boolean>,
-  /** The turns the limit cut short that nothing has followed, by row key. */
+  /** The turns the limit cut short that still await work, by row key. */
   stopped: {} as Record<string, Stopped>,
   /** When the session window resets, in milliseconds, for each row whose
-      last turn it cut short, waited for or not, until a turn begins. */
+      turn it cut short, waited for or not, until work continues. */
   limited: {} as Record<string, number>,
 });
 
@@ -274,7 +275,7 @@ export function limitEnded(key: string, window: string | null, resetsAt: number 
     forget(key);
     return;
   }
-  autoResume.stopped[key] = { resetsAt: resetsAt * 1000, going: false };
+  autoResume.stopped[key] = { resetsAt: resetsAt * 1000, phase: "waiting" };
   watch();
 }
 
@@ -287,15 +288,23 @@ export function continueAfterLimit(key: string): boolean {
   const session = byKey(key);
   if (at === undefined || session === null || !offered(session) || followed(session) !== null) return false;
   chooseHere(key, true);
-  autoResume.stopped[key] = { resetsAt: at, going: false };
+  autoResume.stopped[key] = { resetsAt: at, phase: "waiting" };
   watch();
   look();
   return true;
 }
 
-/** A turn began in the row's run, or ended some other way: nothing waits. */
-export function turnMoved(key: string, began: boolean) {
+/** User activity or work by the agent ends the wait and clears the
+    notice. An empty automatic turn keeps both, including the notice
+    when the choice is off. Its start invalidates a pending usage read.
+    A restart already underway keeps its wait until it finishes. */
+export function turnMoved(key: string, began: boolean, automatic = false) {
   if (!began) tried.delete(key);
+  const stopped = autoResume.stopped[key];
+  if (automatic) {
+    if (began && stopped?.phase === "reading") autoResume.stopped[key] = { ...stopped, phase: "waiting" };
+    return;
+  }
   delete autoResume.limited[key];
   forget(key);
 }
@@ -330,7 +339,7 @@ function whyUnread(session: Session): string {
 
 async function goOn(session: Session, stopped: Stopped, now: number) {
   const key = session.key;
-  stopped.going = true;
+  stopped.phase = "reading";
   const before = stopped.tries;
   const first = before === undefined || now - before.latest >= PAUSED_AFTER ? now : before.first;
   stopped.tries = { first, latest: now };
@@ -351,12 +360,12 @@ async function goOn(session: Session, stopped: Stopped, now: number) {
   const row = byKey(key);
   // The wait was ended, or the choice turned off, while the usage was read.
   if (row === null || autoResume.stopped[key] !== stopped || resumesAt(row) === null) {
-    stopped.going = false;
+    stopped.phase = "waiting";
     return;
   }
   const stands = standing(row, stopped, now);
   if (stands === "unread") {
-    stopped.going = false;
+    stopped.phase = "waiting";
     if (now - first >= GIVE_UP_AFTER) {
       forget(key);
       hands?.say(key, `Did not go on by itself: the usage could not be read after the limit reset.${whyUnread(row)}`, true);
@@ -366,7 +375,7 @@ async function goOn(session: Session, stopped: Stopped, now: number) {
   if (typeof stands === "number") {
     stopped.resetsAt = stands;
     delete stopped.tries;
-    stopped.going = false;
+    stopped.phase = "waiting";
     return;
   }
   if (stands !== "open") {
@@ -374,12 +383,15 @@ async function goOn(session: Session, stopped: Stopped, now: number) {
     if (stands === "shut") hands?.say(key, "Did not go on by itself: the usage limit still holds.", true);
     return;
   }
+  stopped.phase = "starting";
   const went = (await hands?.goOn(key, stopped.resetsAt)) ?? false;
-  if (autoResume.stopped[key] === stopped) forget(key);
+  if (autoResume.stopped[key] !== stopped) return;
+  forget(key);
   if (!went) {
     hands?.say(key, switches.notes ? NOT_FROM_NOTES : NOT_AT_REST, true);
     return;
   }
+  delete autoResume.limited[key];
   // The run is up to be sent the line. It is the user's where they
   // turned the choice off or wrote to it meanwhile: nothing more is sent.
   const up = byKey(key);
@@ -399,7 +411,7 @@ export function look(now = Date.now()): Promise<void> {
       forget(key);
       continue;
     }
-    if (stopped.going) continue;
+    if (stopped.phase !== "waiting") continue;
     if (!isOn(session)) {
       forget(key);
       continue;

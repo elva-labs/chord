@@ -133,6 +133,12 @@ fields within known entries survive updates. Older versions preserve the table
 as an unknown top-level value. Recovery cache fields are preserved but unused.
 Legacy records fill missing entries and cannot undo a stored removal.
 
+Older versions preserve the optional desktop snapshot as an unknown
+top-level key in the session store. They read their usual window copies
+of the rows, marks and models, ignoring extra fields and trailing model
+values. A different run that rewrites the rows without a timestamp
+identifies a return from one of those versions.
+
 [The databases](#the-databases) have rules of their own.
 A version that reads past what it does not know, as the account sync
 reads the account's changes past kinds of record it does not know, notes

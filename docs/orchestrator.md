@@ -140,10 +140,17 @@ read from their start. What the agent wrote, about a limit or an error or
 anything else, is never taken for one. The tool server counts those
 seconds from before the window heard of the call, and the call carries a
 time a moment before the tool server stops reading; the core leaves no
-answer past it. A stop a wait answers with counts as
-told only once the answer is left where the call reads it, so one that
-comes too late for the call is still untold, and the next wait answers
-with it. The window answers that nothing happened two seconds early, or
+answer past it. The tool server reports whether it read the answer to
+a wait or listing. A stop, a change to the team or the outcome of an
+earlier call counts as told when the answer is read. An unread answer
+leaves the news for the next wait, listing, note or wake.
+
+When no receipt arrives, Chord counts a successful local write as read
+300 milliseconds after the deadline, when the reader stops polling.
+For a remote call, Chord makes the news available again ten minutes
+after the deadline, when the hub can no longer replay the receipt.
+
+The window answers that nothing happened two seconds early, or
 halfway through a wait of four seconds or less, so that answer is in time
 as well. A stop is told once: the wait that
 answers with it, a listing that shows it, a note and a wake each count, so
@@ -1061,14 +1068,19 @@ still coming up by then is answered the same way, as under way.
 Once the call is done, how it went is the caller's to hear, once: what
 the call would have answered, after a few words that name it, such as
 `Your start of "Fix the cache" in /work/api went ahead:`, or `did not go
-ahead:` where it was refused. The next `wait`
-answers with it before anything else, and holds for it though no session
-the caller started is running; a `sessions` listing says it, or that it
-still waits on the user; the note on the user's next message carries it;
-and an idle caller is woken with it, as for a session that came to rest.
-Each counts as telling, as they do for a stop. A call the agent gave up on
-before its answer, as when the user interrupted the agent, goes the same
-way, and so does one the tool server gave up on: it tells the window, and
+ahead:` where it was refused. The next `wait` reports it first, even
+when the caller names a session. Naming a session limits which stops
+the wait reports. Changes to the caller's team also reach a named wait.
+A wait without a session named holds for a pending call even with no
+session running. A `sessions` listing says how it went or that it still
+waits on the user. The note on the user's next message carries it, and
+an idle caller is woken with it, as for a session that came to rest.
+While an answer carrying the notice is on its way, other answers leave it
+out. The notice stays available for another call if the answer fails or
+comes too late.
+
+A call the agent gave up on before its answer, as when the user interrupted
+the agent, goes the same way, and so does one the tool server gave up on: it tells the window, and
 says to the agent that the call may still go ahead and that `wait` will
 tell.
 

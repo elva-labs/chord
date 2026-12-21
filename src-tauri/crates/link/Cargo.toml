@@ -1,6 +1,6 @@
 [package]
 name = "chord-link"
-version = "1.0.0-beta.30"
+version = "1.0.0-beta.33"
 license = "MIT"
 description = "Chord link: the account, its keys and devices, and the relay between its machines, with nothing of the desktop"
 edition = "2021"
@@ -11,7 +11,7 @@ name = "chord_link"
 # The test fakes of the account's API and the relay's broker, and scratch
 # folders, for the tests of this crate and of the crates built on it.
 [features]
-test-support = ["dep:bytes", "dep:tungstenite", "dep:uuid"]
+test-support = ["dep:bytes", "dep:tungstenite", "dep:uuid", "dep:socket2"]
 
 # Nothing here may need the desktop: no git, ptys, file watching or SQLite.
 # The CI job that builds this crate for Android and iOS holds it to that.
@@ -21,7 +21,7 @@ serde_json = "1"
 base64 = "0.23"
 url = "2.5.8"
 # The account's cryptography, in the crates the account design names.
-chord-account-wire = { git = "https://github.com/elva-labs/chord-account", tag = "wire-v0.4.0" }
+chord-account-wire = { git = "https://github.com/elva-labs/chord-account", tag = "wire-v0.5.0" }
 hkdf = "0.13.0"
 hmac = "0.13.0"
 sha2 = "0.11.3"
@@ -45,6 +45,7 @@ subtle = "2.6.1"
 # The MQTT broker the relay's connection is tested against: MQTT's packets
 # from the client crate's own codec, over TCP and over WebSockets.
 bytes = { version = "1.12.2", optional = true }
+socket2 = { version = "0.6.5", optional = true }
 # The names of scratch folders.
 uuid = { version = "1", features = ["v4"], optional = true }
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"], optional = true }
@@ -64,6 +65,7 @@ ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-pro
 # The relay's MQTT 5 client, on rustls with ring and no OpenSSL, over TLS
 # with ALPN or over WebSockets; its TLS is this crate's own configuration,
 # checked against the operating system's trust store.
+tokio = { version = "1.54.1", default-features = false, features = ["io-util", "net"] }
 rumqttc = { package = "rumqttc-v5-next", version = "0.34.0", default-features = false, features = ["use-rustls-ring", "websocket"] }
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = "0.7.1"

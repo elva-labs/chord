@@ -14,6 +14,9 @@ pub struct Failure {
     /// The machine may have acted but its reply never arrived.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unsure: bool,
+    /// The peer answered with a refusal.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub refused: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub completed: bool,
 }
@@ -23,7 +26,15 @@ impl Failure {
         Self {
             message: message.into(),
             unsure: false,
+            refused: false,
             completed: false,
+        }
+    }
+
+    pub fn refusal(message: String) -> Self {
+        Self {
+            refused: true,
+            ..Self::new(message)
         }
     }
 

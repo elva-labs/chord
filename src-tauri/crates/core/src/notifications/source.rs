@@ -1,0 +1,344 @@
+//! Only a run launched here can introduce a wait. Window rows supply
+//! names and conversation bindings, never the decision to notify.
+use super::*;
+use crate::integrated::{Event, MessageSender, MessageState};
+use crate::sessions_held::HeldRow;
+enum Author {
+    User,
+    Session(String),
+}
+
+pub(super) struct Run {
+    session: Session,
+    conversation: Option<String>,
+    terminal: bool,
+    user: bool,
+    messages: HashMap<String, Author>,
+    owner: Option<String>,
+    terminal_request: Option<String>,
+}
+
+impl Run {
+    /// A queued message can be withdrawn or dropped. Its author only
+    /// matters when the harness actually takes it.
+    fn taken(&mut self, message: &str) {
+        match self.messages.remove(message) {
+            Some(Author::User) => self.user = true,
+            Some(Author::Session(token)) => self.owner = Some(token),
+            None => (),
+        }
+    }
+
+    fn destination(&self) -> Session {
+        let mut session = self.session.clone();
+        if self.owner.is_some() {
+            session.starter.clone_from(&self.owner);
+        }
+        session
+    }
+}
+
+impl Host {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start(
+        &self,
+        id: &str,
+        token: &str,
+        project: &str,
+        title: Option<&str>,
+        starter: Option<&str>,
+        conversation: Option<&str>,
+        terminal: bool,
+    ) {
+        if token.is_empty()
+            || !matches!(
+                crate::remote_path::route(project),
+                crate::remote_path::Route::Local(_)
+            )
+        {
+            return;
+        }
+        let mut runs = self.runs.lock().unwrap();
+        let starter = starter.map(|parent| {
+            runs.values()
+                .find(|r| r.conversation.as_deref() == Some(parent))
+                .map(|r| r.session.token.clone())
+                .unwrap_or_else(|| parent.to_string())
+        });
+        let session = Session {
+            token: token.into(),
+            project: project.into(),
+            title: title.unwrap_or_default().into(),
+            starter,
+        };
+        runs.insert(
+            id.into(),
+            Run {
+                session,
+                conversation: conversation.map(str::to_owned),
+                terminal,
+                user: false,
+                messages: HashMap::new(),
+                owner: None,
+                terminal_request: None,
+            },
+        );
+    }
+
+    pub(crate) fn names(&self, rows: &[HeldRow]) {
+        let mut runs = self.runs.lock().unwrap();
+        for row in rows {
+            for run in runs
+                .values_mut()
+                .filter(|r| r.session.token == row.token && r.session.project == row.project)
+            {
+                run.session.title = row.title.clone().unwrap_or_default();
+                if row.conversation.is_some() {
+                    run.conversation.clone_from(&row.conversation);
+                }
+                if row.starter.is_some() {
+                    run.session.starter.clone_from(&row.starter);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn integrated(&self, id: &str, event: &Event) -> Result<()> {
+        let mut runs = self.runs.lock().unwrap();
+        let Some(run) = runs.get_mut(id) else {
+            return Ok(());
+        };
+        let token = &run.session.token;
+        match event {
+            Event::Ready { session_id, .. } => run.conversation = Some(session_id.clone()),
+            Event::Message {
+                message,
+                sender,
+                state,
+                ..
+            } => match state {
+                MessageState::Sent | MessageState::Queued => {
+                    if let Some(Some(MessageSender::Session { token, .. })) = sender {
+                        run.messages
+                            .insert(message.clone(), Author::Session(token.clone()));
+                    } else if !matches!(sender, Some(Some(_))) {
+                        run.messages.insert(message.clone(), Author::User);
+                    }
+                }
+                MessageState::Taken => run.taken(message),
+                _ => {
+                    run.messages.remove(message);
+                }
+            },
+            Event::TurnStarted { messages } => {
+                self.resolve(token, Some(""))?;
+                for message in messages {
+                    run.taken(message);
+                }
+            }
+            Event::PermissionAsked {
+                request,
+                before_restart: false,
+                ..
+            }
+            | Event::QuestionAsked {
+                request,
+                before_restart: false,
+                ..
+            } if !request.is_empty() => {
+                let kind = if matches!(event, Event::QuestionAsked { .. }) {
+                    if run.session.starter.is_some() || run.owner.is_some() {
+                        return Ok(());
+                    }
+                    NotificationKind::Question
+                } else {
+                    NotificationKind::Permission
+                };
+                let text = crate::wait_words::line(event, None, false, Some(&run.session.project))
+                    .map(|line| line.as_str().to_string());
+                self.wait(Wait {
+                    session: run.destination(),
+                    kind,
+                    request: request.clone(),
+                    text,
+                })?;
+            }
+            Event::Answered { request, .. } | Event::Withdrawn { request } => {
+                if matches!(event, Event::Answered { .. }) {
+                    run.user = true;
+                }
+                self.resolve(token, Some(request))?;
+            }
+            Event::TurnEnded { .. } => self.finish(run)?,
+            Event::Ended { .. } => {
+                self.resolve(token, None)?;
+                runs.remove(id);
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+
+    fn finish(&self, run: &mut Run) -> Result<()> {
+        run.terminal_request = None;
+        let delegated = run.owner.take().is_some() || run.session.starter.is_some();
+        if std::mem::take(&mut run.user) && !delegated {
+            self.wait(Wait {
+                session: run.session.clone(),
+                kind: NotificationKind::Finished,
+                request: String::new(),
+                text: None,
+            })
+        } else {
+            self.resolve(&run.session.token, None)
+        }
+    }
+
+    pub(crate) fn terminal(&self, event: &str, payload: &serde_json::Value) -> Result<()> {
+        let mut runs = self.runs.lock().unwrap();
+        if event == crate::pty::SESSION_ENDED {
+            if let Some(run) = payload["id"].as_str().and_then(|id| runs.remove(id)) {
+                self.resolve(&run.session.token, None)?;
+            }
+            return Ok(());
+        }
+        if event == crate::api::SESSION_IDENTIFIED {
+            if let Some(run) = payload["ptyId"].as_str().and_then(|id| runs.get_mut(id)) {
+                run.conversation = payload["sessionId"].as_str().map(str::to_owned);
+            }
+            return Ok(());
+        }
+        let Some(session) = payload["sessionId"].as_str() else {
+            return Ok(());
+        };
+        let Some(run) = runs
+            .values_mut()
+            .find(|r| r.terminal && r.conversation.as_deref() == Some(session))
+        else {
+            return Ok(());
+        };
+        match payload["kind"].as_str() {
+            Some("prompt") => {
+                self.resolve(&run.session.token, None)?;
+                run.terminal_request = None;
+                run.user = true;
+            }
+            Some("permission") if run.terminal_request.is_none() => {
+                let request = uuid::Uuid::new_v4().to_string();
+                self.wait(Wait {
+                    session: run.session.clone(),
+                    kind: NotificationKind::Permission,
+                    request: request.clone(),
+                    text: None,
+                })?;
+                run.terminal_request = Some(request);
+            }
+            Some("stop" | "failed" | "idle") if run.user || run.terminal_request.is_some() => {
+                self.finish(run)?
+            }
+            Some("delegated") => {
+                run.user = false;
+                self.resolve(&run.session.token, None)?;
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+
+    /// The window supplies its complete inventory. Runs can start before
+    /// the first row naming them arrives.
+    pub(crate) fn reconcile(&self, rows: &[HeldRow]) -> Result<()> {
+        self.prune(rows)?;
+        if self.inventory.set(()).is_ok() {
+            if let Some(worker) = self.sender.get() {
+                worker.unpark()
+            }
+        }
+        Ok(())
+    }
+
+    fn prune(&self, rows: &[HeldRow]) -> Result<()> {
+        let runs = self.runs.lock().unwrap();
+        let held: std::collections::HashSet<_> = rows
+            .iter()
+            .map(|r| r.token.as_str())
+            .chain(runs.values().map(|r| r.session.token.as_str()))
+            .collect();
+        let live: std::collections::HashSet<_> = rows
+            .iter()
+            .filter(|r| r.run.is_some() || r.waits.is_some())
+            .map(|r| r.token.as_str())
+            .chain(runs.values().map(|r| r.session.token.as_str()))
+            .collect();
+        let gone = {
+            let db = self.db.lock().unwrap();
+            let mut query =
+                db.prepare("SELECT token,0 FROM turns UNION SELECT session,1 FROM waits")?;
+            let tokens = query
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))?
+                .collect::<Result<Vec<_>>>()?;
+            tokens
+                .into_iter()
+                .filter(|(t, wait)| {
+                    if *wait {
+                        !live.contains(t.as_str())
+                    } else {
+                        !held.contains(t.as_str())
+                    }
+                })
+                .map(|(token, _)| token)
+                .collect::<Vec<_>>()
+        };
+        if gone.is_empty() {
+            return Ok(());
+        }
+        let mut quiet = self.quiet.lock().unwrap();
+        self.write(|tx| {
+            for token in &gone {
+                Self::end(tx, token, None)?;
+                if !held.contains(token.as_str()) {
+                    tx.execute("DELETE FROM turns WHERE token=?", [token])?;
+                }
+            }
+            Ok(())
+        })?;
+        quiet
+            .pending
+            .retain(|p| !gone.contains(&p.wait.session.token));
+        Ok(())
+    }
+
+    pub(crate) fn annotate(&self, rows: &mut [HeldRow]) -> Result<()> {
+        let db = self.db.lock().unwrap();
+        let mut turns = db.prepare("SELECT last,seen FROM turns WHERE token=?")?;
+        let mut asks = db.prepare(
+            "SELECT request,seen FROM waits WHERE conversation=? AND turn IS NULL ORDER BY rowid",
+        )?;
+        for row in rows {
+            row.requests.clear();
+            row.seen_requests.clear();
+            row.event_turn = None;
+            row.seen_event_turn = None;
+            if let Some((last, seen)) = turns
+                .query_map([&row.token], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+                })?
+                .next()
+                .transpose()?
+            {
+                row.event_turn = Some(last as u64);
+                row.seen_event_turn = (seen > 0).then_some(seen as u64);
+            }
+            for ask in asks.query_map([&row.token], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
+            })? {
+                let (request, seen) = ask?;
+                if seen {
+                    row.seen_requests.push(request.clone());
+                }
+                row.requests.push(request);
+            }
+        }
+        Ok(())
+    }
+}

@@ -1097,6 +1097,7 @@ async fn integrated_history(
     session: String,
     config_dir: Option<String>,
     images_apart: Option<bool>,
+    part: Option<Value>,
 ) -> Result<Value, String> {
     let core = Arc::clone(&core);
     let remotes = Arc::clone(&remotes);
@@ -1107,6 +1108,18 @@ async fn integrated_history(
     });
     blocking(move || match route(&project) {
         Route::Local(project) => {
+            if let Some(part) = part {
+                return chord_core::protocol::dispatch(
+                    &core,
+                    "integrated_history",
+                    json!({
+                        "agent": agent, "project": project, "cwd": cwd,
+                        "session": session, "configDir": config_dir,
+                        "imagesApart": true, "part": part,
+                    }),
+                    |_| Box::new(|_| true),
+                );
+            }
             let read = if apart {
                 Core::integrated_history_apart
             } else {
@@ -1131,6 +1144,7 @@ async fn integrated_history(
                     "session": session,
                     "configDir": config_dir,
                     "imagesApart": apart,
+                    "part": part,
                 }),
             )?;
             Ok(remote::history_homeward(&host, history))
@@ -2623,6 +2637,23 @@ async fn goal_budget(
     blocking(move || goal_request(core, remotes, &project, "goal_budget", params)).await
 }
 
+#[tauri::command]
+async fn usage_tokens(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+) -> Result<Value, String> {
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "usage_tokens",
+        |_| json!({}),
+        |core, _| core.usage_tokens(),
+    )
+    .await
+}
+
 /// Adds an entry to a session's usage log, where its project is. For a
 /// turn of a Claude Code session in a terminal, `transcript` names its
 /// conversation in the project, whose last turn the core reads the tokens
@@ -3867,6 +3898,46 @@ async fn sessions_held_read(
 }
 
 #[tauri::command]
+async fn sessions_held_seen(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    token: String,
+    turn: Option<u64>,
+    requests: Vec<String>,
+) -> Result<Value, String> {
+    let params = json!({"token":token,"turn":turn,"requests":requests});
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "sessions_held_seen",
+        move |_| params,
+        move |core, _| core.sessions_held_seen(&token, turn, &requests),
+    )
+    .await
+}
+#[tauri::command]
+async fn sessions_held_open(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    token: String,
+    open: bool,
+) -> Result<Value, String> {
+    let params = json!({"token":token,"open":open});
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "sessions_held_open",
+        move |_| params,
+        move |core, _| core.sessions_held_open(&token, open),
+    )
+    .await
+}
+
+#[tauri::command]
 async fn account_sessions_here(
     core: State<'_, Arc<Core>>,
     rows: Vec<chord_core::sessions_held::HeldRow>,
@@ -4991,6 +5062,16 @@ fn move_failed(
         .kind(MessageDialogKind::Warning)
 }
 
+#[tauri::command]
+async fn needs_notification_input() -> Result<bool, String> {
+    blocking(|| Ok(Core::needs_notification_input())).await
+}
+
+#[tauri::command]
+fn notification_input(core: State<'_, Arc<Core>>) {
+    core.notification_input();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if let Some(answer) = launch::answer(std::env::args()) {
@@ -5061,7 +5142,10 @@ pub fn run() {
                 eprintln!("settings: {error}");
             }
             match core.account() {
-                Ok(account) => account.launch(),
+                Ok(account) => {
+                    account.launch();
+                    core.start_desktop_notifications();
+                }
                 Err(error) => eprintln!("account: {error}"),
             }
             power::install(&core);
@@ -5187,6 +5271,7 @@ pub fn run() {
             goal_resume,
             goal_budget,
             usage_log,
+            usage_tokens,
             going_on,
             file_info,
             check_page_file,
@@ -5261,6 +5346,8 @@ pub fn run() {
             integrated_rewind_undo,
             integrated_held,
             integrated_stop,
+            needs_notification_input,
+            notification_input,
             settings_get,
             settings_set,
             settings_hand_over,
@@ -5285,6 +5372,8 @@ pub fn run() {
             account_storage_evict,
             account_sessions_here,
             sessions_held_read,
+            sessions_held_seen,
+            sessions_held_open,
             account_sessions_gone,
             account_elsewhere_briefing,
             account_continue_checks,

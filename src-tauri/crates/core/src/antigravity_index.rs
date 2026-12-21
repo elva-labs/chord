@@ -24,7 +24,7 @@ use rusqlite::types::ValueRef;
 use rusqlite::Connection;
 
 use crate::foreign_db::open_read_only;
-use crate::transcripts::{epoch_seconds, tidy, Transcript};
+use crate::transcripts::{epoch_seconds, forms, tidy, Transcript};
 
 /// Antigravity CLI's own folder, under its folder in the home.
 pub const CLI_DIR: &str = "antigravity-cli";
@@ -219,34 +219,6 @@ fn rows(dir: &Path, id: Option<&str>) -> Vec<Row> {
 /// The path a workspace URI names, or none for one that is not a file URI.
 fn workspace_path(uri: &str) -> Option<PathBuf> {
     url::Url::parse(uri).ok()?.to_file_path().ok()
-}
-
-/// A folder as given and as resolved, so that one written through a
-/// symlinked folder, such as `/tmp` on macOS, matches one written through
-/// its target, `/private/tmp`, either way round. On Windows, a folder whose
-/// drive letter is lower case is also given with it in upper case, as
-/// resolving it does where the folder is still there.
-pub(crate) fn forms(path: &Path) -> Vec<PathBuf> {
-    let mut forms = vec![path.to_path_buf()];
-    if cfg!(windows) {
-        forms.extend(upper_drive(path));
-    }
-    if let Ok(resolved) = dunce::canonicalize(path) {
-        if !forms.contains(&resolved) {
-            forms.push(resolved);
-        }
-    }
-    forms
-}
-
-/// The path with its drive letter in upper case, for a path that starts
-/// with one in lower case.
-fn upper_drive(path: &Path) -> Option<PathBuf> {
-    let text = path.to_str()?;
-    let mut chars = text.chars();
-    let (letter, colon) = (chars.next()?, chars.next()?);
-    (letter.is_ascii_lowercase() && colon == ':')
-        .then(|| PathBuf::from(format!("{}{}", letter.to_ascii_uppercase(), &text[1..])))
 }
 
 /// Where a folder lies in the project: None where it is not in it, and the

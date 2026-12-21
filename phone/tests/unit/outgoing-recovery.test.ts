@@ -1,0 +1,53 @@
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { flushSync } from "svelte";
+import { render, waitFor } from "@testing-library/svelte";
+import App from "../../src/App.svelte";
+import { Outbox, clearOutboxes, followOutgoing, outboxOf, savedOutboxes } from "../../src/outbox.svelte";
+import { followGate, lock } from "../../src/gate.svelte";
+import { Talk, closeTalk } from "../../src/talk.svelte";
+import { AWAY, LOCKED, NOT_RUNNING, type SessionsList } from "../../src/phone";
+import { resetPairing } from "../../src/pairing.svelte";
+import { resetSessions } from "../../src/sessions.svelte";
+import { fakePhone } from "./fakePhone";
+
+const UP: SessionsList = { inAccount: true, relay: { state: "connected" }, sessions: [], machines: [{ device: "m", name: "Studio", platform: "linux", state: "online", lastSeen: 0, follows: "held" }] };
+const DOWN: SessionsList = { ...UP, machines: [{ ...UP.machines[0], state: "asleep", follows: "synced" }] } as SessionsList;
+const ID = "11111111-1111-4111-8111-111111111111";
+const boxes: Outbox[] = [];
+const box = () => { const b = new Outbox("m", "s"); boxes.push(b); return b; };
+beforeEach(() => { vi.useFakeTimers(); clearOutboxes(); });
+afterEach(() => { for (const b of boxes.splice(0)) b.clear(); closeTalk(); clearOutboxes(); resetSessions(); resetPairing(); lock.state = "starting"; delete window.__CHORD_PHONE__; vi.useRealTimers(); });
+const sends = (fake: ReturnType<typeof fakePhone>) => fake.calls.filter((c) => c.method === "integrated_send").length;
+const empty = { cut: false, items: [] };
+
+test("5 sealing fails: the message still goes", async () => {
+  const fake = fakePhone(); fake.setSessions(UP);
+  fake.phone.outgoing = async (w?: string) => { if (w !== undefined) throw { message: "keychain failed" }; return null; };
+  const stop = followOutgoing(fake.phone); await vi.advanceTimersByTimeAsync(0);
+  const b = outboxOf("m", "s"); void b.send(fake.phone, ID, "Hi", [], 0);
+  await vi.advanceTimersByTimeAsync(600_000);
+  const n = sends(fake); stop();
+  expect(n).toBe(1);
+});
+
+
+test("14 continuous typing is saved now and then", async () => {
+  const fake = fakePhone(); let sealed: string | null = null;
+  fake.phone.outgoing = async (w?: string) => { if (w !== undefined) sealed = w; return null; };
+  const stop = followOutgoing(fake.phone); await vi.advanceTimersByTimeAsync(0);
+  const b = outboxOf("m", "s");
+  for (let i = 0; i < 100; i++) { b.text += "a"; flushSync(); await vi.advanceTimersByTimeAsync(250); }
+  const got = sealed; stop();
+  expect(got).toContain("aaa");
+});
+
+
+test("15 one image pending retry is counted once", async () => {
+  const fake = fakePhone(); fake.setSessions(UP); await fake.phone.conversationFollow("m", "s");
+  fake.answerCall("integrated_send", () => { throw { message: "no answer", unsure: true }; });
+  const b = outboxOf("m", "s");
+  void b.send(fake.phone, ID, "Hi", [{ data: "x".repeat(2.5 * 1024 * 1024), mediaType: "image/png" } as never], 0);
+  await vi.advanceTimersByTimeAsync(0);
+  savedOutboxes();
+  expect(b.notice).toBeNull();
+});

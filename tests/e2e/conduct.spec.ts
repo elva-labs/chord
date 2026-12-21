@@ -602,6 +602,20 @@ test.describe("what a starter is told", () => {
     await expect(dot).toHaveCSS("animation-name", "none");
   });
 
+  test("a listing the caller never took leaves the stop for wait", async ({ page }) => {
+    await started(page, "s-1", "Fix the cache", "session-2");
+    await hook(page, { sessionId: "session-2", kind: "prompt" });
+    await hook(page, { sessionId: "session-2", kind: "stop", note: "Cache fixed" });
+    await push(page, { id: "list", tool: "sessions", arguments: { receipt: true }, session: "session-1" });
+    expect((await answered(page, "list")).content).toContain("Cache fixed");
+    await page.evaluate(() => {
+      const w = window as unknown as { __conductReceipt: (receipt: { id: string; read: boolean }) => void };
+      w.__conductReceipt({ id: "list", read: false });
+    });
+    await push(page, { id: "retry", tool: "wait", session: "session-1" });
+    expect((await answered(page, "retry")).content).toContain("Cache fixed");
+  });
+
   // Recorded: after one report, the next waits answered at once with the
   // same session in the same words while another still worked.
   test("tells a stop once, and the next wait waits for the next session to rest", async ({ page }) => {

@@ -31,6 +31,7 @@ export function fakePhone(stage: Stage | Error = { issuer: "https://chord.elva.l
   const items: ConversationItem[] = [];
   let kept = 0;
   let followed: { machine: string; token: string } | null = null;
+  const opened = new Set<string>();
   const itemListeners = new Set<(item: ConversationItem) => void>();
   const callAnswers: Partial<Record<ConversationMethod, Answer>> = {};
   const calls: { machine: string; token: string; method: ConversationMethod; params: Record<string, unknown> }[] = [];
@@ -70,6 +71,7 @@ export function fakePhone(stage: Stage | Error = { issuer: "https://chord.elva.l
     tryNow: vi.fn(async () => {}),
     conversationFollow: vi.fn(async (machine: string, token: string) => {
       followed = { machine, token };
+      opened.add(JSON.stringify([machine, token]));
       return items.length;
     }),
     conversationUnfollow: vi.fn(async (machine: string, token: string) => {
@@ -84,7 +86,8 @@ export function fakePhone(stage: Stage | Error = { issuer: "https://chord.elva.l
       async (machine: string, token: string, method: ConversationMethod, params: Record<string, unknown> = {}) => {
         calls.push({ machine, token, method, params });
         const writes = method === "integrated_send" || method === "sessions_held_resume";
-        if (!writes && (followed?.machine !== machine || followed.token !== token))
+        const deliveryRead = (method === "integrated_snapshot" || method === "integrated_history") && opened.has(JSON.stringify([machine, token]));
+        if (!writes && !deliveryRead && (followed?.machine !== machine || followed.token !== token))
           throw { message: "That conversation is not open." };
         const answer = callAnswers[method];
         if (answer === undefined) return null;
