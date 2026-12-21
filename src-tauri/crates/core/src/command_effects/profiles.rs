@@ -23,6 +23,8 @@ impl Scan<'_> {
             "grep" | "rg" | "ag" => return self.search(s, name, args),
             "cat" => "nbEsuvt",
             "mkdir" => "p",
+            "date" if args.is_empty() => return,
+            "touch" => "",
             "mv" => "finv",
             "rm" => "firRvd",
             "cp" => "finvRr",
@@ -245,7 +247,7 @@ impl Scan<'_> {
                 let k = match name {
                     "ls" => List,
                     "rm" => Delete,
-                    "mkdir" | "write" => Write,
+                    "mkdir" | "touch" | "write" => Write,
                     _ => Read,
                 };
                 if paths.is_empty() && k != Read {

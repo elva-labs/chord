@@ -515,13 +515,18 @@ impl Scan<'_> {
     }
     fn dispatch(&mut self, s: &mut State, args: &[String], d: usize) {
         let (program, tail) = args.split_first().unwrap();
+        let prefix = s.shell == Posix && program.contains('=') && !program.starts_with('-');
         let lower = program.to_ascii_lowercase();
-        let name = if self.host.platform == Platform::Windows || s.shell != Posix {
+        let name = if prefix {
+            program.as_str()
+        } else if self.host.platform == Platform::Windows || s.shell != Posix {
             lower.strip_suffix(".exe").unwrap_or(&lower)
         } else if self.host.platform == Platform::Bsd && program != &lower {
             // The volume may fold external names, but aliases and builtins
             // still use exact spelling. A folded identity alone proves neither.
-            self.opaque("case-dependent command lookup");
+            if self.probe_depth != Some(d) {
+                self.opaque("case-dependent command lookup");
+            }
             &lower
         } else {
             program
@@ -575,7 +580,7 @@ impl Scan<'_> {
         if name == "env" && self.host.identities.get(name).is_none_or(String::is_empty) {
             self.unknown("unverified wrapper")
         }
-        if name == "env" || s.shell == Posix && program.contains('=') && !program.starts_with('-') {
+        if name == "env" || prefix {
             let mut child = s.clone();
             let mut rest = if name == "env" { tail } else { args };
             if name == "env" {

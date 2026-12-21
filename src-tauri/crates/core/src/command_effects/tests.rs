@@ -10,7 +10,7 @@ fn fixture() -> (Scratch, Host) {
     let cwd = root.join("project");
     fs::create_dir(&cwd).unwrap();
     fs::create_dir(cwd.join("pkg")).unwrap();
-    let identities="shopt setopt unsetopt ls grep rg ag head cat printf echo cp rm mv mkdir sed find env sh bash git cd cargo make npm pnpm yarn bun curl wget invoke-webrequest iwr irm invoke-restmethod get-content set-content remove-item move-item copy-item type del dir cmd pwsh gh sudo".split_whitespace().map(|n|(n.into(),"fixture-v1".into())).collect();
+    let identities="shopt setopt unsetopt date touch ls grep rg ag head cat printf echo cp rm mv mkdir sed find env sh bash git cd cargo make npm pnpm yarn bun curl wget invoke-webrequest iwr irm invoke-restmethod get-content set-content remove-item move-item copy-item type del dir cmd pwsh gh sudo".split_whitespace().map(|n|(n.into(),"fixture-v1".into())).collect();
     (
         dir,
         Host {
@@ -1761,8 +1761,24 @@ fn requires_approval(h: &Host, line: &str) -> Analysis {
 #[test]
 fn folded_external_commands_cannot_fall_back_to_review() {
     let (_dir, mut h) = fixture();
+    check(&h, Posix, "GIT push", Review);
     h.platform = Platform::Bsd;
     for line in [
+        "RUST_LOG=debug cargo test",
+        "TZ=UTC date",
+        "env TZ=UTC date",
+        "touch PWN",
+        "echo GIT",
+    ] {
+        check(&h, Posix, line, Allow);
+    }
+    check(&h, Posix, "unknown PWN", Review);
+    check(&h, Posix, "touch ../PWN", Ask);
+    fs::write(h.cwd.join("Makefile"), "all:\n\ttouch PWN\n").unwrap();
+    check(&h, Posix, "make", Allow);
+    for line in [
+        "RUST_LOG=debug GIT push",
+        "env GIT push",
         "GIT push --force origin main",
         "Git push origin main",
         "Rm -rf ..",
