@@ -7,6 +7,7 @@ struct Word {
     started: bool,
     pattern: bool,
     quoted_meta: bool,
+    nonliteral_prefix: bool,
 }
 impl Scan<'_> {
     fn finish(
@@ -23,8 +24,22 @@ impl Scan<'_> {
             value,
             pattern,
             quoted_meta,
+            nonliteral_prefix,
             ..
         } = std::mem::take(w);
+        // Reserved words and assignment names are recognized before
+        // quote removal and expansion, unlike ordinary command names.
+        if s.shell == Posix
+            && redirect.is_none()
+            && args
+                .iter()
+                .all(|v| matches!(v.as_str(), "!" | "time" | "-p"))
+            && (pattern
+                || nonliteral_prefix
+                    && (matches!(value.as_str(), "!" | "time") || value.contains('=')))
+        {
+            self.opaque("nonliteral shell syntax")
+        }
         if let Some(k) = redirect.take() {
             if pattern {
                 self.opaque("redirect expansion")
@@ -74,6 +89,7 @@ impl Scan<'_> {
         let mut expanded_bytes = 0;
         while let Some(c) = iter.next() {
             if (c == '"' || c == '\'' && sh != Cmd) && (quote.is_none() || quote == Some(c)) {
+                w.nonliteral_prefix |= !w.value.contains('=');
                 quote = if quote.is_some() { None } else { Some(c) };
                 w.started = true;
                 continue;
@@ -84,6 +100,7 @@ impl Scan<'_> {
                 PowerShell => '`',
             };
             if c == escape && quote != Some('\'') && !(sh == Cmd && quote.is_some()) {
+                w.nonliteral_prefix |= !w.value.contains('=');
                 if let Some(x) = iter.next() {
                     if x == '\n'
                         || sh == Posix && quote.is_some() && !matches!(x, '$' | '"' | '\\' | '`')
@@ -101,6 +118,7 @@ impl Scan<'_> {
             if c == '$' && sh != Cmd && quote != Some('\'') && iter.peek() != Some(&'(')
                 || c == '%' && sh == Cmd
             {
+                w.nonliteral_prefix |= !w.value.contains('=');
                 let mut name = String::new();
                 let braced = sh != Cmd && iter.peek() == Some(&'{');
                 if braced {
@@ -346,17 +364,20 @@ impl Scan<'_> {
         } else {
             program
         };
+        if name == "." && s.shell == Posix && tail.is_empty() {
+            self.unknown("missing source script");
+            return;
+        }
         if s.shell == Posix
             && matches!(
                 name,
-                "set"
+                "." | "set"
                     | "declare"
                     | "typeset"
                     | "local"
                     | "readonly"
                     | "unset"
                     | "source"
-                    | "."
                     | "alias"
                     | "unalias"
                     | "pushd"
@@ -652,9 +673,11 @@ impl Scan<'_> {
                 }
                 if matches!(name, "command" | "time" | "builtin" | "exec") {
                     if s.shell != Posix
-                        || rest
-                            .first()
-                            .is_some_and(|v| self.host.aliases.contains_key(v))
+                        || rest.first().is_some_and(|v| {
+                            self.host.aliases.contains_key(v)
+                                || name != "time"
+                                    && (matches!(v.as_str(), "time" | "!") || v.contains('='))
+                        })
                     {
                         self.opaque("uncertain wrapper command lookup")
                     }

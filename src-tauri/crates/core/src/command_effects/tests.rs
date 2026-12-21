@@ -1411,3 +1411,28 @@ fn filtered_recursive_readers_still_check_selected_secrets() {
         }
     }
 }
+
+#[test]
+fn shell_syntax_requires_a_literal_command_position() {
+    let (_dir, mut h) = fixture();
+    for name in ["time", "command"] {
+        h.identities.insert(name.into(), "fixture-v1".into());
+    }
+    for line in [
+        "OUT=..; command OUT=pkg; echo x > $OUT/file",
+        "OUT=..; 'OUT=pkg'; echo x > $OUT/file",
+        "command time cd pkg; echo x > ../file",
+        "'time' cd pkg; echo x > ../file",
+        r"\! cd pkg; echo x > ../file",
+        "PREFIX=time; $PREFIX cd pkg; echo x > ../file",
+        ". setup; echo x > file",
+    ] {
+        let a = check(&h, Posix, line, Ask);
+        assert_eq!(
+            a.decide(Mode::AllowInProject, false, true, None).verdict,
+            Ask
+        );
+    }
+    check(&h, Posix, "OUT='pkg'; echo x > $OUT/file", Allow);
+    check(&h, Posix, "unknown-tool .", Review);
+}
