@@ -1885,3 +1885,98 @@ fn package_manager_settings_above_script_root() {
         fs::remove_file(root.join(file)).unwrap();
     }
 }
+
+#[test]
+fn standard_lfs_filters_and_fetch_have_the_same_download_policy() {
+    let (_dir, h) = fixture();
+    let repo = git2::Repository::init(&h.cwd).unwrap();
+    let global = Path::new(&h.environment["GIT_CONFIG_GLOBAL"]);
+    let mut cfg = git2::Config::open(global).unwrap();
+    cfg.set_bool("filter.lfs.required", true).unwrap();
+    let fetch = check(&h, Posix, "git fetch", Ask);
+    assert!(fetch.effects.iter().any(|e| e.kind == Network));
+    assert!(!check(&h, Posix, "git fetch --unknown", Ask)
+        .unresolved
+        .is_empty());
+    cfg.set_str("remote.origin.url", "../outside").unwrap();
+    requires_approval(&h, "git fetch");
+    cfg.remove("remote.origin.url").unwrap();
+    assert_eq!(
+        fetch
+            .decide(Mode::AllowInProject, false, true, None)
+            .verdict,
+        Allow
+    );
+    for (key, value) in [
+        ("filter.lfs.clean", "git-lfs clean -- %f"),
+        ("filter.lfs.smudge", "git-lfs smudge -- %f"),
+        ("filter.lfs.process", "git-lfs filter-process"),
+    ] {
+        cfg.set_str(key, value).unwrap();
+        let a = check(
+            &h,
+            Posix,
+            "git switch -c topic",
+            if key == "filter.lfs.clean" {
+                Allow
+            } else {
+                Ask
+            },
+        );
+        assert!(a.ambiguous.is_empty() && a.unresolved.is_empty());
+        assert_eq!(
+            a.effects.iter().any(|e| e.kind == Network),
+            key != "filter.lfs.clean"
+        );
+    }
+    for line in [
+        "git checkout -b topic",
+        "git switch -c topic",
+        "git stash",
+        "git restore file",
+    ] {
+        let a = check(&h, Posix, line, Ask);
+        assert!(a.ambiguous.is_empty() && a.unresolved.is_empty(), "{a:?}");
+        assert!(a.effects.iter().any(|e| e.kind == Read
+            && e.target
+                .as_ref()
+                .is_some_and(|p| p.resolved == repo.path().join("lfs/objects"))));
+        assert!(a.effects.iter().any(|e| e.kind == Network));
+        for mode in [
+            Mode::Plan,
+            Mode::AskFirst,
+            Mode::AcceptEdits,
+            Mode::Auto,
+            Mode::AllowInProject,
+        ] {
+            assert_eq!(
+                a.decide(mode, false, true, None).verdict,
+                fetch.decide(mode, false, true, None).verdict,
+                "{line} {mode:?}"
+            );
+        }
+    }
+    for line in ["git add -A", "git status", "git commit -m x"] {
+        check(&h, Posix, line, Allow);
+    }
+    cfg.remove("filter.lfs.smudge").unwrap();
+    let process = check(&h, Posix, "git stash", Ask);
+    assert!(process.effects.iter().any(|e| e.kind == Network));
+    cfg.set_str("filter.lfs.smudge", "git-lfs smudge -- %f")
+        .unwrap();
+    for (key, value) in [
+        ("filter.lfs.clean", "git-lfs clean -- %f --extra"),
+        ("filter.lfs.smudge", "git-lfs smudge -- %f; echo extra"),
+        ("filter.lfs.process", "git-lfs filter-process --debug"),
+        ("filter.other.smudge", "git-lfs smudge -- %f"),
+        ("filter.lfs.process", "git-lfs clean -- %f"),
+        ("lfs.storage", "../other"),
+    ] {
+        let mut local = git2::Config::open(&repo.path().join("config")).unwrap();
+        local.set_str(key, value).unwrap();
+        assert!(!requires_approval(&h, "git checkout -b topic")
+            .ambiguous
+            .is_empty());
+        local.remove(key).unwrap();
+    }
+}

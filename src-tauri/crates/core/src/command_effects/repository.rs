@@ -197,6 +197,11 @@ impl Scan<'_> {
                 .get_string("gpg.format")
                 .is_ok_and(|v| v.eq_ignore_ascii_case("ssh"))
             && config.get_string("user.signingkey").is_err();
+        let smudges = matches!(op, "checkout" | "switch" | "stash" | "restore");
+        let mut lfs = false;
+        let mut download = false;
+        let mut custom_lfs = false;
+        let fetch = op == "fetch" && rest.is_empty();
         if entries
             .for_each(|e| {
                 self.hash.update(e.name_bytes());
@@ -207,11 +212,24 @@ impl Scan<'_> {
                 {
                     self.opaque("environment-dependent Git include")
                 }
+                custom_lfs |= key.starts_with("lfs.") || key.ends_with(".lfsurl");
+                if fetch
+                    && (key.starts_with("url.")
+                        || key.starts_with("credential.")
+                        || key.starts_with("remote.")
+                            && (key.ends_with(".vcs")
+                                || key.ends_with(".uploadpack")
+                                || key.ends_with(".url")
+                                    && !e.value().is_ok_and(|url| {
+                                        url.starts_with("https://") || url.starts_with("ssh://")
+                                    })))
+                {
+                    self.opaque("unmodeled Git fetch transport");
+                }
                 let filter = key.starts_with("filter.")
                     && (key.ends_with(".clean")
                         || key.ends_with(".process")
-                        || key.ends_with(".smudge")
-                            && matches!(op, "checkout" | "switch" | "stash" | "restore"))
+                        || key.ends_with(".smudge") && smudges)
                     && matches!(
                         op,
                         "commit"
@@ -235,8 +253,12 @@ impl Scan<'_> {
                         if matches!(
                             (key, line),
                             ("filter.lfs.clean", "git-lfs clean -- %f")
+                                | ("filter.lfs.smudge", "git-lfs smudge -- %f")
                                 | ("filter.lfs.process", "git-lfs filter-process")
                         ) {
+                            // Only the smudge direction can fetch missing objects.
+                            lfs = true;
+                            download |= smudges && key != "filter.lfs.clean";
                             return;
                         }
                         let mut nested = child.clone();
@@ -261,28 +283,38 @@ impl Scan<'_> {
         {
             self.opaque("incomplete git configuration")
         }
+        if lfs {
+            if custom_lfs || self.body(&root.join(".lfsconfig")).is_some() {
+                self.opaque("custom Git LFS configuration");
+            }
+            if download {
+                self.effect(Network);
+            }
+        }
         let alias = aliases
             .remove(op)
             .or_else(|| config.get_string(&format!("alias.{op}")).ok());
-        if !matches!(
-            op,
-            "commit"
-                | "add"
-                | "push"
-                | "status"
-                | "diff"
-                | "log"
-                | "show"
-                | "ls-files"
-                | "branch"
-                | "switch"
-                | "checkout"
-                | "rev-parse"
-                | "stash"
-                | "mv"
-                | "rm"
-                | "restore"
-        ) {
+        if !fetch
+            && !matches!(
+                op,
+                "commit"
+                    | "add"
+                    | "push"
+                    | "status"
+                    | "diff"
+                    | "log"
+                    | "show"
+                    | "ls-files"
+                    | "branch"
+                    | "switch"
+                    | "checkout"
+                    | "rev-parse"
+                    | "stash"
+                    | "mv"
+                    | "rm"
+                    | "restore"
+            )
+        {
             // git --list-cmds=builtins (Git 2.56.1). Built-ins win even
             // when the effect profile does not model their options.
             if include_str!("git-builtins.txt")
@@ -509,6 +541,9 @@ impl Scan<'_> {
             },
             repo.path().join("index"),
         );
+        if lfs {
+            self.path(&child, Read, repo.commondir().join("lfs/objects"));
+        }
         if let Ok(index) = repo.index() {
             for entry in index.iter() {
                 self.hash.update(entry.id.as_bytes());
@@ -520,7 +555,7 @@ impl Scan<'_> {
         if checkout || stash {
             self.path(&child, Write, root);
         }
-        if commit || branch_write || stash {
+        if commit || branch_write || stash || fetch {
             for part in ["refs", "objects"] {
                 self.path(&child, Write, repo.commondir().join(part));
             }
@@ -601,6 +636,7 @@ impl Scan<'_> {
                 "post-index-change",
                 "reference-transaction",
             ],
+            "fetch" => &["reference-transaction"],
             "branch" if branch_write => &["reference-transaction"],
             "stash" if stash => &["post-index-change", "reference-transaction"],
             "add" | "status" | "rm" | "mv" | "restore" => &["post-index-change"],
