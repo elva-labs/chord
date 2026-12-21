@@ -68,7 +68,7 @@ pub struct Account {
     pub store: AccountStore,
     pub client: Client,
     /// Account commands finish before the account is wiped.
-    pub calls: Mutex<()>,
+    pub calls: Arc<Mutex<()>>,
 }
 
 /// Called with the phone's account once it is paired, and told when the
@@ -1190,6 +1190,8 @@ fn leaving(folder: &Path) -> bool {
 /// and what the relay client kept, whole or half written, and then the
 /// store's record and keys. Answers whether all of it is gone.
 pub fn wipe(store: &AccountStore) -> bool {
+    #[cfg(target_os = "android")]
+    crate::background_android::sync(true);
     let mut gone = true;
     for file in kept_files(store.folder()) {
         match std::fs::remove_file(&file) {
@@ -1261,6 +1263,7 @@ fn ticket_says(error: &Error) -> Option<Outcome> {
 fn kept_files(folder: &Path) -> Vec<PathBuf> {
     [
         folder.join("records.json"),
+        folder.join(chord_link::account_inbox::FILE),
         map_path(folder),
         removals_path(folder),
     ]

@@ -46,6 +46,11 @@ rustls = { version = "0.23.49", default-features = false, features = ["ring", "s
 rustls-platform-verifier = "0.7.1"
 jni = "0.22.4"
 ndk-context = "0.1.1"
+# Application context shared by the app and headless worker. These are the
+# same credential implementation and configuration used by chord-link.
+android-native-keyring-store = "=2.0.0"
+keyring-core = "=1.1.0"
+jni-legacy = { package = "jni", version = "0.21.1" }
 
 [dev-dependencies]
 chord-link = { path = "../../src-tauri/crates/link", features = ["test-support"] }

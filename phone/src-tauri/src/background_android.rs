@@ -1,0 +1,138 @@
+use std::time::{Duration, Instant};
+
+use chord_link::account_signin::http::{Failure, Http, Request, Response};
+
+pub const BUDGET: Duration = Duration::from_secs(25);
+
+/// Caps each normal HTTP request by the worker's remaining network budget.
+pub struct Bounded<H> {
+    pub http: H,
+    pub until: Instant,
+}
+
+impl<H: Http> Http for Bounded<H> {
+    fn send(&self, request: &Request) -> Result<Response, Failure> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(Failure("notification budget exhausted".into()));
+        }
+        self.http.send(&Request {
+            method: request.method,
+            url: request.url.clone(),
+            headers: request.headers.clone(),
+            body: request.body.clone(),
+            limit: request.limit,
+            timeout: request.timeout.min(left),
+        })
+    }
+}
+
+use chord_link::account_inbox::{receive, Delivery};
+use jni::{
+    jni_sig, jni_str,
+    objects::{JObject, JString},
+    EnvUnowned,
+};
+use std::{path::Path, sync::Arc};
+
+/// Called with application context alone, including after process death.
+#[no_mangle]
+pub extern "system" fn Java_com_elvalabs_chord_NotificationWorker_run<'local>(
+    mut unowned: EnvUnowned<'local>,
+    worker: JObject<'local>,
+    app: JObject<'local>,
+    folder: JString<'local>,
+    wake: JString<'local>,
+) -> jni::sys::jboolean {
+    unowned
+        .with_env(|env| -> Result<_, jni::errors::Error> {
+            let until = Instant::now() + BUDGET;
+            let id: Option<chord_link::account_crypto::wire::Id> = match wake.to_string().as_str() {
+                "" => None,
+                raw => match raw.parse() {
+                    Ok(id) => Some(id),
+                    Err(_) => return Ok(jni::sys::JNI_FALSE),
+                },
+            };
+            let context = env.new_local_ref(&app)?;
+            crate::android::trust_with_context(env, context)?;
+            let Ok(stores) = crate::stores_android::Stores::open(env, &app) else {
+                return Ok(jni::sys::JNI_TRUE);
+            };
+            let http = Arc::new(Bounded {
+                http: chord_link::account_signin::http::Ureq::new(),
+                until,
+            });
+            let Some(account) =
+                crate::account::open(Path::new(&folder.to_string()), Arc::new(stores), http)
+            else {
+                return Ok(jni::sys::JNI_FALSE);
+            };
+            let Ok(_lock) = account.calls.try_lock() else {
+                return Ok(jni::sys::JNI_TRUE);
+            };
+            let leaving = || {
+                account.store.folder().join("leaving").exists()
+                    || account.store.phone_cancelling().unwrap_or(true)
+                    || account.store.phone_unwiped().unwrap_or(true)
+            };
+            if leaving() {
+                return Ok(jni::sys::JNI_FALSE);
+            }
+            let Delivery {
+                show,
+                cancel,
+                clear,
+                retry,
+            } = receive(&account.client, id);
+            if leaving() {
+                return Ok(jni::sys::JNI_FALSE);
+            }
+            let actions = env.new_string(
+                serde_json::json!({"show":show,"cancel":cancel,"clear":clear}).to_string(),
+            )?;
+            env.call_method(
+                worker,
+                jni_str!("deliver"),
+                jni_sig!((java.lang.String)),
+                &[(&actions).into()],
+            )?;
+            Ok(retry.into())
+        })
+        .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+/// Foreground sync and account deletion use the same Android notice owner.
+pub fn sync(clear: bool) {
+    let ctx = ndk_context::android_context();
+    // SAFETY: only called from the running app with Tauri's live VM and context.
+    let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) };
+    let _ = vm.attach_current_thread(|env| -> Result<(), jni::errors::Error> {
+        let app = unsafe { JObject::from_raw(env, ctx.context().cast()) };
+        let loader = env
+            .call_method(
+                &app,
+                jni_str!("getClassLoader"),
+                jni_sig!(() -> java.lang.ClassLoader),
+                &[],
+            )?
+            .l()?;
+        let name = env.new_string("com.elvalabs.chord.Notifications")?;
+        let class = env
+            .call_method(
+                loader,
+                jni_str!("loadClass"),
+                jni_sig!((java.lang.String) -> java.lang.Class),
+                &[(&name).into()],
+            )?
+            .l()?;
+        let class = env.cast_local::<jni::objects::JClass>(class)?;
+        env.call_static_method(
+            class,
+            jni_str!("sync"),
+            jni_sig!((android.content.Context, boolean)),
+            &[(&app).into(), clear.into()],
+        )?;
+        Ok(())
+    });
+}

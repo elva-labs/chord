@@ -281,6 +281,8 @@ impl Records for AccountRecords {
     fn refresh(&self) -> bool {
         match self.reader.refresh() {
             Ok(refreshed) => {
+                #[cfg(target_os = "android")]
+                crate::background_android::sync(false);
                 if refreshed.records {
                     (self.changed)();
                 }

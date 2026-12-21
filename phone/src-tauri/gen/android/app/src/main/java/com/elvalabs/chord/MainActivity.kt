@@ -93,6 +93,7 @@ class MainActivity : TauriActivity() {
 
   override fun onResume() {
     super.onResume()
+    if (dataDir.resolve("inbox.json").exists()) Notifications.sync(this, false)
     if (!shielded) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
   }
 
