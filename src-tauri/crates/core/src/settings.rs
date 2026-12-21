@@ -701,6 +701,9 @@ pub struct Settings {
     pub hooks: Hooks,
     /// The harnesses' logins kept apart, and which project runs under which.
     pub accounts: Accounts,
+    /// The machine's explicit reviewer, independent of synced harnesses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<crate::reviewer::Pin>,
     /// The workflows sessions can follow, the one new sessions start with,
     /// and which project chooses another.
     pub workflows: Workflows,
@@ -866,6 +869,7 @@ impl Default for Settings {
                 overrides: BTreeMap::new(),
             },
             accounts: Accounts::default(),
+            reviewer: None,
             workflows: Workflows::default(),
             agents: Vec::new(),
             teams: None,
@@ -1936,6 +1940,14 @@ fn set_field(
             let before = settings.clone();
             settings.hooks = hooks(value)?;
             mend(&before, settings, "hooks");
+        }
+        "reviewer" => {
+            let pin: Option<crate::reviewer::Pin> =
+                serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+            if let Some(pin) = &pin {
+                pin.check()?;
+            }
+            settings.reviewer = pin;
         }
         "accounts" => {
             let before = settings.clone();

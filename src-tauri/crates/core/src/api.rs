@@ -1808,6 +1808,19 @@ impl Core {
         )
     }
 
+    pub fn reviewer_get(&self) -> Result<Option<crate::reviewer::Pin>, String> {
+        Ok(self.settings()?.load().settings.reviewer)
+    }
+
+    pub fn reviewer_set(
+        &self,
+        pin: Option<crate::reviewer::Pin>,
+    ) -> Result<Option<crate::reviewer::Pin>, String> {
+        Ok(self
+            .settings_set(&serde_json::json!({"reviewer":pin}))?
+            .reviewer)
+    }
+
     /// The machine's settings, and whether a file held them yet. A list of
     /// workflows written before one shipped is offered it first, once.
     pub fn settings_get(&self) -> Result<crate::settings::Stored, String> {

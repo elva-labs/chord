@@ -18,6 +18,8 @@ path = "src/bin/chord-remote.rs"
 test-support = ["chord-link/test-support"]
 
 [dependencies]
+jsonschema = { version = "0.64.0", default-features = false }
+tempfile = "3"
 chord-link = { path = "../link" }
 dunce = "1"
 serde = { version = "1", features = ["derive"] }
@@ -77,9 +79,3 @@ hex = "0.4.3"
 chord-account-wire = { git = "https://github.com/elva-labs/chord-account", tag = "wire-v0.5.0" }
 hmac = "0.13.0"
 rand_core = "0.10.1"
-# Checks the ACP driver against the protocol's published schema, which the
-# tests read from a file: nothing is fetched, so no default features.
-jsonschema = { version = "0.64.0", default-features = false }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-tempfile = "3"

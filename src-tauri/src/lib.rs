@@ -1074,6 +1074,41 @@ async fn refresh_limits(
     .await
 }
 
+#[tauri::command]
+async fn reviewer_get(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    let remotes = Arc::clone(&remotes);
+    blocking(move || match route(&project) {
+        Route::Local(_) => value(core.reviewer_get()?),
+        Route::Remote { host, .. } => remotes.connection(&host)?.call("reviewer_get", json!({})),
+    })
+    .await
+}
+
+#[tauri::command]
+async fn reviewer_set(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    pin: Value,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    let remotes = Arc::clone(&remotes);
+    blocking(move || match route(&project) {
+        Route::Local(_) => {
+            value(core.reviewer_set(serde_json::from_value(pin).map_err(|e| e.to_string())?)?)
+        }
+        Route::Remote { host, .. } => remotes
+            .connection(&host)?
+            .call("reviewer_set", json!({"pin":pin})),
+    })
+    .await
+}
+
 /// The models a harness offers the account, read on the project's machine.
 #[tauri::command]
 async fn harness_models(
@@ -5455,6 +5490,8 @@ pub fn run() {
             integrated_snapshot,
             integrated_history,
             history_images,
+            reviewer_get,
+            reviewer_set,
             harness_models,
             harness_profiles,
             accounts_here,

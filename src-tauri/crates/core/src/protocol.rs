@@ -1409,6 +1409,11 @@ fn run(
                 &p.refs,
             )?)
         }
+        "reviewer_get" => value(core.reviewer_get()?),
+        "reviewer_set" => {
+            let pin = parse(params.get("pin").ok_or("missing reviewer pin")?.clone())?;
+            value(core.reviewer_set(pin)?)
+        }
         "harness_models" => {
             let p: HarnessModelsParams = parse(params)?;
             value(core.harness_models(&p.agent, &p.project, p.config_dir.as_deref())?)
@@ -2418,6 +2423,31 @@ mod tests {
         let none = dispatch(&core(), "integrated_history", params("nobody"), no_output).unwrap();
         assert_eq!(none, Value::Null);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn reviewer_is_pinned_only_on_the_serving_machine() {
+        crate::scratch::isolate();
+        let home = Scratch::new("reviewer");
+        let other = Scratch::new("other-reviewer");
+        let open = |home: &Scratch| {
+            Core::at_home_with_registry(
+                Arc::new(Recorder::default()),
+                Some(home.path().to_owned()),
+                crate::adapter::Registry::default(),
+            )
+        };
+        let pin = json!({"route":"codex","account":"Work","model":"manual-v2"});
+        let set =
+            |pin: Value| dispatch(&open(&home), "reviewer_set", json!({"pin":pin}), no_output);
+        let get =
+            |home: &Scratch| dispatch(&open(home), "reviewer_get", json!({}), no_output).unwrap();
+        assert_eq!(set(pin.clone()).unwrap(), pin);
+        assert!(set(json!({"route":"codex","model":""})).is_err());
+        assert_eq!(get(&home), pin);
+        assert_eq!(get(&other), Value::Null);
+        set(Value::Null).unwrap();
+        assert_eq!(get(&home), Value::Null);
     }
 
     // A history is read from the directory a named account keeps the
