@@ -327,6 +327,14 @@ impl Scan<'_> {
                 ("cargo", "--offline" | "--frozen") if !forwarded => offline = true,
                 ("cargo", _)
                     if operation == "add" && !x.starts_with('-') && !x.contains(['/', '\\']) => {}
+                ("cargo", "--dev" | "--build") if operation == "add" && !forwarded => {}
+                ("cargo", "--features" | "-F") if !forwarded => {
+                    if it.next().is_none_or(|v| v.is_empty() || v.starts_with('-')) {
+                        uncertain_options = true;
+                        self.unknown("missing cargo features")
+                    }
+                }
+                ("cargo", _) if !forwarded && x.starts_with("--features=") && x.len() > 11 => {}
                 ("cargo", "--check") if operation == "fmt" => {}
                 ("cargo", "--") => forwarded = true,
                 ("cargo", "-D" | "-W" | "-A") if forwarded && operation == "clippy" => {

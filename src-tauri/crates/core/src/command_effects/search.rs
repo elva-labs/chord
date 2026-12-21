@@ -11,6 +11,7 @@ struct Search {
     ignore: bool,
     files: Vec<(bool, Pattern)>,
     dirs: Vec<Pattern>,
+    globs: Vec<String>,
 }
 
 impl Search {
@@ -56,6 +57,9 @@ impl Scan<'_> {
                     if v.contains(['[', '\\', '/'])
                         || v.contains("**")
                         || self.host.platform != Platform::Gnu
+                            && !(self.host.platform == Platform::Bsd
+                                && flag == "--include"
+                                && rules.files.iter().all(|(include, _)| *include))
                     {
                         uncertain = true;
                         continue;
@@ -68,6 +72,18 @@ impl Scan<'_> {
                         }
                     } else {
                         uncertain = true
+                    }
+                }
+                "-g" | "--glob" if rg => {
+                    let Some(v) = value.or_else(|| it.next().map(String::as_str)) else {
+                        uncertain = true;
+                        break;
+                    };
+                    // Relative patterns require the original search root spelling.
+                    if v.is_empty() || v.contains(['/', '\\']) || flag == "-g" && value.is_some() {
+                        uncertain = true;
+                    } else {
+                        rules.globs.push(v.into())
                     }
                 }
                 "-e" | "--regexp" if grep || rg => {
@@ -118,6 +134,7 @@ impl Scan<'_> {
         if uncertain {
             self.opaque("uncertain search filters or arguments");
             rules.files.clear();
+            rules.globs.clear();
             rules.dirs.clear();
             rules.hidden = true;
             rules.ignore = false;
@@ -163,6 +180,21 @@ impl Scan<'_> {
             .sort_by_file_name(|a, b| a.cmp(b));
         if rules.ignore {
             walk.add_custom_ignore_filename(".rgignore");
+        }
+        if !rules.globs.is_empty() {
+            // Ripgrep overrides can select otherwise hidden or ignored files.
+            let mut builder = ignore::overrides::OverrideBuilder::new(&root);
+            for glob in &rules.globs {
+                if builder.add(glob).is_err() {
+                    self.opaque("invalid ripgrep glob");
+                    return;
+                }
+            }
+            let Ok(overrides) = builder.build() else {
+                self.opaque("invalid ripgrep overrides");
+                return;
+            };
+            walk.overrides(overrides);
         }
         let dirs = rules.dirs.clone();
 

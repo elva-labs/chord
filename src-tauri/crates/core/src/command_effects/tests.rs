@@ -1174,6 +1174,9 @@ fn cached_removal_writes_only_the_index() {
         .iter()
         .any(|e| e.kind == Delete));
     check(&h, Posix, "git rm --cached ../outside", Ask);
+    let quiet = check(&h, Posix, "git rm --cached -q file", Allow);
+    assert!(!quiet.effects.iter().any(|e| e.kind == Delete));
+    check(&h, Posix, "git rm --cached -q ../outside", Ask);
 }
 #[test]
 fn cargo_queries_and_manifest_changes() {
@@ -1191,6 +1194,10 @@ fn cargo_queries_and_manifest_changes() {
     for (line, want) in [
         ("cargo add serde", Ask),
         ("cargo add serde --offline", Allow),
+        ("cargo add --offline --dev serde", Allow),
+        ("cargo add --offline serde --features x", Allow),
+        ("cargo add --offline serde --features=x", Allow),
+        ("cargo add --dev serde --features x", Ask),
         ("cargo --offline add serde", Allow),
     ] {
         let a = check(&h, Posix, line, want);
@@ -1373,4 +1380,34 @@ fn wrappers_preserve_builtin_effects_or_fail_closed() {
     )
     .unwrap();
     check(&h, Posix, "make all", Ask);
+}
+
+#[test]
+fn filtered_recursive_readers_still_check_selected_secrets() {
+    let (_dir, mut h) = fixture();
+    for file in ["pkg/api.pem", "pkg/.env", "pkg/code.rs"] {
+        fs::write(h.cwd.join(file), "").unwrap();
+    }
+    for platform in [Platform::Bsd, Platform::Gnu] {
+        h.platform = platform;
+        for line in [
+            "grep -r --include=*.rs KEY .",
+            "rg -g '*.rs' KEY",
+            "rg --glob=*.rs --hidden KEY",
+        ] {
+            let a = check(&h, Posix, line, Allow);
+            assert!(a.effects.iter().any(
+                |e| e.kind == Read && e.target.as_ref().unwrap().resolved.ends_with("code.rs")
+            ));
+        }
+        for line in [
+            "grep -r --include=*.pem KEY .",
+            "rg -g '*.pem' KEY",
+            "rg -g '.env' KEY",
+            "rg -g '*.rs' KEY pkg/.env",
+        ] {
+            let a = check(&h, Posix, line, Ask);
+            assert!(a.effects.iter().any(|e| e.kind == Secret), "{line}: {a:?}");
+        }
+    }
 }

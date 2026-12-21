@@ -351,7 +351,7 @@ impl Scan<'_> {
                     ("rm" | "mv", "-f" | "--force")
                     | ("restore", "--staged" | "--worktree" | "-S" | "-W") => {}
                     ("rm", "--cached") => cached = true,
-                    ("rm", "-r") => {}
+                    ("rm", "-r" | "-q" | "--quiet") => {}
                     ("checkout", "-b") | ("switch", "-c") => branch_write = true,
                     ("branch", "--list" | "-a" | "-r" | "--show-current" | "-v" | "-vv") => {}
                     (
