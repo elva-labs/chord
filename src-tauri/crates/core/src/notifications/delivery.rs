@@ -361,18 +361,40 @@ impl crate::Core {
     }
 
     #[cfg(not(target_env = "musl"))]
-    pub fn needs_notification_input() -> bool {
-        desktop_idle() == u64::MAX
+    pub fn needs_notification_input(&self) -> bool {
+        self.integrated
+            .notifications
+            .as_ref()
+            .is_some_and(|host| host.needs_window_input(cfg!(target_os = "linux"), desktop_idle))
     }
+
     pub fn notification_input(&self) {
         if let Some(host) = &self.integrated.notifications {
-            let at = host.now();
-            host.input.store(at, Ordering::Relaxed);
-            #[cfg(target_os = "linux")]
-            if let Some(home) = self.home() {
-                let _ = mark_input(home, at);
-            }
+            host.record_input(self.home().filter(|_| cfg!(target_os = "linux")));
         }
+    }
+}
+
+impl Host {
+    #[cfg(not(target_env = "musl"))]
+    fn needs_window_input(&self, share_with_daemon: bool, idle: impl FnOnce() -> u64) -> bool {
+        // The desktop cannot infer the daemon's idle API from its own.
+        self.enabled() && (share_with_daemon || idle() == u64::MAX)
+    }
+
+    fn record_input(&self, shared_home: Option<&Path>) {
+        // A report can already be in flight when the account changes.
+        if !self.enabled() {
+            return;
+        }
+        let at = self.now();
+        self.input.store(at, Ordering::Relaxed);
+        #[cfg(any(target_os = "linux", all(test, unix)))]
+        if let Some(home) = shared_home {
+            let _ = mark_input(home, at);
+        }
+        #[cfg(not(any(target_os = "linux", all(test, unix))))]
+        let _ = shared_home;
     }
 }
 
@@ -1174,6 +1196,35 @@ mod loop_tests {
             let idle = host.quiet.lock().unwrap().idle.clone();
             assert_eq!(idle.map_or(u64::MAX, |read| read()), expected);
         }
+    }
+
+    #[cfg(all(unix, not(target_env = "musl")))]
+    #[test]
+    fn desktop_with_native_idle_supplies_input_to_a_daemon_without_it() {
+        let mut run = Loop::new(true);
+        run.ready();
+        let home = run.world.home.path();
+        let marker = input_marker(home).unwrap();
+        let mut desktop = Host::new(home, false).unwrap();
+        let clock = run.clock.clone();
+        Arc::get_mut(&mut desktop).unwrap().clock = Box::new(move || clock.load(Ordering::Relaxed));
+        assert!(!desktop.needs_window_input(true, || 42));
+        desktop.record_input(Some(home));
+        assert!(!marker.exists());
+
+        configure(&desktop);
+        assert!(!desktop.needs_window_input(false, || 42));
+        assert!(desktop.needs_window_input(true, || 42));
+        desktop.record_input(Some(home));
+        let host = &run.host;
+        host.watch_window(&mut host.quiet.lock().unwrap(), marker);
+        host.wait(ask("quiet")).unwrap();
+        host.flush().unwrap();
+        assert_eq!(count(host), 0);
+        run.advance(180);
+        host.wait(ask("away")).unwrap();
+        host.flush().unwrap();
+        assert_eq!(count(host), 1);
     }
 
     #[cfg(unix)]

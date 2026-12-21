@@ -24,13 +24,14 @@
   import "$lib/styles/background.css";
   import "$lib/styles/settings.css";
 
+  import { invoke } from "@tauri-apps/api/core";
   import { onMount } from "svelte";
   import { loadTheme } from "$lib/theme.svelte";
   import { loadKeys } from "$lib/keys.svelte";
   import { loadHooks, startChecks } from "$lib/hook.svelte";
   import { followSettings } from "$lib/preferences.svelte";
   import { loadUserStyles } from "$lib/userStyles.svelte";
-  import { followChordAccount } from "$lib/chordAccount.svelte";
+  import { chordAccount, followChordAccount } from "$lib/chordAccount.svelte";
   import { loadLayout } from "$lib/layout.svelte";
   import { loadCompact } from "$lib/compact.svelte";
   import { loadWrap } from "$lib/wrap.svelte";
@@ -52,6 +53,27 @@
   import { followStrayKeys } from "$lib/strayKeys";
 
   let { children } = $props();
+
+  const notificationsEnabled = $derived(chordAccount.overview.notificationsEnabled === true);
+  $effect(() => {
+    if (!notificationsEnabled || !window.__TAURI_INTERNALS__) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void invoke<boolean>("needs_notification_input").then((needed) => {
+      if (!needed || signal.aborted) return;
+      let last = -Infinity;
+      const input = (event: Event) => {
+        const now = performance.now();
+        if (!event.isTrusted || now - last < 1000) return;
+        last = now;
+        void invoke("notification_input");
+      };
+      for (const type of ["keydown", "pointerdown", "pointermove", "wheel"]) {
+        window.addEventListener(type, input, { capture: true, passive: true, signal });
+      }
+    }).catch(console.error);
+    return () => controller.abort();
+  });
 
   onMount(() => {
     // The welcome and About are small windows of their own: they take the

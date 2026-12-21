@@ -5094,8 +5094,9 @@ async fn notification_present(
 }
 
 #[tauri::command]
-async fn needs_notification_input() -> Result<bool, String> {
-    blocking(|| Ok(Core::needs_notification_input())).await
+async fn needs_notification_input(core: State<'_, Arc<Core>>) -> Result<bool, String> {
+    let core = Arc::clone(&core);
+    blocking(move || Ok(core.needs_notification_input())).await
 }
 
 #[tauri::command]

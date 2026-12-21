@@ -3780,6 +3780,7 @@ export type AccountNewKeyMade =
 
 /** The Chord account on this machine, as the core tells it. */
 export interface AccountOverview {
+  notificationsEnabled?: boolean;
   /** Strictly increasing over the core's overviews, so the newest one
       wins whichever way it reached the window. */
   seq: number;
