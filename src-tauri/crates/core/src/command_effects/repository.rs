@@ -192,6 +192,32 @@ impl Scan<'_> {
             if !self.spend(0) || !dir.is_absolute() || windows && competing_helper(dir) {
                 return false;
             }
+            // An earlier command can populate an empty PATH directory.
+            // Resolve missing entries through their closest existing parent.
+            let mut existing = dir;
+            let parent = loop {
+                match dunce::canonicalize(existing) {
+                    Ok(path) => break path,
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::NotFound
+                            && missing(existing.to_path_buf())
+                            && existing.file_name().is_some() =>
+                    {
+                        let Some(next) = existing.parent() else {
+                            return false;
+                        };
+                        existing = next;
+                    }
+                    Err(_) => return false,
+                }
+            };
+            let in_project = |path: &Path| {
+                path.starts_with(root) || self.roots.iter().any(|r| path.starts_with(r))
+            };
+            if in_project(dir) || in_project(&parent) {
+                return false;
+            }
+            self.hash.update(format!("{parent:?}"));
             let candidate = dir.join(&executable);
             let meta = fs::metadata(&candidate);
             self.hash.update(format!(
@@ -215,19 +241,8 @@ impl Scan<'_> {
             let Ok(resolved) = dunce::canonicalize(&candidate) else {
                 return false;
             };
-            let Ok(parent) = dunce::canonicalize(dir) else {
-                return false;
-            };
-            self.hash
-                .update(format!("{parent:?} {resolved:?} {:?}", meta.len()));
-            return self
-                .roots
-                .iter()
-                .map(PathBuf::as_path)
-                .chain(std::iter::once(root))
-                .all(|r| {
-                    !candidate.starts_with(r) && !parent.starts_with(r) && !resolved.starts_with(r)
-                });
+            self.hash.update(format!("{resolved:?} {:?}", meta.len()));
+            return !in_project(&resolved);
         }
         false
     }

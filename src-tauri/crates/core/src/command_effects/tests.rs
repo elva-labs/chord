@@ -2669,3 +2669,63 @@ fn ssh_fetch_needs_a_verified_external_helper_for_both_url_forms() {
         requires_approval(&h, "git fetch");
     }
 }
+
+#[test]
+fn git_helpers_reject_empty_project_directories_before_the_verified_match() {
+    let (_dir, mut h) = fixture();
+    let repo = lfs_repo(&mut h);
+    git2::Config::open(&repo.path().join("config"))
+        .unwrap()
+        .set_str("remote.origin.url", "git@example.invalid:o/r.git")
+        .unwrap();
+    let safe = PathBuf::from(&h.environment["PATH"]);
+    h.identities.insert("ssh".into(), "fixture-v1".into());
+    fs::copy(safe.join("git-lfs"), safe.join("ssh")).unwrap();
+    let bin = h.cwd.join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::copy(safe.join("ssh"), h.cwd.join("pkg/s")).unwrap();
+    let other = Scratch::new("other-project");
+    let other = dunce::canonicalize(other.path()).unwrap();
+    h.projects.push(other.clone());
+    #[cfg(unix)]
+    let link = safe.join("linked-bin");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&bin, &link).unwrap();
+    let prefixes = [
+        bin.clone(),
+        other,
+        bin.join("missing"),
+        #[cfg(unix)]
+        link,
+    ];
+    let path = |first: &Path, second: &Path| {
+        std::env::join_paths([first, second])
+            .unwrap()
+            .into_string()
+            .unwrap()
+    };
+    for prefix in prefixes {
+        h.environment.insert("PATH".into(), path(&prefix, &safe));
+        for (helper, command) in [("ssh", "git fetch"), ("git-lfs", "git status")] {
+            for op in ["cp", "mv"] {
+                for separator in ["&&", ";"] {
+                    let line = format!("{op} pkg/s bin/{helper} {separator} {command}");
+                    let a = requires_approval(&h, &line);
+                    assert!(
+                        a.ambiguous
+                            .iter()
+                            .any(|reason| reason.contains(&format!("unverified {helper} lookup"))),
+                        "{line}: {a:?}"
+                    );
+                }
+            }
+        }
+        h.environment.insert("PATH".into(), path(&safe, &prefix));
+        check(&h, Posix, "git status", Allow);
+        let a = check(&h, Posix, "git fetch", Ask);
+        assert_eq!(
+            a.decide(Mode::AllowInProject, false, true, None).verdict,
+            Allow
+        );
+    }
+}
