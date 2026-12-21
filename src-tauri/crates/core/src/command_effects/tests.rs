@@ -2417,3 +2417,48 @@ fn fetch_allows_only_recognized_settings_at_every_level() {
     global.remove("remote.origin.url").unwrap();
     verify();
 }
+
+#[test]
+fn makefile_siblings_follow_builtin_suffixes_and_host_case() {
+    let (_dir, mut h) = fixture();
+    fs::write(h.cwd.join("Makefile"), "test:\n\techo ok\n").unwrap();
+    for file in [
+        "Makefile.in",
+        "Makefile.am",
+        "Makefile.toml",
+        "Makefile.sh.bak",
+    ] {
+        fs::write(h.cwd.join(file), "").unwrap();
+    }
+    for platform in [Platform::Gnu, Platform::Bsd] {
+        h.platform = platform;
+        check(&h, Posix, "make test", Allow);
+        for name in [
+            "Makefile.yl",
+            "Makefile.C",
+            "Makefile.S",
+            "Makefile.F",
+            "Makefile.texinfo",
+            "Makefile.sh,v",
+            "s.Makefile.c",
+        ] {
+            let path = h.cwd.join(name);
+            fs::write(&path, "").unwrap();
+            requires_approval(&h, "make test");
+            fs::remove_file(path).unwrap();
+        }
+        let mixed = h.cwd.join("Makefile.SH");
+        fs::write(&mixed, "").unwrap();
+        check(
+            &h,
+            Posix,
+            "make test",
+            if platform == Platform::Gnu {
+                Allow
+            } else {
+                Ask
+            },
+        );
+        fs::remove_file(mixed).unwrap();
+    }
+}

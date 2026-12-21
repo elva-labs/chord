@@ -1,4 +1,33 @@
 use super::*;
+// GNU Make can chain its built-in suffix rules to regenerate an input.
+fn makefile_source(entry: &fs::DirEntry, platform: Platform) -> bool {
+    let name = entry.file_name();
+    let file = name.to_string_lossy();
+    const SUFFIXES: &[&str] = &[
+        "out", "a", "ln", "o", "c", "cc", "C", "cpp", "cxx", "p", "f", "F", "m", "r", "y", "l",
+        "ym", "yl", "lm", "s", "S", "mod", "sym", "def", "h", "info", "dvi", "tex", "texinfo",
+        "texi", "txinfo", "w", "ch", "web", "sh", "elc", "el",
+    ];
+    let folded;
+    let file = if platform == Platform::Gnu {
+        file.as_ref()
+    } else {
+        folded = file.to_ascii_lowercase();
+        &folded
+    };
+    if matches!(file, "RCS" | "SCCS") || platform != Platform::Gnu && matches!(file, "rcs" | "sccs")
+    {
+        return !entry.file_type().is_ok_and(|t| t.is_file());
+    }
+    if file.ends_with(",v") || file.starts_with("s.") {
+        return true;
+    }
+    file.split_once('.').is_some_and(|(stem, suffix)| {
+        (matches!(stem, "Makefile" | "makefile" | "GNUmakefile")
+            || platform != Platform::Gnu && stem == "gnumakefile")
+            && SUFFIXES.contains(&suffix)
+    })
+}
 impl Scan<'_> {
     pub(super) fn profile(&mut self, s: &State, name: &str, args: &[String], d: usize) {
         let ps = s.shell == Shell::PowerShell;
@@ -504,14 +533,7 @@ impl Scan<'_> {
                 if !self.spend(d) {
                     return;
                 }
-                let file = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                if matches!(file.as_str(), "rcs" | "sccs")
-                    || ["makefile", "gnumakefile"].iter().any(|stem| {
-                        file.starts_with(&format!("{stem}."))
-                            || file == format!("{stem},v")
-                            || file == format!("s.{stem}")
-                    })
-                {
+                if makefile_source(&entry, self.host.platform) {
                     self.opaque("possible implicit makefile remake");
                     return;
                 }
