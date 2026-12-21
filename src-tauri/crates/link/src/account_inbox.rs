@@ -9,7 +9,7 @@ use crate::{
     },
     account_phone::keys,
     account_records::{values, Project, Reader},
-    account_signin::Client,
+    account_signin::{phone::SKEW, Client},
     account_store,
     account_sync::open_body,
     relay_client::{load_removals, removals_path},
@@ -266,7 +266,7 @@ impl Cache {
         for event in batch {
             if event.state != NotificationState::Waiting
                 || event.expires <= now
-                || event.created > now
+                || event.created > now.saturating_add(SKEW)
                 || event.expires.saturating_sub(event.created) > NOTIFICATION_SECONDS
             {
                 self.end(event.id, now, out);
@@ -282,15 +282,10 @@ impl Cache {
             .filter_map(|e| e.sealed.as_ref())
             .max_by_key(|s| epoch_of(s.as_slice()).unwrap_or_default());
         let held = Self::keys(client, newest)?;
-        // Read the foreground reader's atomic snapshot once, without following
-        // or writing its feed from another entry point.
         let projects = if choices.projects.values().all(Vec::is_empty) {
             Vec::new()
         } else {
-            Reader::new(client.clone())
-                .read()
-                .map_err(|_| Error::Invalid("project aliases"))?
-                .projects
+            Reader::new(client.clone()).fresh_projects(api, &held)?
         };
         let devices = api.devices()?;
         let removed = load_removals(&removals_path(client.store().folder()), &self.account);
@@ -369,6 +364,21 @@ fn current(client: &Client) -> Result<account_store::Account, Error> {
     })
 }
 
+/// A preference is cached only after the account advertises notifications.
+/// Losing that capability clears the preference but preserves deduplication.
+pub(crate) fn enabled(client: &Client) -> bool {
+    let Ok(record) = keys::held(client) else {
+        return false;
+    };
+    let Some(device) = record.device() else {
+        return false;
+    };
+    Cache::load(&client.store().folder().join(FILE), *record.id(), *device)
+        .ok()
+        .and_then(|cache| cache.choices(&record))
+        .is_some_and(|c| c.on)
+}
+
 /// Run under the phone's account operation lock through application of the
 /// returned actions. A missing wake means a silent reconciliation.
 pub fn receive(client: &Client, wake: Option<Id>) -> Delivery {
@@ -381,6 +391,10 @@ pub fn receive(client: &Client, wake: Option<Id>) -> Delivery {
         }
         let mut cache =
             Cache::load(&path, *record.id(), device).map_err(|_| Error::Invalid("inbox"))?;
+        // Work may have been queued before a preference or capability change.
+        if wake.is_none() && !cache.choices(&record).is_some_and(|c| c.on) {
+            return Ok(());
+        }
         match cache.refresh(client, &api.asking_once(), wake, &mut out) {
             Ok(()) => (),
             Err(Error::NotFound) => {
@@ -409,11 +423,7 @@ pub fn receive(client: &Client, wake: Option<Id>) -> Delivery {
         out.show = None;
         if matches!(
             e,
-            Error::DeviceRemoved
-                | Error::SignedOut
-                | Error::SignedOutEverywhere
-                | Error::NotSignedIn
-                | Error::Unauthorized
+            Error::DeviceRemoved | Error::SignedOut | Error::SignedOutEverywhere
         ) || matches!(
             keys::held(client),
             Err(keys::Error::Removed | keys::Error::NotPaired)

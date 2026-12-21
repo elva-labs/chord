@@ -94,6 +94,7 @@ fn cold_wakes_share_ticket_and_sealed_state_with_foreground() {
 #[test]
 fn listing_and_delayed_wakes_do_not_revive_ended_events() {
     let b = ready();
+    receive(&b.client, Some(id(99)));
     for (n, state) in [
         (7, NotificationState::Seen),
         (8, NotificationState::Resolved),
@@ -170,10 +171,10 @@ fn unknown_epoch_and_offline_fallback_respect_choices() {
 fn muted_project_keeps_its_identity_across_rotation() {
     let b = ready();
     let old = b.put_project(1, 1, "github.com/a/p", true);
+    b.reader.refresh().unwrap();
     rotate(&b.desk, &[]);
     let new = b.put_project(1, 2, "github.com/a/p", true);
     assert_ne!(old, new);
-    b.reader.refresh().unwrap();
     choices(
         &b,
         2,
@@ -216,4 +217,82 @@ fn a_missing_or_uncertified_host_cannot_alert() {
     b.desk.server.state().devices.remove(&id(2));
     event(&b, 7);
     assert!(receive(&b.client, Some(id(7))).cancel.contains(&id(7)));
+}
+
+#[test]
+fn a_phone_behind_the_service_accepts_a_fresh_event() {
+    let b = ready();
+    for (n, offset) in [(4, SKEW), (5, SKEW + 1)] {
+        let mut e = event(&b, n);
+        e.created += offset;
+        e.expires += offset;
+        b.desk.server.state().events.insert(e.id, e);
+        assert_eq!(
+            receive(&b.client, Some(id(n))).show.is_some(),
+            offset <= SKEW
+        );
+    }
+}
+
+#[test]
+fn paging_follows_wire_order_and_reaches_the_last_cancellation() {
+    let b = ready();
+    b.desk.server.state().page = 1;
+    for n in [2, 255, 42] {
+        event(&b, n);
+    }
+    assert!(receive(&b.client, Some(id(42))).show.is_some());
+    b.desk.server.state().events.get_mut(&id(42)).unwrap().state = NotificationState::Resolved;
+    let result = receive(&b.client, None);
+    assert!(!result.retry);
+    assert_eq!(result.cancel, vec![id(42)]);
+    let cached = Cache::load(&b.phone.home.path().join(FILE), id(1), b.device).unwrap();
+    assert!(cached.events.contains_key(&id(255)));
+    assert!(cached.events.contains_key(&id(2)));
+    assert_eq!(
+        b.desk
+            .server
+            .state()
+            .calls
+            .iter()
+            .filter(|(_, path)| path == "notifications")
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn listing_requires_cached_capability_and_opt_in() {
+    let b = ready();
+    let list = || {
+        let before = b.desk.server.state().calls.len();
+        assert!(!b.reader.inbox_enabled());
+        receive(&b.client, None);
+        assert_eq!(b.desk.server.state().calls.len(), before);
+    };
+    list();
+    assert!(!b.phone.home.path().join(FILE).exists());
+    receive(&b.client, Some(id(3)));
+    assert!(b.reader.inbox_enabled());
+    choices(&b, 2, json!({"on":false}));
+    receive(&b.client, Some(id(4)));
+    list();
+    b.desk.server.state().notifications = None;
+    choices(&b, 3, json!({"on":true}));
+    receive(&b.client, Some(id(5)));
+    list();
+}
+
+#[test]
+fn a_gateway_refusal_keeps_notices_and_consumed_ids() {
+    let b = ready();
+    event(&b, 3);
+    assert!(receive(&b.client, Some(id(3))).show.is_some());
+    b.desk.server.state().gateway_unauthorized = true;
+    let refusal = receive(&b.client, Some(id(3)));
+    assert!(!refusal.clear);
+    assert!(refusal.retry);
+    b.desk.server.state().gateway_unauthorized = false;
+    let duplicate = receive(&b.client, Some(id(3)));
+    assert!(!duplicate.retry && duplicate.show.is_none());
 }

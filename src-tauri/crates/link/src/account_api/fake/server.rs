@@ -95,6 +95,8 @@ pub struct State {
     pub signed_out: bool,
     /// The account was deleted, so every token is refused.
     pub deleted: bool,
+    /// The gateway rejects access tokens even after successful ticket renewal.
+    pub gateway_unauthorized: bool,
     /// Who signs in at the issuer.
     pub issuer: super::issuer::Issuer,
     /// Deleting the account is refused as needing a recent sign-in.
@@ -478,7 +480,7 @@ impl State {
         let Some(did) = did(sent) else {
             return refuse(ErrorCode::Unauthorized);
         };
-        if self.deleted {
+        if self.deleted || self.gateway_unauthorized {
             return refuse(ErrorCode::Unauthorized);
         }
         if self.signed_out {
@@ -500,13 +502,30 @@ impl State {
                     None => refuse(ErrorCode::NotFound),
                 }
             }
-            (Method::Get, ["notifications"]) => json(
-                200,
-                &chord_account_wire::NotificationPage {
-                    notifications: self.events.values().cloned().collect(),
-                    next: None,
-                },
-            ),
+            (Method::Get, ["notifications"]) => {
+                let after = query_value(query, "after");
+                let mut notifications: Vec<_> = self
+                    .events
+                    .values()
+                    .filter(|e| after.as_ref().is_none_or(|a| e.id.to_string() > *a))
+                    .cloned()
+                    .collect();
+                notifications.sort_by_key(|e| e.id.to_string());
+                let limit = if self.page == 0 {
+                    chord_account_wire::NOTIFICATION_PAGE_EVENTS
+                } else {
+                    self.page
+                };
+                let next = (notifications.len() > limit).then(|| notifications[limit - 1].id);
+                notifications.truncate(limit);
+                json(
+                    200,
+                    &chord_account_wire::NotificationPage {
+                        notifications,
+                        next,
+                    },
+                )
+            }
             (Method::Get, ["account", "keys"]) => match &self.keys {
                 Some(keys) => {
                     let after: u32 = query_value(query, "after_epoch")

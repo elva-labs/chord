@@ -282,7 +282,9 @@ impl Records for AccountRecords {
         match self.reader.refresh() {
             Ok(refreshed) => {
                 #[cfg(target_os = "android")]
-                crate::background_android::sync(false);
+                if self.reader.inbox_enabled() {
+                    crate::background_android::sync(false);
+                }
                 if refreshed.records {
                     (self.changed)();
                 }
