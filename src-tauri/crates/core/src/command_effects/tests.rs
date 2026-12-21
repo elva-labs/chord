@@ -2407,7 +2407,6 @@ fn fetch_allows_only_recognized_settings_at_every_level() {
         ("branch.main.remote", "origin"),
         ("branch.main.merge", "refs/heads/main"),
         ("remote.origin.url", "https://example.invalid/repo"),
-        ("remote.other.url", "ssh://example.invalid/other"),
         ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
         ("filter.lfs.process", "git-lfs filter-process"),
     ] {
@@ -2613,5 +2612,60 @@ fn add_can_create_a_gitlink_before_the_next_command() {
     }
     for line in ["git add -u", "git add --update", "git status"] {
         check(&h, Posix, line, Allow);
+    }
+}
+
+#[test]
+fn ssh_fetch_needs_a_verified_external_helper_for_both_url_forms() {
+    let (_dir, mut h) = fixture();
+    let repo = lfs_repo(&mut h);
+    let mut cfg = git2::Config::open(&repo.path().join("config")).unwrap();
+    let safe = h.environment["PATH"].clone();
+    let stub = Path::new(&safe).join("git-lfs");
+    fs::copy(&stub, Path::new(&safe).join("ssh")).unwrap();
+    let bin = h.cwd.join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::copy(&stub, bin.join("ssh")).unwrap();
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    for url in [
+        "ssh://git@example.invalid/o/r.git",
+        "git@github.com:o/r.git",
+        "example.invalid:o/r.git",
+    ] {
+        cfg.set_str("remote.origin.url", url).unwrap();
+        h.environment.insert("PATH".into(), safe.clone());
+        h.identities.remove("ssh");
+        requires_approval(&h, "git fetch");
+        h.identities.insert("ssh".into(), "fixture-v1".into());
+        for line in ["git fetch", "git switch -c topic"] {
+            let a = check(&h, Posix, line, Ask);
+            assert_eq!(
+                a.decide(Mode::AllowInProject, false, true, None).verdict,
+                Allow,
+                "{url}: {a:?}"
+            );
+        }
+        for prefix in [bin.to_str().unwrap(), "bin", "./bin", ".", ""] {
+            h.environment
+                .insert("PATH".into(), format!("{prefix}{sep}{safe}"));
+            let a = requires_approval(&h, "git fetch");
+            assert!(a
+                .ambiguous
+                .iter()
+                .any(|reason| reason.contains("ssh lookup")));
+        }
+        h.environment.remove("PATH");
+        requires_approval(&h, "git fetch");
+    }
+    h.environment.insert("PATH".into(), safe);
+    for url in [
+        "ext::command",
+        "C:/other",
+        "file:///tmp/other",
+        "../local:repo",
+        "http://example.invalid/r",
+    ] {
+        cfg.set_str("remote.origin.url", url).unwrap();
+        requires_approval(&h, "git fetch");
     }
 }

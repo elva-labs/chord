@@ -25,6 +25,21 @@ fn standard_lfs_filter(key: &str, value: &str) -> bool {
     )
 }
 
+fn ssh_remote(url: &str) -> bool {
+    if url.starts_with("ssh://") {
+        return true;
+    }
+    // Restrict scp syntax to a literal [user@]host:path. Exclude drive
+    // letters, URL schemes and Git's helper::address syntax.
+    static SCP: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9][A-Za-z0-9.-]*:[A-Za-z0-9_./~-]+$",
+        )
+        .unwrap()
+    });
+    url.as_bytes().get(1) != Some(&b':') && !url.contains("://") && SCP.is_match(url)
+}
+
 // Check every entry, including lower-priority values. Git can combine
 // multiple values for a key across configuration levels.
 fn fetch_setting(key: &str, value: &str) -> bool {
@@ -72,7 +87,7 @@ fn fetch_setting(key: &str, value: &str) -> bool {
         return false;
     };
     match field {
-        "url" => value.starts_with("https://") || value.starts_with("ssh://"),
+        "url" => value.starts_with("https://") || ssh_remote(value),
         "fetch" => {
             let Some((source, destination)) = value.split_once(':') else {
                 return false;
@@ -146,16 +161,10 @@ impl Scan<'_> {
         }
         Ok(config)
     }
-    // Git filters run from the worktree root. A relative PATH or a
-    // package manager's injected bin directories defeat host lookup.
-    fn verified_lfs(&mut self, s: &State, root: &Path) -> bool {
-        if s.package_script
-            || self
-                .host
-                .identities
-                .get("git-lfs")
-                .is_none_or(String::is_empty)
-        {
+    // Relative PATH entries and package managers' injected bin directories
+    // can redirect Git's child programs away from the verified host tool.
+    fn verified_git_helper(&mut self, s: &State, root: &Path, name: &str) -> bool {
+        if s.package_script || self.host.identities.get(name).is_none_or(String::is_empty) {
             return false;
         }
         let Some(path) = s.env.get("PATH") else {
@@ -166,11 +175,16 @@ impl Scan<'_> {
         // helpers in the same directory. Only an unambiguous exe is verified.
         let missing = |path: PathBuf| matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
         let competing_helper = |dir: &Path| {
-            ["git-lfs", "git-lfs.cmd", "git-lfs.bat", "git-lfs.com"]
+            ["", ".cmd", ".bat", ".com"]
                 .iter()
-                .any(|name| !missing(dir.join(name)))
+                .any(|ext| !missing(dir.join(format!("{name}{ext}"))))
         };
-        if windows && (competing_helper(root) || !missing(root.join("git-lfs.exe"))) {
+        let executable = if windows {
+            format!("{name}.exe")
+        } else {
+            name.to_owned()
+        };
+        if windows && (competing_helper(root) || !missing(root.join(&executable))) {
             return false;
         }
         for entry in path.split(if windows || cfg!(windows) { ';' } else { ':' }) {
@@ -178,7 +192,7 @@ impl Scan<'_> {
             if !self.spend(0) || !dir.is_absolute() || windows && competing_helper(dir) {
                 return false;
             }
-            let candidate = dir.join(if windows { "git-lfs.exe" } else { "git-lfs" });
+            let candidate = dir.join(&executable);
             let meta = fs::metadata(&candidate);
             self.hash.update(format!(
                 "{candidate:?} {:?}",
@@ -402,6 +416,7 @@ impl Scan<'_> {
         let mut download = false;
         let mut custom_lfs = false;
         let fetch = op == "fetch" && rest.is_empty();
+        let mut uses_ssh = false;
         let mut custom_transport = s.env.keys().any(|key| {
             matches!(
                 key.to_ascii_uppercase().as_str(),
@@ -440,6 +455,13 @@ impl Scan<'_> {
                     self.opaque("environment-dependent Git include")
                 }
                 custom_lfs |= key.starts_with("lfs.") || key.ends_with(".lfsurl");
+                if key.starts_with("remote.") && key.ends_with(".url") {
+                    if value.is_ok_and(ssh_remote) {
+                        uses_ssh = true;
+                    } else if !value.is_ok_and(|url| url.starts_with("https://")) {
+                        custom_transport = true;
+                    }
+                }
                 custom_transport |=
                     matches!(key, "core.askpass" | "core.sshcommand" | "ssh.variant")
                         || key.starts_with("url.")
@@ -448,11 +470,7 @@ impl Scan<'_> {
                         || key.starts_with("remote.")
                             && (key.ends_with(".vcs")
                                 || key.ends_with(".uploadpack")
-                                || key.ends_with(".lfsurl")
-                                || key.ends_with(".url")
-                                    && !value.is_ok_and(|url| {
-                                        url.starts_with("https://") || url.starts_with("ssh://")
-                                    }));
+                                || key.ends_with(".lfsurl"));
                 if op == "fetch" && !fetch_setting(key, value.unwrap_or_default()) {
                     self.opaque(if key == "core.alternaterefscommand" {
                         "Git alternate refs command"
@@ -512,6 +530,9 @@ impl Scan<'_> {
         {
             self.opaque("incomplete git configuration")
         }
+        if (fetch || download) && uses_ssh && !self.verified_git_helper(&child, root, "ssh") {
+            self.opaque("unverified ssh lookup");
+        }
         if (fetch || download) && custom_transport {
             self.opaque("unmodeled Git transport");
         }
@@ -548,7 +569,7 @@ impl Scan<'_> {
             self.opaque("Git operation with submodules");
         }
         if lfs {
-            if !self.verified_lfs(&child, root) {
+            if !self.verified_git_helper(&child, root, "git-lfs") {
                 self.opaque("unverified git-lfs lookup");
             }
             if self.git_input(&child, &repo, root, ".lfsconfig") || custom_lfs {
