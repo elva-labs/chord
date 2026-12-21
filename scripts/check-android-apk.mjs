@@ -36,8 +36,71 @@ const allowed = new Set([
   "android.permission.USE_FINGERPRINT",
   "com.elvalabs.chord.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
 ]);
+const fcm = process.env.EXPECT_FCM === "true";
+const receive = "com.google.android.c2dm.permission.RECEIVE";
+if (fcm) allowed.add(receive);
 const unexpected = [...badging.matchAll(/uses-permission[^:]*: name='([^']+)'/g)]
   .map(([, permission]) => permission)
   .filter((permission) => !allowed.has(permission));
 assert.deepEqual(unexpected, [], `Unexpected permissions: ${unexpected.join(", ")}`);
-console.log("APK has the production identity, arm64, Android 11 minimum, no debugging, backup or cleartext, and expected permissions.");
+if (fcm) assert.ok(badging.includes(`uses-permission: name='${receive}'`));
+
+const components = {
+  service: new Set([
+    "androidx.camera.core.impl.MetadataHolderService",
+    "androidx.room.MultiInstanceInvalidationService",
+    "androidx.work.impl.background.systemjob.SystemJobService",
+    "androidx.work.impl.foreground.SystemForegroundService",
+    "com.google.android.datatransport.runtime.backends.TransportBackendDiscovery",
+    "com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService",
+    "com.google.mlkit.common.internal.MlKitComponentDiscoveryService",
+  ]),
+  receiver: new Set([
+    "androidx.profileinstaller.ProfileInstallReceiver",
+    "androidx.work.impl.background.systemalarm.RescheduleReceiver",
+    "androidx.work.impl.diagnostics.DiagnosticsReceiver",
+    "androidx.work.impl.utils.ForceStopRunnable$BroadcastReceiver",
+    "com.elvalabs.chord.NotificationPermissionReceiver",
+    "com.elvalabs.chord.RelayDiagnosticsReceiver",
+    "com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver",
+  ]),
+};
+const initProvider = "com.google.firebase.provider.FirebaseInitProvider";
+const messaging = new Map([
+  [initProvider, "provider"],
+  ["com.elvalabs.chord.ChordMessagingService", "service"],
+  ["com.google.firebase.messaging.FirebaseMessagingService", "service"],
+  ["com.google.firebase.components.ComponentDiscoveryService", "service"],
+  ["com.google.firebase.iid.FirebaseInstanceIdReceiver", "receiver"],
+]);
+const disabled = new Set(["firebase_messaging_auto_init_enabled", "firebase_analytics_collection_enabled"]);
+
+// Each element's attributes end at the next element, including nested intent filters.
+for (const element of manifest.split(/^\s*E: /m)) {
+  const kind = element.split(/\s/, 1)[0];
+  const name = element.match(/android:name(?:\(0x\w+\))?="([^"]+)"/)?.[1];
+  if (kind === "meta-data" && disabled.has(name)) {
+    assert.match(element, /android:value[^\n]*=false\b/);
+    disabled.delete(name);
+  }
+  if (kind === "service" || kind === "receiver") {
+    if (components[kind].has(name)) continue;
+  } else if (kind !== "provider" || name !== initProvider) {
+    continue;
+  }
+  assert.ok(fcm && messaging.get(name) === kind, `Unexpected ${kind}: ${name}`);
+  if (kind === "provider") {
+    assert.doesNotMatch(element, /android:enabled[^\n]*=false\b/);
+  }
+  if (kind === "service" || kind === "provider") {
+    assert.match(element, /android:exported[^\n]*=false\b/);
+  } else {
+    assert.match(element, /android:permission[^\n]*="com\.google\.android\.c2dm\.permission\.SEND"/);
+  }
+  messaging.delete(name);
+}
+if (fcm) {
+  assert.deepEqual([...messaging.keys()], [], "Missing Firebase components");
+  assert.deepEqual([...disabled], [], "Missing Firebase opt-out metadata");
+}
+console.log("Production APK identity, platform, permissions and components verified.");

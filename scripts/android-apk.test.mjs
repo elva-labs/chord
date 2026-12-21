@@ -23,10 +23,10 @@ A: android:usesCleartextTraffic(0x010104ec)=false
 function withCheck(run) {
   const folder = mkdtempSync(join(tmpdir(), "chord-apk-check-"));
   try {
-    run((extra) => {
-      writeFileSync(join(folder, "aapt2"), `#!/usr/bin/env node\nprocess.stdout.write(process.argv.includes("badging") ? ${JSON.stringify(badging)} + ${JSON.stringify(extra)} : ${JSON.stringify(manifest)});\n`, { mode: 0o700 });
+    run((extra, xml = "", fcm = false) => {
+      writeFileSync(join(folder, "aapt2"), `#!/usr/bin/env node\nprocess.stdout.write(process.argv.includes("badging") ? ${JSON.stringify(badging)} + ${JSON.stringify(extra)} : ${JSON.stringify(manifest + xml)});\n`, { mode: 0o700 });
       return spawnSync(process.execPath, ["scripts/check-android-apk.mjs", "test.apk"], {
-        env: { ...process.env, ANDROID_BUILD_TOOLS: folder }, encoding: "utf8",
+        env: { ...process.env, ANDROID_BUILD_TOOLS: folder, EXPECT_FCM: String(fcm) }, encoding: "utf8",
       });
     });
   } finally {
@@ -49,5 +49,53 @@ test("APK verification allows notifications and their scheduling, and names ever
     const result = check("uses-permission: name='android.permission.RECORD_AUDIO'\nuses-permission: name='android.permission.READ_CONTACTS'\n");
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /Unexpected permissions: android\.permission\.RECORD_AUDIO, android\.permission\.READ_CONTACTS/);
+  });
+});
+
+const receive = "uses-permission: name='com.google.android.c2dm.permission.RECEIVE'\n";
+const provider = `E: provider
+  A: android:name="com.google.firebase.provider.FirebaseInitProvider"
+  A: android:exported=false
+`;
+const firebase = `E: service
+  A: android:name="com.elvalabs.chord.ChordMessagingService"
+  A: android:exported=false
+E: service
+  A: android:name="com.google.firebase.messaging.FirebaseMessagingService"
+  A: android:exported=false
+E: service
+  A: android:name="com.google.firebase.components.ComponentDiscoveryService"
+  A: android:exported=false
+E: receiver
+  A: android:name="com.google.firebase.iid.FirebaseInstanceIdReceiver"
+  A: android:permission="com.google.android.c2dm.permission.SEND"
+E: meta-data
+  A: android:name="firebase_messaging_auto_init_enabled"
+  A: android:value=false
+E: meta-data
+  A: android:name="firebase_analytics_collection_enabled"
+  A: android:value=false
+${provider}`;
+
+test("APK verification enforces the requested messaging mode", () => {
+  withCheck((check) => {
+    assert.notEqual(check(receive).status, 0);
+    assert.notEqual(check("", provider).status, 0);
+    assert.notEqual(check("", firebase).status, 0);
+    assert.notEqual(check("", "", true).status, 0);
+    assert.equal(check(receive, firebase, true).status, 0);
+    for (const xml of [
+      firebase.replace("value=false", "value=true"),
+      firebase.replace("permission.SEND", "permission.OTHER"),
+      firebase.replace(provider, ""),
+      firebase + "  A: android:enabled=false\n",
+      firebase.replace("exported=false", "exported=true"),
+      firebase.replace(provider, provider.replace("exported=false", "exported=true")),
+      firebase.replace("ChordMessagingService", "Unknown"),
+      firebase + provider,
+      firebase + 'E: receiver\n  A: android:name="Unexpected"',
+    ]) {
+      assert.notEqual(check(receive, xml, true).status, 0);
+    }
   });
 });
