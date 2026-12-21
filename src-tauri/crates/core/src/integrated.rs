@@ -1331,6 +1331,28 @@ pub struct Launch<'a> {
     pub agent: &'a AgentValues,
 }
 
+impl Launch<'_> {
+    /// A paused run can resume while the process is alive.
+    fn run_home(&self) -> Option<&Path> {
+        let (home, token) = self.home.zip(self.token)?;
+        crate::run::lead_of(home, token)
+            .map_or(true, |lead| lead.is_some())
+            .then_some(home)
+    }
+
+    pub(crate) fn instructions_with_gate(&self) -> Option<String> {
+        let mut instructions = self.instructions.map(str::to_owned);
+        if self.run_home().is_some() {
+            let text = instructions.get_or_insert_default();
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str("This team's run holds pushes until Hand over. Check the gates tool before pushing. Never use --no-verify or otherwise bypass the pre-push hook.");
+        }
+        instructions
+    }
+}
+
 /// How one agent is started and spoken to as an integrated session.
 pub trait Protocol: Send + Sync {
     /// The agent's name in what the window is told, "claude" for a missing
@@ -4305,6 +4327,17 @@ pub fn start(
             let _ = std::fs::remove_file(file);
         }
     };
+    if let Some(home) = launch.run_home() {
+        if let Err(error) = crate::push_hook::install(
+            &mut command,
+            launch.env,
+            home,
+            &crate::hook::daemon_path(home),
+        ) {
+            remove();
+            return Err(error);
+        }
+    }
     let shell = Shell::of(&command, launch.project, launch.env);
     let mut child = match command.spawn() {
         Ok(child) => child,

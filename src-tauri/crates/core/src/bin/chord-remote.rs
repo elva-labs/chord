@@ -570,6 +570,22 @@ fn main() {
         let prompt = std::env::args().skip(2).collect::<Vec<_>>().join(" ");
         std::process::exit(chord_core::secrets::askpass(&prompt));
     }
+    if std::env::args().nth(1).as_deref() == Some("push-gate") {
+        let home = std::path::PathBuf::from(std::env::args_os().nth(2).unwrap_or_default());
+        let token = std::env::args().nth(3).unwrap_or_default();
+        let registry = chord_core::adapter::Registry::with_manifests(Some(&home));
+        use std::io::Read;
+        let mut refs = Vec::new();
+        let result = std::io::stdin()
+            .read_to_end(&mut refs)
+            .map_err(|e| e.to_string())
+            .and_then(|_| chord_core::run::check_push(&registry, &home, &token, &refs));
+        if let Err(reason) = result {
+            eprintln!("{reason}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let registry =
         chord_core::adapter::Registry::with_manifests(chord_core::api::home_directory().as_deref());
     let mut args = std::env::args().skip(1);

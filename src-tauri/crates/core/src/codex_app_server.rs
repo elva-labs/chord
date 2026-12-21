@@ -1349,15 +1349,10 @@ struct AppServer {
     /// The sandbox the auto mode runs in, with the writable roots and the
     /// network access the user configured.
     workspace: Option<Value>,
-    /// Whether the thread was last sent the user as its reviewer in place
-    /// of the mode's own, since the session reads only or is in a team's
-    /// run, so a thread that reports the user is still in the mode.
+    /// Reading only can mask Auto review as Auto in reported settings.
     reviewer_held: bool,
     /// Who the thread was last sent as its reviewer.
     reviewer_sent: &'static str,
-    /// Whether the conversation was told that approvals come to the user
-    /// while the reviewer is held, since it last was not.
-    held_told: bool,
     /// Whether the conversation was told that the thread reports Codex's
     /// reviewer though Chord sent the user, since it last did not.
     unheld_told: bool,
@@ -2054,7 +2049,7 @@ impl AppServer {
             tool_server: launch.tool_server.map(Path::to_path_buf),
             token: launch.token.map(str::to_string),
             orchestrator: launch.orchestrator,
-            instructions: launch.instructions.map(str::to_string),
+            instructions: launch.instructions_with_gate(),
             start_only: launch.start_only,
             reads_only: launch.reads_only,
             run: launch
@@ -2090,7 +2085,6 @@ impl AppServer {
             workspace: None,
             reviewer_held: false,
             reviewer_sent: USER,
-            held_told: false,
             unheld_told: false,
             reviews_allowed: 0,
             turn: None,
@@ -2401,57 +2395,14 @@ impl AppServer {
             .is_some_and(|(home, token)| crate::run::in_run(&registry, home, token))
     }
 
-    /// Who answers what a mode's policy asks: the mode's reviewer, but the
-    /// user while the session reads only or is in a team's run. Only an
-    /// approval that reaches Chord is turned down for reading only, or for
-    /// a gate of the run that holds a push, and Codex's reviewer would
-    /// answer it before Chord sees it.
     fn reviewer_for(&mut self, mode: &Mode) -> &'static str {
-        let reviewer = if mode.reviewer != USER && (self.reads_only || self.in_run()) {
-            USER
-        } else {
-            mode.reviewer
-        };
+        let reviewer = if self.reads_only { USER } else { mode.reviewer };
         self.reviewer_held = reviewer != mode.reviewer;
-        if !self.reviewer_held {
-            self.held_told = false;
-        }
         self.reviewer_sent = reviewer;
         reviewer
     }
 
-    /// Why approvals come to the user in place of Codex's reviewer: the
-    /// session reads only, or is in a team's run.
-    fn held_because(&self) -> &'static str {
-        if self.reads_only {
-            "reads only"
-        } else {
-            "is in a team's run"
-        }
-    }
-
-    /// Says once, as a turn begins, that approvals come to the user while
-    /// the session's mode has Codex's reviewer answer them, until the
-    /// reviewer is the mode's own again.
-    fn tell_held(&mut self, out: &mut Reading) {
-        if !self.reviewer_held || self.held_told {
-            return;
-        }
-        self.held_told = true;
-        let why = self.held_because();
-        self.notice(
-            NoticeLevel::Info,
-            Some(format!(
-                "Approvals come to you rather than to Codex's reviewer while this session {why}."
-            )),
-            out,
-        );
-    }
-
-    /// Warns once where the thread reports a reviewer other than the user
-    /// though Chord sent the user while the session reads only or is in a
-    /// team's run, as a requirement of Codex's configuration may force:
-    /// what that holds then rests on a review stopping the turn.
+    /// Warn once if Codex overrides the reviewer needed for reading only.
     fn reviewer_reported(&mut self, reported: &Value, out: &mut Reading) {
         let own = !reported.is_null() && reviewer_name(reported) != USER;
         if !own {
@@ -2460,19 +2411,14 @@ impl AppServer {
             }
             return;
         }
-        let holds = self.reviewer_sent == USER && (self.reads_only || self.in_run());
+        let holds = self.reviewer_sent == USER && self.reads_only;
         if !holds || self.unheld_told {
             return;
         }
         self.unheld_told = true;
-        let why = self.held_because();
         self.notice(
             NoticeLevel::Warning,
-            Some(format!(
-                "Codex's reviewer answers this session's approvals though Chord asked for them \
-                 to come to you while it {why}. A review of a held push or of network access, \
-                 or any while the session reads only, stops the turn."
-            )),
+            Some("Codex's reviewer answers this session's approvals though Chord asked for them to come to you while it reads only. Chord asks Codex to stop the turn when a review begins.".into()),
             out,
         );
     }
@@ -2997,7 +2943,6 @@ impl AppServer {
                 out.writes.push(line);
             }
         }
-        self.tell_held(out);
     }
 
     /// Reads the run the session leads as its first turn begins, for what
@@ -3411,8 +3356,7 @@ impl AppServer {
 
     /// Puts who answers approvals on a turn's request, for a session in
     /// one of the modes: Codex keeps it for the turns after, and whether
-    /// the session reads only or is in a team's run can change between
-    /// turns.
+    /// the session reads only can change between turns.
     fn review(&mut self, params: &mut Value) {
         if let Some(mode) = self.mode.as_deref().and_then(mode) {
             params["approvalsReviewer"] = json!(self.reviewer_for(mode));
@@ -3909,18 +3853,9 @@ impl AppServer {
         }
     }
 
-    /// A review by Codex's reviewer begins. Chord sends the user as the
-    /// reviewer while the session reads only or is in a team's run, but a
-    /// turn keeps the reviewer it began with, so the reviewer still answers
-    /// in a turn during which agents were switched on or reading only was,
-    /// and in any turn of a thread that reports its own reviewer though
-    /// Chord sent the user. Such a review stops the turn before the
-    /// reviewer decides: any while the session reads only, since Chord
-    /// turns down what goes beyond reading; one of a command that pushes or
-    /// opens or merges a pull request while the session's run holds what it
-    /// sends; and one of network access while the run holds handing over,
-    /// since a push may go out by it with no command to judge. It is
-    /// checked in every turn, not only those.
+    /// Interrupt reviews of held commands and network access, and any
+    /// review while reading only. Codex does not wait for this notification
+    /// to be handled before deciding.
     fn review_started(&mut self, params: &Value, out: &mut Reading) {
         let registry = self.registry.current();
         let action = &params["action"];

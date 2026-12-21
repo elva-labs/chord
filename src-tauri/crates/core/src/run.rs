@@ -5221,6 +5221,42 @@ pub fn hand_over_held(
     sending_held(registry, home, token, None)
 }
 
+/// Check the local refs Git gives pre-push. Unknown sources, deletions and
+/// an empty list need every place checked.
+pub fn check_push(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    token: &str,
+    refs: &[u8],
+) -> Result<(), String> {
+    if token.is_empty() || !home.is_absolute() {
+        return Err("Missing Chord run context".into());
+    }
+    let dir = std::env::current_dir().ok();
+    let sent = std::str::from_utf8(refs)
+        .ok()
+        .filter(|s| !s.is_empty())
+        .and_then(|refs| {
+            refs.lines()
+                .map(|line| {
+                    let source = line.split_once(' ')?.0;
+                    if source == "HEAD" {
+                        return Some(Sent::Head(dir.clone()?));
+                    }
+                    Some(Sent::Branch {
+                        name: source.strip_prefix("refs/heads/")?.into(),
+                        dir: Some(dir.clone()?),
+                    })
+                })
+                .collect::<Option<Vec<_>>>()
+        });
+    if let Some(reason) = sending_held(registry, home, token, sent.as_deref()) {
+        refused(home, token);
+        return Err(reason);
+    }
+    Ok(())
+}
+
 /// Why a push that sends `sent` is held for a session in a run.
 fn sending_held(
     registry: &crate::adapter::Registry,

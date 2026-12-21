@@ -911,7 +911,7 @@ lead's stop.
 | Hold | Claude Code in Chord | Codex in Chord | Claude Code or Codex in a terminal | Antigravity CLI in a terminal |
 | --- | --- | --- | --- | --- |
 | A start or a send that would change files | refused | refused | refused | refused |
-| A push or a pull request | refused before it runs | turned down when Codex asks to run it | not held | the user is asked first, whatever the mode |
+| A push or a pull request | refused before it runs | Git checks pushes, Chord refuses requests it receives | not held | the user is asked first, whatever the mode |
 | The lead's stop | sent back to work where something the gate is for was done since its last stop | sent back to work where something the gate is for was done since its last stop | not held | sent back to work once, whatever was done |
 
 The last column's second and third rows need Chord's daemon on the machine,
@@ -928,9 +928,24 @@ request when Codex asks, with its reason sent to the agent and the thread;
 an approved or waived gate lets that request reach the user. See
 [permissions](integrated.md#permissions).
 
-A Codex session in Auto review sends its approvals to the user rather than
-to Codex's reviewer while it is in a run, so the reviewer never allows a
-push the run holds (see [permissions](integrated.md#permissions)).
+In Auto review, Codex's reviewer answers approvals in a run unless the
+session reads only. Chord asks Codex to stop a turn when it sees a review
+of a held push or pull request. The reviewer can decide before Codex
+stops the turn. See [permissions](integrated.md#permissions).
+
+For Claude Code and Codex conversations started in a run, Chord sets
+Git's hooks directory in the process environment. The pre-push hook
+checks the run again just before Git sends the changes, including when
+a script runs Git. It checks the branches Git names and checks every
+folder when it cannot identify the source. It explains a refusal. A
+waiver, a new verdict or leaving the run takes effect on the next push.
+
+Once the push is free, the repository's pre-push hook receives the same
+arguments and input. Other hooks go straight to the repository's hooks.
+Git finds them using its own configured hooks directory or the default.
+The check guards against mistakes. A command can skip it with
+`--no-verify`, replace the hooks directory or discard the environment.
+Opening or merging a pull request does not itself run a Git hook.
 
 A start is held unless the session's agent only reads, or, for a session
 resumed, the member it resumes only read. A send is held to the same rule
@@ -963,10 +978,8 @@ approval of its own, or gives one to Chord's server as a whole, that approval
 decides instead. Until Codex gives Chord its configuration, or
 where it gives none, these calls are asked as well. Any other call of them, and a Codex lead in a terminal, is asked as the
 [approval policy](hooks.md#the-agents-tools) says, and the window's own
-questions stand as for a Claude Code lead. A Codex lead in a terminal in
-Auto review has Codex's reviewer answer `start`, `send` and `stop` in the
-user's place, since only a session in Chord sends its approvals to the
-user while it is in a run.
+questions stand as for a Claude Code lead. In Auto review, Codex's reviewer
+answers any of these calls that Codex puts to it.
 
 A shell command hands the work over when git or gh is a command the shell
 runs and it pushes, with `git push`, `git send-pack` or `git subtree
@@ -1041,12 +1054,14 @@ or one Codex started itself, such as a compaction.
 The holds on a Claude Code session hold its subagents too: Claude Code puts
 a subagent's tool calls to the same checks as the session's own.
 
-What the holds do not see:
+The following limits apply to the command checks. Git still runs the
+pre-push hook when the command keeps the session's Git settings and
+uses hooks.
 
 - what a command line does before its hand-over runs: the line is judged
   on the folders as they stand before it runs, so a line that merges,
   commits or moves a branch and then pushes it is judged on the work as
-  it was, and goes through once every gate has passed;
+  it was before the command began;
 - a push from a checkout outside the run's repository, run there after a
   `cd` in an earlier command, that names a branch a folder of the run is
   on;

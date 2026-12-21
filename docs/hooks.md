@@ -276,7 +276,7 @@ there; send to and stop its own sessions; and type a command into a
 terminal, which the user still has to run. The window's own questions,
 such as the one before a first start in another project or under another
 account, still come. A session in Chord sends these calls to the user
-while it reads only or is in a team's run, as [sessions in
+while it reads only, as [sessions in
 Chord](integrated.md#how-codex-is-started) describes.
 
 The entry says nothing of any other server or of the approval policy.

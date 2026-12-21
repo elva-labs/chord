@@ -147,6 +147,7 @@ pub mod protocol;
 pub mod pty;
 pub mod records;
 pub use chord_link::relay;
+pub mod push_hook;
 #[cfg(all(
     any(target_os = "macos", target_os = "windows", target_os = "linux"),
     not(target_env = "musl")

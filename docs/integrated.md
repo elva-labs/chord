@@ -167,22 +167,18 @@ own tools that ask as the policy says (see
 sessions in its own project, which begin in auto review too, act in
 Chord's browser in sites the user is signed into, send to and stop its own
 sessions, and type a command into a terminal, without asking the user. Nothing it decides reaches the user as a permission;
-a question the agent asks the user still does. While the session reads
-only, or is in a team's run, its approvals go to the user instead, since
-reading only and the run's holds are kept by answering them, and the mode
-still shows as auto review. The first turn of such a stretch says so once.
-A thread that reports Codex's reviewer though Chord sent the user, as a
-requirement of the user's Codex configuration may force, gets a warning
-once.
+a question the agent asks the user still does. Codex's reviewer also
+answers in a [team run](teams.md#what-a-run-holds). While a session reads only, approvals go
+to the user and the mode still shows as auto review. Chord warns once
+when the user's Codex configuration forces its own reviewer while the
+session reads only.
 
 In a folder that is a linked worktree of a repository, git keeps the
 worktree's index, branches and objects in the repository's own git
 directory, which is outside the sandbox, so a `git add` or a `git commit`
 there asks for approval. In Auto the user answers. In Auto review Codex's
-reviewer answers unless the session reads only or belongs to a
-[team run](teams.md#what-a-run-holds). In Auto and Auto review, a team
-member allowed to edit still needs the user's approval to stage or commit
-local changes there.
+reviewer answers unless the session reads only, including for a member
+staging or committing local changes in a team run.
 
 Chord's tool server is attached to each thread through the
 thread's own configuration, under the name the hooks install it by, so it
@@ -832,26 +828,18 @@ remembers them for the rest of the turn when allowed, or of the session,
 and offers no cancel. Codex takes no message with a denial, and its offers
 say so.
 
-In a team's run, a Codex request to run a command that pushes or opens or
-merges a pull request is turned down without asking while a gate holds the
-hand-over. The conversation says what holds it and the agent gets the
-same reason, with the gates tool to see what clears it. Such a request
-reaches Chord in auto review too, since a session in a run sends its
-approvals to the user. A turn keeps the reviewer it began with, so
-Codex's reviewer still answers in a turn during which agents were switched
-on or reading only was, and in a thread that reports its own reviewer
-though Chord sent the user. In every turn, a review that begins stops the
-turn before the reviewer decides, and the conversation says why, when it
-is of such a command while the run holds what it sends, of network access
-while the run holds handing over, since a push may go out by it with no
-command to judge, or of anything while the session reads only. A command Codex
-runs without asking, whatever the reason, is not seen (see
-[teams](teams.md#what-a-run-holds)).
+In a team's run, Chord refuses an approval request it receives for a
+held push or for opening or merging a held pull request. The conversation
+and the agent get the reason. In Auto review, Codex sends a notification
+when its reviewer starts. Chord asks Codex to interrupt the turn for a
+held command, for network access while handing over is held, or for any
+review while the session reads only. Codex can act before the interrupt
+arrives. The [Git hook](teams.md#what-a-run-holds) checks a push even
+when Codex runs the command without asking.
 
 Full access in a session allowed to edit uses Codex's unrestricted sandbox
-and asks for nothing, in a team run too. A command it runs without asking
-is not seen by the run's holds. Reading only instead keeps the read-only
-sandbox with on-request approvals sent to the user, on the thread's start
+and asks for nothing, in a team run too. The Git hook still checks pushes.
+Reading only instead keeps the read-only sandbox with on-request approvals sent to the user, on the thread's start
 or resume and each turn Chord starts. A change to the mode or reading role
 applies to the next turn. Codex's own turns inherit the last policy.
 

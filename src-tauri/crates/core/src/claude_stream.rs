@@ -264,7 +264,7 @@ impl Protocol for ClaudeStream {
         if launch.start_only {
             command.arg("--disallowedTools").args(CLAUDE_SUBAGENT_TOOLS);
         }
-        if let Some(instructions) = launch.instructions {
+        if let Some(instructions) = launch.instructions_with_gate() {
             let file = private_file("told", "md");
             write_private(&file, instructions.as_bytes())
                 .map_err(|e| format!("could not write {}: {e}", file.display()))?;

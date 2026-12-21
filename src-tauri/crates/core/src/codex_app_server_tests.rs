@@ -6922,7 +6922,7 @@ fn a_mode_is_read_back_from_its_policy_sandbox_and_reviewer() {
 }
 
 #[test]
-fn reading_only_or_a_team_s_run_sends_the_user_as_the_reviewer() {
+fn the_modes_reviewer_answers_in_runs_unless_the_session_reads_only() {
     // Reading only turns down changes of files only where the approval
     // reaches Chord.
     let (mut driver, start, out) = ready_in("auto-review", "user", |launch| {
@@ -6941,21 +6941,32 @@ fn reading_only_or_a_team_s_run_sends_the_user_as_the_reviewer() {
         "auto_review"
     );
 
-    // A session in a run gives the user the approvals, so a gate's hold on
-    // a push is Chord's to keep, and the lead's calls Chord's to answer.
     let (home, _folder) = a_run("codex-reviewer-run");
     let home: &'static Path = Box::leak(home.path().to_path_buf().into());
     for token in ["lead", "rev"] {
-        let (mut driver, start, _) = ready_in("auto-review", "user", |launch| {
-            launch.home = Some(home);
-            launch.token = Some(Box::leak(token.to_string().into_boxed_str()));
-        });
-        assert_eq!(start["approvalsReviewer"], "user", "{token}");
-        assert_eq!(
-            sent_turn(&mut driver, M1)["approvalsReviewer"],
-            "user",
-            "{token}"
-        );
+        for (mode, reads_only, reviewer) in [
+            ("auto-review", false, "auto_review"),
+            ("auto-review", true, "user"),
+            ("auto", false, "user"),
+            ("read-only", false, "user"),
+            ("full-access", false, "user"),
+        ] {
+            let (mut driver, start, _) = ready_in(mode, reviewer, |launch| {
+                launch.home = Some(home);
+                launch.token = Some(token);
+                launch.reads_only = reads_only;
+            });
+            assert!(start["developerInstructions"]
+                .as_str()
+                .unwrap()
+                .contains("--no-verify"));
+            assert_eq!(start["approvalsReviewer"], reviewer, "{token}");
+            assert_eq!(
+                sent_turn(&mut driver, M1)["approvalsReviewer"],
+                reviewer,
+                "{token}"
+            );
+        }
     }
     let (mut outside, start, _) = ready_in("auto-review", "auto_review", |launch| {
         launch.home = Some(home);
@@ -6966,8 +6977,8 @@ fn reading_only_or_a_team_s_run_sends_the_user_as_the_reviewer() {
         sent_turn(&mut outside, M1)["approvalsReviewer"],
         "auto_review"
     );
-    // The run ending gives the reviewer back with the next turn.
-    let (mut lead, _, _) = ready_in("auto-review", "user", |launch| {
+    // Ending the run leaves the mode in charge.
+    let (mut lead, _, _) = ready_in("auto-review", "auto_review", |launch| {
         launch.home = Some(home);
         launch.token = Some("lead");
     });
@@ -6984,14 +6995,14 @@ fn a_team_developers_local_git_approval_cannot_cover_a_hand_over() {
     );
     let home: &'static Path = Box::leak(home.path().to_path_buf().into());
     let local = r#"git add a b c d e f && git commit -m "fix(teams): skip redundant approvals" && git status -sb"#;
-    for mode in ["auto", "auto-review"] {
+    for (mode, reviewer) in [("auto", USER), ("auto-review", AUTO_REVIEW)] {
         for suffix in ["", " && git push origin main", " && gh pr create --fill"] {
-            let (mut driver, start, out) = ready_in(mode, "user", |launch| {
+            let (mut driver, start, out) = ready_in(mode, reviewer, |launch| {
                 launch.home = Some(home);
                 launch.token = Some("dev");
             });
             assert_eq!(ready_mode(&out).as_deref(), Some(mode));
-            assert_eq!(start["approvalsReviewer"], "user");
+            assert_eq!(start["approvalsReviewer"], reviewer);
             turn(&mut driver, M1);
             let request = server_request(
                 1,
@@ -7202,45 +7213,6 @@ fn the_reviewer_s_decisions_show_in_the_conversation_with_their_reasons() {
     turn(&mut driver, M2);
     let ended = events(&mut driver, &[completed("completed")]);
     assert!(matches!(&ended[..], [Event::TurnEnded { .. }]), "{ended:?}");
-}
-
-#[test]
-fn approvals_held_for_the_user_are_told_once_as_a_turn_begins() {
-    let (mut driver, _, _) = ready_in("auto-review", "user", |launch| {
-        launch.reads_only = true;
-    });
-    let told = |events: &[Event]| {
-        events
-            .iter()
-            .filter_map(|event| match event {
-                Event::Notice { level, message } => Some((*level, message.clone())),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
-    let first = turn(&mut driver, M1);
-    assert_eq!(
-        told(&first),
-        [(
-            NoticeLevel::Info,
-            "Approvals come to you rather than to Codex's reviewer while this session reads only."
-                .to_string()
-        )]
-    );
-    events(&mut driver, &[completed("completed")]);
-    assert_eq!(told(&turn(&mut driver, M2)), []);
-    events(&mut driver, &[completed("completed")]);
-    // Given back to the reviewer and held again, it is told again.
-    driver.control(&Control::SetReadsOnly(false)).unwrap();
-    assert_eq!(told(&turn(&mut driver, M1)), []);
-    events(&mut driver, &[completed("completed")]);
-    driver.control(&Control::SetReadsOnly(true)).unwrap();
-    assert_eq!(told(&turn(&mut driver, M2)).len(), 1);
-    // A session in Auto has nothing held to tell.
-    let (mut driver, _, _) = ready_in("auto", "user", |launch| {
-        launch.reads_only = true;
-    });
-    assert_eq!(told(&turn(&mut driver, M1)), []);
 }
 
 #[test]
