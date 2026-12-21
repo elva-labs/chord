@@ -5,6 +5,23 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class NotificationsTest {
+    @Test fun aProviderChangeReadsTheCurrentAddress() {
+        var address: String? = null
+        val provider = { address }
+        assertNull(resolveAddress(provider))
+        address = "first"
+        assertEquals("first", resolveAddress(provider))
+        address = "replacement"
+        assertEquals("replacement", resolveAddress(provider))
+        assertEquals("", resolveAddress { error("temporary failure") })
+    }
+
+    @Test fun refreshPrecedesTheServerDeadline() {
+        assertEquals(29 * 86400L, refreshDelay(30 * 86400L))
+        assertEquals(90L, refreshDelay(100))
+        assertEquals(1L, refreshDelay(0))
+    }
+
     @Test fun permissionAndChannels() {
         assertEquals(false, needsPrompt(32, false))
         assertEquals(true, needsPrompt(33, false))

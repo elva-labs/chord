@@ -1,22 +1,26 @@
 package com.elvalabs.chord
 
-import android.app.Notification
-import android.app.PendingIntent
 import android.app.KeyguardManager
-import android.content.Intent
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
 import android.os.UserManager
+import androidx.work.Constraints
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
+import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
 internal val channels = mapOf("question" to "Questions", "permission" to "Permissions", "finished" to "Finished turns")
@@ -32,7 +36,39 @@ private const val WINDOW_MS = 900_000L
 internal fun wakeId(data: Map<String, String>): String? =
     data["id"]?.takeIf { data.size == 1 && it.matches(Regex("[A-Za-z0-9_-]{21}[AQgw]")) }
 
+// A provider-free build has no address. A temporary provider failure
+// must retry the job instead of retiring the existing refresh schedule.
+internal fun resolveAddress(provider: () -> String?): String? =
+    try { provider() } catch (_: Exception) { "" }
+
+internal fun refreshDelay(seconds: Long): Long =
+    (seconds - minOf(seconds / 10, 86400L)).coerceAtLeast(1L)
+
+// Android tells the package when its app-wide permission changes, even
+// when no activity is visible.
+class NotificationPermissionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == NotificationManager.ACTION_APP_BLOCK_STATE_CHANGED) Notifications.register(context)
+    }
+}
+
 internal object Notifications {
+    @Volatile var problem = ""
+    @Volatile var changed: (() -> Unit)? = null
+
+    @JvmStatic fun register(context: Context) {
+        schedule(context, null)
+    }
+
+    fun schedule(context: Context, seconds: Long?) {
+        val work = OneTimeWorkRequestBuilder<NotificationWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setInputData(Data.Builder().putString("id", "registration").build())
+        if (seconds != null) work.setInitialDelay(refreshDelay(seconds), TimeUnit.SECONDS)
+        val name = if (seconds == null) "push-now" else "push-refresh"
+        WorkManager.getInstance(context).enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE, work.build())
+    }
+
     @Volatile var unlocked = false
 
     @Synchronized fun lock(app: Context, locked: Boolean) {
@@ -52,11 +88,19 @@ internal object Notifications {
         return enqueue(context.applicationContext, id)
     }
 
+    fun clearNotices(app: Context) {
+        val manager = app.getSystemService(NotificationManager::class.java)
+        manager.activeNotifications.filter { it.id == NOTICE }.forEach { manager.cancel(it.tag, NOTICE) }
+    }
+
     @JvmStatic fun sync(context: Context, clear: Boolean) {
         val app = context.applicationContext
         if (clear) {
-            val manager = app.getSystemService(NotificationManager::class.java)
-            manager.activeNotifications.filter { it.id == NOTICE }.forEach { manager.cancel(it.tag, NOTICE) }
+            problem = ""
+            val queue = WorkManager.getInstance(app)
+            queue.cancelUniqueWork("push-now")
+            queue.cancelUniqueWork("push-refresh")
+            clearNotices(app)
         } else {
             enqueue(app, "")
         }
@@ -90,9 +134,13 @@ class NotificationWorker(context: Context, parameters: WorkerParameters) : Worke
     override fun doWork(): Result {
         val id = inputData.getString("id") ?: return Result.failure()
         val age = System.currentTimeMillis() - inputData.getLong("received", 0)
-        if (age !in 0 until WINDOW_MS || runAttemptCount >= 6) return Result.success()
+        val registration = id == "registration"
+        if (!registration && (age !in 0 until WINDOW_MS || runAttemptCount >= 6)) return Result.success()
         if (!applicationContext.getSystemService(UserManager::class.java).isUserUnlocked) return Result.retry()
-        if (id.isNotEmpty() && !notices.eligible()) return Result.success()
+        if (!registration && id.isNotEmpty() && !notices.eligible()) {
+            Notifications.register(applicationContext)
+            return Result.success()
+        }
         return try {
             System.loadLibrary("chord_phone_lib")
             if (run(applicationContext, applicationContext.dataDir.absolutePath, id)) Result.retry()
@@ -100,6 +148,18 @@ class NotificationWorker(context: Context, parameters: WorkerParameters) : Worke
         } catch (_: Exception) {
             Result.retry()
         }
+    }
+
+    fun allowed() = notices.eligible() && notices.services()
+
+    fun address(): String? = resolveAddress(PushAddress::current)
+
+    fun registered(result: String) {
+        val seconds = result.toLongOrNull()
+        Notifications.problem = if (seconds == null) result else ""
+        Notifications.changed?.invoke()
+        if (seconds != null) Notifications.schedule(applicationContext, seconds)
+        else WorkManager.getInstance(applicationContext).cancelUniqueWork("push-refresh")
     }
 
     // Rust calls this before releasing the account lock. Details are used only to build the private notice.
@@ -111,10 +171,11 @@ class NotificationWorker(context: Context, parameters: WorkerParameters) : Worke
 internal class Notices(private val app: Context) {
     private val manager = app.getSystemService(NotificationManager::class.java)
 
+    fun services() = runCatching { app.packageManager.getApplicationInfo("com.google.android.gms", 0).enabled }.getOrDefault(false)
+
     fun state(): String {
         channels.keys.forEach { channel(it) }
-        val services = runCatching { app.packageManager.getApplicationInfo("com.google.android.gms", 0).enabled }.getOrDefault(false)
-        return JSONObject().put("services", services).put("enabled", eligible())
+        return JSONObject().put("problem", Notifications.problem).put("services", services()).put("enabled", eligible())
             .put("blocked", org.json.JSONArray(blockedChannels { manager.getNotificationChannel(it)?.importance }))
             .toString()
     }
@@ -136,7 +197,7 @@ internal class Notices(private val app: Context) {
 
     fun deliver(actions: String, stopped: Boolean = false) = synchronized(Notifications) {
         val result = JSONObject(actions)
-        if (result.getBoolean("clear")) Notifications.sync(app, true)
+        if (result.getBoolean("clear")) Notifications.clearNotices(app)
         val cancel = result.getJSONArray("cancel")
         for (i in 0 until cancel.length()) manager.cancel(cancel.getString(i), NOTICE)
         if (stopped || !eligible()) return@synchronized

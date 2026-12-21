@@ -919,6 +919,51 @@ mod tests {
     }
 
     #[test]
+    fn phone_choices_open_on_the_host_with_the_same_filters() {
+        let phone = Id::from([3; 16]);
+        let host = Id::from([2; 16]).to_string();
+        let account = Id::from([1; 16]);
+        let keys = EpochKeys::first();
+        let choices: chord_link::account_inbox::Choices = serde_json::from_value(json!({
+            "on":true,"question":false,"permission":true,"finished":false,
+            "machines":[host],"projects":{(host.clone()):["project"]}
+        }))
+        .unwrap();
+        let mut body = chord_link::account_sync::body::Body::default();
+        choices.edit(&mut body, phone, 100);
+        let id = phone.to_string();
+        let place = RecordPlace {
+            account: &account,
+            kind: "notifications",
+            id: &id,
+            version: 1,
+            schema: 1,
+        };
+        let bytes =
+            crate::account_crypto::envelope::seal_record(&keys, &place, &body.to_json()).unwrap();
+        let record = Record {
+            kind: "notifications".into(),
+            id,
+            version: 1,
+            schema: 1,
+            updated: 0,
+            updated_by: phone,
+            chord_version: String::new(),
+            size: bytes.len() as u64,
+            deleted: false,
+            body: Some(bytes.into()),
+        };
+        let read = preferences(&[record], &[phone].into(), account, &keys);
+        assert!(read[0].on);
+        assert_eq!(read[0].question, Some(false));
+        assert_eq!(read[0].permission, Some(true));
+        assert_eq!(read[0].finished, Some(false));
+        assert_eq!(read[0].machines, std::slice::from_ref(&host));
+        assert_eq!(read[0].projects[&host], ["project"]);
+        assert_eq!(read[0].text, None);
+    }
+
+    #[test]
     fn removed_phones_cannot_enable_text() {
         use chord_link::account_sync::body::{Body, Entry, Stamp};
         let phone = Id::from([3; 16]);

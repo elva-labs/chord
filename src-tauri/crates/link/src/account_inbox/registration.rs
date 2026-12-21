@@ -1,0 +1,268 @@
+//! Phone-owned notification preferences and push address. The sealed
+//! local copy is also the pending write, including its original stamps.
+use super::*;
+use crate::account_sync::{
+    body::{Body, Entry},
+    clock::Clock,
+    open_body,
+};
+
+const KIND: &str = "notifications";
+
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct Saved {
+    #[serde(flatten)]
+    pub choices: Choices,
+    #[serde(default, rename = "_sync")]
+    pub body: Body,
+}
+
+impl Choices {
+    /// Only fields edited on this phone get new stamps. The optional
+    /// text field belongs to clients that expose that choice.
+    pub fn edit(&self, body: &mut Body, device: Id, now_ms: u64) {
+        let mut clock = Clock::default();
+        for entry in body.fields.values() {
+            clock.observe(entry.stamp, now_ms);
+        }
+        let fields = serde_json::json!({
+            "on":self.on, "question":self.question.unwrap_or(true),
+            "permission":self.permission.unwrap_or(true),"finished":self.finished.unwrap_or(true),
+            "machines":self.machines,"projects":self.projects
+        });
+        for (field, value) in fields.as_object().expect("preference fields") {
+            let current = body.fields.get(field);
+            if current.is_some_and(|e| e.value == *value) {
+                continue;
+            }
+            let mut entry = Entry::new(value.clone(), clock.stamp_over(current, now_ms), device);
+            if let Some(old) = current {
+                entry.rest = old.rest.clone();
+            }
+            body.set(field, entry);
+        }
+    }
+}
+
+impl Cache {
+    pub(super) fn saved(&self, held: &account_store::Account) -> Result<Saved, Error> {
+        let Some(local) = &self.local else {
+            return Ok(Saved::default());
+        };
+        let raw = open_record(
+            held.epoch_keys().ok_or(Error::NotSignedIn)?,
+            &place(&self.account, &self.device.to_string()),
+            local.as_slice(),
+        )
+        .map_err(|_| Error::Invalid("choices"))?;
+        let mut saved: Saved =
+            serde_json::from_slice(&raw).map_err(|_| Error::Invalid("choices"))?;
+        saved.choices.text = saved
+            .body
+            .fields
+            .get("text")
+            .and_then(|e| e.value.as_bool());
+        Ok(saved)
+    }
+
+    pub(super) fn keep(&mut self, held: &account_store::Account, body: &Body) -> Result<(), Error> {
+        let choices = serde_json::from_value(crate::account_records::values(body).into())
+            .map_err(|_| Error::Invalid("choices"))?;
+        let raw = serde_json::to_vec(&Saved {
+            choices,
+            body: body.clone(),
+        })
+        .map_err(|_| Error::Invalid("choices"))?;
+        self.local = Some(
+            seal_record(
+                held.epoch_keys().ok_or(Error::NotSignedIn)?,
+                &place(&self.account, &self.device.to_string()),
+                &raw,
+            )
+            .map_err(|_| Error::Invalid("choices"))?
+            .into(),
+        );
+        Ok(())
+    }
+}
+
+pub(super) fn remote(
+    api: &Api,
+    held: &account_store::Account,
+    device: Id,
+) -> Result<(u64, Body), Error> {
+    let id = device.to_string();
+    let record = match api.record(KIND, &id) {
+        Ok(r) if r.kind == KIND && r.id == id && r.schema == 1 => r,
+        Ok(_) => return Err(Error::Invalid("notification record")),
+        Err(Error::NotFound) => return Ok((0, Body::default())),
+        Err(e) => return Err(e),
+    };
+    if record.deleted {
+        return Ok((record.version, Body::default()));
+    }
+    let location = RecordPlace {
+        account: held.id(),
+        id: &id,
+        kind: KIND,
+        version: record.version,
+        schema: 1,
+    };
+    let raw = record.body.ok_or(Error::Invalid("missing choices"))?;
+    let body = open_body(
+        held.epoch_keys().ok_or(Error::NotSignedIn)?,
+        &location,
+        raw.as_slice(),
+    )
+    .map_err(|_| Error::Invalid("notification fields"))?;
+    Ok((record.version, body))
+}
+
+fn publish(
+    api: &Api,
+    held: &account_store::Account,
+    device: Id,
+    local: &Body,
+) -> Result<Body, Error> {
+    let id = device.to_string();
+    for _ in 0..4 {
+        let (version, mut body) = remote(api, held, device)?;
+        if body.merge(local).is_empty() {
+            return Ok(body);
+        }
+        let location = RecordPlace {
+            account: held.id(),
+            kind: KIND,
+            id: &id,
+            version: version.checked_add(1).ok_or(Error::Invalid("version"))?,
+            schema: 1,
+        };
+        let bytes = seal_record(
+            held.epoch_keys().ok_or(Error::NotSignedIn)?,
+            &location,
+            &body.to_json(),
+        )
+        .map_err(|_| Error::Invalid("choices"))?;
+        let put = PutRecord {
+            if_version: version,
+            schema: 1,
+            body: bytes.into(),
+            deleted: false,
+        };
+        match api.put_record(KIND, &id, &put) {
+            Ok(_) => return Ok(body),
+            Err(Error::Conflict { .. }) => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(Error::Invalid("concurrent notification edits"))
+}
+
+fn registration() -> PushRegistration {
+    PushRegistration {
+        provider: PushProvider::Fcm,
+        environment: if cfg!(debug_assertions) {
+            PushEnvironment::Dev
+        } else {
+            PushEnvironment::Production
+        },
+        address_version: FCM_REGISTRATION_TOKEN,
+        address: String::new(),
+    }
+}
+
+pub(super) fn supported(cap: &NotificationsCapability) -> bool {
+    cap.takes(&registration())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Registration {
+    Idle,
+    OlderService,
+    Unsupported,
+    RefreshIn(u64),
+}
+
+/// Called under the account operation lock. Only the provider sees the
+/// token outside the authenticated request. WorkManager keeps no token.
+pub fn maintain(
+    client: &Client,
+    allowed: bool,
+    token: impl FnOnce() -> Option<String>,
+) -> Result<Registration, Error> {
+    let path = client.store().folder().join(FILE);
+    if !path.exists() {
+        return Ok(Registration::Idle);
+    }
+    let (held, api, device) = client.account_snapshot()?;
+    let api = api.asking_once();
+    let mut cache = Cache::load(&path, *held.id(), device).map_err(|_| Error::Invalid("inbox"))?;
+    if cache.local.is_none() {
+        return Ok(Registration::Idle);
+    }
+    let mut saved = cache.saved(&held)?;
+    if saved.body.fields.is_empty() {
+        saved.choices.edit(
+            &mut saved.body,
+            device,
+            client.phone_now().saturating_mul(1000),
+        );
+    }
+    let remove = !allowed || !saved.choices.on;
+    let deletion = if remove {
+        api.unregister_push()
+    } else {
+        Ok(())
+    };
+    let body = publish(&api, &held, device, &saved.body)?;
+    cache.keep(&held, &body)?;
+    cache.save(&path).map_err(|_| Error::Invalid("inbox"))?;
+    let enabled = cache.choices(&held).is_some_and(|c| c.on);
+    if !allowed || !enabled {
+        let result = if remove {
+            deletion
+        } else {
+            api.unregister_push()
+        };
+        return match result {
+            Ok(()) => Ok(Registration::Idle),
+            Err(Error::NotFound) => Ok(Registration::OlderService),
+            Err(error) => Err(error),
+        };
+    }
+    let account = api.account()?;
+    if account.id != *held.id() {
+        return Err(Error::SessionChanged);
+    }
+    let Some(cap) = account.notifications.filter(|c| c.is_available()) else {
+        return Ok(Registration::OlderService);
+    };
+    if !supported(&cap) {
+        return Ok(Registration::Unsupported);
+    }
+    let Some(address) = token() else {
+        return Ok(Registration::Idle);
+    };
+    if address.is_empty() || address.len() > PUSH_ADDRESS_BYTES {
+        return Err(Error::Invalid("push address"));
+    }
+    match api.register_push(&PushRegistration {
+        address,
+        ..registration()
+    }) {
+        Ok(answer) => Ok(Registration::RefreshIn(
+            answer.refresh_by.saturating_sub(client.phone_now()),
+        )),
+        Err(Error::NotFound) => Ok(Registration::OlderService),
+        Err(e) => Err(e),
+    }
+}
+
+/// Best effort before removing the phone itself, which also removes its registration.
+pub fn unregister(client: &Client) {
+    if client.store().folder().join(FILE).exists() {
+        if let Ok((_, api, _)) = client.account_snapshot() {
+            let _ = api.asking_once().unregister_push();
+        }
+    }
+}

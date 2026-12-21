@@ -7,9 +7,10 @@ use crate::account_crypto::wire::{
     DeclinePairing, Device, DeviceList, DeviceTicket, Download, EvictResult, EvictTranscripts,
     FinishPairing, HistoryList, Id, JoinPhonePairing, Notification, OpenPhonePairing, Pairing,
     PairingList, PhonePairing, PhonePairingOffer, PhonePairingSecret, PhonePairingStatus,
-    PutRecord, Record, RecordPage, RegisterDevice, RelayConfig, RemovalPage, RemoveDevice,
-    RequestDeviceTicket, RevealPhonePairing, RotateKeys, SealedAccountKey, SignOutEverywhere,
-    StartPairing, Transcript, TranscriptPage, UpdateDevice, Upload, WriteResult,
+    PushRegistered, PushRegistration, PutRecord, Record, RecordPage, RegisterDevice, RelayConfig,
+    RemovalPage, RemoveDevice, RequestDeviceTicket, RevealPhonePairing, RotateKeys,
+    SealedAccountKey, SignOutEverywhere, StartPairing, Transcript, TranscriptPage, UpdateDevice,
+    Upload, WriteResult,
 };
 use crate::account_signin::http::Method;
 
@@ -478,5 +479,15 @@ impl ApiClient<'_> {
                 .query("after", after)
                 .listing(),
         )
+    }
+}
+
+impl ApiClient<'_> {
+    pub fn register_push(&self, registration: &PushRegistration) -> Result<PushRegistered, Error> {
+        self.call(Call::change(Method::Put, "push/registration".into()).json(registration)?)
+    }
+
+    pub fn unregister_push(&self) -> Result<(), Error> {
+        self.call_empty(Call::change(Method::Delete, "push/registration".into()))
     }
 }

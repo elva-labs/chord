@@ -23,6 +23,9 @@ use std::{
     path::Path,
 };
 
+mod registration;
+pub use registration::{maintain, unregister, Registration};
+
 pub const FILE: &str = "inbox.json";
 const WINDOW: u64 = 900;
 
@@ -40,6 +43,8 @@ pub struct Delivery {
 #[serde(default)]
 pub struct Choices {
     on: bool,
+    #[serde(skip)]
+    text: Option<bool>,
     question: Option<bool>,
     permission: Option<bool>,
     finished: Option<bool>,
@@ -89,6 +94,8 @@ struct Cache {
     local: Option<Bytes>,
     #[serde(default)]
     available: bool,
+    #[serde(default)]
+    unsupported: bool,
     events: BTreeMap<Id, Notification>,
     // Includes offline notices. Keep a tombstone after cancellation so a
     // delayed waiting response cannot restore a notice.
@@ -113,6 +120,7 @@ impl Cache {
             device,
             local: None,
             available: false,
+            unsupported: false,
             events: BTreeMap::new(),
             consumed: BTreeMap::new(),
             ended: BTreeMap::new(),
@@ -140,14 +148,8 @@ impl Cache {
         }
     }
     fn choices(&self, held: &account_store::Account) -> Option<Choices> {
-        let id = self.device.to_string();
-        let body = open_record(
-            held.epoch_keys()?,
-            &place(&self.account, &id),
-            self.local.as_ref()?.as_slice(),
-        )
-        .ok()?;
-        serde_json::from_slice(&body).ok()
+        self.local.as_ref()?;
+        self.saved(held).ok().map(|saved| saved.choices)
     }
     fn refresh(
         &mut self,
@@ -330,7 +332,7 @@ impl Cache {
                     let project = projects.iter().find(|p| p.ids.contains(&b.project));
                     let project = project.map(|p| &p.name);
                     out.details = Some(serde_json::json!({
-                        "kind": b.kind, "title": b.title, "text": b.text,
+                        "kind": b.kind, "title": b.title, "text": b.text.filter(|_|choices.text!=Some(false)),
                         "name": name, "project": project, "remaining": expires-now
                     }));
                     out.destination = Some(serde_json::json!({
@@ -378,33 +380,42 @@ fn place<'a>(account: &'a Id, id: &'a str) -> RecordPlace<'a> {
 /// Local choices share the inbox lock, account binding and atomic replacement.
 pub fn settings(client: &Client, save: Option<Choices>) -> Result<serde_json::Value, Error> {
     let (held, api, device) = client.account_snapshot()?;
-    let account = api.account()?;
-    if account.id != *held.id() {
-        return Err(Error::SessionChanged);
-    }
     let path = client.store().folder().join(FILE);
-    let mut cache = Cache::load(&path, account.id, device).map_err(|_| Error::Invalid("inbox"))?;
-    cache.available = account
-        .notifications
-        .as_ref()
-        .is_some_and(|c| c.is_available());
-    if !cache.available {
-        if path.exists() {
-            cache.save(&path).map_err(|_| Error::Invalid("inbox"))?;
+    let mut cache = Cache::load(&path, *held.id(), device).map_err(|_| Error::Invalid("inbox"))?;
+    if save.is_none() || !cache.available {
+        let account = api.account()?;
+        if account.id != *held.id() {
+            return Err(Error::SessionChanged);
         }
-        return Ok(serde_json::Value::Null);
+        cache.available = account
+            .notifications
+            .as_ref()
+            .is_some_and(|c| c.is_available());
+        cache.unsupported = account
+            .notifications
+            .as_ref()
+            .is_some_and(|c| !registration::supported(c));
+        if !cache.available {
+            if path.exists() {
+                cache.save(&path).map_err(|_| Error::Invalid("inbox"))?;
+            }
+            return Ok(serde_json::Value::Null);
+        }
     }
     let held = Cache::keys(client, None)?;
     if let Some(choices) = save {
-        let bytes = serde_json::to_vec(&choices).map_err(|_| Error::Invalid("choices"))?;
-        cache.local = Some(Bytes(
-            seal_record(
-                held.epoch_keys().ok_or(Error::NotSignedIn)?,
-                &place(&account.id, &device.to_string()),
-                &bytes,
-            )
-            .map_err(|_| Error::Invalid("choices"))?,
-        ));
+        let mut saved = cache.saved(&held)?;
+        choices.edit(
+            &mut saved.body,
+            device,
+            client.phone_now().saturating_mul(1000),
+        );
+        cache.keep(&held, &saved.body)?;
+    } else if cache.local.is_none() {
+        let (_, body) = registration::remote(&api, &held, device)?;
+        if !body.fields.is_empty() {
+            cache.keep(&held, &body)?;
+        }
     }
     let choices = match cache.choices(&held) {
         Some(c) => c,
@@ -427,7 +438,7 @@ pub fn settings(client: &Client, save: Option<Choices>) -> Result<serde_json::Va
             projects.push(serde_json::json!({"host":host,"ids":p.ids,"name":p.name}));
         }
     }
-    Ok(serde_json::json!({"choices":choices,"projects":projects}))
+    Ok(serde_json::json!({"choices":choices,"projects":projects,"unsupported":cache.unsupported}))
 }
 
 /// Resolve only a freshly verified, still waiting event. No seen write.

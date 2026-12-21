@@ -39,6 +39,8 @@ pub type Tamper = Box<dyn FnMut(&mut Pairing) + Send>;
 
 #[derive(Default)]
 pub struct State {
+    pub registration_missing: bool,
+    pub registrations: BTreeMap<Id, chord_account_wire::PushRegistration>,
     pub notifications: Option<chord_account_wire::NotificationsCapability>,
     pub events: BTreeMap<Id, chord_account_wire::Notification>,
     pub keys: Option<AccountKeys>,
@@ -496,6 +498,24 @@ impl State {
             return answer;
         }
         match (sent.method, parts.as_slice()) {
+            (Method::Put, ["push", "registration"]) => {
+                if self.registration_missing {
+                    return refuse(ErrorCode::NotFound);
+                }
+                let registration = serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
+                self.registrations.insert(did, registration);
+                json(
+                    200,
+                    &chord_account_wire::PushRegistered {
+                        registered: self.now,
+                        refresh_by: self.now + 86400,
+                    },
+                )
+            }
+            (Method::Delete, ["push", "registration"]) => {
+                self.registrations.remove(&did);
+                json(204, &())
+            }
             (Method::Get, ["notifications", id]) => {
                 match id.parse::<Id>().ok().and_then(|id| self.events.get(&id)) {
                     Some(event) => json(200, event),

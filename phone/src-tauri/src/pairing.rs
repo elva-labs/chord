@@ -373,8 +373,13 @@ impl Pairing {
                     .map_err(|_| Failure::new("Invalid notification."))?;
                 return Ok(chord_link::account_inbox::destination(&account.client, id));
             }
-            chord_link::account_inbox::settings(&account.client, save)
-                .map_err(|_| Failure::new("Could not load notifications."))
+            let result = chord_link::account_inbox::settings(&account.client, save)
+                .map_err(|_| Failure::new("Could not load notifications."))?;
+            #[cfg(target_os = "android")]
+            if !result.is_null() {
+                crate::background_android::registration();
+            }
+            Ok(result)
         })
     }
 
@@ -1129,6 +1134,7 @@ impl Shared {
         }
         let ended = {
             let _calling = account.calls.lock();
+            chord_link::account_inbox::unregister(&account.client);
             match account.client.sign_out(UnkeptKey::Delete) {
                 Ok(result) if result.removed => Ended::SignedOut,
                 Ok(_) => Ended::SignOutOffline,

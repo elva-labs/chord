@@ -127,4 +127,6 @@ if (providers.gradleProperty("chordFcm").orNull == "true") {
     android.sourceSets.getByName("main").java.srcDir("src/fcm/java")
     listOf("debug", "release").forEach { android.sourceSets.getByName(it).manifest.srcFile("src/fcm/AndroidManifest.xml") }
     dependencies.add("implementation", "com.google.firebase:firebase-messaging:26.0.3")
+} else {
+    android.sourceSets.getByName("main").java.srcDir("src/noFcm/java")
 }

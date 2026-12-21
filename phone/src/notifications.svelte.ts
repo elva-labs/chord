@@ -7,8 +7,8 @@ export type Choices = { on: boolean; machines: string[]; projects: Record<string
   Record<Kind, boolean | null>
 >;
 export type Project = { host: string; name: string; ids: string[] };
-export type Preferences = { choices: Choices; projects: Project[] };
-export type System = { services: boolean; enabled: boolean; blocked: Kind[] };
+export type Preferences = { unsupported?: boolean; choices: Choices; projects: Project[] };
+export type System = { problem?: "" | "older" | "unsupported"; services: boolean; enabled: boolean; blocked: Kind[] };
 export type Destination = {
   focused?: boolean;
   machine: string;
@@ -45,11 +45,12 @@ export function notificationStore(source: Phone) {
   async function load(save?: Choices) {
     if (state.busy) return;
     const optingIn = save?.on && !state.data?.choices.on;
+    if (save && state.data) state.data.choices = save;
     state.busy = true;
     state.error = false;
     try {
       state.data = await api.notifications!(save);
-      if (optingIn && !state.system.enabled && state.data) window.ChordSystem?.allowNotices();
+      if (optingIn && !state.system.enabled && state.data && !state.data.unsupported && !state.system.problem) window.ChordSystem?.allowNotices();
     } catch {
       state.error = true;
     } finally {
@@ -64,7 +65,7 @@ export function notificationStore(source: Phone) {
       if (!state.data || state.busy) return;
       const choices = $state.snapshot(state.data.choices);
       edit(choices);
-      void load(choices);
+      return load(choices);
     },
   };
 }

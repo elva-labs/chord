@@ -149,3 +149,22 @@ test("a stale tap does not select a different live request", async ({ page }) =>
   await expect(page.getByTestId("notice-message")).toContainText("has expired");
   await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
 });
+
+test("turning off and opting in again preserves choices", async ({ page }) => {
+  await settings(page, true);
+  await page.getByRole("switch", { name: "Permissions" }).click();
+  await page.getByTestId("notification-disable").click();
+  await page.getByTestId("notification-enable").click();
+  await expect(page.getByRole("switch", { name: "Permissions" })).not.toBeChecked();
+});
+
+for (const problem of ["unsupported", "older"] as const) {
+  test(`registration reports ${problem} without asking for permission`, async ({ page }) => {
+    await settings(page, false, { system: { ...system, enabled: false, problem } });
+    const text = problem === "older" ? "Notifications need a newer account service" :
+      "This service cannot send notifications to this phone";
+    await expect(page.getByRole("heading", { name: text })).toBeVisible();
+    await expect(page.getByTestId("notification-enable")).toHaveCount(0);
+    await expect(page.locator("body")).not.toHaveAttribute("data-prompt", "requested");
+  });
+}

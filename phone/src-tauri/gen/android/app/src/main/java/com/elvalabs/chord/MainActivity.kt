@@ -78,7 +78,11 @@ class MainActivity : TauriActivity() {
     }
 
   @Volatile private var pending: String? = null
-  private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { changed() }
+  private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+    Notifications.register(applicationContext)
+    changed()
+  }
+  private val refreshNotices: () -> Unit = { runOnUiThread { changed() } }
 
   private fun changed() {
     page?.evaluateJavascript("window.dispatchEvent(new Event('chord-notifications'))", null)
@@ -111,11 +115,14 @@ class MainActivity : TauriActivity() {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
       window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
+    if (Notifications.changed === refreshNotices) Notifications.changed = null
     super.onPause()
   }
 
   override fun onResume() {
     super.onResume()
+    Notifications.changed = refreshNotices
+    Notifications.register(applicationContext)
     changed()
     if (!shielded) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
   }

@@ -352,3 +352,101 @@ fn local_filters_are_sealed_and_do_not_cross_machines() {
     assert!(!saved.contains("private alias"));
     assert!(!saved.contains(&project));
 }
+
+fn with_sender() -> Bench {
+    let b = ready();
+    b.desk
+        .server
+        .state()
+        .notifications
+        .as_mut()
+        .unwrap()
+        .senders
+        .push(PushSender {
+            provider: PushProvider::Fcm,
+            environment: if cfg!(debug_assertions) {
+                PushEnvironment::Dev
+            } else {
+                PushEnvironment::Production
+            },
+            address_versions: vec![FCM_REGISTRATION_TOKEN],
+        });
+    b
+}
+
+#[test]
+fn edits_apply_offline_then_merge_on_the_host_without_replacing_unknown_fields() {
+    let b = ready();
+    let record_id = b.device.to_string();
+    b.desk.server.state().offline = true;
+    choices(&b, json!({"on":true,"question":false}));
+    assert!(maintain(&b.client, true, || panic!()).is_err());
+    let saved = Cache::load(&b.phone.home.path().join(FILE), id(1), b.device).unwrap();
+    assert_eq!(
+        saved
+            .choices(&current(&b.client).unwrap())
+            .unwrap()
+            .question,
+        Some(false)
+    );
+    b.desk.server.state().offline = false;
+    b.put(b.sealed(
+        "notifications",
+        &record_id,
+        1,
+        1,
+        json!({"extension":4,"text":false}),
+    ));
+    assert_eq!(
+        maintain(&cold(&b), true, || panic!()).unwrap(),
+        Registration::Unsupported
+    );
+    let (held, api, device) = b.client.account_snapshot().unwrap();
+    let (version, body) = registration::remote(&api, &held, device).unwrap();
+    assert_eq!(version, 2);
+    assert_eq!(body.fields["question"].value, false);
+    assert_eq!(body.fields["text"].value, false);
+    assert_eq!(body.fields["extension"].value, 4);
+    choices(&b, json!({"on":true,"question":false,"permission":false}));
+    maintain(&b.client, true, || None).unwrap();
+    let (_, new) = registration::remote(&api, &held, device).unwrap();
+    assert_eq!(body.fields["question"], new.fields["question"]);
+    assert!(new.fields["permission"].stamp > body.fields["permission"].stamp);
+}
+
+#[test]
+fn registration_refresh_replacement_refusal_and_removal() {
+    let b = with_sender();
+    let register = |value: &str| maintain(&b.client, true, || Some(value.into())).unwrap();
+    let seconds = b.desk.server.state().now + 86400 - b.client.phone_now();
+    assert_eq!(register("first"), Registration::RefreshIn(seconds));
+    register("replacement");
+    assert_eq!(
+        b.desk.server.state().registrations[&b.device].address,
+        "replacement"
+    );
+    maintain(&b.client, false, || panic!()).unwrap();
+    assert!(b.desk.server.state().registrations.is_empty());
+    register("again");
+    choices(&b, json!({"on":false}));
+    maintain(&b.client, true, || panic!()).unwrap();
+    assert!(b.desk.server.state().registrations.is_empty());
+    choices(&b, json!({"on":true}));
+    register("again");
+    unregister(&b.client);
+    assert!(b.desk.server.state().registrations.is_empty());
+    b.desk.server.state().registration_missing = true;
+    assert_eq!(register("again"), Registration::OlderService);
+    b.desk
+        .server
+        .state()
+        .notifications
+        .as_mut()
+        .unwrap()
+        .senders[0]
+        .address_versions = vec![2];
+    assert_eq!(
+        maintain(&b.client, true, || panic!()).unwrap(),
+        Registration::Unsupported
+    );
+}
