@@ -357,6 +357,7 @@ export interface Phone {
 /** The bridge the Android activity puts on the window. */
 interface ChordSystem {
   noticeState():string;
+  retryNotices(): void;
   allowNotices():void;
   noticeSettings(channel:string):void;
   pendingNotice():string|null;

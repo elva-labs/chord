@@ -373,10 +373,12 @@ impl Pairing {
                     .map_err(|_| Failure::new("Invalid notification."))?;
                 return Ok(chord_link::account_inbox::destination(&account.client, id));
             }
+            #[cfg(target_os = "android")]
+            let changed = save.is_some();
             let result = chord_link::account_inbox::settings(&account.client, save)
                 .map_err(|_| Failure::new("Could not load notifications."))?;
             #[cfg(target_os = "android")]
-            if !result.is_null() {
+            if changed && !result.is_null() {
                 crate::background_android::registration();
             }
             Ok(result)

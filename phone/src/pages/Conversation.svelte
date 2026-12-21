@@ -46,6 +46,12 @@
   let { machine, token, notice }: { notice?:Destination; machine: string; token: string } = $props();
 
   const listed = $derived(display.retained(machine, token) ?? following.list?.sessions.find((s) => s.machine === machine && s.token === token));
+  // Once the machine confirms this session, normal conversation recovery
+  // owns subsequent disconnects and partial lists.
+  let opened = $state(false);
+  let timedOut = $state(false);
+  let tappedTurn = $state<number | null>();
+  let focused = $state(false);
   let remembered = $state<typeof listed>(undefined);
   let expired = $state(false);
   const where = $derived(following.list?.machines.find((m) => m.device === machine));
@@ -61,6 +67,20 @@
   const place = $derived(machineName(where ?? display.previous(machine)));
   /** The machine tells this session over its connection. */
   const reachable = $derived(followed && session?.held === true);
+  const opening = $derived(!!notice && !opened);
+  const relay = $derived(following.list?.relay.state);
+  const failed = $derived(relay === "unavailable" || relay === "waiting" || relay === "blocked" ||
+    (relay === "connected" && (where?.state === "offline" || where?.follows === "update")));
+  $effect(() => {
+    if (!opening) return;
+    if (reachable) {
+      tappedTurn = session?.lastTurn;
+      opened = true;
+      return;
+    }
+    const timer = setTimeout(() => { timedOut = true; }, 5000);
+    return () => clearTimeout(timer);
+  });
   const restoring = $derived(display.pending(machine));
   const away = $derived(!followed && !restoring);
   const terminal = $derived((session ?? kept)?.terminal === true);
@@ -100,7 +120,7 @@
   // last turn.
   $effect(() => {
     if (!reachable || talk === null || talk.phase !== "open" || session === undefined || !session.unread) return;
-    if(notice?.request)return;
+    if (notice?.request && (!focused || session.lastTurn === tappedTurn)) return;
     talk.markRead(session.lastTurn);
   });
 
@@ -131,7 +151,7 @@
   });
 
   let chosen = $state<string | null>(null);
-  const target = $derived(notice?.request && !notice.focused ? notice.request : null);
+  const target = $derived(notice?.request && !focused ? notice.request : null);
   const asked = $derived(target ? conversation?.open.find(ask => ask.request === target) ?? null : conversation?.open.find((ask) => ask.request === chosen) ?? conversation?.open.find((ask) => !onlyOnTheMachine(conversation!, ask)) ?? conversation?.open[0] ?? null);
   $effect(() => { chosen = asked?.request ?? null; });
   const onlyThere = $derived(conversation !== null && asked !== null && onlyOnTheMachine(conversation, asked));
@@ -160,7 +180,7 @@
   /** Why nothing can be sent now, where nothing can. */
   const off = $derived(talk?.starting ? "Starting the session again" : null);
   $effect(() => {
-    if (notice && followed && !listed?.held) {
+    if (opening && notice && followed && !listed?.held) {
       message(`This session is no longer on ${notice.name ?? place}.`);
       back();
     } else if (target && reachable && talk?.requestsLoaded && asked === null) {
@@ -171,9 +191,11 @@
   function focusRequest(node: HTMLElement) {
     if (!notice || !target || asked?.request !== target) return;
     chosen = target;
-    notice.focused = true;
-    node.scrollIntoView({ block: "nearest" });
-    node.animate([
+    const card = node.querySelector(".ask-card");
+    if (!card) return;
+    focused = true;
+    card.scrollIntoView({ block: "nearest" });
+    card.animate([
       { boxShadow: "inset 0 0 0 2px var(--accent), 0 0 0 4px var(--accent-soft)" },
       { boxShadow: "none" },
     ], { duration: 2400, easing: "ease-out" });
@@ -190,8 +212,14 @@
     <button class="ib more" aria-label="Session menu" data-testid="top-menu" onclick={() => (menu = true)}>···</button>
   </header>
 
-  {#if notice && !reachable}
-    <div class="card plain"><p class="line" data-testid="conversation-away">Opens when {notice.name ?? place} is back.</p></div>
+  {#if opening && notice && !reachable}
+    <div class="card plain">
+      {#if failed || timedOut}
+        <p class="line" data-testid="conversation-away">Opens when {notice.name ?? place} is back.</p>
+      {:else}
+        <p class="line quiet" data-testid="conversation-reading">Reading the conversation…</p>
+      {/if}
+    </div>
   {:else if session === undefined && (talk === null || terminal)}
     <div class="card">
       <p class="note" data-testid="conversation-gone">This session is no longer on {place}.</p>

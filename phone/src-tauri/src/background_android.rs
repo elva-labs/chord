@@ -69,7 +69,7 @@ pub extern "system" fn Java_com_elvalabs_chord_NotificationWorker_run<'local>(
             else {
                 return Ok(jni::sys::JNI_FALSE);
             };
-            let Some(_lock) = account.calls.try_lock_until(until) else {
+            let Some(mut lock) = account.calls.try_lock_until(until) else {
                 return Ok(jni::sys::JNI_TRUE);
             };
             let leaving = || {
@@ -85,20 +85,31 @@ pub extern "system" fn Java_com_elvalabs_chord_NotificationWorker_run<'local>(
                     .call_method(&worker, jni_str!("allowed"), jni_sig!(() -> boolean), &[])?
                     .z()?;
                 let result = maintain(&account.client, allowed, || {
-                    let value = env
-                        .call_method(
-                            &worker,
-                            jni_str!("address"),
-                            jni_sig!(() -> java.lang.String),
-                            &[],
-                        )
-                        .ok()?
-                        .l()
-                        .ok()?;
-                    if value.is_null() {
-                        return None;
+                    let address = parking_lot::MutexGuard::unlocked(&mut lock, || {
+                        let value = env
+                            .call_method(
+                                &worker,
+                                jni_str!("address"),
+                                jni_sig!(() -> java.lang.String),
+                                &[],
+                            )
+                            .ok()?
+                            .l()
+                            .ok()?;
+                        if value.is_null() {
+                            return None;
+                        }
+                        Some(env.cast_local::<JString>(value).ok()?.to_string())
+                    });
+                    if leaving()
+                        || !env
+                            .call_method(&worker, jni_str!("stillAllowed"), jni_sig!(() -> boolean), &[])
+                            .and_then(|v| v.z())
+                            .unwrap_or(false)
+                    {
+                        return Some(String::new());
                     }
-                    Some(env.cast_local::<JString>(value).ok()?.to_string())
+                    address
                 });
                 if leaving() {
                     return Ok(jni::sys::JNI_FALSE);
@@ -121,6 +132,7 @@ pub extern "system" fn Java_com_elvalabs_chord_NotificationWorker_run<'local>(
             }
             let Delivery {
                 show,
+                cached_kind,
                 details,
                 cancel,
                 clear,
@@ -132,7 +144,7 @@ pub extern "system" fn Java_com_elvalabs_chord_NotificationWorker_run<'local>(
             }
             let actions = env.new_string(
                 serde_json::json!({
-                    "show":show, "details":details, "update":id.filter(|_|details.is_some()),
+                    "show":show, "cachedKind":cached_kind, "details":details, "update":id.filter(|_|details.is_some()),
                     "cancel":cancel, "clear":clear
                 })
                 .to_string(),

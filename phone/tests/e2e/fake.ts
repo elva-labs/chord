@@ -246,7 +246,8 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
     let pending=options.resolutions ? "opaque" : null;
     if(options.system || pending)window.ChordSystem={
       insets:()=>"{}",bars:()=>{},
-      noticeState:()=>JSON.stringify(options.system),
+      noticeState:()=>JSON.stringify(options.system ?? { services: true, enabled: true, blocked: [] }),
+      retryNotices:()=>document.body.dataset.retryNotices="requested",
       allowNotices:()=>document.body.dataset.prompt="requested",
       noticeSettings:kind=>document.body.dataset.channel=kind,
       pendingNotice:()=>pending,

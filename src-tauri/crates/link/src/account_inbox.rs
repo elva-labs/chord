@@ -31,6 +31,8 @@ const WINDOW: u64 = 900;
 
 #[derive(Default)]
 pub struct Delivery {
+    /// A previously verified envelope can identify the channel offline.
+    pub cached_kind: Option<NotificationKind>,
     pub details: Option<serde_json::Value>,
     destination: Option<serde_json::Value>,
     pub show: Option<(Id, u64)>,
@@ -331,9 +333,16 @@ impl Cache {
                     });
                     let project = projects.iter().find(|p| p.ids.contains(&b.project));
                     let project = project.map(|p| &p.name);
+                    let harness = Reader::new(client.clone()).read().ok().and_then(|records| {
+                        records
+                            .sessions
+                            .into_iter()
+                            .find(|s| s.home == host && s.token == b.session)
+                            .and_then(|s| s.harness)
+                    });
                     out.details = Some(serde_json::json!({
                         "kind": b.kind, "title": b.title, "text": b.text.filter(|_|choices.text!=Some(false)),
-                        "name": name, "project": project, "remaining": expires-now
+                        "harness": harness, "name": name, "project": project, "remaining": expires-now
                     }));
                     out.destination = Some(serde_json::json!({
                         "machine": host, "token": b.conversation.unwrap_or(b.session),
@@ -515,7 +524,34 @@ pub fn receive(client: &Client, wake: Option<Id>) -> Delivery {
                 if let Some(id) = wake {
                     if cache.available && cache.choices(&record).is_some_and(|c| c.all(None)) {
                         let now = client.phone_now();
-                        cache.show(id, now, now.saturating_add(WINDOW), &mut out)
+                        let mut expires = now.saturating_add(WINDOW);
+                        if let Some(event) = cache.events.get(&id) {
+                            expires = expires
+                                .min(event.expires)
+                                .min(event.created.saturating_add(WINDOW));
+                            if let Some(body) = event
+                                .sealed
+                                .as_ref()
+                                .and_then(|sealed| {
+                                    open_notification(
+                                        record.epoch_keys()?,
+                                        record.id(),
+                                        &id,
+                                        &event.host,
+                                        sealed.as_slice(),
+                                    )
+                                    .ok()
+                                })
+                                .filter(|body| {
+                                    body.version == NOTIFICATION_CONTENT_VERSION
+                                        && body.host == event.host
+                                })
+                            {
+                                expires = expires.min(body.expires);
+                                out.cached_kind = Some(body.kind);
+                            }
+                        }
+                        cache.show(id, now, expires, &mut out)
                     }
                 }
             }

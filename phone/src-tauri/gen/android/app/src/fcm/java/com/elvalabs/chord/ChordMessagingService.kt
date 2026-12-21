@@ -17,5 +17,6 @@ class ChordMessagingService : FirebaseMessagingService() {
 }
 
 internal object PushAddress {
+    const val available = true
     fun current(): String = Tasks.await(FirebaseMessaging.getInstance().token, 10, TimeUnit.SECONDS)
 }

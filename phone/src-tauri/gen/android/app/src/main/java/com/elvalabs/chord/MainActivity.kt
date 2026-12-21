@@ -105,6 +105,7 @@ class MainActivity : TauriActivity() {
     window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    Notifications.start(applicationContext)
     // On the window itself, since the page replaces the content view.
     cover = Cover(this)
     (window.decorView as ViewGroup).addView(cover, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -122,7 +123,6 @@ class MainActivity : TauriActivity() {
   override fun onResume() {
     super.onResume()
     Notifications.changed = refreshNotices
-    Notifications.register(applicationContext)
     changed()
     if (!shielded) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
   }
@@ -176,6 +176,11 @@ class MainActivity : TauriActivity() {
 
     @JavascriptInterface
     fun noticeState(): String = Notices(applicationContext).state()
+
+    @JavascriptInterface
+    fun retryNotices() {
+      if (PushAddress.available && Notifications.problem.isNotEmpty()) Notifications.register(applicationContext)
+    }
 
     @JavascriptInterface
     fun allowNotices() {

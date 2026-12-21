@@ -450,3 +450,29 @@ fn registration_refresh_replacement_refusal_and_removal() {
         Registration::Unsupported
     );
 }
+
+#[test]
+fn opting_out_while_waiting_for_the_provider_prevents_registration() {
+    let b = with_sender();
+    let result = maintain(&b.client, true, || {
+        choices(&b, json!({"on":false}));
+        Some("stale".into())
+    });
+    assert!(matches!(result, Err(Error::SessionChanged)));
+    assert!(b.desk.server.state().registrations.is_empty());
+}
+
+#[test]
+fn offline_wake_uses_the_verified_channel_without_showing_cached_text() {
+    let b = ready();
+    let e = event(&b, 9);
+    assert!(receive(&b.client, None).show.is_none());
+    b.desk.server.state().offline = true;
+    let delivery = receive(&cold(&b), Some(e.id));
+    assert!(delivery.show.is_some());
+    assert!(delivery.details.is_none());
+    assert!(matches!(
+        delivery.cached_kind,
+        Some(NotificationKind::Question)
+    ));
+}

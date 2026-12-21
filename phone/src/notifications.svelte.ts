@@ -10,7 +10,6 @@ export type Project = { host: string; name: string; ids: string[] };
 export type Preferences = { unsupported?: boolean; choices: Choices; projects: Project[] };
 export type System = { problem?: "" | "older" | "unsupported"; services: boolean; enabled: boolean; blocked: Kind[] };
 export type Destination = {
-  focused?: boolean;
   machine: string;
   token: string;
   request: string | null;

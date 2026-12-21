@@ -22,6 +22,21 @@ class NotificationsTest {
         assertEquals(1L, refreshDelay(0))
     }
 
+    @Test fun onlyWorkIsSilent() {
+        assertEquals(2, importance("checking"))
+        for (kind in channels.keys + listOf(null, "unknown")) {
+            assertEquals(kind?.takeIf { it in channels } ?: "generic", noticeChannel(kind))
+            assertEquals(3, importance(noticeChannel(kind)))
+        }
+    }
+
+    @Test fun titlesUseTheSessionAgent() {
+        assertEquals("Claude asks in chord on studio", noticeTitle("question", "claude-code", "chord on studio"))
+        assertEquals("Claude wants to run a command", noticeTitle("permission", "claude", ""))
+        assertEquals("Codex asks a question", noticeTitle("question", "codex", ""))
+        assertEquals("Finished", noticeTitle("finished", null, ""))
+    }
+
     @Test fun permissionAndChannels() {
         assertEquals(false, needsPrompt(32, false))
         assertEquals(true, needsPrompt(33, false))

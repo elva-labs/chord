@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { installFakePhone, heard, type FakePhone } from "./fake";
+import { installFakePhone, heard, setSessions, type FakePhone } from "./fake";
 import { mockupList, STUDIO } from "../lists";
 import { ASKS_TO_RUN, relaySnapshot, relayHistory } from "../conversations";
 
@@ -102,6 +102,7 @@ test("cold tap waits behind lock and opens the live permission above the list", 
   await page.getByTestId("unlock").click();
   await expect(page.getByTestId("conversation-ask")).toBeInViewport();
   await expect(page.getByTestId("choice-allow")).toBeEnabled();
+  await expect(page.getByTestId("conversation-ask").locator(".ask-card")).toBeVisible();
   expect((await heard(page)).calls.some((c) => c.method === "integrated_answer")).toBe(false);
   await page.getByTestId("back").click();
   await expect(page.getByTestId("needs-you")).toContainText("Bound the relay");
@@ -118,7 +119,7 @@ for (const away of [true, false])
   test(away ? "away has no approvals" : "deleted goes back to list", async ({ page }) => {
     const sessions = mockupList();
     sessions.sessions = [];
-    if (away) sessions.machines[0].follows = "synced";
+    if (away) Object.assign(sessions.machines[0], { follows: "synced", state: "offline" });
     await installFakePhone(page, { sessions, resolutions: [target] });
     await page.goto("/");
     if (away) await expect(page.getByTestId("conversation-away")).toContainText("Opens when studio is back");
@@ -165,6 +166,56 @@ for (const problem of ["unsupported", "older"] as const) {
       "This service cannot send notifications to this phone";
     await expect(page.getByRole("heading", { name: text })).toBeVisible();
     await expect(page.getByTestId("notification-enable")).toHaveCount(0);
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect(page.locator("body")).toHaveAttribute("data-retry-notices", "requested");
     await expect(page.locator("body")).not.toHaveAttribute("data-prompt", "requested");
   });
 }
+
+test("Android refusal is visible on the Settings row", async ({ page }) => {
+  await settings(page, true, { system: { ...system, enabled: false } });
+  await page.goBack();
+  await expect(page.getByTestId("settings-notifications")).toContainText("Off in Android");
+});
+
+test("a notice waits for connection and only protects the original turn", async ({ page }) => {
+  await page.addInitScript(() => {
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (frames, options) {
+      if (this.matches(".ask-card")) {
+        document.body.dataset.flashes = String(Number(document.body.dataset.flashes ?? 0) + 1);
+      }
+      return animate.call(this, frames, options);
+    };
+  });
+  const sessions = mockupList();
+  const row = sessions.sessions.find(s => s.token === "relay")!;
+  row.unread = true;
+  await installFakePhone(page, {
+    sessions: { ...sessions, relay: { state: "connecting" } },
+    resolutions: [target],
+    conversations: { relay: {
+      snapshot: { ...relaySnapshot(), state: "asking", requests: [ASKS_TO_RUN] },
+      history: relayHistory(),
+    } },
+  });
+  await page.goto("/");
+  await expect(page.getByTestId("conversation-reading")).toBeVisible();
+  await expect(page.getByTestId("conversation-away")).toHaveCount(0);
+  await setSessions(page, sessions);
+  await expect(page.getByTestId("choice-allow")).toBeEnabled();
+  const reads = async () => (await heard(page)).calls.filter(c => c.method === "sessions_held_read");
+  expect(await reads()).toHaveLength(0);
+  await page.getByTestId("choice-allow").click();
+  await expect.poll(async () => (await heard(page)).calls.some(c => c.method === "integrated_answer")).toBe(true);
+  await setSessions(page, { ...sessions, relay: { state: "connecting" } });
+  await expect(page.getByTestId("conversation-card")).toBeVisible();
+  row.held = false;
+  await setSessions(page, sessions);
+  await expect(page.getByTestId("conversation-card")).toBeVisible();
+  row.held = true;
+  row.lastTurn = (row.lastTurn ?? 0) + 1;
+  await setSessions(page, sessions);
+  await expect.poll(reads).toHaveLength(1);
+  await expect(page.locator("body")).toHaveAttribute("data-flashes", "1");
+});

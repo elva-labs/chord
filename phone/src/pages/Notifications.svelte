@@ -15,6 +15,10 @@
   const missing=$derived(!state.system.services);
   const old=$derived(state.data===null || state.system.problem==="older");
   const unsupported=$derived(state.data?.unsupported || state.system.problem==="unsupported");
+  function retry() {
+    window.ChordSystem?.retryNotices();
+    void store.load();
+  }
   onMount(()=>{
     store.refresh();
     void store.load();
@@ -54,7 +58,7 @@
     </div>
     {#if !missing}
       <footer>
-        {#if old || unsupported}<button class="primary" onclick={()=>store.load()}>Try again</button>
+        {#if old || unsupported}<button class="primary" onclick={retry}>Try again</button>
         {:else}
           <button class="primary" data-testid="notification-enable" disabled={state.busy} onclick={()=>store.change(c=>c.on=true)}>Turn on notifications</button>
           <button onclick={back}>Not now</button>
@@ -110,7 +114,12 @@
           {/if}
         {/each}
       </section>
-      <button data-testid="notification-disable" disabled={state.busy} onclick={()=>store.change(c=>c.on=false)}>Turn off notifications</button>
+      <section class="disable" data-card>
+        <div class="row">
+          <span class="label">Notifications on this phone<small>Keeps your choices for next time.</small></span>
+          <button data-testid="notification-disable" disabled={state.busy} onclick={()=>store.change(c=>c.on=false)}>Turn off</button>
+        </div>
+      </section>
     </div>
   {/if}
 </main>
@@ -132,6 +141,14 @@
   .set > p {font-size:14px;margin:2px 4px 4px}
   .set > small {margin:8px 4px}
 
+  .disable { margin-top: 20px; }
+  .disable button {
+    border-radius: var(--radius, 7px);
+    padding: 8px 12px;
+    box-shadow: inset 0 0 0 1px var(--rule-strong);
+    color: var(--del);
+    white-space: nowrap;
+  }
   .row {font-weight:500}
   .dim {opacity:.5}
   i {display:block;flex:none;width:40px;padding:3px;border-radius:16px;background:var(--rule-strong)}

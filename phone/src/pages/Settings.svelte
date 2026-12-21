@@ -37,6 +37,16 @@
       if (from instanceof HTMLElement && from.isConnected) from.focus();
     };
   });
+  let blocked = $state(false);
+  function refreshPermission() {
+    if (window.ChordSystem?.noticeState) blocked = !JSON.parse(window.ChordSystem.noticeState()).enabled;
+  }
+  $effect(() => {
+    if (!status.data?.notifications) return;
+    refreshPermission();
+    window.addEventListener("chord-notifications", refreshPermission);
+    return () => window.removeEventListener("chord-notifications", refreshPermission);
+  });
   onMount(() => {
     void store.load();
     return store.stop;
@@ -111,7 +121,7 @@
       {#if status.data?.notifications}
         <button class="row" data-testid="settings-notifications" onclick={()=>push({screen:"notifications"})}>
           <span>Notifications<small>Questions, permissions, finished turns</small></span>
-          <span class="value">{status.data.notifications.choices.on ? "On" : "Off"}<Chevron open={false} size={14}/></span>
+          <span class="value">{!status.data.notifications.choices.on ? "Off" : blocked ? "Off in Android" : "On"}<Chevron open={false} size={14}/></span>
         </button>
       {/if}
     </section>

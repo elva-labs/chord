@@ -243,6 +243,18 @@ pub fn maintain(
     let Some(address) = token() else {
         return Ok(Registration::Idle);
     };
+    // Fetching the provider token can release the account lock. A sign-out
+    // or a newer choices write takes precedence over this worker.
+    let latest = current(client)?;
+    if latest.id() != held.id()
+        || latest.device() != Some(&device)
+        || Cache::load(&path, *held.id(), device)
+            .map_err(|_| Error::Invalid("inbox"))?
+            .local
+            != cache.local
+    {
+        return Err(Error::SessionChanged);
+    }
     if address.is_empty() || address.len() > PUSH_ADDRESS_BYTES {
         return Err(Error::Invalid("push address"));
     }
