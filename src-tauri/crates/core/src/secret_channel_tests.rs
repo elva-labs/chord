@@ -388,3 +388,26 @@ fn a_peer_that_ended_before_it_was_taken_is_refused() {
     let (stream, _) = listener.accept().unwrap();
     assert!(Peer::of(&stream).map_or(true, |peer| !peer.still()));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_closed_peer_leaves_its_answer_readable() {
+    let (client, mut server) = Conn::pair().unwrap();
+    server.write_all(b"answer\n").unwrap();
+    server.shutdown(std::net::Shutdown::Both).unwrap();
+    drop(server);
+
+    let mut bytes = [0; 7];
+    let mut read = 0;
+    while read < bytes.len() {
+        let Heard::Bytes(n) = hear(&client, &mut bytes[read..], Duration::from_secs(1)) else {
+            panic!("lost the answer after {read} bytes");
+        };
+        read += n;
+    }
+    assert_eq!(&bytes, b"answer\n");
+    assert_eq!(
+        hear(&client, &mut bytes, Duration::from_secs(1)),
+        Heard::Closed
+    );
+}

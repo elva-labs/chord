@@ -659,9 +659,25 @@ pub enum Heard {
 pub fn hear(conn: &Conn, into: &mut [u8], wait: Duration) -> Heard {
     #[cfg(unix)]
     {
-        let wait = wait.max(Duration::from_millis(1));
-        if conn.set_read_timeout(Some(wait)).is_err() {
-            return Heard::Closed;
+        use std::os::fd::AsRawFd;
+
+        // macOS can reject a timeout change after the peer closes even
+        // with an answer queued. Poll for readiness and read on hangup
+        // too. Each end has only one reader at a time.
+        let mut socket = libc::pollfd {
+            fd: conn.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let millis = wait.as_millis().clamp(1, i32::MAX as u128) as i32;
+        // SAFETY: socket is one writable entry and conn keeps its fd open.
+        match unsafe { libc::poll(&mut socket, 1, millis) } {
+            0 => return Heard::Nothing,
+            -1 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => {
+                return Heard::Nothing;
+            }
+            -1 => return Heard::Closed,
+            _ => {}
         }
         match (&*conn).read(into) {
             Ok(0) => Heard::Closed,
