@@ -714,6 +714,7 @@ fn conversation(
         .unwrap();
     let names = resume || harness.takes_id();
     let launch = Launch {
+        policy: None,
         registry,
         project: &dir,
         env: &vars,

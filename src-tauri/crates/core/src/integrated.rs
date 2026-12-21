@@ -202,6 +202,9 @@ pub enum Event {
     /// The agent's own settings, each as it now stands, sent after ready
     /// and whenever any changes. An agent with none sends none.
     AgentSettings { settings: Vec<AgentSetting> },
+    ConversationPolicy {
+        policy: crate::conversation_policy::State,
+    },
     /// Whether the session reads only changed: while `on`, the agent's
     /// edits of files are refused, and a command it runs is the mode's to
     /// allow.
@@ -1273,6 +1276,7 @@ struct Payload<'a> {
 
 /// What an agent needs to be started as an integrated session.
 pub struct Launch<'a> {
+    pub policy: Option<crate::conversation_policy::Selection>,
     /// The registry snapshot this launch keeps for its adapters.
     pub registry: &'a crate::adapter::Registry,
     /// Where it runs.
@@ -1484,6 +1488,7 @@ pub enum Control {
     },
     SetModel(String),
     SetMode(String),
+    SetPolicy(crate::conversation_policy::Policy),
     SetEffort(String),
     /// Sets one of the agent's own settings, by its key.
     SetAgentSetting {
@@ -1622,6 +1627,11 @@ pub trait Driver: Send {
     /// over, in a turn's start or as dropped. Its line is made then.
     fn takes_while_busy(&self) -> bool;
 
+    /// A native permission hold is awaiting confirmation. Messages stay queued.
+    fn awaiting_hold(&self) -> bool {
+        false
+    }
+
     /// The line that sends the user's message, under the window's id. An
     /// error refuses the message: at once, or as dropped for one held.
     fn message(&mut self, message: &str, text: &str, images: &[Image]) -> Result<String, String>;
@@ -1666,6 +1676,11 @@ pub trait Driver: Send {
     /// The line to write after the held messages a stopped turn made way
     /// for, once.
     fn after_delivery(&mut self) -> Option<String> {
+        None
+    }
+
+    /// A hold that requires a refusal in place of a pending approval.
+    fn approval_held(&self, _request: &str) -> Option<String> {
         None
     }
 
@@ -1800,6 +1815,8 @@ pub struct Ran<'a> {
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy: Option<crate::conversation_policy::State>,
     pub model: Option<String>,
     pub mode: Option<String>,
     pub effort: Option<String>,
@@ -2354,6 +2371,7 @@ impl Tracker {
                 efforts,
             } => {
                 self.settings = Settings {
+                    policy: self.settings.policy,
                     model: model.clone(),
                     mode: mode.clone(),
                     effort: effort.clone(),
@@ -2365,6 +2383,7 @@ impl Tracker {
                     self.ready = Some(event.clone());
                 }
             }
+            Event::ConversationPolicy { policy } => self.settings.policy = Some(*policy),
             Event::ReadsOnly { on } => self.settings.reads_only = *on,
             Event::AgentSettings { settings } => {
                 self.settings.agent = chosen_values(settings);
@@ -3619,7 +3638,7 @@ impl Live {
                 machine.held.pop_front();
                 continue;
             }
-            if machine.driver.recording() || (holding && busy) {
+            if machine.driver.awaiting_hold() || machine.driver.recording() || (holding && busy) {
                 return;
             }
             let held = machine.held.pop_front().expect("held");
@@ -3858,6 +3877,9 @@ impl Live {
     /// choice the user made where the request offers it, else allowing
     /// this call alone. Hands back the answer to tell.
     fn allowed_before(&self, machine: &mut Machine, event: &Event) -> Option<Event> {
+        if machine.tracker.settings.policy.is_some() {
+            return None;
+        }
         let Event::PermissionAsked {
             request,
             tool,
@@ -5143,6 +5165,52 @@ pub struct Standing {
     pub at_work: bool,
 }
 
+/// A starter is named by its conversation id. A client may supply a
+/// tighter saved limit on resume, but cannot raise the live parent's bound.
+pub(crate) fn bound_child(
+    sessions: &Sessions,
+    starter: &str,
+    saved: Option<u8>,
+    child: &mut Option<crate::conversation_policy::Selection>,
+    native: impl Fn(&str, &str) -> Option<u8>,
+) -> Result<(), String> {
+    let mut bound = saved;
+    for session in standings(sessions)
+        .into_iter()
+        .filter(|s| s.conversation.as_deref() == Some(starter) || s.id == starter)
+    {
+        let live = sessions.get(&session.id)?;
+        let machine = live.machine.lock().expect("machine lock");
+        let settings = &machine.tracker.settings;
+        if machine.driver.awaiting_hold() {
+            return Err("the parent's native mode is unconfirmed".into());
+        }
+        let limit = match settings.policy {
+            Some(parent) => parent.standing(),
+            None if child.is_none() => continue,
+            None if settings.reads_only => 0,
+            None => match settings.mode.as_deref() {
+                Some(mode) => {
+                    native(&session.id, mode).ok_or("the parent's standing is unknown")?
+                }
+                None => 1,
+            },
+        };
+        bound = Some(bound.unwrap_or(limit).min(limit));
+    }
+    match (child, bound) {
+        (Some(choice), Some(limit)) => {
+            choice.parent_standing = Some(choice.parent_standing.unwrap_or(limit).min(limit))
+        }
+        (None, Some(_)) => {
+            return Err("a policy conversation requires a policy for its child".into())
+        }
+        (Some(_), None) => return Err("cannot verify the parent conversation's standing".into()),
+        (None, None) => {}
+    }
+    Ok(())
+}
+
 /// Every session not being stopped, as it stands.
 pub fn standings(sessions: &Sessions) -> Vec<Standing> {
     let lives: Vec<Arc<Live>> = sessions
@@ -5257,6 +5325,7 @@ fn deliver_as(
         let holding = !machine.driver.takes_while_busy();
         let hold = machine.running.is_some()
             || !machine.held.is_empty()
+            || machine.driver.awaiting_hold()
             || machine.driver.recording()
             || (holding
                 && (machine.ready.is_some() || machine.tracker.turn || machine.handed.is_some()));
@@ -5823,10 +5892,34 @@ fn settle(
 ) -> Result<(), String> {
     let went = {
         let mut machine = live.machine.lock().expect("machine lock");
-        let answered = answered(&machine.tracker)?;
-        let line = line(machine.driver.as_mut())?;
-        let went = live.enqueue(line)?;
+        let mut answered = answered(&machine.tracker)?;
         let mut out = Vec::new();
+        let held = match &answered {
+            Event::Answered {
+                request,
+                choice: Choice::Allow,
+                answers: None,
+                ..
+            } => machine.driver.approval_held(request),
+            _ => None,
+        };
+        let line = match (&mut answered, held) {
+            (
+                Event::Answered {
+                    request, choice, ..
+                },
+                Some(message),
+            ) => {
+                *choice = Choice::Deny;
+                out.push(Event::Notice {
+                    level: NoticeLevel::Warning,
+                    message,
+                });
+                machine.driver.answer(request, Choice::Deny, None)?
+            }
+            _ => line(machine.driver.as_mut())?,
+        };
+        let went = live.enqueue(line)?;
         machine.tracker.observe(answered, &mut out);
         live.emit(&out);
         went
@@ -6059,6 +6152,15 @@ fn asked(
                 let mut machine = live.machine.lock().expect("machine lock");
                 machine.replies.remove(&key);
                 machine.driver.forget(&key);
+                let unconfirmed = machine.tracker.settings.policy.is_some()
+                    && matches!(control, Control::SetPolicy(_) | Control::SetReadsOnly(_));
+                drop(machine);
+                if unconfirmed {
+                    live.abandon(
+                        ErrorKind::Agent,
+                        "Timed out confirming the required native mode".into(),
+                    );
+                }
                 Err(Unanswered::unknown("the agent did not answer in time"))
             }
             None => Err("the session's news did not go out in time".into()),
@@ -6978,6 +7080,7 @@ pub(crate) mod tests {
         assert_eq!(
             tracker.settings,
             Settings {
+                policy: None,
                 model: Some("sonnet".into()),
                 mode: Some("default".into()),
                 effort: Some("high".into()),
@@ -7212,6 +7315,7 @@ pub(crate) mod tests {
     /// record of the last one ran was taken. Where it takes a message in
     /// place of an answer, `chat <id>` settles the question so.
     struct Fake {
+        awaiting_hold: bool,
         model: String,
         /// Whether it takes a message while a turn runs.
         busy: bool,
@@ -7237,6 +7341,7 @@ pub(crate) mod tests {
 
     fn fake() -> Box<Fake> {
         Box::new(Fake {
+            awaiting_hold: false,
             model: "haiku".into(),
             busy: false,
             runs: false,
@@ -7249,6 +7354,9 @@ pub(crate) mod tests {
     }
 
     impl Driver for Fake {
+        fn awaiting_hold(&self) -> bool {
+            self.awaiting_hold
+        }
         fn opening(&mut self) -> Vec<String> {
             vec![]
         }
@@ -7541,6 +7649,7 @@ pub(crate) mod tests {
                 | Control::Goal { .. }
                 | Control::McpApp { .. }
                 | Control::SignIn { .. }
+                | Control::SetPolicy(_)
                 | Control::SetAgentSetting { .. } => return Err("not here".into()),
                 Control::SetReadsOnly(on) => {
                     return Ok(Sending::Local {
@@ -7569,6 +7678,71 @@ pub(crate) mod tests {
         live: Arc<Live>,
         written: Receiver<String>,
         recorder: Arc<crate::events::testing::Recorder>,
+    }
+
+    #[test]
+    fn conversation_policy_children_use_the_live_parent_even_when_the_client_omits_or_inflates_the_bound(
+    ) {
+        use crate::conversation_policy::{Policy::*, Selection};
+        let bench = Bench::new(fake());
+        bench.live.take("ready parent");
+        let bound = |child: &mut Option<Selection>| {
+            bound_child(&bench.sessions, "parent", None, child, |_, _| None)
+        };
+        for (selected, held, expected) in [(AskFirst, false, AskFirst), (Auto, true, Plan)] {
+            let parent = Selection {
+                selected: Some(selected),
+                parent_standing: None,
+            }
+            .resolve(None, held);
+            bench.live.machine.lock().unwrap().tracker.settings.policy = Some(parent);
+            assert!(bound(&mut None).is_err());
+            for given in [None, Some(5)] {
+                let mut child = Some(Selection {
+                    selected: Some(AllowInProject),
+                    parent_standing: given,
+                });
+                bound(&mut child).unwrap();
+                assert_eq!(child.unwrap().resolve(None, false).effective, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn conversation_policy_child_bounds_for_native_unconfirmed_and_ended_parents() {
+        use crate::conversation_policy::{Policy::*, Selection};
+        let check = |bench: &Bench, saved| {
+            let mut child = Some(Selection {
+                selected: Some(AllowInProject),
+                parent_standing: Some(5),
+            });
+            bound_child(&bench.sessions, "parent", saved, &mut child, |_, mode| {
+                (mode == "native").then_some(3)
+            })?;
+            Ok::<_, String>(child.unwrap().resolve(None, false).effective)
+        };
+        let bench = Bench::new(fake());
+        assert!(check(&bench, None).is_err());
+        assert_eq!(check(&bench, Some(2)).unwrap(), AcceptEdits);
+        bench.live.take("ready parent");
+        assert_eq!(check(&bench, None).unwrap(), AskFirst);
+        bench.live.machine.lock().unwrap().tracker.settings.mode = Some("native".into());
+        assert_eq!(check(&bench, None).unwrap(), AcceptEdits);
+        assert_eq!(check(&bench, Some(1)).unwrap(), AskFirst);
+        bench
+            .live
+            .machine
+            .lock()
+            .unwrap()
+            .tracker
+            .settings
+            .reads_only = true;
+        assert_eq!(check(&bench, Some(5)).unwrap(), Plan);
+        let mut driver = fake();
+        driver.awaiting_hold = true;
+        let waiting = Bench::new(driver);
+        waiting.live.take("ready parent");
+        assert!(check(&waiting, Some(5)).is_err());
     }
 
     impl Bench {
@@ -8349,6 +8523,7 @@ pub(crate) mod tests {
             Arc::clone(&sessions),
             &Minting,
             &Launch {
+                policy: None,
                 registry: crate::adapter::test_registry(),
                 token: Some("rev"),
                 home: Some(&home),
@@ -9067,6 +9242,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     pub(crate) fn bare(vars: &HashMap<String, String>) -> Launch<'_> {
         Launch {
+            policy: None,
             registry: crate::adapter::test_registry(),
             project: Path::new("/"),
             env: vars,
@@ -9095,6 +9271,7 @@ pub(crate) mod tests {
     fn a_start_says_no_conversation_id_it_does_not_know() {
         let vars = HashMap::new();
         let launch = |session| Launch {
+            policy: None,
             registry: crate::adapter::test_registry(),
             session,
             resume: session.is_some(),
@@ -9926,6 +10103,7 @@ pub(crate) mod tests {
                         (true, _) => &codex,
                     };
                     let launch = Launch {
+                        policy: None,
                         registry: crate::adapter::test_registry(),
                         project: &project,
                         env: &vars,

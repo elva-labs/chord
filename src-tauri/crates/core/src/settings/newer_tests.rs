@@ -347,3 +347,48 @@ fn a_saved_account_needs_a_nondefault_login_and_keeps_unknown_metadata() {
         Some("Team")
     );
 }
+
+#[test]
+fn conversation_policy_survives_window_and_previous_version_table_replacements() {
+    use crate::conversation_policy::Policy;
+    let (_home, store) = store_with(
+        "policies",
+        &json!({"lastChosen":{
+            "added":{"conversationPolicy":"auto"},
+            "future":{"model":"a","conversationPolicy":"futureMode"}
+        }}),
+    );
+    store
+        .set(&json!({"lastChosen":{"codex":{"model":"b"},"future":{"model":"c"}}}))
+        .unwrap();
+    let written = file_of(&store);
+    assert_eq!(written["lastChosen"]["added"]["conversationPolicy"], "auto");
+    assert_eq!(
+        written["lastChosen"]["future"]["conversationPolicy"],
+        "futureMode"
+    );
+    assert_eq!(store.load().settings.last_chosen["future"].policy(), None);
+    // A previous core puts unknown top-level fields back even when the
+    // native picker drops both harnesses.
+    let mut earlier = Settings::default();
+    unused(
+        &mut earlier.unread_entries,
+        "conversationPolicies",
+        "",
+        "",
+        "unknown setting".into(),
+        &written["conversationPolicies"],
+    );
+    let next = test_apply(&earlier, &json!({"lastChosen":{"codex":{"model":"d"}}})).unwrap();
+    std::fs::write(store.path(), render(&next)).unwrap();
+    store
+        .remember_policy("another", Policy::AcceptEdits)
+        .unwrap();
+    let choices = store.load().settings.last_chosen;
+    assert_eq!(choices["added"].policy(), Some(Policy::Auto));
+    assert_eq!(choices["codex"].model.as_deref(), Some("d"));
+    assert_eq!(
+        file_of(&store)["lastChosen"]["future"]["conversationPolicy"],
+        "futureMode"
+    );
+}

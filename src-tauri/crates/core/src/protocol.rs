@@ -157,6 +157,7 @@ struct SpawnParams {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct IntegratedStartParams {
+    policy: Option<crate::conversation_policy::Selection>,
     agent: String,
     project: PathBuf,
     #[serde(default)]
@@ -514,6 +515,7 @@ struct IntegratedReplyParams {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct IntegratedConfigureParams {
+    policy: Option<crate::conversation_policy::Policy>,
     id: String,
     #[serde(default)]
     model: Option<String>,
@@ -1241,6 +1243,7 @@ fn run(
                 fork,
                 p.harness_agent.as_deref(),
                 p.agent_settings,
+                p.policy,
             )?;
             core.started("integrated", &started.id, p.about);
             value(started)
@@ -1337,6 +1340,7 @@ fn run(
                 p.effort.as_deref(),
                 p.reads_only,
                 &p.agent,
+                p.policy,
             )?)
         }
         "integrated_snapshot" => {

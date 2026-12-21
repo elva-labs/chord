@@ -7,6 +7,7 @@ use crate::antigravity_acp::ANTIGRAVITY;
 
 pub(super) fn launch(env: &HashMap<String, String>) -> Launch<'_> {
     Launch {
+        policy: None,
         registry: crate::adapter::test_registry(),
         project: Path::new("/w"),
         env,
@@ -1675,4 +1676,160 @@ fn antigravity_mcp_app_reads_embedded_content_and_present_app_without_a_second_s
             .control(&request(json!({"name":"other","arguments":{}})))
             .is_err());
     }
+}
+
+#[test]
+fn conversation_policy_switches_locally_without_modes_and_keeps_permissions_one_shot() {
+    use crate::conversation_policy::{Policy, MODES};
+    let env = HashMap::new();
+    let mut launch = launch(&env);
+    launch.policy = Some(Default::default());
+    let mut driver = AcpDriver::new(&MODELESS, &launch);
+    driver.opening();
+    driver.read(&handshake_of(None));
+    let out = driver.read(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}"#);
+    assert!(out.writes.is_empty() && out.fatal.is_none());
+    for mode in MODES {
+        let Sending::Local { reply, .. } = driver.control(&Control::SetPolicy(mode.id)).unwrap()
+        else {
+            panic!("native RPC")
+        };
+        assert_eq!(reply["policy"]["effective"], json!(mode.id));
+    }
+    driver.message("m", "work", &[]).unwrap();
+    let ask = |kind: &str| {
+        json!({"jsonrpc":"2.0","id":"p","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"c","kind":kind,"title":"Tool"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"always","kind":"allow_always"},{"optionId":"no","kind":"reject_once"}]}}).to_string()
+    };
+    let out = driver.read(&ask("switch_mode"));
+    assert!(out.writes[0].contains(r#""optionId":"no""#));
+    let out = driver.read(&ask("edit"));
+    let request = out
+        .events
+        .iter()
+        .find_map(|e| match e {
+            Event::PermissionAsked {
+                request, choices, ..
+            } => {
+                assert!(choices.iter().all(|o| o.choice != Choice::AllowAlways));
+                Some(request)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(driver.answer(request, Choice::AllowAlways, None).is_err());
+    driver.control(&Control::SetPolicy(Policy::Plan)).unwrap();
+    assert!(driver.answer(request, Choice::Allow, None).is_err());
+    driver.answer(request, Choice::Deny, None).unwrap();
+    assert!(driver.read(&ask("edit")).writes[0].contains(r#""optionId":"no""#));
+}
+
+#[test]
+fn conversation_policy_waits_for_legacy_mode_confirmation_before_work_and_approval() {
+    let env = HashMap::new();
+    let mut launch = launch(&env);
+    launch.policy = Some(Default::default());
+    let mut driver = AcpDriver::new(&NO_MODES, &launch);
+    driver.opening();
+    driver.read(&handshake_of(None));
+    let out=driver.read(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s","modes":{"currentModeId":"auto","availableModes":[{"id":"default","name":"Default"},{"id":"auto","name":"Auto"}]}}}"#);
+    assert!(!driver.ready);
+    let set: Value = serde_json::from_str(&out.writes[0]).unwrap();
+    assert_eq!(set["method"], "session/set_mode");
+    assert_eq!(set["params"]["modeId"], "default");
+    assert!(driver.message("m", "work", &[]).is_err());
+    driver.read(r#"{"jsonrpc":"2.0","id":3,"result":{}}"#);
+    driver.message("m", "work", &[]).unwrap();
+    let out=driver.read(r#"{"jsonrpc":"2.0","id":"p","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"c","kind":"execute","title":"Tool"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}}"#);
+    let request = out
+        .events
+        .iter()
+        .find_map(|e| match e {
+            Event::PermissionAsked { request, .. } => Some(request),
+            _ => None,
+        })
+        .unwrap();
+    let drift = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"current_mode_update","currentModeId":"auto"}}}"#;
+    let now = std::time::Instant::now();
+    driver.now = Box::new(move || now);
+    let incoming = r#"{"jsonrpc":"2.0","id":"during","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"c2","kind":"execute","title":"Tool"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}}"#;
+    assert_eq!(driver.read(drift).writes.len(), 1);
+    let paused = driver.read(incoming);
+    assert!(paused.writes.is_empty());
+    assert!(!paused
+        .events
+        .iter()
+        .any(|e| matches!(e, Event::PermissionAsked { .. })));
+    assert!(driver.read(drift).writes.is_empty());
+    assert!(driver.answer(request, Choice::Allow, None).is_err());
+    let confirmed = driver.read(r#"{"jsonrpc":"2.0","id":5,"result":{}}"#);
+    let cards: Vec<_> = confirmed
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::PermissionAsked { request, .. } => Some(request),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cards.len(), 1);
+    assert!(driver
+        .answer(cards[0], Choice::Allow, None)
+        .unwrap()
+        .contains("during"));
+    assert!(driver
+        .answer(request, Choice::Allow, None)
+        .unwrap()
+        .contains(r#""optionId":"yes""#));
+    driver.read(drift);
+    assert!(driver.read(incoming).writes.is_empty());
+    driver.now = Box::new(move || now + std::time::Duration::from_secs(29));
+    assert_eq!(
+        driver.later().again,
+        Some(std::time::Duration::from_secs(1))
+    );
+    driver.now = Box::new(move || now + std::time::Duration::from_secs(30));
+    let expired = driver.later();
+    assert!(expired.fatal.is_some());
+    assert_eq!(expired.writes.len(), 1);
+    assert!(expired.writes[0].contains("cancelled"));
+}
+
+#[test]
+fn conversation_policy_rejects_an_unavailable_native_hold_even_in_a_narrower_mode() {
+    let env = HashMap::new();
+    let mut launch = launch(&env);
+    launch.policy = Some(Default::default());
+    let mut driver = AcpDriver::new(&NO_MODES, &launch);
+    driver.opening();
+    driver.read(&handshake_of(None));
+    let out=driver.read(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s","modes":{"currentModeId":"plan","availableModes":[{"id":"plan","name":"Plan"}]}}}"#);
+    assert!(out.fatal.is_some());
+    assert!(!driver.ready);
+}
+
+#[test]
+fn conversation_policy_opening_without_a_mode_rpc_releases_paused_cards() {
+    let vars = HashMap::new();
+    let mut launch = launch(&vars);
+    launch.policy = Some(Default::default());
+    let mut driver = AcpDriver::new(&MODELESS, &launch);
+    driver.opening();
+    driver.read(&handshake_of(None));
+    let mut paused = Reading::default();
+    driver.permission(json!(42), &json!({
+        "toolCall":{"toolCallId":"c","title":"Read","kind":"read"},
+        "options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]
+    }),&mut paused);
+    assert!(paused.events.is_empty() && paused.writes.is_empty());
+    let ready = driver.read(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}"#);
+    assert!(ready.writes.is_empty());
+    assert!(matches!(
+        ready.events.as_slice(),
+        [
+            Event::Ready { .. },
+            Event::ConversationPolicy { .. },
+            Event::PermissionAsked { .. },
+            ..
+        ]
+    ));
+    assert!(driver.paused.is_empty());
 }

@@ -518,6 +518,7 @@ fn a_program_that_is_another_one_is_never_started() {
     assert!(!refused.contains("was not found"), "{refused}");
 
     let launch = crate::integrated::Launch {
+        policy: None,
         registry: crate::adapter::test_registry(),
         project: &dir,
         env: &env,

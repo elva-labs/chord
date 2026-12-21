@@ -305,6 +305,12 @@ pub struct UnreadEntry {
 /// nothing was chosen.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Chosen {
+    #[serde(
+        default,
+        rename = "conversationPolicy",
+        skip_serializing_if = "Option::is_none"
+    )]
+    conversation_policy: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -323,6 +329,12 @@ pub struct Chosen {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub agent_settings: BTreeMap<String, String>,
+}
+
+impl Chosen {
+    pub(crate) fn policy(&self) -> Option<crate::conversation_policy::Policy> {
+        serde_json::from_value(Value::String(self.conversation_policy.clone()?)).ok()
+    }
 }
 
 /// How many agents the choices may name, and how long a name or a value
@@ -358,13 +370,21 @@ fn last_chosen(
 const CHOSEN_SHAPE: &str =
     "lastChosen is a table by harness of the model, the effort and the mode last chosen";
 
+// A native picker may send a full table while the core keeps policies
+// for other harnesses. Those entries have no native choices to count.
+fn policy_only(entry: &Value) -> bool {
+    entry
+        .as_object()
+        .is_some_and(|fields| fields.len() == 1 && fields.contains_key("conversationPolicy"))
+}
+
 /// The choices a value holds for the harnesses described.
 fn last_chosen_among(
     harnesses: &[Description],
     value: &Value,
 ) -> Result<BTreeMap<String, Chosen>, String> {
     let table = value.as_object().ok_or(CHOSEN_SHAPE)?;
-    if table.len() > MOST_CHOSEN {
+    if table.values().filter(|entry| !policy_only(entry)).count() > MOST_CHOSEN {
         return Err(format!("lastChosen names {MOST_CHOSEN} harnesses at most"));
     }
     table
@@ -385,14 +405,18 @@ fn last_chosen_lenient(
         return kept;
     };
     let harnesses = registry.harnesses();
+    let mut native = 0;
     for (agent, entry) in table {
-        let read = if kept.len() >= MOST_CHOSEN {
+        let read = if native >= MOST_CHOSEN && !policy_only(entry) {
             Err(format!("lastChosen names {MOST_CHOSEN} harnesses at most"))
         } else {
             chosen(&harnesses, agent, entry)
         };
         match read {
             Ok(chosen) => {
+                if !policy_only(entry) {
+                    native += 1;
+                }
                 kept.insert(agent.clone(), chosen);
             }
             Err(reason) => unused(unread, "lastChosen", "", agent, reason, entry),
@@ -444,6 +468,7 @@ fn chosen(harnesses: &[Description], agent: &str, entry: &Value) -> Result<Chose
         Some(_) => return Err(CHOSEN_SHAPE.into()),
     };
     Ok(Chosen {
+        conversation_policy: field("conversationPolicy")?.filter(|id| id != "plan"),
         model: field("model")?,
         effort: field("effort")?,
         mode,
@@ -1884,7 +1909,20 @@ fn set_field(
         "startedCompactAt" => settings.started_compact_at = compact_at(field, value)?,
         "lastChosen" => {
             let before = settings.clone();
-            settings.last_chosen = last_chosen(registry, value)?;
+            let mut next = last_chosen(registry, value)?;
+            // Native pickers replace the entire table and can omit even the
+            // harness when its only preference is a conversation policy.
+            for (agent, old) in &settings.last_chosen {
+                if old.conversation_policy.is_some()
+                    && value[agent].get("conversationPolicy").is_none()
+                {
+                    next.entry(agent.clone())
+                        .or_default()
+                        .conversation_policy
+                        .clone_from(&old.conversation_policy);
+                }
+            }
+            settings.last_chosen = next;
             mend(&before, settings, "lastChosen");
         }
         "terminalFont" => settings.terminal_font = one_of(field, value, TERMINAL_FONTS)?,
@@ -2027,7 +2065,25 @@ fn parse_with(
     text: &str,
     carry_over_missing: bool,
 ) -> Option<Settings> {
-    let fields: Map<String, Value> = serde_json::from_str(text).ok()?;
+    let mut fields: Map<String, Value> = serde_json::from_str(text).ok()?;
+    // Older windows can drop entire lastChosen entries. Older cores keep
+    // unknown top-level settings across those writes.
+    if let Some(Value::Object(policies)) = fields.remove("conversationPolicies") {
+        let choices = fields
+            .entry("lastChosen")
+            .or_insert_with(|| serde_json::json!({}));
+        if let Some(choices) = choices.as_object_mut() {
+            for (agent, id) in policies {
+                if let Some(entry) = choices
+                    .entry(agent)
+                    .or_insert_with(|| serde_json::json!({}))
+                    .as_object_mut()
+                {
+                    entry.entry("conversationPolicy").or_insert(id);
+                }
+            }
+        }
+    }
     let mut settings = Settings {
         workflows: Workflows::for_registry(registry),
         ..Settings::default()
@@ -2238,6 +2294,19 @@ fn for_file(settings: &Settings) -> Value {
             );
         }
         fields.remove("unreadEntries");
+        let policies: Map<_, _> = settings
+            .last_chosen
+            .iter()
+            .filter_map(|(agent, entry)| {
+                Some((
+                    agent.clone(),
+                    Value::String(entry.conversation_policy.clone()?),
+                ))
+            })
+            .collect();
+        if !policies.is_empty() {
+            fields.insert("conversationPolicies".into(), Value::Object(policies));
+        }
         with_earlier_keys(fields, settings);
         // An entry of a list goes back in order, so each lands where it
         // stood.
@@ -2617,6 +2686,25 @@ impl Store {
             self.forget_announced();
             events::emit(&self.sink, SETTINGS_MISSING, &Value::Null);
         }
+    }
+
+    /// Only explicit choices persist. Plan leaves the previous preference intact.
+    pub(crate) fn remember_policy(
+        &self,
+        agent: &str,
+        policy: crate::conversation_policy::Policy,
+    ) -> Result<(), String> {
+        if policy != crate::conversation_policy::Policy::Plan {
+            self.update(&mut |settings, _| {
+                let mut choices = settings.last_chosen.clone();
+                choices
+                    .entry(agent.to_string())
+                    .or_default()
+                    .conversation_policy = serde_json::json!(policy).as_str().map(str::to_owned);
+                Ok(serde_json::json!({"lastChosen": choices}))
+            })?;
+        }
+        Ok(())
     }
 
     /// Lays a change over the settings, writes them and announces them.
@@ -4359,6 +4447,55 @@ mod tests {
         let odd = test_parse(r#"{ "autoResume": 1 }"#).unwrap();
         assert!(!odd.auto_resume);
         assert_eq!(odd.unread_entries[0].field, "autoResume");
+    }
+
+    #[test]
+    fn a_full_native_table_and_policy_only_choices_survive_repeated_writes() {
+        let home = home("full-choices");
+        let store = Store::new(&home, Arc::new(Recorder::default()));
+        use crate::conversation_policy::Policy;
+        store.remember_policy("added", Policy::Auto).unwrap();
+        let mut table: Map<_, _> = (0..MOST_CHOSEN)
+            .map(|i| (format!("h{i}"), json!({"model":"m"})))
+            .collect();
+        for policy in [Policy::AcceptEdits, Policy::Auto] {
+            store.set(&json!({"lastChosen":table})).unwrap();
+            store.remember_policy("added", policy).unwrap();
+            let kept = store.load().settings.last_chosen;
+            assert_eq!(kept.len(), MOST_CHOSEN + 1);
+            assert_eq!(kept["added"].policy(), Some(policy));
+        }
+        table.insert("extra".into(), json!({"model":"m"}));
+        assert!(store.set(&json!({"lastChosen":table})).is_err());
+        for invalid in ["", "auto\n", "\u{0}auto"] {
+            assert!(test_last_chosen(&json!({"added":{"conversationPolicy":invalid}})).is_err());
+        }
+    }
+
+    #[test]
+    fn conversation_policy_preferences_round_trip_separately_from_native_choices() {
+        use crate::conversation_policy::{Policy::*, Selection};
+        let home = home("conversation-policies");
+        let store = Store::new(&home, Arc::new(Recorder::default()));
+        store.set(&json!({"lastChosen":{"added":{"model":"m"},"other":{"conversationPolicy":"future"},"codex":{"mode":"auto"}}})).unwrap();
+        let initial = |agent: &str| {
+            Selection::default()
+                .resolve(store.load().settings.last_chosen[agent].policy(), false)
+                .effective
+        };
+        for agent in ["added", "other", "codex"] {
+            assert_eq!(initial(agent), AskFirst);
+        }
+        for policy in [Auto, AllowInProject, AcceptEdits, AskFirst] {
+            store.remember_policy("added", policy).unwrap();
+            store.remember_policy("added", Plan).unwrap();
+            assert_eq!(initial("added"), policy);
+            let settings = store.load().settings;
+            assert_eq!(settings.last_chosen["added"].model.as_deref(), Some("m"));
+            assert!(settings.last_chosen["added"].mode.is_none());
+            assert_eq!(initial("other"), AskFirst);
+            assert_eq!(settings.last_chosen["codex"].mode.as_deref(), Some("auto"));
+        }
     }
 
     #[test]

@@ -369,6 +369,7 @@ const MOVED_HARNESS: crate::adapter::Description = crate::adapter::Description {
         terminal: Cow::Borrowed("moved"),
         ..crate::adapter::SignIn::GENERIC
     },
+    conversation_policies: None,
     modes: Cow::Borrowed(&[]),
     caps: crate::adapter::Caps {
         resumable: false,
@@ -532,6 +533,7 @@ const TWIN_HARNESS: crate::adapter::Description = crate::adapter::Description {
         terminal: Cow::Borrowed("twin"),
         ..crate::adapter::SignIn::GENERIC
     },
+    conversation_policies: None,
     modes: Cow::Borrowed(&[]),
     caps: crate::adapter::Caps {
         resumable: false,

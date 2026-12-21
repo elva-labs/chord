@@ -425,6 +425,7 @@ enum Why {
     ReadsOnly(bool),
     /// The agent left the mode that holds reading only, and is put back.
     HeldBack,
+    Policy,
 }
 
 /// A request of the agent's that waits for the user, under the agent's
@@ -441,6 +442,8 @@ enum Asking {
     Permission {
         options: asks::Options,
         switches: bool,
+        edits: bool,
+        command: Option<String>,
     },
     Question {
         form: asks::Form,
@@ -584,6 +587,11 @@ impl Call {
 
 /// One session's side of ACP.
 struct AcpDriver {
+    policy: Option<crate::conversation_policy::Selection>,
+    now: Box<dyn Fn() -> std::time::Instant + Send>,
+    reassert_by: Option<std::time::Instant>,
+    /// Validated cards in arrival order. Their requests count against ASKED_KEEP.
+    paused: Vec<(String, Event)>,
     registry: crate::adapter::Registry,
     profile: &'static Profile,
     /// The folder the session runs in, by its resolved path, as the agent
@@ -699,7 +707,15 @@ impl AcpDriver {
         let own_tools = profile.own_tools.is_some();
         let given_tools = launch.tool_server.is_some();
         let startable = |mode: &&str| table(profile, mode).is_some_and(|mode| mode.startable);
-        let named_mode = launch.mode.filter(startable).map(str::to_string);
+        let named_mode = if launch.policy.is_some() {
+            profile
+                .modes
+                .iter()
+                .find(|mode| mode.asks_first)
+                .map(|mode| mode.id.to_string())
+        } else {
+            launch.mode.filter(startable).map(str::to_string)
+        };
         let runs_under = launch
             .config_dir
             .filter(|_| profile.account_home.is_some())
@@ -711,6 +727,10 @@ impl AcpDriver {
             .filter(startable)
             .map(str::to_string);
         Self {
+            policy: launch.policy,
+            now: Box::new(std::time::Instant::now),
+            reassert_by: None,
+            paused: Vec::new(),
             registry: launch.registry.clone(),
             profile,
             project: dunce::canonicalize(launch.project)
@@ -925,6 +945,10 @@ impl AcpDriver {
         self.ready = true;
         let ready = self.ready_event();
         out.events.push(ready);
+        if let Some(policy) = self.policy_state() {
+            out.events.push(Event::ConversationPolicy { policy });
+            self.release_paused(out);
+        }
         if let Some(plan) = self.plan.take() {
             out.events.push(Event::Limits {
                 agent: self.profile.name.to_string(),
@@ -949,6 +973,7 @@ impl AcpDriver {
         let wanted = match setting {
             Setting::Model => self.wanted_model.clone(),
             Setting::Effort => self.wanted_effort.clone(),
+            Setting::Mode if self.policy.is_some() && self.profile.modeless => None,
             Setting::Mode => self.mode_for_agent(),
         }?;
         let select = self.config.select(setting)?;
@@ -969,6 +994,17 @@ impl AcpDriver {
         };
         let current = self.current_mode();
         let from_settings = std::mem::take(&mut self.mode_from_settings);
+        if self.policy.is_some() && (refused.is_some() || current.as_deref() != Some(&wanted)) {
+            out.fatal = Some((
+                ErrorKind::Agent,
+                format!(
+                    "{} could not confirm the required native mode {wanted:?}. {}",
+                    self.profile.label,
+                    refused.unwrap_or_default()
+                ),
+            ));
+            return false;
+        }
         if current.as_deref() == Some(wanted.as_str()) {
             return true;
         }
@@ -1035,10 +1071,69 @@ impl AcpDriver {
     /// while the session reads only and the profile holds it by a mode,
     /// else the one Chord holds.
     fn mode_for_agent(&self) -> Option<String> {
-        match (self.reads_only, self.profile.reads_only) {
+        match (self.plan(), self.profile.reads_only) {
             (true, ReadsOnly::Mode(mode)) => Some(mode.to_string()),
             _ => self.wanted_mode.clone(),
         }
+    }
+
+    fn policy_state(&self) -> Option<crate::conversation_policy::State> {
+        self.policy
+            .map(|selection| selection.resolve(None, self.reads_only))
+    }
+
+    fn plan(&self) -> bool {
+        self.reads_only
+            || self
+                .policy_state()
+                .is_some_and(|s| s.effective == crate::conversation_policy::Policy::Plan)
+    }
+
+    fn change_policy(
+        &mut self,
+        selected: Option<crate::conversation_policy::Policy>,
+        on: bool,
+    ) -> Result<Sending, String> {
+        let mut selection = self.policy.ok_or("this session uses native modes")?;
+        if self.awaiting_hold() {
+            return Err("waiting for native mode confirmation".into());
+        }
+        if selected.is_some() {
+            selection.selected = selected;
+        }
+        let state = selection.resolve(None, on);
+        let target = match (state.effective, self.profile.reads_only) {
+            (crate::conversation_policy::Policy::Plan, ReadsOnly::Mode(mode)) => mode.to_string(),
+            _ => self.wanted_mode.clone().ok_or("missing asks-first mode")?,
+        };
+        let request = if self.current_mode().as_deref() == Some(&target) {
+            None
+        } else {
+            if self.profile.modeless
+                || !self.config.mode.as_ref().is_some_and(|s| s.offers(&target))
+            {
+                return Err(format!("cannot hold native mode {target:?}"));
+            }
+            Some(
+                self.set(Setting::Mode, &target, Why::Policy)
+                    .ok_or("cannot set native mode")?,
+            )
+        };
+        self.policy = Some(selection);
+        self.reads_only = on;
+        Ok(match request {
+            Some((line, id)) => Sending::Request {
+                line,
+                key: id.to_string(),
+            },
+            None => Sending::Local {
+                reply: json!({"policy":state}),
+                events: vec![
+                    Event::ReadsOnly { on },
+                    Event::ConversationPolicy { policy: state },
+                ],
+            },
+        })
     }
 
     /// Whether the session reads only by the agent's own mode for it.
@@ -1087,6 +1182,13 @@ impl AcpDriver {
                 self.config.options(&result["configOptions"]);
                 None
             }
+            Ok(_)
+                if self.policy.is_some()
+                    && setting == Setting::Mode
+                    && !self.config.modes_of_old =>
+            {
+                Some("the agent did not return its configuration".into())
+            }
             Ok(_) => {
                 self.config.reported(setting, &value);
                 None
@@ -1094,7 +1196,31 @@ impl AcpDriver {
             Err(error) => Some(error.said()),
         };
         self.remember_efforts();
+        if self.policy.is_some() && setting == Setting::Mode {
+            self.reassert_by = None;
+            if error.is_some() || self.current_mode().as_deref() != Some(&value) {
+                let reason = format!(
+                    "{label} could not confirm the required native mode {value:?}. {}",
+                    error.unwrap_or_default()
+                );
+                if why == Why::Policy {
+                    out.replies.push((id.to_string(), Err(reason.clone())));
+                }
+                out.fatal = Some((ErrorKind::Agent, reason));
+                return;
+            }
+        }
         match why {
+            Why::Policy => {
+                let policy = self.policy_state().expect("policy switch");
+                out.events.push(Event::ReadsOnly {
+                    on: self.reads_only,
+                });
+                out.events.push(Event::ConversationPolicy { policy });
+                out.replies
+                    .push((id.to_string(), Ok(json!({"policy":policy}))));
+                self.reported(out);
+            }
             Why::Opening if setting == Setting::Mode => {
                 self.mode_refused = error;
                 self.open_on(out);
@@ -1155,6 +1281,24 @@ impl AcpDriver {
                 self.reported(out);
             }
         }
+        if self.policy.is_some() && setting == Setting::Mode && out.fatal.is_none() {
+            self.finish_if_confirmed(out);
+            self.release_paused(out);
+        }
+    }
+
+    fn release_paused(&mut self, out: &mut Reading) {
+        if !self.awaiting_hold() {
+            for (key, card) in std::mem::take(&mut self.paused) {
+                if let Some(reason) = self.approval_held(&key) {
+                    if let Ok(line) = self.answer(&key, Choice::Deny, None) {
+                        self.turn_down(line, reason, out);
+                    }
+                } else {
+                    out.events.push(card);
+                }
+            }
+        }
     }
 
     /// Keeps the efforts of the model the agent is on, as it offers them
@@ -1173,6 +1317,9 @@ impl AcpDriver {
     /// or is put back in; else the agent's own, where it is one of the
     /// table's; unknown otherwise.
     fn told_mode(&self) -> Option<String> {
+        if self.policy.is_some() {
+            return None;
+        }
         let current = self.current_mode()?;
         if self.held_by_mode().is_some() {
             return self.wanted_mode.clone();
@@ -1214,6 +1361,7 @@ impl AcpDriver {
             .config
             .mode
             .iter()
+            .filter(|_| self.policy.is_none())
             .flat_map(|select| &select.values)
             .filter_map(|known| table(self.profile, &known.value).filter(|mode| mode.startable))
             .map(ModeInfo::from)
@@ -1241,27 +1389,54 @@ impl AcpDriver {
             return;
         }
         let current = self.config.current(Setting::Mode);
-        match self.held_by_mode() {
-            Some(held) if current.as_deref() == Some(held) => self.unheld = false,
-            Some(held) if current.is_some() => {
-                // Not again once it could not be: reading only turned on
-                // again tries again.
-                let setting_back = self.rpc_waits_on_mode() || self.unheld;
-                if !setting_back {
-                    if let Some((line, _)) = self.set(Setting::Mode, held, Why::HeldBack) {
-                        out.writes.push(line);
-                        out.events.push(Event::Notice {
+        if let Some(target) = self.mode_for_agent().filter(|_| self.policy.is_some()) {
+            if !self.rpc_waits_on_mode() && self.current_mode().as_deref() != Some(&target) {
+                let correction = if self.profile.modeless {
+                    None
+                } else {
+                    self.set(Setting::Mode, &target, Why::HeldBack)
+                };
+                let Some((line, _)) = correction else {
+                    out.fatal = Some((
+                        ErrorKind::Agent,
+                        format!("cannot restore required native mode {target:?}"),
+                    ));
+                    return;
+                };
+                let timeout = std::time::Duration::from_secs(30);
+                self.reassert_by = Some((self.now)() + timeout);
+                out.again = Some(timeout);
+                out.writes.push(line);
+                out.events.push(Event::Notice {
+                    level: NoticeLevel::Warning,
+                    message: format!(
+                        "Restoring required native mode {target:?}. Approvals are paused."
+                    ),
+                });
+            }
+        } else {
+            match self.held_by_mode() {
+                Some(held) if current.as_deref() == Some(held) => self.unheld = false,
+                Some(held) if current.is_some() => {
+                    // Not again once it could not be: reading only turned on
+                    // again tries again.
+                    let setting_back = self.rpc_waits_on_mode() || self.unheld;
+                    if !setting_back {
+                        if let Some((line, _)) = self.set(Setting::Mode, held, Why::HeldBack) {
+                            out.writes.push(line);
+                            out.events.push(Event::Notice {
                             level: NoticeLevel::Warning,
                             message: format!(
                                 "{} left the mode that keeps this session reading only, so Chord puts it back.",
                                 self.profile.label
                             ),
                         });
+                        }
                     }
                 }
+                Some(_) => {}
+                None => self.adopt_mode(current, out),
             }
-            Some(_) => {}
-            None => self.adopt_mode(current, out),
         }
         if let Some(model) = self.config.current(Setting::Model) {
             self.wanted_model = Some(model);
@@ -1581,7 +1756,12 @@ impl AcpDriver {
                 }
             }
         }
-        if self.turn.as_ref().is_some_and(|turn| turn.open.is_empty()) {
+        self.finish_if_confirmed(out);
+    }
+
+    /// The end of a turn may send a further prompt for a team gate.
+    fn finish_if_confirmed(&mut self, out: &mut Reading) {
+        if !self.awaiting_hold() && self.turn.as_ref().is_some_and(|turn| turn.open.is_empty()) {
             self.end_turn(out);
         }
     }
@@ -1641,10 +1821,12 @@ impl AcpDriver {
     /// without asking, so a push may go past the hold.
     fn tell_unheld(&mut self, out: &mut Reading) {
         let registry = self.registry.current();
-        let unasked = self
-            .config
-            .current(Setting::Mode)
-            .is_some_and(|mode| !self.profile.asks_commands.contains(&mode.as_str()));
+        let unasked = if self.policy.is_some() {
+            self.current_mode()
+        } else {
+            self.config.current(Setting::Mode)
+        }
+        .is_some_and(|mode| !self.profile.asks_commands.contains(&mode.as_str()));
         let guarded = || {
             self.profile
                 .own_tools
@@ -1683,6 +1865,7 @@ impl AcpDriver {
         let Some(turn) = self.turn.take() else {
             return;
         };
+        self.cancel_paused(out);
         // Nothing answers what the agent still asks once its turn is over.
         for (request, asked) in std::mem::take(&mut self.asked) {
             out.writes.push(asked.cancelled());
@@ -1805,6 +1988,9 @@ impl AcpDriver {
     /// the conversation has a turn behind it, since the agent takes the
     /// command in an empty conversation as words for the model.
     fn compact(&mut self, instructions: Option<&str>) -> Result<Sending, String> {
+        if self.awaiting_hold() {
+            return Err("waiting for native mode confirmation".into());
+        }
         let label = self.profile.label;
         let command = self
             .profile
@@ -1914,6 +2100,16 @@ impl AcpDriver {
             }
             "current_mode_update" => {
                 if let Some(mode) = text(&update["currentModeId"]) {
+                    if self.policy.is_some()
+                        && self.profile.modeless
+                        && Some(&mode) != self.wanted_mode.as_ref()
+                    {
+                        out.fatal = Some((
+                            ErrorKind::Agent,
+                            format!("The agent left its fixed native mode for {mode:?}"),
+                        ));
+                        return;
+                    }
                     self.config.reported(Setting::Mode, &mode);
                     self.reported(out);
                 }
@@ -2254,7 +2450,7 @@ impl AcpDriver {
             .or_else(|| title.clone())
             .map(|tool| crate::transcripts::tidy(&tool))
             .unwrap_or_else(|| "a tool".to_string());
-        let options = match asks::options(&params["options"], label) {
+        let mut options = match asks::options(&params["options"], label) {
             Ok(options) => options,
             Err(why) => {
                 let why = format!("{label} asked to use {tool}, which Chord turned down: {why}.");
@@ -2265,7 +2461,25 @@ impl AcpDriver {
         let refuse =
             |why: &str| format!("{label} asked to use {tool}, which Chord refused: {why}.");
         let edits = matches!(kind.as_deref(), Some("edit" | "delete" | "move"));
-        if self.reads_only && edits {
+        if self.policy.is_some() {
+            options
+                .picks
+                .retain(|(choice, _)| *choice != Choice::AllowAlways);
+            options
+                .offers
+                .retain(|offer| offer.choice != Choice::AllowAlways);
+            if kind.as_deref() == Some("switch_mode")
+                || open.is_some_and(|o| o.kind.as_deref() == Some("switch_mode"))
+            {
+                self.turn_down(
+                    acp_rpc::answer(&id, options.refusal()),
+                    refuse("Chord must hold the required native mode"),
+                    out,
+                );
+                return;
+            }
+        }
+        if self.plan() && edits {
             let why = refuse("this session reads only");
             self.turn_down(acp_rpc::answer(&id, options.refusal()), why, out);
             return;
@@ -2292,7 +2506,10 @@ impl AcpDriver {
             self.turn_down(acp_rpc::answer(&id, options.refusal()), held, out);
             return;
         }
-        if command.is_some_and(|command| command.len() > SHOWN_KEEP) {
+        if command
+            .as_ref()
+            .is_some_and(|command| command.len() > SHOWN_KEEP)
+        {
             let why = refuse(&format!(
                 "the command is longer than the {} KB Chord can show whole, and a part not shown could do anything",
                 SHOWN_KEEP / 1024
@@ -2326,6 +2543,12 @@ impl AcpDriver {
             )),
             (false, title) => title,
         };
+        if self.policy.is_some() && options.answer(Choice::Allow).is_none() {
+            description = Some(format!(
+                "{} The agent offers only persistent approval. Chord requires a one-time approval.",
+                description.unwrap_or_default()
+            ));
+        }
         if paths.len() > 1 {
             let named = format!("It names more than one path: {}", paths.join(", "));
             description = Some(match description {
@@ -2334,7 +2557,7 @@ impl AcpDriver {
             });
         }
         let key = self.ask_key();
-        out.events.push(Event::PermissionAsked {
+        let card = Event::PermissionAsked {
             request: key.clone(),
             call: call_id.filter(|_| !foreign),
             parent: None,
@@ -2344,17 +2567,24 @@ impl AcpDriver {
             truncated: false,
             description,
             path: paths.into_iter().next(),
-            reads_only: self.reads_only,
+            reads_only: self.plan(),
             choices: options.offers.clone(),
             page: None,
             before_restart: false,
-        });
+        };
+        if self.awaiting_hold() {
+            self.paused.push((key.clone(), card));
+        } else {
+            out.events.push(card);
+        }
         self.asked.insert(
             key,
             Asked {
                 id,
                 asking: Asking::Permission {
                     options,
+                    edits,
+                    command,
                     switches: kind.as_deref() == Some("switch_mode"),
                 },
             },
@@ -2423,9 +2653,12 @@ impl AcpDriver {
             .map(|(key, _)| key.clone());
         if let Some(asked) = found.as_ref().and_then(|key| self.asked.remove(key)) {
             out.writes.push(asked.cancelled());
-            out.events.push(Event::Withdrawn {
-                request: found.expect("the key"),
-            });
+            let request = found.expect("the key");
+            if let Some(at) = self.paused.iter().position(|(key, _)| *key == request) {
+                self.paused.remove(at);
+            } else {
+                out.events.push(Event::Withdrawn { request });
+            }
         }
     }
 
@@ -2448,16 +2681,26 @@ impl AcpDriver {
         lines
     }
 
+    fn cancel_paused(&mut self, out: &mut Reading) {
+        for (request, _) in self.paused.drain(..) {
+            if let Some(asked) = self.asked.remove(&request) {
+                out.writes.push(asked.cancelled());
+            }
+        }
+    }
+
     /// Answers every request that waits for the user as cancelled; the
     /// window is told at the next line read.
     fn cancel_asked(&mut self) -> Vec<String> {
+        let mut out = Reading::default();
+        self.cancel_paused(&mut out);
         let asked = std::mem::take(&mut self.asked);
-        asked
+        out.writes
             .into_iter()
-            .map(|(request, asked)| {
+            .chain(asked.into_iter().map(|(request, asked)| {
                 self.withdrawn.push(request);
                 asked.cancelled()
-            })
+            }))
             .collect()
     }
 }
@@ -2895,6 +3138,35 @@ impl Driver for AcpDriver {
         vec![line]
     }
 
+    fn awaiting_hold(&self) -> bool {
+        self.policy.is_some()
+            && (!self.ready
+                || self.rpc_waits_on_mode()
+                || self.current_mode() != self.mode_for_agent())
+    }
+
+    fn later(&mut self) -> Reading {
+        let mut out = Reading::default();
+        if let Some(deadline) = self.reassert_by {
+            match deadline
+                .checked_duration_since((self.now)())
+                .filter(|left| !left.is_zero())
+            {
+                Some(left) => out.again = Some(left),
+                None => {
+                    out.fatal = Some((
+                        ErrorKind::Agent,
+                        "Timed out restoring the required native mode".into(),
+                    ))
+                }
+            }
+        }
+        if out.fatal.is_some() {
+            self.cancel_paused(&mut out);
+        }
+        out
+    }
+
     fn read(&mut self, line: &str) -> Reading {
         let mut out = Reading::default();
         for request in std::mem::take(&mut self.withdrawn) {
@@ -2937,6 +3209,9 @@ impl Driver for AcpDriver {
                 (Sent::Close, _) => {}
             },
         }
+        if out.fatal.is_some() {
+            self.cancel_paused(&mut out);
+        }
         out
     }
 
@@ -2947,6 +3222,9 @@ impl Driver for AcpDriver {
     }
 
     fn message(&mut self, message: &str, text: &str, images: &[Image]) -> Result<String, String> {
+        if self.awaiting_hold() {
+            return Err("waiting for native mode confirmation".into());
+        }
         if self.session.is_none() {
             return Err(format!(
                 "{} has no conversation to take the message yet",
@@ -2971,6 +3249,9 @@ impl Driver for AcpDriver {
     }
 
     fn steer(&mut self, message: &str, text: &str, images: &[Image]) -> Result<String, String> {
+        if self.awaiting_hold() {
+            return Err("waiting for native mode confirmation".into());
+        }
         let prompt = self.content(text, images)?;
         let session = self.session.clone().ok_or("there is no conversation")?;
         if self.turn.is_none() {
@@ -3001,6 +3282,23 @@ impl Driver for AcpDriver {
         }
     }
 
+    fn approval_held(&self, request: &str) -> Option<String> {
+        self.policy?;
+        let Asking::Permission { edits, command, .. } = &self.asked.get(request)?.asking else {
+            return None;
+        };
+        if let Some((command, (home, token))) = command.as_ref().zip(self.run.as_ref()) {
+            if let Some(reason) =
+                crate::run::command_held(&self.registry.current(), home, token, command)
+            {
+                crate::run::refused(home, token);
+                return Some(reason);
+            }
+        }
+        (*edits && self.plan())
+            .then(|| "Chord refused the edit because this session reads only.".into())
+    }
+
     /// The option the user chose goes back. Cancelling stops the turn, and
     /// every other request that waits is answered cancelled with it. The
     /// protocol takes no words with a refusal.
@@ -3012,11 +3310,23 @@ impl Driver for AcpDriver {
     ) -> Result<String, String> {
         let Some(Asked {
             id,
-            asking: Asking::Permission { options, switches },
+            asking:
+                Asking::Permission {
+                    options,
+                    switches,
+                    edits,
+                    ..
+                },
         }) = self.asked.get(request)
         else {
             return Err("the agent is not waiting on that request".into());
         };
+        if self.policy.is_some()
+            && choice == Choice::Allow
+            && (self.awaiting_hold() || (*edits && self.plan()))
+        {
+            return Err("the session cannot approve this request in its current mode".into());
+        }
         let answer = options
             .answer(choice)
             .ok_or_else(|| format!("{} did not offer that choice", self.profile.label))?;
@@ -3079,6 +3389,11 @@ impl Driver for AcpDriver {
             Control::Compact { instructions } => self.compact(instructions.as_deref()),
             Control::SetModel(model) => self.change(Setting::Model, model.trim()),
             Control::SetEffort(effort) => self.change(Setting::Effort, effort.trim()),
+            Control::SetPolicy(policy) => self.change_policy(Some(*policy), self.reads_only),
+            Control::SetMode(_) if self.policy.is_some() => {
+                Err("Chord holds the native mode".into())
+            }
+            Control::SetReadsOnly(on) if self.policy.is_some() => self.change_policy(None, *on),
             Control::SetMode(mode) => self.change_mode(mode.trim()),
             Control::SetReadsOnly(on) => Ok(self.change_reads_only(*on)),
             Control::RewindFiles { .. } | Control::Revert { .. } => {
@@ -3102,6 +3417,18 @@ impl Driver for AcpDriver {
     fn closing(&mut self) -> Vec<String> {
         let mut lines = self.cancel_asked();
         self.withdrawn.clear();
+        // Shutdown drains the writer in order before closing stdin. No
+        // subsequent notification should reassert Plan over the reset.
+        if self.policy.is_some() && !self.profile.modeless {
+            self.ready = false;
+            if self.rpc_waits_on_mode() || self.current_mode() != self.wanted_mode {
+                if let Some(target) = self.wanted_mode.clone() {
+                    if let Some((line, _)) = self.set(Setting::Mode, &target, Why::HeldBack) {
+                        lines.push(line);
+                    }
+                }
+            }
+        }
         if let Some(session) = self.session.clone().filter(|_| self.caps.close) {
             let (line, _) = self.rpc.request(
                 "session/close",

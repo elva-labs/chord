@@ -403,6 +403,7 @@ fn start_heard(
     // A session given Chord's tools, which tells nothing of them.
     let server = dir.join("chord-remote");
     let mut launch = Launch {
+        policy: None,
         registry: crate::adapter::test_registry(),
         project: &dir,
         env: &vars,
@@ -2937,6 +2938,7 @@ fn real_agy_takes_a_turn_and_closes() {
     let recorder = Arc::new(Recorder::default());
     let sessions = Arc::new(Sessions::default());
     let launch = Launch {
+        policy: None,
         registry: crate::adapter::test_registry(),
         project: &dir,
         env: &vars,
@@ -3129,4 +3131,114 @@ fn antigravity_session_opens_a_present_app_call_locally() {
     assert_eq!(view["result"]["structuredContent"]["n"], 3);
     assert_eq!(view["tools"], json!([]));
     h.stop();
+}
+
+static ADDED: Acp = Acp::new(&Profile {
+    name: "added",
+    own_tools: None,
+    settings_mode: None,
+    asks_commands: &[],
+    ..ABORTING
+});
+
+#[test]
+fn conversation_policy_holds_native_modes_on_create_load_resume_and_drift() {
+    use crate::conversation_policy::{Policy, Selection};
+    for method in ["session/new", "session/load", "session/resume"] {
+        let load = method == "session/load";
+        let opening = opened_on(method, "auto", ALL_MODES);
+        let scenario = [
+            if load {
+                opening.replace(AGY_CAPS, LOAD_ONLY_CAPS)
+            } else {
+                opening
+            },
+            configured("gemini-4-neon", "high", "default"),
+            prompted(),
+            update(r#"{"sessionUpdate":"current_mode_update","currentModeId":"auto"}"#),
+            configured("gemini-4-neon", "high", "default"),
+            stopped(4, "end_turn"),
+            configured("gemini-4-neon", "high", "plan"),
+            configured("gemini-4-neon", "high", "default"),
+            if load { "drain".into() } else { closed() },
+        ]
+        .join("\n");
+        let h = start_on("policy-hold", &ADDED, &scenario, |launch| {
+            launch.resume = method != "session/new";
+            launch.session = launch.resume.then_some(SESSION);
+            launch.policy = Some(Selection {
+                selected: Some(Policy::AllowInProject),
+                parent_standing: Some(3),
+            });
+        });
+        let events = h.until_type("conversationPolicy");
+        let ready = of_type(&events, "ready")[0];
+        assert_eq!(ready["mode"], Value::Null);
+        assert_eq!(ready["modes"], json!([]));
+        assert_eq!(events.last().unwrap()["policy"]["effective"], "acceptEdits");
+        h.send("Continue");
+        h.until_type("turnEnded");
+        assert!(control(&h.sessions, &h.id, &Control::SetMode("auto".into())).is_err());
+        let held = control(&h.sessions, &h.id, &Control::SetReadsOnly(true)).unwrap();
+        assert_eq!(held["policy"]["effective"], "plan");
+        let released = control(&h.sessions, &h.id, &Control::SetReadsOnly(false)).unwrap();
+        assert_eq!(released["policy"]["effective"], "acceptEdits");
+        h.stop();
+        let modes: Vec<_> = h
+            .sent("session/set_config_option")
+            .into_iter()
+            .map(|line| line["params"]["value"].clone())
+            .collect();
+        assert_eq!(modes, ["default", "default", "plan", "default"]);
+    }
+}
+
+#[test]
+fn conversation_policy_stops_when_the_agent_does_not_restore_the_hold() {
+    let scenario = [
+        opened(),
+        prompted(),
+        update(r#"{"sessionUpdate":"current_mode_update","currentModeId":"auto"}"#),
+        configured("gemini-4-neon", "high", "auto"),
+        "drain".into(),
+    ]
+    .join("\n");
+    let h = start_on("policy-refused", &ADDED, &scenario, |launch| {
+        launch.policy = Some(Default::default())
+    });
+    h.until_type("ready");
+    h.send("Continue");
+    let events = h.until_type("ended");
+    assert!(
+        of_type(&events, "error").iter().any(|e| e["message"]
+            .as_str()
+            .unwrap()
+            .contains("required native mode")),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn conversation_policy_restores_asks_first_before_closing_plan() {
+    use crate::conversation_policy::{Policy, Selection};
+    let scenario = [
+        opened(),
+        configured("gemini-4-neon", "high", "plan"),
+        r#"expect "method":"session/set_config_option""#.into(),
+        r#"has "value":"default""#.into(),
+        r#"expect "method":"session/close""#.into(),
+        "drain".into(),
+    ]
+    .join("\n");
+    let h = start_on("policy-exit", &ADDED, &scenario, |launch| {
+        launch.policy = Some(Selection {
+            selected: Some(Policy::Plan),
+            parent_standing: None,
+        })
+    });
+    h.until_type("conversationPolicy");
+    h.stop();
+    let lines = h.stdin();
+    assert_eq!(lines[lines.len() - 2]["params"]["value"], "default");
+    assert_eq!(lines.last().unwrap()["method"], "session/close");
 }

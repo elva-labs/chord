@@ -184,5 +184,6 @@ pub const CLAUDE_CODE_HARNESS: Description = Description {
         goals: Some(crate::goals::GoalEngine::Native),
         goal_budget: false,
     },
+    conversation_policies: None,
     modes: Cow::Borrowed(CLAUDE_CODE_MODES),
 };

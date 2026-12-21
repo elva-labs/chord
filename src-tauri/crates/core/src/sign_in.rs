@@ -502,6 +502,7 @@ mod tests {
             ..crate::adapter::SignIn::GENERIC
         },
         caps: crate::adapter::Caps::NONE,
+        conversation_policies: None,
         modes: Cow::Borrowed(&[]),
         models: Cow::Borrowed(&[]),
         efforts: Cow::Borrowed(&[]),
@@ -943,6 +944,7 @@ mod windows_tests {
             ..crate::adapter::SignIn::GENERIC
         },
         caps: crate::adapter::Caps::NONE,
+        conversation_policies: None,
         modes: Cow::Borrowed(&[]),
         models: Cow::Borrowed(&[]),
         efforts: Cow::Borrowed(&[]),
