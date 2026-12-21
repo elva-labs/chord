@@ -16,7 +16,7 @@
 //! other than the lead's, the newest commit it shares with the run's, or
 //! where a rebase on the followed remote's default branch moved it, the
 //! newest commit the branch shares with that branch as the remote is known
-//! to have it, unless that leaves nothing changed; see
+//! to have it, unless that leaves nothing changed and the branch contains the start; see
 //! [`crate::default_branch`] and [`git::moved_base`]. A folder in another
 //! repository, one sharing no history with the run's, goes by the default
 //! branch of that repository's own remote alone: it counts from the newest
@@ -698,10 +698,9 @@ fn outcome<T: Serialize, S: serde::Serializer>(
 impl Place {
     /// The place a folder is, its change counted from where `start` moved
     /// to, with the paths changed there measured from `from`, where the
-    /// run's folder is in the repository. A base that moved onto all of
-    /// the work, leaving nothing changed, is no base: the change counts
-    /// from `start`, so a remote's branch moved onto the work never empties
-    /// it.
+    /// run's folder is in the repository. When the branch contains `start`
+    /// and all of the work, the change still counts from `start` so it
+    /// keeps the approval given there.
     fn read(folder: &Path, from: &str, start: Option<&str>, tip: Option<&str>) -> Place {
         let mut place = Place::of_tree(folder, from, start, tip, git::tree_hash(folder));
         place.merged = place.merged
@@ -725,8 +724,15 @@ impl Place {
     ) -> Place {
         let base = git::moved_base(folder, start, tip);
         let moved = Place::from_base(folder, from, start, tip, base, tree.clone());
+        // Counting from a start off the branch would bring the branch's
+        // own commits into an otherwise empty change.
         if moved.base.as_deref() == start
             || !moved.changed.as_ref().is_ok_and(|paths| paths.is_empty())
+            || start
+                .zip(moved.base.as_deref())
+                .is_some_and(|(start, base)| {
+                    git::merge_base(folder, start, base).as_deref() != Some(start)
+                })
         {
             return moved;
         }
@@ -1067,7 +1073,12 @@ impl State {
             .find_map(|folder| {
                 self.places.iter().find(|place| {
                     same(&place.folder, &folder.folder)
-                        && git::committed_before(&place.folder, place.base.as_deref(), self.run.at)
+                        && git::committed_before(
+                            &place.folder,
+                            place.base.as_deref(),
+                            place.tip.as_deref(),
+                            self.run.at,
+                        )
                 })
             })?;
         Some(format!(

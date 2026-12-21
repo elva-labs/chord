@@ -2747,6 +2747,69 @@ fn a_rebase_in_a_run_in_a_subfolder_keeps_the_approval_and_its_paths() {
 }
 
 #[test]
+fn a_squashed_start_keeps_main_out_of_the_lead_and_members_changes() {
+    let home = Scratch::new("run-home-squashed-start");
+    let dir = repo("squashed-start");
+    write(&dir, "first", "first");
+    commit(&dir);
+    follows(&dir, &dir);
+    write(&dir, "second", "second");
+    commit(&dir);
+    git(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&dir, &["checkout", "-qb", "work", "HEAD~"]);
+    write(&dir, "local", "local");
+    commit(&dir);
+    let start = git(&dir, &["rev-parse", "HEAD"]);
+    test_begin(home.path(), "lead", &team(QUICK_FIX), &dir).unwrap();
+    join(home.path(), "lead", "rev", REVIEWER, &dir, None, true, "").unwrap();
+    approved_now(home.path());
+    let dev = worktree(&dir, "dev");
+    join(
+        home.path(),
+        "lead",
+        "dev",
+        "Developer",
+        &dev,
+        None,
+        false,
+        "",
+    )
+    .unwrap();
+
+    main_moves(&dir, &[("local", "local")]);
+    let tip = made_before_the_run(&dir, "main", "next", "newer");
+    git(&dir, &["branch", "-f", "main", &tip]);
+    git(&dir, &["update-ref", "refs/remotes/origin/main", &tip]);
+    git(&dir, &["reset", "--hard", "origin/main"]);
+    let lead = state(home.path(), "lead").unwrap().unwrap();
+    assert!(lead.paths.is_empty(), "{:?}", lead.paths);
+    assert_eq!(lead.handing_over_held(), None);
+    assert_eq!(change_standing(home.path()), Standing::Approved);
+    assert!(test_stop_hold(home.path(), "lead").is_none());
+
+    write(&dev, "mine", "mine");
+    commit(&dev);
+    given_in(home.path(), Some(&dev)).unwrap();
+    main_moves(&dir, &[("latest", "latest")]);
+    git(&dev, &["rebase", "--onto", "origin/main", &start]);
+    // Wait for the remote before checking the hook, which only waits
+    // a moment for an answer.
+    assert_eq!(change_standing(home.path()), Standing::Approved);
+    let now = push_state(home.path(), "lead").unwrap().unwrap();
+    assert_eq!(now.paths, vec!["mine"]);
+    let latest = git(&dir, &["rev-parse", "origin/main"]);
+    assert_eq!(place_in(&now, &dev).base.as_deref(), Some(latest.as_str()));
+    assert_eq!(now.handing_over_held(), None);
+    assert!(test_stop_hold(home.path(), "lead").is_none());
+
+    write(&dev, "mine", "edited");
+    let edited = state(home.path(), "lead").unwrap().unwrap();
+    assert!(edited.handing_over_held().is_some());
+    assert_eq!(edited.commits_held(), None);
+    let _ = std::fs::remove_dir_all(&dev);
+}
+
+#[test]
 fn a_rebase_in_two_folders_keeps_the_approval_in_each() {
     let (home, dir) = on_a_branch("rebase-two", &[("list.txt", LETTERS)]);
     let tree_dir = worktree(&dir, "dev");

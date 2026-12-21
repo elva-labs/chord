@@ -1288,11 +1288,18 @@ pub fn head(dir: &Path) -> Option<String> {
 }
 
 /// Whether a commit after `base` up to the folder's HEAD, or any commit
-/// to its HEAD where there is no base, was committed before the Unix time
-/// `at`, by the date it carries.
-pub fn committed_before(dir: &Path, base: Option<&str>, at: i64) -> bool {
+/// to its HEAD where there is no base, predates `at`, excluding commits
+/// on the known default branch.
+pub fn committed_before(dir: &Path, base: Option<&str>, tip: Option<&str>, at: i64) -> bool {
     let range = base.map_or_else(|| "HEAD".to_string(), |base| format!("{base}..HEAD"));
-    printed(as_named(dir).args(["log", "--format=%ct", &range, "--"])).is_ok_and(|dates| {
+    let mut log = as_named(dir);
+    log.args(["log", "--format=%ct", &range]);
+    if let Some(tip) =
+        tip.filter(|tip| open(dir).is_ok_and(|repo| repo.revparse_single(tip).is_ok()))
+    {
+        log.arg(format!("^{tip}"));
+    }
+    printed(log.arg("--")).is_ok_and(|dates| {
         dates
             .lines()
             .filter_map(|date| date.trim().parse::<i64>().ok())
@@ -2343,11 +2350,28 @@ pub fn branch(dir: &Path) -> Option<String> {
     head.is_branch().then(|| name.to_string())
 }
 
+/// The newest commit shared with the followed branch in start..head.
+/// A squash can put it on a different line of the same history. A
+/// branch rewritten onto unrelated history cannot move the base.
+pub(crate) fn shared_change(
+    repo: &Repository,
+    head: git2::Oid,
+    tip: git2::Oid,
+    start: git2::Oid,
+) -> Option<git2::Oid> {
+    let commit = newest_shared(repo, head, tip)?;
+    if commit == start {
+        return None;
+    }
+    let common = shared(repo, start, commit);
+    (!common.is_empty() && !common.contains(&commit)).then_some(commit)
+}
+
 /// The commit the change in the folder counts from, given the one it
 /// began at: the newest commit the folder's branch shares with the default
 /// branch of the remote its run follows, at `tip`, the newest commit known
-/// there, when that commit is the one it began at or comes after it, so a
-/// rebase on that branch moves it there; otherwise the one it began at. See
+/// there, when that commit is in the change (see [`shared_change`]),
+/// otherwise the one it began at. See
 /// [`crate::default_branch`] for how that commit is known. The folder's own
 /// branches, local `main` among them, and its remote-tracking ones never
 /// move it, so committing work or merging it into a local branch does not
@@ -2359,8 +2383,7 @@ pub fn moved_base(dir: &Path, start: Option<&str>, tip: Option<&str>) -> Option<
         let start = git2::Oid::from_str(start_text).ok()?;
         let head = repo.head().ok()?.peel_to_commit().ok()?.id();
         let tip = git2::Oid::from_str(tip?).ok()?;
-        let base = newest_shared(&repo, head, tip)?;
-        from_start(&repo, base, start).then(|| base.to_string())
+        shared_change(&repo, head, tip, start).map(|base| base.to_string())
     })();
     Some(moved.unwrap_or_else(|| start_text.to_string()))
 }

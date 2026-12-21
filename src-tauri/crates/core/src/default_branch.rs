@@ -320,12 +320,9 @@ pub(crate) fn confirmed(
 /// repository, each with the commit the change in its folder began at, and
 /// `others` the folders the run has elsewhere, which may have pushed to it.
 pub(crate) fn read(run: &Run, members: &[Member], others: &[&Path], patience: Patience) -> Landed {
-    let bases = members.iter().map(|member| &member.base);
-    let starts: Vec<Oid> = [&run.base]
-        .into_iter()
-        .chain(bases)
-        .flatten()
-        .filter_map(|start| Oid::from_str(start).ok())
+    let starts: Vec<_> = std::iter::once((&run.folder, &run.base))
+        .chain(members.iter().map(|member| (&member.folder, &member.base)))
+        .filter_map(|(folder, base)| Some((folder, Oid::from_str(base.as_deref()?).ok()?)))
         .collect();
     let recorded = run.followed.as_ref().map(|followed| &followed.tip);
     let known = run.landed.as_ref().or(recorded);
@@ -338,9 +335,22 @@ pub(crate) fn read(run: &Run, members: &[Member], others: &[&Path], patience: Pa
         return landed;
     };
     let says_more = |tip: Oid| {
-        starts
-            .iter()
-            .any(|start| tip != *start && git::from_start(&repo, tip, *start))
+        starts.iter().any(|(folder, start)| {
+            if tip == *start {
+                return false;
+            }
+            if git::from_start(&repo, tip, *start) {
+                return true;
+            }
+            // A squash can leave the start off the branch even when
+            // the folder has taken commits from it.
+            let Ok(here) = git::open(folder) else {
+                return false;
+            };
+            here.head()
+                .and_then(|head| head.peel_to_commit())
+                .is_ok_and(|head| git::shared_change(&here, head.id(), tip, *start).is_some())
+        })
     };
     let known = known.and_then(|known| Oid::from_str(known).ok());
     let knows = |tip: Oid| known.is_some_and(|known| git::from_start(&repo, known, tip));
@@ -456,12 +466,8 @@ pub(crate) fn ahead_of_the_lead(
     };
     let known = landed.tip.as_ref().and_then(|tip| Oid::from_str(tip).ok());
     tips.into_iter()
-        .filter_map(|tip| git::newest_shared(&repo, head, tip))
-        .find(|shared| {
-            *shared != base
-                && git::from_start(&repo, *shared, base)
-                && !known.is_some_and(|known| git::from_start(&repo, known, *shared))
-        })?;
+        .filter_map(|tip| git::shared_change(&repo, head, tip, base))
+        .find(|shared| !known.is_some_and(|known| git::from_start(&repo, known, *shared)))?;
     let (why, clears) = match &run.followed {
         Some(followed) => (
             "Chord goes by the lead's repository there, and the lead's repository has not got them.",

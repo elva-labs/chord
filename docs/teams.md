@@ -197,17 +197,21 @@ reader saw, so moving the work's lines across them puts it out of date.
 A rebase on the project's main branch moves the base with the work. The
 base is then the newest commit the checkout shares with the default branch
 of the remote the run follows, as far as Chord knows that branch, when that
-commit is the one the change counted from or comes after it. The paths
-changed count from it too, so main's own paths do not make a gate on paths
-needed. Merging the remote's default branch into the work moves the base
+commit is among those the checkout added since its starting commit. This
+includes a rebase onto main after the starting commit reached main as a
+squash with a different commit id. The paths changed count from the new
+base too, so main's own paths do not make a gate on paths needed.
+Merging the remote's default branch into the work moves the base
 the same way. The checkout's own branches never move the base, so a commit,
 or merging the work into a local branch, or a branch moved by hand leaves
-the change counting from where it did. When the commit the
-change counted from was rewritten, the change counts from that commit, and a
-rebase puts its approval out of date. A base that would leave nothing
-changed is not taken either, so work that has reached the remote's default
-branch counts from where it did: it keeps its approval when it got there
-unrebased, and goes out of date when it was rebased first.
+the change counting from where it did. A branch rewritten onto unrelated
+history cannot move the base.
+
+Where the new base leaves nothing changed and contains the starting commit,
+Chord still counts from the starting commit. Work that reached main keeps
+its approval when it got there unrebased, and goes out of date when it was
+rebased first. Where the starting commit is off main, moving the checkout
+onto main alone leaves the change empty.
 
 So a commit in a folder of the run counts as the run's, whoever made it
 and however it got there, unless it is on the followed remote's default
