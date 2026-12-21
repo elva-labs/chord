@@ -828,14 +828,16 @@ remembers them for the rest of the turn when allowed, or of the session,
 and offers no cancel. Codex takes no message with a denial, and its offers
 say so.
 
-In a team's run, Chord refuses an approval request it receives for a
-held push or for opening or merging a held pull request. The conversation
-and the agent get the reason. In Auto review, Codex sends a notification
+In a team's run, Chord gives Codex a synchronous `PreToolUse` hook for
+Bash. Codex loads it and its trust hash for that session alone. The hook
+refuses a held push or a command to open or merge a held pull request
+before the command runs. Codex gives the agent the reason. Chord also
+refuses any such approval request it receives. In Auto review, Codex sends a notification
 when its reviewer starts. Chord asks Codex to interrupt the turn for a
 held command, for network access while handing over is held, or for any
 review while the session reads only. Codex can act before the interrupt
-arrives. The [Git hook](teams.md#what-a-run-holds) checks a push even
-when Codex runs the command without asking.
+arrives. The [Git hook](teams.md#what-a-run-holds) checks pushes even
+when a script hides the command or Codex's hooks are disabled.
 
 Full access in a session allowed to edit uses Codex's unrestricted sandbox
 and asks for nothing, in a team run too. The Git hook still checks pushes.

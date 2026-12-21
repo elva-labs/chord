@@ -911,7 +911,7 @@ lead's stop.
 | Hold | Claude Code in Chord | Codex in Chord | Claude Code or Codex in a terminal | Antigravity CLI in a terminal |
 | --- | --- | --- | --- | --- |
 | A start or a send that would change files | refused | refused | refused | refused |
-| A push or a pull request | refused before it runs | Git checks pushes, Chord refuses requests it receives | not held | the user is asked first, whatever the mode |
+| A push or a pull request | refused before it runs | refused before it runs by Codex's Bash hook | not held | the user is asked first, whatever the mode |
 | The lead's stop | sent back to work where something the gate is for was done since its last stop | sent back to work where something the gate is for was done since its last stop | not held | sent back to work once, whatever was done |
 
 The last column's second and third rows need Chord's daemon on the machine,

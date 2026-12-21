@@ -3290,6 +3290,24 @@ fn the_command_runs_the_app_server_under_the_account_s_home() {
         .map(|arg| arg.to_string_lossy().to_string())
         .collect();
     assert_eq!(args, ["app-server", "-c", "model=gpt-6.1-terra"]);
+    let (run_home, _folder) = a_run("codex-launch-hook");
+    let in_run = Launch {
+        home: Some(&run_home),
+        token: Some("lead"),
+        mode: Some("auto-review"),
+        ..launch
+    };
+    let prepared_run = CODEX_APP_SERVER.command(&in_run).unwrap();
+    let settings = crate::codex_install::run_hook_settings(&crate::hook::daemon_path(&run_home));
+    let flags: Vec<_> = prepared_run
+        .command
+        .get_args()
+        .map(|arg| arg.to_string_lossy())
+        .collect();
+    assert_eq!(
+        &flags[args.len()..],
+        ["-c", &settings[0], "-c", &settings[1]]
+    );
     let env: HashMap<String, String> = prepared
         .command
         .get_envs()

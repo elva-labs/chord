@@ -904,3 +904,56 @@ fn a_chord_hook_the_user_changed_is_untrusted_until_trusted_as_it_stands() {
     let trusted = with(&as_it_stands);
     assert!(!trusted.untrusted && !trusted.outdated, "{trusted:?}");
 }
+
+#[test]
+fn the_run_hook_denies_only_held_bash_commands_and_records_the_refusal() {
+    let (home, _dir) = crate::run::tests::started("codex-hold", crate::team::QUICK_FIX, &[]);
+    let registry = crate::adapter::test_registry();
+    let answer = |name: &str, command: &str| {
+        hold_answer(
+            registry,
+            &home,
+            "lead",
+            &json!({
+                "hook_event_name":"PreToolUse","tool_name":name,"tool_input":{"command":command}
+            }),
+        )
+    };
+    crate::run::turn_began(&home, "lead");
+    assert!(answer("Bash", "npm run check").is_none());
+    assert!(answer("Read", "git push").is_none());
+    assert!(crate::run::stopping(registry, &home, "lead").hold.is_none());
+    for command in [
+        "git push --no-verify",
+        "gh pr create --fill",
+        "gh pr merge 1",
+    ] {
+        let response = answer("Bash", command).unwrap();
+        let decision = &response["hookSpecificOutput"];
+        assert_eq!(decision["permissionDecision"], "deny");
+        assert_eq!(
+            decision["permissionDecisionReason"],
+            crate::run::command_held(registry, &home, "lead", command).unwrap()
+        );
+    }
+    assert!(crate::run::stopping(registry, &home, "lead").hold.is_some());
+    crate::run::tests::waived(&home, 1, "Checked it.").unwrap();
+    assert!(answer("Bash", "git push").is_none());
+}
+
+#[test]
+fn codex_run_hook_trust_is_scoped_to_the_session_command() {
+    let [hook, trust] = run_hook_settings(Path::new("/opt/Chord Tools/chord-remote"));
+    let parsed = hook.parse::<toml_edit::DocumentMut>().unwrap();
+    let group = &parsed["hooks"]["PreToolUse"][0];
+    assert_eq!(group["matcher"].as_str(), Some("^Bash$"));
+    assert_eq!(
+        group["hooks"][0]["command"].as_str(),
+        Some("'/opt/Chord Tools/chord-remote' codex-hold")
+    );
+    assert!(trust.contains("config.toml:pre_tool_use:0:0"));
+    assert!(
+        trust.contains("572f6dd1b1e14f4590ca9c27e352860d56e7b734999d2620b7ef79519a734c79"),
+        "{trust}"
+    );
+}

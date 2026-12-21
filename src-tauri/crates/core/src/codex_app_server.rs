@@ -392,6 +392,12 @@ impl Protocol for CodexAppServer {
         for setting in own.profile.iter().chain(&own.trust) {
             command.arg("-c").arg(setting);
         }
+        if let Some(home) = launch.run_home() {
+            for setting in crate::codex_install::run_hook_settings(&crate::hook::daemon_path(home))
+            {
+                command.arg("-c").arg(setting);
+            }
+        }
         prepare_process(&mut command, launch.project, launch.env);
         // The hooks read which session they serve from these; the tool
         // server is given them in the thread's configuration, since Codex

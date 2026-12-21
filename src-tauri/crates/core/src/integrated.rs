@@ -1333,7 +1333,7 @@ pub struct Launch<'a> {
 
 impl Launch<'_> {
     /// A paused run can resume while the process is alive.
-    fn run_home(&self) -> Option<&Path> {
+    pub(crate) fn run_home(&self) -> Option<&Path> {
         let (home, token) = self.home.zip(self.token)?;
         crate::run::lead_of(home, token)
             .map_or(true, |lead| lead.is_some())

@@ -35,6 +35,13 @@ pub struct CodexInstaller;
 pub static CODEX_INSTALLER: CodexInstaller = CodexInstaller;
 
 impl Installer for CodexInstaller {
+    fn hook_commands(&self) -> &'static [crate::installer::HookCommand] {
+        &[crate::installer::HookCommand {
+            name: HOLD,
+            run: hold_hook,
+        }]
+    }
+
     /// Its own folder, and the one it reads skills from.
     fn own_folders(&self) -> &'static [&'static str] {
         &[".codex", ".agents"]
@@ -522,6 +529,56 @@ fn codex_event_label(event: &str) -> Option<&'static str> {
     }
 }
 
+const HOLD: &str = "codex-hold";
+const BASH: &str = "^Bash$";
+
+/// Codex loads inline hooks as a separate layer. Trust only our command
+/// in that layer, for the lifetime of this app-server.
+pub(crate) fn run_hook_settings(daemon: &Path) -> [String; 2] {
+    let path = crate::hook::bash_path(&daemon.to_string_lossy());
+    let command = format!("{} {HOLD}", crate::hook::shell_quote(&path));
+    let hash = command_hash("pre_tool_use", &command, 600, false, Some(BASH));
+    let command = toml_edit::Value::from(command);
+    let key = Path::new("/<session-flags>").join("config.toml");
+    let key = toml_edit::Value::from(format!("{}:pre_tool_use:0:0", key.display()));
+    [
+        format!(
+            r#"hooks.PreToolUse=[{{matcher="{BASH}",hooks=[{{type="command",command={command}}}]}}]"#
+        ),
+        format!(r#"hooks.state={{{key}={{trusted_hash="{hash}"}}}}"#),
+    ]
+}
+
+fn hold_hook(registry: &crate::adapter::Registry, home: Option<&Path>, _: &[String]) -> i32 {
+    let (Some(home), Ok(token)) = (home, std::env::var(crate::adapter::SESSION_VAR)) else {
+        return 2;
+    };
+    let Ok(payload) = serde_json::from_reader::<_, Value>(std::io::stdin().lock()) else {
+        return 2;
+    };
+    if let Some(answer) = hold_answer(registry, home, &token, &payload) {
+        println!("{answer}");
+    }
+    0
+}
+
+fn hold_answer(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    token: &str,
+    payload: &Value,
+) -> Option<Value> {
+    if payload["hook_event_name"] != "PreToolUse" || payload["tool_name"] != "Bash" {
+        return None;
+    }
+    let command = payload["tool_input"]["command"].as_str()?;
+    let reason = crate::run::command_held(registry, home, token, command)?;
+    crate::run::refused(home, token);
+    Some(serde_json::json!({"hookSpecificOutput":{
+        "hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":reason
+    }}))
+}
+
 /// The hash Codex trusts a hook by, for a command hook with no matcher and
 /// nothing but its command set: SHA-256 of the hook as Codex normalises
 /// it, its timeout filled in at Codex's default of 600 seconds, written as
@@ -534,10 +591,23 @@ pub(crate) fn codex_hook_hash(label: &str, command: &str) -> String {
 /// it, for a hook with no matcher and nothing set but its command, its
 /// timeout and whether it runs in the background.
 fn codex_command_hash(label: &str, command: &str, timeout: u64, background: bool) -> String {
+    command_hash(label, command, timeout, background, None)
+}
+
+fn command_hash(
+    label: &str,
+    command: &str,
+    timeout: u64,
+    background: bool,
+    matcher: Option<&str>,
+) -> String {
     use sha2::{Digest, Sha256};
     let text = |value: &str| Value::from(value).to_string();
+    let matcher = matcher
+        .map(|m| format!(r#","matcher":{}"#, text(m)))
+        .unwrap_or_default();
     let identity = format!(
-        r#"{{"event_name":{},"hooks":[{{"async":{background},"command":{},"timeout":{timeout},"type":"command"}}]}}"#,
+        r#"{{"event_name":{},"hooks":[{{"async":{background},"command":{},"timeout":{timeout},"type":"command"}}]{matcher}}}"#,
         text(label),
         text(command),
     );
