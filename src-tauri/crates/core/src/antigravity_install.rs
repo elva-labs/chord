@@ -17,10 +17,8 @@
 //!
 //! Because the files are global, every hook command does nothing and
 //! prints nothing unless `CHORD_SESSION` is set, which only a session Chord
-//! started has, and nothing for a session Chord draws as a conversation,
-//! whose turns it hears another way. A command that prints on `PreToolUse`
-//! decides the call, `{}` denying it, so only the one entry that approves
-//! Chord's own tools ever prints there.
+//! started has. Only the command hold also runs for conversations. Silence
+//! leaves the decision to the agent. Even an empty JSON object denies it.
 //!
 //! The set is written for each folder an install is for, which Chord
 //! notes; a removal takes the folder off the note, and the set and the
@@ -73,9 +71,8 @@
 //!   input", which is read as a turn cut short.
 //! - `PostToolUse` fires for `run_command` and not for `call_mcp_tool`,
 //!   whether the call was allowed or approved, so nothing here waits on it.
-//! - `PreToolUse` answered `{"decision":"force_ask"}` asks before the call
-//!   in every mode, Auto included, with the reason on screen; a command
-//!   that prints nothing changes nothing.
+//! - A `PreToolUse` denial gives the agent the reason and prevents the
+//!   command from running. A silent command leaves the mode in charge.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -263,7 +260,7 @@ fn quoted(path: &Path) -> String {
     shell_quote(&bash_path(&path.to_string_lossy()))
 }
 
-/// What every command begins with: nothing more runs, and nothing is
+/// What the terminal-only commands begin with: nothing more runs, and nothing is
 /// printed, for a session Chord did not start or one it draws as a
 /// conversation.
 const GATE: &str = r#"[ -n "$CHORD_SESSION" ] && [ "$CHORD_VIEW" != conversation ] || exit 0; "#;
@@ -334,7 +331,7 @@ fn approve_command(daemon: &Path) -> String {
 /// nothing otherwise.
 fn hold_command(daemon: &Path) -> String {
     format!(
-        "{GATE}{daemon} {HOLD_COMMAND} 2>/dev/null; exit 0",
+        r#"[ -n "$CHORD_SESSION" ] || exit 0; {daemon} {HOLD_COMMAND} 2>/dev/null; exit 0"#,
         daemon = quoted(daemon)
     )
 }
@@ -440,6 +437,20 @@ fn write_folders(home: &Path, folders: &[String]) -> Result<(), String> {
 
 fn listed(home: &Path, folder: &Path) -> bool {
     folders(home).contains(&canonical(folder))
+}
+
+pub(crate) const NEED_RUN_HOOK: &str = "Antigravity CLI needs Chord's command hook for a team run. Set up Antigravity CLI in Settings under Agents, or choose another harness.";
+
+/// Check the account's actual hook set before opening or joining a run.
+/// A terminal-only installation or a missing daemon cannot guard ACP.
+pub(crate) fn check_run_hook(home: &Path, at: &Path) -> Result<(), &'static str> {
+    if cfg!(windows) {
+        return Err(crate::antigravity::ANTIGRAVITY_NO_TOOLS);
+    }
+    if !daemon_path(home).is_file() || !set_in_place_at(home, at) {
+        return Err(NEED_RUN_HOOK);
+    }
+    Ok(())
 }
 
 /// Whether the hooks file holds Chord's set as this home writes it.
@@ -1165,12 +1176,7 @@ pub fn stop_answer(
     Some(json!({ "decision": "continue", "reason": reason }).to_string())
 }
 
-/// What the `PreToolUse` hook on shell commands answers for the payload
-/// `input`: asking the user first, with why, where the command would push
-/// or open a pull request while a gate of the session's team holds it, as
-/// [`crate::run::command_held`] says. The answer asks in every mode and
-/// leaves the user's own `ask` list alone, which `--settings` would
-/// replace. None for any other call, which then goes as it would.
+/// Only a held handover gets a decision. Every other call follows the mode.
 #[cfg(test)]
 pub(crate) fn test_hold_answer(home: &Path, session: Option<&str>, input: &str) -> Option<String> {
     hold_answer(crate::adapter::test_registry(), home, session, input)
@@ -1190,7 +1196,8 @@ pub fn hold_answer(
     }
     let command = call["args"]["CommandLine"].as_str()?;
     let reason = crate::run::command_held(registry, home, token, command)?;
-    Some(json!({ "decision": "force_ask", "reason": reason }).to_string())
+    crate::run::refused(home, token);
+    Some(json!({ "decision": "deny", "reason": reason }).to_string())
 }
 
 /// The most of a hook's payload the daemon reads.

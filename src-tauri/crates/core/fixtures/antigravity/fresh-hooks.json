@@ -19,7 +19,7 @@
       {
         "hooks": [
           {
-            "command": "[ -n \"$CHORD_SESSION\" ] && [ \"$CHORD_VIEW\" != conversation ] || exit 0; 'HOME/.chord/bin/chord-remote' antigravity-hold 2>/dev/null; exit 0",
+            "command": "[ -n \"$CHORD_SESSION\" ] || exit 0; 'HOME/.chord/bin/chord-remote' antigravity-hold 2>/dev/null; exit 0",
             "type": "command"
           }
         ],

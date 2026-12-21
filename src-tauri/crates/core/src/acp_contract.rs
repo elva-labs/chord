@@ -618,8 +618,8 @@ impl Protocol for CheckedAcp {
         self.acp.tools_configured()
     }
 
-    fn keeps_no_runs(&self) -> Option<&'static str> {
-        self.acp.keeps_no_runs()
+    fn run_hook(&self) -> Option<crate::integrated::RunHook> {
+        self.acp.run_hook()
     }
 }
 

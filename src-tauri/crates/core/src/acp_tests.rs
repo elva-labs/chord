@@ -726,16 +726,36 @@ fn a_push_the_run_holds_is_refused_and_the_user_told_why() {
     assert!(matches!(&out.events[..], [Event::PermissionAsked { .. }]));
 }
 
+#[cfg(unix)]
 #[test]
-fn a_mode_that_runs_commands_unasked_while_the_run_holds_a_push_is_warned_of_once() {
+fn antigravity_auto_warns_only_when_the_run_hook_is_missing() {
     let (home, folder) = run_held_in("acp-unheld");
-    let mut driver = driver();
+    let daemon = crate::hook::daemon_path(&home);
+    let hooks = crate::antigravity_install::hooks_path(&home);
+    for path in [&daemon, &hooks] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    }
+    std::fs::write(&daemon, "").unwrap();
+    std::fs::write(
+        hooks,
+        json!({"chord":crate::antigravity_install::hook_set(&home)}).to_string(),
+    )
+    .unwrap();
+    let env = HashMap::new();
+    let mut launch = launch(&env);
+    launch.home = Some(&home);
+    launch.token = Some("lead");
+    let mut driver = AcpDriver::new(&ANTIGRAVITY, &launch);
+    assert!(driver
+        .instructions
+        .as_deref()
+        .unwrap()
+        .contains("--no-verify"));
     open(&mut driver);
     driver.config.options(&json!([
         {"id": "mode", "category": "mode", "type": "select", "currentValue": "auto",
          "options": [{"value": "default"}, {"value": "auto"}]}
     ]));
-    driver.run = Some((home.to_path_buf(), "lead".into()));
     let warned = |driver: &mut AcpDriver| {
         let out = said(driver);
         out.events
@@ -745,12 +765,16 @@ fn a_mode_that_runs_commands_unasked_while_the_run_holds_a_push_is_warned_of_onc
     };
     driver.message("m1", "hello", &[]).unwrap();
     crate::run::tests::write(&folder, "src/main.rs", "// edited\n");
-    assert_eq!(warned(&mut driver), 1);
+    assert_eq!(warned(&mut driver), 0);
+    assert_eq!(
+        driver.config.current(Setting::Mode).as_deref(),
+        Some("auto")
+    );
     driver.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":3}"#);
-    // The run went on to hold its stop in the turn; the next is not warned.
+    std::fs::remove_file(daemon).unwrap();
     driver.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":4}"#);
     driver.message("m2", "again", &[]).unwrap();
-    assert_eq!(warned(&mut driver), 0);
+    assert_eq!(warned(&mut driver), 1);
 }
 
 /// Antigravity CLI's description says what its driver and records do: a

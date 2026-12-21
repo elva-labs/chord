@@ -392,6 +392,16 @@ impl Protocol for CodexAppServer {
         for setting in own.profile.iter().chain(&own.trust) {
             command.arg("-c").arg(setting);
         }
+        if let Some(daemon) = launch
+            .run_home()
+            .map(crate::hook::daemon_path)
+            .filter(|path| path.is_file())
+        {
+            command.arg("-c").arg("features.hooks=true");
+            for setting in crate::codex_install::run_hook_settings(&daemon) {
+                command.arg("-c").arg(setting);
+            }
+        }
         prepare_process(&mut command, launch.project, launch.env);
         // The hooks read which session they serve from these; the tool
         // server is given them in the thread's configuration, since Codex
@@ -524,6 +534,7 @@ enum Sent {
     /// The user's own configuration, for the sandbox settings a mode keeps.
     Config,
     Thread,
+    RunHooks,
     /// The turn a message starts, with the changes of settings it carries.
     Turn(String, Next),
     /// A message steered into the running turn.
@@ -1349,15 +1360,13 @@ struct AppServer {
     /// The sandbox the auto mode runs in, with the writable roots and the
     /// network access the user configured.
     workspace: Option<Value>,
-    /// Whether the thread was last sent the user as its reviewer in place
-    /// of the mode's own, since the session reads only or is in a team's
-    /// run, so a thread that reports the user is still in the mode.
+    hook_confirmed: bool,
+    hook_warned: bool,
+    hooked_calls: HashSet<String>,
+    /// Sending approvals to the user can mask Auto review as Auto.
     reviewer_held: bool,
     /// Who the thread was last sent as its reviewer.
     reviewer_sent: &'static str,
-    /// Whether the conversation was told that approvals come to the user
-    /// while the reviewer is held, since it last was not.
-    held_told: bool,
     /// Whether the conversation was told that the thread reports Codex's
     /// reviewer though Chord sent the user, since it last did not.
     unheld_told: bool,
@@ -2054,7 +2063,7 @@ impl AppServer {
             tool_server: launch.tool_server.map(Path::to_path_buf),
             token: launch.token.map(str::to_string),
             orchestrator: launch.orchestrator,
-            instructions: launch.instructions.map(str::to_string),
+            instructions: launch.instructions_with_gate(),
             start_only: launch.start_only,
             reads_only: launch.reads_only,
             run: launch
@@ -2089,8 +2098,10 @@ impl AppServer {
             configured_model: None,
             workspace: None,
             reviewer_held: false,
+            hook_confirmed: false,
+            hook_warned: false,
+            hooked_calls: HashSet::new(),
             reviewer_sent: USER,
-            held_told: false,
             unheld_told: false,
             reviews_allowed: 0,
             turn: None,
@@ -2401,57 +2412,64 @@ impl AppServer {
             .is_some_and(|(home, token)| crate::run::in_run(&registry, home, token))
     }
 
-    /// Who answers what a mode's policy asks: the mode's reviewer, but the
-    /// user while the session reads only or is in a team's run. Only an
-    /// approval that reaches Chord is turned down for reading only, or for
-    /// a gate of the run that holds a push, and Codex's reviewer would
-    /// answer it before Chord sees it.
     fn reviewer_for(&mut self, mode: &Mode) -> &'static str {
-        let reviewer = if mode.reviewer != USER && (self.reads_only || self.in_run()) {
+        let reviewer = if self.reads_only || (!self.guarded() && self.in_run()) {
             USER
         } else {
             mode.reviewer
         };
         self.reviewer_held = reviewer != mode.reviewer;
-        if !self.reviewer_held {
-            self.held_told = false;
-        }
         self.reviewer_sent = reviewer;
         reviewer
     }
 
-    /// Why approvals come to the user in place of Codex's reviewer: the
-    /// session reads only, or is in a team's run.
-    fn held_because(&self) -> &'static str {
-        if self.reads_only {
-            "reads only"
-        } else {
-            "is in a team's run"
-        }
+    fn daemon(&self) -> Option<PathBuf> {
+        self.run
+            .as_ref()
+            .map(|(home, _)| crate::hook::daemon_path(home))
+            .filter(|path| path.is_file())
     }
 
-    /// Says once, as a turn begins, that approvals come to the user while
-    /// the session's mode has Codex's reviewer answer them, until the
-    /// reviewer is the mode's own again.
-    fn tell_held(&mut self, out: &mut Reading) {
-        if !self.reviewer_held || self.held_told {
+    fn guarded(&self) -> bool {
+        self.hook_confirmed && self.daemon().is_some()
+    }
+
+    fn warn_unhooked(&mut self, out: &mut Reading) {
+        if self.hook_warned || self.guarded() || !self.in_run() {
             return;
         }
-        self.held_told = true;
-        let why = self.held_because();
+        self.hook_warned = true;
+        let why = if self.daemon().is_none() {
+            "Chord could not find chord-remote."
+        } else {
+            "Chord could not confirm that Codex runs the team's command hook. Check your Codex version and managed settings."
+        };
         self.notice(
-            NoticeLevel::Info,
-            Some(format!(
-                "Approvals come to you rather than to Codex's reviewer while this session {why}."
-            )),
+            NoticeLevel::Warning,
+            Some(format!("{why} Chord asks Codex to send approvals to you during this run. Commands that need no approval can still push or open a pull request.")),
             out,
         );
     }
 
-    /// Warns once where the thread reports a reviewer other than the user
-    /// though Chord sent the user while the session reads only or is in a
-    /// team's run, as a requirement of Codex's configuration may force:
-    /// what that holds then rests on a review stopping the turn.
+    fn lost_hook(&mut self, turn: &Value, out: &mut Reading) {
+        self.hook_confirmed = false;
+        if !self.in_run() {
+            return;
+        }
+        self.warn_unhooked(out);
+        if let (Some(thread), Some(turn)) = (self.thread.clone(), text(turn)) {
+            out.writes.push(
+                self.request(
+                    Sent::LateInterrupt,
+                    "turn/interrupt",
+                    json!({"threadId":thread, "turnId":turn}),
+                )
+                .0,
+            );
+        }
+    }
+
+    /// Warn once if Codex overrides a required user reviewer.
     fn reviewer_reported(&mut self, reported: &Value, out: &mut Reading) {
         let own = !reported.is_null() && reviewer_name(reported) != USER;
         if !own {
@@ -2460,19 +2478,19 @@ impl AppServer {
             }
             return;
         }
-        let holds = self.reviewer_sent == USER && (self.reads_only || self.in_run());
+        let holds =
+            self.reviewer_sent == USER && (self.reads_only || (!self.guarded() && self.in_run()));
         if !holds || self.unheld_told {
             return;
         }
         self.unheld_told = true;
-        let why = self.held_because();
         self.notice(
             NoticeLevel::Warning,
-            Some(format!(
-                "Codex's reviewer answers this session's approvals though Chord asked for them \
-                 to come to you while it {why}. A review of a held push or of network access, \
-                 or any while the session reads only, stops the turn."
-            )),
+            Some(if self.reads_only {
+                "Codex's reviewer answers this session's approvals though Chord asked for them to come to you while it reads only. Chord asks Codex to stop the turn when a review begins."
+            } else {
+                "Codex's reviewer answers this session's approvals though Chord asked for them to come to you because the team's command hook is unconfirmed. Chord asks Codex to stop the turn when it sees a held command under review."
+            }.into()),
             out,
         );
     }
@@ -2516,10 +2534,17 @@ impl AppServer {
         }
     }
 
-    /// Says the session is ready, once the thread is there and the account
-    /// and the models are known.
+    /// A queued first turn needs the effective command hook as well as
+    /// the thread, account, configuration and models.
     fn introduce(&mut self, out: &mut Reading) {
         if self.ready || !self.account_known || !self.models_known || !self.config_known {
+            return;
+        }
+        if self
+            .sent
+            .values()
+            .any(|sent| matches!(sent, Sent::RunHooks))
+        {
             return;
         }
         let Some(started) = self.started.take() else {
@@ -2559,6 +2584,7 @@ impl AppServer {
             .or(self.start_mode.clone())
         };
         self.reviewer_reported(&started["approvalsReviewer"], out);
+        self.warn_unhooked(out);
         self.ready = true;
         // A resumed thread may have a goal, Chord's or one set in Codex's
         // own terminal, or none where Chord kept one.
@@ -2694,6 +2720,24 @@ impl AppServer {
             }
             Sent::Thread => match reply {
                 Ok(result) => {
+                    if let Some(thread) =
+                        text(&result["thread"]["id"]).or_else(|| self.resume.clone())
+                    {
+                        if self.daemon().is_some()
+                            && self.run.as_ref().is_some_and(|(home, token)| {
+                                crate::run::lead_of(home, token).map_or(true, |lead| lead.is_some())
+                            })
+                        {
+                            out.writes.push(
+                                self.request(
+                                    Sent::RunHooks,
+                                    "hooks/list",
+                                    json!({"threadId":thread}),
+                                )
+                                .0,
+                            );
+                        }
+                    }
                     self.started = Some(result);
                     self.introduce(out);
                 }
@@ -2708,6 +2752,14 @@ impl AppServer {
                     out.fatal = Some((ErrorKind::Agent, format!("{what}: {error}")));
                 }
             },
+            Sent::RunHooks => {
+                self.hook_confirmed = self.daemon().is_some_and(|daemon| {
+                    reply.is_ok_and(|result| {
+                        crate::codex_install::confirms_run_hook(&daemon, &result)
+                    })
+                });
+                self.introduce(out);
+            }
             Sent::Turn(message, carried) => {
                 if self.starting == Some(id) {
                     self.starting = None;
@@ -2957,6 +3009,7 @@ impl AppServer {
             return;
         }
         self.turn = Some(turn.to_string());
+        self.warn_unhooked(out);
         self.failure = None;
         // The turn a held stop goes on in is the same turn to the window,
         // with the usage of both.
@@ -2997,7 +3050,6 @@ impl AppServer {
                 out.writes.push(line);
             }
         }
-        self.tell_held(out);
     }
 
     /// Reads the run the session leads as its first turn begins, for what
@@ -3411,8 +3463,7 @@ impl AppServer {
 
     /// Puts who answers approvals on a turn's request, for a session in
     /// one of the modes: Codex keeps it for the turns after, and whether
-    /// the session reads only or is in a team's run can change between
-    /// turns.
+    /// the session reads only can change between turns.
     fn review(&mut self, params: &mut Value) {
         if let Some(mode) = self.mode.as_deref().and_then(mode) {
             params["approvalsReviewer"] = json!(self.reviewer_for(mode));
@@ -3909,18 +3960,9 @@ impl AppServer {
         }
     }
 
-    /// A review by Codex's reviewer begins. Chord sends the user as the
-    /// reviewer while the session reads only or is in a team's run, but a
-    /// turn keeps the reviewer it began with, so the reviewer still answers
-    /// in a turn during which agents were switched on or reading only was,
-    /// and in any turn of a thread that reports its own reviewer though
-    /// Chord sent the user. Such a review stops the turn before the
-    /// reviewer decides: any while the session reads only, since Chord
-    /// turns down what goes beyond reading; one of a command that pushes or
-    /// opens or merges a pull request while the session's run holds what it
-    /// sends; and one of network access while the run holds handing over,
-    /// since a push may go out by it with no command to judge. It is
-    /// checked in every turn, not only those.
+    /// Interrupt reviews of held commands and network access, and any
+    /// review while reading only. Codex does not wait for this notification
+    /// to be handled before deciding.
     fn review_started(&mut self, params: &Value, out: &mut Reading) {
         let registry = self.registry.current();
         let action = &params["action"];
@@ -4041,8 +4083,42 @@ impl AppServer {
         match method {
             "turn/started" => self.turn_started(params, out),
             "thread/started" => self.thread_started(&params["thread"], out),
-            "turn/completed" => self.turn_completed(params, out),
-            "item/started" => self.item_started(&params["item"], text(&params["turnId"]), out),
+            "turn/completed" => {
+                self.hooked_calls.clear();
+                self.turn_completed(params, out);
+            }
+            "hook/started" | "hook/completed" if self.hook_confirmed => {
+                let run = &params["run"];
+                if run["source"] == "sessionFlags"
+                    && run["eventName"] == "preToolUse"
+                    && run["executionMode"] == "sync"
+                {
+                    if method == "hook/started" {
+                        if let Some((_, call)) = run["id"]
+                            .as_str()
+                            .and_then(|id| id.split_once("/config.toml:"))
+                        {
+                            self.hooked_calls.insert(call.to_string());
+                        }
+                    } else if run["status"] != "completed" && run["status"] != "blocked" {
+                        self.lost_hook(&params["turnId"], out);
+                    }
+                }
+            }
+            "item/started" => {
+                let item = &params["item"];
+                if self.hook_confirmed
+                    && item["type"] == "commandExecution"
+                    && item["source"] != "userShell"
+                    && item["source"] != "unifiedExecInteraction"
+                    && !item["id"]
+                        .as_str()
+                        .is_some_and(|id| self.hooked_calls.remove(id))
+                {
+                    self.lost_hook(&params["turnId"], out);
+                }
+                self.item_started(item, text(&params["turnId"]), out);
+            }
             "item/completed" => self.item_completed(&params["item"], out),
             "item/agentMessage/delta" => {
                 if let (Some(block), Some(delta)) =

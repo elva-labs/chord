@@ -148,6 +148,10 @@ pub fn list(home: &Path, lead: &str) -> Result<Vec<Attempt>, String> {
     let Some(runs) = Runs::existing(home)? else {
         return Ok(Vec::new());
     };
+    list_in(&runs, lead)
+}
+
+pub(super) fn list_in(runs: &Runs, lead: &str) -> Result<Vec<Attempt>, String> {
     let mut statement = runs
         .conn
         .prepare("SELECT data FROM review_attempts WHERE lead=?1 ORDER BY rowid")

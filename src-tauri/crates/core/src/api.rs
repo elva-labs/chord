@@ -3196,26 +3196,26 @@ impl Core {
             wrap_up_at: run.wrap_up_at,
             agent: runs_as.as_deref(),
         })?;
-        // An agent whose hooks keep a team's holds only in a terminal is
-        // not started in a team's run as a conversation: not as a lead with
-        // a team, nor to join one, nor under a token a run already has as
-        // its lead or a member, whether or not agents are switched on.
-        if let Some(why) = protocol.keeps_no_runs() {
+        let expanded =
+            config_dir.and_then(|dir| self.home.as_deref().map(|home| account::expand(home, dir)));
+        // Check before creating a run, including resumes under a member's
+        // existing token and runs paused while agents are switched off.
+        if let Some(check) = protocol.run_hook() {
             let in_a_run = || {
                 let token = token.map(str::trim).filter(|token| !token.is_empty());
                 self.home
                     .as_deref()
                     .zip(token)
                     .is_some_and(|(home, token)| {
-                        crate::run::lead_of(home, token).ok().flatten().is_some()
+                        crate::run::lead_of(home, token).map_or(true, |lead| lead.is_some())
                     })
             };
             if run.team.is_some() || run.joining.is_some() || in_a_run() {
-                return Err(why.into());
+                let home = self.home.as_deref().ok_or("no home directory")?;
+                (check.supported)(&start, Some((project, &environment.vars)))?;
+                (check.installed)(home, expanded.as_deref().unwrap_or(home))?;
             }
         }
-        let expanded =
-            config_dir.and_then(|dir| self.home.as_deref().map(|home| account::expand(home, dir)));
         let daemon = self
             .home
             .as_deref()
@@ -9910,7 +9910,11 @@ pub(crate) mod tests {
             start(workflow, None).as_deref(),
             Some(crate::antigravity::ANTIGRAVITY_NO_TOOLS)
         );
-        let no_runs = Some(crate::antigravity::ANTIGRAVITY_NO_RUNS);
+        let no_runs = Some(if cfg!(windows) {
+            crate::antigravity::ANTIGRAVITY_NO_TOOLS
+        } else {
+            crate::antigravity_install::NEED_RUN_HOOK
+        });
         let joining = crate::run::Joining {
             by: "lead-token".into(),
             agent: "antigravity".into(),
@@ -9969,6 +9973,19 @@ pub(crate) mod tests {
                 .to_string(),
         )
         .unwrap();
+        #[cfg(not(windows))]
+        {
+            std::fs::write(
+                config.join("hooks.json"),
+                serde_json::json!({"chord":crate::antigravity_install::hook_set(&home)})
+                    .to_string(),
+            )
+            .unwrap();
+            for token in ["a-lead", "a-member"] {
+                let why = start_as(token, None, None, None).unwrap();
+                assert!(why.starts_with(crate::integrated::UNTRUSTED), "{why}");
+            }
+        }
         let untrusted = start(workflow, None).unwrap();
         assert!(
             untrusted.starts_with(crate::integrated::UNTRUSTED),

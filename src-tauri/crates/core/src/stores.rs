@@ -186,7 +186,7 @@ impl Store {
     }
 
     /// Refuses a store whose `user_version` is above what this build knows.
-    fn refuse_later(&self, conn: &Connection, file: &Path) -> Result<(), String> {
+    pub(crate) fn refuse_later(&self, conn: &Connection, file: &Path) -> Result<(), String> {
         let version = user_version(conn).map_err(|e| format!("{}: {e}", self.failed))?;
         if version > self.level() {
             return Err(format!(

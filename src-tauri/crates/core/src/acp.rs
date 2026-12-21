@@ -255,9 +255,8 @@ pub struct OwnTools {
     pub missing: &'static str,
     /// What a session started without them is told, once.
     pub without: &'static str,
-    /// Why a session is not started in a team's run: the agent's hooks,
-    /// which keep the run's holds, leave a conversation to its driver.
-    pub in_run: &'static str,
+    /// Checks the command hook installed alongside the agent's own tools.
+    pub run_hook: crate::integrated::RunHook,
     /// Whether a permission request's tool call, of a session that runs
     /// in the resolved folder given under the core's home given, is for
     /// one of Chord's tools that runs unasked, by the rule the agent's
@@ -394,8 +393,8 @@ impl Protocol for Acp {
         self.profile.own_tools.map(|tools| tools.missing)
     }
 
-    fn keeps_no_runs(&self) -> Option<&'static str> {
-        self.profile.own_tools.map(|tools| tools.in_run)
+    fn run_hook(&self) -> Option<crate::integrated::RunHook> {
+        self.profile.own_tools.map(|tools| tools.run_hook)
     }
 }
 
@@ -647,6 +646,8 @@ struct AcpDriver {
     /// Whether the agent left the mode that holds reading only and could
     /// not be put back: nothing is sent to it until it is back.
     unheld: bool,
+    /// The account where the agent reads its hooks.
+    account: Option<PathBuf>,
     /// The core's home and the session's token, where a team's run it
     /// leads or is in may hold its stop or a push.
     run: Option<(PathBuf, String)>,
@@ -714,10 +715,12 @@ impl AcpDriver {
             profile,
             project: dunce::canonicalize(launch.project)
                 .unwrap_or_else(|_| launch.project.to_path_buf()),
-            instructions: launch
-                .instructions
-                .filter(|text| !text.trim().is_empty())
-                .map(str::to_string),
+            instructions: if own_tools {
+                launch.instructions_with_gate()
+            } else {
+                launch.instructions.map(str::to_owned)
+            }
+            .filter(|text| !text.trim().is_empty()),
             approving: launch
                 .home
                 .filter(|_| own_tools && given_tools)
@@ -748,6 +751,7 @@ impl AcpDriver {
             raised: None,
             reads_only: launch.reads_only,
             unheld: false,
+            account: runs_under.map(Path::to_path_buf),
             run: launch
                 .home
                 .zip(launch.token)
@@ -1641,12 +1645,22 @@ impl AcpDriver {
             .config
             .current(Setting::Mode)
             .is_some_and(|mode| !self.profile.asks_commands.contains(&mode.as_str()));
+        let guarded = || {
+            self.profile
+                .own_tools
+                .zip(self.run.as_ref())
+                .zip(self.account.as_deref())
+                .is_some_and(|((tools, (home, _)), at)| {
+                    (tools.run_hook.installed)(home, at).is_ok()
+                })
+        };
         let held = unasked
             && self
                 .run
                 .as_ref()
                 .and_then(|(home, token)| crate::run::hand_over_held(&registry, home, token))
-                .is_some();
+                .is_some()
+            && !guarded();
         if held && !self.unheld_told {
             out.events.push(Event::Notice {
                 level: NoticeLevel::Warning,

@@ -80,8 +80,9 @@ of the model, whose first of a turn is the prompt; and one at a turn's
 end, which says whether an error ended it and, where the daemon is on the
 machine, asks a team's gate whether to hold the stop. Where the daemon is
 on the machine, two more run before a tool: one approves the calls of
-Chord's tools that run without asking, and one asks before a push a team's
-gate holds. Subagent hooks, which carry a `rootConversationId` different
+Chord's tools that run without asking, and one denies a held push or
+pull request with the gate's reason. The command check also runs in
+Antigravity CLI conversations. Subagent hooks, which carry a `rootConversationId` different
 from their own `conversationId`, are left aside: a subagent's start does
 not record its id or take the workflow's instructions, its model calls and
 stop do not count against the root conversation's row, and its stop is not
@@ -276,8 +277,8 @@ there; send to and stop its own sessions; and type a command into a
 terminal, which the user still has to run. The window's own questions,
 such as the one before a first start in another project or under another
 account, still come. A session in Chord sends these calls to the user
-while it reads only or is in a team's run, as [sessions in
-Chord](integrated.md#how-codex-is-started) describes.
+while it reads only or while Chord cannot confirm the [team's command
+hook](teams.md#what-a-run-holds).
 
 The entry says nothing of any other server or of the approval policy.
 

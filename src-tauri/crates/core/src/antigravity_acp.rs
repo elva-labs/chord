@@ -16,9 +16,9 @@ use crate::acp::{Acp, Busy, Meta, OwnTools, Profile, ReadsOnly, Trust, Uses};
 /// under its own folder), so reading only is held by it. It asks before a
 /// command in Default and in Accept edits, but for a command the user's own
 /// allow rules for `agy` let run; in Auto it runs one unasked unless its
-/// own review judges it irreversible. So a push the team's run holds is
-/// held only in the first two, and there only where no rule of the user's
-/// allows it. A tool that writes a file names it under `Path`. It fails a
+/// own review judges it irreversible. The global command hook checks
+/// held pushes and pull requests in every mode. A tool that writes a file
+/// names it under `Path`. It fails a
 /// turn by a message that begins with a warning sign, and answers the
 /// prompt as an end with no usage.
 ///
@@ -69,7 +69,10 @@ pub static ANTIGRAVITY: Profile = Profile {
     own_tools: Some(OwnTools {
         missing: crate::antigravity::ANTIGRAVITY_NO_TOOLS,
         without: crate::antigravity::ANTIGRAVITY_TOOLLESS,
-        in_run: crate::antigravity::ANTIGRAVITY_NO_RUNS,
+        run_hook: crate::integrated::RunHook {
+            installed: crate::antigravity_install::check_run_hook,
+            supported: crate::antigravity::check_hold,
+        },
         approves: crate::antigravity_install::approves_in_conversation,
         names_call: Some(crate::antigravity_history::mcp_call),
         names_asked: Some(crate::antigravity_history::asked_call),

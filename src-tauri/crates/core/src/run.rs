@@ -3782,7 +3782,7 @@ fn state_in(runs: &Runs, lead: &str, known: Known) -> Result<Option<State>, Stri
         })
         .collect();
     let mut state = State {
-        attempts: attempts::list(&runs.home, &run.lead)?,
+        attempts: attempts::list_in(runs, &run.lead)?,
         run,
         plan,
         places,
@@ -5221,6 +5221,66 @@ pub fn hand_over_held(
     sending_held(registry, home, token, None)
 }
 
+/// Git may run with no write access outside its workspace. Use the live WAL
+/// when present and avoid creating sidecars for a closed database.
+fn push_state(home: &Path, token: &str) -> Result<Option<State>, String> {
+    let file = folder(home).join(FILE);
+    if !file.try_exists().map_err(|e| e.to_string())? {
+        return Ok(None);
+    }
+    let conn = crate::foreign_db::open_read_only(&file)
+        .ok_or("cannot open the runs database for reading")?;
+    RUNS.refuse_later(&conn, &file)?;
+    let runs = Runs {
+        conn,
+        home: home.into(),
+    };
+    let Some(lead) = runs.lead_of(token)? else {
+        return Ok(None);
+    };
+    let known = runs.landed(&lead, Patience::Hook)?;
+    state_in(&runs, &lead, known)
+}
+
+/// Check the local refs Git gives pre-push. Unknown sources, deletions and
+/// an empty list need every place checked.
+pub fn check_push(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    token: &str,
+    refs: &[u8],
+) -> Result<(), String> {
+    if token.is_empty() || !home.is_absolute() {
+        return Err("Missing Chord run context".into());
+    }
+    let dir = std::env::current_dir().ok();
+    let sent = std::str::from_utf8(refs)
+        .ok()
+        .filter(|s| !s.is_empty())
+        .and_then(|refs| {
+            refs.lines()
+                .map(|line| {
+                    let source = line.split_once(' ')?.0;
+                    if source == "HEAD" {
+                        return Some(Sent::Head(dir.clone()?));
+                    }
+                    Some(Sent::Branch {
+                        name: source.strip_prefix("refs/heads/")?.into(),
+                        dir: Some(dir.clone()?),
+                    })
+                })
+                .collect::<Option<Vec<_>>>()
+        });
+    if paused(registry, home) {
+        return Ok(());
+    }
+    if let Some(reason) = held_for_state(push_state(home, token), sent.as_deref()) {
+        refused(home, token);
+        return Err(reason);
+    }
+    Ok(())
+}
+
 /// Why a push that sends `sent` is held for a session in a run.
 fn sending_held(
     registry: &crate::adapter::Registry,
@@ -5231,7 +5291,11 @@ fn sending_held(
     if paused(registry, home) {
         return None;
     }
-    match state_of_at_once(home, token) {
+    held_for_state(state_of_at_once(home, token), sent)
+}
+
+fn held_for_state(state: Result<Option<State>, String>, sent: Option<&[Sent]>) -> Option<String> {
+    match state {
         Ok(state) => state.and_then(|state| state.sending_held(sent)),
         Err(e) => Some(format!(
             "Handing over is held: the team's run this session is in cannot be read: {e}"

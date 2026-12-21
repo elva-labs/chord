@@ -908,18 +908,26 @@ it, and any other at every folder. Commit the work, or remove what should
 not go out, and the hand-over is free. Uncommitted work does not hold the
 lead's stop.
 
-| Hold | Claude Code in Chord | Codex in Chord | Claude Code or Codex in a terminal | Antigravity CLI in a terminal |
-| --- | --- | --- | --- | --- |
-| A start or a send that would change files | refused | refused | refused | refused |
-| A push or a pull request | refused before it runs | turned down when Codex asks to run it | not held | the user is asked first, whatever the mode |
-| The lead's stop | sent back to work where something the gate is for was done since its last stop | sent back to work where something the gate is for was done since its last stop | not held | sent back to work once, whatever was done |
+In a team conversation, Claude Code Auto, Codex Auto review and
+Antigravity CLI Auto leave ordinary commands to the harness's own review.
+Where the command hook is available, it checks whether the run
+holds a push or a command to open or merge a pull request. Chord denies
+a held command, gives the agent the reason and records the refusal for
+the lead's stop check. There is no approval prompt for that command.
+Read-only roles still apply.
 
-The last column's second and third rows need Chord's daemon on the machine,
-and nothing is installed for Antigravity CLI on Windows.
-An Antigravity CLI conversation cannot take part in a team at all: Chord
-refuses to start one as a lead with a team, as a member, or under a run's
-token, since a push it runs in Auto would go past the gate. Start it in a
-terminal for the team, or choose another agent.
+| Hold | Conversation in Chord | Claude Code or Codex in a terminal | Antigravity CLI in a terminal |
+| --- | --- | --- | --- |
+| A start or a send that would change files | refused | refused | refused |
+| A push or a pull request | refused by the command hook or when Chord receives an approval request | not held | refused before the command runs |
+| The lead's stop | sent back once when work covered by an open gate changed or the lead tried to hand it over | not held | sent back once, whatever was done |
+
+The last column's second and third rows need Chord's daemon.
+Antigravity CLI conversations can start or join a run when the account
+has [Chord's command hook](hooks.md#what-is-installed) and the daemon is
+installed. Both terminals and conversations exclude `always-proceed`
+and require `strict` on versions older than 1.5.24. Chord checks again
+on resume. Antigravity CLI hooks are unavailable on Windows.
 
 A Codex lead or member in Chord that reads only keeps its read-only
 sandbox in Full access, and a command that needs more permission asks the user.
@@ -928,9 +936,34 @@ request when Codex asks, with its reason sent to the agent and the thread;
 an approved or waived gate lets that request reach the user. See
 [permissions](integrated.md#permissions).
 
-A Codex session in Auto review sends its approvals to the user rather than
-to Codex's reviewer while it is in a run, so the reviewer never allows a
-push the run holds (see [permissions](integrated.md#permissions)).
+Until Codex confirms the team's command hook, Chord asks for approvals
+to come to the user. Chord warns when it cannot confirm the hook or
+a command starts without it. Commands that need no approval can then
+escape the command check, including `gh pr create`.
+
+When Codex reports a review of a held command, Chord also requests a
+turn interrupt. The reviewer can decide before the interrupt arrives.
+
+For conversations started in a run, Chord sets
+Git's hooks directory in the process environment. The pre-push hook
+checks the run again just before Git sends the changes, including when
+a script runs Git. It checks the branches Git names and checks every
+folder when it cannot identify the source. It explains a refusal. A
+waiver, a new verdict or leaving the run takes effect on the next push.
+
+Once the push is free, the repository's pre-push hook receives the same
+arguments and input. Other hooks go straight to the repository's hooks.
+Git finds them using its own configured hooks directory or the default.
+Git uses one hooks directory for all hooks, so Chord forwards even
+`post-index-change` and `reference-transaction`. With `core.hooksPath`
+set, [`pre-commit install`](https://github.com/pre-commit/pre-commit/blob/main/pre_commit/commands/install_uninstall.py#L111-L116)
+refuses to install hooks. Run it outside the conversation.
+
+The Git check guards against mistakes. A command can skip that check with
+`--no-verify`, replace the hooks directory or discard the environment.
+When available, the command hook still checks an explicit
+`git push --no-verify`.
+Opening or merging a pull request does not itself run a Git hook.
 
 A start is held unless the session's agent only reads, or, for a session
 resumed, the member it resumes only read. A send is held to the same rule
@@ -963,10 +996,8 @@ approval of its own, or gives one to Chord's server as a whole, that approval
 decides instead. Until Codex gives Chord its configuration, or
 where it gives none, these calls are asked as well. Any other call of them, and a Codex lead in a terminal, is asked as the
 [approval policy](hooks.md#the-agents-tools) says, and the window's own
-questions stand as for a Claude Code lead. A Codex lead in a terminal in
-Auto review has Codex's reviewer answer `start`, `send` and `stop` in the
-user's place, since only a session in Chord sends its approvals to the
-user while it is in a run.
+questions stand as for a Claude Code lead. In Auto review, Codex's reviewer
+answers any of these calls that Codex puts to it.
 
 A shell command hands the work over when git or gh is a command the shell
 runs and it pushes, with `git push`, `git send-pack` or `git subtree
@@ -1041,12 +1072,14 @@ or one Codex started itself, such as a compaction.
 The holds on a Claude Code session hold its subagents too: Claude Code puts
 a subagent's tool calls to the same checks as the session's own.
 
-What the holds do not see:
+The following limits apply to the command checks. Git still runs the
+pre-push hook when the command keeps the session's Git settings and
+uses hooks.
 
 - what a command line does before its hand-over runs: the line is judged
   on the folders as they stand before it runs, so a line that merges,
   commits or moves a branch and then pushes it is judged on the work as
-  it was, and goes through once every gate has passed;
+  it was before the command began;
 - a push from a checkout outside the run's repository, run there after a
   `cd` in an earlier command, that names a branch a folder of the run is
   on;
@@ -1065,9 +1098,11 @@ What the holds do not see:
   as `gh api repos/o/r/pulls -ftitle=x`, `gh api graphql` with
   `createCommitOnBranch` or `updateRef`, or `gh repo sync`;
 - a push or a pull request by a tool other than the shell;
-- on Codex, any command Codex runs without asking, whatever the reason:
-  with no approvals, with Full access while allowed to edit, once the user
-  has allowed it for the session, or when its sandbox allows network access;
+- on Codex without a confirmed command hook, commands that run without
+  asking for approval;
+- on Codex, a command typed into a shell that is already running, such as
+  `gh pr create` written into an interactive `bash` the session opened
+  earlier: the hook sees only the command that started the shell;
 - the lead's own edits, when the team lets it change files;
 - a push or a pull request in a terminal session of Claude Code or Codex,
   and the stop of a lead in one;
