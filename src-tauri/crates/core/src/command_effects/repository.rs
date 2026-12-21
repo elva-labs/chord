@@ -16,6 +16,60 @@ fn revision(word: &str) -> bool {
             || word.contains("@{u}"))
         && REV.is_match(word)
 }
+fn standard_lfs_filter(key: &str, value: &str) -> bool {
+    matches!(
+        (key, value),
+        ("filter.lfs.clean", "git-lfs clean -- %f")
+            | ("filter.lfs.smudge", "git-lfs smudge -- %f")
+            | ("filter.lfs.process", "git-lfs filter-process")
+    )
+}
+
+// Check every entry, including lower-priority values. Git can combine
+// multiple values for a key across configuration levels.
+fn fetch_setting(key: &str, value: &str) -> bool {
+    if standard_lfs_filter(key, value)
+        || matches!(
+            key,
+            "filter.lfs.required"
+                | "user.name"
+                | "user.email"
+                | "user.signingkey"
+                | "user.useconfigonly"
+                | "init.defaultbranch"
+                | "core.repositoryformatversion"
+                | "core.filemode"
+                | "core.bare"
+                | "core.logallrefupdates"
+                | "core.ignorecase"
+                | "core.precomposeunicode"
+                | "core.symlinks"
+                | "core.autocrlf"
+                | "core.eol"
+                | "core.safecrlf"
+                | "core.quotepath"
+                | "core.abbrev"
+        )
+        || key.starts_with("color.")
+    {
+        return true;
+    }
+    let Some((section, field)) = key.rsplit_once('.') else {
+        return false;
+    };
+    if section.starts_with("branch.") {
+        return matches!(field, "merge" | "rebase")
+            || field == "remote"
+                && !value.is_empty()
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b));
+    }
+    section.starts_with("remote.")
+        && (field == "fetch"
+            || field == "url" && (value.starts_with("https://") || value.starts_with("ssh://")))
+}
+
 impl Scan<'_> {
     // Build the levels per request. libgit2's default search paths belong
     // to the desktop process and are shared by all sessions.
@@ -326,7 +380,6 @@ impl Scan<'_> {
                         || key.starts_with("url.")
                         || key.starts_with("credential.")
                         || key.starts_with("http.")
-                            && (key.ends_with(".cookiefile") || key.ends_with(".savecookies"))
                         || key.starts_with("remote.")
                             && (key.ends_with(".vcs")
                                 || key.ends_with(".uploadpack")
@@ -335,15 +388,12 @@ impl Scan<'_> {
                                     && !e.value().is_ok_and(|url| {
                                         url.starts_with("https://") || url.starts_with("ssh://")
                                     }));
-                if fetch && key == "core.alternaterefscommand" {
-                    self.opaque("Git alternate refs command");
-                }
-                if fetch
-                    && (key.starts_with("gc.")
-                        || key.starts_with("maintenance.")
-                        || key == "fetch.recursesubmodules")
-                {
-                    self.opaque("Git fetch maintenance or submodules");
+                if op == "fetch" && !fetch_setting(key, e.value().unwrap_or_default()) {
+                    self.opaque(if key == "core.alternaterefscommand" {
+                        "Git alternate refs command"
+                    } else {
+                        "unverified Git fetch configuration"
+                    });
                 }
                 let filter = key.starts_with("filter.")
                     && (key.ends_with(".clean")
@@ -369,12 +419,7 @@ impl Scan<'_> {
                         || ssh_key && key.eq_ignore_ascii_case("gpg.ssh.defaultkeycommand");
                 if filter || driver || signing {
                     if let Ok(line) = e.value() {
-                        if matches!(
-                            (key, line),
-                            ("filter.lfs.clean", "git-lfs clean -- %f")
-                                | ("filter.lfs.smudge", "git-lfs smudge -- %f")
-                                | ("filter.lfs.process", "git-lfs filter-process")
-                        ) {
+                        if standard_lfs_filter(key, line) {
                             // Only the smudge direction can fetch missing objects.
                             lfs = true;
                             download |= smudges && key != "filter.lfs.clean";

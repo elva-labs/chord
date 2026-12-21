@@ -2234,12 +2234,21 @@ fn fetch_rejects_alternate_refs_command() {
 }
 
 #[test]
-fn http_cookie_settings_block_fetch_and_lfs_downloads() {
+fn http_settings_block_fetch_and_lfs_downloads() {
     let (_dir, mut h) = fixture();
     let repo = lfs_repo(&mut h);
     let mut cfg = git2::Config::open(&repo.path().join("config")).unwrap();
     for scope in ["http", "http.https://example.invalid/repo"] {
-        for (setting, value) in [("cookieFile", "../cookies"), ("saveCookies", "true")] {
+        for (setting, value) in [
+            ("cookieFile", "../cookies"),
+            ("saveCookies", "true"),
+            ("sslVerify", "false"),
+            ("sslCAInfo", "../ca"),
+            ("proxy", "https://proxy.invalid"),
+            ("curloptResolve", "example.invalid:443:127.0.0.1"),
+            ("extraHeader", "example: value"),
+            ("unknown", "value"),
+        ] {
             let key = format!("{scope}.{setting}");
             cfg.set_str(&key, value).unwrap();
             for line in ["git fetch", "git switch -c topic"] {
@@ -2355,5 +2364,56 @@ fn worktree_commands_and_fetch_reject_submodule_evidence() {
         .unwrap();
     index.clear().unwrap();
     index.write().unwrap();
+    verify();
+}
+
+#[test]
+fn fetch_allows_only_recognized_settings_at_every_level() {
+    let (_dir, mut h) = fixture();
+    fixture_lfs(&mut h);
+    let repo = git2::Repository::init(&h.cwd).unwrap();
+    let mut local = git2::Config::open(&repo.path().join("config")).unwrap();
+    let mut global = git2::Config::open(Path::new(&h.environment["GIT_CONFIG_GLOBAL"])).unwrap();
+    for (key, value) in [
+        ("user.name", "fixture"),
+        ("color.ui", "auto"),
+        ("init.defaultBranch", "main"),
+        ("branch.main.remote", "origin"),
+        ("branch.main.merge", "refs/heads/main"),
+        ("remote.origin.url", "https://example.invalid/repo"),
+        ("remote.other.url", "ssh://example.invalid/other"),
+        ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
+        ("filter.lfs.process", "git-lfs filter-process"),
+    ] {
+        local.set_str(key, value).unwrap();
+    }
+    let verify = || {
+        let a = check(&h, Posix, "git fetch", Ask);
+        assert_eq!(
+            a.decide(Mode::AllowInProject, false, true, None).verdict,
+            Allow,
+            "{a:?}"
+        );
+    };
+    verify();
+    for cfg in [&mut global, &mut local] {
+        for key in [
+            "submodule.recurse",
+            "submodule.embedded.fetchRecurseSubmodules",
+            "submodule.other.setting",
+            "custom.future",
+            "core.unrecognized",
+            "remote.origin.proxy",
+            "branch.main.unrecognized",
+        ] {
+            cfg.set_str(key, "yes").unwrap();
+            requires_approval(&h, "git fetch");
+            check(&h, Posix, "git status", Allow);
+            cfg.remove(key).unwrap();
+        }
+    }
+    global.set_str("remote.origin.url", "../other").unwrap();
+    requires_approval(&h, "git fetch");
+    global.remove("remote.origin.url").unwrap();
     verify();
 }

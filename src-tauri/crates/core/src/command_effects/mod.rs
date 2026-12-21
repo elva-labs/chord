@@ -14,7 +14,7 @@ mod search;
 mod shell;
 #[cfg(test)]
 mod tests;
-pub const PROFILE_VERSION: u32 = 16;
+pub const PROFILE_VERSION: u32 = 17;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
     Gnu,
