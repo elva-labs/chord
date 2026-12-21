@@ -284,6 +284,7 @@ const tauriCore: Core = {
 
   integratedStart: (options) =>
     invoke<IntegratedStarted>("integrated_start", { ...options }),
+  integratedTrustStatus: (options) => invoke("integrated_trust_status", { ...options }),
   integratedTrust: (options) => invoke<void>("integrated_trust", { ...options }),
   signIn: (options) => invoke<SignInOutcome>("sign_in", { ...options }),
   signInCancel: (id) => invoke<boolean>("sign_in_cancel", { id }),
@@ -1000,6 +1001,7 @@ const detachedCore: Core = {
   async integratedStart() {
     throw new Error("not connected to Chord's core");
   },
+  async integratedTrustStatus() { throw new Error("not connected to Chord’s core"); },
   async integratedTrust() {
     throw new Error("not connected to Chord's core");
   },

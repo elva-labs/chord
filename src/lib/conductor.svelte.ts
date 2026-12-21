@@ -40,7 +40,7 @@
  */
 
 import { reviewTakeovers } from "$lib/reviewTakeovers.svelte";
-import { resolveChoices, sharesLogin, loginLabel, savedLogin } from "$lib/logins.svelte";
+import { resolveChoices, sharesLogin, loginCount, loginLabel, savedLogin } from "$lib/logins.svelte";
 import {
   accountLabel,
   accountOf,
@@ -552,7 +552,7 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** The question on screen: which call it holds, who asked, and what for. */
 export interface Ask {
-  trust?: { key: string; folder: string; agent: HarnessId; reason: string };
+  trust?: { key: string; folder: string; agent: HarnessId; account: string | null; resolved: string; foreign: string[] | null };
   request: Placed;
   /** What the calling session is called, for the title. */
   caller: string;
@@ -1335,7 +1335,14 @@ const SEEN = 500;
 /** Callers with a standing answer, by caller, project and account. */
 const allowed = new SvelteSet<string>();
 /** Questions waiting for the one on screen to be answered. */
-const queue: { ask: Ask; settle: (choice: Choice) => void }[] = [];
+interface Question {
+  ask: Ask;
+  settle: (choice: Choice) => void;
+  beforeShow?: () => Promise<boolean>;
+}
+const queue: Question[] = [];
+let checking: Question | null = null;
+let recording: Ask | null = null;
 let pending: ((choice: Choice) => void) | null = null;
 
 interface Answered {
@@ -1467,7 +1474,6 @@ function later(request: ConductRequest, entry: { caller: string; same: string; w
   saveLater();
   void entry.work.then((answered) => {
     trustCalls.delete(request.id);
-    cancelledTrust.delete(request.id);
     if (request.tool === "start" && answered.byUser !== true) noteRefusal(request, answered.error);
     const kept = conductor.later[entry.caller]?.find((one) => one.call === request.id);
     if (kept === undefined) return;
@@ -1726,8 +1732,11 @@ export function receipt({ id, read }: { id: string; read: boolean }) {
  * answering and tells nothing, since no one is there to hear it.
  */
 export function cancelled(id: string) {
-  if (holding.has(id) || trustCalls.has(id)) cancelledTrust.add(id);
-  if (trustCalls.has(id)) withdrawCall(id);
+  const trust = waitingForTrust.get(id);
+  if (trust) {
+    trust.cancelled = true;
+    withdrawCall(id);
+  }
   if (writing.has(id)) return receipt({ id, read: false });
   // A call that can wait on the user goes on, and how it went is the
   // caller's to hear.
@@ -5502,6 +5511,7 @@ function askUser(
   round: Beyond | null = null,
   every = false,
   trust?: Ask["trust"],
+  beforeShow?: Question["beforeShow"],
 ): Promise<Choice> {
   // Handed to another computer before it came to asking: that one asks.
   if (handed.has(request.id)) return Promise.resolve("no");
@@ -5549,6 +5559,7 @@ function askUser(
   return new Promise<Choice>((settle) => {
     queue.push({
       ask,
+      beforeShow,
       settle: (choice) => {
         onUser.delete(request.id);
         void core()
@@ -5769,13 +5780,34 @@ function withdrawCall(id: string) {
 /** Puts up the next question, passing over those whose caller has stopped
     meanwhile, which do nothing. */
 function nextAsk() {
-  if (conductor.asking !== null) return;
-  let head = queue.shift();
-  while (head !== undefined && callerGone(head.ask.request)) {
+  if (conductor.asking !== null || recording !== null) return;
+  const head = queue[0];
+  if (!head || checking === head) return;
+  if (callerGone(head.ask.request)) {
+    queue.shift();
     head.settle("no");
-    head = queue.shift();
+    nextAsk();
+    return;
   }
-  if (head === undefined) return;
+  // Leave the question in the queue while checking so a cancellation
+  // or a closed row can still withdraw it.
+  if (head.beforeShow) {
+    checking = head;
+    void head.beforeShow().then((show) => {
+      if (checking !== head) return;
+      checking = null;
+      if (queue[0] === head) {
+        head.beforeShow = undefined;
+        if (!show) {
+          queue.shift();
+          head.settle("no");
+        }
+      }
+      nextAsk();
+    });
+    return;
+  }
+  queue.shift();
   conductor.asking = head.ask;
   pending = head.settle;
 }
@@ -5796,6 +5828,8 @@ function answerAsk(choice: Choice) {
     ask.login !== null
   )
     allowed.add(allowance(callerOf(ask.request), ask.project, ask.login));
+  // The next check must see the answer on disk.
+  if (ask?.trust && choice === "once") recording = ask;
   settle?.(choice);
   nextAsk();
 }
@@ -5902,7 +5936,15 @@ function idFor(key: string, request: Placed): Promise<string | null> {
 /** Calls held for trust, through the reporting of their outcome. A wait
     skips the provisional row until the start can report its own result. */
 const trustCalls = new Map<string, string>();
-const cancelledTrust = new Set<string>();
+const waitingForTrust = new SvelteMap<string, { key: string; caller: string; cancelled: boolean }>();
+
+export function trustPending(key: string): boolean {
+  return [...waitingForTrust.values()].some((item) => item.key === key);
+}
+
+export function asksForTrust(token: string): boolean {
+  return [...waitingForTrust.values()].some((item) => item.caller === token);
+}
 
 /**
  * A promise the session rows settle. The test runs whenever anything it
@@ -5922,29 +5964,51 @@ function settles<T>(
     let timer = arm();
     if (start) {
       const { key, request } = start;
-      delegated.set(key, async (target, reason) => {
-        const { id } = request;
+      delegated.set(key, async (target) => {
+        const { id, caller } = request;
+        const waiting = { key, caller, cancelled: false };
         const check = () => {
-          if (cancelledTrust.has(id)) throw new Error("The folder trust question was cancelled.");
+          if (waiting.cancelled) throw new Error("The folder trust question was cancelled.");
           if (callerGone(request) || handed.has(id)) throw new Error(CALLER_GONE);
           if (done || byKey(key) === null) throw new Error("The session was closed before it started.");
         };
         check();
         clearTimeout(timer);
         trustCalls.set(id, key);
+        waitingForTrust.set(id, waiting);
         try {
           const folder = target.cwd ?? target.project;
-          const answer = await askUser(request, target.project, "", false, null, null, null, true,
-            { key, folder, agent: target.agent, reason });
+          const row = byKey(key)!;
+          const trust: NonNullable<Ask["trust"]> = {
+            key, folder, agent: target.agent, resolved: folder, foreign: null,
+            account: loginCount(row.project, row.agent) > 1 ? loginLabel(row) : null,
+          };
+          let trusted = false;
+          let failure: unknown;
+          const answer = await askUser(request, target.project, "", false, null, null, null, true, trust, async () => {
+            try {
+              const status = await core().integratedTrustStatus(target);
+              trust.resolved = status.resolved;
+              trust.foreign = status.foreign;
+              trusted = status.trusted;
+              return !trusted;
+            } catch (error) {
+              failure = error;
+              return false;
+            }
+          });
+          waitingForTrust.delete(id);
           check();
+          if (failure !== undefined) throw failure;
+          if (trusted) return;
           if (answer !== "once") throw new Error(`The user chose Don't trust for ${folder}.`);
           await core().integratedTrust(target);
           check();
         } finally {
-          if (!conductor.later[request.caller]?.some((call) => call.call === id)) {
-            trustCalls.delete(id);
-            cancelledTrust.delete(id);
-          }
+          waitingForTrust.delete(id);
+          if (!conductor.later[caller]?.some((call) => call.call === id)) trustCalls.delete(id);
+          if (recording?.request.id === id) recording = null;
+          nextAsk();
           if (!done) timer = arm();
         }
       });
@@ -6028,7 +6092,9 @@ export function resetConductor() {
   holding.clear();
   delegated.clear();
   trustCalls.clear();
-  cancelledTrust.clear();
+  waitingForTrust.clear();
+  checking = null;
+  recording = null;
   reporting.clear();
   reportingStops.clear();
   reportingTeams.clear();

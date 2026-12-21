@@ -542,6 +542,42 @@ async fn integrated_start(
     .await
 }
 
+/// Reads the folder trust record on the machine that would start the session.
+#[tauri::command]
+async fn integrated_trust_status(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    agent: String,
+    project: String,
+    cwd: Option<String>,
+    config_dir: Option<String>,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    let remotes = Arc::clone(&remotes);
+    let cwd = cwd.map(|cwd| match route(&cwd) {
+        Route::Remote { rest, .. } => rest,
+        Route::Local(cwd) => cwd,
+    });
+    blocking(move || match route(&project) {
+        Route::Local(project) => core.integrated_trust_status(
+            &agent,
+            Path::new(cwd.as_deref().unwrap_or(&project)),
+            config_dir.as_deref(),
+        ),
+        Route::Remote { host, rest } => {
+            let mut status = remotes.connection(&host)?.call(
+                "integrated_trust_status",
+                json!({ "agent": agent, "project": rest, "cwd": cwd, "configDir": config_dir }),
+            )?;
+            if let Some(path) = status["resolved"].as_str() {
+                status["resolved"] = json!(with_host(&host, path));
+            }
+            Ok(status)
+        }
+    })
+    .await
+}
+
 /// Records that the user trusts the folder an integrated session would
 /// run in, on the machine the project is on.
 #[tauri::command]
@@ -5400,6 +5436,7 @@ pub fn run() {
             pty_stop_process,
             integrated_start,
             integrated_trust,
+            integrated_trust_status,
             sign_in,
             sign_in_cancel,
             integrated_send,

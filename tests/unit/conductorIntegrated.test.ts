@@ -3,7 +3,8 @@ import { flushSync } from "svelte";
 import type { ConductRequest } from "$lib/core";
 import { allow, cancelled, once, conductor, handle, offeredRanAnswer, PUT_AWAY_AFTER, refuse, resetConductor, START_WAIT, STOP_WHEN_DONE, stopStarted, unheard, USER_WROTE, WAKE_AFTER, WAKES_MAX, watchStops } from "$lib/conductor.svelte";
 import { conversationOf, handleOf, launch, linkFor, listenIntegrated, offeredWaiting, resetIntegrated, resume, run, send, userWaiting } from "$lib/integrated.svelte";
-import { byKey, close, create, ended as endedTerminal, failed, forProject, identified as identifiedRow, keepName, label, reopenOtherWay, reset as resetSessions, sessions, started, titled, type Session } from "$lib/sessions.svelte";
+import { startedState } from "$lib/orchestrator.svelte";
+import { launch as terminalLaunch, byKey, close, create, ended as endedTerminal, failed, forProject, identified as identifiedRow, keepName, label, reopenOtherWay, reset as resetSessions, sessions, started, titled, type Session } from "$lib/sessions.svelte";
 import { adoptWorkflows, defaultWorkflow, reset as resetWorkflows } from "$lib/workflows.svelte";
 import { orchestratorPrompt } from "$lib/workflowInstructions";
 import { resetSessionKinds, setKind } from "$lib/sessionKind.svelte";
@@ -86,6 +87,11 @@ beforeEach(async () => {
   fake = fakeIntegrated();
   (window as unknown as { __CHORD_CORE__: unknown }).__CHORD_CORE__ = {
     harnesses: async () => [harnessDescriptor("claude-code")!, harnessDescriptor("codex")!],
+    integratedTrustStatus: async ({ cwd, project }: Parameters<FakeIntegrated["trust"]>[0]) => {
+      const resolved = cwd ?? project;
+      const foreign = fake.everyStart.has(resolved) ? ["foreign"] : null;
+      return { resolved, foreign, trusted: !foreign && !fake.untrusted.has(resolved) };
+    },
     integratedTrust: async (target: Parameters<FakeIntegrated["trust"]>[0]) => fake.trust(target),
     integratedStart: async (options: Parameters<FakeIntegrated["start"]>[0]) => fake.start(options),
     integratedSend: async (id: string, message: string, text: string) => fake.send(id, message, text),
@@ -1314,6 +1320,67 @@ describe("a start that is refused", () => {
     setKind("claude-code", "integrated");
   });
 
+  it("drops the trust question when the calling session closes", async () => {
+    fake.untrusted.add(`${A}/.worktrees/fix-it`);
+    const { answering, row } = await startAndHold();
+    const launching = launch(row.key);
+    await answering;
+    await vi.waitFor(() => expect(conductor.asking?.trust?.key).toBe(row.key));
+    close(caller!.key);
+    flushSync();
+    await launching;
+    expect(conductor.asking).toBeNull();
+    expect(fake.calls.some((c) => c.method === "trust")).toBe(false);
+  });
+
+  it("rechecks a queued folder after trust is recorded and starts both requests", async () => {
+    fake.untrusted.add(A);
+    const begin = async (prompt: string) => {
+      const answering = handle(call("start", { project: A, prompt }));
+      await vi.waitFor(() => expect(conductor.asking?.prompt).toBe(prompt));
+      once();
+      await vi.waitFor(() => expect(forProject(A).some((row) => row.prompt?.startsWith(prompt))).toBe(true));
+      return { answering, row: forProject(A).find((row) => row.prompt?.startsWith(prompt))! };
+    };
+    const first = await begin("First task");
+    const second = await begin("Second task");
+    const a = launch(first.row.key);
+    await vi.waitFor(() => expect(conductor.asking?.trust?.key).toBe(first.row.key));
+    const b = launch(second.row.key);
+    await Promise.all([first.answering, second.answering]);
+    expect(startedState(second.row)).toContain("waiting for you");
+    once();
+    await Promise.all([a, b]);
+    expect(conductor.asking).toBeNull();
+    expect(fake.calls.filter((c) => c.method === "trust")).toHaveLength(1);
+    expect(fake.calls.filter((c) => c.method === "start")).toHaveLength(2);
+  });
+
+  it("retries the same delegated Codex terminal under its account", async () => {
+    setKind("codex", "terminal");
+    accounts.list = { Work: { codex: "~/.codex-work" }, Other: { codex: "~/.other" } };
+    accounts.everywhere = "Work";
+    fake.untrusted.add(A);
+    const spawn = vi.fn(async () => {
+      if (fake.untrusted.has(A)) throw new Error("untrusted: folder");
+      return { sessionId: "codex-terminal", ptyId: "pty-codex" };
+    });
+    (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__.spawn = spawn;
+    const answering = handle(call("start", { project: A, harness: "codex", account: "Work", prompt: "Check it" }));
+    await vi.waitFor(() => expect(conductor.asking).not.toBeNull());
+    once();
+    await vi.waitFor(() => expect(forProject(A)).toHaveLength(1));
+    const row = forProject(A)[0];
+    const starting = terminalLaunch(row.key, 80, 24, () => {});
+    await answering;
+    await vi.waitFor(() => expect(conductor.asking?.trust).toMatchObject({ agent: "codex", account: "Work" }));
+    once();
+    expect(await starting).toBe(true);
+    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(spawn.mock.calls[0]).toMatchObject([{ delegated: true, configDir: "~/.codex-work" }, expect.any(Function)]);
+    expect(spawn.mock.calls[1]).toMatchObject([spawn.mock.calls[0].at(0), expect.any(Function)]);
+  });
+
   it.each(["trust", "refuse", "cancel", "close"] as const)("reports a folder question through wait on %s", async (choice) => {
     const folder = `${A}/.worktrees/fix-it`;
     fake.untrusted.add(folder);
@@ -1321,7 +1388,7 @@ describe("a start that is refused", () => {
     const launching = launch(row.key);
     await answering;
     expect(answerTo(request)?.content).toContain("call wait");
-    expect(conductor.asking?.trust).toMatchObject({ folder, key: row.key, agent: "claude-code" });
+    await vi.waitFor(() => expect(conductor.asking?.trust).toMatchObject({ folder, key: row.key, agent: "claude-code" }));
     expect(fake.calls.some((c) => c.method === "trust")).toBe(false);
     const wait = call("wait");
     const waiting = handle(wait);

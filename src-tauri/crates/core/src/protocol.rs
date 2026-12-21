@@ -125,6 +125,7 @@ struct SpawnParams {
     /// The agent session id of the session that started this one.
     #[serde(default)]
     starter: Option<String>,
+    /// The conductor asks about folder trust before this terminal starts.
     #[serde(default)]
     delegated: bool,
     /// Whether `cwd` is a worktree the window had made for this session.
@@ -1250,6 +1251,14 @@ fn run(
             )?;
             core.started("integrated", &started.id, p.about);
             value(started)
+        }
+        "integrated_trust_status" => {
+            let p: IntegratedTrustParams = parse(params)?;
+            core.integrated_trust_status(
+                &p.agent,
+                p.cwd.as_deref().unwrap_or(&p.project),
+                p.config_dir.as_deref(),
+            )
         }
         "integrated_trust" => {
             let p: IntegratedTrustParams = parse(params)?;

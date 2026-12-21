@@ -156,7 +156,7 @@
   data-testid={testid}
 >
   {#snippet what()}
-    {#if ask.trust}<b><Plain text={who} /></b> wants to start a session in <Plain text={ask.project} />
+    {#if ask.trust}<b><Plain text={who} /></b> wants to start a session{#if ask.project !== ask.trust.folder} in <Plain text={ask.project} />{/if}
     {:else if ask.round !== null}<b><Plain text={who} /></b> wants another round of <Plain
         text={ask.round.step}
       />{:else}<b><Plain text={who} /></b> wants to start a session{/if}
@@ -164,9 +164,10 @@
   {#snippet fact()}
     {#if ask.trust}
       {@const trust = ask.trust}
-      Trust <Plain text={trust.folder} /> in <Plain text={harnessLabel(trust.agent)} />?
-      {#if trust.reason.includes(" holds files Chord did not write, which every chat reads: ")}
-        <Plain text={trust.reason.slice("untrusted: ".length)} />. This lets only this start through.
+      Trust <Plain text={trust.folder} /> in <Plain text={harnessLabel(trust.agent)} />{#if trust.account !== null} under <Plain text={trust.account} />{/if}?
+      {#if trust.resolved !== trust.folder}This resolves to <Plain text={trust.resolved} />.{/if}
+      {#if trust.foreign !== null}
+        Every chat reads these files Chord did not write. <Plain text={trust.foreign.join(", ")} />. This lets only this start through.
       {:else if trust.agent === "claude-code"}
         This includes folders inside it.
       {:else if trust.agent === "codex"}

@@ -3971,6 +3971,44 @@ impl Core {
         })
     }
 
+    /// Reads the harness's current answer without consuming a chats pass.
+    /// The resolved path and foreign files are those on the project machine.
+    pub fn integrated_trust_status(
+        &self,
+        agent: &str,
+        folder: &Path,
+        config_dir: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
+        let registry = self.registry.snapshot();
+        let adapter = registry
+            .adapter_for(agent)
+            .ok_or_else(|| format!("no adapter for {agent}"))?;
+        let protocol = adapter
+            .integrated()
+            .ok_or_else(|| format!("{agent} has no trust check"))?;
+        let home = self.home.as_deref().ok_or("no home directory")?;
+        let expanded = adapter
+            .describe()
+            .account_dir(config_dir)
+            .map(|dir| account::expand(home, dir));
+        let vars = &env::environment().vars;
+        let foreign = crate::chats::own(&registry, home, folder, vars);
+        let trusted = match &foreign {
+            Some(files) => files.is_empty(),
+            None => self
+                .require_trust(
+                    protocol,
+                    &adapter.describe().product,
+                    expanded.as_deref(),
+                    vars,
+                    folder,
+                )
+                .is_ok(),
+        };
+        let resolved = dunce::canonicalize(folder).unwrap_or_else(|_| folder.to_owned());
+        Ok(serde_json::json!({ "trusted": trusted, "resolved": resolved, "foreign": foreign }))
+    }
+
     /// Records that the user trusts the folder an integrated session of the
     /// agent would run in, under the account whose configuration directory
     /// is given, where the agent's own trust question would.
@@ -8038,6 +8076,15 @@ pub(crate) mod tests {
             )
             .unwrap();
             check(&folder).unwrap();
+            let status = core
+                .integrated_trust_status(agent, &folder, account.as_deref().and_then(Path::to_str))
+                .unwrap();
+            assert_eq!(status["trusted"], true);
+            assert!(status["foreign"].is_null());
+            assert_eq!(
+                status["resolved"],
+                dunce::canonicalize(&folder).unwrap().to_str().unwrap()
+            );
             assert!(check(&other).is_err());
         }
     }

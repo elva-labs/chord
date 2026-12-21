@@ -42,6 +42,7 @@ export const noopCore = (): Core => {
     chime: nothing,
     spawn: nothing,
     integratedStart: nothing,
+    integratedTrustStatus: async ({ cwd, project }) => ({ trusted: false, resolved: cwd ?? project, foreign: null }),
     integratedTrust: nothing,
     signIn: nothing,
     signInCancel: nothing,

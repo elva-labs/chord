@@ -102,7 +102,8 @@
   import { bringsBack, heldNow, holdWords, listed, reopenEnds } from "$lib/sessionMoves.svelte";
   import { folderShown, folderToRead, startsIn } from "$lib/orchestratorFolder.svelte";
   import {
-    conductor,
+    asksForTrust,
+    trustPending,
     placeTextOf,
     startedFor,
     unheard,
@@ -2259,8 +2260,7 @@
   <!-- A call of its that another computer carries out waits on the user
        there, which says so in place of its note. -->
   {@const there = waitsThere(session.token)}
-  {@const ask = conductor.asking}
-  {@const trust = ask?.trust && (ask.request.caller === session.token || ask.trust.key === session.key)}
+  {@const trust = trustPending(session.key) || asksForTrust(session.token)}
   {@const line = there !== null
     ? `Waiting for you on ${there}`
     : folded
@@ -2383,7 +2383,7 @@
           <span class="note" data-testid="session-moved-note">{movedNote(moved)}</span>
         </span>
       {:else if trust}
-        <span class="second"><span class="note asking" data-testid="session-trust">Trust this folder?</span></span>
+        <span class="second"><span class="note asking" data-testid="session-trust">{trustPending(session.key) ? "Waiting for folder trust" : "Asks to trust a folder"}</span></span>
       {:else if step !== null || line !== null || marks.length > 0 || goalSaid !== null || reviewSaid !== null}
         <span class="second">
           {#if goalSaid !== null}
@@ -2449,7 +2449,7 @@
                   class:recent={dotAge(kid, now) === "recent"}
                   class:stale={dotAge(kid, now) === "stale"}
                   class:working={conducting(kid)}
-                  class:permission={kid.needs === "permission" || conductor.asking?.trust?.key === kid.key}
+                  class:permission={kid.needs === "permission" || trustPending(kid.key)}
                 ></span>{/each}
             </span>
           {:else if chatSaid !== null}
@@ -2461,7 +2461,7 @@
                   class:stale={dotAge(kid, now) === "stale"}
                   class:working={conducting(kid)}
                   class:unread={kid.unread}
-                  class:permission={kid.needs === "permission" || conductor.asking?.trust?.key === kid.key}
+                  class:permission={kid.needs === "permission" || trustPending(kid.key)}
                 ></span>{/each}
             </span>
           {:else if resumes !== null && !resumesSaid}
@@ -2699,7 +2699,7 @@
              rows apart. -->
         {@const role = placeTextOf(kid.key)?.short ?? null}
         {@const kidStays = holdWords(kid)}
-        {@const trust = conductor.asking?.trust?.key === kid.key}
+        {@const trust = trustPending(kid.key)}
         {@const does =
           run === null || runStep === null
             ? null
@@ -2731,7 +2731,7 @@
               class:stale={dotAge(kid, now) === "stale"}
               class:working={conducting(kid)}
               class:unread={kid.unread}
-              class:permission={kid.needs === "permission" || conductor.asking?.trust?.key === kid.key}
+              class:permission={kid.needs === "permission" || trustPending(kid.key)}
               title={kidStays === null ? stateWord(kid) : `${stateWord(kid)}, ${kidStays.line}`}
             ></span>
             <span class="fit">
@@ -2760,7 +2760,7 @@
               {/if}
             </span>
             {#if trust}
-              <span class="model asking" data-testid="started-trust">Trust folder?</span>
+              <span class="model asking" data-testid="started-trust">Waiting for trust</span>
             {:else if isAsking(kid)}
               <span class="model asking" data-testid="started-asking">asking</span>
             {:else if resumesWords(kid) !== null}

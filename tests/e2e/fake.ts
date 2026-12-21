@@ -1850,6 +1850,11 @@ export async function installFakeCore(
             unsaidForks.set(started.id, { project: options.project, id, ...forked, at: options.forked?.at ?? Date.now() });
           return started;
         },
+        integratedTrustStatus: async ({ cwd, project }: Parameters<FakeIntegrated["trust"]>[0]) => {
+          const resolved = cwd ?? project;
+          const foreign = integrated().everyStart.has(resolved) ? ["foreign"] : null;
+          return { resolved, foreign, trusted: !foreign && !integrated().untrusted.has(resolved) };
+        },
         integratedTrust: async (options: Parameters<FakeIntegrated["trust"]>[0]) =>
           integrated().trust(options),
         signIn: (options: Parameters<FakeIntegrated["signIn"]>[0]) => integrated().signIn(options),

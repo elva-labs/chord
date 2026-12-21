@@ -1004,8 +1004,11 @@ not used.
 
 When the harness does not yet trust the folder, Chord asks separately
 whether to trust it. The caller and the new session show the question on
-their rows. The card names the project, folder and harness and says how
-far [trust](integrated.md#trust) reaches. Trust records the answer with
+their rows, including while it waits behind another question. Before
+showing the card Chord checks again and continues without asking when
+the harness already trusts the folder. The card names the project, folder
+and harness, shows a different resolved path and names the login when
+there is a choice. It says how far [trust](integrated.md#trust) reaches. Trust records the answer with
 that harness on the project's machine and continues the same start.
 Don't trust or closing the new row stops it. The caller hears the outcome
 through `wait`. This also applies to a terminal start where the harness
