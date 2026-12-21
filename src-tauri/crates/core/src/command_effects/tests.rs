@@ -976,3 +976,34 @@ fn git_file_operations_and_stash() {
     check(&h, Posix, "git stash -u", Ask);
     check(&h, Posix, "git stash -m local", Allow);
 }
+
+#[test]
+fn cargo_globals_preserve_subcommand_effects() {
+    let (_dir, h) = fixture();
+    for prefix in [
+        "",
+        " +nightly",
+        " --locked",
+        " +stable --offline --color auto",
+    ] {
+        for op in ["publish", "owner", "yank"] {
+            let a = check(&h, Posix, &format!("cargo{prefix} {op}"), Ask);
+            assert!(a.effects.iter().any(|e| e.kind == Publish));
+        }
+        check(&h, Posix, &format!("cargo{prefix} fmt --check"), Allow);
+        check(&h, Posix, &format!("cargo{prefix} test sample"), Allow);
+    }
+    check(&h, Posix, "cargo fmt --bogus", Review);
+}
+#[test]
+fn head_and_recursive_listing() {
+    let (_dir, h) = fixture();
+    for line in ["head -n 10 file", "head -n5 file", "ls -R", "ls -laR pkg"] {
+        check(&h, Posix, line, Allow);
+    }
+    fs::write(h.cwd.join("pkg/.env"), "").unwrap();
+    check(&h, Posix, "ls -R", Allow);
+    check(&h, Posix, "ls -aR", Ask);
+    check(&h, Posix, "head -n 1 pkg/.env", Ask);
+    check(&h, Posix, "head -n 2 ../file", Ask);
+}

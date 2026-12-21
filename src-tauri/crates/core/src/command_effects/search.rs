@@ -129,6 +129,18 @@ impl Scan<'_> {
         }
     }
 
+    pub(super) fn list_tree(&mut self, s: &State, path: &str, hidden: bool) {
+        self.search_root(
+            s,
+            path,
+            &Search {
+                recursive: true,
+                hidden,
+                ..Search::default()
+            },
+        )
+    }
+
     fn search_root(&mut self, s: &State, path: &str, rules: &Search) {
         let root = self.path(s, Read, path);
         if !rules.recursive || !root.is_dir() || !self.roots.iter().any(|r| root.starts_with(r)) {

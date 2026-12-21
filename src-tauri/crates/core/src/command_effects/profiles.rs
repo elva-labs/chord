@@ -18,7 +18,8 @@ impl Scan<'_> {
             x => x,
         };
         let flags = match name {
-            "ls" => "laAh1dtSr",
+            "ls" => "laAh1dtSrR",
+            "head" => "qv",
             "grep" | "rg" | "ag" => return self.search(s, name, args),
             "cat" => "nbEsuvt",
             "mkdir" => "p",
@@ -137,6 +138,8 @@ impl Scan<'_> {
         };
         let mut paths = vec![];
         let mut options = true;
+        let mut list_recursive = false;
+        let mut list_hidden = false;
         let mut operands = args.iter();
         while let Some(arg) = operands.next() {
             if ps && options && name == "write" && arg.eq_ignore_ascii_case("-value") {
@@ -171,7 +174,26 @@ impl Scan<'_> {
             {
                 continue;
             }
+            if options
+                && name == "head"
+                && (arg.starts_with("-n") || arg == "--lines" || arg.starts_with("--lines="))
+            {
+                let count = match arg.as_str() {
+                    "-n" | "--lines" => operands.next().map(String::as_str),
+                    _ => arg
+                        .strip_prefix("-n")
+                        .or_else(|| arg.strip_prefix("--lines=")),
+                };
+                if count.is_none_or(|value| value.parse::<i64>().is_err()) {
+                    self.unknown("head line count")
+                }
+                continue;
+            }
             if options && arg.starts_with('-') && arg != "-" {
+                if name == "ls" {
+                    list_recursive |= arg.contains('R');
+                    list_hidden |= arg.contains(['a', 'A'])
+                }
                 if !arg[1..].chars().all(|c| flags.contains(c)) {
                     self.unknown(arg)
                 }
@@ -221,6 +243,10 @@ impl Scan<'_> {
                     self.opaque("missing operand")
                 }
                 for p in paths {
+                    if list_recursive {
+                        self.list_tree(s, p, list_hidden);
+                        continue;
+                    }
                     let target = self.path(s, k, p);
                     if k == Delete && (target.is_dir() || p.contains('*')) {
                         self.effect(Bulk)
@@ -232,11 +258,38 @@ impl Scan<'_> {
     fn build(&mut self, s: &State, name: &str, args: &[String], d: usize) {
         let mut child = s.clone();
         let mut it = args.iter();
+        let mut operation = "";
         if name == "cargo" {
-            match it.next().map(String::as_str) {
-                Some("publish") => self.effect(Publish),
-                Some("fetch" | "install" | "login") => self.effect(Network),
-                Some("test" | "build" | "check" | "clippy" | "fmt" | "bench" | "run") => {}
+            if it.as_slice().first().is_some_and(|x| x.starts_with('+')) {
+                it.next();
+            }
+            while let Some(x) = it.next() {
+                match x.as_str() {
+                    "--locked" | "--frozen" | "--offline" | "--verbose" | "-v" | "-vv" | "-q"
+                    | "--quiet" => {}
+                    "--color" => {
+                        if it.next().is_none_or(|value| {
+                            !matches!(value.as_str(), "always" | "never" | "auto")
+                        }) {
+                            self.unknown(x)
+                        }
+                    }
+                    "--config" | "-Z" | "-C" => {
+                        self.opaque("cargo execution override");
+                        it.next();
+                    }
+                    _ if x.starts_with("--color=") => {}
+                    _ if x.starts_with('-') => self.unknown(x),
+                    _ => {
+                        operation = x;
+                        break;
+                    }
+                }
+            }
+            match operation {
+                "publish" | "yank" | "owner" => self.effect(Publish),
+                "fetch" | "install" | "login" => self.effect(Network),
+                "test" | "build" | "check" | "clippy" | "fmt" | "bench" | "run" => {}
                 _ => self.unknown("cargo subcommand"),
             }
         }
@@ -244,14 +297,15 @@ impl Scan<'_> {
         let mut goals = vec![];
         while let Some(x) = it.next() {
             match (name, x.as_str()) {
+                ("cargo", "--check") if operation == "fmt" => {}
                 ("cargo", "--") => forwarded = true,
-                ("cargo", "-D" | "-W" | "-A") if forwarded && args[0] == "clippy" => {
+                ("cargo", "-D" | "-W" | "-A") if forwarded && operation == "clippy" => {
                     if it.next().is_none_or(|v| v.starts_with('-')) {
                         self.unknown("missing lint")
                     }
                 }
                 ("cargo", _)
-                    if args[0] == "test" && !x.starts_with('-') && !x.contains(['/', '\\']) => {}
+                    if operation == "test" && !x.starts_with('-') && !x.contains(['/', '\\']) => {}
                 (
                     "cargo",
                     "--lib"
