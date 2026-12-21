@@ -361,3 +361,23 @@ fn workspace_selection() {
     let a = check(&h, Posix, "npm -w core test", Ask);
     assert!(a.effects.iter().any(|e| e.kind == Network));
 }
+
+#[test]
+fn git_builtin_precedence() {
+    let (_dir, h) = fixture();
+    git2::Repository::init(&h.cwd).unwrap();
+    for name in ["checkout", "restore", "stash", "tag", "update-ref"] {
+        check(
+            &h,
+            Posix,
+            &format!("git -c alias.{name}=status {name} -- ."),
+            Review,
+        );
+        check(
+            &h,
+            Posix,
+            &format!("git -c alias.my-{name}=status my-{name} -- ."),
+            Allow,
+        );
+    }
+}

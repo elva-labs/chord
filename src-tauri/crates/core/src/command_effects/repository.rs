@@ -110,6 +110,15 @@ impl Scan<'_> {
             op,
             "commit" | "add" | "push" | "status" | "diff" | "log" | "show" | "ls-files"
         ) {
+            // git --list-cmds=builtins (Git 2.56.1). Built-ins win even
+            // when the effect profile does not model their options.
+            if include_str!("git-builtins.txt")
+                .lines()
+                .any(|name| name == op)
+            {
+                self.unknown(op);
+                return;
+            }
             if let Some(alias) = alias {
                 if let Some(line) = alias.strip_prefix('!') {
                     child.cwd = root.into();
