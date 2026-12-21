@@ -305,28 +305,8 @@ impl Scan<'_> {
                     self.opaque("unknown rustup toolchain");
                     continue;
                 };
-                if let Some(value) = toolchain.get("path") {
-                    let Some(path) = value.as_str() else {
-                        self.opaque("invalid rustup path");
-                        continue;
-                    };
-                    if !Path::new(path).is_absolute() && self.host.platform != Platform::Windows {
-                        self.opaque("relative rustup path");
-                    }
-                    let root = self.path(s, Execute, path);
-                    let bin = if self.host.platform == Platform::Windows {
-                        "bin/cargo.exe"
-                    } else {
-                        "bin/cargo"
-                    };
-                    let cargo = self.path(s, Execute, Path::new(path).join(bin));
-                    if !self
-                        .roots
-                        .iter()
-                        .any(|r| root.starts_with(r) && cargo.starts_with(r))
-                    {
-                        self.opaque("external rustup toolchain");
-                    }
+                if toolchain.contains_key("path") {
+                    self.opaque("explicit rustup toolchain path");
                 }
             }
         }
@@ -342,8 +322,17 @@ impl Scan<'_> {
         if name == "cargo" {
             self.path(s, Execute, ".");
             self.cargo_settings(s);
-            if it.as_slice().first().is_some_and(|x| x.starts_with('+')) {
+            let selector = it.as_slice().first().and_then(|x| x.strip_prefix('+'));
+            if selector.is_some() {
                 it.next();
+            }
+            for value in selector
+                .into_iter()
+                .chain(s.env.get("RUSTUP_TOOLCHAIN").map(String::as_str))
+            {
+                if matches!(value, "" | "." | "..") || value.contains(['/', '\\', ':']) {
+                    self.opaque("explicit rustup toolchain path");
+                }
             }
             while let Some(x) = it.next() {
                 match x.as_str() {
@@ -502,6 +491,31 @@ impl Scan<'_> {
             {
                 self.opaque("inherited make configuration");
             }
+            // Make can regenerate its input before selecting any goal.
+            let Ok(entries) = fs::read_dir(&child.cwd) else {
+                self.opaque("cannot inspect makefile siblings");
+                return;
+            };
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    self.opaque("cannot inspect makefile sibling");
+                    return;
+                };
+                if !self.spend(d) {
+                    return;
+                }
+                let file = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if matches!(file.as_str(), "rcs" | "sccs")
+                    || ["makefile", "gnumakefile"].iter().any(|stem| {
+                        file.starts_with(&format!("{stem}."))
+                            || file == format!("{stem},v")
+                            || file == format!("s.{stem}")
+                    })
+                {
+                    self.opaque("possible implicit makefile remake");
+                    return;
+                }
+            }
             let Some(body) = ["GNUmakefile", "makefile", "Makefile"]
                 .iter()
                 .find_map(|p| self.body(&child.cwd.join(p)))
@@ -547,6 +561,17 @@ impl Scan<'_> {
                     return;
                 };
                 let goal = goal.trim();
+                let makefile = |target: &str| {
+                    Path::new(target).file_name().is_some_and(|f| {
+                        f.to_string_lossy().eq_ignore_ascii_case("Makefile")
+                            || f.to_string_lossy().eq_ignore_ascii_case("GNUmakefile")
+                    })
+                };
+                if makefile(goal) || goal == ".PHONY" && deps.split_ascii_whitespace().any(makefile)
+                {
+                    self.opaque("explicit makefile remake");
+                    return;
+                }
                 if goal == ".PHONY" && deps.split_ascii_whitespace().all(literal) {
                     active = false;
                     continue;

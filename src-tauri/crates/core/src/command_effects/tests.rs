@@ -1817,11 +1817,7 @@ fn cargo_inspects_ancestor_toolchain_and_execution_config() {
                 "cargo build",
                 "cargo add --offline serde",
             ] {
-                if dir == root {
-                    check(&h, Posix, line, Allow);
-                } else {
-                    assert!(!requires_approval(&h, line).ambiguous.is_empty());
-                }
+                assert!(!requires_approval(&h, line).ambiguous.is_empty());
             }
         }
         fs::remove_file(file).unwrap();
@@ -1995,4 +1991,71 @@ fn standard_lfs_filters_and_fetch_have_the_same_download_policy() {
             .is_empty());
         local.remove(key).unwrap();
     }
+}
+
+#[test]
+fn rustup_path_selectors_are_opaque() {
+    let (_dir, mut h) = fixture();
+    let file = h.cwd.join("rust-toolchain.toml");
+    h.cwd.push("pkg");
+    check(&h, Posix, "cargo +stable test", Allow);
+    for value in [
+        "/tmp/toolchain",
+        "../relative",
+        "./tc",
+        r"\tools\tc",
+        r"C:tc",
+        r"C:\tc",
+    ] {
+        requires_approval(&h, &format!("cargo '+{value}' --version"));
+        requires_approval(&h, &format!("RUSTUP_TOOLCHAIN='{value}' cargo build"));
+        h.environment
+            .insert("RUSTUP_TOOLCHAIN".into(), value.into());
+        requires_approval(&h, "cargo test");
+        h.environment.remove("RUSTUP_TOOLCHAIN");
+        fs::write(&file, format!("[toolchain]\npath = '{value}'")).unwrap();
+        requires_approval(&h, "cargo --version");
+        fs::remove_file(&file).unwrap();
+    }
+}
+
+#[test]
+fn makefile_remaking_precedes_goal_selection() {
+    let (_dir, mut h) = fixture();
+    h.platform = Platform::Bsd;
+    let file = h.cwd.join("Makefile");
+    for rule in [
+        ".PHONY: Makefile\nMakefile:",
+        "makefile:",
+        "GNUmakefile:",
+        "Makefile::",
+        "%:",
+        "include other.mk",
+    ] {
+        fs::write(&file, format!("{rule}\n\ttouch PWN\na:\n\techo ok\n")).unwrap();
+        for line in ["make", "make a"] {
+            requires_approval(&h, line);
+        }
+    }
+    fs::write(&file, "test:\n\techo ok\n").unwrap();
+    for sibling in [
+        "Makefile.sh",
+        "Makefile.c",
+        "Makefile,v",
+        "s.Makefile",
+        "GNUmakefile.sh",
+        "makefile.sh",
+    ] {
+        let path = h.cwd.join(sibling);
+        fs::write(&path, "").unwrap();
+        requires_approval(&h, "make test");
+        fs::remove_file(path).unwrap();
+    }
+    for name in ["RCS", "SCCS"] {
+        let path = h.cwd.join(name);
+        fs::create_dir(&path).unwrap();
+        requires_approval(&h, "make test");
+        fs::remove_dir(path).unwrap();
+    }
+    check(&h, Posix, "make test", Allow);
 }
