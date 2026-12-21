@@ -146,6 +146,8 @@ export interface HarnessDescriptor {
   dirVar: string;
   /** Its configuration directory under the home when that variable is not set. */
   defaultDir: string;
+  /** How far trust in a folder reaches, when the harness describes it. */
+  trustScope?: string;
   setup: { command: string | null; link: string; oldest: [number, number, number] | null };
   signIn: {
     terminal: string;

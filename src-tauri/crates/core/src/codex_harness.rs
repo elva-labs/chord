@@ -124,6 +124,7 @@ pub const CODEX_HARNESS: Description = Description {
         base: Cow::Borrowed("config.toml"),
     },
     agent_alias: true,
+    trust_scope: Some("Trust in a repository root also applies to its folders and linked worktrees without their own record."),
     goal_check: Cow::Borrowed("{product} checks its own work"),
     goal_met_checked: false,
     reads_only: crate::adapter::ReadsOnlyHold::Sandbox,

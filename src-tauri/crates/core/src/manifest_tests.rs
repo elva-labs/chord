@@ -254,6 +254,7 @@ fn a_full_manifest_describes_every_part_it_fills_in() {
     let described = manifest.describe();
     assert_eq!(described.id, "kestrel");
     assert_eq!(described.product, "Kestrel Code");
+    assert!(described.trust_scope.is_none());
     assert_eq!(described.setup.oldest, Some((0, 9, 0)));
     let one_word = if cfg!(windows) {
         "kestrel login \"--device code\""

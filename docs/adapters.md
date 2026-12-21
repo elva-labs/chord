@@ -121,6 +121,7 @@ the window decides by it and never by a harness's id. It holds:
   has no plan limits. Words may name `{product}` and `{binary}`. What a
   description leaves out is filled in, as the setup command from the
   binary;
+- how far trust in a folder reaches, when the harness says so;
 - its [capabilities](#what-a-harness-can-do);
 - its models, in menu order with their capability tiers, its fixed effort
   choices from least to most, whether a conversation's model list includes

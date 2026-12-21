@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
-  import { harnessLabel, harnessName, installed } from "$lib/harness.svelte";
+  import { harnessDescriptor, harnessLabel, harnessName, installed } from "$lib/harness.svelte";
   import { agentByKey, allAgents, READS_ONLY_ABOUT } from "$lib/agents.svelte";
   import {
     accountWords,
@@ -164,16 +164,13 @@
   {#snippet fact()}
     {#if ask.trust}
       {@const trust = ask.trust}
+      {@const scope = harnessDescriptor(trust.agent)?.trustScope}
       Trust <Plain text={trust.folder} /> in <Plain text={harnessLabel(trust.agent)} />{#if trust.account !== null} under <Plain text={trust.account} />{/if}?
       {#if trust.resolved !== trust.folder}This resolves to <Plain text={trust.resolved} />.{/if}
       {#if trust.foreign !== null}
         Every chat reads these files Chord did not write. <Plain text={trust.foreign.join(", ")} />. This lets only this start through.
-      {:else if trust.agent === "claude-code"}
-        This includes folders inside it.
-      {:else if trust.agent === "codex"}
-        Trust in a repository root also applies to its folders and linked worktrees without their own record.
-      {:else if trust.agent === "antigravity"}
-        Trust in a project also applies to its worktrees.
+      {:else if scope}
+        <Plain text={scope} />
       {/if}
     {:else if ask.round !== null}{#if saysWhere || ask.worktree || ask.named !== null}{@render where()}{" "}{/if}<span
         data-testid="conduct-round"><Plain text={roundQuestion(ask.round)} /></span

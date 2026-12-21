@@ -196,6 +196,7 @@ test.describe("the conductor", () => {
     const card = page.getByTestId("conduct-ask");
     await expect(card).toContainText(OTHER);
     await expect(card).toContainText("Claude Code");
+    await expect(card).toContainText("This includes folders inside it.");
     await expect(card.getByTestId("conduct-no")).toContainText("Don't trust");
     await expect(page.getByTestId("session-trust")).toBeVisible();
     await expect(page.getByTestId("started-session").getByTestId("started-trust")).toBeVisible();

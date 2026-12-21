@@ -10845,6 +10845,7 @@ pub(crate) mod tests {
         judge_models: std::borrow::Cow::Borrowed(&[]),
         profiles: crate::adapter::ProfileWords::NONE,
         agent_alias: false,
+        trust_scope: None,
         goal_check: Cow::Borrowed(""),
         goal_met_checked: false,
         reads_only: crate::adapter::ReadsOnlyHold::Edits,

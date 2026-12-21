@@ -135,6 +135,7 @@ pub const CLAUDE_CODE_HARNESS: Description = Description {
     judge_models: Cow::Borrowed(&[Cow::Borrowed("haiku")]),
     profiles: ProfileWords::NONE,
     agent_alias: true,
+    trust_scope: Some("This includes folders inside it."),
     goal_check: Cow::Borrowed("{product} checks at each stop"),
     goal_met_checked: true,
     reads_only: crate::adapter::ReadsOnlyHold::Edits,
