@@ -69,6 +69,99 @@ impl Scan<'_> {
         }
         Ok(config)
     }
+    // Git filters run from the worktree root. A relative PATH or a
+    // package manager's injected bin directories defeat host lookup.
+    fn verified_lfs(&mut self, s: &State, root: &Path) -> bool {
+        if s.package_script
+            || self
+                .host
+                .identities
+                .get("git-lfs")
+                .is_none_or(String::is_empty)
+        {
+            return false;
+        }
+        let Some(path) = s.env.get("PATH") else {
+            return false;
+        };
+        let windows = self.host.platform == Platform::Windows;
+        if windows
+            && ["git-lfs", "git-lfs.exe", "git-lfs.cmd", "git-lfs.bat"]
+                .iter()
+                .any(|name| !matches!(root.join(name).try_exists(), Ok(false)))
+        {
+            return false;
+        }
+        for entry in path.split(if windows || cfg!(windows) { ';' } else { ':' }) {
+            let dir = Path::new(entry);
+            if !self.spend(0) || !dir.is_absolute() {
+                return false;
+            }
+            let candidate = dir.join(if windows { "git-lfs.exe" } else { "git-lfs" });
+            let meta = fs::metadata(&candidate);
+            self.hash.update(format!(
+                "{candidate:?} {:?}",
+                meta.as_ref().map(|m| m.modified())
+            ));
+            let meta = match meta {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && !candidate.is_symlink() => {
+                    continue
+                }
+                Ok(m) if m.is_file() => m,
+                _ => return false,
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if meta.permissions().mode() & 0o111 == 0 {
+                    return false;
+                }
+            }
+            let Ok(resolved) = dunce::canonicalize(&candidate) else {
+                return false;
+            };
+            let Ok(parent) = dunce::canonicalize(dir) else {
+                return false;
+            };
+            self.hash
+                .update(format!("{parent:?} {resolved:?} {:?}", meta.len()));
+            return self
+                .roots
+                .iter()
+                .map(PathBuf::as_path)
+                .chain(std::iter::once(root))
+                .all(|r| {
+                    !candidate.starts_with(r) && !parent.starts_with(r) && !resolved.starts_with(r)
+                });
+        }
+        false
+    }
+
+    fn git_input(&mut self, s: &State, repo: &Repository, root: &Path, name: &str) -> bool {
+        let path = root.join(name);
+        let present = match fs::symlink_metadata(&path) {
+            Ok(_) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(_) => return true,
+        };
+        let indexed = repo.index().map_or(true, |index| {
+            index
+                .iter()
+                .any(|entry| entry.path.eq_ignore_ascii_case(name.as_bytes()))
+        });
+        let committed = match repo.head() {
+            Err(e) if e.code() == git2::ErrorCode::UnbornBranch => false,
+            Ok(head) => head
+                .peel_to_tree()
+                .map_or(true, |tree| tree.get_name(name).is_some()),
+            Err(_) => true,
+        };
+        if present || indexed || committed {
+            self.path(s, Read, &path);
+            return true;
+        }
+        false
+    }
     pub(super) fn git(&mut self, s: &State, args: &[String], d: usize) {
         let mut child = s.clone();
         if s.env.iter().any(|(k, v)| {
@@ -202,6 +295,17 @@ impl Scan<'_> {
         let mut download = false;
         let mut custom_lfs = false;
         let fetch = op == "fetch" && rest.is_empty();
+        let mut custom_transport = s.env.keys().any(|key| {
+            matches!(
+                key.to_ascii_uppercase().as_str(),
+                "SSH_ASKPASS"
+                    | "SSH_ASKPASS_REQUIRE"
+                    | "GIT_ASKPASS"
+                    | "GIT_SSH"
+                    | "GIT_SSH_COMMAND"
+                    | "GIT_SSH_VARIANT"
+            )
+        });
         if entries
             .for_each(|e| {
                 self.hash.update(e.name_bytes());
@@ -213,18 +317,24 @@ impl Scan<'_> {
                     self.opaque("environment-dependent Git include")
                 }
                 custom_lfs |= key.starts_with("lfs.") || key.ends_with(".lfsurl");
-                if fetch
-                    && (key.starts_with("url.")
+                custom_transport |=
+                    matches!(key, "core.askpass" | "core.sshcommand" | "ssh.variant")
+                        || key.starts_with("url.")
                         || key.starts_with("credential.")
                         || key.starts_with("remote.")
                             && (key.ends_with(".vcs")
                                 || key.ends_with(".uploadpack")
+                                || key.ends_with(".lfsurl")
                                 || key.ends_with(".url")
                                     && !e.value().is_ok_and(|url| {
                                         url.starts_with("https://") || url.starts_with("ssh://")
-                                    })))
+                                    }));
+                if fetch
+                    && (key.starts_with("gc.")
+                        || key.starts_with("maintenance.")
+                        || key == "fetch.recursesubmodules")
                 {
-                    self.opaque("unmodeled Git fetch transport");
+                    self.opaque("Git fetch maintenance or submodules");
                 }
                 let filter = key.starts_with("filter.")
                     && (key.ends_with(".clean")
@@ -283,8 +393,25 @@ impl Scan<'_> {
         {
             self.opaque("incomplete git configuration")
         }
+        if (fetch || download) && custom_transport {
+            self.opaque("unmodeled Git transport");
+        }
+        if fetch
+            && (self.git_input(&child, &repo, root, ".gitmodules")
+                || [repo.path(), repo.commondir()].iter().any(|dir| {
+                    match fs::symlink_metadata(dir.join("modules")) {
+                        Ok(_) => true,
+                        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+                    }
+                }))
+        {
+            self.opaque("Git fetch with submodules");
+        }
         if lfs {
-            if custom_lfs || self.body(&root.join(".lfsconfig")).is_some() {
+            if !self.verified_lfs(&child, root) {
+                self.opaque("unverified git-lfs lookup");
+            }
+            if self.git_input(&child, &repo, root, ".lfsconfig") || custom_lfs {
                 self.opaque("custom Git LFS configuration");
             }
             if download {
@@ -636,7 +763,7 @@ impl Scan<'_> {
                 "post-index-change",
                 "reference-transaction",
             ],
-            "fetch" => &["reference-transaction"],
+            "fetch" => &["reference-transaction", "pre-auto-gc"],
             "branch" if branch_write => &["reference-transaction"],
             "stash" if stash => &["post-index-change", "reference-transaction"],
             "add" | "status" | "rm" | "mv" | "restore" => &["post-index-change"],

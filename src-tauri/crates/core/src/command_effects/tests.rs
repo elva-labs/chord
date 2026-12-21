@@ -525,9 +525,29 @@ fn linked_worktree_metadata_is_local_only_for_git() {
     let a = analyze(&h, Input::File(Read, &repo.path().join("index")));
     assert_eq!(a.decide(Mode::Auto, false, true, None).verdict, Ask);
 }
+fn fixture_lfs(h: &mut Host) {
+    let bin = h.cwd.parent().unwrap().join("tools");
+    fs::create_dir(&bin).unwrap();
+    let exe = bin.join(if h.platform == Platform::Windows {
+        "git-lfs.exe"
+    } else {
+        "git-lfs"
+    });
+    fs::write(&exe, "#!/bin/sh\nexit 0\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    h.identities.insert("git-lfs".into(), "fixture-v1".into());
+    h.environment
+        .insert("PATH".into(), bin.display().to_string());
+}
+
 #[test]
 fn git_configuration_only_when_used() {
     let (_dir, mut h) = fixture();
+    fixture_lfs(&mut h);
     let repo = git2::Repository::init(&h.cwd).unwrap();
     let mut cfg = git2::Config::open(&repo.path().join("config")).unwrap();
     for (key, value) in [
@@ -1900,7 +1920,8 @@ fn package_manager_settings_above_script_root() {
 
 #[test]
 fn standard_lfs_filters_and_fetch_have_the_same_download_policy() {
-    let (_dir, h) = fixture();
+    let (_dir, mut h) = fixture();
+    fixture_lfs(&mut h);
     let repo = git2::Repository::init(&h.cwd).unwrap();
     let global = Path::new(&h.environment["GIT_CONFIG_GLOBAL"]);
     let mut cfg = git2::Config::open(global).unwrap();
@@ -2058,4 +2079,133 @@ fn makefile_remaking_precedes_goal_selection() {
         fs::remove_dir(path).unwrap();
     }
     check(&h, Posix, "make test", Allow);
+}
+
+fn lfs_repo(h: &mut Host) -> git2::Repository {
+    fixture_lfs(h);
+    let repo = git2::Repository::init(&h.cwd).unwrap();
+    let mut cfg = git2::Config::open(&repo.path().join("config")).unwrap();
+    cfg.set_str("filter.lfs.process", "git-lfs filter-process")
+        .unwrap();
+    repo
+}
+
+#[test]
+fn lfs_requires_verified_external_path() {
+    let (_dir, mut h) = fixture();
+    let _repo = lfs_repo(&mut h);
+    let safe = h.environment["PATH"].clone();
+    let bin = h.cwd.join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::copy(Path::new(&safe).join("git-lfs"), bin.join("git-lfs")).unwrap();
+    for line in ["git add -A", "git status", "git diff"] {
+        h.environment.insert("PATH".into(), safe.clone());
+        check(&h, Posix, line, Allow);
+        requires_approval(&h, &format!("PATH='{}:{safe}' {line}", bin.display()));
+        for prefix in [".", "", "bin", "./bin", bin.to_str().unwrap()] {
+            h.environment
+                .insert("PATH".into(), format!("{prefix}:{safe}"));
+            requires_approval(&h, line);
+        }
+    }
+    #[cfg(unix)]
+    {
+        let link = h.cwd.parent().unwrap().join("link");
+        std::os::unix::fs::symlink(&bin, &link).unwrap();
+        h.environment
+            .insert("PATH".into(), link.display().to_string());
+        requires_approval(&h, "git status");
+    }
+    h.environment.remove("PATH");
+    requires_approval(&h, "git status");
+    h.environment.insert("PATH".into(), safe);
+    h.identities.remove("git-lfs");
+    requires_approval(&h, "git status");
+}
+
+#[test]
+fn lfs_and_fetch_transport_overrides_require_approval() {
+    let (_dir, mut h) = fixture();
+    let repo = lfs_repo(&mut h);
+    let mut cfg = git2::Config::open(&repo.path().join("config")).unwrap();
+    for key in [
+        "credential.helper",
+        "core.askPass",
+        "core.sshCommand",
+        "url.other.insteadOf",
+        "remote.origin.url",
+        "remote.origin.lfsurl",
+    ] {
+        cfg.set_str(key, "custom").unwrap();
+        for line in ["git fetch", "git switch -c topic"] {
+            requires_approval(&h, line);
+        }
+        cfg.remove(key).unwrap();
+    }
+    for key in [
+        "GIT_ASKPASS",
+        "SSH_ASKPASS",
+        "GIT_SSH",
+        "GIT_SSH_COMMAND",
+        "GIT_SSH_VARIANT",
+    ] {
+        h.environment.insert(key.into(), "helper".into());
+        for line in ["git fetch", "git switch -c topic"] {
+            requires_approval(&h, line);
+        }
+        h.environment.remove(key);
+    }
+    cfg.set_str("lfs.url", "https://other.invalid").unwrap();
+    requires_approval(&h, "git stash");
+}
+
+#[test]
+fn lfs_configuration_in_worktree_index_or_head_is_read() {
+    let (_dir, mut h) = fixture();
+    let repo = lfs_repo(&mut h);
+    let path = h.cwd.join(".lfsconfig");
+    let verify = || {
+        let a = requires_approval(&h, "git stash");
+        assert!(a
+            .effects
+            .iter()
+            .any(|e| e.kind == Read && e.target.as_ref().is_some_and(|p| p.resolved == path)));
+    };
+    fs::write(&path, "[lfs]\nurl = https://other.invalid").unwrap();
+    verify();
+    let mut index = repo.index().unwrap();
+    index.add_path(Path::new(".lfsconfig")).unwrap();
+    index.write().unwrap();
+    fs::remove_file(&path).unwrap();
+    verify();
+    let sig = git2::Signature::now("Fixture", "test@example.org").unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    repo.commit(Some("HEAD"), &sig, &sig, "base", &tree, &[])
+        .unwrap();
+    index.clear().unwrap();
+    index.write().unwrap();
+    verify();
+}
+
+#[test]
+fn fetch_checks_maintenance_hooks_and_submodules() {
+    let (_dir, h) = fixture();
+    let repo = git2::Repository::init(&h.cwd).unwrap();
+    let mut cfg = git2::Config::open(&repo.path().join("config")).unwrap();
+    for key in ["gc.auto", "maintenance.auto", "fetch.recurseSubmodules"] {
+        cfg.set_str(key, "1").unwrap();
+        requires_approval(&h, "git fetch");
+        cfg.remove(key).unwrap();
+    }
+    let hook = repo.path().join("hooks/pre-auto-gc");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\ncat ../outside\n").unwrap();
+    requires_approval(&h, "git fetch");
+    fs::remove_file(hook).unwrap();
+    let modules = h.cwd.join(".gitmodules");
+    fs::write(&modules, "").unwrap();
+    requires_approval(&h, "git fetch");
+    fs::remove_file(modules).unwrap();
+    fs::create_dir(repo.path().join("modules")).unwrap();
+    requires_approval(&h, "git fetch");
 }
