@@ -12,6 +12,7 @@
   const machines=$derived(following.list?.machines ?? []);
   const labels={question:"Asks a question", permission:"Waits for a permission", finished:"Finishes a turn"};
   const enabled=$derived(state.data?.choices.on);
+  const noFcm=$derived(state.system.problem==="noFcm");
   const missing=$derived(!state.system.services);
   const old=$derived(state.data===null || state.system.problem==="older");
   const unsupported=$derived(state.data?.unsupported || state.system.problem==="unsupported");
@@ -21,7 +22,7 @@
   }
   onMount(()=>{
     store.refresh();
-    void store.load();
+    if (!noFcm) void store.load();
     window.addEventListener("chord-notifications",store.refresh);
     return ()=>window.removeEventListener("chord-notifications",store.refresh);
   });
@@ -39,10 +40,13 @@
   <PushedBar title="Notifications"/>
   {#if state.error}
     <p role="alert">Could not load notifications. <button onclick={()=>store.load()}>Try again</button></p>
-  {:else if missing || old || unsupported || state.data && !enabled}
+  {:else if noFcm || missing || old || unsupported || state.data && !enabled}
     <div class="explain" data-testid="notification-explanation">
       <div class="mark"><BladeMark/><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M5 10a7 7 0 0 1 14 0v4l2 3H3l2-3zM10 20q2 3 4 0"/></svg></div>
-      {#if missing}
+      {#if noFcm}
+        <h1>This build of Chord cannot receive notifications</h1>
+        <p>You can follow sessions while Chord is open.</p>
+      {:else if missing}
         <h1>Google Play services missing</h1>
         <p>Notifications need Google Play services; sessions update while Chord is open.</p>
       {:else if old}
@@ -56,7 +60,7 @@
         <p>Get questions, permissions and finished turns on this phone. Your lock screen shows only “A session needs you”. You can choose machines and projects next.</p>
       {/if}
     </div>
-    {#if !missing}
+    {#if !noFcm && !missing}
       <footer>
         {#if old || unsupported}<button class="primary" onclick={retry}>Try again</button>
         {:else}

@@ -206,7 +206,7 @@ internal class Notices(private val app: Context) {
 
     fun state(): String {
         channels.keys.forEach { channel(it) }
-        return JSONObject().put("problem", if (PushAddress.available) Notifications.problem else "unsupported").put("services", services()).put("enabled", eligible())
+        return JSONObject().put("problem", if (PushAddress.available) Notifications.problem else "noFcm").put("services", services()).put("enabled", eligible())
             .put("blocked", org.json.JSONArray(blockedChannels { manager.getNotificationChannel(it)?.importance }))
             .toString()
     }

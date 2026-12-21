@@ -159,6 +159,13 @@ test("turning off and opting in again preserves choices", async ({ page }) => {
   await expect(page.getByRole("switch", { name: "Permissions" })).not.toBeChecked();
 });
 
+test("a build without Firebase explains the limitation without offering a retry", async ({ page }) => {
+  await settings(page, true, { system: { ...system, problem: "noFcm" } });
+  await expect(page.getByRole("heading", { name: "This build of Chord cannot receive notifications" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
+  await expect(page.getByTestId("notification-enable")).toHaveCount(0);
+});
+
 for (const problem of ["unsupported", "older"] as const) {
   test(`registration reports ${problem} without asking for permission`, async ({ page }) => {
     await settings(page, false, { system: { ...system, enabled: false, problem } });

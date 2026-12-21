@@ -8,7 +8,7 @@ export type Choices = { on: boolean; machines: string[]; projects: Record<string
 >;
 export type Project = { host: string; name: string; ids: string[] };
 export type Preferences = { unsupported?: boolean; choices: Choices; projects: Project[] };
-export type System = { problem?: "" | "older" | "unsupported"; services: boolean; enabled: boolean; blocked: Kind[] };
+export type System = { problem?: "" | "older" | "unsupported" | "noFcm"; services: boolean; enabled: boolean; blocked: Kind[] };
 export type Destination = {
   machine: string;
   token: string;
