@@ -255,9 +255,8 @@ pub struct OwnTools {
     pub missing: &'static str,
     /// What a session started without them is told, once.
     pub without: &'static str,
-    /// Why a session is not started in a team's run: the agent's hooks,
-    /// which keep the run's holds, leave a conversation to its driver.
-    pub in_run: &'static str,
+    /// Checks the command hook installed alongside the agent's own tools.
+    pub run_hook: crate::integrated::RunHook,
     /// Whether a permission request's tool call, of a session that runs
     /// in the resolved folder given under the core's home given, is for
     /// one of Chord's tools that runs unasked, by the rule the agent's
@@ -394,8 +393,8 @@ impl Protocol for Acp {
         self.profile.own_tools.map(|tools| tools.missing)
     }
 
-    fn keeps_no_runs(&self) -> Option<&'static str> {
-        self.profile.own_tools.map(|tools| tools.in_run)
+    fn run_hook(&self) -> Option<crate::integrated::RunHook> {
+        self.profile.own_tools.map(|tools| tools.run_hook)
     }
 }
 
@@ -714,10 +713,12 @@ impl AcpDriver {
             profile,
             project: dunce::canonicalize(launch.project)
                 .unwrap_or_else(|_| launch.project.to_path_buf()),
-            instructions: launch
-                .instructions
-                .filter(|text| !text.trim().is_empty())
-                .map(str::to_string),
+            instructions: if own_tools {
+                launch.instructions_with_gate()
+            } else {
+                launch.instructions.map(str::to_owned)
+            }
+            .filter(|text| !text.trim().is_empty()),
             approving: launch
                 .home
                 .filter(|_| own_tools && given_tools)
@@ -1636,6 +1637,10 @@ impl AcpDriver {
     /// work over while the agent is in a mode in which it runs commands
     /// without asking, so a push may go past the hold.
     fn tell_unheld(&mut self, out: &mut Reading) {
+        // Agents with a required command hook check unasked calls too.
+        if self.profile.own_tools.is_some() {
+            return;
+        }
         let registry = self.registry.current();
         let unasked = self
             .config

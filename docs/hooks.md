@@ -80,8 +80,9 @@ of the model, whose first of a turn is the prompt; and one at a turn's
 end, which says whether an error ended it and, where the daemon is on the
 machine, asks a team's gate whether to hold the stop. Where the daemon is
 on the machine, two more run before a tool: one approves the calls of
-Chord's tools that run without asking, and one asks before a push a team's
-gate holds. Subagent hooks, which carry a `rootConversationId` different
+Chord's tools that run without asking, and one denies a held push or
+pull request with the gate's reason. The command check also runs in
+Antigravity CLI conversations. Subagent hooks, which carry a `rootConversationId` different
 from their own `conversationId`, are left aside: a subagent's start does
 not record its id or take the workflow's instructions, its model calls and
 stop do not count against the root conversation's row, and its stop is not

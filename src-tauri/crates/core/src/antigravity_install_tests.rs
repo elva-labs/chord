@@ -395,7 +395,7 @@ const TOKEN: &str = "0b4c2a5e-77d1-4e39-9a51-6f3f0e2c1d10";
 
 #[cfg(unix)]
 #[test]
-fn each_command_does_nothing_outside_a_terminal_session_chord_started() {
+fn only_the_hold_runs_in_a_chord_conversation_and_nothing_runs_outside_chord() {
     let home = Scratch::new("agy-commands-gate");
     with_daemon(&home);
     let log = activity_path(&home);
@@ -415,7 +415,13 @@ fn each_command_does_nothing_outside_a_terminal_session_chord_started() {
                 vec![("CHORD_SESSION", "")],
                 vec![("CHORD_SESSION", TOKEN), ("CHORD_VIEW", "conversation")],
             ] {
-                assert_eq!(run(&command, &input, &vars), "", "{event} {vars:?}");
+                let answer = run(&command, &input, &vars);
+                if command.contains(HOLD_COMMAND) && vars.contains(&("CHORD_VIEW", "conversation"))
+                {
+                    assert_eq!(answer, format!("daemon {HOLD_COMMAND} {input}\n"));
+                } else {
+                    assert_eq!(answer, "", "{event} {vars:?}");
+                }
             }
         }
     }
@@ -1100,28 +1106,24 @@ fn a_conversation_s_request_is_approved_by_the_terminal_s_rule() {
     assert!(!approves_in_conversation(&home, &unnamed, &project));
 }
 
-/// Each command Chord installs begins by leaving at once, saying nothing,
-/// in a session Chord draws as a conversation, whose turns it hears from
-/// the conversation itself; so global hooks that fire in `agy acp` too
-/// never hear a turn twice. The commands are run as well, in
-/// `each_command_does_nothing_outside_a_terminal_session_chord_started`.
+/// The account actually in use must have a command hook that runs in ACP.
 #[cfg(unix)]
 #[test]
-fn every_installed_command_leaves_first_in_a_conversation() {
-    let home = Scratch::new("agy-gate-text");
+fn the_run_check_rejects_a_terminal_only_hook_in_the_sessions_account() {
+    let home = Scratch::new("agy-gate-home");
+    let account = Scratch::new("agy-gate-account");
     with_daemon(&home);
-    let set = hook_set(&home);
-    let events: Vec<&String> = set.as_object().unwrap().keys().collect();
-    assert_eq!(
-        events,
-        ["PreInvocation", "PreToolUse", "SessionStart", "Stop"]
-    );
-    for event in events {
-        for command in commands(&home, event) {
-            assert!(command.starts_with(GATE), "{event}: {command}");
-        }
-    }
-    assert!(GATE.contains(r#"[ "$CHORD_VIEW" != conversation ] || exit 0"#));
+    let path = hooks_path(&account);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut hooks = json!({"chord":hook_set(&home)});
+    let write = |hooks: &Value| std::fs::write(&path, hooks.to_string()).unwrap();
+    write(&hooks);
+    assert!(check_run_hook(&home, &account).is_ok());
+    assert_eq!(check_run_hook(&home, &home), Err(NEED_RUN_HOOK));
+    let hold = &mut hooks["chord"]["PreToolUse"][1]["hooks"][0]["command"];
+    *hold = json!(format!("{GATE}{}", hold.as_str().unwrap()));
+    write(&hooks);
+    assert_eq!(check_run_hook(&home, &account), Err(NEED_RUN_HOOK));
 }
 
 #[test]
@@ -1163,10 +1165,10 @@ fn a_stop_the_hold_has_no_say_in_ends() {
 }
 
 /// A shell command that would push while a gate of the session's team
-/// holds it asks first with why; any other command, another session's and
+/// holds it is denied with why; any other command, another session's and
 /// any other tool's call go as they would.
 #[test]
-fn a_held_push_asks_and_nothing_else_does() {
+fn held_pushes_and_pull_requests_are_denied_and_other_commands_follow_the_mode() {
     let (home, _dir) = crate::run::tests::started("agy-hold", crate::team::QUICK_FIX, &[]);
     let command = |line: &str| {
         let mut call = payload("PreToolUse", |value| {
@@ -1175,13 +1177,23 @@ fn a_held_push_asks_and_nothing_else_does() {
         call["toolCall"]["args"]["CommandLine"] = json!(line);
         call.to_string()
     };
-    let answer = test_hold_answer(&home, Some("lead"), &command("git push origin main")).unwrap();
-    let answer: Value = serde_json::from_str(&answer).unwrap();
-    assert_eq!(answer["decision"], "force_ask");
-    assert!(answer["reason"]
-        .as_str()
-        .unwrap()
-        .starts_with("Handing over is held: "));
+    let registry = crate::adapter::test_registry();
+    crate::run::turn_began(&home, "lead");
+    assert!(crate::run::stopping(registry, &home, "lead").hold.is_none());
+    for line in [
+        "git push origin main",
+        "gh pr create --fill",
+        "gh pr merge 1",
+    ] {
+        let answer = test_hold_answer(&home, Some("lead"), &command(line)).unwrap();
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(answer["decision"], "deny");
+        assert!(answer["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("Handing over is held: "));
+    }
+    assert!(crate::run::stopping(registry, &home, "lead").hold.is_some());
     assert_eq!(
         test_hold_answer(&home, Some("lead"), &command("git status")),
         None
@@ -1196,6 +1208,11 @@ fn a_held_push_asks_and_nothing_else_does() {
     });
     assert_eq!(
         test_hold_answer(&home, Some("lead"), &tool.to_string()),
+        None
+    );
+    crate::run::tests::waived(&home, 1, "Checked it.").unwrap();
+    assert_eq!(
+        test_hold_answer(&home, Some("lead"), &command("git push")),
         None
     );
 }

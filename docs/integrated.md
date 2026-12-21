@@ -259,8 +259,8 @@ terminal runs a goal of `agy`'s that Chord does not keep. See
 
 The environment is the one a terminal session gets. Chord adds the session's
 token, the role where the session directs others, and a view that says the
-session is drawn as a conversation, which is how Chord's hooks, installed
-for `agy`'s terminal, know to leave the conversation alone. It also sets
+session is drawn as a conversation. Only the command hook runs for this
+view. The driver handles the other events. It also sets
 `AGY_CLI_DISABLE_AUTO_UPDATE`, so that the binary does not replace itself
 under a session that is running. Chord adds no credentials.
 
@@ -334,9 +334,10 @@ shapes, and the things of `agy`'s own that Chord depends on without the
 protocol saying so, are held by [a check a maintainer runs after
 upgrading](testing.md#after-an-antigravity-cli-upgrade).
 
-An Antigravity CLI conversation cannot take part in a team: a push it runs in
-Auto would go past the team's gate, which [the hooks](hooks.md) keep only in a
-terminal. [Teams](teams.md) says what each harness holds.
+Antigravity CLI uses the same `PreToolUse` hook for `run_command` in a
+conversation and a terminal. To start or join a [team run](teams.md#what-a-run-holds)
+as a conversation, the account needs the current hook set and Chord's
+daemon. The driver checks any permission requests it receives as well.
 
 ## MCP Apps
 

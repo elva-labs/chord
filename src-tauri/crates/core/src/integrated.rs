@@ -1353,6 +1353,9 @@ impl Launch<'_> {
     }
 }
 
+/// Checks a required command hook in the user's and the session's homes.
+pub type RunHook = fn(&Path, &Path) -> Result<(), &'static str>;
+
 /// How one agent is started and spoken to as an integrated session.
 pub trait Protocol: Send + Sync {
     /// The agent's name in what the window is told, "claude" for a missing
@@ -1434,10 +1437,8 @@ pub trait Protocol: Send + Sync {
         None
     }
 
-    /// Why a session of the agent is not started in a team's run, where
-    /// it does not keep the run's holds as a conversation. None for an
-    /// agent that does.
-    fn keeps_no_runs(&self) -> Option<&'static str> {
+    /// A check for harnesses that load their command hook from disk.
+    fn run_hook(&self) -> Option<RunHook> {
         None
     }
 }

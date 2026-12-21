@@ -878,20 +878,18 @@ not known here. A missing file, or a value not known, is `request-review`,
 the setting `agy` ships with. The window reads the standings when it starts,
 so a change to the setting shows after a restart.
 
-A team's hold on a push is a hook that asks first. Chord has no source
-showing that `agy` asks for that hook in a mode other than `strict` on a
-version before 1.5.24, nor under `always-proceed` on any version. So a
-session that follows a workflow is not started in a terminal while
-`toolPermission` is `always-proceed`, nor on an `agy` older than 1.5.24
-unless `toolPermission` is `strict`; the start says why. A version `agy`
-does not print is let through.
+The [team command hook](teams.md#what-a-run-holds) denies a held
+handover and leaves other commands to the mode. Chord does not start
+terminal workflows under `always-proceed` or on an `agy` older than 1.5.24
+unless the older version uses `strict`. A version `agy` does not print
+is let through.
 
 `agy` takes no hooks and no tool server for one session. It reads both
 from global files under `~/.gemini/config`, which it shares with the
 Antigravity app, so Chord keeps its hooks and its server there, and under
 each account's home that has been signed in or had a session started
-under it, as [hooks](hooks.md#what-is-installed) describes. Every hook does nothing for
-a session Chord did not start, or one it draws as a conversation.
+under it, as [hooks](hooks.md#what-is-installed) describes. Hooks run only for sessions Chord started.
+Only the command check runs for conversations.
 
 What a terminal session does:
 

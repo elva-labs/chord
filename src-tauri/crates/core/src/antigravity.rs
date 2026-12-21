@@ -70,21 +70,11 @@ pub const ANTIGRAVITY_TOOLLESS: &str = "This session runs without Chord's tools:
 #[cfg(windows)]
 pub const ANTIGRAVITY_TOOLLESS: &str = "This session runs without Chord's tools, which are not yet available to Antigravity CLI on Windows.";
 
-/// Why a conversation of Antigravity CLI is not started in a team's run:
-/// the run's holds are kept by its hooks, which leave a conversation be,
-/// so a push it runs in Auto, which it does not ask about, would go past
-/// the run's gate.
-pub const ANTIGRAVITY_NO_RUNS: &str = "Antigravity CLI cannot take part in a team as a conversation: a push it runs in Auto would go past the team's gate, which it keeps only in a terminal. Start it in a terminal for the team, which needs Antigravity CLI 1.5.24 or later, or its tool permission on strict, and never always-proceed, or choose another agent.";
+/// Terminal workflows need a version that enforces hooks outside strict mode.
+pub const ANTIGRAVITY_HOLD_TOO_OLD: &str = "This Antigravity CLI is older than 1.5.24, and a team's command hook may be bypassed outside strict mode, so this session cannot follow a workflow. Update Antigravity CLI, set its tool permission to strict, or choose another agent for the workflow.";
 
-/// Why a session that follows a workflow does not start in a terminal under
-/// `toolPermission` `always-proceed`: a team's gate holds a push by a hook
-/// that asks first, and `agy` is not known to ask for it under that setting.
-pub const ANTIGRAVITY_HOLD_TOO_OLD: &str = "This Antigravity CLI is older than 1.5.24, and a team's hold on a push is not known to ask first in its modes other than strict, so this session cannot follow a workflow. Update Antigravity CLI, set its tool permission to strict, or choose another agent for the workflow.";
-
-/// Why a session that follows a workflow does not start in a terminal under
-/// `toolPermission` `always-proceed`: a team's gate holds a push by a hook
-/// that asks first, and `agy` is not known to ask for it under that setting.
-pub const ANTIGRAVITY_ALWAYS_PROCEEDS: &str = "Antigravity CLI is set to always-proceed, under which a team's hold on a push is not known to ask first, so this session cannot follow a workflow. Set its tool permission to request-review or strict, or choose another agent for the workflow.";
+/// Terminal workflows require a permission setting that supports review.
+pub const ANTIGRAVITY_ALWAYS_PROCEEDS: &str = "Antigravity CLI is set to always-proceed, which Chord does not support for a terminal workflow. Set its tool permission to request-review or strict, or choose another agent for the workflow.";
 
 /// The mode that never edits the project, which reading only is held by.
 pub const READS_ONLY_MODE: &str = "plan";
