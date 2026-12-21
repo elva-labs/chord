@@ -31,11 +31,16 @@ class NotificationWorkerTest {
         assertTrue(manager.activeNotifications.none { it.tag == id })
     }
 
-    @Test fun genericNoticeIsPrivateAndWithdrawnById() {
+    @Test fun genericNoticeIsPrivateAndWithdrawnById() = checkWithdrawal(false)
+
+    @Test fun aStoppedWorkerStillClearsNotices() = checkWithdrawal(true)
+
+    private fun checkWithdrawal(clear: Boolean) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val manager = app.getSystemService(NotificationManager::class.java)
         val notices = Notices(app)
         val id = java.util.UUID.randomUUID().toString()
+        val replacement = java.util.UUID.randomUUID().toString()
         fun posted() = manager.activeNotifications.firstOrNull { it.tag == id }?.notification
         try {
             notices.deliver("""{"show":["$id",60],"clear":false,"cancel":[]}""")
@@ -51,12 +56,14 @@ class NotificationWorkerTest {
                 assertEquals(null, version.contentIntent)
             }
         } finally {
-            notices.deliver("""{"clear":false,"cancel":["$id"]}""")
+            val cancel = if (clear) "[]" else """["$id"]"""
+            notices.deliver("""{"clear":$clear,"cancel":$cancel,"show":["$replacement",60]}""", stopped = true)
         }
         runBlocking {
             withTimeout(10_000) {
                 while (posted() != null) kotlinx.coroutines.yield()
             }
         }
+        assertTrue(manager.activeNotifications.none { it.tag == replacement })
     }
 }

@@ -1,7 +1,8 @@
 //! The account stores and client shared by the app and background work.
 
+use parking_lot::Mutex;
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use chord_link::account_api::Api;
 use chord_link::account_signin::{device::SystemClock, http::Http, Client};

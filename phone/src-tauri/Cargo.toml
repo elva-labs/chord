@@ -26,6 +26,7 @@ tauri-build = { version = "2.8.1", features = [] }
 # relay. Nothing of the desktop's core, which scripts/link-boundary.sh
 # holds it to.
 [dependencies]
+parking_lot = "0.12.5"
 chord-link = { path = "../../src-tauri/crates/link" }
 tauri = { version = "2.13.1", features = [] }
 tauri-plugin-opener = "2.7.3"

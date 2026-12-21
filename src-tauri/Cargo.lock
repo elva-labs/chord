@@ -800,6 +800,7 @@ dependencies = [
  "jni 0.22.4",
  "keyring-core",
  "ndk-context",
+ "parking_lot",
  "rustls",
  "rustls-platform-verifier",
  "serde",

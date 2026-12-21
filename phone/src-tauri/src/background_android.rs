@@ -68,7 +68,7 @@ pub extern "system" fn Java_com_elvalabs_chord_NotificationWorker_run<'local>(
             else {
                 return Ok(jni::sys::JNI_FALSE);
             };
-            let Ok(_lock) = account.calls.try_lock() else {
+            let Some(_lock) = account.calls.try_lock_until(until) else {
                 return Ok(jni::sys::JNI_TRUE);
             };
             let leaving = || {
@@ -97,7 +97,7 @@ pub extern "system" fn Java_com_elvalabs_chord_NotificationWorker_run<'local>(
                 jni_sig!((java.lang.String)),
                 &[(&actions).into()],
             )?;
-            Ok(retry.into())
+            Ok(retry)
         })
         .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
 }

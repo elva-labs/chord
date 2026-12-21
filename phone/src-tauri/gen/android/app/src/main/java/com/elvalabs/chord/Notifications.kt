@@ -83,7 +83,7 @@ class NotificationWorker(context: Context, parameters: WorkerParameters) : Worke
 
     // Rust calls this before releasing the account lock. No plaintext crosses JNI.
     fun deliver(actions: String) {
-        if (!isStopped) notices.deliver(actions)
+        notices.deliver(actions, stopped = isStopped)
     }
 }
 
@@ -91,7 +91,7 @@ internal class Notices(private val app: Context) {
     private val manager = app.getSystemService(NotificationManager::class.java)
 
     fun notice(channel: String = CHANNEL): Notification.Builder {
-        manager.createNotificationChannel(NotificationChannel(channel, "Sessions",
+        manager.createNotificationChannel(NotificationChannel(channel, if (channel == CHANNEL) "Sessions" else "Checking notifications",
             if (channel == CHANNEL) NotificationManager.IMPORTANCE_DEFAULT else NotificationManager.IMPORTANCE_LOW))
         return Notification.Builder(app, channel)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
@@ -102,13 +102,13 @@ internal class Notices(private val app: Context) {
     fun eligible() = manager.areNotificationsEnabled() &&
         manager.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
 
-    fun deliver(actions: String) {
+    fun deliver(actions: String, stopped: Boolean = false) {
         val result = JSONObject(actions)
         if (result.getBoolean("clear")) Notifications.sync(app, true)
         val cancel = result.getJSONArray("cancel")
         for (i in 0 until cancel.length()) manager.cancel(cancel.getString(i), NOTICE)
         val show = result.optJSONArray("show") ?: return
-        if (!eligible()) return
+        if (stopped || !eligible()) return
         val generic = "A session needs you"
         manager.notify(show.getString(0), NOTICE, notice().setContentText(generic)
             .setPublicVersion(notice().setContentText(generic).build())
