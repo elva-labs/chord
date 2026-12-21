@@ -160,7 +160,13 @@ impl Scan<'_> {
     }
     pub(super) fn text(&mut self, s: &mut State, line: &str, d: usize) {
         s.locals.clear();
-        if s.shell == Posix {
+        // Only inherited startup settings describe the user's own setup.
+        if ["BASH_ENV", "ENV", "ZDOTDIR", "HOME"]
+            .iter()
+            .any(|key| s.env.get(*key) != self.host.environment.get(*key))
+        {
+            self.opaque("shell startup environment differs from host")
+        } else if s.shell == Posix {
             let shell = interpreter(s);
             for (name, key) in [("bash", "BASH_ENV"), ("sh", "ENV"), ("zsh", "ZDOTDIR")] {
                 if shell.is_some_and(|v| v != name) {
@@ -890,7 +896,7 @@ impl Scan<'_> {
                 }
                 s.cwd = dir
             }
-            "sh" | "bash" | "pwsh" | "powershell" | "cmd" => {
+            "sh" | "bash" | "zsh" | "pwsh" | "powershell" | "cmd" => {
                 let mut child = s.clone();
                 child.globs = None;
                 child.interpreter = verified.then(|| PathBuf::from(name));

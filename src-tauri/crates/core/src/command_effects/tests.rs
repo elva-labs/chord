@@ -2897,3 +2897,50 @@ fn shell_mutations_of_agent_configuration_require_approval() {
     }
     check(&h, Posix, "printf ok > .agent-other/file", Allow);
 }
+
+#[test]
+fn nested_shells_trust_only_inherited_startup_settings() {
+    for (key, shell) in [
+        ("BASH_ENV", "bash"),
+        ("ENV", "sh"),
+        ("HOME", "zsh"),
+        ("ZDOTDIR", "zsh"),
+    ] {
+        let (_temp, mut h) = fixture();
+        h.identities.insert("zsh".into(), "fixture".into());
+        let external = h.cwd.parent().unwrap().join("startup");
+        let command = format!("{shell} -c 'cat src/a'");
+        let assignment = format!("{key}='{}'", external.display());
+        let changed = |h: &Host, line: &str| {
+            let report = check(h, Posix, line, Ask);
+            assert!(
+                report
+                    .ambiguous
+                    .iter()
+                    .any(|reason| reason.contains("shell startup environment differs from host")),
+                "{line}: {report:?}"
+            );
+            assert_eq!(
+                report
+                    .decide(Mode::AllowInProject, false, false, None)
+                    .verdict,
+                Ask
+            );
+            assert_eq!(
+                report.decide(Mode::Plan, false, false, None).verdict,
+                Refuse
+            );
+        };
+        changed(&h, &format!("{assignment} {command}"));
+        h.environment.insert(
+            key.into(),
+            external.with_file_name("original").display().to_string(),
+        );
+        changed(&h, &format!("export {assignment}; {command}"));
+        changed(&h, &format!("env {assignment} {command}"));
+        changed(&h, &format!("env -u {key} {command}"));
+        h.environment
+            .insert(key.into(), external.display().to_string());
+        check(&h, Posix, &command, Allow);
+    }
+}
