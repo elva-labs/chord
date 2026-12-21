@@ -2552,3 +2552,32 @@ fn valueless_git_configuration_never_reaches_value_accessors() {
         );
     }
 }
+
+#[test]
+fn historical_submodule_diffs_require_approval_without_index_gitlinks() {
+    let (_dir, h) = fixture();
+    let repo = git2::Repository::init(&h.cwd).unwrap();
+    let mut cfg = git2::Config::open(&repo.path().join("config")).unwrap();
+    for line in [
+        "git log --submodule -p",
+        "git show --submodule=diff",
+        "git diff --submodule=short",
+    ] {
+        requires_approval(&h, line);
+    }
+    for value in ["diff", "log", "short"] {
+        cfg.set_str("diff.submodule", value).unwrap();
+        for line in ["git log -p", "git show HEAD~1", "git diff HEAD~2 HEAD~1"] {
+            if value == "short" {
+                check(&h, Posix, line, Allow);
+            } else {
+                requires_approval(&h, line);
+            }
+        }
+    }
+    cfg.set_str("status.submoduleSummary", "true").unwrap();
+    for line in ["git status", "git commit -m x"] {
+        requires_approval(&h, line);
+    }
+    check(&h, Posix, "git log -p", Allow);
+}

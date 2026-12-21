@@ -371,6 +371,32 @@ impl Scan<'_> {
                 .get_string("gpg.format")
                 .is_ok_and(|v| v.eq_ignore_ascii_case("ssh"))
             && config.get_string("user.signingkey").is_err();
+        // A historical gitlink can select a child repository even when
+        // neither the current index nor HEAD names a submodule.
+        let shows_diff = matches!(
+            op,
+            "log"
+                | "show"
+                | "diff"
+                | "diff-tree"
+                | "diff-files"
+                | "diff-index"
+                | "format-patch"
+                | "whatchanged"
+                | "stash"
+                | "commit"
+                | "reflog"
+        ) || op == "status"
+            && rest
+                .iter()
+                .any(|arg| matches!(arg.as_str(), "-v" | "-vv" | "--verbose"));
+        if rest
+            .iter()
+            .take_while(|arg| *arg != "--")
+            .any(|arg| arg == "--submodule" || arg.starts_with("--submodule="))
+        {
+            self.opaque("explicit submodule diff");
+        }
         let smudges = matches!(op, "checkout" | "switch" | "stash" | "restore");
         let mut lfs = false;
         let mut download = false;
@@ -403,6 +429,11 @@ impl Scan<'_> {
                 self.hash.update(bytes);
                 let value = std::str::from_utf8(bytes);
                 let key = e.name().unwrap_or_default();
+                if shows_diff && key == "diff.submodule" && value != Ok("short")
+                    || matches!(op, "status" | "commit") && key == "status.submodulesummary"
+                {
+                    self.opaque("configured submodule diff");
+                }
                 if key.starts_with("includeif.")
                     || key == "include.path" && value.is_ok_and(|v| v.starts_with('~'))
                 {
