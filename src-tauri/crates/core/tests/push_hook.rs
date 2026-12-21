@@ -90,7 +90,21 @@ cat > .git/refs-seen"#,
     assert_eq!(git(&remote, &["for-each-ref", "refs/heads"]), "");
     let seen = run::state(&home, "lead").unwrap().unwrap().seen();
     run::waive(&home, "lead", 1, "Checked it", &seen).unwrap();
+    #[cfg(unix)]
+    let restore = {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = run::folder(&home);
+        let db = dir.join(run::FILE);
+        fs::set_permissions(&db, fs::Permissions::from_mode(0o400)).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+        move || {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::set_permissions(db, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    };
     let allowed = push.output().unwrap();
+    #[cfg(unix)]
+    restore();
     assert!(allowed.status.success(), "{allowed:?}");
     assert_eq!(git(&remote, &["rev-parse", "main"]), head);
     assert_eq!(
@@ -115,6 +129,36 @@ cat > .git/refs-seen"#,
             .code(),
         Some(23)
     );
+
+    script(
+        &hooks.join("post-merge"),
+        r#"git config --get wrapper.setting"#,
+    );
+    let wrapped = command()
+        .env("GIT_CONFIG_COUNT", "3")
+        .env("GIT_CONFIG_KEY_2", "wrapper.setting")
+        .env("GIT_CONFIG_VALUE_2", "after Chord")
+        .args(["hook", "run", "post-merge"])
+        .output()
+        .unwrap();
+    assert!(wrapped.status.success(), "{wrapped:?}");
+    assert!(
+        String::from_utf8_lossy(&wrapped.stderr).contains("after Chord"),
+        "{wrapped:?}"
+    );
+    #[cfg(unix)]
+    {
+        fs::write(hooks.join("post-commit"), "exit 1").unwrap();
+        let ignored = command()
+            .args(["hook", "run", "post-commit"])
+            .output()
+            .unwrap();
+        assert!(
+            ignored.status.success()
+                && String::from_utf8_lossy(&ignored.stderr).contains("was ignored"),
+            "{ignored:?}"
+        );
+    }
 
     // A changed tree holds again. Ending the run releases the same process
     // environment, including when Git uses the default hook directory.

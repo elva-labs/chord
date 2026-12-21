@@ -29,7 +29,13 @@ if test "$name" = pre-push; then
     }
 fi
 hook=$(git rev-parse --git-path "hooks/$name")
-test -x "$hook" || exit 0
+if ! test -x "$hook"; then
+    if test -f "$hook" && test "$(git config --bool advice.ignoredHook || :)" != false; then
+        echo "hint: The '$hook' hook was ignored because it's not set as executable." >&2
+        echo "hint: Disable this message with git config set advice.ignoredHook false" >&2
+    fi
+    exit 0
+fi
 if test "$name" = pre-push; then
     printf '%s' "$refs" | "$hook" "$@"
 else
@@ -52,7 +58,7 @@ pub fn install(
         .ok()
         .filter(|n| *n < i32::MAX as u32)
         .ok_or("Invalid GIT_CONFIG_COUNT")?;
-    let dir = crate::home::dir(home).join("git-hooks-v1");
+    let dir = crate::home::dir(home).join("git-hooks-v2");
     publish(&dir)
         .map_err(|e| format!("Cannot install Chord's Git hooks in {}: {e}", dir.display()))?;
     command
