@@ -371,7 +371,7 @@ fn git_builtin_precedence() {
             &h,
             Posix,
             &format!("git -c alias.{name}=status {name} -- ."),
-            Review,
+            if name == "restore" { Ask } else { Review },
         );
         check(
             &h,
@@ -921,4 +921,57 @@ fn nested_git_pointer_cannot_grant_access_to_foreign_modules() {
     std::os::unix::fs::symlink(modules, sub.join("node_modules")).unwrap();
     check(&h, Posix, "cd sub && ./node_modules/.bin/tool", Ask);
     check(&h, Posix, "cd sub && cat node_modules/.bin/tool", Ask);
+}
+
+#[test]
+fn configured_signing_helpers_are_analyzed_when_invoked() {
+    let (_dir, h) = fixture();
+    let repo = git2::Repository::init(&h.cwd).unwrap();
+    let mut cfg = repo.config().unwrap();
+    cfg.set_str("gpg.ssh.defaultKeyCommand", "local-key-helper")
+        .unwrap();
+    cfg.set_str("gpg.format", "ssh").unwrap();
+    check(&h, Posix, "git commit -m x", Allow);
+    cfg.set_bool("commit.gpgsign", true).unwrap();
+    check(&h, Posix, "git commit -m x", Review);
+    cfg.set_str("gpg.ssh.defaultKeyCommand", "curl x").unwrap();
+    check(&h, Posix, "git commit -m x", Ask);
+    cfg.set_str("gpg.program", "local-verifier").unwrap();
+    check(&h, Posix, "git log --format=%h", Allow);
+    check(&h, Posix, "git log --format=%G?", Review);
+    cfg.set_bool("log.showSignature", true).unwrap();
+    check(&h, Posix, "git log", Review);
+    cfg.set_str("gpg.program", "curl x").unwrap();
+    check(&h, Posix, "git show", Ask);
+    check(&h, Posix, "git status", Allow);
+}
+
+#[test]
+fn git_file_operations_and_stash() {
+    let (_dir, h) = fixture();
+    git2::Repository::init(&h.cwd).unwrap();
+    for line in [
+        "git log -S foo",
+        "git log -Sfoo",
+        "git log --grep=foo",
+        "git log --grep foo",
+        "git stash -m message",
+        "git stash -u",
+    ] {
+        check(&h, Posix, line, Allow);
+    }
+    for (line, k) in [
+        ("git mv a b", MoveTo),
+        ("git rm file", Delete),
+        ("git restore -- file", Write),
+    ] {
+        let a = check(&h, Posix, line, Allow);
+        assert!(a.effects.iter().any(|e| e.kind == k));
+    }
+    for line in ["git mv a ../b", "git rm .env", "git restore ../file"] {
+        check(&h, Posix, line, Ask);
+    }
+    fs::write(h.cwd.join(".env"), "").unwrap();
+    check(&h, Posix, "git stash -u", Ask);
+    check(&h, Posix, "git stash -m local", Allow);
 }

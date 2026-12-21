@@ -143,6 +143,41 @@ impl Scan<'_> {
             self.opaque("invalid git configuration");
             return;
         };
+        let signs = matches!(
+            op,
+            "commit" | "merge" | "rebase" | "cherry-pick" | "revert" | "am" | "commit-tree" | "tag"
+        ) && (config
+            .get_bool(if op == "tag" {
+                "tag.gpgsign"
+            } else {
+                "commit.gpgsign"
+            })
+            .unwrap_or(false)
+            || rest.iter().any(|v| {
+                v.starts_with("-S")
+                    || v.starts_with("--gpg-sign")
+                    || op == "tag" && matches!(v.as_str(), "-s" | "--sign")
+            }));
+        let verifies = matches!(op, "verify-tag" | "verify-commit")
+            || matches!(
+                op,
+                "log" | "show" | "reflog" | "rev-list" | "shortlog" | "stash"
+            ) && (config.get_bool("log.showsignature").unwrap_or(false)
+                || rest
+                    .iter()
+                    .any(|v| v == "--show-signature" || v.contains("%G"))
+                || config
+                    .get_string("format.pretty")
+                    .is_ok_and(|v| v.contains("%G")))
+            || rest.iter().any(|v| {
+                matches!(v.as_str(), "--verify-signatures" | "--verify" | "-v")
+                    && matches!(op, "tag" | "merge" | "pull")
+            });
+        let ssh_key = signs
+            && config
+                .get_string("gpg.format")
+                .is_ok_and(|v| v.eq_ignore_ascii_case("ssh"))
+            && config.get_string("user.signingkey").is_err();
         if entries
             .for_each(|e| {
                 self.hash.update(e.name_bytes());
@@ -157,22 +192,25 @@ impl Scan<'_> {
                     && (key.ends_with(".clean")
                         || key.ends_with(".process")
                         || key.ends_with(".smudge")
-                            && matches!(op, "checkout" | "switch" | "stash"))
+                            && matches!(op, "checkout" | "switch" | "stash" | "restore"))
                     && matches!(
                         op,
-                        "commit" | "add" | "diff" | "status" | "stash" | "checkout" | "switch"
+                        "commit"
+                            | "add"
+                            | "diff"
+                            | "status"
+                            | "stash"
+                            | "checkout"
+                            | "switch"
+                            | "restore"
                     );
                 let driver = matches!(op, "diff" | "log" | "show")
                     && (key == "diff.external"
                         || key.starts_with("diff.")
                             && (key.ends_with(".command") || key.ends_with(".textconv")));
-                let signing = op == "commit"
-                    && key.starts_with("gpg.")
-                    && key.ends_with(".program")
-                    && (config.get_bool("commit.gpgsign").unwrap_or(false)
-                        || rest
-                            .iter()
-                            .any(|v| v.starts_with("-S") || v.starts_with("--gpg-sign")));
+                let signing =
+                    (signs || verifies) && key.starts_with("gpg.") && key.ends_with(".program")
+                        || ssh_key && key.eq_ignore_ascii_case("gpg.ssh.defaultkeycommand");
                 if filter || driver || signing {
                     if let Ok(line) = e.value() {
                         if matches!(
@@ -187,7 +225,9 @@ impl Scan<'_> {
                         nested.shell = Shell::Posix;
                         self.text(&mut nested, line, d + 1)
                     }
-                    self.opaque("Git execution configuration")
+                    if !signing || e.value().is_err() {
+                        self.opaque("Git execution configuration")
+                    }
                 }
                 if matches!(
                     key,
@@ -219,6 +259,9 @@ impl Scan<'_> {
                 | "checkout"
                 | "rev-parse"
                 | "stash"
+                | "mv"
+                | "rm"
+                | "restore"
         ) {
             // git --list-cmds=builtins (Git 2.56.1). Built-ins win even
             // when the effect profile does not model their options.
@@ -254,6 +297,8 @@ impl Scan<'_> {
         let checkout = matches!(op, "checkout" | "switch");
         let stash =
             op == "stash" && !matches!(rest.first().map(String::as_str), Some("list" | "show"));
+        let file_op = matches!(op, "mv" | "rm" | "restore");
+        let mut include_untracked = false;
         let mut branch_write = false;
         if checkout
             && !matches!(
@@ -266,7 +311,16 @@ impl Scan<'_> {
         if op == "stash"
             && !matches!(
                 rest.first().map(String::as_str),
-                None | Some("push" | "save" | "list" | "show")
+                None | Some(
+                    "push"
+                        | "save"
+                        | "list"
+                        | "show"
+                        | "-m"
+                        | "--message"
+                        | "-u"
+                        | "--include-untracked"
+                )
             )
         {
             self.unknown("unsupported stash form")
@@ -283,6 +337,17 @@ impl Scan<'_> {
             }
             if options && x.starts_with('-') {
                 match (op, x.as_str()) {
+                    ("log", "-S" | "--grep") => {
+                        if it.next().is_none() {
+                            self.unknown("missing log pattern")
+                        }
+                    }
+                    ("log", _) if x.starts_with("-S") || x.starts_with("--grep=") => {}
+                    ("log" | "show", "--show-signature") => {}
+                    ("stash", "-u" | "--include-untracked") => include_untracked = true,
+                    ("rm" | "mv", "-f" | "--force")
+                    | ("restore", "--staged" | "--worktree" | "-S" | "-W") => {}
+                    ("rm", "-r") => self.effect(Bulk),
                     ("checkout", "-b") | ("switch", "-c") => branch_write = true,
                     ("branch", "--list" | "-a" | "-r" | "--show-current" | "-v" | "-vv") => {}
                     (
@@ -374,6 +439,23 @@ impl Scan<'_> {
                 specs.push(self.path(&child, Read, x));
             }
         }
+        if file_op {
+            if specs.is_empty() || op == "mv" && specs.len() < 2 {
+                self.opaque("missing Git file operand")
+            }
+            for (i, p) in specs.iter().enumerate() {
+                let kind = match op {
+                    "mv" if i + 1 == specs.len() => MoveTo,
+                    "mv" => MoveFrom,
+                    "rm" => Delete,
+                    _ => Write,
+                };
+                self.path(&child, kind, p);
+                if p.is_dir() && kind != MoveTo {
+                    self.opaque("recursive Git pathspec")
+                }
+            }
+        }
         if editor {
             if let Ok(line) = config.get_string("core.editor") {
                 self.opaque("commit editor");
@@ -391,7 +473,7 @@ impl Scan<'_> {
         self.path(&child, Read, root);
         self.path(
             &child,
-            if add || commit || checkout || stash || op == "status" {
+            if file_op || add || commit || checkout || stash || op == "status" {
                 Write
             } else {
                 Read
@@ -435,7 +517,7 @@ impl Scan<'_> {
         }
         if add || commit || stash || checkout {
             let mut opts = StatusOptions::new();
-            opts.include_untracked(add)
+            opts.include_untracked(add || include_untracked)
                 .recurse_untracked_dirs(true)
                 .exclude_submodules(true);
             if let Ok(status) = repo.statuses(Some(&mut opts)) {
@@ -491,7 +573,7 @@ impl Scan<'_> {
             ],
             "branch" if branch_write => &["reference-transaction"],
             "stash" if stash => &["post-index-change", "reference-transaction"],
-            "add" | "status" => &["post-index-change"],
+            "add" | "status" | "rm" | "mv" | "restore" => &["post-index-change"],
             "push" => &["pre-push"],
             _ => &[],
         } {
