@@ -3,7 +3,8 @@ use crate::command_effects::{self as effects, Analysis, Host, Input, Kind, Platf
 use crate::conversation_policy::Policy;
 use effects::{Mode, Verdict};
 use serde_json::Value;
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Evidence {
@@ -28,6 +29,10 @@ fn merge(slot: &mut Option<Value>, value: &Value) -> bool {
 }
 
 impl Evidence {
+    pub(super) fn is_command(&self) -> bool {
+        self.kind.as_ref().is_some_and(|k| k == "execute")
+    }
+
     pub(super) fn observe(&mut self, call: &Value) {
         self.conflict |= merge(&mut self.kind, &call["kind"]);
         for key in ["args", "rawInput"] {
@@ -263,11 +268,71 @@ impl Request<'_> {
     }
 }
 
+/// OpenCode's shell tool uses a configured override, then an acceptable
+/// SHELL, then a platform default. An override may depend on the agent's
+/// configuration merge, so only use the environment when it is unambiguous.
+fn opencode_shell(cwd: &Path, env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    if env.keys().any(|k| {
+        matches!(
+            k.as_str(),
+            "OPENCODE_CONFIG" | "OPENCODE_CONFIG_DIR" | "OPENCODE_CONFIG_CONTENT"
+        )
+    }) {
+        return None;
+    }
+    let home = env.get("HOME").map(Path::new);
+    let global = env
+        .get("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home.map(|h| h.join(".config")))
+        .map(|p| p.join("opencode"));
+    let repo = crate::git::workdir(cwd).unwrap_or_else(|_| cwd.to_owned());
+    let directories = cwd
+        .ancestors()
+        .take_while(|dir| dir.starts_with(&repo))
+        .flat_map(|p| [p.to_path_buf(), p.join(".opencode")])
+        .chain(home.map(|p| p.join(".opencode")))
+        .chain(global.clone());
+    let mut files = directories
+        .flat_map(|p| [p.join("opencode.json"), p.join("opencode.jsonc")])
+        .chain(global.map(|p| p.join("config.json")));
+    if files.any(|p| match std::fs::symlink_metadata(&p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Ok(m) if m.is_file() && m.len() <= 65536 => {
+            std::fs::read_to_string(p).map_or(true, |text| text.contains(r#""shell""#))
+        }
+        _ => true,
+    }) {
+        return None;
+    }
+    match env.get("SHELL").filter(|s| !s.is_empty()).map(Path::new) {
+        Some(shell) if !matches!(shell.file_name()?.to_str()?, "fish" | "nu") => {
+            (shell.is_absolute() || shell.components().count() == 1).then(|| shell.to_owned())
+        }
+        _ if cfg!(target_os = "macos") => Some("/bin/zsh".into()),
+        _ => None,
+    }
+}
+
 pub(super) fn host(
     cwd: &Path,
-    projects: Vec<std::path::PathBuf>,
-    environment: std::collections::BTreeMap<String, String>,
+    projects: Vec<PathBuf>,
+    mut environment: BTreeMap<String, String>,
+    binary: Option<&str>,
 ) -> Host {
+    if cfg!(windows) {
+        if let Some((_, path)) = environment
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+        {
+            environment.insert("PATH".into(), path.clone());
+        }
+    }
+    let interpreter = if binary == Some("opencode") && cfg!(unix) {
+        opencode_shell(cwd, &environment)
+    } else {
+        None
+    };
     Host {
         platform: if cfg!(windows) {
             Platform::Windows
@@ -282,7 +347,7 @@ pub(super) fn host(
         globs: None,
         windows_drives: Default::default(),
         aliases: Default::default(),
-        // ACP supplies no verified executable identities or shell lookup table.
+        lookup: effects::Lookup::Session { interpreter },
         identities: Default::default(),
         watcher_generation: 0,
     }
@@ -425,7 +490,10 @@ mod tests {
         let temp = crate::scratch::Scratch::new("acp-path");
         let root = dunce::canonicalize(temp.path()).unwrap().join("project");
         std::fs::create_dir_all(root.join("src")).unwrap();
-        (temp, host(&root, vec![root.clone()], Default::default()))
+        (
+            temp,
+            host(&root, vec![root.clone()], Default::default(), None),
+        )
     }
 
     #[test]
@@ -520,6 +588,7 @@ mod tests {
         let inspect = |args: Value| {
             let (_temp, mut h) = fixture();
             h.platform = Platform::Gnu;
+            h.lookup = effects::Lookup::Supplied;
             for program in ["cat", "mkdir", "curl", "git", "bash"] {
                 h.identities.insert(program.into(), "fixture".into());
             }

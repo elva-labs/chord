@@ -590,6 +590,7 @@ impl Call {
 
 #[derive(Debug)]
 struct PendingPermission {
+    refused: std::cell::Cell<bool>,
     evidence: permissions::Evidence,
     call: Option<String>,
     foreign: bool,
@@ -2454,7 +2455,12 @@ impl AcpDriver {
         roots.retain(|p| {
             p.is_absolute() && dunce::canonicalize(p).is_ok_and(|current| current == *p)
         });
-        let host = permissions::host(&self.project, roots, self.environment.clone());
+        let host = permissions::host(
+            &self.project,
+            roots,
+            self.environment.clone(),
+            p.evidence.is_command().then_some(self.profile.binary),
+        );
         let snapshot = p.evidence.inspect(host, p.foreign);
         let held = held.or_else(|| {
             self.run
@@ -2462,7 +2468,9 @@ impl AcpDriver {
                 .and_then(|(home, token)| snapshot.held(&registry, home, token))
         });
         if let (Some(_), Some((home, token))) = (&held, &self.run) {
-            crate::run::refused(home, token)
+            if !p.refused.replace(true) {
+                crate::run::refused(home, token)
+            }
         }
         let decision = snapshot.decide(state.effective, state.reads_only, held);
         (decision, snapshot.fingerprints())
@@ -2585,6 +2593,7 @@ impl AcpDriver {
                 .unwrap_or_default();
             evidence.observe(call);
             let mut p = Box::new(PendingPermission {
+                refused: Default::default(),
                 evidence,
                 call: call_id.clone().filter(|_| !foreign),
                 foreign: foreign || call_id.is_none() || params["sessionId"].as_str().is_none(),

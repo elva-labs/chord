@@ -535,6 +535,13 @@ impl Scan<'_> {
             self.unknown("missing source script");
             return;
         }
+        if matches!(self.host.lookup, Lookup::Session { .. })
+            && s.shell == Posix
+            && matches!(name, "export" | "declare" | "set" | "command" | "builtin")
+            && !self.verified(s, name)
+        {
+            self.unknown("unverified shell builtin")
+        }
         let exports = match (s.shell, name, tail) {
             (Posix, "export", args) => Some(args),
             (Posix, "declare", [flag, args @ ..]) if flag == "-x" => Some(args),
@@ -577,13 +584,14 @@ impl Scan<'_> {
             self.opaque("unmodeled shell state change");
             return;
         }
-        if name == "env" && self.host.identities.get(name).is_none_or(String::is_empty) {
+        if name == "env" && !self.verified(s, name) {
             self.unknown("unverified wrapper")
         }
         if name == "env" || prefix {
             let mut child = s.clone();
             let mut rest = if name == "env" { tail } else { args };
             if name == "env" {
+                child.interpreter = None;
                 while let Some(flag) = rest.first().filter(|x| x.starts_with('-')) {
                     rest = &rest[1..];
                     match flag.as_str() {
@@ -721,6 +729,9 @@ impl Scan<'_> {
             return;
         }
         if let Some(bin) = self.project_bin(s, name) {
+            if matches!(self.host.lookup, Lookup::Session { .. }) {
+                self.unknown("project-local executable")
+            }
             if matches!(
                 name,
                 "cd" | "chdir"
@@ -777,7 +788,8 @@ impl Scan<'_> {
             }
             _ => tail,
         };
-        if self.host.identities.get(name).is_none_or(String::is_empty) {
+        let verified = self.verified(s, name);
+        if !verified {
             self.unknown("unverified program");
             if program.contains(['/', '\\']) {
                 self.path(s, Execute, program);
@@ -785,7 +797,7 @@ impl Scan<'_> {
         }
         match name {
             "shopt" | "setopt" | "unsetopt" if s.shell == Posix => {
-                if self.host.identities.get(name).is_none_or(String::is_empty) {
+                if !verified {
                     self.opaque("unverified option builtin");
                     s.globs = None
                 }
@@ -815,6 +827,7 @@ impl Scan<'_> {
             "sh" | "bash" | "pwsh" | "powershell" | "cmd" => {
                 let mut child = s.clone();
                 child.globs = None;
+                child.interpreter = verified.then(|| PathBuf::from(name));
                 child.shell = match name {
                     "cmd" => Cmd,
                     "pwsh" | "powershell" => PowerShell,
@@ -927,6 +940,10 @@ impl Scan<'_> {
 
 impl Scan<'_> {
     fn project_bin(&self, s: &State, name: &str) -> Option<PathBuf> {
+        // Session PATH lookup also checks empty directories before a match.
+        if !s.package_script && matches!(self.host.lookup, Lookup::Session { .. }) {
+            return None;
+        }
         if name.contains(['/', '\\']) {
             let p = s.cwd.join(name);
             return (p.is_file() && p.parent()?.ends_with("node_modules/.bin")).then_some(p);

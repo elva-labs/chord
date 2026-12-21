@@ -1991,3 +1991,138 @@ fn added_permissions_recheck_link_targets_after_a_human_answer() {
     std::os::unix::fs::symlink(other.path(), active.join("sub")).unwrap();
     assert!(driver.approval_held(request).unwrap().contains("changed"));
 }
+
+fn permission_program(dir: &Path, name: &str) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&path, "fixture").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    path
+}
+
+#[test]
+fn added_permissions_resolve_cargo_from_the_agent_path() {
+    use crate::conversation_policy::Policy::{AllowInProject, Auto};
+    let temp = crate::scratch::Scratch::new("acp-lookup");
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let repo = base.join("repo");
+    let project = repo.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    git2::Repository::init(&repo).unwrap();
+    let safe = base.join("tools");
+    permission_program(&safe, "cargo");
+    let bin = project.join("bin");
+    let shim = project.join("node_modules/.bin");
+    permission_program(&bin, "cargo");
+    permission_program(&shim, "cargo");
+    let command = if cfg!(windows) {
+        json!(["cargo", "test"])
+    } else {
+        json!("cargo test")
+    };
+    let params = permission_request(
+        json!({"toolCallId":"a","kind":"execute","rawInput":{"command":command}}),
+    );
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&bin, base.join("linked")).unwrap();
+    for policy in [Auto, AllowInProject] {
+        let run = |path: &[&Path]| {
+            let mut process = std::process::Command::new("agent");
+            process
+                .env_clear()
+                .env("PATH", std::env::join_paths(path).unwrap());
+            let mut driver = permission_driver(&project, Some(policy));
+            driver.permission_host(Default::default(), &process);
+            decide_request(&mut driver, &params)
+        };
+        for early in [
+            Path::new("./bin"),
+            &bin,
+            &shim,
+            &project.join("missing/bin"),
+            &repo.join("missing/bin"),
+            #[cfg(unix)]
+            &base.join("linked/missing"),
+        ] {
+            let out = run(&[early, &safe]);
+            assert!(
+                matches!(out.events.as_slice(), [Event::PermissionAsked { .. }]),
+                "{early:?}: {out:?}"
+            );
+        }
+        let out = run(&[&base.join("missing/bin"), &safe, &shim]);
+        assert_eq!(
+            out.writes,
+            [acp_rpc::answer(&json!(42), asks::selected("one"))],
+            "{out:?}"
+        );
+    }
+}
+
+#[test]
+fn added_permissions_revalidate_the_executable_after_a_card() {
+    let temp = crate::scratch::Scratch::new("acp-replace");
+    let project = temp.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let bin = temp.join("bin");
+    let exe = permission_program(&bin, "cargo");
+    let mut driver =
+        permission_driver(&project, Some(crate::conversation_policy::Policy::AskFirst));
+    let mut process = std::process::Command::new("agent");
+    process.env_clear().env("PATH", &bin);
+    driver.permission_host(Default::default(), &process);
+    let params = permission_request(
+        json!({"toolCallId":"a","kind":"execute","rawInput":{"command":["cargo","test"]}}),
+    );
+    let out = decide_request(&mut driver, &params);
+    let [Event::PermissionAsked { request, .. }] = &out.events[..] else {
+        panic!("expected a card")
+    };
+    assert!(driver.approval_held(request).is_none());
+    std::fs::rename(&exe, bin.join("previous")).unwrap();
+    std::fs::write(&exe, "replacement executable").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert!(driver.approval_held(request).unwrap().contains("changed"));
+    assert!(driver.answer(request, Choice::Allow, None).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn added_permissions_bind_builtins_to_the_known_shell() {
+    use crate::command_effects::{analyze, Input, Mode, Shell, Verdict};
+    let temp = crate::scratch::Scratch::new("acp-shell");
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let project = base.join("project");
+    let bin = base.join("bin");
+    let shell = permission_program(&bin, "zsh");
+    let local = permission_program(&project, "zsh");
+    permission_program(&bin, "printf");
+    let inspect = |binary: &str, interpreter: &Path| {
+        let vars = BTreeMap::from([
+            ("SHELL".into(), interpreter.display().to_string()),
+            ("PATH".into(), bin.display().to_string()),
+        ]);
+        let host = permissions::host(&project, vec![project.clone()], vars, Some(binary));
+        let report = analyze(&host, Input::Text(Shell::Posix, "printf ok > result.txt"));
+        (
+            report.decide(Mode::Auto, false, false, None).verdict,
+            report.fingerprint,
+        )
+    };
+    assert_eq!(inspect("other", &shell).0, Verdict::Ask);
+    assert_eq!(inspect("opencode", &local).0, Verdict::Ask);
+    let first = inspect("opencode", &shell);
+    assert_eq!(first.0, Verdict::Allow);
+    std::fs::write(&shell, "changed shell").unwrap();
+    assert_ne!(first.1, inspect("opencode", &shell).1);
+    std::fs::write(project.join("opencode.json"), r#"{"shell":"/bin/sh"}"#).unwrap();
+    assert_eq!(inspect("opencode", &shell).0, Verdict::Ask);
+}

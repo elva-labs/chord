@@ -19,6 +19,7 @@ fn fixture() -> (Scratch, Host) {
             windows_drives: BTreeMap::new(),
             projects: vec![cwd.clone()],
             cwd,
+            lookup: Lookup::Supplied,
             identities,
             environment: BTreeMap::from([
                 ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),

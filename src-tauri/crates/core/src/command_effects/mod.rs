@@ -7,6 +7,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 mod expansion;
+mod lookup;
 pub use expansion::GlobOptions;
 mod profiles;
 mod repository;
@@ -14,7 +15,7 @@ mod search;
 mod shell;
 #[cfg(test)]
 mod tests;
-pub const PROFILE_VERSION: u32 = 25;
+pub const PROFILE_VERSION: u32 = 26;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
     Gnu,
@@ -33,9 +34,15 @@ pub enum Input<'a> {
     Argv(&'a [String]),
     File(Kind, &'a Path),
 }
-/// Supplied by the session host. Keys are exact command names after shell
-/// lookup (including aliases and shadowing). Values identify verified
-/// implementations by version and digest. Omit unverified programs.
+#[derive(Debug)]
+pub enum Lookup {
+    /// Only the executable identities supplied by the caller are verified.
+    Supplied,
+    /// Resolve programs in the session environment. The interpreter, when
+    /// known, supplies the identity of shell builtins in command text.
+    Session { interpreter: Option<PathBuf> },
+}
+
 #[derive(Debug)]
 pub struct Host {
     pub platform: Platform,
@@ -46,6 +53,7 @@ pub struct Host {
     pub cwd: PathBuf,
     pub projects: Vec<PathBuf>,
     pub environment: BTreeMap<String, String>,
+    pub lookup: Lookup,
     pub identities: BTreeMap<String, String>,
     pub aliases: BTreeMap<String, String>,
     pub watcher_generation: u64,
@@ -213,6 +221,7 @@ struct State {
     env: BTreeMap<String, String>,
     locals: BTreeMap<String, String>,
     shell: Shell,
+    interpreter: Option<PathBuf>,
     package_script: bool,
     // An export can persist even when its value matches a temporary assignment.
     assignments: usize,
@@ -220,6 +229,8 @@ struct State {
 }
 struct Scan<'a> {
     host: &'a Host,
+    programs: BTreeMap<(PathBuf, String), bool>,
+    repositories: BTreeMap<PathBuf, Option<PathBuf>>,
     roots: Vec<PathBuf>,
     report: Analysis,
     hash: Sha256,
@@ -231,6 +242,8 @@ struct Scan<'a> {
 pub fn analyze(host: &Host, input: Input<'_>) -> Analysis {
     let mut a = Scan {
         host,
+        programs: Default::default(),
+        repositories: Default::default(),
         roots: vec![],
         report: Analysis::default(),
         hash: Sha256::new(),
@@ -255,6 +268,7 @@ pub fn analyze(host: &Host, input: Input<'_>) -> Analysis {
         env: host.environment.clone(),
         locals: BTreeMap::new(),
         shell: Shell::Posix,
+        interpreter: None,
         package_script: false,
         assignments: 0,
         globs: host.globs,
@@ -265,6 +279,9 @@ pub fn analyze(host: &Host, input: Input<'_>) -> Analysis {
     match input {
         Input::Text(shell, line) => {
             s.shell = shell;
+            if let Lookup::Session { interpreter } = &host.lookup {
+                s.interpreter = interpreter.clone();
+            }
             a.text(&mut s, line, 0)
         }
         Input::Argv(args) => {
