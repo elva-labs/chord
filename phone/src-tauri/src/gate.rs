@@ -136,11 +136,13 @@ impl Gate {
             .keychain()
             .map_err(|e| Failure::new(e.to_string()))?;
         let words = crate::outgoing::Words::new(generation, account, folder.clone(), chain);
-        inner.outgoing = Some(words.clone());
         let mut history = self
             .history
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(previous) = history.take() {
+            previous.revoke();
+        }
         *history = Some(crate::history_cache::Cache::from_words(
             generation,
             account,
@@ -224,31 +226,34 @@ impl Gate {
     }
 
     fn erase_outgoing(&self) -> Result<(), String> {
-        if let Some(history) = self
-            .history
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-        {
-            history.disable();
+        self.erase_outgoing_with(crate::history_cache::clear_files)
+    }
+
+    fn erase_outgoing_with(
+        &self,
+        remove_history: impl FnOnce(&std::path::Path) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut history = self.history.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cache) = history.as_ref() {
+            cache.disable();
         }
         let chain = self.platform.keychain().map_err(|e| e.to_string())?;
         chain
             .delete(crate::outgoing::KEY)
             .map_err(|e| e.to_string())?;
-        if let Some(history) = self
-            .history
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            history.revoke();
+        if let Some(cache) = history.take() {
+            cache.revoke();
         }
         let folder = self
             .platform
             .no_backup_folder()
             .map_err(|e| e.to_string())?;
-        crate::history_cache::clear_files(&folder)?;
+        // A read replies before the worker persists the opening order. Wait
+        // for any replacement already past its last revocation check.
+        let _io = self.history_io.lock().unwrap_or_else(|e| e.into_inner());
+        remove_history(&folder)?;
+        drop(_io);
+        drop(history);
         crate::outgoing::clear(chain.as_ref(), &folder)
     }
 
@@ -531,6 +536,11 @@ mod tests {
         );
         assert!(cache.read("m".into(), "s".into()).is_some());
         first.gate.clear_outgoing().unwrap();
+        let folder = first.platform.no_backup_folder().unwrap();
+        cache.save("m".into(), "s".into(), serde_json::json!({"items":[]}));
+        crate::history_cache::tests::assert_stopped(&cache);
+        assert!(!folder.join("history.sealed").try_exists().unwrap());
+        assert!(!folder.join("history.partial").try_exists().unwrap());
         assert!(first
             .platform
             .keychain()
@@ -551,6 +561,35 @@ mod tests {
             .unwrap()
             .read("m".into(), "s".into())
             .is_none());
+    }
+
+    #[test]
+    fn history_removal_excludes_worker_io_even_with_older_handles() {
+        let first = opened();
+        let gate = &first.gate;
+        gate.keep_outbox(1, r#"{"version":1,"boxes":[]}"#).unwrap();
+        let old = gate.history(1).unwrap();
+        old.save("m".into(), "s".into(), serde_json::json!({"items":[]}));
+        crate::history_cache::tests::flush(&old);
+        gate.bind_outgoing(2, chord_link::account_crypto::wire::Id::from([1; 16]))
+            .unwrap();
+        let current = gate.history(2).unwrap();
+        crate::history_cache::tests::flush(&current);
+        gate.erase_outgoing_with(|folder| {
+            assert!(matches!(
+                gate.history_io.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ));
+            assert!(folder.join("history.sealed").try_exists().unwrap());
+            crate::history_cache::clear_files(folder)
+        })
+        .unwrap();
+        old.save("m".into(), "s".into(), serde_json::json!({"items":[]}));
+        crate::history_cache::tests::assert_stopped(&old);
+        crate::history_cache::tests::assert_stopped(&current);
+        let folder = first.platform.no_backup_folder().unwrap();
+        assert!(!folder.join("history.sealed").try_exists().unwrap());
+        assert!(!folder.join("history.partial").try_exists().unwrap());
     }
 
     #[test]
