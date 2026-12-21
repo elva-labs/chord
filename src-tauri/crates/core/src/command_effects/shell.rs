@@ -34,7 +34,7 @@ fn assignment(word: &str) -> bool {
 fn error_options(args: &[String]) -> bool {
     let mut it = args.iter();
     while let Some(arg) = it.next() {
-        let Some(flags) = arg.strip_prefix('-').filter(|v| !v.is_empty()) else {
+        let Some(flags) = arg.strip_prefix(['-', '+']).filter(|v| !v.is_empty()) else {
             return false;
         };
         let short = if let Some(short) = flags.strip_suffix('o') {
@@ -186,20 +186,21 @@ impl Scan<'_> {
                 w.nonliteral_prefix |= !w.value.contains('=');
                 // Exit status is numeric. Keep its spelling only for display,
                 // never substitute a guessed value into a path or command.
+                let status = iter.clone().take(3).eq(['{', '?', '}']);
                 if sh == Posix
-                    && iter.peek() == Some(&'?')
+                    && (status || iter.peek() == Some(&'?'))
                     && args == ["echo"]
                     && redirect.is_none()
                     && !self.host.aliases.contains_key("echo")
                     && w.value.is_empty()
                     && iter
                         .clone()
-                        .nth(1)
+                        .nth(if status { 3 } else { 1 })
                         .is_none_or(|c| c.is_ascii_whitespace() || c == ';' || c == '"')
                 {
-                    iter.next();
+                    iter.nth(if status { 2 } else { 0 });
                     w.started = true;
-                    w.value.push_str("$?");
+                    w.value.push_str(if status { "${?}" } else { "$?" });
                     continue;
                 }
                 let mut name = String::new();
@@ -439,6 +440,35 @@ impl Scan<'_> {
         self.dispatch(s, args, d);
         self.source = saved
     }
+    fn cdpath_may_redirect(&self, s: &State, dir: &str) -> bool {
+        let Some(paths) = s.env.get("CDPATH") else {
+            return false;
+        };
+        for (i, entry) in paths.split(':').enumerate() {
+            if i >= 64 {
+                return true;
+            }
+            if matches!(entry, "" | ".") {
+                continue;
+            }
+            // Only skip missing simple names in known local directories.
+            if dir.contains(['/', '\\']) {
+                return true;
+            }
+            let Ok(base) = dunce::canonicalize(s.cwd.join(entry)) else {
+                return true;
+            };
+            if !self.roots.iter().any(|root| base.starts_with(root)) {
+                return true;
+            }
+            match fs::symlink_metadata(base.join(dir)) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                _ => return true,
+            }
+        }
+        false
+    }
+
     fn assign(&mut self, s: &mut State, key: &str, value: &str) {
         // Even a plain assignment can update an inherited exported variable
         // or persist after a POSIX special builtin.
@@ -648,19 +678,41 @@ impl Scan<'_> {
             return;
         }
         if s.shell == Posix && name == "set" {
-            if !error_options(tail) {
+            if tail.is_empty() {
+                self.effect(Secret)
+            } else if !error_options(tail) {
                 self.opaque("unsupported shell options")
             }
             return;
         }
-        if s.shell == Posix
-            && name == "command"
-            && matches!(tail.first().map(String::as_str), Some("-v" | "-V"))
-            && tail.len() > 1
-            && tail[1..].iter().all(|v| !v.starts_with('-'))
-        {
-            return;
+        if s.shell == Posix {
+            match (name, tail) {
+                ("command", [flag, rest @ ..]) if matches!(flag.as_str(), "-v" | "-V") => {
+                    let names = if rest.first().is_some_and(|v| v == "--") {
+                        &rest[1..]
+                    } else {
+                        rest
+                    };
+                    if !names.is_empty() && names.iter().all(|v| !v.starts_with('-')) {
+                        return;
+                    }
+                }
+                ("builtin", [cmd, ..]) if matches!(cmd.as_str(), "set" | "command") => {
+                    if self.host.aliases.contains_key(cmd) {
+                        self.opaque("ambiguous builtin lookup")
+                    }
+                    self.command(s, tail, d + 1);
+                    return;
+                }
+                _ => {}
+            }
         }
+        let tail = match (s.shell, name, tail) {
+            (Posix, "cd", [opt, dir]) if matches!(opt.as_str(), "--" | "-L" | "-P") => {
+                std::slice::from_ref(dir)
+            }
+            _ => tail,
+        };
         if self.host.identities.get(name).is_none_or(String::is_empty) {
             self.unknown("unverified program");
             if program.contains(['/', '\\']) {
@@ -680,9 +732,7 @@ impl Scan<'_> {
                 // A hidden name still participates in directory search.
                 if s.shell == Posix
                     && !matches!(tail[0].split('/').next(), Some("" | "." | ".."))
-                    && s.env
-                        .get("CDPATH")
-                        .is_some_and(|paths| paths.split(':').any(|p| !matches!(p, "" | ".")))
+                    && self.cdpath_may_redirect(s, &tail[0])
                 {
                     self.opaque("CDPATH lookup")
                 }

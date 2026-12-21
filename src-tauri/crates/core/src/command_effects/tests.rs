@@ -1596,3 +1596,42 @@ fn assignments_share_an_exact_output_variable_policy() {
     h.environment.insert("POSIXLY_CORRECT".into(), "1".into());
     check(&h, Posix, "CDPATH=.git set -e; cd hooks; echo x > a", Ask);
 }
+
+#[test]
+fn shell_lookup_forms_keep_state_and_check_cdpath_candidates() {
+    let (_dir, mut h) = fixture();
+    for dir in ["hooks", ".git/hooks", "src"] {
+        fs::create_dir_all(h.cwd.join(dir)).unwrap();
+    }
+    for line in [
+        "builtin set -e",
+        "builtin command -v git",
+        "command -v -- git",
+        "set +e",
+        "echo ${?}",
+    ] {
+        check(&h, Posix, line, Allow);
+    }
+    assert!(check(&h, Posix, "set", Ask)
+        .effects
+        .iter()
+        .any(|e| e.kind == Secret));
+    for line in [
+        "builtin set +f",
+        "builtin command -v git && git push",
+        "echo ${?} > ../x",
+        "cat ${?}",
+    ] {
+        check(&h, Posix, line, Ask);
+    }
+    for opt in ["", "-- ", "-L ", "-P "] {
+        let line = format!("cd {opt}hooks; echo x > a");
+        h.environment.clear();
+        check(&h, Posix, &line, Allow);
+        h.environment.insert("CDPATH".into(), ".git".into());
+        check(&h, Posix, &line, Ask);
+        check(&h, Posix, &format!("cd {opt}src; echo x > a"), Allow);
+    }
+    fs::create_dir(h.cwd.join(".git/src")).unwrap();
+    check(&h, Posix, "cd src; echo x > a", Ask);
+}
