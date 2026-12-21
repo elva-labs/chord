@@ -484,3 +484,55 @@ fn protected_targets_survive_wider_modes() {
         Ask
     );
 }
+
+#[test]
+fn linked_worktree_metadata_is_local_only_for_git() {
+    let (_dir, mut h) = fixture();
+    let repo = git2::Repository::init(&h.cwd).unwrap();
+    let sig = git2::Signature::now("Fixture", "test@example.org").unwrap();
+    let tree = repo
+        .find_tree(repo.index().unwrap().write_tree().unwrap())
+        .unwrap();
+    repo.commit(Some("HEAD"), &sig, &sig, "base", &tree, &[])
+        .unwrap();
+    let linked = Scratch::absent("linked");
+    repo.worktree("linked", linked.path(), None).unwrap();
+    h.cwd = dunce::canonicalize(linked.path()).unwrap();
+    h.projects = vec![h.cwd.clone()];
+    for line in [
+        "git status",
+        "git add -A",
+        "git diff",
+        "git log -3 --oneline",
+        "git diff --name-only",
+    ] {
+        check(&h, Posix, line, Allow);
+    }
+    check(&h, Posix, "git log --unknown", Review);
+    let a = analyze(&h, Input::File(Read, &repo.path().join("index")));
+    assert_eq!(a.decide(Mode::Auto, false, true, None).verdict, Ask);
+}
+#[test]
+fn git_configuration_only_when_used() {
+    let (_dir, mut h) = fixture();
+    let repo = git2::Repository::init(&h.cwd).unwrap();
+    let mut cfg = repo.config().unwrap();
+    for (key, value) in [
+        ("filter.lfs.clean", "git-lfs clean -- %f"),
+        ("filter.lfs.process", "git-lfs filter-process"),
+        ("core.editor", "curl editor"),
+        ("gpg.program", "curl signing"),
+        ("diff.demo.command", "curl diff"),
+    ] {
+        cfg.set_str(key, value).unwrap();
+    }
+    for line in ["git add -A", "git status", "git commit -m x"] {
+        check(&h, Posix, line, Allow);
+    }
+    for line in ["git diff", "git commit", "git commit -S -m x"] {
+        check(&h, Posix, line, Ask);
+    }
+    h.environment
+        .insert("GIT_INDEX_FILE".into(), "../index".into());
+    check(&h, Posix, "git add -A", Ask);
+}

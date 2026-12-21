@@ -3,6 +3,12 @@ use git2::{Repository, Status, StatusOptions};
 impl Scan<'_> {
     pub(super) fn git(&mut self, s: &State, args: &[String], d: usize) {
         let mut child = s.clone();
+        if s.env
+            .keys()
+            .any(|k| k.to_ascii_uppercase().starts_with("GIT_"))
+        {
+            self.opaque("inherited Git execution or repository override")
+        }
         let mut it = args.iter();
         let mut aliases = BTreeMap::new();
         let op = loop {
@@ -88,28 +94,42 @@ impl Scan<'_> {
                 self.hash.update(e.name_bytes());
                 self.hash.update(e.value_bytes());
                 let key = e.name().unwrap_or_default();
-                if key.starts_with("filter.") && matches!(op, "commit" | "add" | "diff" | "status")
-                {
+                let filter = key.starts_with("filter.")
+                    && (key.ends_with(".clean") || key.ends_with(".process"))
+                    && matches!(op, "commit" | "add" | "diff" | "status");
+                let driver = matches!(op, "diff" | "log" | "show")
+                    && (key == "diff.external"
+                        || key.starts_with("diff.")
+                            && (key.ends_with(".command") || key.ends_with(".textconv")));
+                let signing = op == "commit"
+                    && key.starts_with("gpg.")
+                    && key.ends_with(".program")
+                    && (config.get_bool("commit.gpgsign").unwrap_or(false)
+                        || rest
+                            .iter()
+                            .any(|v| v.starts_with("-S") || v.starts_with("--gpg-sign")));
+                if filter || driver || signing {
                     if let Ok(line) = e.value() {
-                        let mut filter = child.clone();
-                        filter.cwd = root.into();
-                        filter.shell = Shell::Posix;
-                        self.text(&mut filter, line, d + 1)
+                        if matches!(
+                            (key, line),
+                            ("filter.lfs.clean", "git-lfs clean -- %f")
+                                | ("filter.lfs.process", "git-lfs filter-process")
+                        ) {
+                            return;
+                        }
+                        let mut nested = child.clone();
+                        nested.cwd = root.into();
+                        nested.shell = Shell::Posix;
+                        self.text(&mut nested, line, d + 1)
                     }
-                    self.opaque("git filter invocation")
+                    self.opaque("Git execution configuration")
                 }
-                if key.starts_with("diff.") && key.ends_with(".textconv")
-                    || matches!(
-                        key,
-                        "core.fsmonitor"
-                            | "core.worktree"
-                            | "core.sshcommand"
-                            | "diff.external"
-                            | "core.editor"
-                            | "extensions.worktreeconfig"
-                    )
+                if matches!(
+                    key,
+                    "core.fsmonitor" | "core.worktree" | "extensions.worktreeconfig"
+                ) || key == "core.sshcommand" && matches!(op, "push" | "pull" | "fetch")
                 {
-                    self.opaque("git execution configuration")
+                    self.opaque("Git execution configuration")
                 }
             })
             .is_err()
@@ -157,6 +177,7 @@ impl Scan<'_> {
         let mut specs = vec![];
         let mut options = true;
         let mut all = false;
+        let mut editor = commit;
         let mut it = rest.iter();
         while let Some(x) = it.next() {
             if options && x == "--" {
@@ -169,6 +190,7 @@ impl Scan<'_> {
                         all = true
                     }
                     ("commit", "-m" | "--message" | "-am") => {
+                        editor = false;
                         all |= x == "-am";
                         if it.next().is_none() {
                             self.unknown(x)
@@ -179,13 +201,27 @@ impl Scan<'_> {
                             || x.starts_with("--message=")
                             || x.starts_with("-am") =>
                     {
+                        editor = false;
                         all |= x.starts_with("-am")
                     }
-                    ("commit", "--amend" | "--no-edit" | "--no-verify")
+                    ("commit", "--no-edit") => editor = false,
+                    ("commit", "--edit" | "-e") => self.opaque("explicit commit editor"),
+                    ("commit", "-S" | "--gpg-sign" | "--amend" | "--no-verify")
                     | ("add", "-f" | "--force")
                     | ("push", "--force" | "-u" | "--tags")
                     | ("status", "--short" | "-s" | "--porcelain")
                     | ("diff", "--cached" | "--stat" | "--staged") => {}
+                    (
+                        "log",
+                        "--oneline" | "--decorate" | "--graph" | "--all" | "--reverse"
+                        | "--no-merges",
+                    )
+                    | (
+                        "diff" | "log" | "show",
+                        "--name-only" | "--name-status" | "--patch" | "-p" | "--no-color"
+                        | "--shortstat",
+                    ) => {}
+                    ("log", _) if x.len() > 1 && x[1..].bytes().all(|b| b.is_ascii_digit()) => {}
                     ("diff" | "log", _) if x.starts_with("--output=") => {
                         self.path(&child, Write, &x[9..]);
                     }
@@ -205,6 +241,19 @@ impl Scan<'_> {
                 specs.push(self.path(&child, Read, x));
             }
         }
+        if editor {
+            if let Ok(line) = config.get_string("core.editor") {
+                self.opaque("commit editor");
+                self.text(&mut child.clone(), &line, d + 1)
+            }
+        }
+        // Only Git's implicit metadata operands may use the linked
+        // checkout's administrative directories. Never extend project roots.
+        let linked = repo.is_worktree()
+            && dunce::canonicalize(root)
+                .ok()
+                .is_some_and(|p| self.roots.iter().any(|r| p.starts_with(r)));
+        let metadata_start = self.report.effects.len();
         self.git_metadata = true;
         self.path(&child, Read, root);
         self.path(
@@ -231,6 +280,21 @@ impl Scan<'_> {
             self.path(&child, Execute, root);
         }
         self.git_metadata = false;
+        if linked {
+            let dirs = [repo.path(), repo.commondir()].map(dunce::canonicalize);
+            let owner = self.roots.iter().position(|r| root.starts_with(r));
+            for effect in &mut self.report.effects[metadata_start..] {
+                if let Some(target) = &mut effect.target {
+                    if dirs
+                        .iter()
+                        .flatten()
+                        .any(|dir| target.resolved.parent() == Some(dir.as_path()))
+                    {
+                        target.project = owner;
+                    }
+                }
+            }
+        }
         if add || commit {
             let mut opts = StatusOptions::new();
             opts.include_untracked(add)
