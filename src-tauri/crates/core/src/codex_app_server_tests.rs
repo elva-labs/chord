@@ -18,6 +18,7 @@ fn launch_with<'a>(
     adjust: impl FnOnce(&mut Launch<'a>),
 ) -> AppServer {
     let mut launch = Launch {
+        policy: None,
         registry: crate::adapter::test_registry(),
         project: Path::new("/work/demo"),
         env: vars,
@@ -3261,6 +3262,7 @@ fn the_command_runs_the_app_server_under_the_account_s_home() {
         ..Default::default()
     });
     let launch = Launch {
+        policy: None,
         registry: crate::adapter::test_registry(),
         project: &dir,
         env: &vars,
@@ -3335,6 +3337,7 @@ fn the_command_runs_the_app_server_under_the_account_s_home() {
     );
 
     let bad = Launch {
+        policy: None,
         registry: crate::adapter::test_registry(),
         mode: Some("default"),
         ..launch
@@ -3343,6 +3346,7 @@ fn the_command_runs_the_app_server_under_the_account_s_home() {
     assert!(error.contains("not a mode"), "{error}");
     let missing = HashMap::from([("PATH".to_string(), "/nowhere".to_string())]);
     let gone = Launch {
+        policy: None,
         registry: crate::adapter::test_registry(),
         env: &missing,
         ..launch

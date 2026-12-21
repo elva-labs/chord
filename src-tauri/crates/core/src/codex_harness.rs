@@ -172,5 +172,6 @@ pub const CODEX_HARNESS: Description = Description {
         goals: Some(crate::goals::GoalEngine::Native),
         goal_budget: true,
     },
+    conversation_policies: None,
     modes: Cow::Borrowed(CODEX_MODES),
 };

@@ -529,6 +529,10 @@ impl Manifest {
 
     /// The harness's description, as the core and the window know it.
     pub fn describe(&self) -> Description {
+        self.describe_with_policies(crate::conversation_policy::ENABLED)
+    }
+
+    fn describe_with_policies(&self, enabled: bool) -> Description {
         let owned = |text: &str| Cow::Owned(text.to_string());
         let list = |items: &[String]| -> Cow<'static, [Cow<'static, str>]> {
             Cow::Owned(items.iter().map(|item| owned(item)).collect())
@@ -575,6 +579,8 @@ impl Manifest {
             goal_check: Cow::Borrowed(""),
             goal_met_checked: false,
             reads_only: self.reads_only_hold(),
+            conversation_policies: (enabled && self.conversation.is_some())
+                .then_some(crate::conversation_policy::MODES),
             modes: Cow::Owned(self.modes.iter().map(Mode::described).collect()),
         }
     }

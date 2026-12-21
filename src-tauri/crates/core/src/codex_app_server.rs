@@ -5218,6 +5218,7 @@ impl Driver for AppServer {
                 self.changes.effort = Some(effort.to_string());
                 local(json!({ "effort": effort }), vec![self.configured()])
             }
+            Control::SetPolicy(_) => Err("this harness uses native modes".into()),
             Control::SetMode(value) => {
                 if !self.ready {
                     return Err("Codex is not ready yet".into());

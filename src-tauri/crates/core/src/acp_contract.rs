@@ -440,6 +440,14 @@ impl Driver for Checked {
         out
     }
 
+    fn awaiting_hold(&self) -> bool {
+        self.inner.awaiting_hold()
+    }
+
+    fn later(&mut self) -> Reading {
+        self.inner.later()
+    }
+
     fn takes_while_busy(&self) -> bool {
         self.inner.takes_while_busy()
     }
@@ -476,6 +484,10 @@ impl Driver for Checked {
             self.sent(line);
         }
         line
+    }
+
+    fn approval_held(&self, request: &str) -> Option<String> {
+        self.inner.approval_held(request)
     }
 
     fn answer(
@@ -770,6 +782,7 @@ impl Drive {
     fn new(acp: &'static Acp, adjust: impl FnOnce(&mut Launch)) -> Self {
         let env = HashMap::new();
         let mut launch = Launch {
+            policy: None,
             registry: crate::adapter::test_registry(),
             project: Path::new("/w"),
             env: &env,

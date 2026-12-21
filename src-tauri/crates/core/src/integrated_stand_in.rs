@@ -259,6 +259,7 @@ fn start_tapped(
     let recorder = Arc::new(Recorder::default());
     let session = format!("session-{name}");
     let mut launch = Launch {
+        policy: None,
         registry: crate::adapter::test_registry(),
         project: &dir,
         env: &vars,
@@ -381,6 +382,7 @@ impl Harness {
         let fresh = format!("{}-anew", self.session);
         let session = again.session.clone().unwrap_or(fresh);
         let launch = Launch {
+            policy: None,
             registry: crate::adapter::test_registry(),
             project: &self.dir,
             env: &self.vars,
@@ -1235,6 +1237,7 @@ fn the_model_the_mode_and_the_effort_change_on_request() {
     assert_eq!(
         settings,
         Settings {
+            policy: None,
             model: Some("claude-sonnet".into()),
             mode: Some("acceptEdits".into()),
             effort: Some("low".into()),
@@ -2294,6 +2297,7 @@ fn going_back_is_undone_until_the_conversation_goes_on() {
 fn a_missing_agent_explains_itself() {
     let vars = HashMap::from([("PATH".to_string(), "/nowhere".to_string())]);
     let launch = Launch {
+        policy: None,
         registry: crate::adapter::test_registry(),
         project: std::path::Path::new("/tmp"),
         env: &vars,
@@ -2339,6 +2343,7 @@ fn real_claude_holds_a_short_turn() {
     let sessions = Arc::new(Sessions::default());
     let session = uuid::Uuid::new_v4().to_string();
     let launch = Launch {
+        policy: None,
         registry: crate::adapter::test_registry(),
         project: &dir,
         env: &environment.vars,
@@ -3442,6 +3447,7 @@ fn run_at_home(
         ),
     ]);
     let launch = Launch {
+        policy: None,
         registry: crate::adapter::test_registry(),
         project: dir,
         env: &vars,

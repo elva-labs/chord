@@ -2780,6 +2780,7 @@ pub(crate) mod tests {
             terminal: Cow::Borrowed("staged"),
             ..crate::adapter::SignIn::GENERIC
         },
+        conversation_policies: None,
         modes: Cow::Borrowed(&[]),
         caps: crate::adapter::Caps {
             resumable: false,
@@ -2991,6 +2992,7 @@ pub(crate) mod tests {
             terminal: Cow::Borrowed("bare"),
             ..crate::adapter::SignIn::GENERIC
         },
+        conversation_policies: None,
         modes: Cow::Borrowed(&[]),
         caps: crate::adapter::Caps {
             resumable: false,
@@ -3052,6 +3054,7 @@ pub(crate) mod tests {
             terminal: Cow::Borrowed("short"),
             ..crate::adapter::SignIn::GENERIC
         },
+        conversation_policies: None,
         modes: Cow::Borrowed(&[]),
         caps: crate::adapter::Caps {
             resumable: false,

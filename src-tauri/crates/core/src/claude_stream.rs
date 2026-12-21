@@ -3578,6 +3578,7 @@ impl Driver for Stream {
                     json!({ "subtype": "set_model", "model": model }),
                 )
             }
+            Control::SetPolicy(_) => return Err("this harness uses native modes".into()),
             Control::SetMode(mode) => {
                 let mode = checked("permission mode", mode)?.to_string();
                 self.request(

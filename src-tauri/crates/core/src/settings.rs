@@ -305,6 +305,12 @@ pub struct UnreadEntry {
 /// nothing was chosen.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Chosen {
+    #[serde(
+        default,
+        rename = "conversationPolicy",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub conversation_policy: Option<crate::conversation_policy::Policy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -444,6 +450,10 @@ fn chosen(harnesses: &[Description], agent: &str, entry: &Value) -> Result<Chose
         Some(_) => return Err(CHOSEN_SHAPE.into()),
     };
     Ok(Chosen {
+        conversation_policy: entry
+            .get("conversationPolicy")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .filter(|p| *p != crate::conversation_policy::Policy::Plan),
         model: field("model")?,
         effort: field("effort")?,
         mode,
@@ -2619,6 +2629,25 @@ impl Store {
         }
     }
 
+    /// Only explicit choices persist. Plan leaves the previous preference intact.
+    pub(crate) fn remember_policy(
+        &self,
+        agent: &str,
+        policy: crate::conversation_policy::Policy,
+    ) -> Result<(), String> {
+        if policy != crate::conversation_policy::Policy::Plan {
+            self.update(&mut |settings, _| {
+                let mut choices = settings.last_chosen.clone();
+                choices
+                    .entry(agent.to_string())
+                    .or_default()
+                    .conversation_policy = Some(policy);
+                Ok(serde_json::json!({"lastChosen": choices}))
+            })?;
+        }
+        Ok(())
+    }
+
     /// Lays a change over the settings, writes them and announces them.
     /// Answers with the settings as they now are. A file that does not
     /// parse, or that is gone after it was there, is looked at again a few
@@ -4359,6 +4388,35 @@ mod tests {
         let odd = test_parse(r#"{ "autoResume": 1 }"#).unwrap();
         assert!(!odd.auto_resume);
         assert_eq!(odd.unread_entries[0].field, "autoResume");
+    }
+
+    #[test]
+    fn conversation_policy_preferences_round_trip_separately_from_native_choices() {
+        use crate::conversation_policy::{Policy::*, Selection};
+        let home = home("conversation-policies");
+        let store = Store::new(&home, Arc::new(Recorder::default()));
+        store.set(&json!({"lastChosen":{"added":{"model":"m"},"other":{"conversationPolicy":"future"},"codex":{"mode":"auto"}}})).unwrap();
+        let initial = |agent: &str| {
+            Selection::default()
+                .resolve(
+                    store.load().settings.last_chosen[agent].conversation_policy,
+                    false,
+                )
+                .effective
+        };
+        for agent in ["added", "other", "codex"] {
+            assert_eq!(initial(agent), AskFirst);
+        }
+        for policy in [Auto, AllowInProject, AcceptEdits, AskFirst] {
+            store.remember_policy("added", policy).unwrap();
+            store.remember_policy("added", Plan).unwrap();
+            assert_eq!(initial("added"), policy);
+            let settings = store.load().settings;
+            assert_eq!(settings.last_chosen["added"].model.as_deref(), Some("m"));
+            assert!(settings.last_chosen["added"].mode.is_none());
+            assert_eq!(initial("other"), AskFirst);
+            assert_eq!(settings.last_chosen["codex"].mode.as_deref(), Some("auto"));
+        }
     }
 
     #[test]

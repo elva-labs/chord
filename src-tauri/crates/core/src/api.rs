@@ -258,6 +258,7 @@ pub struct LastChosen {
 #[derive(Debug, Clone)]
 #[cfg_attr(test, derive(Default))]
 struct Run {
+    policy: Option<crate::conversation_policy::Selection>,
     agent: String,
     project: PathBuf,
     cwd: Option<PathBuf>,
@@ -2701,10 +2702,12 @@ impl Core {
         fork: Option<Forking>,
         harness_agent: Option<&str>,
         agent_settings: crate::integrated::AgentValues,
+        policy: Option<crate::conversation_policy::Selection>,
     ) -> Result<crate::integrated::Started, String> {
         crate::integrated::agent_values_ok(&agent_settings)?;
         let reads_only = self.starts_reading_only(reads_only, token);
         let mut run = Run {
+            policy,
             agent: agent.to_string(),
             project: project.to_path_buf(),
             cwd: cwd.map(Path::to_path_buf),
@@ -2766,11 +2769,22 @@ impl Core {
             .session
             .as_deref()
             .and_then(|session| self.held_at(&run, session));
-        self.start_run(run, at)
-            .map(|started| crate::integrated::Started {
-                led_none,
-                ..started
-            })
+        let explicit = policy
+            .filter(|choice| run.session.is_none() && choice.parent_standing.is_none())
+            .and_then(|choice| choice.selected);
+        let started = self.start_run(run, at)?;
+        if let Some(selected) = explicit {
+            if let Err(reason) = self
+                .settings()
+                .and_then(|store| store.remember_policy(agent, selected))
+            {
+                eprintln!("Could not remember the conversation policy: {reason}");
+            }
+        }
+        Ok(crate::integrated::Started {
+            led_none,
+            ..started
+        })
     }
 
     /// Whether the session with this token, a lead or any other, runs here
@@ -2927,6 +2941,7 @@ impl Core {
         run.harness_agent = parent.harness_agent.clone();
         run.session = None;
         run.model = settings.model.or(run.model);
+        run.policy = settings.policy.map(|state| state.selection).or(run.policy);
         run.mode = settings.mode.or(run.mode);
         run.effort = settings.effort.or(run.effort);
         run.agent_settings = settings.agent;
@@ -3157,6 +3172,24 @@ impl Core {
         let protocol = adapter
             .integrated()
             .ok_or_else(|| format!("{agent} cannot run as an integrated session"))?;
+        if let Some(choice) = run.policy {
+            if adapter.describe().conversation_policies.is_none() || mode.is_some() {
+                return Err("this start does not support a conversation policy".into());
+            }
+            if run.starter.is_some() && choice.parent_standing.is_none() {
+                return Err("a child conversation needs its parent's standing".into());
+            }
+            run.reads_only |= self.starts_reading_only(None, token);
+            let preference = self.settings().ok().and_then(|store| {
+                store
+                    .load()
+                    .settings
+                    .last_chosen
+                    .get(agent)?
+                    .conversation_policy
+            });
+            run.policy = Some(choice.resolve(preference, run.reads_only).selection);
+        }
         // An account names no directory for a harness that no variable
         // moves on this machine, whatever the window that sent it runs on.
         let config_dir = adapter.describe().account_dir(config_dir);
@@ -3302,6 +3335,7 @@ impl Core {
             self.settle_kept_asks(&run, session);
         }
         let launch = crate::integrated::Launch {
+            policy: run.policy,
             registry: &registry,
             project,
             env: &environment.vars,
@@ -4141,6 +4175,7 @@ impl Core {
     /// or the agent's own settings, each that is given. Answers with what
     /// the session now runs on. Reading only is not turned off in the lead
     /// of a run that holds it to reading only; nothing is switched then.
+    #[allow(clippy::too_many_arguments)]
     pub fn integrated_configure(
         &self,
         id: &str,
@@ -4149,6 +4184,7 @@ impl Core {
         effort: Option<&str>,
         reads_only: Option<bool>,
         agent: &crate::integrated::AgentValues,
+        policy: Option<crate::conversation_policy::Policy>,
     ) -> Result<crate::integrated::Settings, String> {
         if reads_only == Some(false) {
             let token = self.run(id).ok().and_then(|run| run.token);
@@ -4157,6 +4193,25 @@ impl Core {
                     "the team {team} keeps its lead reading only until its run ends"
                 ));
             }
+        }
+        if reads_only == Some(false)
+            && self.run(id).is_ok_and(|run| {
+                run.policy.is_some() && self.starts_reading_only(None, run.token.as_deref())
+            })
+        {
+            return Err("this role requires reading only".into());
+        }
+        if let Some(policy) = policy {
+            if mode.is_some() {
+                return Err("a policy cannot set a native mode".into());
+            }
+            let run = self.run(id)?;
+            crate::integrated::control(
+                &self.integrated,
+                id,
+                &crate::integrated::Control::SetPolicy(policy),
+            )?;
+            self.settings()?.remember_policy(&run.agent, policy)?;
         }
         crate::integrated::configure(&self.integrated, id, model, mode, effort, reads_only, agent)
     }
@@ -4605,6 +4660,7 @@ impl Core {
         let next = Run {
             session: again.session.clone(),
             model: settings.model.clone().or_else(|| run.model.clone()),
+            policy: settings.policy.map(|state| state.selection).or(run.policy),
             mode: settings.mode.clone(),
             effort: settings.effort.clone().or_else(|| run.effort.clone()),
             agent_settings: settings.agent.clone(),
@@ -5175,6 +5231,7 @@ impl Core {
             None,
             None,
             Default::default(),
+            None,
         )?;
         // A device whose hello named no client is told as another device,
         // never as the window here, which then follows the run.
@@ -8114,6 +8171,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 Default::default(),
+                None,
             )
             .err()
             .unwrap();
@@ -8313,6 +8371,7 @@ pub(crate) mod tests {
             compaction: Some(compaction),
             fork: None,
             unsaid_fork: None,
+            policy: None,
             agent_settings: Default::default(),
         };
         core.runs.lock().unwrap().insert(started.id.clone(), run);
@@ -9028,6 +9087,7 @@ pub(crate) mod tests {
                     None,
                     None,
                     Default::default(),
+                    None,
                 )
                 .unwrap_err();
             assert!(
@@ -9094,6 +9154,7 @@ pub(crate) mod tests {
             compaction: None,
             fork: None,
             unsaid_fork: None,
+            policy: None,
             agent_settings: Default::default(),
         };
         let again = |session: Option<&str>, at: Option<&str>| Again {
@@ -9172,6 +9233,7 @@ pub(crate) mod tests {
             compaction: None,
             fork: None,
             unsaid_fork: None,
+            policy: None,
             agent_settings: Default::default(),
         };
         let told = |run: &mut Run| {
@@ -9305,6 +9367,7 @@ pub(crate) mod tests {
             account: None,
             fork: None,
             unsaid_fork: None,
+            policy: None,
             agent_settings: Default::default(),
         };
         crate::run::plan(home.path(), "lead", "Fix it.", &[]).unwrap();
@@ -9455,6 +9518,7 @@ pub(crate) mod tests {
             compaction: None,
             fork: None,
             unsaid_fork: None,
+            policy: None,
             agent_settings: Default::default(),
         };
         // The window reads the teams a start finds.
@@ -9685,6 +9749,7 @@ pub(crate) mod tests {
             compaction: None,
             fork: None,
             unsaid_fork: None,
+            policy: None,
             agent_settings: Default::default(),
         };
 
@@ -9841,6 +9906,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 Default::default(),
+                None,
             );
             // Refused before the folder is asked about, since trusting it
             // would not let the session start.
@@ -9896,6 +9962,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 Default::default(),
+                None,
             )
             .err()
         };
@@ -10232,6 +10299,7 @@ pub(crate) mod tests {
                 None,
                 Some(false),
                 &crate::integrated::AgentValues::default(),
+                None,
             )
             .unwrap_err()
         };
@@ -10572,6 +10640,7 @@ pub(crate) mod tests {
             terminal: Cow::Borrowed("fixed"),
             ..crate::adapter::SignIn::GENERIC
         },
+        conversation_policies: None,
         modes: Cow::Borrowed(&[]),
         caps: adapter::Caps {
             resumable: true,
@@ -10954,6 +11023,7 @@ pub(crate) mod tests {
             compaction: None,
             fork: None,
             unsaid_fork: None,
+            policy: None,
             agent_settings: Default::default(),
         };
 
@@ -11043,6 +11113,7 @@ pub(crate) mod tests {
                 })),
                 None,
                 Default::default(),
+                None,
             )
         };
         // Not ready yet, so not at rest.
@@ -11082,6 +11153,7 @@ pub(crate) mod tests {
             compaction: None,
             fork: None,
             unsaid_fork: None,
+            policy: None,
             agent_settings: Default::default(),
         };
         core.runs.lock().unwrap().insert(started.id.clone(), run);
@@ -11149,6 +11221,7 @@ pub(crate) mod tests {
                 compaction: None,
                 fork: None,
                 unsaid_fork: None,
+                policy: None,
                 agent_settings: Default::default(),
             },
         );
@@ -11271,6 +11344,7 @@ pub(crate) mod tests {
                 None,
                 Some(true),
                 &Default::default(),
+                None,
             )
             .unwrap();
         assert!(said.reads_only, "switched to reading only as it runs");
@@ -11454,6 +11528,7 @@ pub(crate) mod tests {
             fork,
             None,
             Default::default(),
+            None,
         )
     }
 
@@ -11965,6 +12040,7 @@ pub(crate) mod tests {
                 fork,
                 None,
                 Default::default(),
+                None,
             )
         };
         let parent = start(None).unwrap();
@@ -12298,6 +12374,7 @@ pub(crate) mod tests {
                 Some(Forking::Again(unsaid)),
                 None,
                 Default::default(),
+                None,
             );
             readies.join().unwrap();
             started.unwrap()
@@ -13002,6 +13079,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 Default::default(),
+                None,
             );
             assert_eq!(started.err().as_deref(), Some("recorded"), "{agent}");
         }
@@ -16180,6 +16258,7 @@ pub(crate) mod tests {
             compaction: None,
             fork: None,
             unsaid_fork: None,
+            policy: None,
             agent_settings: Default::default(),
         }
     }
@@ -16435,6 +16514,7 @@ pub(crate) mod tests {
             compaction: None,
             fork: None,
             unsaid_fork: None,
+            policy: None,
             agent_settings: Default::default(),
         }
     }

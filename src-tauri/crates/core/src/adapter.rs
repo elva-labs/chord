@@ -293,7 +293,10 @@ pub struct Description {
     pub goal_met_checked: bool,
     /// How a session of it is held to reading only.
     pub reads_only: ReadsOnlyHold,
-    /// Its permission modes, in the order its menus offer them.
+    /// Offered only when this host can enforce the conversation policy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation_policies: Option<&'static [crate::conversation_policy::Description]>,
+    /// Native modes, in menu order.
     pub modes: Cow<'static, [PermissionMode]>,
 }
 
@@ -2160,6 +2163,7 @@ pub(crate) const MADE_UP_HARNESS: Description = Description {
         acp: true,
         ..Caps::NONE
     },
+    conversation_policies: None,
     modes: Cow::Borrowed(&[
         PermissionMode {
             asks_first: true,

@@ -445,6 +445,7 @@ pub const ANTIGRAVITY_HARNESS: Description = Description {
         carries: true,
         ..Caps::NONE
     },
+    conversation_policies: None,
     modes: Cow::Borrowed(ANTIGRAVITY_MODES),
 };
 

@@ -85,6 +85,7 @@ pub mod codex_records;
 pub mod codex_rollout;
 pub(crate) mod codex_settings;
 pub mod continue_work;
+pub mod conversation_policy;
 pub mod cwd;
 #[cfg(unix)]
 pub mod daemon;

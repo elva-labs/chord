@@ -1278,3 +1278,26 @@ fn switches_a_newer_version_wrote_keep_the_keys_not_known_here() {
     assert_eq!(kept["on"]["kestrel"], "aa11");
     assert_eq!(kept["on"]["wren"], listed);
 }
+
+#[test]
+fn conversation_policy_is_negotiated_per_harness_with_native_modes_intact() {
+    let mut manifest = parse(FULL, "kestrel").unwrap();
+    let describe =
+        |enabled| serde_json::to_value(manifest.describe_with_policies(enabled)).unwrap();
+    let native = describe(false);
+    let enabled = describe(true);
+    assert_eq!(native["modes"], enabled["modes"]);
+    assert!(native.get("conversationPolicies").is_none());
+    assert!(!crate::conversation_policy::offered(
+        &serde_json::json!([native]),
+        "kestrel"
+    ));
+    let list = serde_json::json!([enabled]);
+    assert!(crate::conversation_policy::offered(&list, "kestrel"));
+    assert!(!crate::conversation_policy::offered(&list, "other"));
+    manifest.conversation = None;
+    assert!(manifest
+        .describe_with_policies(true)
+        .conversation_policies
+        .is_none());
+}
