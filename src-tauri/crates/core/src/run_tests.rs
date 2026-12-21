@@ -2747,6 +2747,10 @@ fn a_rebase_in_a_run_in_a_subfolder_keeps_the_approval_and_its_paths() {
 }
 
 fn local_start(label: &str) -> (Scratch, Scratch, String) {
+    local_start_on(label, "HEAD~")
+}
+
+fn local_start_on(label: &str, from: &str) -> (Scratch, Scratch, String) {
     let home = Scratch::new(&format!("run-home-{label}"));
     let dir = repo(label);
     write(&dir, "first", "first");
@@ -2755,7 +2759,7 @@ fn local_start(label: &str) -> (Scratch, Scratch, String) {
     write(&dir, "second", "second");
     commit(&dir);
     git(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    git(&dir, &["checkout", "-qb", "work", "HEAD~"]);
+    git(&dir, &["checkout", "-qb", "work", from]);
     write(&dir, "local", "local");
     commit(&dir);
     let start = git(&dir, &["rev-parse", "HEAD"]);
@@ -2792,6 +2796,18 @@ fn an_empty_approval_stands_after_a_fast_forward_on_the_default_branch() {
     git(&dir, &["merge", "--ff-only", "origin/main"]);
     assert_eq!(change_standing(home.path()), Standing::Approved);
     assert!(test_stop_hold(home.path(), "lead").is_none());
+}
+
+#[test]
+fn an_empty_approval_does_not_cover_uncommitted_files_matching_the_default_branch() {
+    let (home, dir) = on_a_branch("dirty-landed", &[("first", "first")]);
+    approved_now(home.path());
+    main_moves(&dir, &[("second", "second")]);
+    write(&dir, "second", "second");
+    let place = now_in(home.path(), &dir);
+    assert!(place.merged);
+    assert_ne!(place.tree.as_ref().ok(), place.head.as_ref());
+    assert_eq!(change_standing(home.path()), Standing::OutOfDate);
 }
 
 #[test]
@@ -2862,20 +2878,29 @@ fn a_squashed_start_keeps_edits_in_a_merge_in_the_change() {
 
 #[test]
 fn a_squashed_start_in_a_clone_ahead_of_the_lead_names_the_fetch() {
-    let (home, dir, start) = local_start("squashed-clone");
+    // The lead's known tip precedes the local start, so it cannot
+    // move the clone's base past that start after the rebase.
+    let (home, dir, start) = local_start_on("squashed-clone", "HEAD");
     let clone = elsewhere(&dir, &dir, "ahead");
     builds_in(home.path(), &clone);
     write(&clone, "mine", "mine");
     commit(&clone);
     git(&dir, &["checkout", "-q", "main"]);
     write(&dir, "local", "local");
-    commit(&dir);
+    git(&dir, &["add", "local"]);
+    git(&dir, &["commit", "-qm", "squash"]);
     git(&dir, &["checkout", "-q", "work"]);
     let tip = git(&dir, &["rev-parse", "main"]);
     git(&clone, &["fetch", "-q", "origin"]);
     git(&clone, &["rebase", "--onto", "origin/main", &start]);
-    let said = gates_say(home.path());
-    assert!(said.contains("run `git fetch origin`"), "{said}");
+    let place = now_in(home.path(), &clone);
+    assert_eq!(place.base.as_deref(), Some(start.as_str()));
+    let why = place.unsure.expect("the clone is ahead of the lead");
+    assert!(
+        why.contains("the lead's repository has not got them"),
+        "{why}"
+    );
+    assert!(why.contains("run `git fetch origin`"), "{why}");
     git(&dir, &["update-ref", "refs/remotes/origin/main", &tip]);
     let now = state(home.path(), "lead").unwrap().unwrap();
     assert_eq!(now.paths, vec!["mine"]);

@@ -205,9 +205,18 @@ commit, Chord still shows the whole change from the starting commit.
 Otherwise the change in a checkout moved onto the default branch is
 empty. In either case a clean, merged checkout keeps its approval when
 applying the approved change to it would leave its tree unchanged. This
-covers both a fast-forward after an empty approval and a squash that
-includes the approved work. A conflict or a change to the approved lines
-puts the approval out of date.
+includes a squash that contains the approved work. A conflict or a change
+to the approved lines puts the approval out of date.
+
+An approval of an empty change stands while the checkout is clean and
+the change stays empty after Chord leaves out landed commits. Once work
+is on the default branch, Chord relies on
+[push detection](#the-remote-a-run-follows). When Git records a push to
+that branch during the run, Chord keeps the pushed work in the change
+and holds the gate. This applies to pushes from any folder of the run.
+A push from a clone outside the run can leave no such record. Chord then
+counts the work as landed once fetched, even if nobody reviewed it.
+Holding the gate cannot undo the push.
 
 So a commit in a folder of the run counts as the run's, whoever made it
 and however it got there, unless it is on the followed remote's default

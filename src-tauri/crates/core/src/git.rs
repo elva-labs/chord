@@ -2264,7 +2264,7 @@ pub(crate) fn contains_change(dir: &Path, base: &str, approved: &str, current: &
         let approved = repo.find_tree(git2::Oid::from_str(approved)?)?;
         let current = repo.find_tree(git2::Oid::from_str(current)?)?;
         let mut merged = repo.merge_trees(&base, &current, &approved, None)?;
-        Ok(!merged.has_conflicts() && merged.write_tree_to(&repo)? == current.id())
+        Ok(merged.write_tree_to(&repo)? == current.id())
     };
     check().unwrap_or(false)
 }

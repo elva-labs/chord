@@ -18,11 +18,10 @@
 //! newest commit the branch shares with that branch as the remote is known
 //! to have it, unless that leaves nothing changed and the branch contains
 //! the start. See [`crate::default_branch`] and [`git::moved_base`].
-//! A folder in another repository, one sharing no history with the
-//! run's, goes by the default
-//! branch of that repository's own remote alone: it counts from the newest
-//! commit it shares with that branch, which a rebase on it moves, and is
-//! merged by it. Where the repository follows no such branch it counts from
+//! A folder in a repository that shares no history with the run's goes
+//! by the default branch of its own remote. It counts from the newest
+//! commit it shares with that branch. A rebase moves that base, and the
+//! branch can merge the work. Where there is no such branch it counts from
 //! the commit it was at when the first member joined there, and with no
 //! commit then, from none, every file being new. So does one whose member
 //! was recorded with no commit to count from, until that branch is known
@@ -46,11 +45,10 @@
 //! the branch contains the start, matching its tree or matching it on
 //! each changed file also counts. A merged checkout keeps its approval
 //! when applying the approved change would leave its tree unchanged.
-//! A file whose contents are already on
-//! that branch is left out of the change, unless that leaves nothing
-//! changed; see [`git::without_landed`]. A gate on the change is
-//! judged in each place something changed in that is not merged, or in
-//! the lead's folder, as it stands, while there is none. A push or a pull
+//! A file whose contents are already on that branch is left out of the
+//! change unless that leaves nothing changed. See [`git::without_landed`].
+//! A gate on the change is judged in each place with unmerged changes,
+//! or in the lead's folder while there are none. A push or a pull
 //! request is judged in the places on the branches it names, in the
 //! repository it runs in, since worktrees share their branches, and
 //! against them all when its command does not name them, runs anything
