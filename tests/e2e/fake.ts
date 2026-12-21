@@ -4209,7 +4209,7 @@ export async function installFakeCore(
           const w = window as unknown as { __sessionsHere?: unknown[][] };
           (w.__sessionsHere ??= []).push(rows);
         },
-        notificationPresent: async () => true,
+        notificationPresent: async (_project: string) => true,
         sessionsHeldOpen: async (_project: string, token: string, open: boolean) => {
           const w = window as unknown as { __presence?: unknown[]; __wait?: unknown };
           (w.__presence ??= []).push({ token, open });

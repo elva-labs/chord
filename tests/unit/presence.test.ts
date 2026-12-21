@@ -8,7 +8,7 @@ const view: View = {
 
 function desktop() {
   const api = {
-    notificationPresent: vi.fn(async () => true),
+    notificationPresent: vi.fn(async (): Promise<boolean | null> => true),
     sessionsHeldOpen: vi.fn(async () => ({
       turn: 123,
       requests: [["child", "first"], ["child", "second"], ["other", "third"]],
@@ -54,4 +54,32 @@ it("a lock while opening and a host without reports both leave the wait unseen",
   d.sessionsHeldOpen.mockRejectedValueOnce(new Error("older host"));
   await d.update(view);
   expect(d.sessionsHeldSeen).not.toHaveBeenCalled();
+});
+
+it("a disabled account or unsupported connection sends no reports and ignores input", async () => {
+  const d = desktop();
+  d.notificationPresent.mockResolvedValue(null);
+  await d.update(view);
+  d.input();
+  expect(d.notificationPresent).toHaveBeenCalledExactlyOnceWith(view.project);
+  expect(d.sessionsHeldOpen).not.toHaveBeenCalled();
+  expect(d.sessionsHeldSeen).not.toHaveBeenCalled();
+  d.notificationPresent.mockResolvedValue(true);
+  await d.update(view);
+  expect(d.sessionsHeldOpen).toHaveBeenCalledWith(view.project, view.token, true);
+  d.notificationPresent.mockResolvedValue(null);
+  await d.update(view);
+  expect(d.sessionsHeldOpen).toHaveBeenLastCalledWith(view.project, view.token, false);
+});
+
+it("rechecks input that arrives during an idle query without overlapping opens", async () => {
+  const d = desktop();
+  d.notificationPresent.mockImplementationOnce(async () => {
+    d.input();
+    d.input();
+    return false;
+  });
+  await d.update(view);
+  expect(d.sessionsHeldOpen).toHaveBeenCalledExactlyOnceWith(view.project, view.token, true);
+  expect(d.sessionsHeldSeen).toHaveBeenCalledTimes(1);
 });

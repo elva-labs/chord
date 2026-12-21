@@ -1496,11 +1496,7 @@ fn run(
         }
         "sessions_held_open" => {
             let p: OpenParams = parse(params)?;
-            core.sessions_held_open(&p.token, p.open)?;
-            if p.open && p.snapshot {
-                return core.sessions_held_unseen(&p.token);
-            }
-            Ok(Value::Null)
+            core.sessions_held_open(&p.token, p.open, p.snapshot)
         }
         "sessions_held_read" => {
             let p: ReadParams = parse(params)?;

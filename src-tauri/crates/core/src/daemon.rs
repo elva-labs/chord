@@ -503,21 +503,28 @@ impl Served {
         let mut clients = crate::sessions_held::Recheck::default();
         let mut alone = crate::sessions_held::Recheck::default();
         while !self.ended_within(every) {
-            let connected = self.hub.empty_since().is_none();
-            if !connected && self.core.integrated.notifications.is_none() {
-                continue;
-            }
-            let runs = !self.core.integrated_standings().is_empty()
-                || !self.core.pty_standings().is_empty();
-            let recheck = if connected { &mut clients } else { &mut alone };
-            if recheck.due(runs, self.core.sessions_held_store_stamp()) {
-                if connected {
-                    self.core.tell_sessions_held();
-                } else {
-                    // Reconcile the notification inventory without advancing
-                    // the diff last sent to connected clients.
-                    self.core.sessions_held();
-                }
+            self.check_sessions_held(&mut clients, &mut alone);
+        }
+    }
+
+    pub(crate) fn check_sessions_held(
+        &self,
+        clients: &mut crate::sessions_held::Recheck,
+        alone: &mut crate::sessions_held::Recheck,
+    ) {
+        let connected = self.hub.empty_since().is_none();
+        if !connected && !self.core.notifications_enabled() {
+            *alone = Default::default();
+            return;
+        }
+        let runs =
+            !self.core.integrated_standings().is_empty() || !self.core.pty_standings().is_empty();
+        let recheck = if connected { clients } else { alone };
+        if recheck.due(runs, self.core.sessions_held_store_stamp()) {
+            if connected {
+                self.core.tell_sessions_held();
+            } else {
+                self.core.sessions_held();
             }
         }
     }

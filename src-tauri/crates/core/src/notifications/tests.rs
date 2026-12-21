@@ -593,6 +593,44 @@ fn sign_out_forgets_choices_and_cancels_the_grace_period() {
     assert!(host.quiet.lock().unwrap().pending.is_empty());
 }
 
+#[cfg(unix)]
+#[test]
+fn disconnected_daemon_reconciles_only_when_a_phone_is_enabled() {
+    use crate::{hub::Hub, served::Served, sessions_held::Recheck};
+    let home = Scratch::new("notification-inventory");
+    let hub = Hub::new(Default::default());
+    let core = Arc::new(crate::Core::with_store(
+        hub.clone(),
+        Some(home.to_path_buf()),
+        Default::default(),
+        true,
+    ));
+    let served = Served::new(core.clone(), hub, std::time::Duration::from_secs(60), None);
+    let host = core.integrated.notifications.as_ref().unwrap();
+    let mut clients = Recheck::default();
+    let mut alone = Recheck::default();
+    host.wait(ask("orphan")).unwrap();
+    served.check_sessions_held(&mut clients, &mut alone);
+    assert!(host.inventory.get().is_none());
+    configure(host);
+    let set = |on| {
+        let mut account = host.account.lock().unwrap();
+        Arc::get_mut(account.as_mut().unwrap()).unwrap().phones[0].on = on;
+    };
+    set(false);
+    served.check_sessions_held(&mut clients, &mut alone);
+    assert!(host.inventory.get().is_none());
+    set(true);
+    served.check_sessions_held(&mut clients, &mut alone);
+    assert!(host.inventory.get().is_some());
+    assert_eq!(host.unseen("token").unwrap()["requests"], json!([]));
+    assert_ne!(alone, Recheck::default());
+    assert_eq!(clients, Recheck::default());
+    set(false);
+    served.check_sessions_held(&mut clients, &mut alone);
+    assert_eq!(alone, Recheck::default());
+}
+
 #[test]
 fn first_inventory_resolves_orphans_before_delivery_and_reclaims_absent_turns() {
     let (home, host, clock) = setup();

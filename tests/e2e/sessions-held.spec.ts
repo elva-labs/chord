@@ -142,3 +142,23 @@ test("the visible terminal reports its host turn and closes on blur", async ({ p
   await expect.poll(() => page.evaluate(() => (window as unknown as Reports).__seen))
     .toContainEqual({ token, turn: 123, requests: [] });
 });
+
+test("hiding the document closes the visible conversation even without a blur", async ({ page }) => {
+  await two(page);
+  await expect(page.getByTestId("terminal").filter({ visible: true }).first()).toBeVisible();
+  const last = () => page.evaluate(() =>
+    (window as unknown as { __presence?: { token: string; open: boolean }[] }).__presence?.at(-1),
+  );
+  await expect.poll(last).toMatchObject({ open: true });
+  const token = (await last())!.token;
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect.poll(last).toEqual({ token, open: false });
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect.poll(last).toEqual({ token, open: true });
+});

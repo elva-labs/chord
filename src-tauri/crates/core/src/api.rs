@@ -4961,6 +4961,16 @@ impl Core {
         self.sessions_held.with_marks(rows)
     }
 
+    /// A snapshot exists only after the account advertises the capability.
+    /// No reports or background inventory checks are needed without an
+    /// enabled phone.
+    pub fn notifications_enabled(&self) -> bool {
+        self.integrated
+            .notifications
+            .as_ref()
+            .is_some_and(|host| host.enabled())
+    }
+
     fn notification_host(&self, token: &str) -> Result<&crate::notifications::Host, String> {
         if !self.sessions_held().iter().any(|r| r.token == token) {
             return Err("no such held session".into());
@@ -5005,11 +5015,21 @@ impl Core {
             .map_err(|e| e.to_string())
     }
 
-    pub fn sessions_held_open(&self, token: &str, open: bool) -> Result<(), String> {
+    pub fn sessions_held_open(
+        &self,
+        token: &str,
+        open: bool,
+        snapshot: bool,
+    ) -> Result<serde_json::Value, String> {
+        let host = self.notification_host(token)?;
         let client = crate::caller::current().unwrap_or_default().client;
-        self.notification_host(token)?
-            .report_open(token, client, open)
-            .map_err(|e| e.to_string())
+        host.report_open(token, client, open)
+            .map_err(|e| e.to_string())?;
+        if open && snapshot {
+            host.unseen(token).map_err(|e| e.to_string())
+        } else {
+            Ok(serde_json::Value::Null)
+        }
     }
 
     /// Marks a held session unread and tells its windows and followers.

@@ -20,7 +20,8 @@ export function reporter() {
   let latest: View | null = null;
   let busy = false;
   let revision = 0;
-  let present = false;
+  let present: boolean | null = null;
+  let inputPending = false;
 
   async function close() {
     const old = opened;
@@ -29,7 +30,7 @@ export function reporter() {
   }
 
   async function check(view: View | null, version: number) {
-    present = view !== null && await core().notificationPresent().catch(() => false);
+    present = view && await core().notificationPresent(view.project).catch(() => null);
     if (version !== revision) return;
     if (opened && (!present || opened.project !== view?.project || opened.token !== view.token)) {
       await close();
@@ -44,7 +45,7 @@ export function reporter() {
       .filter(([owner, id]) => request?.token === owner && (request.id === null || request.id === id))
       .map(([, id]) => id);
     if (turn === null && !requests.length) return;
-    present = await core().notificationPresent().catch(() => false);
+    present = await core().notificationPresent(project).catch(() => null);
     if (version !== revision) return;
     if (!present) return close();
     await core().sessionsHeldSeen(project, token, turn, requests);
@@ -57,17 +58,20 @@ export function reporter() {
     busy = true;
     let version: number;
     do {
+      inputPending = false;
       version = revision;
       try {
         await check(latest, version);
       } catch {
         // A dropped connection or an older host leaves no seen mark.
       }
-    } while (version !== revision);
+    } while (version !== revision || (inputPending && present === false));
     busy = false;
   }
   function input() {
-    if (latest && !present && !busy) void update(latest);
+    if (!latest) return;
+    if (busy) inputPending = true;
+    else if (present === false) void update(latest);
   }
 
   return { update, input };

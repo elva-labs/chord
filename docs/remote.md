@@ -304,7 +304,9 @@ A device can mark a held session unread with `sessions_held_unread`, naming its 
 
 A host that lists `notifications` in the `can` of its hello accepts two
 reports. Both name a session by its token and go to the machine that runs
-it. A client reports only while it shows the conversation in front, is
+it. A desktop checks the connected host's capability and reports only
+when the account service offers notifications and a phone has them on.
+A client reports only while it shows the conversation in front, is
 unlocked and has had input in the last three minutes.
 
 * `sessions_held_open` carries `token` and `open`. Each client reports true

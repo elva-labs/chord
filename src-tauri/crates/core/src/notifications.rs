@@ -302,6 +302,14 @@ impl Host {
         )
     }
 
+    pub(crate) fn enabled(&self) -> bool {
+        self.account
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|account| account.phones.iter().any(|phone| phone.on))
+    }
+
     fn recent_input(&self, idle: u64) -> bool {
         if idle != u64::MAX {
             return idle < 180_000;

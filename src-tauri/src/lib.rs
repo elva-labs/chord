@@ -5071,9 +5071,26 @@ fn move_failed(
 }
 
 #[tauri::command]
-async fn notification_present(core: State<'_, Arc<Core>>) -> Result<bool, String> {
+async fn notification_present(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+) -> Result<Option<bool>, String> {
+    // Checking a view must never open a connection. A later hello can
+    // change the answer, even for the same project.
+    if !core.notifications_enabled() {
+        return Ok(None);
+    }
+    if let Route::Remote { host, .. } = route(&project) {
+        if !remotes
+            .live_connection(&host)
+            .is_some_and(|c| c.accepts_notification_reports())
+        {
+            return Ok(None);
+        }
+    }
     let core = Arc::clone(&core);
-    blocking(move || Ok(core.notification_present())).await
+    blocking(move || Ok(Some(core.notification_present()))).await
 }
 
 #[tauri::command]

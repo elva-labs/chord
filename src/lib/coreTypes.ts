@@ -4272,7 +4272,8 @@ export interface AccountKeySaid {
 }
 
 export interface Core {
-  notificationPresent(): Promise<boolean>;
+  /** Null when the account or the current connection has no reports. */
+  notificationPresent(project: string): Promise<boolean | null>;
   sessionsHeldOpen(project: string, token: string, open: boolean): Promise<{
     turn: number | null;
     requests: [string, string][];
