@@ -300,8 +300,8 @@ fn snapshot_dependencies_and_package_execution() {
 #[test]
 fn expansions_and_scopes() {
     let (_dir, mut h) = fixture();
-    check(&h, Posix, "OUT=pkg; echo ok > \"$OUT/file\"", Allow);
-    check(&h, Posix, "OUT=..; echo ok > \"$OUT/file\"", Ask);
+    check(&h, Posix, "CI=pkg; echo ok > \"$CI/file\"", Allow);
+    check(&h, Posix, "CI=..; echo ok > \"$CI/file\"", Ask);
     check(&h, Posix, "cd pkg | cat; echo ok > ../file", Ask);
     check(&h, Posix, "cat '$(curl bad)'", Allow);
     check(&h, Posix, "cat \"$(curl bad)\"", Ask);
@@ -1333,7 +1333,7 @@ fn wrappers_preserve_builtin_effects_or_fail_closed() {
             ("export GLOBIGNORE=x; cat src/deep/*", None),
             ("declare GLOBIGNORE=x; cat src/deep/*", None),
             ("set +f; cat src/deep/*", None),
-            ("export OUT=..; echo x > \"$OUT/file\"", None),
+            ("export CI=..; echo x > \"$CI/file\"", None),
         ] {
             let line = format!("{prefix} {body}");
             let a = check(&h, Posix, &line, Ask);
@@ -1352,7 +1352,7 @@ fn wrappers_preserve_builtin_effects_or_fail_closed() {
                 "cd pkg; echo x > ../ok",
                 "shopt -u dotglob; cat src/deep/*",
                 "unsetopt GLOB_DOTS; cat src/deep/*",
-                "export OUT=pkg; echo x > \"$OUT/file\"",
+                "export CI=pkg; echo x > \"$CI/file\"",
             ] {
                 check(&h, Posix, &format!("{prefix} {body}"), Allow);
             }
@@ -1360,7 +1360,7 @@ fn wrappers_preserve_builtin_effects_or_fail_closed() {
     }
     for line in [
         "X=y command cd .git; echo x > config",
-        "OUT=pkg; OUT=.. command export OUT=..; echo x > $OUT/file",
+        "CI=pkg; CI=.. command export CI=..; echo x > $CI/file",
         "echo x | command shopt -s dotglob; cat src/deep/*",
         "echo ok &&\ncommand cd .git; echo x > config",
         "command export -x GLOBIGNORE=x; cat src/deep/*",
@@ -1419,8 +1419,8 @@ fn shell_syntax_requires_a_literal_command_position() {
         h.identities.insert(name.into(), "fixture-v1".into());
     }
     for line in [
-        "OUT=..; command OUT=pkg; echo x > $OUT/file",
-        "OUT=..; 'OUT=pkg'; echo x > $OUT/file",
+        "CI=..; command CI=pkg; echo x > $CI/file",
+        "CI=..; 'CI=pkg'; echo x > $CI/file",
         "command time cd pkg; echo x > ../file",
         "'time' cd pkg; echo x > ../file",
         r"\! cd pkg; echo x > ../file",
@@ -1433,7 +1433,7 @@ fn shell_syntax_requires_a_literal_command_position() {
             Ask
         );
     }
-    check(&h, Posix, "OUT='pkg'; echo x > $OUT/file", Allow);
+    check(&h, Posix, "CI='pkg'; echo x > $CI/file", Allow);
     check(&h, Posix, "unknown-tool .", Review);
 }
 
@@ -1481,7 +1481,11 @@ fn cdpath_checks_the_first_component_before_normalization() {
             &h,
             Posix,
             line,
-            if line == "cd pkg/.." { Ask } else { Allow },
+            if matches!(line, "cd pkg/.." | "CDPATH=:.; cd .github") {
+                Ask
+            } else {
+                Allow
+            },
         );
     }
     #[cfg(unix)]
@@ -1511,7 +1515,7 @@ fn shell_error_policy_output_and_lookups_do_not_run_programs() {
         "command -V git",
         "command -v curl",
         "echo $?",
-        r#"x=*; echo "$x""#,
+        r#"CI=*; echo "$CI""#,
     ] {
         let a = check(&h, Posix, line, Allow);
         if !line.contains("cargo") {
@@ -1539,7 +1543,56 @@ fn shell_error_policy_output_and_lookups_do_not_run_programs() {
     }
     fs::write(h.cwd.join("pkg/.env"), "").unwrap();
     fs::write(h.cwd.join("pkg/code"), "").unwrap();
-    check(&h, Posix, "GLOBIGNORE=x cat pkg/*", Allow);
+    check(&h, Posix, "GLOBIGNORE=x cat pkg/*", Ask);
     check(&h, Posix, "GLOBIGNORE=x; cat pkg/*", Ask);
     check(&h, Posix, "GLOBIGNORE=x cat pkg/.*", Ask);
+}
+
+#[test]
+fn assignments_share_an_exact_output_variable_policy() {
+    let (_dir, mut h) = fixture();
+    git2::Repository::init(&h.cwd).unwrap();
+    fs::create_dir_all(h.cwd.join("hooks")).unwrap();
+    let allowed="RUST_LOG RUST_BACKTRACE NO_COLOR CLICOLOR FORCE_COLOR CI TERM TZ LANG LC_ALL LC_COLLATE LC_CTYPE LC_MESSAGES LC_MONETARY LC_NUMERIC LC_TIME";
+    let blocked="RUSTC RUSTFLAGS RUSTDOC CC CXX AR LD CFLAGS EDITOR VISUAL GNUPGHOME RUST_LOG_STYLE LC_UNKNOWN CIX ci FOO x CDPATH GLOBIGNORE";
+    for (safe, key) in allowed
+        .split_whitespace()
+        .map(|k| (true, k))
+        .chain(blocked.split_whitespace().map(|k| (false, k)))
+    {
+        let value = if safe { "1" } else { "/tmp/x" };
+        let var = format!("{key}={value}");
+        let command = match key {
+            "EDITOR" | "VISUAL" => "git commit",
+            "GNUPGHOME" => "git commit -S -m x",
+            _ => "cargo build",
+        };
+        for line in [
+            format!("{var} {command}"),
+            format!("env {var} {command}"),
+            format!("export {var}; {command}"),
+            format!("declare -x {var}; {command}"),
+            format!("{var}; {command}"),
+        ] {
+            let a = check(&h, Posix, &line, if safe { Allow } else { Ask });
+            assert_eq!(
+                a.decide(Mode::AllowInProject, false, true, None).verdict,
+                if safe { Allow } else { Ask },
+                "{line}"
+            );
+            assert_eq!(a.ambiguous.is_empty(), safe, "{line}");
+        }
+    }
+    for line in [
+        "export CI=1 CC=",
+        "declare -x LANG=C EDITOR=x",
+        "env CI=1 LD= cargo build",
+        "CC= CI=1 cargo build",
+        "export RUSTFLAGS=-Clinker=/tmp/x; cargo test",
+        "CDPATH=.git set -e; cd hooks; echo x > a",
+    ] {
+        check(&h, Posix, line, Ask);
+    }
+    h.environment.insert("POSIXLY_CORRECT".into(), "1".into());
+    check(&h, Posix, "CDPATH=.git set -e; cd hooks; echo x > a", Ask);
 }

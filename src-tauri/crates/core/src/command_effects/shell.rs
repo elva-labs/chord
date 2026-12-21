@@ -1,6 +1,28 @@
 use super::*;
 use Shell::*;
 
+/// Exact names accepted for Rust diagnostics, terminal presentation,
+/// noninteractive output and locale formatting. Locale categories are
+/// enumerated so a tool-specific name cannot inherit permission by prefix.
+const OUTPUT_VARIABLES: &[&str] = &[
+    "RUST_LOG",
+    "RUST_BACKTRACE",
+    "NO_COLOR",
+    "CLICOLOR",
+    "FORCE_COLOR",
+    "CI",
+    "TERM",
+    "TZ",
+    "LANG",
+    "LC_ALL",
+    "LC_COLLATE",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    "LC_MONETARY",
+    "LC_NUMERIC",
+    "LC_TIME",
+];
+
 fn assignment(word: &str) -> bool {
     word.split_once('=').is_some_and(|(key, _)| {
         !key.is_empty()
@@ -417,6 +439,14 @@ impl Scan<'_> {
         self.dispatch(s, args, d);
         self.source = saved
     }
+    fn assign(&mut self, s: &mut State, key: &str, value: &str) {
+        // Even a plain assignment can update an inherited exported variable
+        // or persist after a POSIX special builtin.
+        if !OUTPUT_VARIABLES.contains(&key) {
+            self.opaque("unmodeled environment override")
+        }
+        s.env.insert(key.into(), value.into());
+    }
     fn dispatch(&mut self, s: &mut State, args: &[String], d: usize) {
         let (program, tail) = args.split_first().unwrap();
         let lower = program.to_ascii_lowercase();
@@ -427,6 +457,26 @@ impl Scan<'_> {
         };
         if name == "." && s.shell == Posix && tail.is_empty() {
             self.unknown("missing source script");
+            return;
+        }
+        let exports = match (s.shell, name, tail) {
+            (Posix, "export", args) => Some(args),
+            (Posix, "declare", [flag, args @ ..]) if flag == "-x" => Some(args),
+            (Cmd, "set", [_]) => Some(tail),
+            _ => None,
+        };
+        if let Some(vars) = exports {
+            if vars.is_empty() {
+                self.effect(Secret)
+            }
+            for var in vars {
+                if let Some((key, value)) = var.split_once('=') {
+                    self.assign(s, key, value);
+                    s.assignments += 1;
+                } else {
+                    self.opaque("unsupported environment assignment")
+                }
+            }
             return;
         }
         if s.shell == Posix
@@ -451,30 +501,6 @@ impl Scan<'_> {
             self.opaque("unmodeled shell state change");
             return;
         }
-        if matches!(name, "set" | "export")
-            && tail.len() == 1
-            && tail[0].contains('=')
-            && ((name == "set" && s.shell == Cmd) || (name == "export" && s.shell == Posix))
-        {
-            let (key, value) = tail[0].split_once('=').unwrap();
-            if matches!(
-                key.to_ascii_uppercase().as_str(),
-                "PATH" | "HOME" | "XDG_CONFIG_HOME" | "ENV" | "IFS" | "NODE_OPTIONS"
-            ) || key.contains('_') && !matches!(key, "RUST_BACKTRACE" | "RUST_LOG")
-            {
-                self.opaque("environment override")
-            }
-            if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                self.opaque("unsupported environment assignment")
-            }
-            s.assignments += 1;
-            s.env.insert(key.into(), value.into());
-            return;
-        }
-        if name == "export" && s.shell == Posix {
-            self.opaque("unsupported export syntax");
-            return;
-        }
         if name == "env" && self.host.identities.get(name).is_none_or(String::is_empty) {
             self.unknown("unverified wrapper")
         }
@@ -489,8 +515,8 @@ impl Scan<'_> {
                         "-u" | "--unset" => {
                             if let Some(key) = rest.first() {
                                 child.env.remove(key);
-                                if key == "PATH" {
-                                    self.opaque("changed lookup path")
+                                if !OUTPUT_VARIABLES.contains(&key.as_str()) {
+                                    self.opaque("unmodeled environment removal")
                                 }
                                 rest = &rest[1..]
                             } else {
@@ -543,22 +569,7 @@ impl Scan<'_> {
                 }
             }
             while let Some((key, value)) = rest.first().and_then(|v| v.split_once('=')) {
-                if key.is_empty()
-                    || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                    || [
-                        "GIT_", "LD_", "DYLD_", "BASH_", "CARGO_", "npm_", "XDG_", "MAKE",
-                    ]
-                    .iter()
-                    .any(|prefix| key.starts_with(prefix))
-                    || key.starts_with("RUST") && !matches!(key, "RUST_LOG" | "RUST_BACKTRACE")
-                    || matches!(
-                        key,
-                        "PATH" | "HOME" | "XDG_CONFIG_HOME" | "ENV" | "IFS" | "NODE_OPTIONS"
-                    )
-                {
-                    self.opaque("execution environment override")
-                }
-                child.env.insert(key.into(), value.into());
+                self.assign(&mut child, key, value);
                 rest = &rest[1..]
             }
             if rest.is_empty() {
