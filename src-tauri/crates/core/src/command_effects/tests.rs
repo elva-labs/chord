@@ -1004,7 +1004,7 @@ fn head_and_recursive_listing() {
     }
     fs::write(h.cwd.join("pkg/.env"), "").unwrap();
     check(&h, Posix, "ls -R", Allow);
-    check(&h, Posix, "ls -aR", Ask);
+    check(&h, Posix, "ls -aR", Allow);
     check(&h, Posix, "head -n 1 pkg/.env", Ask);
     check(&h, Posix, "head -n 2 ../file", Ask);
 }
@@ -1138,4 +1138,22 @@ fn fuzz_glob_segments_against_bash() {
             );
         }
     }
+}
+
+#[test]
+fn listing_and_filtered_search_do_not_read_secret_contents() {
+    let (_dir, h) = fixture();
+    for file in ["pkg/api.pem", "pkg/.env", "pkg/code.rs"] {
+        fs::write(h.cwd.join(file), "").unwrap()
+    }
+    for line in ["ls -R", "ls -aR", "rg --files", "rg --files --hidden"] {
+        let a = check(&h, Posix, line, Allow);
+        assert!(a.effects.iter().all(|e| e.kind == List));
+        assert_eq!(a.decide(Mode::Plan, false, false, None).verdict, Allow);
+    }
+    check(&h, Posix, "grep -r --include=*.rs KEY .", Allow);
+    check(&h, Posix, "grep -r --include=*.pem KEY .", Ask);
+    check(&h, Posix, "rg KEY", Ask);
+    check(&h, Posix, "head -5 pkg/code.rs", Allow);
+    check(&h, Posix, "head -5 pkg/.env", Ask);
 }

@@ -49,6 +49,7 @@ pub struct Host {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    List,
     Read,
     Write,
     Delete,
@@ -168,7 +169,7 @@ impl Analysis {
                 || self
                     .effects
                     .iter()
-                    .any(|e| !matches!(e.kind, Read | Secret)))
+                    .any(|e| !matches!(e.kind, List | Read | Secret)))
         {
             return answer(Refuse, "Read-only requires proven reads");
         }
@@ -392,17 +393,24 @@ impl Scan<'_> {
         for x in [&full, &p] {
             for c in x.iter() {
                 let n = c.to_string_lossy().to_ascii_lowercase();
-                if n.starts_with(".env")
-                    || n.contains("credential")
-                    || matches!(
-                        n.as_str(),
-                        ".ssh" | ".aws" | ".npmrc" | ".netrc" | "id_rsa" | "id_ed25519" | "secrets"
-                    )
-                    || n.ends_with(".pem")
+                if k != List
+                    && (n.starts_with(".env")
+                        || n.contains("credential")
+                        || matches!(
+                            n.as_str(),
+                            ".ssh"
+                                | ".aws"
+                                | ".npmrc"
+                                | ".netrc"
+                                | "id_rsa"
+                                | "id_ed25519"
+                                | "secrets"
+                        )
+                        || n.ends_with(".pem"))
                 {
                     self.effect(Secret)
                 }
-                if k != Read
+                if !matches!(k, List | Read)
                     && matches!(
                         n.as_str(),
                         ".gitconfig"
@@ -417,7 +425,7 @@ impl Scan<'_> {
                 }
             }
             if !self.git_metadata
-                && k != Read
+                && !matches!(k, List | Read)
                 && x.iter().any(|part| part.eq_ignore_ascii_case(".git"))
             {
                 self.effect(Security)

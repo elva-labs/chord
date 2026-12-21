@@ -4,6 +4,7 @@ use ignore::WalkBuilder;
 
 #[derive(Default)]
 struct Search {
+    names_only: bool,
     recursive: bool,
     follow: bool,
     hidden: bool,
@@ -83,7 +84,10 @@ impl Scan<'_> {
                 "--hidden" if !grep => rules.hidden = true,
                 "--follow" if !grep => rules.follow = true,
                 "--no-ignore" if rg => rules.ignore = false,
-                "--files" if rg => pattern = true,
+                "--files" if rg => {
+                    pattern = true;
+                    rules.names_only = true
+                }
                 _ if arg.starts_with('-') && arg != "-" => {
                     let flags = if grep {
                         "rRlinHvFwExq"
@@ -135,6 +139,7 @@ impl Scan<'_> {
             path,
             &Search {
                 recursive: true,
+                names_only: true,
                 hidden,
                 ..Search::default()
             },
@@ -142,7 +147,8 @@ impl Scan<'_> {
     }
 
     fn search_root(&mut self, s: &State, path: &str, rules: &Search) {
-        let root = self.path(s, Read, path);
+        let kind = if rules.names_only { List } else { Read };
+        let root = self.path(s, kind, path);
         if !rules.recursive || !root.is_dir() || !self.roots.iter().any(|r| root.starts_with(r)) {
             return;
         }
@@ -194,7 +200,7 @@ impl Scan<'_> {
                 && rules.follow
                 && entry.file_type().is_some_and(|t| t.is_dir())
             {
-                self.path(s, Read, entry.path());
+                self.path(s, kind, entry.path());
                 self.opaque("recursive directory link");
                 break;
             }
@@ -212,7 +218,7 @@ impl Scan<'_> {
                 continue;
             }
             self.budget += 1;
-            self.path(s, Read, entry.path());
+            self.path(s, kind, entry.path());
         }
     }
 }

@@ -176,6 +176,14 @@ impl Scan<'_> {
             }
             if options
                 && name == "head"
+                && arg
+                    .strip_prefix('-')
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            {
+                continue;
+            }
+            if options
+                && name == "head"
                 && (arg.starts_with("-n") || arg == "--lines" || arg.starts_with("--lines="))
             {
                 let count = match arg.as_str() {
@@ -235,6 +243,7 @@ impl Scan<'_> {
                     paths.push(".")
                 }
                 let k = match name {
+                    "ls" => List,
                     "rm" => Delete,
                     "mkdir" | "write" => Write,
                     _ => Read,
@@ -635,7 +644,10 @@ impl Scan<'_> {
                         self.command(&mut s.clone(), &nested, d + 1);
                     }
 
-                    if self.report.effects[start..].iter().any(|e| e.kind != Read) {
+                    if self.report.effects[start..]
+                        .iter()
+                        .any(|e| !matches!(e.kind, List | Read))
+                    {
                         self.effect(Bulk)
                     }
                 }
