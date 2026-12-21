@@ -1,0 +1,158 @@
+[
+  {
+    "update": {
+      "toolCallId": "execute",
+      "title": "cargo test",
+      "kind": "execute",
+      "status": "in_progress",
+      "locations": [
+        {
+          "path": "/project"
+        }
+      ],
+      "rawInput": {
+        "command": "cargo test",
+        "description": "Run tests",
+        "cwd": "/project"
+      },
+      "sessionUpdate": "tool_call_update"
+    },
+    "request": {
+      "sessionId": "s",
+      "toolCall": {
+        "toolCallId": "execute",
+        "title": "cargo test",
+        "kind": "execute",
+        "status": "pending",
+        "locations": [],
+        "rawInput": {
+          "command": "cargo test"
+        }
+      },
+      "options": [
+        {
+          "optionId": "once",
+          "kind": "allow_once",
+          "name": "Allow once"
+        },
+        {
+          "optionId": "always",
+          "kind": "allow_always",
+          "name": "Always allow"
+        },
+        {
+          "optionId": "reject",
+          "kind": "reject_once",
+          "name": "Reject"
+        }
+      ]
+    }
+  },
+  {
+    "update": {
+      "toolCallId": "edit",
+      "title": "edit",
+      "kind": "edit",
+      "status": "in_progress",
+      "locations": [
+        {
+          "path": "/project/a"
+        }
+      ],
+      "rawInput": {
+        "filePath": "/project/a",
+        "oldString": "old",
+        "newString": "new"
+      },
+      "sessionUpdate": "tool_call_update"
+    },
+    "request": {
+      "sessionId": "s",
+      "toolCall": {
+        "toolCallId": "edit",
+        "title": "/project/a",
+        "kind": "edit",
+        "status": "pending",
+        "locations": [
+          {
+            "path": "/project/a"
+          }
+        ],
+        "rawInput": {
+          "filepath": "/project/a",
+          "diff": "--- a\n+++ a\n@@ -1 +1 @@\n-old\n+new\n"
+        },
+        "content": [
+          {
+            "type": "diff",
+            "path": "/project/a",
+            "oldText": "old\n",
+            "newText": "new\n"
+          }
+        ]
+      },
+      "options": [
+        {
+          "optionId": "once",
+          "kind": "allow_once",
+          "name": "Allow once"
+        },
+        {
+          "optionId": "always",
+          "kind": "allow_always",
+          "name": "Always allow"
+        },
+        {
+          "optionId": "reject",
+          "kind": "reject_once",
+          "name": "Reject"
+        }
+      ]
+    }
+  },
+  {
+    "update": {
+      "toolCallId": "read",
+      "title": "read",
+      "kind": "read",
+      "status": "in_progress",
+      "locations": [
+        {
+          "path": "/project/a"
+        }
+      ],
+      "rawInput": {
+        "filePath": "/project/a"
+      },
+      "sessionUpdate": "tool_call_update"
+    },
+    "request": {
+      "sessionId": "s",
+      "toolCall": {
+        "toolCallId": "read",
+        "title": "read",
+        "kind": "read",
+        "status": "pending",
+        "locations": [],
+        "rawInput": {}
+      },
+      "options": [
+        {
+          "optionId": "once",
+          "kind": "allow_once",
+          "name": "Allow once"
+        },
+        {
+          "optionId": "always",
+          "kind": "allow_always",
+          "name": "Always allow"
+        },
+        {
+          "optionId": "reject",
+          "kind": "reject_once",
+          "name": "Reject"
+        }
+      ]
+    }
+  }
+]

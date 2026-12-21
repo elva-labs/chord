@@ -218,6 +218,8 @@ pub struct Profile {
     /// agent has such keys. The path the user is shown is taken from the
     /// call's diffs, else from these, before the places the call names.
     pub path_keys: &'static [&'static str],
+    /// Project-relative configuration paths declared by a manifest.
+    pub config_paths: &'static [&'static str],
     /// How the agent says a turn failed where it answers the prompt as an
     /// ordinary end: a message beginning with this, and no usage on the
     /// answer. No part of the protocol says so, so a check of the agent's
@@ -588,6 +590,8 @@ impl Call {
     }
 }
 
+/// Evidence kept through a permission card so the reply can repeat the
+/// decision and compare dependencies. Each held request is recorded once.
 #[derive(Debug)]
 struct PendingPermission {
     refused: std::cell::Cell<bool>,
@@ -611,7 +615,9 @@ struct AcpDriver {
     /// is given it: an agent that is given it through a link may take the
     /// folder for two and run its own hooks twice.
     project: PathBuf,
+    /// Host registry used to identify the project owning a linked checkout.
     projects: std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>,
+    /// Environment of the prepared agent process, including launch overrides.
     environment: BTreeMap<String, String>,
     /// What the session is told beside the agent's own instructions: given
     /// through the profile's `_meta` as the conversation opens, or else
@@ -2449,9 +2455,12 @@ impl AcpDriver {
             .as_ref()
             .zip(self.run.as_ref())
             .and_then(|(cmd, (home, token))| crate::run::command_held(&registry, home, token, cmd));
-        let mut roots = self.projects.lock().expect("open projects").clone();
-        // Chord chooses the active checkout at launch. Tool-supplied cwd never extends scope.
-        roots.push(self.project.clone());
+        let mut roots = vec![self.project.clone()];
+        if let Some(main) = crate::git::main_worktree(&self.project) {
+            if self.projects.lock().expect("open projects").contains(&main) {
+                roots.push(main)
+            }
+        }
         roots.retain(|p| {
             p.is_absolute() && dunce::canonicalize(p).is_ok_and(|current| current == *p)
         });
@@ -2459,9 +2468,12 @@ impl AcpDriver {
             &self.project,
             roots,
             self.environment.clone(),
-            p.evidence.is_command().then_some(self.profile.binary),
+            self.profile.binary,
+            self.profile.config_paths,
         );
-        let snapshot = p.evidence.inspect(host, p.foreign);
+        let snapshot = p
+            .evidence
+            .inspect(host, p.foreign, self.profile.binary == "opencode");
         let held = held.or_else(|| {
             self.run
                 .as_ref()
@@ -2472,7 +2484,11 @@ impl AcpDriver {
                 crate::run::refused(home, token)
             }
         }
-        let decision = snapshot.decide(state.effective, state.reads_only, held);
+        let team = snapshot.publishes
+            && self.run.as_ref().is_some_and(|(home, token)| {
+                crate::run::lead_of(home, token).map_or(true, |lead| lead.is_some())
+            });
+        let decision = snapshot.decide(state.effective, state.reads_only, held, team);
         (decision, snapshot.fingerprints())
     }
 
@@ -2820,6 +2836,16 @@ fn permission_input(call: &Value, open: Option<&Call>) -> Result<Value, &'static
         .cloned()
         .or_else(|| open.and_then(|open| open.raw_input.clone()));
     let mut input = as_fields(raw);
+    // A policy-controlled agent can send only permission metadata in
+    // the request. Keep the tool arguments visible on the card.
+    if let Some(fields) = open
+        .filter(|o| o.evidence.is_some())
+        .and_then(|o| o.raw_input.as_ref()?.as_object())
+    {
+        for (key, value) in fields {
+            input.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
     for (key, value) in places(call, open) {
         input.entry(key).or_insert(value);
     }

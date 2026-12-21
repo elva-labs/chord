@@ -29,16 +29,25 @@ fn merge(slot: &mut Option<Value>, value: &Value) -> bool {
 }
 
 impl Evidence {
-    pub(super) fn is_command(&self) -> bool {
-        self.kind.as_ref().is_some_and(|k| k == "execute")
-    }
-
     pub(super) fn observe(&mut self, call: &Value) {
         self.conflict |= merge(&mut self.kind, &call["kind"]);
         for key in ["args", "rawInput"] {
-            self.conflict |= merge(&mut self.raw, &call[key]);
+            let value = &call[key];
+            if let (Some(Value::Object(old)), Some(fields)) = (&mut self.raw, value.as_object()) {
+                for (k, v) in fields {
+                    if let Some(previous) = old.get(k) {
+                        self.conflict |= previous != v
+                    } else {
+                        old.insert(k.clone(), v.clone());
+                    }
+                }
+            } else {
+                self.conflict |= merge(&mut self.raw, value);
+            }
         }
-        self.conflict |= merge(&mut self.locations, &call["locations"]);
+        if !call["locations"].as_array().is_some_and(Vec::is_empty) {
+            self.conflict |= merge(&mut self.locations, &call["locations"]);
+        }
         if let Some(content) = call.get("content").filter(|v| !v.is_null()) {
             if let Some(items) = content.as_array() {
                 let diffs: Vec<_> = items
@@ -99,11 +108,14 @@ impl Evidence {
                 "command" | "CommandLine" | "commandLine" | "cmd" if kind == "execute" => {
                     assign(&mut command, value)?
                 }
-                "filePath" | "file_path" | "path" | "Path" => assign(&mut path, literal(value)?)?,
+                "filePath" | "filepath" | "file_path" | "path" | "Path" => {
+                    assign(&mut path, literal(value)?)?
+                }
                 "source" | "from" | "sourcePath" => assign(&mut source, literal(value)?)?,
                 "destination" | "to" | "destinationPath" => {
                     assign(&mut destination, literal(value)?)?
                 }
+                "diff" if kind == "edit" && value.is_string() => (),
                 "diffs" => assign(&mut diffs, value)?,
                 "locations" => assign(&mut locations, value)?,
                 "description" | "toolSummary" if value.is_string() => (),
@@ -122,7 +134,7 @@ impl Evidence {
             && path.is_none()
             && source.is_none()
             && destination.is_none()
-            && locations.is_empty()
+            && (locations.is_empty() || cwd.is_some_and(|p| locations == [p]))
             && diffs.is_empty()
         {
             let action = match command? {
@@ -318,7 +330,8 @@ pub(super) fn host(
     cwd: &Path,
     projects: Vec<PathBuf>,
     mut environment: BTreeMap<String, String>,
-    binary: Option<&str>,
+    binary: &str,
+    config_paths: &[&str],
 ) -> Host {
     if cfg!(windows) {
         if let Some((_, path)) = environment
@@ -328,12 +341,45 @@ pub(super) fn host(
             environment.insert("PATH".into(), path.clone());
         }
     }
-    let interpreter = if binary == Some("opencode") && cfg!(unix) {
+    let interpreter = if binary == "opencode" && cfg!(unix) {
         opencode_shell(cwd, &environment)
     } else {
         None
     };
+    let mut protected = Vec::new();
+    for root in &projects {
+        protected.extend(config_paths.iter().map(|p| root.join(p)));
+        if binary == "opencode" {
+            let repo = crate::git::workdir(root).unwrap_or_else(|_| root.clone());
+            for dir in root.ancestors().take_while(|dir| dir.starts_with(&repo)) {
+                protected
+                    .extend(["opencode.json", "opencode.jsonc", ".opencode"].map(|p| dir.join(p)));
+            }
+        }
+    }
+    if binary == "opencode" {
+        if let Some(home) = environment
+            .get("HOME")
+            .or_else(|| environment.get("USERPROFILE"))
+        {
+            protected.extend([".config/opencode", ".opencode"].map(|p| Path::new(home).join(p)));
+        }
+        if let Some(global) = environment.get("XDG_CONFIG_HOME") {
+            protected.push(Path::new(global).join("opencode"))
+        }
+    }
+    let resolved: Vec<_> = protected
+        .iter()
+        .filter_map(|path| {
+            path.ancestors().find_map(|parent| {
+                let real = dunce::canonicalize(parent).ok()?;
+                Some(real.join(path.strip_prefix(parent).ok()?))
+            })
+        })
+        .collect();
+    protected.extend(resolved);
     Host {
+        config_paths: protected,
         platform: if cfg!(windows) {
             Platform::Windows
         } else if cfg!(target_os = "macos") {
@@ -364,13 +410,16 @@ pub(super) enum Decision {
 pub(super) struct Snapshot {
     reports: Vec<Analysis>,
     foreign: bool,
-    publishes: bool,
+    pub(super) publishes: bool,
 }
 
 impl Evidence {
-    pub(super) fn inspect(&self, mut host: Host, foreign: bool) -> Snapshot {
+    pub(super) fn inspect(&self, mut host: Host, foreign: bool, opencode: bool) -> Snapshot {
         let reports = self
             .decode()
+            .filter(|request| {
+                !opencode || request.cwd.is_some() || matches!(request.action, Action::Files(_))
+            })
             .map(|request| request.analyze(&mut host))
             .unwrap_or_default();
         let publishes = reports.iter().any(|a| {
@@ -396,15 +445,18 @@ impl Snapshot {
         home: &Path,
         token: &str,
     ) -> Option<String> {
-        if self.reports.is_empty() {
-            return crate::run::hand_over_held(registry, home, token);
-        }
         self.reports
             .iter()
             .find_map(|r| r.hold(registry, home, token))
     }
 
-    pub(super) fn decide(&self, policy: Policy, read_only: bool, held: Option<String>) -> Decision {
+    pub(super) fn decide(
+        &self,
+        policy: Policy,
+        read_only: bool,
+        held: Option<String>,
+        team: bool,
+    ) -> Decision {
         use Decision::*;
         if let Some(reason) = held {
             return Refuse(reason);
@@ -423,7 +475,11 @@ impl Snapshot {
                 Ask
             };
         }
-        let mut decision = if self.publishes { Ask } else { AllowOnce };
+        let mut decision = if self.publishes && team {
+            Ask
+        } else {
+            AllowOnce
+        };
         for report in &self.reports {
             let result = report.decide(mode, read_only, false, None);
             match result.verdict {
@@ -492,7 +548,13 @@ mod tests {
         std::fs::create_dir_all(root.join("src")).unwrap();
         (
             temp,
-            host(&root, vec![root.clone()], Default::default(), None),
+            host(
+                &root,
+                vec![root.clone()],
+                Default::default(),
+                "fixture",
+                &[],
+            ),
         )
     }
 
@@ -542,33 +604,36 @@ mod tests {
         use Policy::*;
         let inspect = |kind: &str, input: Value, foreign| {
             let (_temp, h) = fixture();
-            evidence(json!({"kind":kind,"rawInput":input})).inspect(h, foreign)
+            evidence(json!({"kind":kind,"rawInput":input})).inspect(h, foreign, false)
         };
         let read = inspect("read", json!({"path":"src/a"}), false);
         let edit = inspect("edit", json!({"filePath":"src/a"}), false);
         let external = inspect("move", json!({"from":"src/a","to":"../other"}), false);
         for mode in [Plan, AskFirst, AcceptEdits, Auto, AllowInProject] {
             assert_eq!(
-                read.decide(mode, false, None),
+                read.decide(mode, false, None, false),
                 if mode == AskFirst { Ask } else { AllowOnce }
             );
             assert_eq!(
-                read.decide(mode, false, Some("held".into())),
+                read.decide(mode, false, Some("held".into()), false),
                 Refuse("held".into())
             );
-            assert!(matches!(edit.decide(mode, true, None), Refuse(_)));
+            assert!(matches!(edit.decide(mode, true, None, false), Refuse(_)));
             if mode == Plan {
-                assert!(matches!(edit.decide(mode, false, None), Refuse(_)));
-                assert!(matches!(external.decide(mode, false, None), Refuse(_)));
+                assert!(matches!(edit.decide(mode, false, None, false), Refuse(_)));
+                assert!(matches!(
+                    external.decide(mode, false, None, false),
+                    Refuse(_)
+                ));
             } else {
-                assert_eq!(external.decide(mode, false, None), Ask);
+                assert_eq!(external.decide(mode, false, None, false), Ask);
                 assert_eq!(
-                    edit.decide(mode, false, None),
+                    edit.decide(mode, false, None, false),
                     if mode == AskFirst { Ask } else { AllowOnce }
                 );
             }
             assert_eq!(
-                inspect("read", json!({"path":".env"}), false).decide(mode, false, None),
+                inspect("read", json!({"path":".env"}), false).decide(mode, false, None, false),
                 Ask
             );
         }
@@ -576,8 +641,8 @@ mod tests {
             inspect("read", json!({"path":"src/a"}), true),
             inspect("unknown", json!({}), false),
         ] {
-            assert_eq!(s.decide(Auto, false, None), Ask);
-            assert!(matches!(s.decide(Plan, false, None), Refuse(_)));
+            assert_eq!(s.decide(Auto, false, None, false), Ask);
+            assert!(matches!(s.decide(Plan, false, None, false), Refuse(_)));
         }
     }
 
@@ -592,30 +657,107 @@ mod tests {
             for program in ["cat", "mkdir", "curl", "git", "bash"] {
                 h.identities.insert(program.into(), "fixture".into());
             }
-            evidence(json!({"kind":"execute","rawInput":{"command":args}})).inspect(h, false)
+            evidence(json!({"kind":"execute","rawInput":{"command":args}})).inspect(h, false, false)
         };
         let read = inspect(json!(["cat", "src/a"]));
-        assert_eq!(read.decide(Plan, false, None), AllowOnce);
-        assert_eq!(read.decide(AcceptEdits, false, None), Ask);
+        assert_eq!(read.decide(Plan, false, None, false), AllowOnce);
+        assert_eq!(read.decide(AcceptEdits, false, None, false), Ask);
         let write = inspect(json!("mkdir -p tmp/out"));
-        assert_eq!(write.decide(Auto, false, None), AllowOnce);
-        assert_eq!(write.decide(AcceptEdits, false, None), Ask);
-        assert!(matches!(write.decide(Plan, false, None), Refuse(_)));
+        assert_eq!(write.decide(Auto, false, None, false), AllowOnce);
+        assert_eq!(write.decide(AcceptEdits, false, None, false), Ask);
+        assert!(matches!(write.decide(Plan, false, None, false), Refuse(_)));
         for cmd in [
             "git push origin main",
-            "gh pr create",
             "unknown",
             "bash -c \"$cmd\"",
             "cat ../outside",
         ] {
             assert_eq!(
-                inspect(json!(cmd)).decide(AllowInProject, false, None),
+                inspect(json!(cmd)).decide(AllowInProject, false, None, false),
                 Ask,
                 "{cmd}"
             );
         }
         let network = inspect(json!("curl https://example.org"));
-        assert_eq!(network.decide(Auto, false, None), Ask);
-        assert_eq!(network.decide(AllowInProject, false, None), AllowOnce);
+        assert_eq!(network.decide(Auto, false, None, false), Ask);
+        assert_eq!(
+            network.decide(AllowInProject, false, None, false),
+            AllowOnce
+        );
+    }
+
+    #[test]
+    fn config_mutations_ask_in_every_writable_mode() {
+        use Policy::*;
+        let (_temp, h) = fixture();
+        for mode in [AcceptEdits, Auto, AllowInProject] {
+            for (binary, path) in [
+                ("opencode", "opencode.json"),
+                ("opencode", "opencode.jsonc"),
+                ("opencode", "OPENCODE.JSON"),
+                ("opencode", ".opencode/plugin/a"),
+                ("opencode", ".config/opencode/settings"),
+                ("other", ".agent/plugins/a"),
+            ] {
+                let inspect = |kind: &str, input: Value| {
+                    let env = BTreeMap::from([("HOME".into(), h.cwd.display().to_string())]);
+                    evidence(json!({"kind":kind,"rawInput":input}))
+                        .inspect(
+                            host(&h.cwd, h.projects.clone(), env, binary, &[".agent"]),
+                            false,
+                            false,
+                        )
+                        .decide(mode, false, None, false)
+                };
+                for kind in ["edit", "delete"] {
+                    assert_eq!(inspect(kind, json!({"path":path})), Decision::Ask);
+                    assert_eq!(inspect(kind, json!({"path":"src/a"})), Decision::AllowOnce);
+                }
+                assert_eq!(
+                    inspect("move", json!({"from":path,"to":"ordinary"})),
+                    Decision::Ask
+                );
+                assert_eq!(
+                    inspect("move", json!({"to":path,"from":"ordinary"})),
+                    Decision::Ask
+                );
+                assert_eq!(inspect("read", json!({"path":path})), Decision::AllowOnce);
+            }
+        }
+    }
+
+    #[test]
+    fn publishing_depends_on_run_membership() {
+        for line in ["git push origin main", "gh pr create"] {
+            let (temp, mut h) = fixture();
+            git2::Repository::init(&h.cwd).unwrap();
+            h.lookup = effects::Lookup::Supplied;
+            h.platform = Platform::Gnu;
+            let global = temp.join("gitconfig");
+            std::fs::write(&global, "").unwrap();
+            h.environment
+                .insert("GIT_CONFIG_GLOBAL".into(), global.display().to_string());
+            h.environment
+                .insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
+            for cmd in ["git", "gh"] {
+                h.identities.insert(cmd.into(), "fixture".into());
+            }
+            let s = evidence(json!({"kind":"execute","rawInput":{"command":line}}))
+                .inspect(h, false, false);
+            assert_eq!(
+                s.decide(Policy::AllowInProject, false, None, false),
+                Decision::AllowOnce,
+                "{s:?}"
+            );
+            assert_eq!(s.decide(Policy::Auto, false, None, false), Decision::Ask);
+            assert_eq!(
+                s.decide(Policy::AllowInProject, false, None, true),
+                Decision::Ask
+            );
+            assert_eq!(
+                s.decide(Policy::AllowInProject, false, Some("held".into()), true),
+                Decision::Refuse("held".into())
+            );
+        }
     }
 }

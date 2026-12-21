@@ -1302,3 +1302,24 @@ fn conversation_policy_is_negotiated_per_harness_with_native_modes_intact() {
         .conversation_policies
         .is_none());
 }
+
+#[test]
+fn config_paths_are_literal_and_project_relative() {
+    let with = |path: &str| {
+        FULL.replace(
+            "[conversation]",
+            &format!("[conversation]\nconfig_paths = ['{path}']"),
+        )
+    };
+    assert_eq!(
+        parse(&with(".agent/plugins"), "kestrel")
+            .unwrap()
+            .conversation
+            .unwrap()
+            .config_paths,
+        [".agent/plugins"]
+    );
+    for path in ["", "/tmp/file", "../config", "C:/file", "config/*"] {
+        assert!(error(&with(path), "kestrel").contains("config_paths"));
+    }
+}

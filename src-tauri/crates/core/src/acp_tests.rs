@@ -1968,7 +1968,7 @@ fn added_permissions_use_the_session_hosts_projects_and_environment() {
     let params = permission_request(
         json!({"toolCallId":"a","kind":"edit","rawInput":{"workdir":folder,"filePath":"src/a"}}),
     );
-    assert_eq!(decide_request(&mut driver, &params).writes.len(), 1);
+    assert!(decide_request(&mut driver, &params).writes.is_empty());
     projects.lock().unwrap().clear();
     assert!(decide_request(&mut driver, &params).writes.is_empty());
 }
@@ -2110,7 +2110,7 @@ fn added_permissions_bind_builtins_to_the_known_shell() {
             ("SHELL".into(), interpreter.display().to_string()),
             ("PATH".into(), bin.display().to_string()),
         ]);
-        let host = permissions::host(&project, vec![project.clone()], vars, Some(binary));
+        let host = permissions::host(&project, vec![project.clone()], vars, binary, &[]);
         let report = analyze(&host, Input::Text(Shell::Posix, "printf ok > result.txt"));
         (
             report.decide(Mode::Auto, false, false, None).verdict,
@@ -2125,4 +2125,99 @@ fn added_permissions_bind_builtins_to_the_known_shell() {
     assert_ne!(first.1, inspect("opencode", &shell).1);
     std::fs::write(project.join("opencode.json"), r#"{"shell":"/bin/sh"}"#).unwrap();
     assert_eq!(inspect("opencode", &shell).0, Verdict::Ask);
+}
+
+#[test]
+fn a_held_run_still_asks_for_undecodable_requests() {
+    let root = crate::scratch::Scratch::new("ask-unknown");
+    let home = run_held("acp-unknown");
+    let mut driver = permission_driver(&root, Some(crate::conversation_policy::Policy::AskFirst));
+    driver.run = Some((home.to_path_buf(), "lead".into()));
+    for kind in ["search", "edit", "read", "other"] {
+        let out = decide_request(
+            &mut driver,
+            &permission_request(json!({"toolCallId":kind,"kind":kind,"rawInput":{}})),
+        );
+        let [Event::PermissionAsked { request, .. }] = &out.events[..] else {
+            panic!("{out:?}")
+        };
+        assert_eq!(driver.approval_held(request), None);
+        driver.answer(request, Choice::Allow, None).unwrap();
+    }
+}
+
+#[test]
+fn opencode_permissions_use_correlated_tool_inputs() {
+    use crate::conversation_policy::Policy;
+    static OPENCODE: Profile = Profile {
+        binary: "opencode",
+        own_tools: None,
+        ..MODELESS
+    };
+    let temp = crate::scratch::Scratch::new("acp-derived");
+    let root = dunce::canonicalize(temp.path()).unwrap();
+    let project = root.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let bin = root.join("tools");
+    permission_program(&bin, "cargo");
+    let examples: Vec<Value> = serde_json::from_str(
+        &include_str!("../fixtures/acp/opencode-1.19.6-derived.json").replace(
+            "/project",
+            &project.display().to_string().replace('\\', "/"),
+        ),
+    )
+    .unwrap();
+    for example in examples {
+        let mut driver = permission_driver(&project, Some(Policy::Auto));
+        driver.profile = &OPENCODE;
+        driver
+            .environment
+            .insert("PATH".into(), bin.display().to_string());
+        let params = &example["request"];
+        let shell = params["toolCall"]["kind"] == "execute";
+        if shell || params["toolCall"]["kind"] == "read" {
+            let early = decide_request(&mut driver, params);
+            let [Event::PermissionAsked { request, .. }] = &early.events[..] else {
+                panic!("{early:?}")
+            };
+            driver.answer(request, Choice::Deny, None).unwrap();
+        }
+        update(&mut driver, &example["update"].to_string());
+        let out = decide_request(&mut driver, params);
+        if shell && cfg!(windows) {
+            assert!(out.writes.is_empty())
+        } else {
+            assert_eq!(
+                out.writes,
+                [acp_rpc::answer(&json!(42), asks::selected("once"))],
+                "{out:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_active_worktree_and_its_registered_main_project_share_scope() {
+    let temp = crate::scratch::Scratch::new("acp-scope");
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let main = base.join("main");
+    let linked = base.join("linked");
+    let repo = git2::Repository::init(&main).unwrap();
+    let sig = git2::Signature::now("Fixture", "test@example.org").unwrap();
+    let tree = repo
+        .find_tree(repo.index().unwrap().write_tree().unwrap())
+        .unwrap();
+    repo.commit(Some("HEAD"), &sig, &sig, "base", &tree, &[])
+        .unwrap();
+    repo.worktree("linked", &linked, None).unwrap();
+    let mut driver = permission_driver(
+        &linked,
+        Some(crate::conversation_policy::Policy::AcceptEdits),
+    );
+    driver.projects.lock().unwrap().push(main.clone());
+    for path in [main.join("src/a"), linked.join("src/b")] {
+        let params =
+            permission_request(json!({"toolCallId":"a","kind":"edit","rawInput":{"path":path}}));
+        assert_eq!(decide_request(&mut driver, &params).writes.len(), 1);
+    }
 }

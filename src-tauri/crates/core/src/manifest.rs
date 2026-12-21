@@ -368,6 +368,8 @@ pub struct Terminal {
 /// A conversation in Chord, over the Agent Client Protocol.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Conversation {
+    /// Project-relative settings and plugin paths that require approval.
+    pub config_paths: Vec<String>,
     /// The arguments that start the program speaking ACP on its stdio.
     pub args: Vec<String>,
     /// Whether a message sent while a turn runs goes into that turn.
@@ -980,6 +982,7 @@ pub fn parse(text: &str, stem: &str) -> Result<Manifest, String> {
                 "busy",
                 "compact",
                 "reads_only_mode",
+                "config_paths",
                 "modes",
                 "env",
             ])?;
@@ -1038,7 +1041,19 @@ pub fn parse(text: &str, stem: &str) -> Result<Manifest, String> {
                     })
                     .collect::<Result<Vec<_>, String>>()?,
             };
+            let config_paths = table.arguments("config_paths")?.unwrap_or_default();
+            if config_paths.iter().any(|path| {
+                path.split('/').any(|part| {
+                    matches!(part, "" | "." | "..")
+                        || part.contains([':', '\\', '*', '?', '~', '$'])
+                })
+            }) {
+                return Err(
+                    "conversation.config_paths must contain literal project-relative paths".into(),
+                );
+            }
             Some(Conversation {
+                config_paths,
                 args: table.arguments("args")?.unwrap_or_default(),
                 steers,
                 compact: table.str("compact")?,

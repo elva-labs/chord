@@ -18,6 +18,7 @@ fn fixture() -> (Scratch, Host) {
             globs: Some(GlobOptions::default()),
             windows_drives: BTreeMap::new(),
             projects: vec![cwd.clone()],
+            config_paths: vec![],
             cwd,
             lookup: Lookup::Supplied,
             identities,
@@ -2745,7 +2746,154 @@ fn inherited_startup_files_make_nested_commands_opaque() {
         let (_temp, mut h) = fixture();
         let line = format!("{shell} -c 'cat src/a'");
         check(&h, Posix, &line, Allow);
+        h.environment.insert(
+            key.into(),
+            h.cwd
+                .parent()
+                .unwrap()
+                .join("trusted")
+                .display()
+                .to_string(),
+        );
+        check(&h, Posix, &line, Allow);
         h.environment.insert(key.into(), "startup".into());
         assert!(!check(&h, Posix, &line, Ask).ambiguous.is_empty());
     }
+}
+
+const ZSH_CASES: &[(&str, &str)] = &[
+    ("printf ok >! ../pwned", ""),
+    ("printf ok >>! ../pwned", ""),
+    ("printf ok >| ../pwned", ""),
+    ("cp src/a =mytool", ""),
+    ("cat =ls", "tool"),
+    ("cat =(printf sub)", "sub"),
+    ("cat *.txt(e:touch marker:)", "data"),
+    ("printf %s ${(U)word}", "UPPER"),
+    ("printf %s $=words", "onetwo"),
+];
+
+#[test]
+fn zsh_expansions_and_redirects_require_proof() {
+    let (_temp, mut h) = fixture();
+    for shell in [None, Some("/bin/zsh".into())] {
+        h.lookup = Lookup::Session {
+            interpreter: shell.clone(),
+        };
+        for &(line, _) in ZSH_CASES {
+            let report = analyze(&h, Input::Text(Posix, line));
+            if line.contains('>') && line.starts_with("printf") {
+                assert!(
+                    report.effects.iter().any(|e| e.kind == Write
+                        && e.target
+                            .as_ref()
+                            .is_some_and(|t| t.project.is_none() && t.resolved.ends_with("pwned"))),
+                    "{line}: {report:?}"
+                );
+                assert_eq!(
+                    !report.ambiguous.is_empty(),
+                    shell.is_none() && line.contains(">!")
+                );
+            } else {
+                assert!(
+                    report.ambiguous.iter().any(|s| s.contains("zsh expansion")),
+                    "{line}"
+                );
+            }
+            for mode in [Mode::AllowInProject, Mode::Auto, Mode::Plan] {
+                assert_eq!(
+                    report.decide(mode, false, false, None).verdict,
+                    if mode == Mode::Plan { Refuse } else { Ask },
+                    "{line}"
+                );
+            }
+        }
+        assert!(analyze(&h, Input::Text(Posix, "cat '=ls'"))
+            .ambiguous
+            .is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn zsh_fixture_effects_match_the_interpreter() {
+    use std::os::unix::fs::PermissionsExt;
+    if !Path::new("/bin/zsh").exists() {
+        return;
+    }
+    let (_temp, h) = fixture();
+    let bin = h.cwd.parent().unwrap().join("bin");
+    fs::create_dir(&bin).unwrap();
+    for name in ["ls", "mytool"] {
+        let file = bin.join(name);
+        fs::write(&file, "tool").unwrap();
+        fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::create_dir(h.cwd.join("src")).unwrap();
+    fs::write(h.cwd.join("src/a"), "changed").unwrap();
+    fs::write(h.cwd.join("a.txt"), "data").unwrap();
+    for &(line, stdout) in ZSH_CASES {
+        let out = std::process::Command::new("/bin/zsh")
+            .current_dir(&h.cwd)
+            .env_clear()
+            .env(
+                "PATH",
+                std::env::join_paths([bin.as_path(), Path::new("/bin"), Path::new("/usr/bin")])
+                    .unwrap(),
+            )
+            .env("word", "upper")
+            .env("words", "one two")
+            .args(["-f", "-c", line])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{line}: {out:?}");
+        assert_eq!(out.stdout, stdout.as_bytes(), "{line}");
+        if line.starts_with("printf ok") {
+            assert_eq!(
+                fs::read_to_string(h.cwd.join("../pwned")).unwrap(),
+                if line.contains(">>") { "okok" } else { "ok" }
+            );
+        }
+    }
+    assert!(h.cwd.join("marker").exists());
+    assert_eq!(fs::read_to_string(bin.join("mytool")).unwrap(), "changed");
+}
+
+#[test]
+fn startup_files_are_checked_at_shell_boundaries() {
+    for (name, key) in [("bash", "BASH_ENV"), ("sh", "ENV"), ("zsh", "ZDOTDIR")] {
+        let (_temp, mut h) = fixture();
+        h.lookup = Lookup::Session {
+            interpreter: Some(name.into()),
+        };
+        for (value, opaque) in [
+            (PathBuf::from("startup"), true),
+            (h.cwd.join("startup"), true),
+            (h.cwd.parent().unwrap().join("setup"), false),
+        ] {
+            h.environment
+                .insert(key.into(), value.display().to_string());
+            let a = analyze(&h, Input::Text(Posix, "cat src/a"));
+            assert_eq!(!a.ambiguous.is_empty(), opaque, "{name} {value:?}: {a:?}");
+        }
+    }
+}
+
+#[test]
+fn shell_mutations_of_agent_configuration_require_approval() {
+    let (_temp, mut h) = fixture();
+    h.config_paths.push(h.cwd.join(".agent"));
+    for line in [
+        "printf ok > .agent/file",
+        "rm .agent/file",
+        "mv src/a .agent/plugin",
+    ] {
+        let a = check(&h, Posix, line, Ask);
+        assert!(a.effects.iter().any(|e| e.kind == Security));
+        assert_eq!(
+            a.decide(Mode::AllowInProject, false, false, None).verdict,
+            Ask
+        );
+    }
+    check(&h, Posix, "printf ok > .agent-other/file", Allow);
 }

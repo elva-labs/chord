@@ -71,6 +71,14 @@ fn error_options(args: &[String]) -> bool {
     !args.is_empty()
 }
 
+fn interpreter(s: &State) -> Option<&str> {
+    s.interpreter
+        .as_deref()?
+        .file_name()?
+        .to_str()
+        .filter(|v| matches!(*v, "zsh" | "bash" | "sh" | "dash"))
+}
+
 #[derive(Default)]
 struct Word {
     value: String,
@@ -152,6 +160,39 @@ impl Scan<'_> {
     }
     pub(super) fn text(&mut self, s: &mut State, line: &str, d: usize) {
         s.locals.clear();
+        if s.shell == Posix {
+            let shell = interpreter(s);
+            for (name, key) in [("bash", "BASH_ENV"), ("sh", "ENV"), ("zsh", "ZDOTDIR")] {
+                if shell.is_some_and(|v| v != name) {
+                    continue;
+                }
+                let value = s
+                    .env
+                    .get(key)
+                    .or_else(|| (name == "zsh").then(|| s.env.get("HOME")).flatten());
+                if let Some(value) = value {
+                    let mut path = PathBuf::from(value);
+                    if !path.is_absolute() || value.contains(['$', '`']) {
+                        self.opaque("ambiguous shell startup file");
+                        continue;
+                    }
+                    if name == "zsh" {
+                        path.push(".zshenv")
+                    }
+                    // Startup files outside project control are trusted host setup.
+                    let start = self.report.effects.len();
+                    let resolved = self.path(s, Read, &path);
+                    self.report.effects.truncate(start);
+                    if self
+                        .roots
+                        .iter()
+                        .any(|root| path.starts_with(root) || resolved.starts_with(root))
+                    {
+                        self.opaque("project-controlled shell startup file")
+                    }
+                }
+            }
+        }
         self.shell_body(s, line, d)
     }
 
@@ -166,6 +207,9 @@ impl Scan<'_> {
         let original = self.source.clone();
         self.source = line.into();
         let sh = s.shell;
+        let interpreter = interpreter(s);
+        let unknown = interpreter.is_none();
+        let zsh = sh == Posix && matches!(interpreter, None | Some("zsh"));
         if sh == Posix
             && !line.is_ascii()
             && ["LC_ALL", "LC_CTYPE", "LANG"]
@@ -211,6 +255,16 @@ impl Scan<'_> {
                     self.opaque("unfinished escape")
                 }
                 continue;
+            }
+            if zsh
+                && ((quote.is_none()
+                    && (c == '=' && (!w.started || iter.peek() == Some(&'('))
+                        || c == '(' && (w.pattern || w.value.ends_with(['*', '?']))))
+                    || (quote != Some('\'')
+                        && c == '$'
+                        && (iter.peek() == Some(&'=') || iter.clone().take(2).eq(['{', '(']))))
+            {
+                self.opaque("zsh expansion")
             }
             if c == '$' && sh != Cmd && quote != Some('\'') && iter.peek() != Some(&'(')
                 || c == '%' && sh == Cmd
@@ -354,10 +408,22 @@ impl Scan<'_> {
                         }
                         continue;
                     }
-                    if iter.peek() == Some(&c) {
+                    let doubled = iter.peek() == Some(&c);
+                    if doubled {
                         iter.next();
                         if c == '<' {
                             self.opaque("here document")
+                        }
+                    }
+                    if sh == Posix && c == '>' && iter.peek() == Some(&'|') {
+                        if doubled {
+                            self.opaque("shell-dependent append redirect")
+                        }
+                        iter.next();
+                    } else if zsh && c == '>' && iter.peek() == Some(&'!') {
+                        iter.next();
+                        if unknown {
+                            self.opaque("shell-dependent clobber redirect")
                         }
                     }
                     redirect = Some(if c == '<' { Read } else { Write });
@@ -841,11 +907,6 @@ impl Scan<'_> {
                 {
                     if child.shell == Posix && !matches!(tail[0].as_str(), "-c" | "-lc") {
                         self.unknown(&tail[0])
-                    }
-                    if (name == "bash" && s.env.contains_key("BASH_ENV"))
-                        || (name == "sh" && s.env.contains_key("ENV"))
-                    {
-                        self.opaque("inherited shell startup file")
                     }
                     if tail[0] == "-lc" {
                         self.opaque("login scripts")

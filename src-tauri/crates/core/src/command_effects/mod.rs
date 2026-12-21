@@ -15,7 +15,7 @@ mod search;
 mod shell;
 #[cfg(test)]
 mod tests;
-pub const PROFILE_VERSION: u32 = 26;
+pub const PROFILE_VERSION: u32 = 27;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
     Gnu,
@@ -52,8 +52,12 @@ pub struct Host {
     pub windows_drives: BTreeMap<char, PathBuf>,
     pub cwd: PathBuf,
     pub projects: Vec<PathBuf>,
+    /// Agent settings and plugin directories protected against mutation.
+    pub config_paths: Vec<PathBuf>,
     pub environment: BTreeMap<String, String>,
     pub lookup: Lookup,
+    /// Exact program names mapped to verified version and digest identities
+    /// after shell lookup. Unverified programs are absent in supplied mode.
     pub identities: BTreeMap<String, String>,
     pub aliases: BTreeMap<String, String>,
     pub watcher_generation: u64,
@@ -471,6 +475,21 @@ impl Scan<'_> {
             && self.roots.iter().any(|root| root.starts_with(&p))
         {
             self.effect(Security)
+        }
+        // A newly created name has no canonical casing yet.
+        let under = |path: &Path, root: &Path| {
+            let mut parts = path.iter();
+            root.iter()
+                .all(|part| parts.next().is_some_and(|p| p.eq_ignore_ascii_case(part)))
+        };
+        if matches!(k, Write | Delete | MoveFrom | MoveTo)
+            && self.host.config_paths.iter().any(|config| {
+                [&full, &p]
+                    .iter()
+                    .any(|path| under(path, config) || k != Write && under(config, path))
+            })
+        {
+            self.effect(Security);
         }
         for x in [&full, &p] {
             for c in x.iter() {
