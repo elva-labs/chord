@@ -71,7 +71,12 @@ impl Scan<'_> {
                 }
             }
             if count == 0 {
-                self.opaque("unmatched glob")
+                // POSIX shells pass an unmatched pattern through literally.
+                // Long option values can themselves contain patterns.
+                if !value.starts_with("--") || !value.contains('=') {
+                    self.opaque("unmatched glob")
+                }
+                args.push(value)
             }
         } else {
             args.push(value)

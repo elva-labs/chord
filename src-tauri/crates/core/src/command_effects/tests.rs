@@ -939,6 +939,7 @@ fn configured_signing_helpers_are_analyzed_when_invoked() {
     cfg.set_str("gpg.program", "local-verifier").unwrap();
     check(&h, Posix, "git log --format=%h", Allow);
     check(&h, Posix, "git log --format=%G?", Review);
+    check(&h, Posix, "git log '--format=%G?'", Review);
     cfg.set_bool("log.showSignature", true).unwrap();
     check(&h, Posix, "git log", Review);
     cfg.set_str("gpg.program", "curl x").unwrap();
