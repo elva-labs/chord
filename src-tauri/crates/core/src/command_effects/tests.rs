@@ -3043,3 +3043,41 @@ fn unknown_shell_accounts_for_zsh_assignment_and_parameter_expansion() {
         );
     }
 }
+
+#[test]
+fn literal_colons_after_parameters_do_not_trigger_zsh_modifiers() {
+    let (_temp, mut h) = fixture();
+    for (key, value) in [
+        ("x", "d"),
+        ("h", "host"),
+        ("host", "localhost"),
+        ("port", "8080"),
+        ("dir", "src"),
+    ] {
+        h.environment.insert(key.into(), value.into());
+    }
+    for line in [
+        "echo $x:/a",
+        "echo $h:$x",
+        "echo $h:8080",
+        "echo $x:x",
+        "echo $x:Z",
+        "echo $host:$port",
+        "echo $x:",
+        "echo ${x}:h",
+        #[cfg(unix)]
+        "cat $dir:/x",
+    ] {
+        check(&h, Posix, line, Allow);
+    }
+    for line in ["echo $x:h", "printf ok > $x:s/d/..//pw", r#"echo "$x:&""#] {
+        let report = check(&h, Posix, line, Ask);
+        assert!(
+            report
+                .ambiguous
+                .iter()
+                .any(|r| r.contains("zsh parameter modifier")),
+            "{line}"
+        );
+    }
+}

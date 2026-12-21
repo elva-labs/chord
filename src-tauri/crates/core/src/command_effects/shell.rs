@@ -318,7 +318,15 @@ impl Scan<'_> {
                 }) {
                     name.push(iter.next().unwrap())
                 }
-                if zsh && !braced && iter.peek() == Some(&':') {
+                // A colon can separate ordinary values. zsh also leaves
+                // the letter suffixes :x and :Z literal.
+                if zsh
+                    && !braced
+                    && iter.peek() == Some(&':')
+                    && iter.clone().nth(1).is_some_and(|next| {
+                        next == '&' || next.is_ascii_alphabetic() && !matches!(next, 'x' | 'Z')
+                    })
+                {
                     self.opaque("zsh parameter modifier")
                 }
                 if (braced && iter.next() != Some('}')) || (sh == Cmd && iter.next() != Some('%')) {
