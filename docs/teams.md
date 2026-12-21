@@ -175,39 +175,48 @@ member's own folder or worktree from the newest commit it shares with
 that one. A folder in [another repository](#work-in-another-repository)
 counts from a commit of its own. A folder nothing changed in is left out,
 and so are the folders of members that only read, and a member's folder
-that no longer exists, which `gates` names. So is a folder whose work is all merged into the
-default branch of the remote its repository follows, as far as Chord knows that
-branch (see [the remote a run follows](#the-remote-a-run-follows)): with
-nothing uncommitted, its commit is on that branch, comes before it, or has
-that branch's files. That branch counts only where it comes after the
-commit the folder's change began at. `gates` names a merged folder too, and
-an edit there brings it back. While no folder is left, the change is the
-lead's folder as it stands, merged or not, so a gate on the change never
-passes on no work. A branch squash-merged on the remote is not merged by
-this measure, and stays in while its commit and files differ from that
-branch's.
+that no longer exists, which `gates` names. Chord also leaves out a folder
+whose work has all reached the remote's default branch, as far as Chord
+knows it (see [the remote a run follows](#the-remote-a-run-follows)).
+A clean checkout on that branch counts as merged even when the starting
+commit reached it as a squash. Where the branch contains the starting
+commit, a clean checkout with the same files as the branch counts too.
+`gates` names merged folders. An edit there brings the folder back. When
+no folder remains, the gate still judges the lead's folder, so a change
+without an approval still needs one.
 
-An approval of the change records the commit the change counted from in
-the folder it was read in, and stands while the change, its lines placed in
-that commit's files, is the one approved. Lines main brings in above or
-below afterwards leave those places as they were, so a rebase keeps the
-approval. Lines main brought in before the approval are in the files its
-reader saw, so moving the work's lines across them puts it out of date.
+An approval records the commit the change counted from in the folder it
+was read in. It stands while the change, its lines placed in that commit's
+files, is the one approved. Lines the default branch brings in above or
+below afterwards leave those places as they were. Lines it brought in
+before the approval are in the files the reader saw, so moving the work's
+lines across them puts it out of date.
 
-A rebase on the project's main branch moves the base with the work. The
-base is then the newest commit the checkout shares with the default branch
-of the remote the run follows, as far as Chord knows that branch, when that
-commit is the one the change counted from or comes after it. The paths
-changed count from it too, so main's own paths do not make a gate on paths
-needed. Merging the remote's default branch into the work moves the base
-the same way. The checkout's own branches never move the base, so a commit,
-or merging the work into a local branch, or a branch moved by hand leaves
-the change counting from where it did. When the commit the
-change counted from was rewritten, the change counts from that commit, and a
-rebase puts its approval out of date. A base that would leave nothing
-changed is not taken either, so work that has reached the remote's default
-branch counts from where it did: it keeps its approval when it got there
-unrebased, and goes out of date when it was rebased first.
+After a rebase or merge, the base is the newest commit shared by the
+checkout and the remote's default branch that Chord knows about, provided
+it shares history with the starting commit and is neither that commit nor
+one of its ancestors. This includes a commit on the default branch after
+a squash of the starting commit. The paths changed count from the new
+base too, so the branch's own paths do not trigger a gate on paths. Local
+branches cannot move the base on their own.
+
+Where the new base leaves nothing changed and contains the starting
+commit, Chord still shows the whole change from the starting commit.
+Otherwise the change in a checkout moved onto the default branch is
+empty. In either case a clean, merged checkout keeps its approval when
+applying the approved change to it would leave its tree unchanged. This
+includes a squash that contains the approved work. A conflict or a change
+to the approved lines puts the approval out of date.
+
+An approval of an empty change stands while the checkout is clean and
+the change stays empty after Chord leaves out landed commits. Once work
+is on the default branch, Chord relies on
+[push detection](#the-remote-a-run-follows). When Git records a push to
+that branch during the run, Chord keeps the pushed work in the change
+and holds the gate. This applies to pushes from any folder of the run.
+A push from a clone outside the run can leave no such record. Chord then
+counts the work as landed once fetched, even if nobody reviewed it.
+Holding the gate cannot undo the push.
 
 So a commit in a folder of the run counts as the run's, whoever made it
 and however it got there, unless it is on the followed remote's default
@@ -230,27 +239,28 @@ fetched.
 A gate held on commits that are not the run's, such as the user's branch
 not yet merged, is cleared as any other: the lead asks the gate's agent to
 read the change, and its approval passes the gate, with no waiver from the
-user. While the gate on the change is the one holding, in a folder with
-commits since its base dated before the run began, the hand-over's
-refusal, the lead's held stop and the gates tool tell the lead that the
-gate's agent approving clears it.
+user. When a change gate holds, Chord checks for commits since the
+folder's base dated before the run began. It leaves out commits known
+to be on the remote's default branch. When any remain, the hand-over
+refusal, the lead's held stop and the gates tool explain that the gate's
+agent can clear it by approving the change.
 
 Measuring the change by its lines has two weaknesses:
 
-- where main, after the approval, puts lines of its own into a file
-  without taking any out, lines the work has put in at that same place
-  read the same whether they stand before, among or after main's. So
-  resolving a conflict there one way or the other keeps the approval, and
-  so does a later edit that moves the work's lines across main's. Where
-  main's lines took the place of earlier ones, the work's lines before
-  them are another change, and among them or after them read the same;
-- what came in from main is not reviewed together with the work, so a
-  rebase that keeps the approval may put the work beside code it was
-  never read with.
+- When the default branch adds lines without taking any out, lines the
+  work adds at that same place read the same whether they stand before,
+  among or after those additions. Resolving a conflict there either way
+  keeps the approval, as does a later edit moving the work's lines across
+  the additions. When the branch replaces earlier lines, putting the
+  work's lines before the replacements counts as a different change from
+  putting them among or after the replacements.
+- What came in from the default branch is not reviewed together with the
+  work, so a rebase that keeps the approval may put the work beside code
+  it was never read with.
 
-It errs the other way as well: where main changes the lines right beside
-the work's, or its edits make git pair the lines differently, a rebase
-puts the approval out of date though the work is as it was.
+Where the default branch changes the lines right beside the work's, or
+its edits make git pair the lines differently, a rebase can put the
+approval out of date though the work is as it was.
 
 A member that only reads may read the change in its own folder or worktree,
 with the change checked out there. A verdict naming that folder is on the

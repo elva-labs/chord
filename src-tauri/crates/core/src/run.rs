@@ -16,12 +16,12 @@
 //! other than the lead's, the newest commit it shares with the run's, or
 //! where a rebase on the followed remote's default branch moved it, the
 //! newest commit the branch shares with that branch as the remote is known
-//! to have it, unless that leaves nothing changed; see
-//! [`crate::default_branch`] and [`git::moved_base`]. A folder in another
-//! repository, one sharing no history with the run's, goes by the default
-//! branch of that repository's own remote alone: it counts from the newest
-//! commit it shares with that branch, which a rebase on it moves, and is
-//! merged by it. Where the repository follows no such branch it counts from
+//! to have it, unless that leaves nothing changed and the branch contains
+//! the start. See [`crate::default_branch`] and [`git::moved_base`].
+//! A folder in a repository that shares no history with the run's goes
+//! by the default branch of its own remote. It counts from the newest
+//! commit it shares with that branch. A rebase moves that base, and the
+//! branch can merge the work. Where there is no such branch it counts from
 //! the commit it was at when the first member joined there, and with no
 //! commit then, from none, every file being new. So does one whose member
 //! was recorded with no commit to count from, until that branch is known
@@ -40,16 +40,15 @@
 //! recorded on a tree approves while the place has that tree. A
 //! member that only reads makes no place of its folder; reading there, it
 //! approves the change in the place whose tree, or failing that whose
-//! change, that folder has. A place is merged when something changed there
-//! and all of it is in the followed remote's default branch, as the
-//! remote is known to have it, at or after the commit the change there
-//! began at: with nothing uncommitted, its commit is that branch's, comes
-//! before it, or has its tree, or each file changed there has the
-//! contents it has on that branch. A file whose contents are already on
-//! that branch is left out of the change, unless that leaves nothing
-//! changed; see [`git::without_landed`]. A gate on the change is
-//! judged in each place something changed in that is not merged, or in
-//! the lead's folder, as it stands, while there is none. A push or a pull
+//! change, that folder has. A clean checkout that moved onto the followed
+//! default branch is merged even when the start was squashed. Where
+//! the branch contains the start, matching its tree or matching it on
+//! each changed file also counts. A merged checkout keeps its approval
+//! when applying the approved change would leave its tree unchanged.
+//! A file whose contents are already on that branch is left out of the
+//! change unless that leaves nothing changed. See [`git::without_landed`].
+//! A gate on the change is judged in each place with unmerged changes,
+//! or in the lead's folder while there are none. A push or a pull
 //! request is judged in the places on the branches it names, in the
 //! repository it runs in, since worktrees share their branches, and
 //! against them all when its command does not name them, runs anything
@@ -640,11 +639,8 @@ pub struct Place {
     /// read.
     #[serde(serialize_with = "outcome")]
     pub changed: Result<Vec<String>, String>,
-    /// Whether something changed there and all of it is in the default
-    /// branch of the remote the run follows, as far as that is known,
-    /// after the commit the change there began at: by its commits, see
-    /// [`git::merged`], or by each file it changed having the contents it
-    /// has on that branch, see [`git::without_landed`].
+    /// Whether the folder moved onto the known default branch or all
+    /// its changes landed there. See [`git::merged`] and [`git::without_landed`].
     pub merged: bool,
     /// The tree the change is measured to: the folder's, with the files
     /// whose contents are already on that branch as the base has them,
@@ -698,18 +694,19 @@ fn outcome<T: Serialize, S: serde::Serializer>(
 impl Place {
     /// The place a folder is, its change counted from where `start` moved
     /// to, with the paths changed there measured from `from`, where the
-    /// run's folder is in the repository. A base that moved onto all of
-    /// the work, leaving nothing changed, is no base: the change counts
-    /// from `start`, so a remote's branch moved onto the work never empties
-    /// it.
+    /// run's folder is in the repository. When the branch contains `start`
+    /// and all of the work, the change still counts from `start` so it
+    /// keeps the approval given there.
     fn read(folder: &Path, from: &str, start: Option<&str>, tip: Option<&str>) -> Place {
         let mut place = Place::of_tree(folder, from, start, tip, git::tree_hash(folder));
+        // A squash can leave the start off the branch. The moved base
+        // is on it even when the change from there is empty.
         place.merged = place.merged
-            || place.changed_any()
+            || (place.changed_any() || place.base.as_deref() != start)
                 && place
                     .tree
                     .as_deref()
-                    .is_ok_and(|tree| git::merged(folder, tree, start, tip));
+                    .is_ok_and(|tree| git::merged(folder, tree, place.base.as_deref(), tip));
         place.tip = tip.map(str::to_string);
         place
     }
@@ -725,8 +722,15 @@ impl Place {
     ) -> Place {
         let base = git::moved_base(folder, start, tip);
         let moved = Place::from_base(folder, from, start, tip, base, tree.clone());
+        // Counting from a start off the branch would bring the branch's
+        // own commits into an otherwise empty change.
         if moved.base.as_deref() == start
             || !moved.changed.as_ref().is_ok_and(|paths| paths.is_empty())
+            || start
+                .zip(moved.base.as_deref())
+                .is_some_and(|(start, base)| {
+                    git::merge_base(folder, start, base).as_deref() != Some(start)
+                })
         {
             return moved;
         }
@@ -834,7 +838,19 @@ impl Place {
     /// since are passed over. A verdict that records no base has its lines
     /// placed in the files the work began with.
     fn approves(&self, verdict: &Verdict) -> bool {
-        self.holds(&verdict.on, verdict.base.as_deref())
+        if self.holds(&verdict.on, verdict.base.as_deref()) {
+            return true;
+        }
+        // Once the work lands, the change may be empty or include the
+        // rest of the branch. Check the approved lines against the tree.
+        match (&verdict.tree_base, &verdict.tree, &self.tree) {
+            (Some(base), Some(approved), Ok(tree))
+                if self.merged && self.head.as_ref() == Some(tree) =>
+            {
+                git::contains_change(&self.folder, base, approved, tree)
+            }
+            _ => false,
+        }
     }
 
     /// Whether the place is still what the hash `on` names: its tree, or
@@ -1067,7 +1083,12 @@ impl State {
             .find_map(|folder| {
                 self.places.iter().find(|place| {
                     same(&place.folder, &folder.folder)
-                        && git::committed_before(&place.folder, place.base.as_deref(), self.run.at)
+                        && git::committed_before(
+                            &place.folder,
+                            place.base.as_deref(),
+                            place.tip.as_deref(),
+                            self.run.at,
+                        )
                 })
             })?;
         Some(format!(

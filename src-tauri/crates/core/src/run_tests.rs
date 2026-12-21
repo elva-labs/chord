@@ -2746,6 +2746,195 @@ fn a_rebase_in_a_run_in_a_subfolder_keeps_the_approval_and_its_paths() {
     assert_eq!(now.gates[0].standing, Standing::Approved);
 }
 
+fn local_start(label: &str) -> (Scratch, Scratch, String) {
+    local_start_on(label, "HEAD~")
+}
+
+fn local_start_on(label: &str, from: &str) -> (Scratch, Scratch, String) {
+    let home = Scratch::new(&format!("run-home-{label}"));
+    let dir = repo(label);
+    write(&dir, "first", "first");
+    commit(&dir);
+    follows(&dir, &dir);
+    write(&dir, "second", "second");
+    commit(&dir);
+    git(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&dir, &["checkout", "-qb", "work", from]);
+    write(&dir, "local", "local");
+    commit(&dir);
+    let start = git(&dir, &["rev-parse", "HEAD"]);
+    test_begin(home.path(), "lead", &team(QUICK_FIX), &dir).unwrap();
+    join(home.path(), "lead", "rev", REVIEWER, &dir, None, true, "").unwrap();
+    (home, dir, start)
+}
+
+#[test]
+fn a_squashed_start_keeps_the_approval_when_the_leads_work_lands() {
+    let (home, dir, _) = local_start("squashed-lead");
+    write(&dir, "mine", "mine");
+    commit(&dir);
+    approved_now(home.path());
+    main_moves(&dir, &[("local", "local"), ("mine", "mine")]);
+    git(&dir, &["reset", "--hard", "origin/main"]);
+    let lead = state(home.path(), "lead").unwrap().unwrap();
+    assert!(lead.paths.is_empty(), "{:?}", lead.paths);
+    assert!(lead.places[0].merged);
+    assert_eq!(change_standing(home.path()), Standing::Approved);
+    assert_eq!(lead.handing_over_held(), None);
+    assert!(test_stop_hold(home.path(), "lead").is_none());
+
+    main_moves(&dir, &[("mine", "edited")]);
+    git(&dir, &["reset", "--hard", "origin/main"]);
+    assert_eq!(change_standing(home.path()), Standing::OutOfDate);
+}
+
+#[test]
+fn an_empty_approval_stands_after_a_fast_forward_on_the_default_branch() {
+    let (home, dir) = on_a_branch("empty-fast-forward", &[("first", "first")]);
+    approved_now(home.path());
+    main_moves(&dir, &[("second", "second")]);
+    git(&dir, &["merge", "--ff-only", "origin/main"]);
+    assert_eq!(change_standing(home.path()), Standing::Approved);
+    assert!(test_stop_hold(home.path(), "lead").is_none());
+}
+
+#[test]
+fn an_empty_approval_does_not_cover_uncommitted_files_matching_the_default_branch() {
+    let (home, dir) = on_a_branch("dirty-landed", &[("first", "first")]);
+    approved_now(home.path());
+    main_moves(&dir, &[("second", "second")]);
+    write(&dir, "second", "second");
+    let place = now_in(home.path(), &dir);
+    assert!(place.merged);
+    assert_ne!(place.tree.as_ref().ok(), place.head.as_ref());
+    assert_eq!(change_standing(home.path()), Standing::OutOfDate);
+}
+
+#[test]
+fn a_gate_on_the_whole_merged_change_does_not_name_old_default_branch_commits() {
+    let (home, dir) = on_a_branch("old-landed", &[("first", "first")]);
+    let tip = made_before_the_run(&dir, "main", "next", "older");
+    fetched(&dir, &tip);
+    git(&dir, &["merge", "--ff-only", "origin/main"]);
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    let place = &now.places[0];
+    assert!(now.handing_over_held().is_some());
+    assert!(git::committed_before(
+        &dir,
+        place.base.as_deref(),
+        None,
+        now.run.at
+    ));
+    assert_eq!(now.commits_held(), None);
+}
+
+#[test]
+fn a_squashed_start_keeps_main_out_of_a_members_rebase() {
+    let (home, dir, start) = local_start("squashed-member");
+    let dev = worktree(&dir, "dev");
+    builds_in(home.path(), &dev);
+    write(&dev, "mine", "mine");
+    commit(&dev);
+    given_in(home.path(), Some(&dev)).unwrap();
+    main_moves(&dir, &[("local", "local")]);
+    let tip = made_before_the_run(&dir, "main", "next", "newer");
+    git(&dir, &["branch", "-f", "main", &tip]);
+    git(&dir, &["update-ref", "refs/remotes/origin/main", &tip]);
+    main_moves(&dir, &[("latest", "latest")]);
+    git(&dev, &["rebase", "--onto", "origin/main", &start]);
+    // Wait for the remote before checking the hook, which only waits
+    // a moment for an answer.
+    assert_eq!(change_standing(home.path()), Standing::Approved);
+    let now = push_state(home.path(), "lead").unwrap().unwrap();
+    assert_eq!(now.paths, vec!["mine"]);
+    let latest = git(&dir, &["rev-parse", "origin/main"]);
+    assert_eq!(place_in(&now, &dev).base.as_deref(), Some(latest.as_str()));
+    assert_eq!(now.handing_over_held(), None);
+    assert!(test_stop_hold(home.path(), "lead").is_none());
+
+    main_moves(&dir, &[("mine", "theirs")]);
+    rebased(&dev, &[("mine", "edited")]);
+    assert_eq!(change_standing(home.path()), Standing::OutOfDate);
+    let edited = state(home.path(), "lead").unwrap().unwrap();
+    assert!(edited.handing_over_held().is_some());
+    assert_eq!(edited.commits_held(), None);
+    let _ = std::fs::remove_dir_all(&dev);
+}
+
+#[test]
+fn a_squashed_start_keeps_edits_in_a_merge_in_the_change() {
+    let (home, dir, _) = local_start("squashed-merge");
+    write(&dir, "mine", "mine");
+    commit(&dir);
+    approved_now(home.path());
+    main_moves(&dir, &[("local", "local")]);
+    git(&dir, &["merge", "-q", "--no-edit", "origin/main"]);
+    assert_eq!(change_standing(home.path()), Standing::Approved);
+    write(&dir, "mine", "edited");
+    git(&dir, &["commit", "-qam", "edited", "--amend"]);
+    assert_eq!(change_standing(home.path()), Standing::OutOfDate);
+    assert!(test_stop_hold(home.path(), "lead").is_some());
+}
+
+#[test]
+fn a_squashed_start_in_a_clone_ahead_of_the_lead_names_the_fetch() {
+    // The lead's known tip precedes the local start, so it cannot
+    // move the clone's base past that start after the rebase.
+    let (home, dir, start) = local_start_on("squashed-clone", "HEAD");
+    let clone = elsewhere(&dir, &dir, "ahead");
+    builds_in(home.path(), &clone);
+    write(&clone, "mine", "mine");
+    commit(&clone);
+    git(&dir, &["checkout", "-q", "main"]);
+    write(&dir, "local", "local");
+    git(&dir, &["add", "local"]);
+    git(&dir, &["commit", "-qm", "squash"]);
+    git(&dir, &["checkout", "-q", "work"]);
+    let tip = git(&dir, &["rev-parse", "main"]);
+    git(&clone, &["fetch", "-q", "origin"]);
+    git(&clone, &["rebase", "--onto", "origin/main", &start]);
+    let place = now_in(home.path(), &clone);
+    assert_eq!(place.base.as_deref(), Some(start.as_str()));
+    let why = place.unsure.expect("the clone is ahead of the lead");
+    assert!(
+        why.contains("the lead's repository has not got them"),
+        "{why}"
+    );
+    assert!(why.contains("run `git fetch origin`"), "{why}");
+    git(&dir, &["update-ref", "refs/remotes/origin/main", &tip]);
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    assert_eq!(now.paths, vec!["mine"]);
+    assert_eq!(place_in(&now, &clone).unsure, None);
+    let _ = std::fs::remove_dir_all(&clone);
+}
+
+#[test]
+fn a_squashed_start_does_not_trust_a_local_push_or_a_tracking_ref_alone() {
+    for push in [false, true] {
+        let (home, dir, _) = local_start(&format!("squashed-untrusted-{push}"));
+        approved_now(home.path());
+        git(&dir, &["checkout", "-qb", "squash", "main"]);
+        write(&dir, "local", "local");
+        write(&dir, "mine", "unreviewed");
+        commit(&dir);
+        if push {
+            at_remote(&dir, &dir, &["push", "-q", "origin", "HEAD:main"]);
+        } else {
+            git(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        }
+        let now = state(home.path(), "lead").unwrap().unwrap();
+        assert!(now.paths.contains(&"mine".to_string()));
+        let held = now.handing_over_held().unwrap();
+        let why = if push {
+            "was pushed there"
+        } else {
+            "not what the remote"
+        };
+        assert!(held.contains(why), "{held}");
+        assert!(test_stop_hold(home.path(), "lead").is_some());
+    }
+}
+
 #[test]
 fn a_rebase_in_two_folders_keeps_the_approval_in_each() {
     let (home, dir) = on_a_branch("rebase-two", &[("list.txt", LETTERS)]);
