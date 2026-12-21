@@ -1805,3 +1805,31 @@ fn conversation_policy_rejects_an_unavailable_native_hold_even_in_a_narrower_mod
     assert!(out.fatal.is_some());
     assert!(!driver.ready);
 }
+
+#[test]
+fn conversation_policy_opening_without_a_mode_rpc_releases_paused_cards() {
+    let vars = HashMap::new();
+    let mut launch = launch(&vars);
+    launch.policy = Some(Default::default());
+    let mut driver = AcpDriver::new(&MODELESS, &launch);
+    driver.opening();
+    driver.read(&handshake_of(None));
+    let mut paused = Reading::default();
+    driver.permission(json!(42), &json!({
+        "toolCall":{"toolCallId":"c","title":"Read","kind":"read"},
+        "options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]
+    }),&mut paused);
+    assert!(paused.events.is_empty() && paused.writes.is_empty());
+    let ready = driver.read(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}"#);
+    assert!(ready.writes.is_empty());
+    assert!(matches!(
+        ready.events.as_slice(),
+        [
+            Event::Ready { .. },
+            Event::ConversationPolicy { .. },
+            Event::PermissionAsked { .. },
+            ..
+        ]
+    ));
+    assert!(driver.paused.is_empty());
+}

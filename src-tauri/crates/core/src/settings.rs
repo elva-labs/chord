@@ -370,13 +370,21 @@ fn last_chosen(
 const CHOSEN_SHAPE: &str =
     "lastChosen is a table by harness of the model, the effort and the mode last chosen";
 
+// A native picker may send a full table while the core keeps policies
+// for other harnesses. Those entries have no native choices to count.
+fn policy_only(entry: &Value) -> bool {
+    entry
+        .as_object()
+        .is_some_and(|fields| fields.len() == 1 && fields.contains_key("conversationPolicy"))
+}
+
 /// The choices a value holds for the harnesses described.
 fn last_chosen_among(
     harnesses: &[Description],
     value: &Value,
 ) -> Result<BTreeMap<String, Chosen>, String> {
     let table = value.as_object().ok_or(CHOSEN_SHAPE)?;
-    if table.len() > MOST_CHOSEN {
+    if table.values().filter(|entry| !policy_only(entry)).count() > MOST_CHOSEN {
         return Err(format!("lastChosen names {MOST_CHOSEN} harnesses at most"));
     }
     table
@@ -397,14 +405,18 @@ fn last_chosen_lenient(
         return kept;
     };
     let harnesses = registry.harnesses();
+    let mut native = 0;
     for (agent, entry) in table {
-        let read = if kept.len() >= MOST_CHOSEN {
+        let read = if native >= MOST_CHOSEN && !policy_only(entry) {
             Err(format!("lastChosen names {MOST_CHOSEN} harnesses at most"))
         } else {
             chosen(&harnesses, agent, entry)
         };
         match read {
             Ok(chosen) => {
+                if !policy_only(entry) {
+                    native += 1;
+                }
                 kept.insert(agent.clone(), chosen);
             }
             Err(reason) => unused(unread, "lastChosen", "", agent, reason, entry),
@@ -456,11 +468,7 @@ fn chosen(harnesses: &[Description], agent: &str, entry: &Value) -> Result<Chose
         Some(_) => return Err(CHOSEN_SHAPE.into()),
     };
     Ok(Chosen {
-        conversation_policy: entry
-            .get("conversationPolicy")
-            .and_then(Value::as_str)
-            .filter(|id| *id != "plan" && id.len() <= LONGEST_CHOSEN)
-            .map(str::to_owned),
+        conversation_policy: field("conversationPolicy")?.filter(|id| id != "plan"),
         model: field("model")?,
         effort: field("effort")?,
         mode,
@@ -1913,9 +1921,6 @@ fn set_field(
                         .conversation_policy
                         .clone_from(&old.conversation_policy);
                 }
-            }
-            if next.len() > MOST_CHOSEN {
-                return Err(CHOSEN_SHAPE.into());
             }
             settings.last_chosen = next;
             mend(&before, settings, "lastChosen");
@@ -4442,6 +4447,29 @@ mod tests {
         let odd = test_parse(r#"{ "autoResume": 1 }"#).unwrap();
         assert!(!odd.auto_resume);
         assert_eq!(odd.unread_entries[0].field, "autoResume");
+    }
+
+    #[test]
+    fn a_full_native_table_and_policy_only_choices_survive_repeated_writes() {
+        let home = home("full-choices");
+        let store = Store::new(&home, Arc::new(Recorder::default()));
+        use crate::conversation_policy::Policy;
+        store.remember_policy("added", Policy::Auto).unwrap();
+        let mut table: Map<_, _> = (0..MOST_CHOSEN)
+            .map(|i| (format!("h{i}"), json!({"model":"m"})))
+            .collect();
+        for policy in [Policy::AcceptEdits, Policy::Auto] {
+            store.set(&json!({"lastChosen":table})).unwrap();
+            store.remember_policy("added", policy).unwrap();
+            let kept = store.load().settings.last_chosen;
+            assert_eq!(kept.len(), MOST_CHOSEN + 1);
+            assert_eq!(kept["added"].policy(), Some(policy));
+        }
+        table.insert("extra".into(), json!({"model":"m"}));
+        assert!(store.set(&json!({"lastChosen":table})).is_err());
+        for invalid in ["", "auto\n", "\u{0}auto"] {
+            assert!(test_last_chosen(&json!({"added":{"conversationPolicy":invalid}})).is_err());
+        }
     }
 
     #[test]

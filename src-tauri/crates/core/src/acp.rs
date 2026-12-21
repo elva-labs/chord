@@ -947,6 +947,7 @@ impl AcpDriver {
         out.events.push(ready);
         if let Some(policy) = self.policy_state() {
             out.events.push(Event::ConversationPolicy { policy });
+            self.release_paused(out);
         }
         if let Some(plan) = self.plan.take() {
             out.events.push(Event::Limits {
@@ -1282,15 +1283,19 @@ impl AcpDriver {
         }
         if self.policy.is_some() && setting == Setting::Mode && out.fatal.is_none() {
             self.finish_if_confirmed(out);
-            if !self.awaiting_hold() {
-                for (key, card) in std::mem::take(&mut self.paused) {
-                    if let Some(reason) = self.approval_held(&key) {
-                        if let Ok(line) = self.answer(&key, Choice::Deny, None) {
-                            self.turn_down(line, reason, out);
-                        }
-                    } else {
-                        out.events.push(card);
+            self.release_paused(out);
+        }
+    }
+
+    fn release_paused(&mut self, out: &mut Reading) {
+        if !self.awaiting_hold() {
+            for (key, card) in std::mem::take(&mut self.paused) {
+                if let Some(reason) = self.approval_held(&key) {
+                    if let Ok(line) = self.answer(&key, Choice::Deny, None) {
+                        self.turn_down(line, reason, out);
                     }
+                } else {
+                    out.events.push(card);
                 }
             }
         }
