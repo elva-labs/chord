@@ -450,37 +450,25 @@ impl Scan<'_> {
         if (fetch || download) && custom_transport {
             self.opaque("unmodeled Git transport");
         }
-        // A gitlink can lead Git into another repository even without a
-        // .gitmodules file. Its configuration and hooks are independent.
-        let visits_worktree = matches!(
-            op,
-            "status"
-                | "diff"
-                | "add"
-                | "commit"
-                | "stash"
-                | "checkout"
-                | "switch"
-                | "restore"
-                | "rm"
-                | "mv"
-                | "ls-files"
-                | "reset"
-                | "clean"
-                | "merge"
-                | "pull"
-                | "rebase"
-                | "cherry-pick"
-                | "revert"
-                | "apply"
-                | "am"
-                | "diff-files"
-                | "diff-index"
-                | "update-index"
-                | "read-tree"
-                | "checkout-index"
-        );
-        if (visits_worktree || op == "fetch")
+        // Even history queries can run a child Git for submodule diffs.
+        // These forms stay in the superproject. Their normal checks still apply.
+        let superproject_only = match op {
+            "rev-parse" => true,
+            "branch" => rest.iter().all(|arg| {
+                matches!(
+                    arg.as_str(),
+                    "--list" | "-a" | "-r" | "--show-current" | "-v" | "-vv"
+                )
+            }),
+            "tag" => {
+                rest.is_empty()
+                    || matches!(rest, [flag] if matches!(flag.as_str(), "-l" | "--list"))
+            }
+            "remote" => matches!(rest, [flag] if flag == "-v"),
+            "config" => matches!(rest, [flag, key] if flag == "--get" && !key.starts_with('-')),
+            _ => false,
+        };
+        if !superproject_only
             && (self.git_input(&child, &repo, root, ".gitmodules")
                 || repo.index().map_or(true, |index| {
                     index.iter().any(|entry| entry.mode == 0o160000)

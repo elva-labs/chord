@@ -2303,11 +2303,23 @@ fn windows_lfs_requires_an_unambiguous_first_executable() {
 }
 
 #[test]
-fn worktree_commands_and_fetch_reject_submodule_evidence() {
+fn git_operations_default_to_opaque_with_submodule_evidence() {
     let (_dir, h) = fixture();
     let repo = git2::Repository::init(&h.cwd).unwrap();
     let verify = || {
         for line in [
+            "git log -p",
+            "git show",
+            "git log --submodule=diff -p",
+            "git show --submodule=diff",
+            "git diff-tree HEAD",
+            "git format-patch -1",
+            "git whatchanged",
+            "git grep needle",
+            "git branch topic",
+            "git tag topic",
+            "git remote update",
+            "git unknown-command",
             "git status",
             "git diff",
             "git add -A",
@@ -2347,6 +2359,20 @@ fn worktree_commands_and_fetch_reject_submodule_evidence() {
         .unwrap();
     index.write().unwrap();
     verify();
+    let mut cfg = git2::Config::open(&repo.path().join("config")).unwrap();
+    cfg.set_str("diff.submodule", "diff").unwrap();
+    verify();
+    for line in ["git rev-parse HEAD", "git branch", "git branch --list"] {
+        check(&h, Posix, line, Allow);
+    }
+    for line in [
+        "git tag --list",
+        "git remote -v",
+        "git config --get user.name",
+    ] {
+        let a = analyze(&h, Input::Text(Posix, line));
+        assert!(a.ambiguous.is_empty(), "{line}: {a:?}");
+    }
     index.clear().unwrap();
     index.write().unwrap();
     check(&h, Posix, "git status", Allow);
