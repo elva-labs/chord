@@ -1100,6 +1100,9 @@ uses hooks.
 - a push or a pull request by a tool other than the shell;
 - on Codex without a confirmed command hook, commands that run without
   asking for approval;
+- on Codex, a command typed into a shell that is already running, such as
+  `gh pr create` written into an interactive `bash` the session opened
+  earlier: the hook sees only the command that started the shell;
 - the lead's own edits, when the team lets it change files;
 - a push or a pull request in a terminal session of Claude Code or Codex,
   and the stop of a lead in one;
