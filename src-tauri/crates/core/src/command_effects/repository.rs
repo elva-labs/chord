@@ -85,16 +85,20 @@ impl Scan<'_> {
             return false;
         };
         let windows = self.host.platform == Platform::Windows;
-        if windows
-            && ["git-lfs", "git-lfs.exe", "git-lfs.cmd", "git-lfs.bat"]
+        // Git's sh and Windows command lookup can choose different
+        // helpers in the same directory. Only an unambiguous exe is verified.
+        let missing = |path: PathBuf| matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        let competing_helper = |dir: &Path| {
+            ["git-lfs", "git-lfs.cmd", "git-lfs.bat", "git-lfs.com"]
                 .iter()
-                .any(|name| !matches!(root.join(name).try_exists(), Ok(false)))
-        {
+                .any(|name| !missing(dir.join(name)))
+        };
+        if windows && (competing_helper(root) || !missing(root.join("git-lfs.exe"))) {
             return false;
         }
         for entry in path.split(if windows || cfg!(windows) { ';' } else { ':' }) {
             let dir = Path::new(entry);
-            if !self.spend(0) || !dir.is_absolute() {
+            if !self.spend(0) || !dir.is_absolute() || windows && competing_helper(dir) {
                 return false;
             }
             let candidate = dir.join(if windows { "git-lfs.exe" } else { "git-lfs" });

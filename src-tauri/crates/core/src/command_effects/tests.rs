@@ -2248,3 +2248,39 @@ fn http_cookie_settings_block_fetch_and_lfs_downloads() {
         }
     }
 }
+
+#[test]
+fn windows_lfs_requires_an_unambiguous_first_executable() {
+    let (_dir, mut h) = fixture();
+    h.platform = Platform::Windows;
+    let _repo = lfs_repo(&mut h);
+    let safe = h.environment["PATH"].clone();
+    let other = h.cwd.parent().unwrap().join("other");
+    fs::create_dir(&other).unwrap();
+    // Mounted fixtures can also report unrelated Windows metadata paths.
+    let unverified = |host: &Host| {
+        analyze(host, Input::Text(Posix, "git status"))
+            .ambiguous
+            .iter()
+            .any(|reason| reason.contains("unverified git-lfs lookup"))
+    };
+    for name in ["git-lfs", "git-lfs.cmd", "git-lfs.bat", "git-lfs.com"] {
+        let path = other.join(name);
+        fs::write(&path, "stub").unwrap();
+        h.environment
+            .insert("PATH".into(), format!("{};{safe}", other.display()));
+        assert!(unverified(&h), "{name}");
+        requires_approval(&h, "git status");
+        h.environment
+            .insert("PATH".into(), format!("{safe};{}", other.display()));
+        assert!(!unverified(&h), "{name}");
+        fs::remove_file(path).unwrap();
+
+        for dir in [Path::new(&safe), h.cwd.as_path()] {
+            let path = dir.join(name);
+            fs::write(&path, "stub").unwrap();
+            assert!(unverified(&h), "{}", path.display());
+            fs::remove_file(path).unwrap();
+        }
+    }
+}
