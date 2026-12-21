@@ -1,0 +1,1208 @@
+use super::*;
+use git2::{Repository, Status, StatusOptions};
+// Restrict the revision grammar to operands before Git's path separator.
+// A leading parent traversal must always go through path resolution.
+fn revision(word: &str) -> bool {
+    static REV: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^(?:[a-zA-Z0-9_][a-zA-Z0-9_/-]*)?(?:@\{u\}|[~^][0-9]*)*(?:\.{2,3}[a-zA-Z0-9_][a-zA-Z0-9_/-]*(?:@\{u\}|[~^][0-9]*)*)?$").unwrap()
+    });
+    !word.is_empty()
+        && !word.starts_with(['/', '~', '^'])
+        && !word.contains("../")
+        && !word.contains("/.")
+        && (word == "HEAD"
+            || word.contains(['~', '^'])
+            || word.contains("..")
+            || word.contains("@{u}"))
+        && REV.is_match(word)
+}
+fn standard_lfs_filter(key: &str, value: &str) -> bool {
+    matches!(
+        (key, value),
+        ("filter.lfs.clean", "git-lfs clean -- %f")
+            | ("filter.lfs.smudge", "git-lfs smudge -- %f")
+            | ("filter.lfs.process", "git-lfs filter-process")
+    )
+}
+
+fn ssh_remote(url: &str) -> bool {
+    if url.starts_with("ssh://") {
+        return true;
+    }
+    // Restrict scp syntax to a literal [user@]host:path. Exclude drive
+    // letters, URL schemes and Git's helper::address syntax.
+    static SCP: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9][A-Za-z0-9.-]*:[A-Za-z0-9_./~-]+$",
+        )
+        .unwrap()
+    });
+    url.as_bytes().get(1) != Some(&b':') && !url.contains("://") && SCP.is_match(url)
+}
+
+// Check every entry, including lower-priority values. Git can combine
+// multiple values for a key across configuration levels.
+fn fetch_setting(key: &str, value: &str) -> bool {
+    if standard_lfs_filter(key, value)
+        || matches!(
+            key,
+            "filter.lfs.required"
+                | "user.name"
+                | "user.email"
+                | "user.signingkey"
+                | "user.useconfigonly"
+                | "init.defaultbranch"
+                | "core.repositoryformatversion"
+                | "core.filemode"
+                | "core.bare"
+                | "core.logallrefupdates"
+                | "core.ignorecase"
+                | "core.precomposeunicode"
+                | "core.symlinks"
+                | "core.autocrlf"
+                | "core.eol"
+                | "core.safecrlf"
+                | "core.quotepath"
+                | "core.abbrev"
+        )
+        || key.starts_with("color.")
+    {
+        return true;
+    }
+    let Some((section, field)) = key.rsplit_once('.') else {
+        return false;
+    };
+    if section.starts_with("branch.") {
+        return matches!(field, "merge" | "rebase")
+            || field == "remote"
+                && !value.is_empty()
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b));
+    }
+    let Some(remote) = section
+        .strip_prefix("remote.")
+        .filter(|name| !name.is_empty())
+    else {
+        return false;
+    };
+    match field {
+        "url" => value.starts_with("https://") || ssh_remote(value),
+        "fetch" => {
+            let Some((source, destination)) = value.split_once(':') else {
+                return false;
+            };
+            // A leading + permits forced updates. Only this remote's
+            // tracking namespace may be the target of an implicit fetch.
+            !remote.contains('*')
+                && !source.starts_with('^')
+                && source.contains('*') == destination.contains('*')
+                && destination.starts_with(&format!("refs/remotes/{remote}/"))
+                && git2::Reference::normalize_name(
+                    destination,
+                    git2::ReferenceFormat::REFSPEC_PATTERN,
+                )
+                .is_ok_and(|normalized| normalized == destination)
+        }
+        _ => false,
+    }
+}
+
+impl Scan<'_> {
+    // Build the levels per request. libgit2's default search paths belong
+    // to the desktop process and are shared by all sessions.
+    fn git_config(&mut self, s: &State, repo: &Repository) -> Result<git2::Config, git2::Error> {
+        use git2::{Config, ConfigLevel};
+        let mut config = Config::new()?;
+        let home = s
+            .env
+            .get("HOME")
+            .or_else(|| s.env.get("USERPROFILE"))
+            .map(PathBuf::from);
+        let xdg = s
+            .env
+            .get("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| home.as_ref().map(|p| p.join(".config")));
+        let system = if s.env.get("GIT_CONFIG_NOSYSTEM").is_some_and(|v| v == "1") {
+            None
+        } else {
+            Config::find_system().ok()
+        };
+        // An explicit global file replaces both user-level locations.
+        let (xdg, global) = match s.env.get("GIT_CONFIG_GLOBAL") {
+            Some(file) => {
+                if !Path::new(file).is_absolute() {
+                    self.opaque("relative Git global configuration");
+                }
+                (None, Some(PathBuf::from(file)))
+            }
+            None => (
+                xdg.map(|p| p.join("git/config")),
+                home.map(|p| p.join(".gitconfig")),
+            ),
+        };
+        for (level, file) in [
+            (ConfigLevel::System, system),
+            (ConfigLevel::XDG, xdg),
+            (ConfigLevel::Global, global),
+            (ConfigLevel::Local, Some(repo.commondir().join("config"))),
+        ] {
+            let Some(file) = file else { continue };
+            let path = s.cwd.join(file);
+            self.hash
+                .update(format!("{level:?} {path:?} {:?}", fs::read_link(&path)));
+            match path.try_exists() {
+                Ok(true) => config.add_file(&path, level, false)?,
+                Ok(false) if !path.is_symlink() => {}
+                _ => self.opaque("inaccessible Git configuration"),
+            }
+        }
+        Ok(config)
+    }
+    // Relative PATH entries and package managers' injected bin directories
+    // can redirect Git's child programs away from the verified host tool.
+    fn verified_git_helper(&mut self, s: &State, root: &Path, name: &str) -> bool {
+        if s.package_script || self.host.identities.get(name).is_none_or(String::is_empty) {
+            return false;
+        }
+        let Some(path) = s.env.get("PATH") else {
+            return false;
+        };
+        let windows = self.host.platform == Platform::Windows;
+        // Git's sh and Windows command lookup can choose different
+        // helpers in the same directory. Only an unambiguous exe is verified.
+        let missing = |path: PathBuf| matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        let competing_helper = |dir: &Path| {
+            ["", ".cmd", ".bat", ".com"]
+                .iter()
+                .any(|ext| !missing(dir.join(format!("{name}{ext}"))))
+        };
+        let executable = if windows {
+            format!("{name}.exe")
+        } else {
+            name.to_owned()
+        };
+        if windows && (competing_helper(root) || !missing(root.join(&executable))) {
+            return false;
+        }
+        for entry in path.split(if windows || cfg!(windows) { ';' } else { ':' }) {
+            let dir = Path::new(entry);
+            if !self.spend(0) || !dir.is_absolute() || windows && competing_helper(dir) {
+                return false;
+            }
+            // An earlier command can populate an empty PATH directory.
+            // Resolve missing entries through their closest existing parent.
+            let mut existing = dir;
+            let parent = loop {
+                match dunce::canonicalize(existing) {
+                    Ok(path) => break path,
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::NotFound
+                            && missing(existing.to_path_buf())
+                            && existing.file_name().is_some() =>
+                    {
+                        let Some(next) = existing.parent() else {
+                            return false;
+                        };
+                        existing = next;
+                    }
+                    Err(_) => return false,
+                }
+            };
+            let in_project = |path: &Path| {
+                path.starts_with(root) || self.roots.iter().any(|r| path.starts_with(r))
+            };
+            if in_project(dir) || in_project(&parent) {
+                return false;
+            }
+            self.hash.update(format!("{parent:?}"));
+            let candidate = dir.join(&executable);
+            let meta = fs::metadata(&candidate);
+            self.hash.update(format!(
+                "{candidate:?} {:?}",
+                meta.as_ref().map(|m| m.modified())
+            ));
+            let meta = match meta {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && !candidate.is_symlink() => {
+                    continue
+                }
+                Ok(m) if m.is_file() => m,
+                _ => return false,
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if meta.permissions().mode() & 0o111 == 0 {
+                    return false;
+                }
+            }
+            let Ok(resolved) = dunce::canonicalize(&candidate) else {
+                return false;
+            };
+            self.hash.update(format!("{resolved:?} {:?}", meta.len()));
+            return !in_project(&resolved);
+        }
+        false
+    }
+
+    fn git_input(&mut self, s: &State, repo: &Repository, root: &Path, name: &str) -> bool {
+        let path = root.join(name);
+        let present = match fs::symlink_metadata(&path) {
+            Ok(_) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(_) => return true,
+        };
+        let indexed = repo.index().map_or(true, |index| {
+            index
+                .iter()
+                .any(|entry| entry.path.eq_ignore_ascii_case(name.as_bytes()))
+        });
+        let committed = match repo.head() {
+            Err(e) if e.code() == git2::ErrorCode::UnbornBranch => false,
+            Ok(head) => head
+                .peel_to_tree()
+                .map_or(true, |tree| tree.get_name(name).is_some()),
+            Err(_) => true,
+        };
+        if present || indexed || committed {
+            self.path(s, Read, &path);
+            return true;
+        }
+        false
+    }
+    pub(super) fn git(&mut self, s: &State, args: &[String], d: usize) {
+        let mut child = s.clone();
+        if s.env.iter().any(|(k, v)| {
+            k.to_ascii_uppercase().starts_with("GIT_")
+                && k != "GIT_CONFIG_GLOBAL"
+                && !(k == "GIT_CONFIG_NOSYSTEM" && v == "1")
+        }) {
+            self.opaque("inherited Git execution or repository override")
+        }
+        let mut it = args.iter();
+        let mut aliases = BTreeMap::new();
+        let op = loop {
+            match it.next().map(String::as_str) {
+                Some("-C") => {
+                    if let Some(dir) = it.next() {
+                        child.cwd = self.path(&child, Read, dir);
+                        if !child.cwd.is_dir() {
+                            self.opaque("missing repository cwd")
+                        }
+                    } else {
+                        self.unknown("-C")
+                    }
+                }
+                Some("--git-dir" | "--work-tree" | "--namespace" | "--config-env") => {
+                    self.opaque("alternate Git context");
+                    if let Some(value) = it.next() {
+                        self.path(&child, Read, value);
+                    }
+                }
+                Some(x)
+                    if x.starts_with("--git-dir=")
+                        || x.starts_with("--work-tree=")
+                        || x.starts_with("--config-env=") =>
+                {
+                    self.opaque("alternate Git context")
+                }
+                Some("-c") => {
+                    if let Some((key, value)) = it.next().and_then(|v| v.split_once('=')) {
+                        if let Some(alias) = key.strip_prefix("alias.") {
+                            aliases.insert(alias, value.to_owned());
+                        } else {
+                            self.opaque("git configuration override")
+                        }
+                    } else {
+                        self.unknown("-c")
+                    }
+                }
+                Some("--no-pager" | "--no-optional-locks") => {}
+                Some(x) if x.starts_with('-') => self.unknown(x),
+                Some(x) => break x,
+                None => {
+                    self.unknown("missing git operation");
+                    return;
+                }
+            }
+        };
+        let rest = it.as_slice();
+        self.report.commands.push(format!(
+            "git {} {}",
+            shell_words::quote(op),
+            shell_words::join(rest)
+        ));
+        match op {
+            "lfs" | "subtree" if rest.iter().any(|a| a == "push") => {
+                self.effect(Network);
+                self.effect(Publish)
+            }
+            "send-email" | "push" => {
+                self.effect(Publish);
+                self.effect(Network)
+            }
+            "fetch" | "pull" | "clone" | "ls-remote" => self.effect(Network),
+            "credential" | "credential-store" => self.effect(Secret),
+            "config" => self.effect(Security),
+            "clean" | "reset" => self.effect(Bulk),
+            _ => {}
+        }
+        let Ok(repo) = Repository::discover(&child.cwd) else {
+            self.opaque("repository unavailable");
+            return;
+        };
+        let Some(root) = repo.workdir() else {
+            self.opaque("bare repository");
+            return;
+        };
+        let Ok(config) = self.git_config(&child, &repo) else {
+            self.opaque("missing git configuration");
+            return;
+        };
+        let Ok(entries) = config.entries(None) else {
+            self.opaque("invalid git configuration");
+            return;
+        };
+        let signs = matches!(
+            op,
+            "commit" | "merge" | "rebase" | "cherry-pick" | "revert" | "am" | "commit-tree" | "tag"
+        ) && (config
+            .get_bool(if op == "tag" {
+                "tag.gpgsign"
+            } else {
+                "commit.gpgsign"
+            })
+            .unwrap_or(false)
+            || rest.iter().any(|v| {
+                v.starts_with("-S")
+                    || v.starts_with("--gpg-sign")
+                    || op == "tag" && matches!(v.as_str(), "-s" | "--sign")
+            }));
+        let verifies = matches!(op, "verify-tag" | "verify-commit")
+            || matches!(
+                op,
+                "log" | "show" | "reflog" | "rev-list" | "shortlog" | "stash"
+            ) && (config.get_bool("log.showsignature").unwrap_or(false)
+                || rest
+                    .iter()
+                    .any(|v| v == "--show-signature" || v.contains("%G"))
+                || config
+                    .get_string("format.pretty")
+                    .is_ok_and(|v| v.contains("%G")))
+            || rest.iter().any(|v| {
+                matches!(v.as_str(), "--verify-signatures" | "--verify" | "-v")
+                    && matches!(op, "tag" | "merge" | "pull")
+            });
+        let ssh_key = signs
+            && config
+                .get_string("gpg.format")
+                .is_ok_and(|v| v.eq_ignore_ascii_case("ssh"))
+            && config.get_string("user.signingkey").is_err();
+        // A historical gitlink can select a child repository even when
+        // neither the current index nor HEAD names a submodule.
+        let shows_diff = matches!(
+            op,
+            "log"
+                | "show"
+                | "diff"
+                | "diff-tree"
+                | "diff-files"
+                | "diff-index"
+                | "format-patch"
+                | "whatchanged"
+                | "stash"
+                | "commit"
+                | "reflog"
+        ) || op == "status"
+            && rest
+                .iter()
+                .any(|arg| matches!(arg.as_str(), "-v" | "-vv" | "--verbose"));
+        if rest
+            .iter()
+            .take_while(|arg| *arg != "--")
+            .any(|arg| arg == "--submodule" || arg.starts_with("--submodule="))
+        {
+            self.opaque("explicit submodule diff");
+        }
+        let smudges = matches!(op, "checkout" | "switch" | "stash" | "restore");
+        let mut lfs = false;
+        let mut download = false;
+        let mut custom_lfs = false;
+        let fetch = op == "fetch" && rest.is_empty();
+        let mut uses_ssh = false;
+        let mut custom_transport = s.env.keys().any(|key| {
+            matches!(
+                key.to_ascii_uppercase().as_str(),
+                "SSH_ASKPASS"
+                    | "SSH_ASKPASS_REQUIRE"
+                    | "GIT_ASKPASS"
+                    | "GIT_SSH"
+                    | "GIT_SSH_COMMAND"
+                    | "GIT_SSH_VARIANT"
+            )
+        });
+        if entries
+            .for_each(|e| {
+                self.hash.update(e.name_bytes());
+                // Both value accessors panic on Git's implicit boolean true.
+                self.hash.update([u8::from(e.has_value())]);
+                let bytes = if e.has_value() {
+                    e.value_bytes()
+                } else {
+                    if op == "fetch" {
+                        self.opaque("valueless Git configuration");
+                    }
+                    b"true"
+                };
+                self.hash.update(bytes);
+                let value = std::str::from_utf8(bytes);
+                let key = e.name().unwrap_or_default();
+                if shows_diff && key == "diff.submodule" && value != Ok("short")
+                    || matches!(op, "status" | "commit") && key == "status.submodulesummary"
+                {
+                    self.opaque("configured submodule diff");
+                }
+                if key.starts_with("includeif.")
+                    || key == "include.path" && value.is_ok_and(|v| v.starts_with('~'))
+                {
+                    self.opaque("environment-dependent Git include")
+                }
+                custom_lfs |= key.starts_with("lfs.") || key.ends_with(".lfsurl");
+                if key.starts_with("remote.") && key.ends_with(".url") {
+                    if value.is_ok_and(ssh_remote) {
+                        uses_ssh = true;
+                    } else if !value.is_ok_and(|url| url.starts_with("https://")) {
+                        custom_transport = true;
+                    }
+                }
+                custom_transport |=
+                    matches!(key, "core.askpass" | "core.sshcommand" | "ssh.variant")
+                        || key.starts_with("url.")
+                        || key.starts_with("credential.")
+                        || key.starts_with("http.")
+                        || key.starts_with("remote.")
+                            && (key.ends_with(".vcs")
+                                || key.ends_with(".uploadpack")
+                                || key.ends_with(".lfsurl"));
+                if op == "fetch" && !fetch_setting(key, value.unwrap_or_default()) {
+                    self.opaque(if key == "core.alternaterefscommand" {
+                        "Git alternate refs command"
+                    } else {
+                        "unverified Git fetch configuration"
+                    });
+                }
+                let filter = key.starts_with("filter.")
+                    && (key.ends_with(".clean")
+                        || key.ends_with(".process")
+                        || key.ends_with(".smudge") && smudges)
+                    && matches!(
+                        op,
+                        "commit"
+                            | "add"
+                            | "diff"
+                            | "status"
+                            | "stash"
+                            | "checkout"
+                            | "switch"
+                            | "restore"
+                    );
+                let driver = matches!(op, "diff" | "log" | "show")
+                    && (key == "diff.external"
+                        || key.starts_with("diff.")
+                            && (key.ends_with(".command") || key.ends_with(".textconv")));
+                let signing =
+                    (signs || verifies) && key.starts_with("gpg.") && key.ends_with(".program")
+                        || ssh_key && key.eq_ignore_ascii_case("gpg.ssh.defaultkeycommand");
+                if filter || driver || signing {
+                    if let Ok(line) = value {
+                        if standard_lfs_filter(key, line) {
+                            // Only the smudge direction can fetch missing objects.
+                            lfs = true;
+                            download |= smudges && key != "filter.lfs.clean";
+                            return;
+                        }
+                        let mut nested = child.clone();
+                        nested.cwd = root.into();
+                        nested.globs = None;
+                        nested.shell = Shell::Posix;
+                        self.text(&mut nested, line, d + 1)
+                    }
+                    if !signing || value.is_err() {
+                        self.opaque("Git execution configuration")
+                    }
+                }
+                if matches!(
+                    key,
+                    "core.fsmonitor" | "core.worktree" | "extensions.worktreeconfig"
+                ) || key == "core.sshcommand" && matches!(op, "push" | "pull" | "fetch")
+                {
+                    self.opaque("Git execution configuration")
+                }
+            })
+            .is_err()
+        {
+            self.opaque("incomplete git configuration")
+        }
+        if (fetch || download) && uses_ssh && !self.verified_git_helper(&child, root, "ssh") {
+            self.opaque("unverified ssh lookup");
+        }
+        if (fetch || download) && custom_transport {
+            self.opaque("unmodeled Git transport");
+        }
+        // Even history queries can run a child Git for submodule diffs.
+        // These forms stay in the superproject. Their normal checks still apply.
+        let superproject_only = match op {
+            "rev-parse" => true,
+            "branch" => rest.iter().all(|arg| {
+                matches!(
+                    arg.as_str(),
+                    "--list" | "-a" | "-r" | "--show-current" | "-v" | "-vv"
+                )
+            }),
+            "tag" => {
+                rest.is_empty()
+                    || matches!(rest, [flag] if matches!(flag.as_str(), "-l" | "--list"))
+            }
+            "remote" => matches!(rest, [flag] if flag == "-v"),
+            "config" => matches!(rest, [flag, key] if flag == "--get" && !key.starts_with('-')),
+            _ => false,
+        };
+        if !superproject_only
+            && (self.git_input(&child, &repo, root, ".gitmodules")
+                || repo.index().map_or(true, |index| {
+                    index.iter().any(|entry| entry.mode == 0o160000)
+                })
+                || [repo.path(), repo.commondir()].iter().any(|dir| {
+                    match fs::symlink_metadata(dir.join("modules")) {
+                        Ok(_) => true,
+                        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+                    }
+                }))
+        {
+            self.opaque("Git operation with submodules");
+        }
+        if lfs {
+            if !self.verified_git_helper(&child, root, "git-lfs") {
+                self.opaque("unverified git-lfs lookup");
+            }
+            if self.git_input(&child, &repo, root, ".lfsconfig") || custom_lfs {
+                self.opaque("custom Git LFS configuration");
+            }
+            if download {
+                self.effect(Network);
+            }
+        }
+        let alias = aliases
+            .remove(op)
+            .or_else(|| config.get_string(&format!("alias.{op}")).ok());
+        if !fetch
+            && !matches!(
+                op,
+                "commit"
+                    | "add"
+                    | "push"
+                    | "status"
+                    | "diff"
+                    | "log"
+                    | "show"
+                    | "ls-files"
+                    | "branch"
+                    | "switch"
+                    | "checkout"
+                    | "rev-parse"
+                    | "stash"
+                    | "mv"
+                    | "rm"
+                    | "restore"
+            )
+        {
+            // git --list-cmds=builtins (Git 2.56.1). Built-ins win even
+            // when the effect profile does not model their options.
+            if include_str!("git-builtins.txt")
+                .lines()
+                .any(|name| name == op)
+            {
+                self.unknown(op);
+                return;
+            }
+            if let Some(alias) = alias {
+                if let Some(line) = alias.strip_prefix('!') {
+                    child.cwd = root.into();
+                    child.globs = None;
+                    child.shell = Shell::Posix;
+                    if !rest.is_empty() {
+                        self.opaque("shell alias arguments")
+                    }
+                    self.text(&mut child, line, d + 1)
+                } else if let Ok(mut expanded) = shell_words::split(&alias) {
+                    expanded.insert(0, "git".into());
+                    expanded.extend_from_slice(rest);
+                    self.command(&mut child, &expanded, d + 1)
+                } else {
+                    self.opaque("invalid git alias")
+                }
+            } else {
+                self.unknown(op)
+            }
+            return;
+        }
+        let commit = op == "commit";
+        let add = op == "add";
+        let checkout = matches!(op, "checkout" | "switch");
+        let stash =
+            op == "stash" && !matches!(rest.first().map(String::as_str), Some("list" | "show"));
+        let file_op = matches!(op, "mv" | "rm" | "restore");
+        let mut cached = false;
+        let mut include_untracked = false;
+        let mut branch_write = false;
+        if checkout
+            && !matches!(
+                (op, rest.first().map(String::as_str)),
+                ("checkout", Some("-b")) | ("switch", Some("-c"))
+            )
+        {
+            self.unknown("unsupported checkout form")
+        }
+        if op == "stash"
+            && !matches!(
+                rest.first().map(String::as_str),
+                None | Some(
+                    "push"
+                        | "save"
+                        | "list"
+                        | "show"
+                        | "-m"
+                        | "--message"
+                        | "-u"
+                        | "--include-untracked"
+                )
+            )
+        {
+            self.unknown("unsupported stash form")
+        }
+        let mut specs = vec![];
+        let mut options = true;
+        let mut all = false;
+        let mut update_only = false;
+        let mut force_add = false;
+        let mut editor = commit;
+        let mut it = rest.iter();
+        while let Some(x) = it.next() {
+            if options && x == "--" {
+                options = false;
+                continue;
+            }
+            if options && x.starts_with('-') {
+                match (op, x.as_str()) {
+                    ("log", "-S" | "--grep") => {
+                        if it.next().is_none() {
+                            self.unknown("missing log pattern")
+                        }
+                    }
+                    ("log", _) if x.starts_with("-S") || x.starts_with("--grep=") => {}
+                    ("log" | "show", "--show-signature") => {}
+                    ("stash", "-u" | "--include-untracked") => include_untracked = true,
+                    ("rm" | "mv", "-f" | "--force")
+                    | ("restore", "--staged" | "--worktree" | "-S" | "-W") => {}
+                    ("rm", "--cached") => cached = true,
+                    ("rm", "-r" | "-q" | "--quiet") => {}
+                    ("checkout", "-b") | ("switch", "-c") => branch_write = true,
+                    ("branch", "--list" | "-a" | "-r" | "--show-current" | "-v" | "-vv") => {}
+                    (
+                        "rev-parse",
+                        "--show-toplevel"
+                        | "--is-inside-work-tree"
+                        | "--git-dir"
+                        | "--short"
+                        | "--verify"
+                        | "--abbrev-ref"
+                        | "--symbolic-full-name",
+                    ) => {}
+                    ("show" | "log", "--stat") => {}
+                    ("log" | "show", _) if x.starts_with("--format=") => {}
+                    ("stash", "-m" | "--message") => {
+                        if it.next().is_none() {
+                            self.unknown("stash message")
+                        }
+                    }
+
+                    ("add", "-u" | "--update") => {
+                        update_only = true;
+                        all = true;
+                    }
+                    ("add", "-f" | "--force") => force_add = true,
+                    ("commit", "-a" | "--all") | ("add", "--all" | "-A") => {
+                        update_only = false;
+                        all = true
+                    }
+                    ("commit", "-m" | "--message" | "-am") => {
+                        editor = false;
+                        all |= x == "-am";
+                        if it.next().is_none() {
+                            self.unknown(x)
+                        }
+                    }
+                    ("commit", _)
+                        if x.starts_with("-m")
+                            || x.starts_with("--message=")
+                            || x.starts_with("-am") =>
+                    {
+                        editor = false;
+                        all |= x.starts_with("-am")
+                    }
+                    ("commit", "--no-edit") => editor = false,
+                    ("commit", "--edit" | "-e") => self.opaque("explicit commit editor"),
+                    ("commit", "-S" | "--gpg-sign" | "--amend" | "--no-verify")
+                    | ("push", "--force" | "-u" | "--tags")
+                    | ("status", "--short" | "-s" | "--porcelain")
+                    | ("diff", "--cached" | "--stat" | "--staged") => {}
+                    (
+                        "log",
+                        "--oneline" | "--decorate" | "--graph" | "--all" | "--reverse"
+                        | "--no-merges",
+                    )
+                    | (
+                        "diff" | "log" | "show",
+                        "--name-only" | "--name-status" | "--patch" | "-p" | "--no-color"
+                        | "--shortstat",
+                    ) => {}
+                    ("log", _) if x.len() > 1 && x[1..].bytes().all(|b| b.is_ascii_digit()) => {}
+                    ("diff" | "log", _) if x.starts_with("--output=") => {
+                        self.path(&child, Write, &x[9..]);
+                    }
+                    ("diff" | "log", "--output") => {
+                        if let Some(p) = it.next() {
+                            self.path(&child, Write, p);
+                        } else {
+                            self.unknown(x)
+                        }
+                    }
+                    _ => self.unknown(x),
+                }
+            } else if op != "push" {
+                if options
+                    && matches!(
+                        op,
+                        "diff" | "log" | "show" | "rev-parse" | "checkout" | "switch" | "branch"
+                    )
+                    && revision(x)
+                {
+                    continue;
+                }
+                if op == "branch" {
+                    branch_write = true
+                }
+                if op == "stash" && matches!(x.as_str(), "push" | "save" | "list" | "show") {
+                    continue;
+                }
+
+                if x.contains(['*', '?', '[', ':']) {
+                    self.opaque("complex git pathspec")
+                }
+                specs.push(self.path(&child, Read, x));
+            }
+        }
+        if file_op {
+            if specs.is_empty() || op == "mv" && specs.len() < 2 {
+                self.opaque("missing Git file operand")
+            }
+            if op == "rm" && !cached && rest.iter().any(|a| a == "-r") {
+                self.effect(Bulk)
+            }
+            for (i, p) in specs.iter().enumerate() {
+                if cached {
+                    continue;
+                }
+                let kind = match op {
+                    "mv" if i + 1 == specs.len() => MoveTo,
+                    "mv" => MoveFrom,
+                    "rm" => Delete,
+                    _ => Write,
+                };
+                self.path(&child, kind, p);
+                if p.is_dir() && kind != MoveTo {
+                    self.opaque("recursive Git pathspec")
+                }
+            }
+        }
+        if editor {
+            if let Ok(line) = config.get_string("core.editor") {
+                self.opaque("commit editor");
+                self.text(&mut child.clone(), &line, d + 1)
+            }
+        }
+        // Only Git's implicit metadata operands may use the linked
+        // checkout's administrative directories. Never extend project roots.
+        let linked = repo.is_worktree()
+            && dunce::canonicalize(root)
+                .ok()
+                .is_some_and(|p| self.roots.iter().any(|r| p.starts_with(r)));
+        let metadata_start = self.report.effects.len();
+        self.git_metadata = true;
+        self.path(&child, Read, root);
+        self.path(
+            &child,
+            if file_op || add || commit || checkout || stash || op == "status" {
+                Write
+            } else {
+                Read
+            },
+            repo.path().join("index"),
+        );
+        if lfs {
+            self.path(&child, Read, repo.commondir().join("lfs/objects"));
+        }
+        if let Ok(index) = repo.index() {
+            for entry in index.iter() {
+                self.hash.update(entry.id.as_bytes());
+                self.hash.update(entry.path)
+            }
+        } else {
+            self.opaque("invalid index")
+        }
+        if checkout || stash {
+            self.path(&child, Write, root);
+        }
+        if commit || branch_write || stash || fetch {
+            for part in ["refs", "objects"] {
+                self.path(&child, Write, repo.commondir().join(part));
+            }
+            if commit {
+                self.path(&child, Execute, root);
+            }
+        }
+        self.git_metadata = false;
+        if linked {
+            let dirs = [repo.path(), repo.commondir()].map(dunce::canonicalize);
+            let owner = self.roots.iter().position(|r| root.starts_with(r));
+            for effect in &mut self.report.effects[metadata_start..] {
+                if let Some(target) = &mut effect.target {
+                    if dirs
+                        .iter()
+                        .flatten()
+                        .any(|dir| target.resolved.parent() == Some(dir.as_path()))
+                    {
+                        target.project = owner;
+                    }
+                }
+            }
+        }
+        if add || commit || stash || checkout {
+            let mut opts = StatusOptions::new();
+            // libgit2 can classify an unregistered embedded repository
+            // as ignored. Git add can stage that directory as a gitlink.
+            let stages_new = add && !update_only;
+            opts.include_untracked(add || include_untracked)
+                .include_ignored(stages_new)
+                .recurse_ignored_dirs(force_add)
+                .recurse_untracked_dirs(true)
+                .exclude_submodules(true);
+            if let Ok(status) = repo.statuses(Some(&mut opts)) {
+                for entry in status.iter() {
+                    if !self.spend(d) {
+                        break;
+                    }
+                    let Ok(p) = entry.path() else {
+                        self.opaque("non-UTF8 git path");
+                        continue;
+                    };
+                    let p = root.join(p);
+                    if stages_new
+                        && p.is_dir()
+                        && !matches!(fs::symlink_metadata(p.join(".git")), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+                    {
+                        self.opaque("git add may stage an embedded repository");
+                    }
+                    if entry.status().contains(Status::IGNORED) && !force_add {
+                        continue;
+                    }
+                    let staged = entry.status().intersects(
+                        Status::INDEX_NEW
+                            | Status::INDEX_MODIFIED
+                            | Status::INDEX_DELETED
+                            | Status::INDEX_RENAMED
+                            | Status::INDEX_TYPECHANGE,
+                    );
+                    if stash
+                        || checkout
+                        || (commit && staged)
+                        || (specs.is_empty() && all)
+                        || specs.iter().any(|spec| p.starts_with(spec))
+                    {
+                        self.path(&child, Read, p);
+                    }
+                }
+            } else {
+                self.opaque("cannot enumerate git changes")
+            }
+        }
+        let hooks = config
+            .get_string("core.hookspath")
+            .map(|v| root.join(v))
+            .unwrap_or_else(|_| repo.commondir().join("hooks"));
+        child.cwd = root.into();
+        child.globs = None;
+        child.shell = Shell::Posix;
+        for hook in match op {
+            "commit" => &[
+                "pre-commit",
+                "prepare-commit-msg",
+                "commit-msg",
+                "post-commit",
+                "post-rewrite",
+                "reference-transaction",
+                "post-index-change",
+            ][..],
+            "checkout" | "switch" => &[
+                "post-checkout",
+                "post-index-change",
+                "reference-transaction",
+            ],
+            "fetch" => &["reference-transaction", "pre-auto-gc"],
+            "branch" if branch_write => &["reference-transaction"],
+            "stash" if stash => &["post-index-change", "reference-transaction"],
+            "add" | "status" | "rm" | "mv" | "restore" => &["post-index-change"],
+            "push" => &["pre-push"],
+            _ => &[],
+        } {
+            let p = hooks.join(hook);
+            if let Some(body) = self.body(&p) {
+                self.path(&child, Execute, p);
+                if !body.starts_with("#!/bin/sh\n") && !body.starts_with("#!/bin/bash\n") {
+                    self.opaque("unknown hook interpreter")
+                }
+                self.text(&mut child.clone(), &body, d + 1)
+            }
+        }
+    }
+    fn workspace(&mut self, s: &State, selector: &str) -> Option<PathBuf> {
+        let root = s
+            .cwd
+            .ancestors()
+            .find(|p| p.join("package.json").is_file())?;
+        let body = self.body(&root.join("package.json"))?;
+        let pkg: serde_json::Value = serde_json::from_str(&body).ok()?;
+        let patterns = pkg["workspaces"]
+            .as_array()
+            .or_else(|| pkg["workspaces"]["packages"].as_array())?;
+        let mut selected = None;
+        for pattern in patterns {
+            let pattern = pattern.as_str()?;
+            if pattern.contains("..") || pattern.contains("**") || Path::new(pattern).is_absolute()
+            {
+                return None;
+            }
+            for p in glob::glob(root.join(pattern).to_str()?).ok()? {
+                if !self.spend(0) {
+                    return None;
+                }
+                let p = p.ok()?;
+                let manifest = p.join("package.json");
+                if !manifest.is_file() {
+                    continue;
+                }
+                let body = self.body(&manifest)?;
+                let member: serde_json::Value = serde_json::from_str(&body).ok()?;
+                if member["name"] == selector || p == root.join(selector) {
+                    if selected.is_some() {
+                        return None;
+                    }
+                    selected = Some(p)
+                }
+            }
+        }
+        selected
+    }
+    pub(super) fn package(&mut self, s: &State, name: &str, args: &[String], d: usize) {
+        let mut child = s.clone();
+        let mut it = args.iter().peekable();
+        while let Some(flag) = it.next_if(|x| {
+            matches!(
+                x.as_str(),
+                "--prefix" | "--dir" | "-C" | "--workspace" | "-w" | "workspace"
+            )
+        }) {
+            if let Some(dir) = it.next() {
+                let selected = if matches!(flag.as_str(), "--workspace" | "-w" | "workspace") {
+                    self.workspace(&child, dir).unwrap_or_else(|| {
+                        self.opaque("workspace selection");
+                        PathBuf::from(dir)
+                    })
+                } else {
+                    PathBuf::from(dir)
+                };
+                child.cwd = self.path(&child, Read, selected);
+                if !child.cwd.join("package.json").is_file() {
+                    self.opaque("unknown workspace")
+                }
+            } else {
+                self.unknown(flag)
+            }
+        }
+        let npm_dry = name == "npm" && it.next_if(|x| x.as_str() == "--dry-run").is_some();
+        let explicit_script = it
+            .next_if(|x| matches!(x.as_str(), "run" | "run-script"))
+            .is_some();
+        let Some(script) = it.next() else {
+            self.unknown(name);
+            return;
+        };
+        if script.starts_with('-') {
+            self.unknown(script)
+        }
+        let npm_publish = name == "npm" && script == "publish" && !explicit_script;
+        let mut dry_run = npm_dry;
+        let mut options = true;
+        for x in it.clone() {
+            if x == "--" {
+                options = false
+            }
+            if options && x == "--dry-run" {
+                dry_run = true
+            }
+            if options && matches!(x.as_str(), "--no-dry-run" | "--dry-run=false") {
+                dry_run = false
+            }
+        }
+        match script.as_str() {
+            "publish" if npm_publish && dry_run => {}
+            "login" | "token" => {
+                self.effect(Network);
+                self.effect(Secret)
+            }
+            "deprecate" | "dist-tag" | "publish" | "unpublish" | "deploy" => self.effect(Publish),
+            "x" | "i" | "cit" | "install-test" | "install" | "ci" | "add" | "update" | "exec"
+            | "dlx" => self.effect(Network),
+            _ => {}
+        }
+        for x in it {
+            if npm_publish && x == "--dry-run" {
+                continue;
+            }
+            if !matches!(x.as_str(), "--" | "--watch=false" | "--runInBand") {
+                self.unknown(x);
+                if x.contains('/') {
+                    self.path(s, Read, x);
+                }
+            }
+        }
+        let Some(root) = child
+            .cwd
+            .ancestors()
+            .find(|p| p.join("package.json").is_file())
+            .map(Path::to_owned)
+        else {
+            self.opaque("missing package");
+            return;
+        };
+        child.cwd = root.clone();
+        child.shell = if self.host.platform == Platform::Windows {
+            Shell::Cmd
+        } else {
+            Shell::Posix
+        };
+        self.path(&child, Execute, ".");
+        if matches!(
+            script.as_str(),
+            "install" | "ci" | "i" | "add" | "update" | "cit" | "install-test"
+        ) {
+            self.path(&child, Write, "node_modules");
+        }
+        let manifest = root.join("package.json");
+        self.path(&child, Read, &manifest);
+        let Some(pkg) = self
+            .body(&manifest)
+            .and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok())
+        else {
+            self.opaque("invalid package");
+            return;
+        };
+        child.globs = None;
+        child.package_script = true;
+        if s.env
+            .keys()
+            .any(|k| k.to_ascii_lowercase().starts_with("npm_config_"))
+        {
+            self.opaque("inherited npm configuration")
+        }
+        let home = s.env.get("HOME").or_else(|| s.env.get("USERPROFILE"));
+        for rc in root
+            .ancestors()
+            .map(|p| p.join(".npmrc"))
+            .chain(home.map(|p| Path::new(p).join(".npmrc")))
+        {
+            if let Some(config) = self.body(&rc) {
+                for line in config.lines().map(str::trim) {
+                    if line.is_empty() || line.starts_with(['#', ';']) {
+                        continue;
+                    }
+                    let key = line
+                        .split('=')
+                        .next()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_ascii_lowercase()
+                        .replace('_', "-");
+                    if key.starts_with('@') && key.ends_with(":registry")
+                        || key.starts_with("//") && key.ends_with(":-authtoken")
+                    {
+                        continue;
+                    }
+                    if !matches!(
+                        key.as_str(),
+                        "fund" | "audit" | "progress" | "loglevel" | "registry"
+                    ) {
+                        self.opaque("npm script or execution configuration")
+                    }
+                }
+            }
+        }
+        // Package managers can replace their executable or load plugins
+        // before selecting a package script.
+        let settings: &[&str] = match name {
+            "yarn" => &[".yarnrc.yml", ".yarnrc"],
+            "pnpm" => &[".pnpmfile.cjs", ".pnpmfile.mjs", "pnpm-workspace.yaml"],
+            "bun" => &["bunfig.toml", ".bunfig.toml"],
+            _ => &[],
+        };
+        for dir in s
+            .cwd
+            .ancestors()
+            .chain(root.ancestors())
+            .chain(home.map(Path::new))
+        {
+            for file in settings {
+                if self.body(&dir.join(file)).is_some() {
+                    self.opaque("package manager execution configuration")
+                }
+            }
+        }
+        let steps = if npm_publish {
+            [
+                "prepublishOnly",
+                "prepack",
+                "prepare",
+                "postpack",
+                "publish",
+                "postpublish",
+            ]
+            .map(str::to_owned)
+            .to_vec()
+        } else {
+            vec![
+                format!("pre{script}"),
+                script.clone(),
+                format!("post{script}"),
+            ]
+        };
+        for step in steps {
+            if let Some(body) = pkg["scripts"][&step].as_str() {
+                self.text(&mut child.clone(), body, d + 1)
+            } else if !npm_publish && &step == script {
+                self.unknown("unknown script")
+            }
+        }
+    }
+}

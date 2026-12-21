@@ -1,0 +1,891 @@
+use super::*;
+// GNU Make can chain its built-in suffix rules to regenerate an input.
+fn makefile_source(entry: &fs::DirEntry, platform: Platform) -> bool {
+    let name = entry.file_name();
+    let file = name.to_string_lossy();
+    const SUFFIXES: &[&str] = &[
+        "out", "a", "ln", "o", "c", "cc", "C", "cpp", "cxx", "p", "f", "F", "m", "r", "y", "l",
+        "ym", "yl", "lm", "s", "S", "mod", "sym", "def", "h", "info", "dvi", "tex", "texinfo",
+        "texi", "txinfo", "w", "ch", "web", "sh", "elc", "el",
+    ];
+    let folded;
+    let file = if platform == Platform::Gnu {
+        file.as_ref()
+    } else {
+        folded = file.to_ascii_lowercase();
+        &folded
+    };
+    if matches!(file, "RCS" | "SCCS") || platform != Platform::Gnu && matches!(file, "rcs" | "sccs")
+    {
+        return !entry.file_type().is_ok_and(|t| t.is_file());
+    }
+    if file.ends_with(",v") || file.starts_with("s.") {
+        return true;
+    }
+    file.split_once('.').is_some_and(|(stem, suffix)| {
+        (matches!(stem, "Makefile" | "makefile" | "GNUmakefile")
+            || platform != Platform::Gnu && stem == "gnumakefile")
+            && SUFFIXES.contains(&suffix)
+    })
+}
+impl Scan<'_> {
+    pub(super) fn profile(&mut self, s: &State, name: &str, args: &[String], d: usize) {
+        let ps = s.shell == Shell::PowerShell;
+        let cmd = s.shell == Shell::Cmd;
+        let name = match name {
+            "get-content" | "gc" if ps => "cat",
+            "set-content" | "add-content" | "out-file" | "new-item" if ps => "write",
+            "copy-item" if ps => "cp",
+            "move-item" if ps => "mv",
+            "remove-item" if ps => "rm",
+            "get-childitem" if ps => "ls",
+            "dir" if cmd || ps => "ls",
+            "del" | "erase" if cmd || ps => "rm",
+            "type" if cmd || ps => "cat",
+            "move" if cmd => "mv",
+            "copy" if cmd => "cp",
+            x => x,
+        };
+        let flags = match name {
+            "ls" => "laAh1dtSrR",
+            "head" => "qv",
+            "grep" | "rg" | "ag" => return self.search(s, name, args),
+            "cat" => "nbEsuvt",
+            "mkdir" => "p",
+            "date" if args.is_empty() => return,
+            "touch" => "",
+            "mv" => "finv",
+            "rm" => "firRvd",
+            "cp" => "finvRr",
+            "echo" => "neE",
+            "printf" | "write" => "",
+            "find" => return self.find(s, args, d),
+            "sed" => return self.sed(s, args, d),
+            "cargo" | "make" => return self.build(s, name, args, d),
+            "curl" | "wget" | "invoke-webrequest" | "iwr" | "invoke-restmethod" | "irm" | "gh" => {
+                self.effect(Network);
+                if name == "gh" && args.iter().any(|a| a == "pr") {
+                    self.effect(Publish)
+                }
+                let mut it = args.iter();
+                while let Some(x) = it.next() {
+                    match x.to_ascii_lowercase().as_str() {
+                        "-o" | "--output" | "-outfile" | "-outputdocument" => {
+                            if let Some(p) = it.next() {
+                                self.path(s, Write, p);
+                            } else {
+                                self.unknown("missing output")
+                            }
+                        }
+                        "-u" | "--user" | "-credential" => self.effect(Secret),
+                        "-s" | "-l" | "-f" | "-uri" | "-q" => {}
+                        _ if x.starts_with('-') => self.unknown(x),
+                        _ => {}
+                    }
+                }
+                return;
+            }
+            "nc" | "netcat" | "ncat" | "ssh" | "scp" | "sftp" | "ftp" | "telnet" => {
+                self.effect(Network);
+                self.unknown("remote operation");
+                return;
+            }
+            "rsync" if args.iter().any(|a| a.contains(':')) => {
+                self.effect(Network);
+                self.unknown("remote transfer");
+                return;
+            }
+            "npx" | "bunx" => {
+                self.effect(Network);
+                self.effect(Downloaded);
+                return;
+            }
+            "python" | "python3" | "node" | "nodejs" => {
+                let python = name.starts_with("python");
+                for (i, arg) in args.iter().enumerate() {
+                    if arg == "--" {
+                        break;
+                    }
+                    let letters = arg
+                        .strip_prefix('-')
+                        .filter(|v| !v.starts_with('-'))
+                        .unwrap_or_default();
+                    if python && letters.contains('m') {
+                        let module = letters
+                            .split_once('m')
+                            .map(|v| v.1)
+                            .filter(|v| !v.is_empty())
+                            .or_else(|| args.get(i + 1).map(String::as_str));
+                        if matches!(module, Some("http.server" | "pip" | "pip3" | "ensurepip")) {
+                            self.effect(Network)
+                        }
+                        self.opaque("interpreter module")
+                    }
+                    if python && letters.contains('c')
+                        || !python
+                            && (letters.contains(['e', 'p'])
+                                || arg.starts_with("--eval")
+                                || arg.starts_with("--print"))
+                    {
+                        self.opaque("inline interpreter code");
+                    }
+                }
+                self.path(s, Execute, ".");
+                self.unknown("interpreter arguments");
+                return;
+            }
+            "publish" | "deploy" => {
+                self.effect(Publish);
+                return;
+            }
+            "eval" | "iex" | "invoke-expression" => {
+                self.opaque("dynamic code");
+                self.effect(Downloaded);
+                return;
+            }
+            _ => {
+                if self.probe_depth == Some(d) {
+                    return;
+                }
+                self.unknown(name);
+                self.probe_suffixes(s, args, d);
+                for a in args {
+                    if a.starts_with('-') {
+                        self.unknown(a)
+                    } else if a.contains("://") {
+                        self.effect(Network)
+                    } else {
+                        self.unknown(&format!("operand {a}"));
+                        if Path::new(a).is_absolute()
+                            || a.split(['/', '\\'])
+                                .any(|c| c == ".." || c.starts_with(".env"))
+                        {
+                            self.opaque("potential external or sensitive operand")
+                        }
+                    }
+                }
+                return;
+            }
+        };
+        let mut paths = vec![];
+        let mut options = true;
+        let mut list_recursive = false;
+        let mut list_hidden = false;
+        let mut operands = args.iter();
+        while let Some(arg) = operands.next() {
+            if ps && options && name == "write" && arg.eq_ignore_ascii_case("-value") {
+                if operands.next().is_none() {
+                    self.opaque("missing value")
+                }
+                continue;
+            }
+            if options && arg == "--" {
+                options = false;
+                continue;
+            }
+            if options
+                && ps
+                && matches!(
+                    (name, arg.to_ascii_lowercase().as_str()),
+                    (
+                        "ls" | "rm" | "cat" | "write" | "cp" | "mv",
+                        "-path" | "-literalpath" | "-force"
+                    ) | ("write", "-value" | "-filepath")
+                        | ("cp" | "mv", "-destination")
+                )
+            {
+                continue;
+            }
+            if options
+                && cmd
+                && matches!(
+                    (name, arg.to_ascii_lowercase().as_str()),
+                    ("rm", "/q") | ("cp" | "mv", "/y") | ("ls", "/b")
+                )
+            {
+                continue;
+            }
+            if options
+                && name == "head"
+                && arg
+                    .strip_prefix('-')
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            {
+                continue;
+            }
+            if options
+                && name == "head"
+                && (arg.starts_with("-n") || arg == "--lines" || arg.starts_with("--lines="))
+            {
+                let count = match arg.as_str() {
+                    "-n" | "--lines" => operands.next().map(String::as_str),
+                    _ => arg
+                        .strip_prefix("-n")
+                        .or_else(|| arg.strip_prefix("--lines=")),
+                };
+                if count.is_none_or(|value| value.parse::<i64>().is_err()) {
+                    self.unknown("head line count")
+                }
+                continue;
+            }
+            if options && arg.starts_with('-') && arg != "-" {
+                if name == "ls" {
+                    list_recursive |= arg.contains('R');
+                    list_hidden |= arg.contains(['a', 'A'])
+                }
+                if !arg[1..].chars().all(|c| flags.contains(c)) {
+                    self.unknown(arg)
+                }
+                if name == "cp" && arg.contains(['r', 'R']) {
+                    self.opaque("recursive copy set")
+                }
+                if name == "rm" && arg.contains(['r', 'R']) {
+                    self.effect(Bulk)
+                }
+                continue;
+            }
+            if cmd && arg.starts_with('/') {
+                self.unknown(arg)
+            }
+            paths.push(arg.as_str())
+        }
+        match name {
+            "echo" | "printf" => {}
+            "mv" | "cp" => {
+                if paths.len() < 2 {
+                    self.opaque("missing destination");
+                    return;
+                }
+                let mv = name == "mv";
+                let dest = self.path(s, if mv { MoveTo } else { Write }, paths.pop().unwrap());
+                for p in paths {
+                    self.path(s, if mv { MoveFrom } else { Read }, p);
+                    if dest.is_dir() {
+                        if let Some(file) = Path::new(p).file_name() {
+                            self.path(s, Write, dest.join(file));
+                        } else {
+                            self.opaque("ambiguous destination")
+                        }
+                    }
+                }
+            }
+            _ => {
+                if paths.is_empty() && name == "ls" {
+                    paths.push(".")
+                }
+                let k = match name {
+                    "ls" => List,
+                    "rm" => Delete,
+                    "mkdir" | "touch" | "write" => Write,
+                    _ => Read,
+                };
+                if paths.is_empty() && k != Read {
+                    self.opaque("missing operand")
+                }
+                for p in paths {
+                    if list_recursive {
+                        self.list_tree(s, p, list_hidden);
+                        continue;
+                    }
+                    let target = self.path(s, k, p);
+                    if k == Delete && (target.is_dir() || p.contains('*')) {
+                        self.effect(Bulk)
+                    }
+                }
+            }
+        }
+    }
+    fn cargo_settings(&mut self, s: &State) {
+        let home = s.env.get("CARGO_HOME").map(PathBuf::from).or_else(|| {
+            s.env
+                .get("HOME")
+                .or_else(|| s.env.get("USERPROFILE"))
+                .map(|h| Path::new(h).join(".cargo"))
+        });
+        for dir in s.cwd.ancestors().map(|p| p.join(".cargo")).chain(home) {
+            for file in ["config", "config.toml"] {
+                // Cargo configuration can select wrappers, runners and
+                // external subcommands, including through included files.
+                if self.body(&s.cwd.join(&dir).join(file)).is_some() {
+                    self.opaque("Cargo execution configuration");
+                }
+            }
+        }
+        for dir in s.cwd.ancestors() {
+            for file in ["rust-toolchain", "rust-toolchain.toml"] {
+                let config = dir.join(file);
+                let Some(body) = self.body(&config) else {
+                    continue;
+                };
+                self.path(s, Read, &config);
+                let Ok(doc) = body.parse::<toml_edit::DocumentMut>() else {
+                    if file != "rust-toolchain"
+                        || body.trim().is_empty()
+                        || !body
+                            .trim()
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                    {
+                        self.opaque("invalid rustup toolchain");
+                    }
+                    continue;
+                };
+                let Some(toolchain) = doc.get("toolchain").and_then(|v| v.as_table_like()) else {
+                    self.opaque("unknown rustup toolchain");
+                    continue;
+                };
+                if toolchain.contains_key("path") {
+                    self.opaque("explicit rustup toolchain path");
+                }
+            }
+        }
+    }
+    fn build(&mut self, s: &State, name: &str, args: &[String], d: usize) {
+        let mut child = s.clone();
+        let mut it = args.iter();
+        let mut operation = "";
+        let mut offline = false;
+        let mut dry_run = false;
+        let mut manifest = None;
+        let mut uncertain_options = false;
+        if name == "cargo" {
+            self.path(s, Execute, ".");
+            self.cargo_settings(s);
+            let selector = it.as_slice().first().and_then(|x| x.strip_prefix('+'));
+            if selector.is_some() {
+                it.next();
+            }
+            for value in selector
+                .into_iter()
+                .chain(s.env.get("RUSTUP_TOOLCHAIN").map(String::as_str))
+            {
+                if matches!(value, "" | "." | "..") || value.contains(['/', '\\', ':']) {
+                    self.opaque("explicit rustup toolchain path");
+                }
+            }
+            while let Some(x) = it.next() {
+                match x.as_str() {
+                    "--version" | "-V" | "--list" | "--help" | "-h" | "help" => {
+                        for word in it {
+                            if word.starts_with('-') && !matches!(word.as_str(), "-v" | "--verbose")
+                            {
+                                self.unknown(word)
+                            }
+                        }
+                        return;
+                    }
+                    "--offline" | "--frozen" => offline = true,
+                    "--locked" | "--verbose" | "-v" | "-vv" | "-q" | "--quiet" => {}
+                    "--color" => {
+                        if it.next().is_none_or(|value| {
+                            !matches!(value.as_str(), "always" | "never" | "auto")
+                        }) {
+                            self.unknown(x)
+                        }
+                    }
+                    "--config" | "-Z" | "-C" => {
+                        self.opaque("cargo execution override");
+                        it.next();
+                    }
+                    _ if x.starts_with("--color=") => {}
+                    _ if x.starts_with('-') => self.unknown(x),
+                    _ => {
+                        operation = x;
+                        break;
+                    }
+                }
+            }
+            match operation {
+                "publish" | "add" => {}
+                "yank" | "owner" => self.effect(Publish),
+                "fetch" | "install" | "login" => self.effect(Network),
+                "test" | "build" | "check" | "clippy" | "fmt" | "bench" | "run" => {}
+                _ => self.unknown("cargo subcommand"),
+            }
+        }
+        let mut forwarded = false;
+        let mut goals = vec![];
+        while let Some(x) = it.next() {
+            match (name, x.as_str()) {
+                ("cargo", "--allow-dirty" | "--no-verify")
+                    if !forwarded && operation == "publish" => {}
+                ("cargo", "--dry-run") if !forwarded && operation == "publish" => dry_run = true,
+                ("cargo", "--offline" | "--frozen") if !forwarded => offline = true,
+                ("cargo", _)
+                    if operation == "add" && !x.starts_with('-') && !x.contains(['/', '\\']) => {}
+                ("cargo", "--dev" | "--build") if operation == "add" && !forwarded => {}
+                ("cargo", "--features" | "-F") if !forwarded => {
+                    if it.next().is_none_or(|v| v.is_empty() || v.starts_with('-')) {
+                        uncertain_options = true;
+                        self.unknown("missing cargo features")
+                    }
+                }
+                ("cargo", _) if !forwarded && x.starts_with("--features=") && x.len() > 11 => {}
+                ("cargo", "--check") if operation == "fmt" => {}
+                ("cargo", "--") => forwarded = true,
+                ("cargo", "-D" | "-W" | "-A") if forwarded && operation == "clippy" => {
+                    if it.next().is_none_or(|v| v.starts_with('-')) {
+                        self.unknown("missing lint")
+                    }
+                }
+                ("cargo", _)
+                    if operation == "test" && !x.starts_with('-') && !x.contains(['/', '\\']) => {}
+                (
+                    "cargo",
+                    "--lib"
+                    | "--bins"
+                    | "--tests"
+                    | "--all-targets"
+                    | "--quiet"
+                    | "-q"
+                    | "--no-default-features",
+                ) if !forwarded => {}
+                ("cargo", _) if !forwarded && x.starts_with("--target-dir=") => {
+                    self.path(s, Write, &x[13..]);
+                }
+                ("cargo", _) if !forwarded && x.starts_with("--manifest-path=") => {
+                    manifest = Some(self.path(s, Read, &x[16..]));
+                }
+                ("cargo", "--nocapture" | "--show-output") if forwarded => {}
+                ("cargo", "-p" | "--package") if !forwarded => {
+                    if it.next().is_none() {
+                        self.unknown(x)
+                    }
+                }
+                ("cargo", "--manifest-path" | "--target-dir") => {
+                    if let Some(p) = it.next() {
+                        if x == "--target-dir" {
+                            self.path(s, Write, p);
+                        } else {
+                            manifest = Some(self.path(s, Read, p));
+                        }
+                    } else {
+                        self.unknown(x)
+                    }
+                }
+                (
+                    "cargo",
+                    "--release" | "--workspace" | "--locked" | "--offline" | "--all-features"
+                    | "--no-run",
+                ) => {}
+                ("make", "-C") => {
+                    if let Some(p) = it.next() {
+                        child.cwd = self.path(&child, Read, p)
+                    } else {
+                        self.unknown(x)
+                    }
+                }
+                ("make", "-s" | "-j") => {}
+                ("make", _) if !x.starts_with('-') && !x.contains('=') => goals.push(x.as_str()),
+                _ => {
+                    if name == "make" {
+                        self.opaque("make option or variable override");
+                    }
+                    uncertain_options = true;
+                    self.unknown(x);
+                    if x.contains('/') {
+                        self.path(s, Read, x.split_once('=').map_or(x.as_str(), |v| v.1));
+                    }
+                }
+            }
+        }
+        if operation == "publish" && (!dry_run || uncertain_options) {
+            self.effect(Publish)
+        }
+        if operation == "add" {
+            if !offline || uncertain_options {
+                self.effect(Network)
+            }
+            let file = manifest.unwrap_or_else(|| {
+                s.cwd
+                    .ancestors()
+                    .map(|p| p.join("Cargo.toml"))
+                    .find(|p| p.is_file())
+                    .unwrap_or_else(|| s.cwd.join("Cargo.toml"))
+            });
+            self.path(s, Write, &file);
+            if let Some(dir) = file.parent() {
+                self.path(s, Write, dir.join("Cargo.lock"));
+            }
+            return;
+        }
+        if name == "cargo" {
+            self.path(&child, Write, "target");
+        } else {
+            self.path(&child, Execute, ".");
+            self.path(&child, Write, ".");
+            if ["MAKEFILES", "MAKEFLAGS", "GNUMAKEFLAGS", "MFLAGS"]
+                .iter()
+                .any(|key| s.env.contains_key(*key))
+            {
+                self.opaque("inherited make configuration");
+            }
+            // Make can regenerate its input before selecting any goal.
+            let Ok(entries) = fs::read_dir(&child.cwd) else {
+                self.opaque("cannot inspect makefile siblings");
+                return;
+            };
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    self.opaque("cannot inspect makefile sibling");
+                    return;
+                };
+                if !self.spend(d) {
+                    return;
+                }
+                if makefile_source(&entry, self.host.platform) {
+                    self.opaque("possible implicit makefile remake");
+                    return;
+                }
+            }
+            let Some(body) = ["GNUmakefile", "makefile", "Makefile"]
+                .iter()
+                .find_map(|p| self.body(&child.cwd.join(p)))
+            else {
+                self.opaque("missing makefile");
+                return;
+            };
+            // Only independent, literal, single-target rules are modeled.
+            let literal = |word: &str| {
+                !word.is_empty()
+                    && !word.starts_with('.')
+                    && word
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_-./".contains(&b))
+            };
+            let mut seen = std::collections::BTreeSet::new();
+            let mut active = false;
+            for line in body.lines() {
+                if line.contains('$') || line.ends_with('\\') || line.contains('\0') {
+                    self.opaque("make expansion or continuation");
+                    return;
+                }
+                if let Some(recipe) = line.strip_prefix('\t') {
+                    if active {
+                        child.shell = Shell::Posix;
+                        child.globs = None;
+                        self.text(
+                            &mut child.clone(),
+                            recipe.trim_start_matches(['@', '-', '+']),
+                            d + 1,
+                        );
+                    } else if seen.is_empty() {
+                        self.opaque("unattached make recipe");
+                    }
+                    continue;
+                }
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let Some((goal, deps)) = line.split_once(':') else {
+                    self.opaque("make directive");
+                    return;
+                };
+                let goal = goal.trim();
+                let makefile = |target: &str| {
+                    Path::new(target).file_name().is_some_and(|f| {
+                        f.to_string_lossy().eq_ignore_ascii_case("Makefile")
+                            || f.to_string_lossy().eq_ignore_ascii_case("GNUmakefile")
+                    })
+                };
+                if makefile(goal) || goal == ".PHONY" && deps.split_ascii_whitespace().any(makefile)
+                {
+                    self.opaque("explicit makefile remake");
+                    return;
+                }
+                if goal == ".PHONY" && deps.split_ascii_whitespace().all(literal) {
+                    active = false;
+                    continue;
+                }
+                if !literal(goal) || !deps.trim().is_empty() || !seen.insert(goal) {
+                    self.opaque("unsupported make rule");
+                    return;
+                }
+                active = if goals.is_empty() {
+                    seen.len() == 1
+                } else {
+                    goals.contains(&goal)
+                };
+            }
+            if seen.is_empty() || goals.iter().any(|g| !seen.contains(g)) {
+                self.opaque("missing make target")
+            }
+        }
+    }
+    fn sed(&mut self, s: &State, args: &[String], d: usize) {
+        let mut backup = None;
+        let mut scripts = vec![];
+        let mut it = args.iter();
+        let mut options = true;
+        while let Some(a) = it.next() {
+            if options && a == "--" {
+                options = false
+            } else if options && a.starts_with("-i") {
+                backup = if a == "-i" && self.host.platform == Platform::Bsd {
+                    it.next().map(String::as_str)
+                } else {
+                    Some(&a[2..])
+                };
+                if backup.is_none() {
+                    self.opaque("missing suffix")
+                }
+            } else if options && a == "-e" {
+                if let Some(x) = it.next() {
+                    scripts.push(x)
+                } else {
+                    self.unknown(a)
+                }
+            } else if options && a.starts_with('-') {
+                if !matches!(a.as_str(), "-n" | "-E") {
+                    self.unknown(a)
+                }
+            } else if scripts.is_empty() {
+                scripts.push(a)
+            } else {
+                self.path(s, Read, a);
+                if let Some(suffix) = backup {
+                    self.path(s, Write, a);
+                    if !suffix.is_empty() {
+                        if suffix.contains('*') {
+                            self.opaque("backup pattern")
+                        }
+                        self.path(s, Write, format!("{a}{suffix}"));
+                    }
+                }
+            }
+        }
+        if scripts.is_empty() {
+            self.opaque("missing sed program")
+        }
+        for script in scripts {
+            for op in script.split([';', '\n']).map(str::trim) {
+                let op = if let Some(sub) = op.strip_prefix("s/") {
+                    let Some((_, flags)) = sub.split_once('/').and_then(|(_, v)| v.split_once('/'))
+                    else {
+                        self.unknown(op);
+                        continue;
+                    };
+                    flags.trim_start_matches(['g', 'p', 'i', 'I'])
+                } else {
+                    op
+                };
+                if let Some(p) = op.strip_prefix("w ") {
+                    self.path(s, Write, p);
+                } else if let Some(p) = op.strip_prefix("r ") {
+                    self.path(s, Read, p);
+                } else if let Some(cmd) = op.strip_prefix("e ") {
+                    let mut child = s.clone();
+                    child.shell = Shell::Posix;
+                    child.globs = None;
+                    self.text(&mut child, cmd, d + 1)
+                } else if !matches!(op, "" | "p" | "d") {
+                    self.opaque("embedded sed code")
+                }
+            }
+        }
+    }
+    fn find(&mut self, s: &State, args: &[String], d: usize) {
+        let mut it = args.iter().peekable();
+        let mut roots = vec![];
+        while let Some(p) = it.next_if(|p| !p.starts_with('-')) {
+            roots.push(p.as_str())
+        }
+        if roots.is_empty() {
+            roots.push(".")
+        }
+        for p in &roots {
+            self.path(s, Read, p);
+        }
+        let mut pattern = None;
+        let mut depth = usize::MAX;
+        let mut kind = None;
+        while let Some(a) = it.next() {
+            match a.as_str() {
+                "-name" => {
+                    pattern = it.next().and_then(|v| glob::Pattern::new(v).ok());
+                    if pattern.is_none() {
+                        self.unknown(a)
+                    }
+                }
+                "-maxdepth" => {
+                    if let Some(limit) = it.next().and_then(|v| v.parse().ok()) {
+                        depth = limit
+                    } else {
+                        self.unknown(a)
+                    }
+                }
+                "-type" => {
+                    kind = it.next().map(String::as_str);
+                    if !matches!(kind, Some("f" | "d" | "l")) {
+                        self.unknown("find type")
+                    }
+                }
+                "-iname" => {
+                    if it.next().is_none() {
+                        self.unknown(a)
+                    }
+                }
+                "-print" | "-print0" => {}
+                "-delete" => {
+                    self.effect(Bulk);
+                    for p in &roots {
+                        self.path(s, Delete, p);
+                    }
+                }
+                "-fprint" | "-fprint0" | "-fls" | "-fprintf" => {
+                    if let Some(path) = it.next() {
+                        self.path(s, Write, path);
+                    } else {
+                        self.opaque("missing output")
+                    }
+                    if a == "-fprintf" {
+                        it.next();
+                    }
+                }
+                "-exec" | "-execdir" | "-ok" | "-okdir" => {
+                    if a != "-exec" {
+                        self.opaque("interactive or per-directory execution")
+                    }
+                    let mut nested = vec![];
+                    let mut end = false;
+                    for arg in it.by_ref() {
+                        if matches!(arg.as_str(), "+" | ";") {
+                            end = true;
+                            break;
+                        }
+                        if arg.contains("{}") && arg != "{}" {
+                            self.opaque("embedded filename")
+                        }
+                        nested.push(arg.clone());
+                    }
+                    if !end {
+                        self.opaque("missing exec terminator")
+                    }
+                    let start = self.report.effects.len();
+                    if nested.iter().any(|a| a == "{}") {
+                        if !matches!(
+                            nested.first().map(String::as_str),
+                            Some("cat" | "ls" | "rm" | "grep" | "rg")
+                        ) {
+                            self.opaque("dynamic find command")
+                        }
+                        // A trailing filename is data for these read profiles.
+                        // Validate the fixed argv once, then scope every match.
+                        let reads = matches!(
+                            nested.first().map(String::as_str),
+                            Some("cat" | "grep" | "rg" | "ls")
+                        ) && nested.last().is_some_and(|v| v == "{}")
+                            && nested.iter().filter(|v| *v == "{}").count() == 1;
+                        if reads {
+                            self.command(&mut s.clone(), &nested[..nested.len() - 1], d + 1)
+                        }
+                        let mut pending: Vec<_> =
+                            roots.iter().map(|p| (s.cwd.join(p), 0)).collect();
+                        let mut remaining = 250_000;
+                        while let Some((p, level)) = pending.pop() {
+                            if remaining == 0 || self.budget == 0 {
+                                self.opaque("find walk limit");
+                                break;
+                            }
+                            remaining -= 1;
+                            let Ok(meta) = p.symlink_metadata() else {
+                                self.opaque("unavailable find entry");
+                                continue;
+                            };
+                            let selected = match kind {
+                                Some("f") => meta.is_file(),
+                                Some("d") => meta.is_dir(),
+                                Some("l") => meta.is_symlink(),
+                                _ => true,
+                            };
+                            if selected
+                                && pattern.as_ref().is_none_or(|pat| {
+                                    p.file_name()
+                                        .is_some_and(|n| pat.matches_path(Path::new(n)))
+                                })
+                            {
+                                if reads {
+                                    self.budget += 1;
+                                    self.path(s, Read, &p);
+                                } else if let Some(path) = p.to_str() {
+                                    let args: Vec<_> = nested
+                                        .iter()
+                                        .map(|a| {
+                                            if a == "{}" {
+                                                path.to_owned()
+                                            } else {
+                                                a.clone()
+                                            }
+                                        })
+                                        .collect();
+                                    self.command(&mut s.clone(), &args, d + 1)
+                                } else {
+                                    self.opaque("non-UTF8 match")
+                                }
+                            }
+                            if level < depth && meta.is_dir() {
+                                let Ok(entries) = p.read_dir() else {
+                                    self.opaque("unreadable find root");
+                                    break;
+                                };
+                                for entry in entries {
+                                    if pending.len() >= remaining {
+                                        self.opaque("find walk limit");
+                                        return;
+                                    }
+                                    if let Ok(entry) = entry {
+                                        pending.push((entry.path(), level + 1))
+                                    } else {
+                                        self.opaque("incomplete find set")
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        self.command(&mut s.clone(), &nested, d + 1);
+                    }
+
+                    if self.report.effects[start..]
+                        .iter()
+                        .any(|e| !matches!(e.kind, List | Read))
+                    {
+                        self.effect(Bulk)
+                    }
+                }
+                _ => self.unknown(a),
+            }
+        }
+    }
+}
+
+impl Scan<'_> {
+    // Unknown wrappers can take arbitrary options before the real command.
+    // Reuse dispatch so new profiles participate without a second name list.
+    // Keep only risk evidence, never turn a guess into a grant.
+    fn probe_suffixes(&mut self, s: &State, args: &[String], d: usize) {
+        let previous = self.probe_depth.replace(d + 1);
+        for (i, word) in args.iter().enumerate() {
+            if word.is_empty() || word.starts_with('-') || word.contains('=') {
+                continue;
+            }
+            if i >= 128 || self.budget == 0 {
+                self.opaque("wrapper inspection limit");
+                break;
+            }
+            let mut suffix = args[i..].to_vec();
+            if let Some((_, file)) = word.rsplit_once(['/', '\\']) {
+                suffix[0] = file.into()
+            }
+            let saved = std::mem::take(&mut self.report);
+            self.command(&mut s.clone(), &suffix, d + 1);
+            let mut probe = std::mem::replace(&mut self.report, saved);
+            if probe.decide(Mode::Auto, false, true, None).verdict == Verdict::Ask {
+                self.report.effects.append(&mut probe.effects);
+                self.report.commands.append(&mut probe.commands);
+                self.report.ambiguous.append(&mut probe.ambiguous);
+            }
+        }
+        self.probe_depth = previous;
+    }
+}
