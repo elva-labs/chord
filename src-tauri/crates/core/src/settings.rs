@@ -3010,6 +3010,9 @@ fn concerns(event: &notify::Result<notify::Event>, path: &Path) -> bool {
     let Ok(event) = event else {
         return false;
     };
+    if event.need_rescan() {
+        return crate::watch::rescans(event, path);
+    }
     if matches!(event.kind, notify::EventKind::Access(_)) {
         return false;
     }
@@ -4919,6 +4922,16 @@ mod tests {
         assert_eq!(styled[0].1["css"], "header { color: red; }");
         assert!(styled[0].1["problem"].is_null());
         assert_eq!(store.styles().css, "header { color: red; }");
+    }
+
+    #[test]
+    fn a_directory_rescan_rereads_settings_and_styles() {
+        let home = home("rescan");
+        let file = settings_path(&home);
+        let event = Ok(crate::watch::rescan(file.parent().unwrap()));
+        assert!(concerns(&event, &file));
+        assert!(concerns(&event, &styles::styles_path(&home)));
+        assert!(!concerns(&event, &home.join("elsewhere/settings.json")));
     }
 
     #[test]

@@ -471,6 +471,10 @@ pub(crate) fn watch_log_with(
 }
 
 fn wakes_tail(event: &notify::Result<notify::Event>) -> bool {
+    // Each tail has its own subscription. A rescan always covers that log.
+    if event.as_ref().is_ok_and(notify::Event::need_rescan) {
+        return true;
+    }
     !matches!(event, Ok(event) if matches!(event.kind, notify::EventKind::Access(_)))
 }
 
@@ -513,6 +517,11 @@ fn watch_tail(backend: Backend, sink: Arc<dyn Sink>, tail: Tail) -> Result<(), S
 mod tests {
     use super::*;
     use crate::scratch::Scratch;
+
+    #[test]
+    fn a_directory_rescan_wakes_the_log_reader() {
+        assert!(wakes_tail(&Ok(crate::watch::rescan(Path::new("logs")))));
+    }
 
     #[test]
     fn opening_the_log_to_drain_it_does_not_wake_the_tail() {

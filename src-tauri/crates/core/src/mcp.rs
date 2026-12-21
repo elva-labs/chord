@@ -578,27 +578,35 @@ pub(crate) fn publish_harnesses(
     Ok(())
 }
 
+fn harness_change(event: &notify::Event, targets: &[PathBuf]) -> bool {
+    if event.need_rescan() {
+        return targets
+            .iter()
+            .any(|path| crate::watch::rescans(event, path));
+    }
+    !matches!(
+        event.kind,
+        notify::EventKind::Access(_) | notify::EventKind::Other
+    ) && event.paths.iter().any(|path| targets.contains(path))
+}
+
 /// Watches the published schemas for tool servers in another process.
 fn watch_harness_tools(
     backend: crate::watch::Backend,
     home: &Path,
     changed: impl Fn() + Send + 'static,
-) -> Result<crate::watch::FileWatcher, String> {
+) -> Result<crate::watch::Stream, String> {
     let folder = dunce::canonicalize(crate::home::dir(home)).map_err(|error| error.to_string())?;
     // A harness whose stops are not heard, or one that only changed, moves
     // the registry and leaves the list of names as it is.
     let targets = ["harness-tools.json", "harness-registry.json"].map(|file| folder.join(file));
     backend
-        .subscribe(
+        .direct(
             &folder,
             notify::RecursiveMode::NonRecursive,
             move |event: notify::Result<notify::Event>| {
                 let Ok(event) = event else { return };
-                if !matches!(
-                    event.kind,
-                    notify::EventKind::Access(_) | notify::EventKind::Other
-                ) && event.paths.iter().any(|path| targets.contains(path))
-                {
+                if harness_change(&event, &targets) {
                     changed();
                 }
             },
@@ -3798,6 +3806,15 @@ mod tests {
         let result = body();
         AMBIENT.with(|held| *held.borrow_mut() = before);
         result
+    }
+
+    #[test]
+    fn a_directory_rescan_invalidates_published_schemas() {
+        let home = Scratch::new("schema-rescan");
+        assert!(harness_change(
+            &crate::watch::rescan(&home),
+            &[home.join("harness-tools.json")]
+        ));
     }
 
     #[test]

@@ -33,7 +33,7 @@ use notify::{Config, Event, EventKind, PollWatcher, RecursiveMode, Watcher as _}
 use crate::events::Sink;
 
 mod backend;
-pub(crate) use backend::{Backend, FileWatcher};
+pub(crate) use backend::{Backend, FileWatcher, Stream};
 
 #[cfg(not(target_os = "macos"))]
 type TreeWatcher = FileWatcher;
@@ -212,6 +212,27 @@ fn watch_limit() -> Option<usize> {
         .ok()
 }
 
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) fn rescan(path: &Path) -> Event {
+    Event::new(EventKind::Other)
+        .set_flag(notify::event::Flag::Rescan)
+        .add_path(path.to_owned())
+}
+
+/// A rescan without paths covers the whole subscription. FSEvents reports
+/// canonical paths, while the viewer and settings may use a link.
+pub(crate) fn rescans(event: &Event, path: &Path) -> bool {
+    event.need_rescan()
+        && (event.paths.is_empty()
+            || event.paths.iter().any(|root| {
+                path.starts_with(root)
+                    || real(path).starts_with(root)
+                    || path
+                        .parent()
+                        .is_some_and(|parent| real(parent).starts_with(root))
+            }))
+}
+
 /// The files the viewer shows, as the window gave them and resolved, since
 /// a watcher reports a file by its real path and the window may know it
 /// through a symlink.
@@ -261,6 +282,16 @@ impl Shown {
     /// what the viewer itself does to read it.
     fn hits(&self, event: &notify::Result<Event>) -> Vec<PathBuf> {
         let Ok(event) = event else { return Vec::new() };
+        if event.need_rescan() {
+            return self
+                .given
+                .lock()
+                .expect("shown lock")
+                .iter()
+                .filter(|file| rescans(event, file))
+                .cloned()
+                .collect();
+        }
         if accessed(event) {
             return Vec::new();
         }
@@ -603,9 +634,15 @@ impl Registry {
     /// Watches the global excludes file at `file`, and its directory, in
     /// place of the one watched before.
     fn set_global(&mut self, file: Option<PathBuf>) {
+        // An FSEvents directory stream follows replacements by path.
+        // A symlink can point outside that directory.
+        let needs_file = |path: &Path, directory: &Option<PathBuf>| {
+            path.is_file()
+                && (!cfg!(target_os = "macos") || directory.is_none() || path.is_symlink())
+        };
         let same = self.global.as_ref().map(|(given, _)| given) == file.as_ref()
             && file.as_deref().is_none_or(|file| {
-                self.global_watched == file.is_file()
+                self.global_watched == needs_file(file, &self.global_dir)
                     && self.global_dir.is_some() == file.parent().is_some_and(Path::is_dir)
             });
         if same {
@@ -628,7 +665,7 @@ impl Registry {
         }
         // The file itself too, since a link to it is followed to where it
         // is changed, which may be another directory.
-        if file.is_file() {
+        if needs_file(&file, &self.global_dir) {
             self.global_watched = self
                 .watcher
                 .watch(&file, RecursiveMode::NonRecursive)
@@ -637,6 +674,7 @@ impl Registry {
         self.global = Some((file.clone(), real(&file)));
     }
 
+    #[cfg(any(test, not(target_os = "macos")))]
     fn is_global(&self, path: &Path) -> bool {
         self.global
             .as_ref()
@@ -774,7 +812,7 @@ impl Registry {
         let wanted: HashSet<PathBuf> = files
             .iter()
             .filter_map(|file| file.parent())
-            .filter(|dir| dir.is_dir())
+            .filter(|dir| dir.is_dir() && self.global_dir.as_deref() != Some(*dir))
             .filter(|dir| {
                 let resolved = real(dir);
                 !resolved.starts_with(&root)
@@ -898,8 +936,14 @@ fn follow(registry: &Mutex<Registry>, event: &notify::Result<Event>, ignored: &I
         if event.need_rescan() {
             registry.stale = true;
         }
+        // FSEvents follows paths across replacement.
+        #[cfg(not(target_os = "macos"))]
         for path in &event.paths {
-            if registry.is_global(path) && path.is_file() {
+            if !event.need_rescan()
+                && !accessed(event)
+                && registry.is_global(path)
+                && path.is_file()
+            {
                 // A watch on a file follows the file it was put on, which a
                 // save by rename replaces.
                 let _ = registry.watcher.unwatch(path);
@@ -1285,6 +1329,11 @@ impl Ignored {
     /// moved or removed, with the folders under it.
     fn heed(&self, event: &notify::Result<Event>) {
         let Ok(event) = event else { return };
+        if event.need_rescan() {
+            self.folders.borrow_mut().clear();
+            self.moved.set(true);
+            return;
+        }
         if matches!(
             event.kind,
             EventKind::Create(_)
@@ -1342,6 +1391,9 @@ impl Ignored {
     }
 
     fn refreshes(&self, event: &notify::Result<Event>, shown: &Shown) -> bool {
+        if event.as_ref().is_ok_and(Event::need_rescan) {
+            return !shown.only_outside(event);
+        }
         interesting(event)
             && !self.stray(event)
             && !self.covers(event)
@@ -2038,7 +2090,9 @@ mod tests {
         let watchers = Watchers::default();
         watch(recorder.clone(), &watchers, real(&root), None).unwrap();
         watch_shown(&watchers, std::slice::from_ref(&draft));
-        // Only a write after the outside stream starts can name this path.
+        // The initial rescan covers the draft even before it exists.
+        until_told(&recorder, &draft);
+        recorder.events.lock().unwrap().clear();
         std::fs::write(&draft, "one").unwrap();
         until_told(&recorder, &draft);
         unwatch(&watchers);
@@ -2485,6 +2539,21 @@ mod tests {
         drop(sender);
     }
 
+    #[test]
+    fn a_rescan_reaches_shown_files_under_the_reported_directory() {
+        let home = Scratch::new("rescan");
+        let inside = home.join("src/nested/file");
+        let outside = home.join("src2/other");
+        let shown = Shown::default();
+        shown.set(&[inside.clone(), outside.clone()]);
+        assert_eq!(
+            shown.hits(&Ok(rescan(&home.join("src")))),
+            std::slice::from_ref(&inside)
+        );
+        let all = Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        assert_eq!(shown.hits(&Ok(all)), [inside, outside]);
+    }
+
     // Events the system lost are worth a refresh: what they were is not
     // known.
     #[test]
@@ -2825,11 +2894,15 @@ mod tests {
             .unwrap();
         let recorder = Arc::new(Recorder::default());
         let watchers = Watchers::default();
+        watch_shown(&watchers, std::slice::from_ref(&global));
         watch(recorder.clone(), &watchers, real(&root), None).unwrap();
+        until_told(&recorder, &global);
+        recorder.events.lock().unwrap().clear();
         let staged = home.join("staged");
         std::fs::write(&staged, "target/\n").unwrap();
         std::fs::rename(staged, &global).unwrap();
-        until("global excludes replacement", || refreshed(&recorder));
+        until_told(&recorder, &global);
+        assert!(refreshed(&recorder));
         unwatch(&watchers);
     }
 
@@ -2841,9 +2914,14 @@ mod tests {
         std::fs::create_dir(dir.join("old")).unwrap();
         let recorder = Arc::new(Recorder::default());
         let watchers = Watchers::default();
+        watch_shown(&watchers, &[dir.join("old")]);
         watch(recorder.clone(), &watchers, dir.clone(), None).unwrap();
+        until_told(&recorder, &dir.join("old"));
+        recorder.events.lock().unwrap().clear();
+        watch_shown(&watchers, &[dir.join("new")]);
         std::fs::rename(dir.join("old"), dir.join("new")).unwrap();
-        until("folder rename", || refreshed(&recorder));
+        until_told(&recorder, &dir.join("new"));
+        assert!(refreshed(&recorder));
         let file = dir.join("new/added");
         watch_shown(&watchers, std::slice::from_ref(&file));
         std::fs::write(&file, "new").unwrap();
@@ -2860,21 +2938,38 @@ mod tests {
         let mut watcher = tree_watcher(Backend::Native, send).unwrap();
         watcher.watch(&root, RecursiveMode::Recursive).unwrap();
         watcher.watch(&other, RecursiveMode::NonRecursive).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let wait_ready = |paths: &[PathBuf]| {
+            let mut pending = paths.to_vec();
+            while !pending.is_empty() {
+                let event = receive
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .unwrap_or_else(|_| panic!("no startup rescan for {pending:?}"))
+                    .unwrap();
+                if event.need_rescan() {
+                    pending.retain(|p| !event.paths.contains(p));
+                }
+            }
+        };
+        wait_ready(&[root.to_path_buf(), other.to_path_buf()]);
         let pending = real(&root).join("pending");
         std::fs::write(&pending, "one").unwrap();
         watcher.unwatch(&other).unwrap();
         watcher.watch(&other, RecursiveMode::NonRecursive).unwrap();
         let next = real(&other).join("next");
-        std::fs::write(&next, "two").unwrap();
-        let mut wanted = HashSet::from([pending, next]);
-        let deadline = Instant::now() + Duration::from_secs(120);
-        while !wanted.is_empty() {
+        let mut wanted = HashSet::from([pending]);
+        let mut restarted = false;
+        while !restarted || !wanted.is_empty() {
             let event = receive
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .unwrap_or_else(|_| panic!("missing events for {wanted:?}"))
                 .unwrap();
-            for path in event.paths {
-                wanted.remove(&path);
+            if !restarted && event.need_rescan() && event.paths.contains(&other.to_path_buf()) {
+                restarted = true;
+                wanted.insert(next.clone());
+                std::fs::write(&next, "two").unwrap();
+            } else {
+                wanted.retain(|path| !event.paths.contains(path) && !rescans(&event, path));
             }
         }
     }

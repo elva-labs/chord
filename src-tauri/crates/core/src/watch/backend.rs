@@ -1,30 +1,15 @@
 use notify::{EventHandler, RecursiveMode, Watcher};
 use std::path::Path;
 
-type Stream = Box<dyn Watcher + Send>;
+pub(crate) type Stream = Box<dyn Watcher + Send>;
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) type FileWatcher = Stream;
 
+// Native watches are owned by their worker. Dropping its sender requests
+// shutdown without waiting for FSEvents while holding the registry lock.
 #[cfg(target_os = "macos")]
-pub(crate) struct FileWatcher {
-    _stream: Stream,
-    barrier: Option<(tempfile::TempDir, std::sync::mpsc::Receiver<()>)>,
-}
-
-// notify purges pending device events when stopping an FSEvents stream.
-// Let the device deliver writes queued before teardown, including writes
-// to other paths, before releasing the stream and its private directory.
-#[cfg(target_os = "macos")]
-impl Drop for FileWatcher {
-    fn drop(&mut self) {
-        if let Some((directory, delivered)) = &self.barrier {
-            if std::fs::write(directory.path().join("closing"), b"").is_ok() {
-                let _ = delivered.recv_timeout(std::time::Duration::from_secs(2));
-            }
-        }
-    }
-}
+pub(crate) type FileWatcher = Box<dyn Send>;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Backend {
@@ -34,7 +19,6 @@ pub(crate) enum Backend {
 }
 
 impl Backend {
-    #[cfg(any(test, not(target_os = "macos")))]
     pub(super) fn open(self, handler: impl EventHandler) -> notify::Result<Stream> {
         match self {
             Self::Native => Ok(Box::new(notify::recommended_watcher(handler)?)),
@@ -48,6 +32,17 @@ impl Backend {
         }
     }
 
+    pub(crate) fn direct(
+        self,
+        path: &Path,
+        mode: RecursiveMode,
+        handler: impl EventHandler,
+    ) -> notify::Result<Stream> {
+        let mut watcher = self.open(handler)?;
+        watcher.watch(path, mode)?;
+        Ok(watcher)
+    }
+
     pub(crate) fn subscribe(
         self,
         path: &Path,
@@ -56,58 +51,70 @@ impl Backend {
     ) -> notify::Result<FileWatcher> {
         match self {
             #[cfg(target_os = "macos")]
-            Self::Native => live_stream(path, mode, handler),
-            #[cfg(any(test, not(target_os = "macos")))]
-            backend => {
-                let mut watcher = backend.open(handler)?;
-                watcher.watch(path, mode)?;
-                #[cfg(not(target_os = "macos"))]
-                {
-                    Ok(watcher)
-                }
-                #[cfg(target_os = "macos")]
-                Ok(FileWatcher {
-                    _stream: watcher,
-                    barrier: None,
-                })
+            Self::Native => {
+                let (stop, ending) = std::sync::mpsc::channel();
+                let path = path.to_owned();
+                std::thread::Builder::new()
+                    .name("file-watch".into())
+                    .spawn(move || {
+                        if ending
+                            .try_recv()
+                            .is_err_and(|e| e == std::sync::mpsc::TryRecvError::Disconnected)
+                        {
+                            return;
+                        }
+                        if let Err(error) = live_stream(&path, mode, handler, ending) {
+                            eprintln!("could not watch {}: {error}", path.display());
+                        }
+                    })?;
+                Ok(Box::new(stop))
             }
+            #[cfg(all(test, target_os = "macos"))]
+            Self::Polling => Ok(Box::new(self.direct(path, mode, handler)?)),
+            #[cfg(not(target_os = "macos"))]
+            backend => backend.direct(path, mode, handler),
         }
     }
 }
 
-// FSEvents can accept a subscription before it delivers changes. A private
-// directory on the same stream lets us observe readiness even for read-only
-// trees and individual files. Its lifetime matches the stream because
-// removing a watched path through notify would restart the stream.
 #[cfg(target_os = "macos")]
 fn live_stream(
     path: &Path,
     mode: RecursiveMode,
     mut handler: impl EventHandler,
-) -> notify::Result<FileWatcher> {
+    ending: std::sync::mpsc::Receiver<()>,
+) -> notify::Result<()> {
     use std::sync::mpsc::{sync_channel, RecvTimeoutError};
     use std::time::{Duration, Instant};
 
-    let scratch = tempfile::tempdir()?;
-    let directory = scratch.path().canonicalize()?;
-    let marker = directory.join("ready");
-    let closing = directory.join("closing");
-    let (closed, delivered) = sync_channel(1);
+    // The marker shares the stream even for read-only trees and watches
+    // on individual files. A temporary directory is optional.
+    let scratch = tempfile::tempdir()
+        .or_else(|_| tempfile::tempdir_in("/tmp"))
+        .ok();
+    let directory = scratch
+        .as_ref()
+        .and_then(|dir| dir.path().canonicalize().ok());
     let (ready, waiting) = sync_channel(1);
+    let (closed, delivered) = sync_channel(1);
     let mut stream = notify::recommended_watcher({
         let directory = directory.clone();
-        let marker = marker.clone();
+        let root = path.to_owned();
+        let mut seen = false;
         move |event: notify::Result<notify::Event>| {
-            if let Ok(change) = &event {
-                if change.paths.contains(&marker) {
-                    let _ = ready.try_send(());
-                }
-                if change.paths.contains(&closing) {
-                    let _ = closed.try_send(());
-                }
-                if !change.paths.is_empty()
-                    && change.paths.iter().all(|p| p.starts_with(&directory))
-                {
+            if let (Some(dir), Ok(change)) = (&directory, &event) {
+                if !change.paths.is_empty() && change.paths.iter().all(|p| p.starts_with(dir)) {
+                    for p in &change.paths {
+                        if !seen && p.ends_with("ready") {
+                            seen = true;
+                            // Reconcile edits made before this stream was live.
+                            handler.handle_event(Ok(super::rescan(&root)));
+                            let _ = ready.try_send(());
+                        }
+                        if p.ends_with("closing") {
+                            let _ = closed.try_send(());
+                        }
+                    }
                     return;
                 }
             }
@@ -116,31 +123,47 @@ fn live_stream(
     })?;
     let mut paths = stream.paths_mut();
     paths.add(path, mode)?;
-    paths.add(&directory, RecursiveMode::NonRecursive)?;
+    let marker = directory.filter(|dir| paths.add(dir, RecursiveMode::NonRecursive).is_ok());
     paths.commit()?;
+    let Some(directory) = marker else {
+        eprintln!(
+            "watching {} without a temporary readiness marker",
+            path.display()
+        );
+        let _ = ending.recv();
+        return Ok(());
+    };
 
-    // Keep the marker changing until this stream sees a pulse. Its first
-    // write may itself precede delivery.
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(
-                notify::Error::generic("FSEvents did not become ready").add_path(path.into())
-            );
+    let started = Instant::now();
+    let mut warned = false;
+    while matches!(ending.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
+        if let Err(error) = std::fs::write(
+            directory.join("ready"),
+            started.elapsed().as_nanos().to_le_bytes(),
+        ) {
+            eprintln!("could not mark readiness for {}: {error}", path.display());
+            break;
         }
-        std::fs::write(&marker, left.as_nanos().to_le_bytes())?;
-        match waiting.recv_timeout(left.min(Duration::from_millis(100))) {
-            Ok(()) => {
-                return Ok(FileWatcher {
-                    _stream: Box::new(stream),
-                    barrier: Some((scratch, delivered)),
-                })
+        let interval = if warned {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_millis(100)
+        };
+        match waiting.recv_timeout(interval) {
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => {
+                if !warned && started.elapsed() >= Duration::from_secs(30) {
+                    eprintln!("still waiting for FSEvents on {}", path.display());
+                    warned = true;
+                }
             }
-            Err(RecvTimeoutError::Disconnected) => {
-                return Err(notify::Error::generic("FSEvents stream closed"))
-            }
-            Err(RecvTimeoutError::Timeout) => {}
         }
     }
+    let _ = ending.recv();
+    // notify purges pending device events at shutdown. Give earlier
+    // writes a chance to reach other streams before releasing this one.
+    if std::fs::write(directory.join("closing"), b"").is_ok() {
+        let _ = delivered.recv_timeout(Duration::from_secs(2));
+    }
+    Ok(())
 }
