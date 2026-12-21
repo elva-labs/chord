@@ -654,3 +654,67 @@ fn command_environment_selects_git_configuration() {
         assert!(a.effects.iter().any(|e| e.kind == Network));
     }
 }
+
+#[test]
+fn wrapped_and_embedded_risks_bypass_review() {
+    let (_dir, h) = fixture();
+    git2::Repository::init(&h.cwd).unwrap();
+    for (sh, line) in [
+        (Posix, "nice -n 2 git push"),
+        (Posix, "stdbuf -oL git push"),
+        (Posix, "setsid git push"),
+        (Posix, "coproc git push"),
+        (Posix, "env -iS 'git push'"),
+        (PowerShell, "saps git push"),
+        (Cmd, "call git push"),
+        (Posix, "pkexec git push"),
+        (Posix, "su -c 'git push'"),
+        (Posix, "opaque --opt value second git push"),
+        (Posix, "opaque /usr/bin/git push"),
+        (Posix, "git lfs push"),
+        (Posix, "git subtree push"),
+        (Posix, "git send-email"),
+    ] {
+        let a = check(&h, sh, line, Ask);
+        assert!(a.effects.iter().any(|e| e.kind == Publish), "{line}");
+    }
+    for line in [
+        "opaque --opt value git status",
+        "unknown arg cat file",
+        "python3 script.py",
+        "node script.js",
+    ] {
+        check(&h, Posix, line, Review);
+    }
+    for line in [
+        "pkexec ls",
+        "su -c ls",
+        "nc host 123",
+        "python3 -m pip install thing",
+        "python3 -m http.server",
+        "node -pe code",
+        "python3 -Sc code",
+        "unknown --flag curl host",
+        "opaque sh -c 'morewrappers git push'",
+    ] {
+        check(&h, Posix, line, Ask);
+    }
+    fs::write(h.cwd.join("package.json"), "{}").unwrap();
+    for line in [
+        "npm x",
+        "npm i",
+        "npm cit",
+        "npm install-test",
+        "npm login",
+        "npm token",
+        "npm deprecate",
+        "npm dist-tag",
+        "bun x",
+    ] {
+        let a = check(&h, Posix, line, Ask);
+        assert!(a
+            .effects
+            .iter()
+            .any(|e| matches!(e.kind, Network | Publish)));
+    }
+}

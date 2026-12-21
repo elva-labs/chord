@@ -54,7 +54,7 @@ impl Scan<'_> {
                 }
                 return;
             }
-            "ssh" | "scp" | "sftp" | "ftp" | "telnet" => {
+            "nc" | "netcat" | "ncat" | "ssh" | "scp" | "sftp" | "ftp" | "telnet" => {
                 self.effect(Network);
                 self.unknown("remote operation");
                 return;
@@ -69,16 +69,38 @@ impl Scan<'_> {
                 self.effect(Downloaded);
                 return;
             }
-            "python" | "python3" | "node" | "nodejs"
-                if args.iter().any(|x| {
-                    x.starts_with("-c")
-                        || x.starts_with("-e")
-                        || x.starts_with("--eval")
-                        || x == "-p"
-                }) =>
-            {
-                self.opaque("inline interpreter code");
+            "python" | "python3" | "node" | "nodejs" => {
+                let python = name.starts_with("python");
+                for (i, arg) in args.iter().enumerate() {
+                    if arg == "--" {
+                        break;
+                    }
+                    let letters = arg
+                        .strip_prefix('-')
+                        .filter(|v| !v.starts_with('-'))
+                        .unwrap_or_default();
+                    if python && letters.contains('m') {
+                        let module = letters
+                            .split_once('m')
+                            .map(|v| v.1)
+                            .filter(|v| !v.is_empty())
+                            .or_else(|| args.get(i + 1).map(String::as_str));
+                        if matches!(module, Some("http.server" | "pip" | "pip3" | "ensurepip")) {
+                            self.effect(Network)
+                        }
+                        self.opaque("interpreter module")
+                    }
+                    if python && letters.contains('c')
+                        || !python
+                            && (letters.contains(['e', 'p'])
+                                || arg.starts_with("--eval")
+                                || arg.starts_with("--print"))
+                    {
+                        self.opaque("inline interpreter code");
+                    }
+                }
                 self.path(s, Execute, ".");
+                self.unknown("interpreter arguments");
                 return;
             }
             "publish" | "deploy" => {
@@ -91,7 +113,11 @@ impl Scan<'_> {
                 return;
             }
             _ => {
+                if self.probe_depth == Some(d) {
+                    return;
+                }
                 self.unknown(name);
+                self.probe_suffixes(s, args, d);
                 for a in args {
                     if a.starts_with('-') {
                         self.unknown(a)
@@ -566,5 +592,36 @@ impl Scan<'_> {
                 _ => self.unknown(a),
             }
         }
+    }
+}
+
+impl Scan<'_> {
+    // Unknown wrappers can take arbitrary options before the real command.
+    // Reuse dispatch so new profiles participate without a second name list.
+    // Keep only risk evidence, never turn a guess into a grant.
+    fn probe_suffixes(&mut self, s: &State, args: &[String], d: usize) {
+        let previous = self.probe_depth.replace(d + 1);
+        for (i, word) in args.iter().enumerate() {
+            if word.is_empty() || word.starts_with('-') || word.contains('=') {
+                continue;
+            }
+            if i >= 128 || self.budget == 0 {
+                self.opaque("wrapper inspection limit");
+                break;
+            }
+            let mut suffix = args[i..].to_vec();
+            if let Some((_, file)) = word.rsplit_once(['/', '\\']) {
+                suffix[0] = file.into()
+            }
+            let saved = std::mem::take(&mut self.report);
+            self.command(&mut s.clone(), &suffix, d + 1);
+            let mut probe = std::mem::replace(&mut self.report, saved);
+            if probe.decide(Mode::Auto, false, true, None).verdict == Verdict::Ask {
+                self.report.effects.append(&mut probe.effects);
+                self.report.commands.append(&mut probe.commands);
+                self.report.ambiguous.append(&mut probe.ambiguous);
+            }
+        }
+        self.probe_depth = previous;
     }
 }

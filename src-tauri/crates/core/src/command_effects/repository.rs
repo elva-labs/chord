@@ -97,7 +97,11 @@ impl Scan<'_> {
             shell_words::join(rest)
         ));
         match op {
-            "push" => {
+            "lfs" | "subtree" if rest.iter().any(|a| a == "push") => {
+                self.effect(Network);
+                self.effect(Publish)
+            }
+            "send-email" | "push" => {
                 self.effect(Publish);
                 self.effect(Network)
             }
@@ -470,8 +474,13 @@ impl Scan<'_> {
             self.unknown(script)
         }
         match script.as_str() {
-            "publish" | "unpublish" | "deploy" => self.effect(Publish),
-            "install" | "ci" | "add" | "update" | "exec" | "dlx" => self.effect(Network),
+            "login" | "token" => {
+                self.effect(Network);
+                self.effect(Secret)
+            }
+            "deprecate" | "dist-tag" | "publish" | "unpublish" | "deploy" => self.effect(Publish),
+            "x" | "i" | "cit" | "install-test" | "install" | "ci" | "add" | "update" | "exec"
+            | "dlx" => self.effect(Network),
             _ => {}
         }
         for x in it {

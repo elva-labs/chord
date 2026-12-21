@@ -373,11 +373,29 @@ impl Scan<'_> {
                                 self.unknown(flag)
                             }
                         }
-                        "-S" | "--split-string" => {
+                        flag if flag == "--split-string"
+                            || flag.starts_with('-')
+                                && !flag.starts_with("--")
+                                && flag.contains('S') =>
+                        {
+                            if flag
+                                .split_once('S')
+                                .is_some_and(|(opts, _)| opts.contains('i'))
+                            {
+                                child.env.clear()
+                            }
                             self.opaque("env split-string semantics");
-                            if let Some(text) = rest.first() {
+                            let attached =
+                                flag.split_once('S').map(|v| v.1).filter(|v| !v.is_empty());
+                            if let Some(text) =
+                                attached.or_else(|| rest.first().map(String::as_str))
+                            {
                                 if let Ok(mut expanded) = shell_words::split(text) {
-                                    expanded.extend_from_slice(&rest[1..]);
+                                    expanded.extend_from_slice(if attached.is_some() {
+                                        rest
+                                    } else {
+                                        &rest[1..]
+                                    });
                                     expanded.insert(0, "env".into());
                                     self.command(&mut child, &expanded, d + 1)
                                 }
@@ -519,10 +537,13 @@ impl Scan<'_> {
                     self.effect(Downloaded)
                 }
             }
-            "exec" | "command" | "time" | "timeout" | "nohup" | "xargs" | "start-process"
-            | "start" => {
+            "nice" | "stdbuf" | "setsid" | "coproc" | "call" | "saps" | "exec" | "command"
+            | "time" | "timeout" | "nohup" | "xargs" | "start-process" | "start" => {
                 let mut rest = tail;
-                if matches!(name, "xargs" | "start-process" | "start" | "nohup") {
+                if matches!(
+                    name,
+                    "coproc" | "call" | "saps" | "xargs" | "start-process" | "start" | "nohup"
+                ) {
                     self.opaque("wrapper input, output or process lookup")
                 }
                 while let Some(flag) = rest
@@ -532,8 +553,11 @@ impl Scan<'_> {
                     rest = &rest[1..];
                     match flag.to_ascii_lowercase().as_str() {
                         "--" => break,
+                        "-o" | "-e" | "-i" if name == "stdbuf" => {
+                            rest = rest.get(1..).unwrap_or_default()
+                        }
                         "-p" if name == "time" => {}
-                        "-filepath" if name == "start-process" => {}
+                        "-filepath" if matches!(name, "start-process" | "saps") => {}
                         "-0" if name == "xargs" => {}
                         "-n" | "-i" | "-s" | "-k" | "-a" => {
                             self.opaque("wrapper option");
@@ -547,7 +571,7 @@ impl Scan<'_> {
                 {
                     rest = rest.get(1..).unwrap_or_default()
                 }
-                if name == "start-process"
+                if matches!(name, "start-process" | "saps")
                     && rest
                         .get(1)
                         .is_some_and(|x| x.eq_ignore_ascii_case("-ArgumentList"))
@@ -559,7 +583,16 @@ impl Scan<'_> {
                     self.command(&mut s.clone(), rest, d + 1)
                 }
             }
-            "sudo" | "doas" | "runas" => {
+            "su" => {
+                self.effect(Privilege);
+                if let Some(pair) = tail
+                    .windows(2)
+                    .find(|p| matches!(p[0].as_str(), "-c" | "--command"))
+                {
+                    self.text(&mut s.clone(), &pair[1], d + 1)
+                }
+            }
+            "pkexec" | "sudo" | "doas" | "runas" => {
                 self.effect(Privilege);
                 self.command(&mut s.clone(), tail, d + 1)
             }

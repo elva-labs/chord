@@ -213,6 +213,7 @@ struct Scan<'a> {
     hash: Sha256,
     budget: usize,
     git_metadata: bool,
+    probe_depth: Option<usize>,
     source: String,
 }
 pub fn analyze(host: &Host, input: Input<'_>) -> Analysis {
@@ -223,6 +224,7 @@ pub fn analyze(host: &Host, input: Input<'_>) -> Analysis {
         hash: Sha256::new(),
         budget: 4096,
         git_metadata: false,
+        probe_depth: None,
         source: "cwd".into(),
     };
     a.hash
