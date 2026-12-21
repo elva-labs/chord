@@ -633,7 +633,8 @@ jobs:
         working-directory: src-tauri
 
   # The phone app built for Android as the release builds it, an arm64 APK
-  # in the release profile, unsigned, which talks to production. It runs
+  # in the release profile with the release's version, unsigned, which talks
+  # to production, and held to the release's checks of the APK. It runs
   # when the phone, chord-link or the workspace's lock file changes. The
   # NDK is the one the app is built with, installed where the runner's
   # image does not carry it. The crate is linted for Android first, the only
@@ -685,7 +686,11 @@ jobs:
           mkdir -p "$WRY_ANDROID_KOTLIN_FILES_OUT_DIR"
           cargo clippy -p chord-phone --lib --locked --target aarch64-linux-android -- -D warnings
       - run: npm ci
-      - run: npm run phone:tauri -- android build --apk --target aarch64 --ci
+      - name: Build the APK with the release's version
+        run: |
+          version=$(node -p "require('./phone/src-tauri/tauri.conf.json').version")
+          node scripts/android-version.mjs "$version" > "$RUNNER_TEMP/phone-version.json"
+          npm run phone:tauri -- android build --apk --target aarch64 --ci --config "$RUNNER_TEMP/phone-version.json"
       - name: Run Kotlin unit tests
         working-directory: phone/src-tauri/gen/android
         run: |
@@ -695,6 +700,10 @@ jobs:
         run: |
           ANDROID_BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1) \
             node scripts/check-android-registrars.mjs phone/src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk
+      - name: The APK passes the release's identity and permission check
+        run: |
+          ANDROID_BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1) \
+            node scripts/check-android-apk.mjs phone/src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk
       - uses: actions/upload-artifact@v7
         if: needs.gate.outputs.warm != 'true'
         with:
