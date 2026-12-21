@@ -2252,6 +2252,23 @@ pub fn merged(dir: &Path, tree: &str, start: Option<&str>, tip: Option<&str>) ->
     .unwrap_or(false)
 }
 
+/// Whether the change from `base` to `approved` is already in `current`.
+/// A three-way merge must leave the current tree untouched, including
+/// where the branch brought in other lines in the same file.
+pub(crate) fn contains_change(dir: &Path, base: &str, approved: &str, current: &str) -> bool {
+    let Ok(repo) = open(dir) else {
+        return false;
+    };
+    let check = || -> Result<bool, git2::Error> {
+        let base = repo.find_commit(git2::Oid::from_str(base)?)?.tree()?;
+        let approved = repo.find_tree(git2::Oid::from_str(approved)?)?;
+        let current = repo.find_tree(git2::Oid::from_str(current)?)?;
+        let mut merged = repo.merge_trees(&base, &current, &approved, None)?;
+        Ok(!merged.has_conflicts() && merged.write_tree_to(&repo)? == current.id())
+    };
+    check().unwrap_or(false)
+}
+
 /// The tree `tree` with each file it changed since the commit `base` set
 /// back to what `base` has where its contents and mode are already those
 /// on the default branch of the remote its run follows, at `tip`, the
