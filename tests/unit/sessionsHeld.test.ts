@@ -140,11 +140,13 @@ describe("what the window tells its core of a session it holds", () => {
     stopReads();
   });
 
-  it("leaves unread a session that had a turn after the one the mark names", async () => {
+  it("keeps a new turn unread when a read without a turn arrives after the core resolves it", async () => {
     const session = terminal();
-    session.unread = true;
     const stopReads = await followReadMarks();
-    readMark({ token: session.token, turn: lastActive(session) - 1 });
+    const resolved = { token: session.token, turn: lastActive(session) };
+    session.activeAt = resolved.turn + 1;
+    session.unread = true;
+    readMark(resolved);
     expect(byKey(session.key)!.unread).toBe(true);
     readMark({ token: session.token, turn: lastActive(session) });
     expect(byKey(session.key)!.unread).toBe(false);
