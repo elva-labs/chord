@@ -3175,10 +3175,23 @@ impl Core {
         let protocol = adapter
             .integrated()
             .ok_or_else(|| format!("{agent} cannot run as an integrated session"))?;
+        let saved = match run.session.as_deref() {
+            Some(id)
+                if adapter.describe().conversation_policies.is_some() && run.fork.is_none() =>
+            {
+                self.session_store()?.child_bound(agent, id)?
+            }
+            _ => None,
+        };
+        let saved_limit = saved.map(|(starter, limit)| {
+            run.starter = Some(starter);
+            limit
+        });
         if let Some(starter) = run.starter.as_deref() {
             crate::integrated::bound_child(
                 &self.integrated,
                 starter,
+                saved_limit,
                 &mut run.policy,
                 |id, mode| {
                     let parent = self.run(id).ok()?;
@@ -3391,6 +3404,19 @@ impl Core {
         };
         let sink = self.goals_tap(sink, agent, session.clone());
         let sink = self.review_tap(sink, &run);
+        let sink: Arc<dyn Sink> = match (
+            run.starter.as_ref(),
+            run.policy.and_then(|choice| choice.parent_standing),
+        ) {
+            (Some(starter), Some(limit)) => Arc::new(crate::conversation_policy::ChildSink {
+                sink,
+                store: Arc::clone(self.session_store()?),
+                agent: agent.to_string(),
+                starter: starter.clone(),
+                limit,
+            }),
+            _ => sink,
+        };
         // A run started again goes on with the fork's own conversation.
         let kept = Run {
             session: session.clone(),

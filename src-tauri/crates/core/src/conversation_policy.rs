@@ -115,6 +115,32 @@ impl Selection {
     }
 }
 
+/// ACP assigns the conversation id. Save its verified limit before the
+/// window learns the id it can later resume.
+pub(crate) struct ChildSink {
+    pub sink: std::sync::Arc<dyn crate::events::Sink>,
+    pub store: std::sync::Arc<crate::session_store::SessionStore>,
+    pub agent: String,
+    pub starter: String,
+    pub limit: u8,
+}
+
+impl crate::events::Sink for ChildSink {
+    fn emit(&self, event: &str, payload: serde_json::Value) {
+        if event == crate::integrated::INTEGRATED_EVENT && payload["type"] == "ready" {
+            if let Some(id) = payload["sessionId"].as_str().filter(|id| !id.is_empty()) {
+                if let Err(error) =
+                    self.store
+                        .keep_child_bound(&self.agent, id, &self.starter, self.limit)
+                {
+                    eprintln!("Could not keep the child conversation's standing: {error}");
+                }
+            }
+        }
+        self.sink.emit(event, payload);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

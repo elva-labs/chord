@@ -1145,6 +1145,72 @@ impl SessionStore {
         &self.path
     }
 
+    /// Older versions preserve this table as an unknown top-level field.
+    pub(crate) fn child_bound(
+        &self,
+        agent: &str,
+        id: &str,
+    ) -> Result<Option<(String, u8)>, String> {
+        let stored = self.get()?;
+        if stored.unreadable {
+            return Err("cannot verify the saved child standing".into());
+        }
+        let Some(entry) = stored
+            .data
+            .extra
+            .get("childBounds")
+            .and_then(|table| table.get(agent))
+            .and_then(|rows| rows.get(id))
+        else {
+            return Ok(None);
+        };
+        let bound = serde_json::from_value::<(String, u8)>(entry.clone())
+            .map_err(|_| "invalid saved child standing")?;
+        Ok(Some(bound))
+    }
+
+    pub(crate) fn keep_child_bound(
+        &self,
+        agent: &str,
+        id: &str,
+        starter: &str,
+        limit: u8,
+    ) -> Result<(), String> {
+        let _guard = self
+            .writing
+            .lock()
+            .map_err(|_| "the session store is stuck")?;
+        let target = resolve_path(&self.path);
+        let _lock = lock_resolved(&target)?;
+        let mut data = match read_file(&target) {
+            Found::Whole(data) => *data,
+            Found::Missing => SessionData::default(),
+            Found::Unreadable(reason) => return Err(reason),
+        };
+        let rows = data
+            .extra
+            .entry("childBounds".into())
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+            .ok_or("invalid child bounds")?
+            .entry(agent)
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+            .ok_or("invalid harness child bounds")?;
+        if let Some(entry) = rows.get(id) {
+            let (_, old) = serde_json::from_value::<(String, u8)>(entry.clone())
+                .map_err(|_| "invalid saved child standing")?;
+            if old <= limit {
+                return Ok(());
+            }
+        }
+        rows.insert(id.to_string(), serde_json::json!([starter, limit]));
+        data.revision = data.revision.saturating_add(1);
+        write_atomic_resolved(&target, &render(&data)?)?;
+        self.announce(&data);
+        Ok(())
+    }
+
     /// Keeps the first login for each key in one write and one announcement.
     pub fn keep_logins(
         &self,
@@ -1786,6 +1852,37 @@ mod tests {
         let sink = Arc::new(RecordingSink::default());
         let store = SessionStore::new(home.path(), Arc::clone(&sink) as Arc<dyn Sink>);
         (home, sink, store)
+    }
+
+    #[test]
+    fn conversation_policy_child_bound_is_saved_on_ready_and_only_tightens() {
+        let (home, sink, store) = make_store();
+        let tap = crate::conversation_policy::ChildSink {
+            sink: sink.clone(),
+            store: Arc::new(store),
+            agent: "added".into(),
+            starter: "parent".into(),
+            limit: 2,
+        };
+        tap.emit(
+            crate::integrated::INTEGRATED_EVENT,
+            serde_json::json!({"type":"ready","sessionId":"child"}),
+        );
+        let reopened = SessionStore::new(home.path(), sink);
+        assert_eq!(reopened.child_bound("other", "child").unwrap(), None);
+        assert_eq!(
+            reopened.child_bound("added", "child").unwrap(),
+            Some(("parent".into(), 2))
+        );
+        for (limit, expected) in [(5, 2), (1, 1)] {
+            reopened
+                .keep_child_bound("added", "child", "parent", limit)
+                .unwrap();
+            assert_eq!(
+                reopened.child_bound("added", "child").unwrap(),
+                Some(("parent".into(), expected))
+            );
+        }
     }
 
     #[test]

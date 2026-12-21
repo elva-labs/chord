@@ -5170,10 +5170,11 @@ pub struct Standing {
 pub(crate) fn bound_child(
     sessions: &Sessions,
     starter: &str,
+    saved: Option<u8>,
     child: &mut Option<crate::conversation_policy::Selection>,
     native: impl Fn(&str, &str) -> Option<u8>,
 ) -> Result<(), String> {
-    let mut matched = false;
+    let mut bound = saved;
     for session in standings(sessions)
         .into_iter()
         .filter(|s| s.conversation.as_deref() == Some(starter) || s.id == starter)
@@ -5181,29 +5182,31 @@ pub(crate) fn bound_child(
         let live = sessions.get(&session.id)?;
         let machine = live.machine.lock().expect("machine lock");
         let settings = &machine.tracker.settings;
+        if machine.driver.awaiting_hold() {
+            return Err("the parent's native mode is unconfirmed".into());
+        }
         let limit = match settings.policy {
-            Some(parent) => {
-                if machine.driver.awaiting_hold() {
-                    return Err("the parent's native mode is unconfirmed".into());
-                }
-                parent.standing()
-            }
+            Some(parent) => parent.standing(),
             None if child.is_none() => continue,
             None if settings.reads_only => 0,
-            None => settings
-                .mode
-                .as_deref()
-                .and_then(|mode| native(&session.id, mode))
-                .ok_or("the parent's standing is unknown")?,
+            None => match settings.mode.as_deref() {
+                Some(mode) => {
+                    native(&session.id, mode).ok_or("the parent's standing is unknown")?
+                }
+                None => 1,
+            },
         };
-        let choice = child
-            .as_mut()
-            .ok_or("a policy conversation requires a policy for its child")?;
-        choice.parent_standing = Some(choice.parent_standing.unwrap_or(limit).min(limit));
-        matched = true;
+        bound = Some(bound.unwrap_or(limit).min(limit));
     }
-    if child.is_some() && !matched {
-        return Err("cannot verify the parent conversation's standing".into());
+    match (child, bound) {
+        (Some(choice), Some(limit)) => {
+            choice.parent_standing = Some(choice.parent_standing.unwrap_or(limit).min(limit))
+        }
+        (None, Some(_)) => {
+            return Err("a policy conversation requires a policy for its child".into())
+        }
+        (Some(_), None) => return Err("cannot verify the parent conversation's standing".into()),
+        (None, None) => {}
     }
     Ok(())
 }
@@ -7312,6 +7315,7 @@ pub(crate) mod tests {
     /// record of the last one ran was taken. Where it takes a message in
     /// place of an answer, `chat <id>` settles the question so.
     struct Fake {
+        awaiting_hold: bool,
         model: String,
         /// Whether it takes a message while a turn runs.
         busy: bool,
@@ -7337,6 +7341,7 @@ pub(crate) mod tests {
 
     fn fake() -> Box<Fake> {
         Box::new(Fake {
+            awaiting_hold: false,
             model: "haiku".into(),
             busy: false,
             runs: false,
@@ -7349,6 +7354,9 @@ pub(crate) mod tests {
     }
 
     impl Driver for Fake {
+        fn awaiting_hold(&self) -> bool {
+            self.awaiting_hold
+        }
         fn opening(&mut self) -> Vec<String> {
             vec![]
         }
@@ -7679,7 +7687,7 @@ pub(crate) mod tests {
         let bench = Bench::new(fake());
         bench.live.take("ready parent");
         let bound = |child: &mut Option<Selection>| {
-            bound_child(&bench.sessions, "parent", child, |_, _| None)
+            bound_child(&bench.sessions, "parent", None, child, |_, _| None)
         };
         for (selected, held, expected) in [(AskFirst, false, AskFirst), (Auto, true, Plan)] {
             let parent = Selection {
@@ -7698,6 +7706,43 @@ pub(crate) mod tests {
                 assert_eq!(child.unwrap().resolve(None, false).effective, expected);
             }
         }
+    }
+
+    #[test]
+    fn conversation_policy_child_bounds_for_native_unconfirmed_and_ended_parents() {
+        use crate::conversation_policy::{Policy::*, Selection};
+        let check = |bench: &Bench, saved| {
+            let mut child = Some(Selection {
+                selected: Some(AllowInProject),
+                parent_standing: Some(5),
+            });
+            bound_child(&bench.sessions, "parent", saved, &mut child, |_, mode| {
+                (mode == "native").then_some(3)
+            })?;
+            Ok::<_, String>(child.unwrap().resolve(None, false).effective)
+        };
+        let bench = Bench::new(fake());
+        assert!(check(&bench, None).is_err());
+        assert_eq!(check(&bench, Some(2)).unwrap(), AcceptEdits);
+        bench.live.take("ready parent");
+        assert_eq!(check(&bench, None).unwrap(), AskFirst);
+        bench.live.machine.lock().unwrap().tracker.settings.mode = Some("native".into());
+        assert_eq!(check(&bench, None).unwrap(), AcceptEdits);
+        assert_eq!(check(&bench, Some(1)).unwrap(), AskFirst);
+        bench
+            .live
+            .machine
+            .lock()
+            .unwrap()
+            .tracker
+            .settings
+            .reads_only = true;
+        assert_eq!(check(&bench, Some(5)).unwrap(), Plan);
+        let mut driver = fake();
+        driver.awaiting_hold = true;
+        let waiting = Bench::new(driver);
+        waiting.live.take("ready parent");
+        assert!(check(&waiting, Some(5)).is_err());
     }
 
     impl Bench {
