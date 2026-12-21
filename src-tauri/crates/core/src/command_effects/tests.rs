@@ -522,6 +522,14 @@ fn linked_worktree_metadata_is_local_only_for_git() {
         check(&h, Posix, line, Allow);
     }
     check(&h, Posix, "git log --unknown", Review);
+    let checkout = git2::Repository::open(&h.cwd).unwrap();
+    for dir in [checkout.path(), checkout.commondir()] {
+        let modules = dir.join("modules");
+        fs::create_dir(&modules).unwrap();
+        requires_approval(&h, "git status");
+        requires_approval(&h, "git fetch");
+        fs::remove_dir(modules).unwrap();
+    }
     let a = analyze(&h, Input::File(Read, &repo.path().join("index")));
     assert_eq!(a.decide(Mode::Auto, false, true, None).verdict, Ask);
 }
@@ -2283,4 +2291,69 @@ fn windows_lfs_requires_an_unambiguous_first_executable() {
             fs::remove_file(path).unwrap();
         }
     }
+}
+
+#[test]
+fn worktree_commands_and_fetch_reject_submodule_evidence() {
+    let (_dir, h) = fixture();
+    let repo = git2::Repository::init(&h.cwd).unwrap();
+    let verify = || {
+        for line in [
+            "git status",
+            "git diff",
+            "git add -A",
+            "git commit -m x",
+            "git stash",
+            "git checkout -b topic",
+            "git switch -c topic",
+            "git restore file",
+            "git rm file",
+            "git mv file other",
+            "git ls-files",
+            "git fetch",
+        ] {
+            let a = requires_approval(&h, line);
+            assert!(
+                a.ambiguous.iter().any(|s| s.contains("with submodules")),
+                "{line}: {a:?}"
+            );
+        }
+    };
+    let modules = repo.commondir().join("modules");
+    fs::create_dir(&modules).unwrap();
+    verify();
+    fs::remove_dir(&modules).unwrap();
+
+    let mut index = repo.index().unwrap();
+    let mut builder = repo.treebuilder(None).unwrap();
+    builder
+        .insert(
+            "embedded",
+            git2::Oid::from_bytes(&[1; 20]).unwrap(),
+            0o160000,
+        )
+        .unwrap();
+    index
+        .read_tree(&repo.find_tree(builder.write().unwrap()).unwrap())
+        .unwrap();
+    index.write().unwrap();
+    verify();
+    index.clear().unwrap();
+    index.write().unwrap();
+    check(&h, Posix, "git status", Allow);
+
+    let path = h.cwd.join(".gitmodules");
+    fs::write(&path, "").unwrap();
+    verify();
+    index.add_path(Path::new(".gitmodules")).unwrap();
+    index.write().unwrap();
+    fs::remove_file(path).unwrap();
+    verify();
+    let sig = git2::Signature::now("Fixture", "test@example.org").unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    repo.commit(Some("HEAD"), &sig, &sig, "base", &tree, &[])
+        .unwrap();
+    index.clear().unwrap();
+    index.write().unwrap();
+    verify();
 }

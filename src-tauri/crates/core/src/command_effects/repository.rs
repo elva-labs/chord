@@ -405,8 +405,41 @@ impl Scan<'_> {
         if (fetch || download) && custom_transport {
             self.opaque("unmodeled Git transport");
         }
-        if fetch
+        // A gitlink can lead Git into another repository even without a
+        // .gitmodules file. Its configuration and hooks are independent.
+        let visits_worktree = matches!(
+            op,
+            "status"
+                | "diff"
+                | "add"
+                | "commit"
+                | "stash"
+                | "checkout"
+                | "switch"
+                | "restore"
+                | "rm"
+                | "mv"
+                | "ls-files"
+                | "reset"
+                | "clean"
+                | "merge"
+                | "pull"
+                | "rebase"
+                | "cherry-pick"
+                | "revert"
+                | "apply"
+                | "am"
+                | "diff-files"
+                | "diff-index"
+                | "update-index"
+                | "read-tree"
+                | "checkout-index"
+        );
+        if (visits_worktree || op == "fetch")
             && (self.git_input(&child, &repo, root, ".gitmodules")
+                || repo.index().map_or(true, |index| {
+                    index.iter().any(|entry| entry.mode == 0o160000)
+                })
                 || [repo.path(), repo.commondir()].iter().any(|dir| {
                     match fs::symlink_metadata(dir.join("modules")) {
                         Ok(_) => true,
@@ -414,7 +447,7 @@ impl Scan<'_> {
                     }
                 }))
         {
-            self.opaque("Git fetch with submodules");
+            self.opaque("Git operation with submodules");
         }
         if lfs {
             if !self.verified_lfs(&child, root) {
