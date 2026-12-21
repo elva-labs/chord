@@ -1,0 +1,376 @@
+//! Evidence from ACP tool calls. Presentation text never identifies an operation.
+use crate::command_effects::{self as effects, Analysis, Host, Input, Kind, Platform, Shell};
+use serde_json::Value;
+use std::path::Path;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Evidence {
+    kind: Option<Value>,
+    raw: Option<Value>,
+    locations: Option<Value>,
+    diffs: Option<Value>,
+    conflict: bool,
+}
+
+fn merge(slot: &mut Option<Value>, value: &Value) -> bool {
+    if value.is_null() {
+        return false;
+    }
+    match slot {
+        Some(old) => old != value,
+        None => {
+            *slot = Some(value.clone());
+            false
+        }
+    }
+}
+
+impl Evidence {
+    pub(super) fn observe(&mut self, call: &Value) {
+        self.conflict |= merge(&mut self.kind, &call["kind"]);
+        for key in ["args", "rawInput"] {
+            self.conflict |= merge(&mut self.raw, &call[key]);
+        }
+        self.conflict |= merge(&mut self.locations, &call["locations"]);
+        if let Some(content) = call.get("content").filter(|v| !v.is_null()) {
+            if let Some(items) = content.as_array() {
+                let diffs: Vec<_> = items
+                    .iter()
+                    .filter(|v| v["type"] == "diff")
+                    .cloned()
+                    .collect();
+                if !diffs.is_empty() {
+                    self.conflict |= merge(&mut self.diffs, &Value::Array(diffs));
+                }
+            } else {
+                self.conflict = true
+            }
+        }
+        self.conflict |= [
+            "cwd",
+            "workdir",
+            "command",
+            "path",
+            "diffs",
+            "destination",
+            "source",
+        ]
+        .iter()
+        .any(|k| call.get(k).is_some());
+    }
+
+    fn decode(&self) -> Option<Request<'_>> {
+        if self.conflict {
+            return None;
+        }
+        let kind = self.kind.as_ref()?.as_str()?;
+        let raw = self.raw.as_ref();
+        let fields = match raw {
+            Some(v) => Some(v.as_object()?),
+            None => None,
+        };
+        let mut cwd = None;
+        let mut command = None;
+        let mut source = None;
+        let mut destination = None;
+        let mut path = None;
+        let mut diffs = self.diffs.as_ref();
+        let mut locations = self.locations.as_ref();
+        for (key, value) in fields.into_iter().flatten() {
+            match key.as_str() {
+                "cwd" | "workdir" | "workingDirectory" | "Cwd" | "WorkingDirectory" => {
+                    assign(&mut cwd, literal(value)?)?
+                }
+                "command" | "CommandLine" | "commandLine" | "cmd" if kind == "execute" => {
+                    assign(&mut command, value)?
+                }
+                "filePath" | "file_path" | "path" | "Path" => assign(&mut path, literal(value)?)?,
+                "source" | "from" | "sourcePath" => assign(&mut source, literal(value)?)?,
+                "destination" | "to" | "destinationPath" => {
+                    assign(&mut destination, literal(value)?)?
+                }
+                "diffs" => assign(&mut diffs, value)?,
+                "locations" => assign(&mut locations, value)?,
+                "description" | "toolSummary" if value.is_string() => (),
+                "timeout" | "WaitMsBeforeAsync" if kind == "execute" && value.is_u64() => (),
+                "offset" | "limit" if kind == "read" && value.is_u64() => (),
+                "content" | "Content" | "oldString" | "newString" | "oldText" | "newText"
+                    if kind == "edit" && value.is_string() =>
+                {
+                    ()
+                }
+                "Overwrite" | "replaceAll" if kind == "edit" && value.is_boolean() => (),
+                _ => return None,
+            }
+        }
+        let locations = paths(locations, false)?;
+        let diffs = paths(diffs, true)?;
+        let mut files = vec![];
+        if kind == "execute"
+            && path.is_none()
+            && source.is_none()
+            && destination.is_none()
+            && locations.is_empty()
+            && diffs.is_empty()
+        {
+            let action = match command? {
+                Value::String(s) if !s.trim().is_empty() => Action::Text(s),
+                Value::Array(args) if !args.first()?.as_str()?.trim().is_empty() => Action::Argv(
+                    args.iter()
+                        .map(|a| a.as_str().map(String::from))
+                        .collect::<Option<_>>()?,
+                ),
+                _ => return None,
+            };
+            return Some(Request { cwd, action });
+        }
+        if kind == "move" && path.is_none() && diffs.is_empty() {
+            files.push((Kind::MoveFrom, source?));
+            files.push((Kind::MoveTo, destination?));
+        } else if source.is_none() && destination.is_none() {
+            let op = match kind {
+                "read" if diffs.is_empty() => Kind::Read,
+                "edit" => Kind::Write,
+                "delete" if diffs.is_empty() => Kind::Delete,
+                _ => return None,
+            };
+            if let Some(p) = path {
+                if !diffs.is_empty() && diffs != [p] {
+                    return None;
+                }
+                files.push((op, p));
+            } else {
+                if raw.is_some() && diffs.is_empty() {
+                    return None;
+                }
+                let targets = if diffs.is_empty() { &locations } else { &diffs };
+                files.extend(targets.iter().map(|p| (op, *p)));
+            }
+        } else {
+            return None;
+        }
+        if files.is_empty()
+            || (!locations.is_empty()
+                && (locations.len() != files.len()
+                    || files.iter().any(|(_, p)| !locations.contains(p))))
+        {
+            return None;
+        }
+        Some(Request {
+            cwd,
+            action: Action::Files(files),
+        })
+    }
+}
+
+fn assign<T: PartialEq>(slot: &mut Option<T>, value: T) -> Option<()> {
+    if slot.as_ref().is_some_and(|old| *old != value) {
+        return None;
+    }
+    *slot = Some(value);
+    Some(())
+}
+
+fn literal(value: &Value) -> Option<&str> {
+    let s = value.as_str()?;
+    (!s.trim().is_empty()
+        && !s.starts_with('~')
+        && !s.contains(['$', '%', '*', '?', '[', '{', '`', '\0'])
+        && (cfg!(windows) || !s.contains('\\')))
+    .then_some(s)
+}
+
+fn paths(list: Option<&Value>, diff: bool) -> Option<Vec<&str>> {
+    let Some(list) = list else {
+        return Some(vec![]);
+    };
+    let entries = list.as_array()?;
+    if entries.len() > 128 {
+        return None;
+    }
+    entries
+        .iter()
+        .map(|v| {
+            if v.as_object()?.keys().any(|k| {
+                !matches!(
+                    (diff, k.as_str()),
+                    (_, "path") | (true, "type" | "oldText" | "newText") | (false, "line")
+                )
+            }) {
+                return None;
+            }
+            if diff && !v["newText"].is_string() {
+                return None;
+            }
+            literal(&v["path"])
+        })
+        .collect()
+}
+
+#[derive(Debug)]
+struct Request<'a> {
+    cwd: Option<&'a str>,
+    action: Action<'a>,
+}
+#[derive(Debug)]
+enum Action<'a> {
+    Text(&'a str),
+    Argv(Vec<String>),
+    Files(Vec<(Kind, &'a str)>),
+}
+
+impl Request<'_> {
+    fn analyze(&self, host: &mut Host) -> Vec<Analysis> {
+        let mut reports = vec![];
+        if let Some(cwd) = self.cwd {
+            reports.push(effects::analyze(
+                host,
+                Input::File(Kind::Read, Path::new(cwd)),
+            ));
+            host.cwd = host.cwd.join(cwd);
+        }
+        match &self.action {
+            Action::Files(files) => {
+                for (kind, path) in files {
+                    reports.push(effects::analyze(host, Input::File(*kind, Path::new(path))))
+                }
+            }
+            Action::Text(s) => {
+                let shell = if host.platform == Platform::Windows {
+                    Shell::Cmd
+                } else {
+                    Shell::Posix
+                };
+                let mut report = effects::analyze(host, Input::Text(shell, s));
+                if host.platform == Platform::Windows {
+                    report.ambiguous.push("Unknown Windows shell".into())
+                }
+                reports.push(report)
+            }
+            Action::Argv(args) => reports.push(effects::analyze(host, Input::Argv(args))),
+        }
+        reports
+    }
+}
+
+pub(super) fn host(
+    cwd: &Path,
+    projects: Vec<std::path::PathBuf>,
+    environment: std::collections::BTreeMap<String, String>,
+) -> Host {
+    Host {
+        platform: if cfg!(windows) {
+            Platform::Windows
+        } else if cfg!(target_os = "macos") {
+            Platform::Bsd
+        } else {
+            Platform::Gnu
+        },
+        cwd: cwd.into(),
+        projects,
+        environment,
+        globs: None,
+        windows_drives: Default::default(),
+        aliases: Default::default(),
+        // ACP supplies no verified executable identities or shell lookup table.
+        identities: Default::default(),
+        watcher_generation: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    fn evidence(call: Value) -> Evidence {
+        let mut e = Evidence::default();
+        e.observe(&call);
+        e
+    }
+
+    #[test]
+    fn captured_requests() {
+        let calls: Vec<_> = include_str!("../fixtures/acp/agy-1.5.24.jsonl")
+            .lines()
+            .map(|s| serde_json::from_str::<Value>(s).unwrap())
+            .filter(|v| v["message"]["method"] == "session/request_permission")
+            .map(|v| evidence(v["message"]["params"]["toolCall"].clone()))
+            .collect();
+        assert!(
+            matches!(calls[0].decode().unwrap().action,Action::Files(ref f) if f==&[(Kind::Write,"/tmp/agy-spike/a1/p.txt")])
+        );
+        assert!(
+            matches!(calls[1].decode().unwrap().action,Action::Text(s) if s.starts_with("wc -c "))
+        );
+    }
+    #[test]
+    fn evidence_must_agree() {
+        let mut e = evidence(
+            json!({"kind":"execute","rawInput":{"command":["cat","a b"],"workdir":"src"}}),
+        );
+        assert!(matches!(e.decode().unwrap().action,Action::Argv(a) if a==["cat","a b"]));
+        e.observe(&json!({"rawInput":{"command":"cat a"}}));
+        assert!(e.decode().is_none());
+        for v in [
+            json!({"kind":"read","title":"cat a"}),
+            json!({"kind":"other","rawInput":{"path":"a"}}),
+            json!({"kind":"move","rawInput":{"source":"a"}}),
+            json!({"kind":"edit","rawInput":{"path":"a","destination":"b"}}),
+            json!({"kind":"edit","rawInput":{"path":"a"},"locations":[{"path":"b"}]}),
+            json!({"kind":"edit","rawInput":{"path":"a"},"content":[{"type":"diff","path":"b","newText":"x"}]}),
+            json!({"kind":"execute","rawInput":{"command":["cat",2]}}),
+            json!({"kind":"execute","rawInput":{"command":"cat","cmd":"git push"}}),
+            json!({"kind":"read","rawInput":{"path":"$HOME/file"}}),
+        ] {
+            assert!(evidence(v.clone()).decode().is_none(), "{v}")
+        }
+    }
+
+    fn fixture() -> (crate::scratch::Scratch, Host) {
+        let temp = crate::scratch::Scratch::new("acp-path");
+        let root = dunce::canonicalize(temp.path()).unwrap().join("project");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        (temp, host(&root, vec![root.clone()], Default::default()))
+    }
+
+    #[test]
+    fn targets_follow_the_working_directory() {
+        for (name, inside) in [
+            ("new/sub/file", true),
+            ("../../project2/file", false),
+            ("missing/../file", false),
+        ] {
+            let (_temp, mut h) = fixture();
+            let e = evidence(
+                json!({"kind":"move","rawInput":{"cwd":"src","source":"a","destination":name}}),
+            );
+            let reports = e.decode().unwrap().analyze(&mut h);
+            assert_eq!(reports.len(), 3);
+            assert_eq!(
+                reports[2]
+                    .decide(effects::Mode::Auto, false, false, None)
+                    .verdict
+                    == effects::Verdict::Allow,
+                inside
+            );
+        }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn retargeted_ancestor_changes_snapshot() {
+        let (temp, mut h) = fixture();
+        let link = h.cwd.join("link");
+        let e = evidence(json!({"kind":"edit","rawInput":{"filePath":"link/new/file"}}));
+        let req = e.decode().unwrap();
+        let first = req.analyze(&mut h);
+        std::os::unix::fs::symlink(temp.path(), link).unwrap();
+        let next = req.analyze(&mut h);
+        assert_ne!(first[0].fingerprint, next[0].fingerprint);
+        assert_eq!(
+            next[0]
+                .decide(effects::Mode::Auto, false, false, None)
+                .verdict,
+            effects::Verdict::Ask
+        );
+    }
+}

@@ -72,6 +72,9 @@ use crate::integrated::{
 mod asks;
 #[path = "acp_config.rs"]
 mod config;
+#[allow(dead_code)]
+#[path = "acp_permissions.rs"]
+mod permissions;
 
 use config::{Config, Setting};
 
