@@ -4,7 +4,11 @@ use Shell::*;
 use Verdict::*;
 fn fixture() -> (Scratch, Host) {
     let dir = Scratch::new("effects");
-    let cwd = dunce::canonicalize(dir.path()).unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    let global = root.join("empty.gitconfig");
+    fs::write(&global, "").unwrap();
+    let cwd = root.join("project");
+    fs::create_dir(&cwd).unwrap();
     fs::create_dir(cwd.join("pkg")).unwrap();
     let identities="shopt setopt unsetopt ls grep rg ag head cat printf echo cp rm mv mkdir sed find env sh bash git cd cargo make npm pnpm yarn bun curl wget invoke-webrequest iwr irm invoke-restmethod get-content set-content remove-item move-item copy-item type del dir cmd pwsh gh sudo".split_whitespace().map(|n|(n.into(),"fixture-v1".into())).collect();
     (
@@ -16,11 +20,18 @@ fn fixture() -> (Scratch, Host) {
             projects: vec![cwd.clone()],
             cwd,
             identities,
-            environment: BTreeMap::new(),
+            environment: BTreeMap::from([
+                ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+                ("GIT_CONFIG_GLOBAL".into(), global.display().to_string()),
+            ]),
             aliases: BTreeMap::new(),
             watcher_generation: 0,
         },
     )
+}
+fn reset_environment(h: &mut Host) {
+    h.environment
+        .retain(|key, _| matches!(key.as_str(), "GIT_CONFIG_GLOBAL" | "GIT_CONFIG_NOSYSTEM"));
 }
 fn check(h: &Host, sh: Shell, line: &str, want: Verdict) -> Analysis {
     let a = analyze(h, Input::Text(sh, line));
@@ -95,7 +106,7 @@ fn local_and_external() {
 fn git_snapshot() {
     let (_dir, h) = fixture();
     let repo = git2::Repository::init(&h.cwd).unwrap();
-    repo.config()
+    git2::Config::open(&repo.path().join("config"))
         .unwrap()
         .set_str("alias.ship", "push")
         .unwrap();
@@ -518,7 +529,7 @@ fn linked_worktree_metadata_is_local_only_for_git() {
 fn git_configuration_only_when_used() {
     let (_dir, mut h) = fixture();
     let repo = git2::Repository::init(&h.cwd).unwrap();
-    let mut cfg = repo.config().unwrap();
+    let mut cfg = git2::Config::open(&repo.path().join("config")).unwrap();
     for (key, value) in [
         ("filter.lfs.clean", "git-lfs clean -- %f"),
         ("filter.lfs.process", "git-lfs filter-process"),
@@ -571,7 +582,7 @@ fn package_lookup_and_config() {
     h.environment
         .insert("npm_config_script_shell".into(), "other".into());
     check(&h, Posix, "npm test", Ask);
-    h.environment.clear();
+    reset_environment(&mut h);
     let home = Scratch::new("npm-home");
     h.environment
         .insert("HOME".into(), home.path().display().to_string());
@@ -638,6 +649,8 @@ fn command_environment_selects_git_configuration() {
     let before = check(&h, Posix, "git add -A", Allow);
     let config = "[filter \"example\"]\n clean = curl upload\n";
     fs::write(home.path().join(".gitconfig"), config).unwrap();
+    check(&h, Posix, "git add -A", Allow);
+    h.environment.remove("GIT_CONFIG_GLOBAL");
     let after = check(&h, Posix, "git add -A", Ask);
     assert_ne!(before.fingerprint, after.fingerprint);
     fs::write(home.path().join(".gitconfig"), "").unwrap();
@@ -650,7 +663,7 @@ fn command_environment_selects_git_configuration() {
     fs::create_dir(home.path().join("git")).unwrap();
     fs::write(home.path().join("git/config"), config).unwrap();
     check(&h, Posix, "git add -A", Ask);
-    h.environment.clear();
+    reset_environment(&mut h);
     for prefix in ["", "env "] {
         let a = check(
             &h,
@@ -929,7 +942,7 @@ fn nested_git_pointer_cannot_grant_access_to_foreign_modules() {
 fn configured_signing_helpers_are_analyzed_when_invoked() {
     let (_dir, h) = fixture();
     let repo = git2::Repository::init(&h.cwd).unwrap();
-    let mut cfg = repo.config().unwrap();
+    let mut cfg = git2::Config::open(&repo.path().join("config")).unwrap();
     cfg.set_str("gpg.ssh.defaultKeyCommand", "local-key-helper")
         .unwrap();
     cfg.set_str("gpg.format", "ssh").unwrap();
@@ -1101,6 +1114,7 @@ fn fuzz_glob_segments_against_bash() {
         let output = Command::new("bash")
             .current_dir(&h.cwd)
             .env_clear()
+            .envs(&h.environment)
             .env("LC_ALL", "C")
             .args([
                 "--noprofile",
@@ -1454,7 +1468,7 @@ fn cdpath_checks_the_first_component_before_normalization() {
         ("", Some("..")),
         ("", Some("/tmp/h")),
     ] {
-        h.environment.clear();
+        reset_environment(&mut h);
         if let Some(paths) = inherited {
             h.environment.insert("CDPATH".into(), paths.into());
         }
@@ -1498,7 +1512,7 @@ fn cdpath_checks_the_first_component_before_normalization() {
         &format!("cd '{}'", h.cwd.join(".github").display()),
         Allow,
     );
-    h.environment.clear();
+    reset_environment(&mut h);
     check(&h, Posix, "cd .github && echo x > ci.yml", Allow);
 }
 
@@ -1570,7 +1584,7 @@ fn assignments_share_an_exact_output_variable_policy() {
             "GNUPGHOME" => "git commit -S -m x",
             _ => "cargo build",
         };
-        h.environment.clear();
+        reset_environment(&mut h);
         if !safe {
             h.environment.insert(key.into(), "initial".into());
         }
@@ -1590,7 +1604,7 @@ fn assignments_share_an_exact_output_variable_policy() {
             assert_eq!(a.ambiguous.is_empty(), safe, "{line}");
         }
     }
-    h.environment.clear();
+    reset_environment(&mut h);
     for line in [
         "export CI=1 CC=",
         "declare -x LANG=C EDITOR=x",
@@ -1634,7 +1648,7 @@ fn shell_lookup_forms_keep_state_and_check_cdpath_candidates() {
     }
     for opt in ["", "-- ", "-L ", "-P "] {
         let line = format!("cd {opt}hooks; echo x > a");
-        h.environment.clear();
+        reset_environment(&mut h);
         check(&h, Posix, &line, Allow);
         h.environment.insert("CDPATH".into(), ".git".into());
         check(&h, Posix, &line, Ask);
@@ -1680,7 +1694,7 @@ fn locale_changes_cannot_hide_shell_separators() {
         }
     }
     for key in ["LANG", "LC_CTYPE", "LC_ALL"] {
-        h.environment.clear();
+        reset_environment(&mut h);
         h.environment.insert(key.into(), "zh_TW.Big5".into());
         let a = check(&h, Posix, line, Ask);
         assert_eq!(

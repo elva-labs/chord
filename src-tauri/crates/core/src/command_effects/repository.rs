@@ -33,10 +33,28 @@ impl Scan<'_> {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .or_else(|| home.as_ref().map(|p| p.join(".config")));
+        let system = if s.env.get("GIT_CONFIG_NOSYSTEM").is_some_and(|v| v == "1") {
+            None
+        } else {
+            Config::find_system().ok()
+        };
+        // An explicit global file replaces both user-level locations.
+        let (xdg, global) = match s.env.get("GIT_CONFIG_GLOBAL") {
+            Some(file) => {
+                if !Path::new(file).is_absolute() {
+                    self.opaque("relative Git global configuration");
+                }
+                (None, Some(PathBuf::from(file)))
+            }
+            None => (
+                xdg.map(|p| p.join("git/config")),
+                home.map(|p| p.join(".gitconfig")),
+            ),
+        };
         for (level, file) in [
-            (ConfigLevel::System, Config::find_system().ok()),
-            (ConfigLevel::XDG, xdg.map(|p| p.join("git/config"))),
-            (ConfigLevel::Global, home.map(|p| p.join(".gitconfig"))),
+            (ConfigLevel::System, system),
+            (ConfigLevel::XDG, xdg),
+            (ConfigLevel::Global, global),
             (ConfigLevel::Local, Some(repo.commondir().join("config"))),
         ] {
             let Some(file) = file else { continue };
@@ -53,10 +71,11 @@ impl Scan<'_> {
     }
     pub(super) fn git(&mut self, s: &State, args: &[String], d: usize) {
         let mut child = s.clone();
-        if s.env
-            .keys()
-            .any(|k| k.to_ascii_uppercase().starts_with("GIT_"))
-        {
+        if s.env.iter().any(|(k, v)| {
+            k.to_ascii_uppercase().starts_with("GIT_")
+                && k != "GIT_CONFIG_GLOBAL"
+                && !(k == "GIT_CONFIG_NOSYSTEM" && v == "1")
+        }) {
             self.opaque("inherited Git execution or repository override")
         }
         let mut it = args.iter();
