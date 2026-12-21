@@ -170,6 +170,26 @@ test.describe("the conductor", () => {
     await expect.poll(written).toBe(before + "y");
   });
 
+  test("asks for folder trust separately from start permission", async ({ page }) => {
+    await page.evaluate((folder) => {
+      (window as unknown as { __integrated: { untrusted: Set<string> } }).__integrated.untrusted.add(folder);
+    }, OTHER);
+    await push(page, { id: "trust", tool: "start", arguments: { project: OTHER, prompt: "Fix it" }, session: "session-1" });
+    await page.getByTestId("conduct-once").click();
+    const card = page.getByTestId("conduct-ask");
+    await expect(card).toContainText(OTHER);
+    await expect(card).toContainText("Claude Code");
+    await expect(card.getByTestId("conduct-no")).toContainText("Don't trust");
+    await expect(page.getByTestId("session-trust")).toBeVisible();
+    await expect(page.getByTestId("started-session").getByTestId("started-trust")).toBeVisible();
+    await expect(card.getByTestId("conduct-trust")).toBeInViewport();
+    await card.getByTestId("conduct-trust").click();
+    await expect(card).toHaveCount(0);
+    await expect(page.getByTestId("session-trust")).toHaveCount(0);
+    await expect(page.getByTestId("started-trust")).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __spawns: unknown[] }).__spawns.length)).toBe(2);
+  });
+
   test("asks before starting a session, then starts it and answers with its id", async ({
     page,
   }) => {

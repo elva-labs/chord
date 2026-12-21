@@ -83,7 +83,7 @@ export function dockedFor(key: string): Docked[] {
     out.push({ kind: "request", id: `${key}\n${request.request}`, key, own: true, request, conversation: own!, at: request.at ?? 0 });
   const ask = conductor.asking;
   if (ask !== null && askDockedIn() === key)
-    out.push({ kind: "conduct", id: `conduct\n${ask.request.id}`, key, own: true, ask, at: 0 });
+    out.push({ kind: "conduct", id: `${ask.trust ? "trust" : "conduct"}\n${ask.request.id}`, key, own: true, ask, at: 0 });
   for (const secret of secrets.asks)
     if (secretDockedIn(secret) === key)
       out.push({ kind: "secret", id: `secret\n${secret.request.id}`, key, own: true, ask: secret, at: secret.at });

@@ -2288,6 +2288,7 @@ impl Core {
         compact_at: Option<u64>,
         cache_ttl: Option<&str>,
         bring_back: bool,
+        delegated: bool,
         starter: Option<&str>,
         made_worktree: bool,
         plugin_start: Option<&str>,
@@ -2317,6 +2318,30 @@ impl Core {
             Some(login) => login.directory.as_deref(),
             None => config_dir,
         };
+        // A terminal normally asks in the harness. A delegated start
+        // needs the answer before the terminal takes its first prompt.
+        if delegated {
+            let folder = cwd.unwrap_or(project);
+            let adapter = registry
+                .adapter_for(agent)
+                .ok_or_else(|| format!("no adapter for {agent}"))?;
+            if let Some(protocol) = adapter.integrated() {
+                let home = self.home.as_deref().ok_or("no home directory")?;
+                if !crate::chats::named(home, folder) {
+                    let expanded = adapter
+                        .describe()
+                        .account_dir(config_dir)
+                        .map(|dir| account::expand(home, dir));
+                    self.require_trust(
+                        protocol,
+                        &adapter.describe().product,
+                        expanded.as_deref(),
+                        &env::environment().vars,
+                        folder,
+                    )?;
+                }
+            }
+        }
         let Prepared {
             command,
             files,
@@ -3319,26 +3344,13 @@ impl Core {
             // does not ask about the folder, so nothing is recorded for it.
             let _ = adapter.trust_start(&mut start, project);
         } else {
-            let trusted = self.home.as_deref().is_some_and(|home| {
-                if crate::chats::beneath(home, project) {
-                    self.trusted_beneath_chats(
-                        protocol,
-                        expanded.as_deref(),
-                        &environment.vars,
-                        project,
-                    )
-                } else {
-                    protocol.trusted(home, expanded.as_deref(), &environment.vars, project)
-                }
-            });
-            if !trusted {
-                return Err(format!(
-                    "{}: {} has not been trusted in {} yet",
-                    crate::integrated::UNTRUSTED,
-                    project.display(),
-                    adapter.describe().product
-                ));
-            }
+            self.require_trust(
+                protocol,
+                &adapter.describe().product,
+                expanded.as_deref(),
+                &environment.vars,
+                project,
+            )?;
         }
         if let Some(dir) = &expanded {
             std::fs::create_dir_all(dir)
@@ -3914,6 +3926,33 @@ impl Core {
                     eprintln!("trust for {}: {error}", folder.display());
                 }
             }
+        }
+    }
+
+    fn require_trust(
+        &self,
+        protocol: &dyn crate::integrated::Protocol,
+        product: &str,
+        config_dir: Option<&Path>,
+        vars: &HashMap<String, String>,
+        folder: &Path,
+    ) -> Result<(), String> {
+        let trusted = self.home.as_deref().is_some_and(|home| {
+            if crate::chats::beneath(home, folder) {
+                self.trusted_beneath_chats(protocol, config_dir, vars, folder)
+            } else {
+                protocol.trusted(home, config_dir, vars, folder)
+            }
+        });
+        if trusted {
+            Ok(())
+        } else {
+            Err(format!(
+                "{}: {} has not been trusted in {} yet",
+                crate::integrated::UNTRUSTED,
+                folder.display(),
+                product
+            ))
         }
     }
 
@@ -7973,6 +8012,36 @@ pub(crate) mod tests {
         ]
     }
 
+    #[test]
+    fn delegated_starts_require_the_selected_harness_to_trust_the_working_folder() {
+        let home = Scratch::new("delegated-trust");
+        let core = core_at(&home);
+        let registry = crate::adapter::Registry::default();
+        let folder = home.join("work");
+        let other = home.join("other");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        let vars = HashMap::new();
+        for (agent, account) in trusting(&home) {
+            let protocol = registry.adapter_for(agent).unwrap().integrated().unwrap();
+            let check =
+                |path: &Path| core.require_trust(protocol, agent, account.as_deref(), &vars, path);
+            assert!(check(&folder)
+                .unwrap_err()
+                .starts_with(crate::integrated::UNTRUSTED));
+            assert!(!protocol.trusted(&home, account.as_deref(), &vars, &folder));
+            core.integrated_trust(
+                agent,
+                &other,
+                Some(&folder),
+                account.as_deref().and_then(Path::to_str),
+            )
+            .unwrap();
+            check(&folder).unwrap();
+            assert!(check(&other).is_err());
+        }
+    }
+
     /// The chats folder under the core's home, with the hooks installed.
     fn hooked_chats(home: &Path, core: &Core) -> PathBuf {
         let chats = PathBuf::from(core.chats_dir().unwrap().dir);
@@ -8535,36 +8604,53 @@ pub(crate) mod tests {
     #[test]
     fn a_session_under_a_workflow_is_refused_where_no_tool_server_can_reach_it() {
         let home = Scratch::new("api-no-tools");
-        let spawned = core_at(&home).spawn(
-            "claude-code",
-            &home,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some("1. Direct the work."),
-            true,
-            false,
-            None,
-            None,
-            false,
-            None,
-            false,
-            None,
-            None,
-            None,
-            None,
-            &crate::integrated::NO_AGENT_SETTINGS,
-            80,
-            24,
-            |_| Box::new(|_: &[u8]| true),
-        );
-        assert_eq!(spawned.err().as_deref(), Some(NO_TOOLS));
+        let core = core_at(&home);
+        let account = home.join("claude");
+        let launch = |delegated: bool| {
+            core.spawn(
+                "claude-code",
+                &home,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                account.to_str(),
+                None,
+                Some("1. Direct the work."),
+                true,
+                false,
+                None,
+                None,
+                false,
+                delegated,
+                None,
+                false,
+                None,
+                None,
+                None,
+                None,
+                &crate::integrated::NO_AGENT_SETTINGS,
+                80,
+                24,
+                |_| Box::new(|_: &[u8]| true),
+            )
+        };
+        // The user can answer in the terminal. A delegated start asks
+        // before spawning, and proceeds to the same workflow check only
+        // once the harness holds the user's answer.
+        for _ in 0..2 {
+            assert!(launch(true)
+                .err()
+                .unwrap()
+                .starts_with(crate::integrated::UNTRUSTED));
+        }
+        assert_eq!(launch(false).err().as_deref(), Some(NO_TOOLS));
+        core.integrated_trust("claude-code", &home, None, account.to_str())
+            .unwrap();
+        assert_eq!(launch(true).err().as_deref(), Some(NO_TOOLS));
     }
 
     #[test]

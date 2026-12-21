@@ -70,6 +70,7 @@ import { modelTier, offeredHarnesses } from "$lib/models";
 import { lastSegment } from "$lib/paths";
 import { untrack } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
+import { delegated } from "$lib/delegatedStart";
 import { keepMode } from "$lib/sessionModes";
 
 import {
@@ -551,6 +552,7 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** The question on screen: which call it holds, who asked, and what for. */
 export interface Ask {
+  trust?: { key: string; folder: string; agent: HarnessId; reason: string };
   request: Placed;
   /** What the calling session is called, for the title. */
   caller: string;
@@ -1415,7 +1417,7 @@ export { HOLD };
 const ON_USER = new Set(["start", "send"]);
 
 /** The calls being held, by id, until they are done or `HOLD` is up. */
-const holding = new Map<string, { caller: string; same: string; what: string; work: Promise<Answered> }>();
+const holding = new Map<string, { release: () => void; caller: string; same: string; what: string; work: Promise<Answered> }>();
 
 /** The calls whose question is up, or waits behind another, by id. */
 const onUser = new Set<string>();
@@ -1438,14 +1440,13 @@ async function held(request: ConductRequest): Promise<Answered> {
   } catch (error) {
     work = Promise.resolve(refused(String(error)));
   }
-  holding.set(request.id, { caller, same, what, work });
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const done = await Promise.race([
-    work,
-    new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), HOLD);
-    }),
-  ]);
+  let release!: () => void;
+  const waiting = new Promise<null>((resolve) => {
+    release = () => resolve(null);
+  });
+  holding.set(request.id, { caller, same, what, work, release });
+  const timer = setTimeout(release, HOLD);
+  const done = await Promise.race([work, waiting]);
   clearTimeout(timer);
   const entry = holding.get(request.id);
   holding.delete(request.id);
@@ -1465,6 +1466,8 @@ function later(request: ConductRequest, entry: { caller: string; same: string; w
   conductor.later[entry.caller] = [...(conductor.later[entry.caller] ?? []), item];
   saveLater();
   void entry.work.then((answered) => {
+    trustCalls.delete(request.id);
+    cancelledTrust.delete(request.id);
     if (request.tool === "start" && answered.byUser !== true) noteRefusal(request, answered.error);
     const kept = conductor.later[entry.caller]?.find((one) => one.call === request.id);
     if (kept === undefined) return;
@@ -1595,7 +1598,9 @@ function onItsWay(request: ConductRequest, asking: boolean): string {
       : resume
         ? "the session has not been resumed"
         : "nothing has started";
-  const why = asking
+  const why = trustCalls.has(request.id)
+    ? `The user is asked to trust the folder in Chord, so ${nothing}.`
+    : asking
     ? request.tool === "start" && !resume && !roundAsked.has(request.id)
       ? `The user is asked about this start in Chord and has not answered yet, so ${nothing}.`
       : `The user is asked in Chord about another round of the review and has not answered yet, so ${nothing}.`
@@ -1721,6 +1726,8 @@ export function receipt({ id, read }: { id: string; read: boolean }) {
  * answering and tells nothing, since no one is there to hear it.
  */
 export function cancelled(id: string) {
+  if (holding.has(id) || trustCalls.has(id)) cancelledTrust.add(id);
+  if (trustCalls.has(id)) withdrawCall(id);
   if (writing.has(id)) return receipt({ id, read: false });
   // A call that can wait on the user goes on, and how it went is the
   // caller's to hear.
@@ -3097,8 +3104,11 @@ async function continueReview(request: Placed): Promise<Answered> {
   startAs(session.key, { ...role, readsOnly: true }, signature.effort);
   conductor.startedBy[session.key] = request.caller;
   sessions.active = looking;
-  const id = await idFor(session.key);
-  if (id === null) { await core().reviewNext(project, attempt.token, true); return refused("The replacement review could not start."); }
+  const id = await idFor(session.key, start);
+  if (id === null) {
+    await core().reviewNext(project, attempt.token, true);
+    return refused(session.status === "failed" ? statusMessage(session) : "The replacement review could not start.");
+  }
   remember(request.caller, { id, project, worktree: worktree, agent, name: session.title, account: account, ...(!startAsk.every && !launch.askEveryStart ? { unasked: true as const } : {}) });
   return said(`${attempt.role} continues the same review on ${signature.harness} · ${signature.model}${signature.effort ? ` · ${signature.effort}` : ""}. ${attempt.reason ?? "The previous choice reached its usage limit."} Round ${attempt.scope.round} is unchanged. Account: ${signature.account ?? "Default"}.`);
 }
@@ -3372,7 +3382,7 @@ async function startFitted(
   if (called !== null) session.title = called;
   sessions.active = looking;
 
-  const id = await idFor(session.key);
+  const id = await idFor(session.key, request);
   if (id === null) {
     const row = byKey(session.key);
     const reason =
@@ -4203,7 +4213,7 @@ async function resumeSession(
     sessions.active = reading ? session.key : looking;
 
     startAtOwnEffort(session.key, asked);
-    const trouble = await cameUp(session.key);
+    const trouble = await cameUp(session.key, request);
     if (trouble !== null) return refused(trouble);
     started = true;
     const runsAt = effortWords(session.key, asked);
@@ -4661,6 +4671,12 @@ async function holdWait(
       let again: { key: string; text: string } | null = null;
       let away = 0;
       for (const watchedKey of names.keys()) {
+        // The start reports its own outcome after cleanup. Its provisional
+        // row failing or disappearing is not a second stop.
+        if (laterWaiting(owner).some((call) => trustCalls.get(call.call) === watchedKey)) {
+          busy = true;
+          continue;
+        }
         // A row that went while another row of the same session came up,
         // as when it was resumed in place, is that session going on.
         const session = byKey(watchedKey) ?? rowAgain(owner, ids.get(watchedKey) ?? null);
@@ -5485,6 +5501,7 @@ function askUser(
   named: Named | null,
   round: Beyond | null = null,
   every = false,
+  trust?: Ask["trust"],
 ): Promise<Choice> {
   // Handed to another computer before it came to asking: that one asks.
   if (handed.has(request.id)) return Promise.resolve("no");
@@ -5514,8 +5531,16 @@ function askUser(
     login,
     named,
     once,
+    trust,
   };
   onUser.add(request.id);
+  if (trust) {
+    // Report the pending start now so closing this window also leaves
+    // the caller a result. An earlier question may have released it.
+    const held = holding.get(request.id);
+    if (held) held.release();
+    else saveLater();
+  }
   // The other computers on the machine say the caller waits here.
   void core()
     .conductAsking(request.id, request.cwd, true)
@@ -5842,7 +5867,7 @@ function allowance(caller: string, project: string, login: Login): string {
 
 /** Null once a row's process is up, else why it is not: the row failed,
     ended, was closed, or never came up in the time a start is given. */
-export function cameUp(key: string): Promise<string | null> {
+export function cameUp(key: string, request?: Placed): Promise<string | null> {
   return settles<string | null>(
     (settle) => {
       const session = byKey(key);
@@ -5852,11 +5877,12 @@ export function cameUp(key: string): Promise<string | null> {
     },
     START_WAIT,
     "The session did not come up.",
+    request && { key, request },
   );
 }
 
 /** The id of a session once it has one, or null when it never came up. */
-function idFor(key: string): Promise<string | null> {
+function idFor(key: string, request: Placed): Promise<string | null> {
   return settles<string | null>(
     (settle) => {
       const session = byKey(key);
@@ -5869,8 +5895,14 @@ function idFor(key: string): Promise<string | null> {
     },
     START_WAIT,
     null,
+    { key, request },
   );
 }
+
+/** Calls held for trust, through the reporting of their outcome. A wait
+    skips the provisional row until the start can report its own result. */
+const trustCalls = new Map<string, string>();
+const cancelledTrust = new Set<string>();
 
 /**
  * A promise the session rows settle. The test runs whenever anything it
@@ -5881,15 +5913,50 @@ function settles<T>(
   test: (settle: (value: T) => void) => void,
   ms: number,
   onTimeout: T,
+  start?: { key: string; request: Placed },
 ): Promise<T> {
   return new Promise<T>((resolve) => {
     let done = false;
     let stop: (() => void) | null = null;
-    const timer = setTimeout(() => settle(onTimeout), ms);
+    const arm = () => setTimeout(() => settle(onTimeout), ms);
+    let timer = arm();
+    if (start) {
+      const { key, request } = start;
+      delegated.set(key, async (target, reason) => {
+        const { id } = request;
+        const check = () => {
+          if (cancelledTrust.has(id)) throw new Error("The folder trust question was cancelled.");
+          if (callerGone(request) || handed.has(id)) throw new Error(CALLER_GONE);
+          if (done || byKey(key) === null) throw new Error("The session was closed before it started.");
+        };
+        check();
+        clearTimeout(timer);
+        trustCalls.set(id, key);
+        try {
+          const folder = target.cwd ?? target.project;
+          const answer = await askUser(request, target.project, "", false, null, null, null, true,
+            { key, folder, agent: target.agent, reason });
+          check();
+          if (answer !== "once") throw new Error(`The user chose Don't trust for ${folder}.`);
+          await core().integratedTrust(target);
+          check();
+        } finally {
+          if (!conductor.later[request.caller]?.some((call) => call.call === id)) {
+            trustCalls.delete(id);
+            cancelledTrust.delete(id);
+          }
+          if (!done) timer = arm();
+        }
+      });
+    }
     function settle(value: T) {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      if (start) {
+        delegated.delete(start.key);
+        if (trustCalls.has(start.request.id)) withdrawCall(start.request.id);
+      }
       // Torn down after the effect that is settling has finished running.
       void Promise.resolve().then(() => stop?.());
       resolve(value);
@@ -5959,6 +6026,9 @@ export function resetConductor() {
   for (const { timer } of writing.values()) clearTimeout(timer);
   writing.clear();
   holding.clear();
+  delegated.clear();
+  trustCalls.clear();
+  cancelledTrust.clear();
   reporting.clear();
   reportingStops.clear();
   reportingTeams.clear();

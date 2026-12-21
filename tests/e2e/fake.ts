@@ -2028,9 +2028,12 @@ export async function installFakeCore(
           handler: Parameters<FakeIntegrated["subscribe"]>[0],
         ) => integrated().subscribe(handler),
         spawn: async (
-          spawnOptions: { agent?: string; project?: string; session?: string; token?: string; bringBack?: boolean },
+          spawnOptions: { delegated?: boolean; cwd?: string; agent?: string; project?: string; session?: string; token?: string; bringBack?: boolean },
           onOutput: (bytes: Uint8Array) => void,
         ) => {
+          const folder = spawnOptions.cwd ?? spawnOptions.project;
+          if (spawnOptions.delegated && folder && integrated().untrusted.has(folder))
+            throw new Error(`untrusted: ${folder} has not been trusted yet`);
           // A Claude Code conversation held where it went back is refused a
           // terminal unless the user agreed, as the core refuses it.
           if (spawnOptions.agent === "claude-code" && spawnOptions.session !== undefined)

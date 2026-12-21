@@ -164,6 +164,7 @@ function fromConduct(ask: ConductAsk): Waiting {
   // more than a notification should.
   const given = ask.request.arguments?.name;
   const body =
+    ask.trust ? "Trust a folder to start a session?" :
     ask.round !== null
       ? ask.round.gate !== undefined
         ? `Wants ${withArticle(ordinal(ask.round.limit + 1))} round of ${ask.round.step} on ${ask.round.name}; the gate allows ${ask.round.gate.rounds}`
@@ -172,7 +173,7 @@ function fromConduct(ask: ConductAsk): Waiting {
         ? `Wants to start “${given.trim()}”`
         : "Wants to start a session";
   return {
-    name: JSON.stringify(["conduct", ask.request.id]),
+    name: JSON.stringify(["conduct", ask.request.id, ...(ask.trust ? ["trust"] : [])]),
     title: `${projectLabel(ask.project)} · ${ask.caller}`,
     body: line(body),
     at: null,

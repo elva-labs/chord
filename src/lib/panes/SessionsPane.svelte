@@ -102,6 +102,7 @@
   import { bringsBack, heldNow, holdWords, listed, reopenEnds } from "$lib/sessionMoves.svelte";
   import { folderShown, folderToRead, startsIn } from "$lib/orchestratorFolder.svelte";
   import {
+    conductor,
     placeTextOf,
     startedFor,
     unheard,
@@ -2258,6 +2259,8 @@
   <!-- A call of its that another computer carries out waits on the user
        there, which says so in place of its note. -->
   {@const there = waitsThere(session.token)}
+  {@const ask = conductor.asking}
+  {@const trust = ask?.trust && (ask.request.caller === session.token || ask.trust.key === session.key)}
   {@const line = there !== null
     ? `Waiting for you on ${there}`
     : folded
@@ -2338,7 +2341,7 @@
         class:stale={dotAge(session, now) === "stale"}
         class:working={conducting(session)}
         class:unread={session.unread}
-        class:permission={session.needs === "permission" || secretWaits(session.token)}
+        class:permission={trust || session.needs === "permission" || secretWaits(session.token)}
         class:moved={moved !== null}
         title={stays === null ? stateWord(session) : `${stateWord(session)}, ${stays.line}`}
       ></span>
@@ -2379,6 +2382,8 @@
           <span class="tag moved" data-testid="session-moved">on {movedMachine(moved)}</span>
           <span class="note" data-testid="session-moved-note">{movedNote(moved)}</span>
         </span>
+      {:else if trust}
+        <span class="second"><span class="note asking" data-testid="session-trust">Trust this folder?</span></span>
       {:else if step !== null || line !== null || marks.length > 0 || goalSaid !== null || reviewSaid !== null}
         <span class="second">
           {#if goalSaid !== null}
@@ -2444,7 +2449,7 @@
                   class:recent={dotAge(kid, now) === "recent"}
                   class:stale={dotAge(kid, now) === "stale"}
                   class:working={conducting(kid)}
-                  class:permission={kid.needs === "permission"}
+                  class:permission={kid.needs === "permission" || conductor.asking?.trust?.key === kid.key}
                 ></span>{/each}
             </span>
           {:else if chatSaid !== null}
@@ -2456,7 +2461,7 @@
                   class:stale={dotAge(kid, now) === "stale"}
                   class:working={conducting(kid)}
                   class:unread={kid.unread}
-                  class:permission={kid.needs === "permission"}
+                  class:permission={kid.needs === "permission" || conductor.asking?.trust?.key === kid.key}
                 ></span>{/each}
             </span>
           {:else if resumes !== null && !resumesSaid}
@@ -2694,6 +2699,7 @@
              rows apart. -->
         {@const role = placeTextOf(kid.key)?.short ?? null}
         {@const kidStays = holdWords(kid)}
+        {@const trust = conductor.asking?.trust?.key === kid.key}
         {@const does =
           run === null || runStep === null
             ? null
@@ -2725,7 +2731,7 @@
               class:stale={dotAge(kid, now) === "stale"}
               class:working={conducting(kid)}
               class:unread={kid.unread}
-              class:permission={kid.needs === "permission"}
+              class:permission={kid.needs === "permission" || conductor.asking?.trust?.key === kid.key}
               title={kidStays === null ? stateWord(kid) : `${stateWord(kid)}, ${kidStays.line}`}
             ></span>
             <span class="fit">
@@ -2749,11 +2755,13 @@
               {#if kid.project !== parent.project}<span class="where" data-testid="started-where"
                   >{projectLabel(kid.project)}</span
                 >{/if}
-              {#if !isAsking(kid) && role === null && does === null && (kid.runsOn ?? kid.model) !== null}
+              {#if !trust && !isAsking(kid) && role === null && does === null && (kid.runsOn ?? kid.model) !== null}
                 <span class="model" data-testid="started-model">{sessionModelName(kid)}</span>
               {/if}
             </span>
-            {#if isAsking(kid)}
+            {#if trust}
+              <span class="model asking" data-testid="started-trust">Trust folder?</span>
+            {:else if isAsking(kid)}
               <span class="model asking" data-testid="started-asking">asking</span>
             {:else if resumesWords(kid) !== null}
               <span

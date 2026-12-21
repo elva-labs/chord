@@ -473,6 +473,7 @@ export interface Workflow {
 }
 
 export interface SpawnOptions {
+  delegated?: boolean;
   /** What another computer's window needs to show it. */
   about?: About;
   agent: HarnessId;

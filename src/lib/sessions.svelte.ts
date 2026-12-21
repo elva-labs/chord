@@ -74,6 +74,7 @@ import { keepRun, ranOn, pruneModels, choseDefault } from "$lib/sessionModels";
 import { holdMode, modeOf, terminalEnded } from "$lib/sessionModes";
 import { chosenFor, modelOffered, modelToStart, narrowTo } from "$lib/lastChosen.svelte";
 import { carriedOver } from "$lib/modeFit";
+import { delegated, launchWithTrust } from "$lib/delegatedStart";
 import { starterOf } from "$lib/senders.svelte";
 import { forgetPluginStart, pluginStarted, pluginStartOf } from "$lib/pluginStarts.svelte";
 import { logUsage } from "$lib/usageLog";
@@ -3483,8 +3484,9 @@ export async function launch(
     // harness is started as it.
     const runsAs = switches.agents ? runsAsOn(key, session.id, session.agent) : null;
     startPrompts.set(key, prompt ?? null);
-    const { ptyId, sessionId } = await core().spawn(
+    const { ptyId, sessionId } = await launchWithTrust(key,
       {
+        ...(delegated.has(key) ? { delegated: true } : {}),
         ...(back ? { bringBack: true } : {}),
         ...(runsAs === null ? {} : { harnessAgent: runsAs }),
         agent: session.agent,
@@ -3507,10 +3509,10 @@ export async function launch(
         cols,
         rows,
       },
-      (bytes) => {
+      (options) => core().spawn(options, (bytes) => {
         output(key, bytes.length, Date.now(), bullets?.(bytes) ?? false);
         onOutput(bytes);
-      },
+      }),
     );
     if (started(key, ptyId, sessionId, effort)) return true;
     // The row was closed while the process was coming up. Nothing owns it
