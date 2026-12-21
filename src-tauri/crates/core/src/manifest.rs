@@ -576,6 +576,7 @@ impl Manifest {
             judge_models: Cow::Borrowed(&[]),
             profiles: ProfileWords::NONE,
             agent_alias: false,
+            trust_scope: None,
             goal_check: Cow::Borrowed(""),
             goal_met_checked: false,
             reads_only: self.reads_only_hold(),

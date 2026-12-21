@@ -229,7 +229,7 @@ it is doing there as they do in the project, except for a project that is
 a folder inside its repository; see [hooks](hooks.md). A start that never
 came up, because the agent failed to start or the folder was not trusted,
 leaves nothing behind: no row, no worktree or branch, no entry on the
-starter's list and no news to the starter. A worktree that holds changes
+starter's list and no separate stop notice. A worktree that holds changes
 stays, and the starter's list keeps it. A start whose agent gives no
 session id at once, as Codex does, is waited for until the id arrives, and
 is not taken back while it runs. A start can name
@@ -1001,6 +1001,18 @@ project too (see [settings](reference/settings.md#sessions)). While they do, no
 answer stands: the question offers Allow once or Don't allow, as it does for an
 agent Chord did not start, and a standing answer given before is
 not used.
+
+When the harness does not yet trust the folder, Chord asks separately
+whether to trust it. The caller and the new session show the question on
+their rows, including while it waits behind another question. Before
+showing the card Chord checks again and continues without asking when
+the harness already trusts the folder. The card names the project, folder
+and harness, shows a different resolved path and names the login when
+there is a choice. It says how far [trust](integrated.md#trust) reaches. Trust records the answer with
+that harness on the project's machine and continues the same start.
+Don't trust or closing the new row stops it. The caller hears the outcome
+through `wait`. This also applies to a terminal start where the harness
+provides a trust check. An added ACP harness has no trust record in Chord.
 
 The first time a session asks to start another anywhere else, the window
 puts the question to the user and holds the call while it is up, as under

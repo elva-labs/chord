@@ -260,6 +260,9 @@ pub struct Description {
     /// Its configuration directory when that variable is not set, under the
     /// home.
     pub default_dir: Cow<'static, str>,
+    /// How far trust in a folder reaches, as shown on the trust card.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trust_scope: Option<&'static str>,
     /// Installation guidance and the minimum version for conversations.
     pub setup: Setup,
     /// Sign-in commands, restrictions and words shown by the window.
@@ -2155,6 +2158,7 @@ pub(crate) const MADE_UP_HARNESS: Description = Description {
     judge_models: Cow::Borrowed(&[]),
     profiles: ProfileWords::NONE,
     agent_alias: false,
+    trust_scope: None,
     goal_check: Cow::Borrowed(""),
     goal_met_checked: false,
     reads_only: ReadsOnlyHold::Edits,

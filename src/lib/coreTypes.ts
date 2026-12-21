@@ -146,6 +146,8 @@ export interface HarnessDescriptor {
   dirVar: string;
   /** Its configuration directory under the home when that variable is not set. */
   defaultDir: string;
+  /** How far trust in a folder reaches, when the harness describes it. */
+  trustScope?: string;
   setup: { command: string | null; link: string; oldest: [number, number, number] | null };
   signIn: {
     terminal: string;
@@ -473,6 +475,8 @@ export interface Workflow {
 }
 
 export interface SpawnOptions {
+  /** The conductor asks about folder trust before this terminal starts. */
+  delegated?: boolean;
   /** What another computer's window needs to show it. */
   about?: About;
   agent: HarnessId;
@@ -4382,6 +4386,8 @@ export interface Core {
       Fails with an error `isUntrusted` knows in a folder the agent does
       not trust. */
   integratedStart(options: IntegratedStartOptions): Promise<IntegratedStarted>;
+  /** Reads trust and resolves the folder on the project machine. */
+  integratedTrustStatus(options: IntegratedTrustOptions): Promise<{ trusted: boolean; resolved: string; foreign: string[] | null }>;
   /** Records that the user trusts the folder a session would run in. */
   integratedTrust(options: IntegratedTrustOptions): Promise<void>;
   /** Runs the agent's own sign-in for an account on this machine, which

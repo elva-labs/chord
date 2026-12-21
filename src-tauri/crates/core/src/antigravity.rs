@@ -420,6 +420,7 @@ pub const ANTIGRAVITY_HARNESS: Description = Description {
     judge_models: Cow::Borrowed(&[]),
     profiles: crate::adapter::ProfileWords::NONE,
     agent_alias: false,
+    trust_scope: Some("Trust in a project also applies to its worktrees."),
     goal_check: Cow::Borrowed(""),
     goal_met_checked: false,
     reads_only: crate::adapter::ReadsOnlyHold::Mode {

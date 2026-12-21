@@ -732,6 +732,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       binary: "claude",
       dirVar: "CLAUDE_CONFIG_DIR",
       defaultDir: ".claude",
+      trustScope: "This includes folders inside it.",
       setup: {
         command: "curl -fsSL https://claude.ai/install.sh | bash",
         link: "https://code.claude.com/docs/en/setup",
@@ -780,6 +781,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       binary: "codex",
       dirVar: "CODEX_HOME",
       defaultDir: ".codex",
+      trustScope: "Trust in a repository root also applies to its folders and linked worktrees without their own record.",
       setup: {
         command: "npm install -g @openai/codex",
         link: "https://developers.openai.com/codex/cli",
@@ -833,6 +835,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       binary: "agy",
       dirVar: "",
       defaultDir: ".gemini",
+      trustScope: "Trust in a project also applies to its worktrees.",
       setup: {
         command: null,
         link: "https://antigravity.google/docs/install?tab=cli",

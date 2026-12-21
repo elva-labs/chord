@@ -122,43 +122,55 @@ impl Bench {
         compact_at: Option<u64>,
         cache_ttl: Option<&str>,
     ) -> Result<(Started, Recorded), String> {
-        self.core
-            .integrated_trust(agent, &self.folder, None, config_dir)
-            .unwrap();
-        let started = self.core.integrated_start(
-            agent,
-            &self.folder,
-            None,
-            session.map(str::to_string),
-            self.token.as_deref(),
-            model,
-            None,
-            None,
-            config_dir,
-            profile,
-            None,
-            false,
-            afresh,
-            compact_at,
-            cache_ttl,
-            None,
-            None,
-            false,
-            None,
-            None,
-            None,
-            None,
-            false,
-            false,
-            Default::default(),
-            None,
-            self.wrap_up_at.take(),
-            None,
-            None,
-            self.harness_agent.take().as_deref(),
-            Default::default(),
-            None,
-        )?;
+        let wrap_up_at = self.wrap_up_at.take();
+        let harness_agent = self.harness_agent.take();
+        let launch = || {
+            self.core.integrated_start(
+                agent,
+                &self.folder,
+                None,
+                session.map(str::to_string),
+                self.token.as_deref(),
+                model,
+                None,
+                None,
+                config_dir,
+                profile,
+                None,
+                false,
+                afresh,
+                compact_at,
+                cache_ttl,
+                None,
+                None,
+                false,
+                None,
+                None,
+                None,
+                None,
+                false,
+                false,
+                Default::default(),
+                None,
+                wrap_up_at,
+                None,
+                None,
+                harness_agent.as_deref(),
+                Default::default(),
+                None,
+            )
+        };
+        let started = match launch() {
+            Err(error) if error.starts_with("untrusted:") => {
+                // Leaving the question unanswered does not change the next
+                // start. Only an explicit answer lets the same request run.
+                assert_eq!(launch().err().as_deref(), Some(error.as_str()));
+                self.core
+                    .integrated_trust(agent, &self.folder, None, config_dir)?;
+                launch()?
+            }
+            result => result?,
+        };
         self.starts += 1;
         Ok((started, self.recorded(self.starts)))
     }

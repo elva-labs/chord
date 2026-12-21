@@ -1850,6 +1850,11 @@ export async function installFakeCore(
             unsaidForks.set(started.id, { project: options.project, id, ...forked, at: options.forked?.at ?? Date.now() });
           return started;
         },
+        integratedTrustStatus: async ({ cwd, project }: Parameters<FakeIntegrated["trust"]>[0]) => {
+          const resolved = cwd ?? project;
+          const foreign = integrated().everyStart.has(resolved) ? ["foreign"] : null;
+          return { resolved, foreign, trusted: !foreign && !integrated().untrusted.has(resolved) };
+        },
         integratedTrust: async (options: Parameters<FakeIntegrated["trust"]>[0]) =>
           integrated().trust(options),
         signIn: (options: Parameters<FakeIntegrated["signIn"]>[0]) => integrated().signIn(options),
@@ -2028,9 +2033,12 @@ export async function installFakeCore(
           handler: Parameters<FakeIntegrated["subscribe"]>[0],
         ) => integrated().subscribe(handler),
         spawn: async (
-          spawnOptions: { agent?: string; project?: string; session?: string; token?: string; bringBack?: boolean },
+          spawnOptions: { delegated?: boolean; cwd?: string; agent?: string; project?: string; session?: string; token?: string; bringBack?: boolean },
           onOutput: (bytes: Uint8Array) => void,
         ) => {
+          const folder = spawnOptions.cwd ?? spawnOptions.project;
+          if (spawnOptions.delegated && folder && integrated().untrusted.has(folder))
+            throw new Error(`untrusted: ${folder} has not been trusted yet`);
           // A Claude Code conversation held where it went back is refused a
           // terminal unless the user agreed, as the core refuses it.
           if (spawnOptions.agent === "claude-code" && spawnOptions.session !== undefined)

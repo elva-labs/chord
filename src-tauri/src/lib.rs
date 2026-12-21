@@ -352,6 +352,7 @@ async fn pty_spawn(
     compact_at: Option<u64>,
     cache_ttl: Option<String>,
     bring_back: Option<bool>,
+    delegated: Option<bool>,
     starter: Option<String>,
     made_worktree: Option<bool>,
     plugin_start: Option<String>,
@@ -393,6 +394,7 @@ async fn pty_spawn(
                 compact_at,
                 cache_ttl.as_deref(),
                 bring_back.unwrap_or(false),
+                delegated.unwrap_or(false),
                 starter.as_deref(),
                 made_worktree.unwrap_or(false),
                 plugin_start.as_deref(),
@@ -410,7 +412,7 @@ async fn pty_spawn(
             let connection = remotes.connection(&host)?;
             let spawned = connection.call(
                 "pty_spawn",
-                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "prompt": prompt, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "bringBack": bring_back.unwrap_or(false), "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "continues": continues, "name": name, "harnessAgent": harness_agent, "agentSettings": agent_settings.unwrap_or_default(), "cols": cols, "rows": rows, "about": remote::about_outward(about, &rest) }),
+                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "prompt": prompt, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "bringBack": bring_back.unwrap_or(false), "delegated": delegated.unwrap_or(false), "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "continues": continues, "name": name, "harnessAgent": harness_agent, "agentSettings": agent_settings.unwrap_or_default(), "cols": cols, "rows": rows, "about": remote::about_outward(about, &rest) }),
             )?;
             let id = spawned["ptyId"].as_str().ok_or("no pty id")?.to_string();
             connection.attach_terminal(
@@ -535,6 +537,42 @@ async fn integrated_start(
             let id = started["id"].as_str().ok_or("no session id")?;
             let id = with_host_id(&host, id);
             Ok(json!({ "id": id, "sessionId": started["sessionId"], "ledNone": started["ledNone"] }))
+        }
+    })
+    .await
+}
+
+/// Reads the folder trust record on the machine that would start the session.
+#[tauri::command]
+async fn integrated_trust_status(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    agent: String,
+    project: String,
+    cwd: Option<String>,
+    config_dir: Option<String>,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    let remotes = Arc::clone(&remotes);
+    let cwd = cwd.map(|cwd| match route(&cwd) {
+        Route::Remote { rest, .. } => rest,
+        Route::Local(cwd) => cwd,
+    });
+    blocking(move || match route(&project) {
+        Route::Local(project) => core.integrated_trust_status(
+            &agent,
+            Path::new(cwd.as_deref().unwrap_or(&project)),
+            config_dir.as_deref(),
+        ),
+        Route::Remote { host, rest } => {
+            let mut status = remotes.connection(&host)?.call(
+                "integrated_trust_status",
+                json!({ "agent": agent, "project": rest, "cwd": cwd, "configDir": config_dir }),
+            )?;
+            if let Some(path) = status["resolved"].as_str() {
+                status["resolved"] = json!(with_host(&host, path));
+            }
+            Ok(status)
         }
     })
     .await
@@ -5398,6 +5436,7 @@ pub fn run() {
             pty_stop_process,
             integrated_start,
             integrated_trust,
+            integrated_trust_status,
             sign_in,
             sign_in_cancel,
             integrated_send,

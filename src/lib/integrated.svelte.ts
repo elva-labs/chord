@@ -180,6 +180,7 @@ import {
 } from "$lib/sessions.svelte";
 import { orchestratorPrompt, startsOnly } from "$lib/workflowInstructions";
 import { workflowNamed } from "$lib/workflows.svelte";
+import { launchWithTrust } from "$lib/delegatedStart";
 import type { AgentSetting, AgentValues, HarnessId } from "$lib/core";
 import { onAgentsSwitched, switches } from "$lib/switches.svelte";
 import { figureChanged, heardRanWith, type RanWith } from "$lib/compactAt.svelte";
@@ -1180,7 +1181,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
   link.announced = null;
   link.answered = false;
   link.refused = false;
-  const started = await core().integratedStart({
+  const started = await launchWithTrust(key, {
     agent: starting.agent,
     project: starting.project,
     cwd: starting.startIn ?? undefined,
@@ -1206,7 +1207,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     ...(Object.keys(agentSettings).length === 0 ? {} : { agentSettings }),
     ...(fork === null ? {} : { fork }),
     ...(forked === null ? {} : { forked }),
-  });
+  }, (options) => core().integratedStart(options));
   // Another device or computer started the session again as this start was
   // on its way, and the row follows that run: this one is let go, so the
   // session never runs twice.

@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
-  import { harnessName, installed } from "$lib/harness.svelte";
+  import { harnessDescriptor, harnessLabel, harnessName, installed } from "$lib/harness.svelte";
   import { agentByKey, allAgents, READS_ONLY_ABOUT } from "$lib/agents.svelte";
   import {
     accountWords,
@@ -67,7 +67,12 @@
   }
 
   let choices = $derived<AskChoice[]>(
-    ask.round !== null
+    ask.trust
+      ? [
+          { id: "trust", label: "Trust", testid: "conduct-trust", key: 1, primary: true, run: () => run("once") },
+          { id: "no", label: "Don't trust", testid: "conduct-no", key: 2, run: () => run("no") },
+        ]
+      : ask.round !== null
       ? [
           { id: "round-allow", label: "Allow one more", testid: "conduct-allow-round", key: 1, primary: true, run: () => run("once") },
           { id: "round-stop", label: "Stop here", testid: "conduct-no", key: 2, run: () => run("no") },
@@ -84,6 +89,7 @@
   /** What the pointed answer does. */
   let said = $derived.by(() => {
     const at = choices.find((each) => each.id === pointed)?.id ?? choices[0].id;
+    if (at === "trust") return "Starts the session. Settings in this folder can run hooks and MCP servers.";
     if (at === "round-allow") return "Starts this one round. A round after it is asked about again.";
     if (at === "round-stop") return `Refuses the start, and ${who} is told to ask you how to go on.`;
     if (at === "once") return "Starts this one session. The next one is asked about again.";
@@ -150,12 +156,23 @@
   data-testid={testid}
 >
   {#snippet what()}
-    {#if ask.round !== null}<b><Plain text={who} /></b> wants another round of <Plain
+    {#if ask.trust}<b><Plain text={who} /></b> wants to start a session{#if ask.project !== ask.trust.folder} in <Plain text={ask.project} />{/if}
+    {:else if ask.round !== null}<b><Plain text={who} /></b> wants another round of <Plain
         text={ask.round.step}
       />{:else}<b><Plain text={who} /></b> wants to start a session{/if}
   {/snippet}
   {#snippet fact()}
-    {#if ask.round !== null}{#if saysWhere || ask.worktree || ask.named !== null}{@render where()}{" "}{/if}<span
+    {#if ask.trust}
+      {@const trust = ask.trust}
+      {@const scope = harnessDescriptor(trust.agent)?.trustScope}
+      Trust <Plain text={trust.folder} /> in <Plain text={harnessLabel(trust.agent)} />{#if trust.account !== null} under <Plain text={trust.account} />{/if}?
+      {#if trust.resolved !== trust.folder}This resolves to <Plain text={trust.resolved} />.{/if}
+      {#if trust.foreign !== null}
+        Every chat reads these files Chord did not write. <Plain text={trust.foreign.join(", ")} />. This lets only this start through.
+      {:else if scope}
+        <Plain text={scope} />
+      {/if}
+    {:else if ask.round !== null}{#if saysWhere || ask.worktree || ask.named !== null}{@render where()}{" "}{/if}<span
         data-testid="conduct-round"><Plain text={roundQuestion(ask.round)} /></span
       >{:else if ask.outside !== null}<!-- A call that names no session: the
            workbench cannot tell which session makes it, so each start it asks
@@ -164,7 +181,7 @@
         Chord, or a session that left its name out. Each new session it asks for is put to you.</span
       >{:else}{@render where()}{/if}
   {/snippet}
-  {#if ask.round === null && ask.outside !== null}
+  {#if !ask.trust && ask.round === null && ask.outside !== null}
     {#if saysWhere || ask.worktree || ask.named !== null}<p class="where">{@render where()}</p>{/if}
   {/if}
   {#if pick !== null}

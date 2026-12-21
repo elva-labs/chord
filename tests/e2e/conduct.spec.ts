@@ -170,6 +170,44 @@ test.describe("the conductor", () => {
     await expect.poll(written).toBe(before + "y");
   });
 
+  test("Don't trust stops the start and tells the caller through wait", async ({ page }) => {
+    await page.evaluate((folder) => {
+      (window as unknown as { __integrated: { untrusted: Set<string> } }).__integrated.untrusted.add(folder);
+    }, OTHER);
+    await push(page, { id: "refused", tool: "start", arguments: { project: OTHER, prompt: "Check it" }, session: "session-1" });
+    await page.getByTestId("conduct-once").click();
+    const card = page.getByTestId("conduct-ask");
+    await expect(card).toContainText("Trust ");
+    expect((await card.innerText()).split(OTHER)).toHaveLength(2);
+    await expect(page.getByTestId("session-trust")).toHaveText("Asks to trust a folder");
+    await card.getByTestId("conduct-no").click();
+    await expect(card).toHaveCount(0);
+    await expect(page.getByTestId("started-session")).toHaveCount(0);
+    await push(page, { id: "refusal", tool: "wait", session: "session-1" });
+    await expect.poll(async () => (await answerTo(page, "refusal"))?.content).toContain("Don't trust");
+  });
+
+  test("asks for folder trust separately from start permission", async ({ page }) => {
+    await page.evaluate((folder) => {
+      (window as unknown as { __integrated: { untrusted: Set<string> } }).__integrated.untrusted.add(folder);
+    }, OTHER);
+    await push(page, { id: "trust", tool: "start", arguments: { project: OTHER, prompt: "Fix it" }, session: "session-1" });
+    await page.getByTestId("conduct-once").click();
+    const card = page.getByTestId("conduct-ask");
+    await expect(card).toContainText(OTHER);
+    await expect(card).toContainText("Claude Code");
+    await expect(card).toContainText("This includes folders inside it.");
+    await expect(card.getByTestId("conduct-no")).toContainText("Don't trust");
+    await expect(page.getByTestId("session-trust")).toBeVisible();
+    await expect(page.getByTestId("started-session").getByTestId("started-trust")).toBeVisible();
+    await expect(card.getByTestId("conduct-trust")).toBeInViewport();
+    await card.getByTestId("conduct-trust").click();
+    await expect(card).toHaveCount(0);
+    await expect(page.getByTestId("session-trust")).toHaveCount(0);
+    await expect(page.getByTestId("started-trust")).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __spawns: unknown[] }).__spawns.length)).toBe(2);
+  });
+
   test("asks before starting a session, then starts it and answers with its id", async ({
     page,
   }) => {

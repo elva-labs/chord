@@ -59,6 +59,7 @@ integrated_start
 integrated_stop
 integrated_stop_command
 integrated_trust
+integrated_trust_status
 integrated_withdraw
 keep_media
 list_dirs

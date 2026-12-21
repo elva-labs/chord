@@ -21,6 +21,7 @@ import { parentsFrom, resumesWords } from "$lib/autoResume.svelte";
 import { core, type Worktree } from "$lib/core";
 import {
   allowedProjects,
+  trustPending,
   oneLine,
   placeTextOf,
   startedFor,
@@ -41,7 +42,7 @@ import { secretWaits } from "$lib/secrets.svelte";
     or a secret, which only the user can give. Everything else it waits on
     is its orchestrator's to hear, so its row speaks up for nothing else. */
 export function isAsking(session: Session): boolean {
-  return isLive(session) && (session.needs === "permission" || secretWaits(session.token));
+  return trustPending(session.key) || isLive(session) && (session.needs === "permission" || secretWaits(session.token));
 }
 
 /** The rows by token, the live one taking a token a row that has
@@ -376,6 +377,7 @@ export function madeTrees(session: Session | null): boolean {
     session no longer runs, the accent while it waits on you, breathing
     while it works. */
 export function startedDot(session: Session): "none" | "waiting" | "busy" | "ok" {
+  if (trustPending(session.key)) return "waiting";
   if (!isLive(session)) return "none";
   if (isAsking(session)) return "waiting";
   return conducting(session) ? "busy" : "ok";
@@ -383,6 +385,7 @@ export function startedDot(session: Session): "none" | "waiting" | "busy" | "ok"
 
 /** What a started session is doing, in the words its rows elsewhere use. */
 export function startedState(session: Session): string {
+  if (trustPending(session.key)) return "waiting for you to trust a folder";
   return isAsking(session) ? "asking" : stateWord(session);
 }
 

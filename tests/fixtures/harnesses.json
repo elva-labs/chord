@@ -6,6 +6,7 @@
     "binary": "claude",
     "dirVar": "CLAUDE_CONFIG_DIR",
     "defaultDir": ".claude",
+    "trustScope": "This includes folders inside it.",
     "signIn": {
       "terminal": "claude auth login",
       "browser": [
@@ -181,6 +182,7 @@
     "binary": "codex",
     "dirVar": "CODEX_HOME",
     "defaultDir": ".codex",
+    "trustScope": "Trust in a repository root also applies to its folders and linked worktrees without their own record.",
     "signIn": {
       "terminal": "codex login",
       "browser": [
@@ -323,6 +325,7 @@
     "binary": "agy",
     "dirVar": "",
     "defaultDir": ".gemini",
+    "trustScope": "Trust in a project also applies to its worktrees.",
     "signIn": {
       "terminal": "agy",
       "browser": [],
