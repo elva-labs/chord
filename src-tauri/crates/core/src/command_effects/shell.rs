@@ -487,14 +487,8 @@ impl Scan<'_> {
         }
         if let Some(bin) = self.project_bin(s, name) {
             self.path(s, Execute, bin);
-            if matches!(
-                name.rsplit('/').next(),
-                Some("svelte-kit" | "vitest" | "eslint" | "prettier" | "tsc")
-            ) {
-                self.local_tool(s, tail);
-                return;
-            }
-            self.opaque("package executable shadows command");
+            self.local_tool(s, tail);
+            return;
         }
         if self.host.identities.get(name).is_none_or(String::is_empty) {
             self.unknown("unverified program");
@@ -640,8 +634,9 @@ impl Scan<'_> {
         for arg in args {
             match arg.as_str() {
                 "--fix" | "--write" => write = true,
-                "--check" | "--noEmit" | "--run" | "--watch=false" | "--pretty" | "--no-color"
-                | "--coverage" | "--" => {}
+                "--tsconfig" | "--config" | "--project" | "--workspace" | "--no-emit"
+                | "--check" | "--noEmit" | "--run" | "--watch=false" | "--pretty"
+                | "--no-color" | "--coverage" | "--" => {}
                 _ if arg.starts_with('-') => self.unknown(arg),
                 _ if arg.contains("://") => self.effect(Network),
                 _ => {

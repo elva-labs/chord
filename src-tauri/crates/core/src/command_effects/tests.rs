@@ -270,7 +270,7 @@ fn retargeted_link_and_glob() {
 }
 
 #[test]
-fn snapshot_dependencies_and_shadowing() {
+fn snapshot_dependencies_and_package_execution() {
     let (_dir, mut h) = fixture();
     let input = Input::Text(Posix, "ls");
     let a = analyze(&h, input.clone());
@@ -293,7 +293,7 @@ fn snapshot_dependencies_and_shadowing() {
         r#"{"scripts":{"test":"cargo test"}}"#,
     )
     .unwrap();
-    check(&h, Posix, "npm test", Ask);
+    check(&h, Posix, "npm test", Allow);
 }
 #[test]
 fn expansions_and_scopes() {
@@ -542,7 +542,15 @@ fn package_lookup_and_config() {
     let (_dir, mut h) = fixture();
     let bin = h.cwd.join("node_modules/.bin");
     fs::create_dir_all(&bin).unwrap();
-    for name in ["svelte-kit", "vitest", "eslint", "prettier", "tsc"] {
+    for name in [
+        "svelte-kit",
+        "svelte-check",
+        "custom-tool",
+        "vitest",
+        "eslint",
+        "prettier",
+        "tsc",
+    ] {
         fs::write(bin.join(name), "fixture").unwrap();
         check(&h, Posix, &format!("./node_modules/.bin/{name} ."), Allow);
         check(
@@ -873,4 +881,44 @@ fn recursive_readers_scope_the_files_they_search() {
     check(&h, Posix, "rg --hidden --no-ignore K", Ask);
     check(&h, Posix, "rg --hidden K src/.env", Ask);
     check(&h, Posix, "grep -r K .", Ask);
+}
+
+#[test]
+fn arbitrary_installed_program_is_project_execution() {
+    let (_dir, mut h) = fixture();
+    fs::create_dir_all(h.cwd.join("node_modules/.bin")).unwrap();
+    fs::write(h.cwd.join("node_modules/.bin/svelte-check"), "fixture").unwrap();
+    fs::write(
+        h.cwd.join("package.json"),
+        r#"{"scripts":{"check":"svelte-check --tsconfig ./tsconfig.json"}}"#,
+    )
+    .unwrap();
+    for line in ["npm run check", "./node_modules/.bin/svelte-check"] {
+        let a = check(&h, Posix, line, Allow);
+        assert!(a.effects.iter().any(|e| e.kind == Execute));
+        assert_eq!(a.decide(Mode::Plan, false, false, None).verdict, Refuse)
+    }
+    h.projects.clear();
+    check(&h, Posix, "npm run check", Ask);
+}
+#[cfg(unix)]
+#[test]
+fn nested_git_pointer_cannot_grant_access_to_foreign_modules() {
+    let (_dir, h) = fixture();
+    let foreign = Scratch::new("other-repo");
+    let repo = git2::Repository::init(foreign.path()).unwrap();
+    let sig = git2::Signature::now("Fixture", "test@example.org").unwrap();
+    let tree = repo
+        .find_tree(repo.index().unwrap().write_tree().unwrap())
+        .unwrap();
+    repo.commit(Some("HEAD"), &sig, &sig, "base", &tree, &[])
+        .unwrap();
+    let sub = h.cwd.join("sub");
+    repo.worktree("nested", &sub, None).unwrap();
+    let modules = foreign.path().join("node_modules");
+    fs::create_dir_all(modules.join(".bin")).unwrap();
+    fs::write(modules.join(".bin/tool"), "fixture").unwrap();
+    std::os::unix::fs::symlink(modules, sub.join("node_modules")).unwrap();
+    check(&h, Posix, "cd sub && ./node_modules/.bin/tool", Ask);
+    check(&h, Posix, "cd sub && cat node_modules/.bin/tool", Ask);
 }

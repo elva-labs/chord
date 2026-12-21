@@ -370,8 +370,13 @@ impl Scan<'_> {
                 if !matches!(k, Read | Execute) || !p.iter().any(|part| part == "node_modules") {
                     return None;
                 }
-                let owner = self.roots.iter().position(|r| s.cwd.starts_with(r))?;
-                let main = crate::git::main_worktree(&s.cwd)?;
+                let (owner, root) = self
+                    .roots
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| s.cwd.starts_with(r))
+                    .max_by_key(|(_, r)| r.components().count())?;
+                let main = crate::git::main_worktree(root)?;
                 p.starts_with(main.join("node_modules")).then_some(owner)
             });
         if matches!(k, Delete | MoveFrom | MoveTo)
