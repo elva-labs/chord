@@ -119,6 +119,29 @@ fn a_jump_before_anyone_attached_resets_once_they_do() {
 }
 
 #[test]
+fn notification_support_belongs_to_one_opening() {
+    let (connection, events) = connection();
+    for supported in [true, false] {
+        let (carried, mut far) = stream("");
+        connection.reopen_carried(carried);
+        assert!(!connection.accepts_notification_reports());
+        let reply = if supported {
+            json!({"can":["notifications"]})
+        } else {
+            json!({})
+        };
+        let (answer, _) = meanwhile(
+            || connection.hello(json!({}), PATIENCE),
+            || far.answers(reply),
+        );
+        answer.unwrap();
+        assert_eq!(connection.accepts_notification_reports(), supported);
+        far.goes();
+        assert_eq!(next(&events).0, CLOSED);
+    }
+}
+
+#[test]
 fn a_hello_answer_sets_where_the_next_resumes_from() {
     let mut place = Place::default();
     assert_eq!(place.resume(), None);

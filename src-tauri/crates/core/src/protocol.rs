@@ -821,6 +821,8 @@ struct SeenParams {
 }
 #[derive(Deserialize)]
 struct OpenParams {
+    #[serde(default)]
+    snapshot: bool,
     token: String,
     open: bool,
 }
@@ -1494,8 +1496,7 @@ fn run(
         }
         "sessions_held_open" => {
             let p: OpenParams = parse(params)?;
-            core.sessions_held_open(&p.token, p.open)?;
-            Ok(Value::Null)
+            core.sessions_held_open(&p.token, p.open, p.snapshot)
         }
         "sessions_held_read" => {
             let p: ReadParams = parse(params)?;

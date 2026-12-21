@@ -496,21 +496,35 @@ impl Served {
         std::thread::spawn(move || served.keep_telling_sessions_held());
     }
 
-    /// Tells the clients of the sessions this machine holds whenever they
-    /// change, looking while any client is connected and something runs,
-    /// ran at the last look, or the session store or settings were
-    /// written.
+    /// Follows the inventory for notifications even without a client.
+    /// A disconnected check must leave changes due for the next client.
     fn keep_telling_sessions_held(&self) {
         let every = Duration::from_millis(crate::sessions_held::CHECK_EVERY_MS);
-        let mut recheck = crate::sessions_held::Recheck::default();
+        let mut clients = crate::sessions_held::Recheck::default();
+        let mut alone = crate::sessions_held::Recheck::default();
         while !self.ended_within(every) {
-            if self.hub.empty_since().is_some() {
-                continue;
-            }
-            let runs = !self.core.integrated_standings().is_empty()
-                || !self.core.pty_standings().is_empty();
-            if recheck.due(runs, self.core.sessions_held_store_stamp()) {
+            self.check_sessions_held(&mut clients, &mut alone);
+        }
+    }
+
+    pub(crate) fn check_sessions_held(
+        &self,
+        clients: &mut crate::sessions_held::Recheck,
+        alone: &mut crate::sessions_held::Recheck,
+    ) {
+        let connected = self.hub.empty_since().is_none();
+        if !connected && !self.core.notifications_enabled() {
+            *alone = Default::default();
+            return;
+        }
+        let runs =
+            !self.core.integrated_standings().is_empty() || !self.core.pty_standings().is_empty();
+        let recheck = if connected { clients } else { alone };
+        if recheck.due(runs, self.core.sessions_held_store_stamp()) {
+            if connected {
                 self.core.tell_sessions_held();
+            } else {
+                self.core.sessions_held();
             }
         }
     }

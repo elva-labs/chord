@@ -3925,14 +3925,22 @@ async fn sessions_held_open(
     token: String,
     open: bool,
 ) -> Result<Value, String> {
-    let params = json!({"token":token,"open":open});
+    let params = json!({"token":token,"open":open,"snapshot":true});
     routed(
         Arc::clone(&core),
         Arc::clone(&remotes),
         route(&project),
         "sessions_held_open",
         move |_| params,
-        move |core, _| core.sessions_held_open(&token, open),
+        // On the hosting computer recent input already holds the
+        // event back. Only another device needs a grace period.
+        move |core, _| {
+            if open {
+                core.sessions_held_unseen(&token)
+            } else {
+                Ok(Value::Null)
+            }
+        },
     )
     .await
 }
@@ -5063,13 +5071,42 @@ fn move_failed(
 }
 
 #[tauri::command]
-async fn needs_notification_input() -> Result<bool, String> {
-    blocking(|| Ok(Core::needs_notification_input())).await
+async fn notification_present(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+) -> Result<Option<bool>, String> {
+    // Checking a view must never open a connection. A later hello can
+    // change the answer, even for the same project.
+    if !core.notifications_enabled() {
+        return Ok(None);
+    }
+    if let Route::Remote { host, .. } = route(&project) {
+        if !remotes
+            .live_connection(&host)
+            .is_some_and(|c| c.accepts_notification_reports())
+        {
+            return Ok(None);
+        }
+    }
+    let core = Arc::clone(&core);
+    blocking(move || Ok(Some(core.notification_present()))).await
 }
 
 #[tauri::command]
-fn notification_input(core: State<'_, Arc<Core>>) {
-    core.notification_input();
+async fn needs_notification_input(core: State<'_, Arc<Core>>) -> Result<bool, String> {
+    let core = Arc::clone(&core);
+    blocking(move || Ok(core.needs_notification_input())).await
+}
+
+#[tauri::command]
+async fn notification_input(core: State<'_, Arc<Core>>) -> Result<(), String> {
+    let core = Arc::clone(&core);
+    blocking(move || {
+        core.notification_input();
+        Ok(())
+    })
+    .await
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -5346,6 +5383,7 @@ pub fn run() {
             integrated_rewind_undo,
             integrated_held,
             integrated_stop,
+            notification_present,
             needs_notification_input,
             notification_input,
             settings_get,

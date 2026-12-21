@@ -350,17 +350,92 @@ impl crate::Core {
         };
         host.quiet.lock().unwrap().idle = Some(Arc::new(desktop_idle));
         here.watch_notifications(host);
-        host.worker(client, Path::new(""));
+        host.worker(client, Path::new(""), None);
     }
     #[cfg(not(target_env = "musl"))]
-    pub fn needs_notification_input() -> bool {
-        desktop_idle() == u64::MAX
+    pub fn notification_present(&self) -> bool {
+        self.integrated
+            .notifications
+            .as_ref()
+            .is_some_and(|host| host.recent_input(desktop_idle()) && unlocked())
     }
+
+    #[cfg(not(target_env = "musl"))]
+    pub fn needs_notification_input(&self) -> bool {
+        self.integrated
+            .notifications
+            .as_ref()
+            .is_some_and(|host| host.needs_window_input(cfg!(target_os = "linux"), desktop_idle))
+    }
+
     pub fn notification_input(&self) {
         if let Some(host) = &self.integrated.notifications {
-            host.input.store(host.now(), Ordering::Relaxed)
+            host.record_input(self.home().filter(|_| cfg!(target_os = "linux")));
         }
     }
+}
+
+impl Host {
+    #[cfg(not(target_env = "musl"))]
+    fn needs_window_input(&self, share_with_daemon: bool, idle: impl FnOnce() -> u64) -> bool {
+        // The desktop cannot infer the daemon's idle API from its own.
+        self.enabled() && (share_with_daemon || idle() == u64::MAX)
+    }
+
+    fn record_input(&self, shared_home: Option<&Path>) {
+        // A report can already be in flight when the account changes.
+        if !self.enabled() {
+            return;
+        }
+        let at = self.now();
+        self.input.store(at, Ordering::Relaxed);
+        #[cfg(any(target_os = "linux", all(test, unix)))]
+        if let Some(home) = shared_home {
+            let _ = mark_input(home, at);
+        }
+        #[cfg(not(any(target_os = "linux", all(test, unix))))]
+        let _ = shared_home;
+    }
+}
+
+// The desktop and the local service can have different display environments.
+// Only the time of the last input is shared, as the mtime of an empty file
+// in the user's private run directory. It never crosses a host connection.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn input_marker(home: &Path) -> Option<std::path::PathBuf> {
+    Some(
+        crate::daemon::Place::of(home)
+            .ok()?
+            .run
+            .join("window-input"),
+    )
+}
+
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn mark_input(home: &Path, at: u64) -> Option<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let marker = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(input_marker(home)?)
+        .ok()?;
+    marker
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_millis(at))
+        .ok()
+}
+
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn window_idle(marker: &Path, now: u64) -> u64 {
+    std::fs::symlink_metadata(marker)
+        .ok()
+        .filter(|m| m.is_file())
+        .and_then(|m| m.modified().ok())
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|at| now.checked_sub(at.as_millis() as u64))
+        .unwrap_or(u64::MAX)
 }
 
 fn park(delay: Option<Duration>) {
@@ -423,11 +498,40 @@ impl Host {
             .min()
     }
 
-    pub(crate) fn worker(self: &Arc<Self>, client: Client, home: &Path) {
+    #[cfg(any(target_os = "linux", all(test, unix)))]
+    fn watch_window(self: &Arc<Self>, quiet: &mut Quiet, marker: std::path::PathBuf) {
+        let native = quiet.idle.take();
+        let host = Arc::downgrade(self);
+        quiet.idle = Some(Arc::new(move || {
+            let idle = native.as_ref().map_or(u64::MAX, |read| read());
+            if idle != u64::MAX {
+                return idle;
+            }
+            host.upgrade()
+                .map_or(u64::MAX, |host| window_idle(&marker, host.now()))
+        }));
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn daemon_worker(self: &Arc<Self>, client: Client, home: &Path) {
+        self.worker(client, home, has_display().then_some(desktop_idle));
+    }
+
+    fn worker(self: &Arc<Self>, client: Client, home: &Path, display: Option<fn() -> u64>) {
         {
             let state = self.sync.lock().unwrap();
             if state.revision == 0 {
                 self.quiet.lock().unwrap().discovering = true;
+            }
+        }
+        if self.daemon {
+            let mut quiet = self.quiet.lock().unwrap();
+            if let Some(read) = display {
+                quiet.idle = Some(Arc::new(read));
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(marker) = input_marker(home) {
+                self.watch_window(&mut quiet, marker);
             }
         }
         self.watch_keys(&client);
@@ -587,6 +691,114 @@ impl Host {
             Err(_) => retry,
         })
     }
+}
+
+#[cfg(target_os = "macos")]
+fn has_display() -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGMainDisplayID() -> u32;
+    }
+    // SAFETY: this reads the current display identifier and takes no pointers.
+    unsafe { CGMainDisplayID() != 0 }
+}
+
+#[cfg(target_os = "macos")]
+fn unlocked() -> bool {
+    use std::ffi::{c_char, c_void};
+    type Ref = *const c_void;
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGSessionCopyCurrentDictionary() -> Ref;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringCreateWithCString(allocator: Ref, value: *const c_char, encoding: u32) -> Ref;
+        fn CFDictionaryGetValue(dictionary: Ref, key: Ref) -> Ref;
+        fn CFRelease(value: Ref);
+        static kCFBooleanTrue: Ref;
+    }
+    // SAFETY: the two owned objects live through the lookup and are
+    // released exactly once. The result is a borrowed CFBoolean singleton.
+    unsafe {
+        let session = CGSessionCopyCurrentDictionary();
+        if session.is_null() {
+            return false;
+        }
+        let key = CFStringCreateWithCString(
+            std::ptr::null(),
+            c"CGSSessionScreenIsLocked".as_ptr(),
+            0x08000100,
+        );
+        let unlocked = !key.is_null() && CFDictionaryGetValue(session, key) != kCFBooleanTrue;
+        if !key.is_null() {
+            CFRelease(key);
+        }
+        CFRelease(session);
+        unlocked
+    }
+}
+
+#[cfg(target_env = "musl")]
+fn has_display() -> bool {
+    false
+}
+
+#[cfg(target_env = "musl")]
+fn desktop_idle() -> u64 {
+    u64::MAX
+}
+
+#[cfg(target_os = "windows")]
+fn unlocked() -> bool {
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn OpenInputDesktop(flags: u32, inherit: i32, access: u32) -> *mut c_void;
+        fn CloseDesktop(desktop: *mut c_void) -> i32;
+    }
+    // SAFETY: query DESKTOP_SWITCHDESKTOP access to the input desktop.
+    // The secure lock desktop denies this access. No desktop is switched.
+    unsafe {
+        let handle = OpenInputDesktop(0, 0, 0x100);
+        if handle.is_null() {
+            return false;
+        }
+        CloseDesktop(handle);
+        true
+    }
+}
+
+#[cfg(all(target_os = "linux", not(target_env = "musl")))]
+fn has_display() -> bool {
+    ["DISPLAY", "WAYLAND_DISPLAY"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
+}
+
+#[cfg(all(target_os = "linux", not(target_env = "musl")))]
+fn unlocked() -> bool {
+    // The window can retain focus behind a compositor's lock screen.
+    zbus::block_on(async {
+        let bus = zbus::Connection::session().await.ok()?;
+        for (service, path) in [
+            (
+                "org.freedesktop.ScreenSaver",
+                "/org/freedesktop/ScreenSaver",
+            ),
+            ("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver"),
+        ] {
+            let Ok(proxy) = zbus::Proxy::new(&bus, service, path, service).await else {
+                continue;
+            };
+            let active: zbus::Result<bool> = proxy.call("GetActive", &()).await;
+            if let Ok(locked) = active {
+                return Some(!locked);
+            }
+        }
+        None
+    })
+    .unwrap_or(false)
 }
 
 #[cfg(target_os = "macos")]
@@ -965,6 +1177,119 @@ mod loop_tests {
             .path()
             .ends_with(&format!("/{}/resolve", replacement.id)));
         assert_eq!(count(&run.host), 0);
+    }
+
+    #[test]
+    fn worker_uses_the_display_only_for_a_daemon_with_a_screen() {
+        for (daemon, display, expected) in [
+            (true, true, 42),
+            (true, false, u64::MAX),
+            (false, true, u64::MAX),
+        ] {
+            let world = World::new();
+            let host = Host::new(world.home.path(), daemon).unwrap();
+            host.worker(
+                world.client.clone(),
+                world.home.path(),
+                display.then_some(|| 42),
+            );
+            let idle = host.quiet.lock().unwrap().idle.clone();
+            assert_eq!(idle.map_or(u64::MAX, |read| read()), expected);
+        }
+    }
+
+    #[cfg(all(unix, not(target_env = "musl")))]
+    #[test]
+    fn desktop_with_native_idle_supplies_input_to_a_daemon_without_it() {
+        let mut run = Loop::new(true);
+        run.ready();
+        let home = run.world.home.path();
+        let marker = input_marker(home).unwrap();
+        let mut desktop = Host::new(home, false).unwrap();
+        let clock = run.clock.clone();
+        Arc::get_mut(&mut desktop).unwrap().clock = Box::new(move || clock.load(Ordering::Relaxed));
+        assert!(!desktop.needs_window_input(true, || 42));
+        desktop.record_input(Some(home));
+        assert!(!marker.exists());
+
+        configure(&desktop);
+        assert!(!desktop.needs_window_input(false, || 42));
+        assert!(desktop.needs_window_input(true, || 42));
+        desktop.record_input(Some(home));
+        let host = &run.host;
+        host.watch_window(&mut host.quiet.lock().unwrap(), marker);
+        host.wait(ask("quiet")).unwrap();
+        host.flush().unwrap();
+        assert_eq!(count(host), 0);
+        run.advance(180);
+        host.wait(ask("away")).unwrap();
+        host.flush().unwrap();
+        assert_eq!(count(host), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_local_window_with_recent_input_substitutes_for_an_unknown_idle_time() {
+        let mut run = Loop::new(true);
+        run.ready();
+        let marker = input_marker(run.world.home.path()).unwrap();
+        let host = &run.host;
+        {
+            let mut quiet = host.quiet.lock().unwrap();
+            quiet.idle = Some(Arc::new(|| u64::MAX));
+            host.watch_window(&mut quiet, marker);
+        }
+        let other = crate::scratch::Scratch::new("other-input");
+        let at = run.clock.load(Ordering::Relaxed);
+        mark_input(&other, at).unwrap();
+        host.wait(ask("absent")).unwrap();
+        host.flush().unwrap();
+        assert_eq!(count(host), 1);
+        mark_input(run.world.home.path(), at).unwrap();
+        run.advance(179);
+        host.wait(ask("quiet")).unwrap();
+        host.flush().unwrap();
+        assert_eq!(count(host), 1);
+        run.advance(1);
+        host.wait(ask("expired")).unwrap();
+        host.flush().unwrap();
+        assert_eq!(count(host), 2);
+    }
+
+    #[test]
+    fn two_desktops_then_no_windows_on_a_headless_host() {
+        let mut run = Loop::new(true);
+        run.ready();
+        let host = run.host.clone();
+        for client in ["a", "b"] {
+            host.report_open("token", client.into(), true).unwrap();
+        }
+        host.wait(ask("first")).unwrap();
+        host.report_open("token", "a".into(), false).unwrap();
+        run.advance(4);
+        host.flush().unwrap();
+        assert_eq!(count(&host), 0);
+        host.seen("token", None, &["first".into()]).unwrap();
+        host.report_open("token", "b".into(), false).unwrap();
+        assert_eq!(count(&host), 0);
+        host.wait(ask("alone")).unwrap();
+        assert_eq!(count(&host), 1);
+        run.world.fake.fail();
+        run.step();
+        let sent = run.world.fake.last();
+        assert!(sent.path().ends_with("/notifications"));
+        let event: CreateNotification = serde_json::from_value(sent.json()).unwrap();
+        assert_eq!(event.sealed.as_slice().len(), NOTIFICATION_ENVELOPE_BYTES);
+        host.seen("token", None, &["alone".into()]).unwrap();
+        run.world.fake.empty(204);
+        run.step();
+        assert!(run
+            .world
+            .fake
+            .last()
+            .path()
+            .ends_with(&format!("/{}/resolve", event.id)));
+        assert_eq!(count(&host), 0);
     }
 
     #[test]

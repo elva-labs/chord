@@ -304,12 +304,18 @@ A device can mark a held session unread with `sessions_held_unread`, naming its 
 
 A host that lists `notifications` in the `can` of its hello accepts two
 reports. Both name a session by its token and go to the machine that runs
-it. A client reports only while it shows the conversation in front, is
+it. A desktop checks the connected host's capability and reports only
+when the account service offers notifications and a phone has them on.
+A client reports only while it shows the conversation in front, is
 unlocked and has had input in the last three minutes.
 
 * `sessions_held_open` carries `token` and `open`. Each client reports true
   when it starts showing the conversation and every ten seconds while it
   does, then false when it stops. An open report expires after 30 seconds.
+  With `snapshot: true`, an open can return the unseen ended `turn` and
+  `requests` as pairs of session token and request id. This lets a desktop
+  match the card on screen to the session that asked, including a terminal
+  whose request id only the host knows. An older host can answer null.
 * `sessions_held_seen` carries `token`, optionally `turn` and a list of
   `requests`. The turn is the host's `eventTurn` in milliseconds. It covers
   that turn and earlier ones. Each request id covers only that request in

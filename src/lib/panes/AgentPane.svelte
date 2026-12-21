@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { followPresence, shownRequest } from "$lib/presence.svelte";
+  import { attention } from "$lib/attention.svelte";
+
   import { quickChats, floatChat } from "$lib/quickChats.svelte";
   import OffWord from "$lib/components/OffWord.svelte";
   import { offFor, offTurns, offWord } from "$lib/reconnect.svelte";
@@ -28,6 +31,7 @@
   import { agentVisible, layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
   import {
     activeSession,
+    byKey,
     rowName,
     launch,
     belled,
@@ -152,6 +156,18 @@
       takes its place once it has. */
   const leaving = (session: Session) =>
     session.kind === "terminal" && session.status === "running" && reopeningRow(session.key);
+
+  followPresence(() => {
+    if (!attention.focused) return null;
+    const quick = quickChats.open ? quickChats.key : null;
+    const row = quick !== null ? byKey(quick) : current;
+    if (!row || row.status === "dormant" || leaving(row) || heldAway(row.token)) return null;
+    if (!quick && (!agentVisible() || away || subThread || blocked)) return null;
+    const request = row.kind === "terminal"
+      ? row.needs === "permission" ? { token: row.token, id: null } : null
+      : shownRequest.get(row.key) ?? null;
+    return { project: row.project, token: row.token, finished: !row.working, request };
+  });
 
   /** Whether the session on screen is a chat, whose header is its mark and
       its name, whatever way it runs. */

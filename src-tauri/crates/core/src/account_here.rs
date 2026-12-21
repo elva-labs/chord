@@ -425,6 +425,9 @@ pub struct Overview {
     /// Whether the machine is in an account, whether or not its sign-in
     /// still holds.
     pub signed_in: bool,
+    /// A phone wants notifications and the service offers them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub notifications_enabled: bool,
     /// A sign-in waits for the browser.
     pub signing_in: bool,
     pub login: Option<String>,
@@ -507,6 +510,7 @@ impl Overview {
             no_keychain: false,
             unreadable: false,
             signed_in: false,
+            notifications_enabled: false,
             signing_in,
             login: None,
             name: None,
@@ -2031,7 +2035,14 @@ impl Inner {
         self.look_at_pairs();
         self.look_at_phone();
         self.notify_sync();
-        if !changed {
+        // Capability discovery runs independently of the sync runner.
+        if !changed
+            && self
+                .slot()
+                .emitted
+                .as_ref()
+                .is_none_or(|last| last.notifications_enabled == self.notifications_enabled())
+        {
             return;
         }
         let overview = self.overview();
@@ -2191,6 +2202,7 @@ impl Inner {
             no_keychain,
             unreadable,
             signed_in: true,
+            notifications_enabled: self.notifications_enabled(),
             signing_in,
             login: seen.profile.login.clone(),
             name: seen.profile.name.clone(),
@@ -2474,6 +2486,13 @@ impl AccountHere {
 }
 
 impl Inner {
+    fn notifications_enabled(&self) -> bool {
+        self.notifications
+            .get()
+            .and_then(|host| host.upgrade())
+            .is_some_and(|host| host.enabled())
+    }
+
     fn notify_sync(&self) {
         let Some(host) = self.notifications.get().and_then(|weak| weak.upgrade()) else {
             return;

@@ -273,6 +273,27 @@ fn shared_seen_uses_host_turns_and_exact_requests_legacy_reads_end_nothing() {
     });
     host.wait(ask("one")).unwrap();
     host.wait(ask("two")).unwrap();
+    let report = |client: &str, open: bool, snapshot: bool| {
+        crate::protocol::dispatch_by(
+            &core,
+            "sessions_held_open",
+            json!({"token":"token","open":open,"snapshot":snapshot}),
+            Some(crate::caller::By {
+                client: client.into(),
+                ..Default::default()
+            }),
+            |_| Box::new(|_| true),
+        )
+        .unwrap()
+    };
+    assert!(report("a", true, false).is_null());
+    assert_eq!(
+        report("b", true, true),
+        json!({"turn":null,"requests":[["token","one"],["token","two"]]})
+    );
+    report("a", false, false);
+    assert_eq!(host.quiet.lock().unwrap().open.len(), 1);
+    report("b", false, false);
     dispatch(
         "sessions_held_seen",
         json!({"token":"token","turn":turn-1,"requests":["two"]}),
@@ -281,6 +302,10 @@ fn shared_seen_uses_host_turns_and_exact_requests_legacy_reads_end_nothing() {
     assert_eq!(row.seen_event_turn, Some(turn));
     assert_eq!(row.seen_turn, Some(42));
     assert_eq!(row.seen_requests, ["two"]);
+    assert_eq!(
+        core.sessions_held_unseen("token").unwrap(),
+        json!({"turn":null,"requests":[["token","one"]]})
+    );
     assert_eq!(count(host), 1);
     host.wait(finished()).unwrap();
     dispatch("sessions_held_seen", json!({"token":"token","turn":turn}));
@@ -566,6 +591,44 @@ fn sign_out_forgets_choices_and_cancels_the_grace_period() {
     host.relay_sync(None, None);
     assert!(host.account.lock().unwrap().is_none());
     assert!(host.quiet.lock().unwrap().pending.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn disconnected_daemon_reconciles_only_when_a_phone_is_enabled() {
+    use crate::{hub::Hub, served::Served, sessions_held::Recheck};
+    let home = Scratch::new("notification-inventory");
+    let hub = Hub::new(Default::default());
+    let core = Arc::new(crate::Core::with_store(
+        hub.clone(),
+        Some(home.to_path_buf()),
+        Default::default(),
+        true,
+    ));
+    let served = Served::new(core.clone(), hub, std::time::Duration::from_secs(60), None);
+    let host = core.integrated.notifications.as_ref().unwrap();
+    let mut clients = Recheck::default();
+    let mut alone = Recheck::default();
+    host.wait(ask("orphan")).unwrap();
+    served.check_sessions_held(&mut clients, &mut alone);
+    assert!(host.inventory.get().is_none());
+    configure(host);
+    let set = |on| {
+        let mut account = host.account.lock().unwrap();
+        Arc::get_mut(account.as_mut().unwrap()).unwrap().phones[0].on = on;
+    };
+    set(false);
+    served.check_sessions_held(&mut clients, &mut alone);
+    assert!(host.inventory.get().is_none());
+    set(true);
+    served.check_sessions_held(&mut clients, &mut alone);
+    assert!(host.inventory.get().is_some());
+    assert_eq!(host.unseen("token").unwrap()["requests"], json!([]));
+    assert_ne!(alone, Recheck::default());
+    assert_eq!(clients, Recheck::default());
+    set(false);
+    served.check_sessions_held(&mut clients, &mut alone);
+    assert_eq!(alone, Recheck::default());
 }
 
 #[test]

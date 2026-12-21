@@ -516,7 +516,7 @@ impl Connection {
             let opening = self.opening.load(Ordering::SeqCst);
             let goes = self.is_alive() && on.is_none_or(|on| on == opening);
             if matches!(method, "sessions_held_open" | "sessions_held_seen")
-                && !self.place.lock().expect("place lock").notifications
+                && !self.accepts_notification_reports()
             {
                 return Err("notification reports need a newer host".into());
             }
@@ -572,6 +572,11 @@ impl Connection {
     /// there.
     pub fn about(&self) -> Option<Value> {
         self.about.lock().expect("about lock").clone()
+    }
+
+    /// Whether this opening's hello advertised notification reports.
+    pub fn accepts_notification_reports(&self) -> bool {
+        self.place.lock().expect("place lock").notifications
     }
 
     /// Whether the far end keeps its sessions when the connection goes: it
