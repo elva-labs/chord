@@ -13,6 +13,9 @@ const OUTPUT_VARIABLES: &[&str] = &[
     "CI",
     "TERM",
     "TZ",
+];
+
+const LOCALE_VARIABLES: &[&str] = &[
     "LANG",
     "LC_ALL",
     "LC_COLLATE",
@@ -22,6 +25,19 @@ const OUTPUT_VARIABLES: &[&str] = &[
     "LC_NUMERIC",
     "LC_TIME",
 ];
+
+// POSIX shells can consume an ASCII escape as a multibyte trail byte.
+// Accept only unambiguous locale names with the same syntax boundaries.
+fn compatible_locale(value: &str) -> bool {
+    matches!(value, "C" | "POSIX")
+        || value.split_once('.').is_some_and(|(locale, charset)| {
+            !locale.is_empty()
+                && locale
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+                && (charset.eq_ignore_ascii_case("UTF-8") || charset.eq_ignore_ascii_case("utf8"))
+        })
+}
 
 fn assignment(word: &str) -> bool {
     word.split_once('=').is_some_and(|(key, _)| {
@@ -143,6 +159,15 @@ impl Scan<'_> {
         let original = self.source.clone();
         self.source = line.into();
         let sh = s.shell;
+        if sh == Posix
+            && !line.is_ascii()
+            && ["LC_ALL", "LC_CTYPE", "LANG"]
+                .iter()
+                .find_map(|key| s.env.get(*key).filter(|v| !v.is_empty()))
+                .is_some_and(|locale| !compatible_locale(locale))
+        {
+            self.opaque("shell character encoding may change token boundaries")
+        }
         let mut iter = line.chars().peekable();
         let mut quote = None;
         let mut w = Word::default();
@@ -472,7 +497,11 @@ impl Scan<'_> {
     fn assign(&mut self, s: &mut State, key: &str, value: &str) {
         // Even a plain assignment can update an inherited exported variable
         // or persist after a POSIX special builtin.
-        if !OUTPUT_VARIABLES.contains(&key) {
+        if LOCALE_VARIABLES.contains(&key) {
+            if !compatible_locale(value) {
+                self.opaque("unsupported locale encoding")
+            }
+        } else if !OUTPUT_VARIABLES.contains(&key) {
             self.opaque("unmodeled environment override")
         }
         s.env.insert(key.into(), value.into());
@@ -545,7 +574,9 @@ impl Scan<'_> {
                         "-u" | "--unset" => {
                             if let Some(key) = rest.first() {
                                 child.env.remove(key);
-                                if !OUTPUT_VARIABLES.contains(&key.as_str()) {
+                                if !OUTPUT_VARIABLES.contains(&key.as_str())
+                                    && !LOCALE_VARIABLES.contains(&key.as_str())
+                                {
                                     self.opaque("unmodeled environment removal")
                                 }
                                 rest = &rest[1..]

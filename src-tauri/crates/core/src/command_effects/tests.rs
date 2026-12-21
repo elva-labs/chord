@@ -1560,7 +1560,7 @@ fn assignments_share_an_exact_output_variable_policy() {
         .map(|k| (true, k))
         .chain(blocked.split_whitespace().map(|k| (false, k)))
     {
-        let value = if safe { "1" } else { "/tmp/x" };
+        let value = if safe { "C" } else { "/tmp/x" };
         let var = format!("{key}={value}");
         let command = match key {
             "EDITOR" | "VISUAL" => "git commit",
@@ -1634,4 +1634,56 @@ fn shell_lookup_forms_keep_state_and_check_cdpath_candidates() {
     }
     fs::create_dir(h.cwd.join(".git/src")).unwrap();
     check(&h, Posix, "cd src; echo x > a", Ask);
+}
+
+#[test]
+fn locale_changes_cannot_hide_shell_separators() {
+    let (_dir, mut h) = fixture();
+    let line = r"echo 中\;git push origin +main";
+    for key in ["LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES"] {
+        for (locale, safe) in [
+            ("C", true),
+            ("POSIX", true),
+            ("C.UTF-8", true),
+            ("zh_TW.utf8", true),
+            ("zh_TW.Big5", false),
+            ("zh_CN.GBK", false),
+            ("zh_CN.GB18030", false),
+            ("zh_CN.GBK.utf8", false),
+            ("en_US", false),
+            ("", false),
+        ] {
+            let var = format!("{key}={locale}");
+            for prefix in [
+                var.clone(),
+                format!("export {var}"),
+                format!("declare -x {var}"),
+                format!("{var} cargo test"),
+                format!("env {var} cargo test"),
+            ] {
+                let script = format!("{prefix}\n{line}");
+                let a = check(&h, Posix, &script, if safe { Allow } else { Ask });
+                assert_eq!(
+                    a.decide(Mode::AllowInProject, false, true, None).verdict,
+                    if safe { Allow } else { Ask },
+                    "{script}"
+                );
+            }
+        }
+    }
+    for key in ["LANG", "LC_CTYPE", "LC_ALL"] {
+        h.environment.clear();
+        h.environment.insert(key.into(), "zh_TW.Big5".into());
+        let a = check(&h, Posix, line, Ask);
+        assert_eq!(
+            a.decide(Mode::AllowInProject, false, true, None).verdict,
+            Ask
+        );
+        check(&h, Posix, "echo hello", Allow);
+        check(&h, Posix, "echo 中", Ask);
+        h.environment.insert("LC_ALL".into(), "C.UTF-8".into());
+        check(&h, Posix, line, Allow);
+    }
+    h.environment.insert("LANG".into(), "zh_CN.GBK".into());
+    check(&h, Posix, "env -u LC_ALL bash -c 'echo 中'", Ask);
 }
