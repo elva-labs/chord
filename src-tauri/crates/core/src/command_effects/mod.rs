@@ -40,6 +40,9 @@ pub enum Input<'a> {
 pub struct Host {
     pub platform: Platform,
     pub globs: Option<GlobOptions>,
+    /// Uppercase drive letters mapped to mounted filesystem snapshots.
+    /// Empty for a native Windows session, which uses the OS directly.
+    pub windows_drives: BTreeMap<char, PathBuf>,
     pub cwd: PathBuf,
     pub projects: Vec<PathBuf>,
     pub environment: BTreeMap<String, String>,
@@ -308,6 +311,72 @@ impl Scan<'_> {
             target: None,
         })
     }
+    fn windows_path(&mut self, s: &State, raw: &str) -> PathBuf {
+        let text = raw.replace('\\', "/");
+        let bytes = text.as_bytes();
+        let drive = bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1..3] == *b":/";
+        let tail = if drive { &text[3..] } else { &text };
+        if tail.starts_with('/')
+            || tail.contains(':')
+            || tail
+                .split('/')
+                .any(|p| p.ends_with(' ') || p.ends_with('.') && p != "." && p != "..")
+        {
+            self.opaque("ambiguous Windows path")
+        }
+        let mounts = &self.host.windows_drives;
+        if mounts.is_empty() && cfg!(windows) {
+            return s.cwd.join(raw);
+        }
+        let mut path = if drive {
+            let letter = (bytes[0] as char).to_ascii_uppercase();
+            let Some(root) = mounts
+                .get(&letter)
+                .filter(|p| p.is_absolute() && p.is_dir())
+            else {
+                self.opaque("unmapped Windows drive");
+                return PathBuf::from(format!("/{text}"));
+            };
+            root.clone()
+        } else {
+            s.cwd.clone()
+        };
+        // Resolve each component on a mounted snapshot before the ordinary
+        // symlink and deepest-existing-ancestor checks. Reject case collisions.
+        for part in tail.split('/') {
+            if part.is_empty() || part == "." {
+                continue;
+            }
+            if part == ".." {
+                if !mounts.values().any(|root| root == &path) {
+                    path.push(part)
+                }
+                continue;
+            }
+            if !part.is_ascii() {
+                self.opaque("non-ASCII Windows case mapping")
+            }
+            let mut found = None;
+            if let Ok(entries) = fs::read_dir(&path) {
+                for entry in entries {
+                    if !self.spend(0) {
+                        return path;
+                    }
+                    let Ok(entry) = entry else {
+                        self.opaque("unreadable Windows directory");
+                        continue;
+                    };
+                    let file = entry.file_name();
+                    if file.eq_ignore_ascii_case(part) && found.replace(file).is_some() {
+                        self.opaque("ambiguous Windows case")
+                    }
+                }
+            }
+            path.push(found.unwrap_or_else(|| part.into()));
+        }
+        path
+    }
+
     fn path(&mut self, s: &State, k: Kind, name: impl AsRef<Path>) -> PathBuf {
         let name = name.as_ref();
         let raw = name.to_string_lossy();
@@ -319,17 +388,8 @@ impl Scan<'_> {
             self.opaque("empty or invalid path")
         }
         let windows = self.host.platform == Platform::Windows;
-        if windows
-            && (raw.starts_with(['\\', '/'])
-                || raw.contains(':') && !name.is_absolute()
-                || raw
-                    .split(['\\', '/'])
-                    .any(|p| p.ends_with(' ') || p.ends_with('.') && p != "." && p != ".."))
-        {
-            self.opaque("ambiguous Windows path")
-        }
-        let full = if windows && !cfg!(windows) {
-            s.cwd.join(raw.replace('\\', "/"))
+        let full = if windows {
+            self.windows_path(s, &raw)
         } else {
             s.cwd.join(name)
         };

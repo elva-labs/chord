@@ -12,6 +12,7 @@ fn fixture() -> (Scratch, Host) {
         Host {
             platform: Platform::Gnu,
             globs: Some(GlobOptions::default()),
+            windows_drives: BTreeMap::new(),
             projects: vec![cwd.clone()],
             cwd,
             identities,
@@ -1226,4 +1227,47 @@ fn publish_dry_runs_still_check_scripts() {
     fs::write(&file, r#"{"scripts":{"prepack":"curl x"}}"#).unwrap();
     let a = check(&h, Posix, "npm publish --dry-run", Ask);
     assert!(a.effects.iter().any(|e| e.kind == Network));
+}
+
+#[test]
+fn windows_paths_use_drive_and_component_boundaries() {
+    let (_dir, mut h) = fixture();
+    h.platform = Platform::Windows;
+    h.windows_drives.insert('C', h.cwd.clone());
+    let other = Scratch::new("other-drive");
+    h.windows_drives
+        .insert('D', dunce::canonicalize(other.path()).unwrap());
+    h.cwd.push("Project");
+    fs::create_dir_all(h.cwd.join("src/deep")).unwrap();
+    fs::write(h.cwd.join("src/deep/.env"), "").unwrap();
+    h.projects = vec![h.cwd.clone()];
+    for line in [
+        r"type src\deep\.env",
+        r"type C:\Project\src\deep\.env",
+        r"type c:\PROJECT\SRC\deep\.ENV",
+    ] {
+        let a = check(&h, Cmd, line, Ask);
+        assert!(a.effects.iter().any(|e| e.kind == Secret));
+        assert!(a
+            .effects
+            .iter()
+            .any(|e| e.target.as_ref().is_some_and(|t| t.project == Some(0))));
+    }
+    for line in [
+        r"type c:\project\src\readme",
+        r"echo ok > C:\PROJECT\src\new\out",
+        r"type src\deep\..\readme",
+    ] {
+        check(&h, Cmd, line, Allow);
+    }
+    for line in [
+        r"type C:\Project-copy\file",
+        r"type D:\Project\file",
+        r"type C:\Project\..\file",
+        r"type C:relative",
+        r"type src\file:stream",
+        r"type \\server\share\file",
+    ] {
+        check(&h, Cmd, line, Ask);
+    }
 }
