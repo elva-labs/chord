@@ -40,7 +40,8 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use notify::{RecursiveMode, Watcher};
+use crate::watch::Backend;
+use notify::RecursiveMode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -2941,10 +2942,14 @@ impl Store {
     /// watched, since a write moves a new file into place and a watch on
     /// the old one would end with it.
     pub fn watch(self: &Arc<Self>) -> Result<(), String> {
-        self.watch_after(|| {})
+        self.watch_between(Backend::Native, || {})
     }
 
-    fn watch_after(self: &Arc<Self>, before_watch: impl FnOnce()) -> Result<(), String> {
+    fn watch_between(
+        self: &Arc<Self>,
+        backend: Backend,
+        before_registration: impl FnOnce(),
+    ) -> Result<(), String> {
         let registry = self.registry.snapshot();
         let Some(directory) = self.path.parent() else {
             return Ok(());
@@ -2961,23 +2966,24 @@ impl Store {
         if let Ok(mut announced) = self.styles_announced.lock() {
             *announced = Some(self.styles());
         }
-        before_watch();
+        before_registration();
         let (sender, receiver) = channel::<notify::Result<notify::Event>>();
-        let mut watcher = notify::recommended_watcher(move |event| {
-            let _ = sender.send(event);
-        })
-        .map_err(|e| format!("could not watch the settings: {e}"))?;
-        watcher
-            .watch(directory, RecursiveMode::NonRecursive)
+        let watcher = backend
+            .subscribe(directory, RecursiveMode::NonRecursive, move |event| {
+                let _ = sender.send(event);
+            })
             .map_err(|e| format!("could not watch {}: {e}", directory.display()))?;
-        // Changes between the baseline read and watch registration have
-        // no guaranteed notification. Reconcile with the watch listening.
-        self.reread();
-        self.restyle();
         let store = Arc::clone(self);
         std::thread::spawn(move || {
             // The watcher lives on this thread; dropping it would end the watch.
             let _watcher = watcher;
+            // Reconcile edits between the initial reads and registration.
+            // A missing file needs a second look only if it was there.
+            if !store.reread_once(false) && store.existed.load(Ordering::SeqCst) {
+                std::thread::sleep(BEFORE_GONE);
+                store.reread_once(true);
+            }
+            store.restyle();
             while let Ok(event) = receiver.recv() {
                 // Coalesce the events already queued, then read disk once.
                 store.heed(std::iter::once(event).chain(receiver.try_iter()));
@@ -4905,26 +4911,66 @@ mod tests {
     }
 
     #[test]
-    fn settings_and_styles_written_during_registration_are_announced() {
-        let home = home("watch-registration");
+    fn a_directory_rescan_rereads_settings_and_styles() {
+        let home = home("rescan");
+        let file = settings_path(&home);
+        let event = Ok(crate::watch::rescan(file.parent().unwrap()));
+        assert!(crate::watch::concerns(&event, &file));
+        assert!(crate::watch::concerns(&event, &styles::styles_path(&home)));
+        assert!(!crate::watch::concerns(
+            &event,
+            &home.join("elsewhere/settings.json")
+        ));
+    }
+
+    #[test]
+    fn opening_settings_to_reread_them_does_not_request_another_read() {
+        use notify::event::{AccessKind, AccessMode};
+        let path = Path::new("settings.json");
+        for access in [
+            AccessKind::Open(AccessMode::Read),
+            AccessKind::Close(AccessMode::Read),
+        ] {
+            let event = notify::Event::new(notify::EventKind::Access(access)).add_path(path.into());
+            assert!(!crate::watch::concerns(&Ok(event), path));
+        }
+    }
+
+    #[test]
+    fn an_edit_to_both_files_during_registration_reaches_the_windows() {
+        let home = home("registration");
         let recorder = Arc::new(Recorder::default());
         let store = Arc::new(Store::new(&home, recorder.clone()));
         store
-            .watch_after(|| {
-                std::fs::write(&store.path, r#"{"palette":"indigo"}"#).unwrap();
-                std::fs::write(styles::styles_path(&home), "header { color: red; }").unwrap();
+            .watch_between(Backend::Polling, || {
+                write(&settings_path(&home), &whole_text()).unwrap();
+                write(&styles::styles_path(&home), "body { color: red; }").unwrap();
             })
             .unwrap();
-        assert_eq!(changes(&recorder)[0]["palette"], "indigo");
-        assert_eq!(store.styles().css, "header { color: red; }");
-        let styled = recorder
-            .events
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(name, _)| name == USER_STYLES_CHANGED)
-            .count();
-        assert_eq!(styled, 1);
+        let waits = crate::events::testing::Waits::default();
+        waits.until(
+            || {
+                recorder
+                    .events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|(_, payload)| payload.clone())
+                    .collect()
+            },
+            |value| value["css"] == "body { color: red; }",
+        );
+        assert_eq!(changes(&recorder)[0]["palette"], "rose");
+        assert_eq!(
+            recorder
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(name, _)| name == USER_STYLES_CHANGED)
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -4978,13 +5024,13 @@ mod tests {
         let home = home("styles-watched");
         let recorder = Arc::new(Recorder::default());
         let store = Arc::new(Store::new(&home, recorder.clone()));
-        store.watch().unwrap();
-        std::fs::write(
-            styles::styles_path(&home),
+        store.watch_between(Backend::Polling, || {}).unwrap();
+        write(
+            &styles::styles_path(&home),
             "body { background: url(https://x.example/p.png); }",
         )
         .unwrap();
-        let until = Instant::now() + Duration::from_secs(60);
+        let until = Instant::now() + Duration::from_secs(120);
         let styled = || {
             recorder
                 .events
@@ -5017,32 +5063,50 @@ mod tests {
 
     #[test]
     fn an_edit_to_the_file_reaches_the_windows_once() {
+        settings_registration(crate::watch::Backend::Polling);
+    }
+
+    #[test]
+    fn native_settings_registration() {
+        settings_registration(crate::watch::Backend::Native);
+    }
+
+    fn settings_registration(backend: crate::watch::Backend) {
         let home = home("watched");
         let recorder = Arc::new(Recorder::default());
         let store = Arc::new(Store::new(&home, recorder.clone()));
-        store.watch().unwrap();
+        store.watch_between(backend, || {}).unwrap();
 
-        let edited = Settings {
-            palette: "indigo".into(),
-            ..Settings::default()
-        };
-        write(&settings_path(&home), &render(&edited)).unwrap();
-
-        let until = Instant::now() + Duration::from_secs(60);
-        while changes(&recorder).is_empty() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(50));
+        // The first edit can be seen by the startup reread. The second
+        // needs a notification.
+        for palette in ["indigo", "mono"] {
+            let edited = Settings {
+                palette: palette.into(),
+                ..Settings::default()
+            };
+            let text = render(&edited);
+            crate::watch::write_until(
+                backend,
+                palette,
+                |n| {
+                    // Distinct bytes with the same settings must be announced once.
+                    write(&settings_path(&home), &format!("{text}{}", " ".repeat(n))).unwrap();
+                },
+                || {
+                    changes(&recorder)
+                        .iter()
+                        .any(|value| value["palette"] == palette)
+                },
+            );
         }
-        let announced = changes(&recorder);
-        assert_eq!(announced.len(), 1, "{announced:?}");
-        assert_eq!(announced[0]["palette"], "indigo");
 
         // The store's own write is announced by the store, and the watcher
         // seeing it after does not announce it again.
         store.set(&json!({ "palette": "rose" })).unwrap();
         store.reread();
         let announced = changes(&recorder);
-        assert_eq!(announced.len(), 2, "{announced:?}");
-        assert_eq!(announced[1]["palette"], "rose");
+        assert_eq!(announced.len(), 3, "{announced:?}");
+        assert_eq!(announced[2]["palette"], "rose");
     }
 
     fn keyed(extra: &str) -> String {

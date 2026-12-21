@@ -580,27 +580,28 @@ pub(crate) fn publish_harnesses(
 
 /// Watches the published schemas for tool servers in another process.
 fn watch_harness_tools(
+    backend: crate::watch::Backend,
     home: &Path,
     changed: impl Fn() + Send + 'static,
-) -> Result<notify::RecommendedWatcher, String> {
-    use notify::Watcher;
+) -> Result<crate::watch::Stream, String> {
     let folder = dunce::canonicalize(crate::home::dir(home)).map_err(|error| error.to_string())?;
     // A harness whose stops are not heard, or one that only changed, moves
     // the registry and leaves the list of names as it is.
     let targets = ["harness-tools.json", "harness-registry.json"].map(|file| folder.join(file));
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        if targets
-            .iter()
-            .any(|path| crate::watch::concerns(&event, path))
-        {
-            changed();
-        }
-    })
-    .map_err(|error| error.to_string())?;
-    watcher
-        .watch(&folder, notify::RecursiveMode::NonRecursive)
-        .map_err(|error| error.to_string())?;
-    Ok(watcher)
+    backend
+        .direct(
+            &folder,
+            notify::RecursiveMode::NonRecursive,
+            move |event: notify::Result<notify::Event>| {
+                if targets
+                    .iter()
+                    .any(|path| crate::watch::concerns(&event, path))
+                {
+                    changed();
+                }
+            },
+        )
+        .map_err(|error| error.to_string())
 }
 
 /// Every tool the agent may call: the app's own first, the conductor's
@@ -1438,7 +1439,7 @@ pub fn serve(registry: &crate::adapter::Registry, home: &Path) {
         .filter(|id| !id.trim().is_empty());
     let home = home.to_path_buf();
     let initialized = std::sync::Arc::new(AtomicBool::new(false));
-    let _changes = watch_harness_tools(&home, {
+    let _changes = watch_harness_tools(crate::watch::Backend::Native, &home, {
         let out = std::sync::Arc::clone(&out);
         let initialized = std::sync::Arc::clone(&initialized);
         move || {
@@ -3812,16 +3813,32 @@ mod tests {
     }
 
     #[test]
+    fn a_directory_rescan_invalidates_published_schemas() {
+        let home = Scratch::new("schema-rescan");
+        assert!(crate::watch::concerns(
+            &Ok(crate::watch::rescan(&home)),
+            &home.join("harness-tools.json")
+        ));
+    }
+
+    #[test]
     fn published_harness_schemas_refresh_tool_servers_and_announce_a_change() {
         let home = Scratch::new("mcp-harness-schemas");
         let mut registry = crate::adapter::Registry::default();
         publish_harnesses(&home, &registry).unwrap();
-        let changed = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&changed);
-        let _watcher = watch_harness_tools(&home, move || {
-            flag.store(true, Ordering::Release);
-        })
-        .unwrap();
+        // A fresh subscription takes its baseline after the preceding
+        // publication. Late callbacks can only reach their own receiver.
+        let publish = |registry: &crate::adapter::Registry| {
+            let (send, received) = std::sync::mpsc::channel();
+            let _watcher = watch_harness_tools(crate::watch::Backend::Polling, &home, move || {
+                let _ = send.send(());
+            })
+            .unwrap();
+            publish_harnesses(&home, registry).unwrap();
+            received
+                .recv_timeout(Duration::from_secs(120))
+                .expect("no notification for this publication");
+        };
         let text = crate::manifest::tests::FULL;
         let folder = crate::manifest::folder(&home);
         std::fs::create_dir_all(&folder).unwrap();
@@ -3835,13 +3852,8 @@ mod tests {
         registry = registry
             .approved_file(&home, "kestrel.toml", false)
             .unwrap();
-        publish_harnesses(&home, &registry).unwrap();
-        crate::events::testing::Waits::default().until(
-            || vec![json!({"changed": changed.load(Ordering::Acquire)})],
-            |state| state["changed"] == true,
-        );
+        publish(&registry);
         // A change that leaves the names as they are is announced too.
-        changed.store(false, Ordering::Release);
         let renamed = text.replace("Kestrel Code", "Kestrel Two");
         std::fs::write(folder.join("kestrel.toml"), &renamed).unwrap();
         std::fs::write(
@@ -3855,11 +3867,7 @@ mod tests {
         registry = registry
             .approved_file(&home, "kestrel.toml", false)
             .unwrap();
-        publish_harnesses(&home, &registry).unwrap();
-        crate::events::testing::Waits::default().until(
-            || vec![json!({"changed": changed.load(Ordering::Acquire)})],
-            |state| state["changed"] == true,
-        );
+        publish(&registry);
         let tools = test_all_tools(&home, None);
         assert_eq!(
             tools

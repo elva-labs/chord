@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 
-use notify::{RecursiveMode, Watcher};
+use crate::watch::Backend;
+use notify::RecursiveMode;
 use serde::Serialize;
 
 use crate::events::Sink;
@@ -440,7 +441,11 @@ pub fn watch(
     sink: Arc<dyn Sink>,
     path: PathBuf,
 ) -> Result<(), String> {
-    watch_tail(sink, Tail::with_registry(path, registry.clone()))
+    watch_tail(
+        Backend::Native,
+        sink,
+        Tail::with_registry(path, registry.clone()),
+    )
 }
 
 /// Watches a log for the life of the app, reading each new line with
@@ -452,43 +457,51 @@ pub fn watch_log(
     rotate_at: u64,
     classify: impl Fn(&str) -> Option<(String, serde_json::Value)> + Send + Sync + 'static,
 ) -> Result<(), String> {
-    watch_tail(sink, Tail::reading(path, rotate_at, classify))
+    watch_log_with(Backend::Native, sink, path, rotate_at, classify)
 }
 
-fn watch_tail(sink: Arc<dyn Sink>, tail: Tail) -> Result<(), String> {
+pub(crate) fn watch_log_with(
+    backend: Backend,
+    sink: Arc<dyn Sink>,
+    path: PathBuf,
+    rotate_at: u64,
+    classify: impl Fn(&str) -> Option<(String, serde_json::Value)> + Send + Sync + 'static,
+) -> Result<(), String> {
+    watch_tail(backend, sink, Tail::reading(path, rotate_at, classify))
+}
+
+fn watch_tail(backend: Backend, sink: Arc<dyn Sink>, tail: Tail) -> Result<(), String> {
     let path = tail.path.clone();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("could not create {parent:?}: {e}"))?;
     }
+    // Another process may have appended a request since Tail took its offset.
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&path)
-        .map_err(|e| format!("could not create {path:?}: {e}"))?;
-    let tail = Arc::new(tail);
-    let (sender, receiver) = channel::<notify::Result<notify::Event>>();
-    let mut watcher = notify::recommended_watcher(move |event| {
-        let _ = sender.send(event);
-    })
-    .map_err(|e| format!("could not watch the session log: {e}"))?;
-    watcher
-        .watch(path.parent().unwrap_or(&path), RecursiveMode::NonRecursive)
+        .map_err(|e| format!("could not open {path:?}: {e}"))?;
+    let (sender, receiver) = channel();
+    let folder = path.parent().unwrap_or(&path);
+    let log = path.clone();
+    let watcher = backend
+        .subscribe(folder, RecursiveMode::NonRecursive, move |event| {
+            if crate::watch::concerns(&event, &log) {
+                let _ = sender.send(());
+            }
+        })
         .map_err(|e| format!("could not watch {}: {e}", path.display()))?;
 
-    // The offset predates watch registration. Anything appended in that
-    // interval is read with the watch listening, even without a notification.
-    tail.drain(&sink);
     std::thread::spawn(move || {
         // The watcher lives on this thread; dropping it would end the watch.
         let _watcher = watcher;
-        while let Ok(event) = receiver.recv() {
-            let mut touched = crate::watch::concerns(&event, &path);
-            while let Ok(event) = receiver.try_recv() {
-                touched |= crate::watch::concerns(&event, &path);
-            }
-            if touched {
-                tail.drain(&sink);
-            }
+        // Catch up from the initial offset once the watch is in place.
+        // Queued notifications for these lines find the offset advanced.
+        tail.drain(&sink);
+        while receiver.recv().is_ok() {
+            // Coalesce a burst: whatever arrived is read in one go.
+            while receiver.try_recv().is_ok() {}
+            tail.drain(&sink);
         }
     });
     Ok(())
@@ -500,19 +513,53 @@ mod tests {
     use crate::scratch::Scratch;
 
     #[test]
-    fn a_line_appended_before_registration_finishes_is_not_lost() {
-        let home = Scratch::new("log-watch-registration");
-        let path = home.join("log");
+    fn a_directory_rescan_wakes_the_log_reader() {
+        assert!(crate::watch::concerns(
+            &Ok(crate::watch::rescan(Path::new("logs"))),
+            Path::new("logs/log")
+        ));
+    }
+
+    #[test]
+    fn opening_the_log_to_drain_it_does_not_wake_the_tail() {
+        use notify::event::{AccessKind, AccessMode};
+        for access in [
+            AccessKind::Open(AccessMode::Read),
+            AccessKind::Close(AccessMode::Read),
+        ] {
+            assert!(!crate::watch::concerns(
+                &Ok(notify::Event::new(notify::EventKind::Access(access)).add_path("log".into())),
+                Path::new("log")
+            ));
+        }
+    }
+
+    #[test]
+    fn a_line_appended_during_registration_reaches_the_sink() {
+        let home = Scratch::new("log-registration");
+        let path = home.join("requests");
         std::fs::write(&path, "old\n").unwrap();
-        let recorder = Arc::new(crate::events::testing::Recorder::default());
-        let tail = Tail::reading(path.clone(), u64::MAX, |line| {
-            Some(("line".into(), serde_json::json!(line)))
+        let tail = Tail::reading(path.clone(), ROTATE_AT, |line| {
+            Some(("request".into(), serde_json::json!(line.trim())))
         });
-        std::fs::write(&path, "old\nnew\n").unwrap();
-        watch_tail(recorder.clone(), tail).unwrap();
+        std::fs::write(path, "old\nnew\n").unwrap();
+        let recorder = Arc::new(crate::events::testing::Recorder::default());
+        watch_tail(Backend::Polling, recorder.clone(), tail).unwrap();
+        crate::events::testing::Waits::default().until(
+            || {
+                recorder
+                    .events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|(_, value)| value.clone())
+                    .collect()
+            },
+            |value| value == "new",
+        );
         assert_eq!(
             *recorder.events.lock().unwrap(),
-            vec![("line".into(), serde_json::json!("new"))]
+            [("request".into(), serde_json::json!("new"))]
         );
     }
 

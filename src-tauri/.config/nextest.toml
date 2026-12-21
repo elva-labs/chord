@@ -8,3 +8,10 @@ retries = 0
 # times that on Windows runners. A test past one period is marked SLOW in the
 # log; one past four periods is killed and named.
 slow-timeout = { period = "90s", terminate-after = 4 }
+
+[test-groups.fsevents]
+max-threads = 1
+
+[[profile.default.overrides]]
+filter = 'package(chord-core) & test(/^(watch|settings|show)::tests::native_/)'
+test-group = 'fsevents'

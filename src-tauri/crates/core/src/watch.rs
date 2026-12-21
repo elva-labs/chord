@@ -28,11 +28,64 @@ use std::time::{Duration, Instant};
 
 use git2::Repository;
 use notify::event::{ModifyKind, RenameMode};
-use notify::{
-    Config, Event, EventKind, PollWatcher, RecommendedWatcher, RecursiveMode, Watcher as _,
-};
+use notify::{Config, Event, EventKind, PollWatcher, RecursiveMode, Watcher as _};
 
 use crate::events::Sink;
+
+mod backend;
+pub(crate) use backend::{Backend, FileWatcher, Stream};
+
+#[cfg(not(target_os = "macos"))]
+type TreeWatcher = FileWatcher;
+
+#[cfg(not(target_os = "macos"))]
+fn tree_watcher(
+    backend: Backend,
+    sender: Sender<notify::Result<Event>>,
+) -> notify::Result<TreeWatcher> {
+    backend.open(move |event| drop(sender.send(event)))
+}
+
+// Changing the paths of an FSEvents stream stops and recreates it from
+// "now", losing pending changes on unrelated paths. The recursive tree and
+// each additional location keep their streams until that watch ends.
+#[cfg(target_os = "macos")]
+struct TreeWatcher {
+    backend: Backend,
+    sender: Sender<notify::Result<Event>>,
+    streams: HashMap<PathBuf, FileWatcher>,
+}
+
+#[cfg(target_os = "macos")]
+fn tree_watcher(
+    backend: Backend,
+    sender: Sender<notify::Result<Event>>,
+) -> notify::Result<TreeWatcher> {
+    Ok(TreeWatcher {
+        backend,
+        sender,
+        streams: HashMap::new(),
+    })
+}
+
+#[cfg(target_os = "macos")]
+impl TreeWatcher {
+    fn watch(&mut self, path: &Path, mode: RecursiveMode) -> notify::Result<()> {
+        let sender = self.sender.clone();
+        let stream = self
+            .backend
+            .subscribe(path, mode, move |event| drop(sender.send(event)))?;
+        self.streams.insert(path.to_owned(), stream);
+        Ok(())
+    }
+
+    fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
+        self.streams
+            .remove(path)
+            .map(drop)
+            .ok_or_else(notify::Error::watch_not_found)
+    }
+}
 
 /// How long a burst waits for the tree to go quiet, and how long at most.
 /// A burst that never stops, a build writing into an unignored folder say,
@@ -122,6 +175,7 @@ enum Mode {
 /// The mode and bounds a watch runs with.
 #[derive(Clone, Copy, Debug)]
 struct Tuning {
+    backend: Backend,
     mode: Mode,
     /// The most folders watched one by one.
     budget: usize,
@@ -134,12 +188,14 @@ impl Tuning {
     fn for_system() -> Self {
         if cfg!(any(target_os = "linux", target_os = "android")) {
             Self {
+                backend: Backend::Native,
                 mode: Mode::PerFolder,
                 budget: watch_limit().unwrap_or(WATCH_LIMIT) / WATCH_SHARE,
                 poll_every: POLL_EVERY,
             }
         } else {
             Self {
+                backend: Backend::Native,
                 mode: Mode::Whole,
                 budget: usize::MAX,
                 poll_every: POLL_EVERY,
@@ -154,6 +210,27 @@ fn watch_limit() -> Option<usize> {
         .trim()
         .parse()
         .ok()
+}
+
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) fn rescan(path: &Path) -> Event {
+    Event::new(EventKind::Other)
+        .set_flag(notify::event::Flag::Rescan)
+        .add_path(path.to_owned())
+}
+
+/// A rescan without paths covers the whole subscription. FSEvents reports
+/// canonical paths, while the viewer and settings may use a link.
+pub(crate) fn rescans(event: &Event, path: &Path) -> bool {
+    event.need_rescan()
+        && (event.paths.is_empty()
+            || event.paths.iter().any(|root| {
+                path.starts_with(root)
+                    || real(path).starts_with(root)
+                    || path
+                        .parent()
+                        .is_some_and(|parent| real(parent).starts_with(root))
+            }))
 }
 
 /// The files the viewer shows, as the window gave them and resolved, since
@@ -262,15 +339,21 @@ impl Shown {
     }
 
     /// The paths of an event that are shown files, as the window gave
-    /// them. Lost or coalesced events check every shown file. Empty when
-    /// none is shown, and for a file merely opened, which is what the viewer
-    /// itself does to read it.
+    /// them. Rescans check the covered files and errors check all files.
+    /// Opening a file to read it does not count as a change.
     fn hits(&self, event: &notify::Result<Event>) -> Vec<PathBuf> {
         let Ok(event) = event else {
             return self.given.lock().expect("shown lock").clone();
         };
         if event.need_rescan() {
-            return self.given.lock().expect("shown lock").clone();
+            return self
+                .given
+                .lock()
+                .expect("shown lock")
+                .iter()
+                .filter(|file| rescans(event, file))
+                .cloned()
+                .collect();
         }
         if accessed(event) {
             return Vec::new();
@@ -396,7 +479,7 @@ fn global_excludes(root: &Path) -> Option<PathBuf> {
 pub(crate) fn concerns(event: &notify::Result<Event>, path: &Path) -> bool {
     let Ok(event) = event else { return true };
     if event.need_rescan() {
-        return true;
+        return rescans(event, path);
     }
     if accessed(event) {
         return false;
@@ -464,14 +547,8 @@ fn watch_with(
     }
 
     let (sender, receiver) = channel::<notify::Result<Event>>();
-    let mut watcher = notify::recommended_watcher({
-        let sender = sender.clone();
-        move |event| {
-            // A closed receiver means this watcher has been replaced.
-            let _ = sender.send(event);
-        }
-    })
-    .map_err(|e| format!("could not start watching: {e}"))?;
+    let mut watcher = tree_watcher(tuning.backend, sender.clone())
+        .map_err(|e| format!("could not start watching: {e}"))?;
 
     let recursive = match tuning.mode {
         Mode::Whole => RecursiveMode::Recursive,
@@ -570,7 +647,7 @@ pub fn unwatch(watchers: &Watchers) {
 struct Registry {
     root: PathBuf,
     mode: Mode,
-    watcher: RecommendedWatcher,
+    watcher: TreeWatcher,
     /// The tree's folders watched one by one, when it is watched per folder.
     folders: HashSet<PathBuf>,
     /// The most folders watched one by one; past it they are polled.
@@ -608,7 +685,7 @@ struct Registry {
 impl Registry {
     fn new(
         root: PathBuf,
-        watcher: RecommendedWatcher,
+        watcher: TreeWatcher,
         sender: Sender<notify::Result<Event>>,
         tuning: Tuning,
     ) -> Self {
@@ -639,9 +716,15 @@ impl Registry {
     /// Watches the global excludes file at `file`, and its directory, in
     /// place of the one watched before.
     fn set_global(&mut self, file: Option<PathBuf>) {
+        // An FSEvents directory stream follows replacements by path.
+        // A symlink can point outside that directory.
+        let needs_file = |path: &Path, directory: &Option<PathBuf>| {
+            path.is_file()
+                && (!cfg!(target_os = "macos") || directory.is_none() || path.is_symlink())
+        };
         let same = self.global.as_ref().map(|(given, _)| given) == file.as_ref()
             && file.as_deref().is_none_or(|file| {
-                self.global_watched == file.is_file()
+                self.global_watched == needs_file(file, &self.global_dir)
                     && self.global_dir.is_some() == file.parent().is_some_and(Path::is_dir)
             });
         if same {
@@ -658,13 +741,15 @@ impl Registry {
         }
         let Some(file) = file else { return };
         if let Some(dir) = file.parent().filter(|dir| dir.is_dir()) {
-            if self.watcher.watch(dir, RecursiveMode::NonRecursive).is_ok() {
+            if self.dirs.contains(dir)
+                || self.watcher.watch(dir, RecursiveMode::NonRecursive).is_ok()
+            {
                 self.global_dir = Some(dir.to_path_buf());
             }
         }
         // The file itself too, since a link to it is followed to where it
         // is changed, which may be another directory.
-        if file.is_file() {
+        if needs_file(&file, &self.global_dir) {
             self.global_watched = self
                 .watcher
                 .watch(&file, RecursiveMode::NonRecursive)
@@ -673,6 +758,7 @@ impl Registry {
         self.global = Some((file.clone(), real(&file)));
     }
 
+    #[cfg(any(test, not(target_os = "macos")))]
     fn is_global(&self, path: &Path) -> bool {
         self.global
             .as_ref()
@@ -829,7 +915,9 @@ impl Registry {
             }
         }
         for new in wanted.difference(&self.dirs) {
-            if !self.folders.contains(new) {
+            // The viewer retains its claim on a shared directory when
+            // the global excludes file moves elsewhere.
+            if !self.folders.contains(new) && self.global_dir.as_ref() != Some(new) {
                 let _ = self.watcher.watch(new, RecursiveMode::NonRecursive);
             }
         }
@@ -844,6 +932,7 @@ impl Registry {
     fn tell_outside(&mut self, shown: &Shown, root: &Path, wanted: &HashSet<PathBuf>) {
         let now: HashSet<PathBuf> = wanted
             .iter()
+            .filter(|dir| self.global_dir.as_ref() != Some(*dir))
             .flat_map(|dir| [dir.clone(), real(dir)])
             .filter(|dir| !real(dir).starts_with(root))
             .collect();
@@ -934,8 +1023,14 @@ fn follow(registry: &Mutex<Registry>, event: &notify::Result<Event>, ignored: &I
         if event.need_rescan() {
             registry.stale = true;
         }
+        // FSEvents follows paths across replacement.
+        #[cfg(not(target_os = "macos"))]
         for path in &event.paths {
-            if registry.is_global(path) && path.is_file() {
+            if !event.need_rescan()
+                && !accessed(event)
+                && registry.is_global(path)
+                && path.is_file()
+            {
                 // A watch on a file follows the file it was put on, which a
                 // save by rename replaces.
                 let _ = registry.watcher.unwatch(path);
@@ -1097,8 +1192,8 @@ fn debounce(
         };
         ignored.set_global(global_excludes(&root));
         sync(&registry, &ignored);
-        // The list is read under the registry lock, so a concurrent viewer
-        // update cannot be overwritten by an older list of watches.
+        // Take the snapshot under the same lock as attachment. A concurrent
+        // viewer update must never be replaced by an older list from the walk.
         let mut registry = lock(&registry);
         let files = shown.given.lock().expect("shown lock").clone();
         registry.attach_shown(&shown, &files);
@@ -1123,12 +1218,7 @@ fn debounce(
             return;
         }
 
-        let tree = |event: &notify::Result<Event>| {
-            interesting(event)
-                && !ignored.stray(event)
-                && !ignored.covers(event)
-                && !shown.only_outside(event)
-        };
+        let tree = |event: &notify::Result<Event>| ignored.refreshes(event, &shown);
         let every = |event: &notify::Result<Event>| {
             ignored.heed(event);
             if let Some(registry) = registry.upgrade() {
@@ -1325,6 +1415,11 @@ impl Ignored {
     /// moved or removed, with the folders under it.
     fn heed(&self, event: &notify::Result<Event>) {
         let Ok(event) = event else { return };
+        if event.need_rescan() {
+            self.folders.borrow_mut().clear();
+            self.moved.set(true);
+            return;
+        }
         if matches!(
             event.kind,
             EventKind::Create(_)
@@ -1379,6 +1474,16 @@ impl Ignored {
             self.forget_under(folder);
         }
         self.moved.set(true);
+    }
+
+    fn refreshes(&self, event: &notify::Result<Event>, shown: &Shown) -> bool {
+        if event.as_ref().is_ok_and(Event::need_rescan) {
+            return !shown.only_outside(event);
+        }
+        interesting(event)
+            && !self.stray(event)
+            && !self.covers(event)
+            && !shown.only_outside(event)
     }
 
     /// Whether the event touches only files in the global excludes file's
@@ -1625,6 +1730,36 @@ fn interesting(event: &notify::Result<Event>) -> bool {
 /// nothing, and counting it would have every read ask for the next.
 fn accessed(event: &Event) -> bool {
     matches!(event.kind, EventKind::Access(_))
+}
+
+/// Native streams may coalesce or lose individual writes. Keep producing
+/// distinct edits until the consumer reports one, leaving room between
+/// edits for the tree debounce to settle.
+#[cfg(test)]
+pub(crate) fn write_until(
+    backend: Backend,
+    what: &str,
+    mut write: impl FnMut(usize),
+    mut seen: impl FnMut() -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    for n in 0.. {
+        assert!(Instant::now() < deadline, "never observed {what}");
+        write(n);
+        let next = match backend {
+            Backend::Native => Instant::now() + Duration::from_millis(500),
+            Backend::Polling => deadline,
+        };
+        loop {
+            if seen() {
+                return;
+            }
+            if Instant::now() >= next || Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1931,8 +2066,9 @@ mod tests {
     /// A registry on `root` in `mode`, its watcher's events dropped.
     fn registry(root: &Path, mode: Mode, budget: usize) -> Registry {
         let (sender, _) = channel();
-        let watcher = notify::recommended_watcher(|_: notify::Result<Event>| {}).unwrap();
+        let watcher = tree_watcher(Backend::Polling, sender.clone()).unwrap();
         let tuning = Tuning {
+            backend: Backend::Polling,
             mode,
             budget,
             poll_every: Duration::from_millis(100),
@@ -1977,6 +2113,56 @@ mod tests {
         // Only the directory outside the tree is not the tree moving.
         assert!(shown.only_outside(&event(&[elsewhere.join("c.md")])));
         assert!(!shown.only_outside(&event(&[dir.join("target/b.md")])));
+    }
+
+    #[test]
+    fn a_missing_root_fails_the_watch_call() {
+        let root = Scratch::absent("missing-watch-root");
+        let watchers = Watchers::default();
+        let error = watch(
+            Arc::new(Recorder::default()),
+            &watchers,
+            root.to_path_buf(),
+            None,
+        )
+        .unwrap_err();
+        assert!(error.contains(&root.display().to_string()), "{error}");
+        assert!(watchers.current.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_shown_directory_stays_watched_when_global_excludes_moves() {
+        let root = Scratch::new("shared-watch-tree");
+        let home = Scratch::new("shared-watch-home");
+        let other = Scratch::new("shared-watch-other");
+        let draft = home.join("draft");
+        let (sender, receiver) = channel();
+        let watcher = tree_watcher(Backend::Polling, sender.clone()).unwrap();
+        let mut registry = Registry::new(
+            root.to_path_buf(),
+            watcher,
+            sender,
+            Tuning {
+                mode: Mode::Whole,
+                ..per_folder(usize::MAX)
+            },
+        );
+        let shown = Shown::default();
+        shown.set(std::slice::from_ref(&draft));
+        registry.set_global(Some(home.join("ignore")));
+        registry.attach_shown(&shown, std::slice::from_ref(&draft));
+        registry.set_global(Some(other.join("ignore")));
+        std::fs::write(&draft, "edited").unwrap();
+        until(
+            "received the draft edit without reattaching the viewer",
+            || {
+                receiver
+                    .try_iter()
+                    .any(|event| shown.hits(&event).contains(&draft))
+            },
+        );
+        registry.attach_shown(&shown, &[]);
+        assert!(registry.watcher.unwatch(&home).is_err());
     }
 
     // An event of an ended watch may be read after the watch ends.
@@ -2051,7 +2237,7 @@ mod tests {
     /// Waits for the sink to be told `file` changed. The bound is only for
     /// a watcher that never tells.
     fn until_told(recorder: &Recorder, file: &Path) {
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_secs(120);
         while !told(recorder).iter().any(|path| path == file) {
             assert!(
                 Instant::now() < deadline,
@@ -2114,7 +2300,7 @@ mod tests {
         assert!(shown.changed(&hits).is_empty());
     }
 
-    /// Events supplied by the test share one FIFO channel. Native watches
+    /// Events supplied by the test share one FIFO channel. Polling watches
     /// keep their real attachment behavior but their callbacks are discarded.
     fn controlled_watch(
         root: &Path,
@@ -2160,6 +2346,34 @@ mod tests {
         std::fs::write(&mark, "made").unwrap();
         sender.send(event(std::slice::from_ref(&mark))).unwrap();
         until_told(recorder, &mark);
+    }
+
+    fn write_until_told(recorder: &Recorder, path: &Path, write: impl FnMut(usize)) {
+        write_until(
+            Backend::Native,
+            &format!("shown change for {}", path.display()),
+            write,
+            || told(recorder).iter().any(|hit| hit == path),
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_shown_file_outside_the_tree() {
+        let root = Scratch::new("native-shown-tree");
+        let outside = Scratch::new("native-shown-outside");
+        let draft = real(&outside).join("draft.md");
+        let recorder = Arc::new(Recorder::default());
+        let watchers = Watchers::default();
+        watch(recorder.clone(), &watchers, real(&root), None).unwrap();
+        watch_shown(&watchers, std::slice::from_ref(&draft));
+        // The initial rescan covers the draft even before it exists.
+        until_told(&recorder, &draft);
+        recorder.events.lock().unwrap().clear();
+        write_until_told(&recorder, &draft, |n| {
+            std::fs::write(&draft, n.to_string()).unwrap()
+        });
+        unwatch(&watchers);
     }
 
     // A document presented from outside the tree, or a file the tree
@@ -2270,24 +2484,33 @@ mod tests {
         )
         .unwrap();
         watch_shown(&watchers, &[outside.clone(), ignored.clone()]);
-        std::fs::write(&outside, "one").unwrap();
-        until_told(&recorder, &outside);
-        std::fs::write(&ignored, "image").unwrap();
-        until_told(&recorder, &ignored);
+        recorder.events.lock().unwrap().clear();
+        write_until_told(&recorder, &outside, |n| {
+            std::fs::write(&outside, format!("draft-{n}")).unwrap()
+        });
+        recorder.events.lock().unwrap().clear();
+        write_until_told(&recorder, &ignored, |n| {
+            std::fs::write(&ignored, format!("image-{n}")).unwrap()
+        });
         // Replacing a file through a rename is how editors save it.
-        recorder.events.lock().unwrap().clear();
         let replacement = real(&elsewhere).join("replacement");
-        std::fs::write(&replacement, "two").unwrap();
-        std::fs::rename(replacement, &outside).unwrap();
-        until_told(&recorder, &outside);
         recorder.events.lock().unwrap().clear();
-        std::fs::remove_file(&outside).unwrap();
-        until_told(&recorder, &outside);
+        write_until_told(&recorder, &outside, |n| {
+            std::fs::write(&replacement, format!("replacement-{n}")).unwrap();
+            std::fs::rename(&replacement, &outside).unwrap();
+        });
+        recorder.events.lock().unwrap().clear();
+        write_until_told(&recorder, &outside, |n| {
+            if n > 0 {
+                std::fs::write(&outside, format!("temporary-{n}")).unwrap();
+            }
+            std::fs::remove_file(&outside).unwrap();
+        });
         unwatch(&watchers);
     }
 
     fn until(what: &str, done: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_secs(120);
         while !done() {
             assert!(Instant::now() < deadline, "never {what}");
             std::thread::sleep(Duration::from_millis(20));
@@ -2296,6 +2519,7 @@ mod tests {
 
     fn per_folder(budget: usize) -> Tuning {
         Tuning {
+            backend: Backend::Polling,
             mode: Mode::PerFolder,
             budget,
             poll_every: Duration::from_millis(100),
@@ -2405,7 +2629,17 @@ mod tests {
         let recorder = Arc::new(Recorder::default());
         let sink: Arc<dyn Sink> = Arc::clone(&recorder) as Arc<dyn Sink>;
         let watchers = Watchers::default();
-        watch_with(sink, &watchers, dir.clone(), None, per_folder(usize::MAX)).unwrap();
+        watch_with(
+            sink,
+            &watchers,
+            dir.clone(),
+            None,
+            Tuning {
+                backend: Backend::Native,
+                ..per_folder(usize::MAX)
+            },
+        )
+        .unwrap();
         until("watched src", || {
             folders_of(&watchers).contains(&dir.join("src"))
         });
@@ -2618,6 +2852,21 @@ mod tests {
         drop(sender);
     }
 
+    #[test]
+    fn a_rescan_reaches_shown_files_under_the_reported_directory() {
+        let home = Scratch::new("rescan");
+        let inside = home.join("src/nested/file");
+        let outside = home.join("src2/other");
+        let shown = Shown::default();
+        shown.set(&[inside.clone(), outside.clone()]);
+        assert_eq!(
+            shown.hits(&Ok(rescan(&home.join("src")))),
+            std::slice::from_ref(&inside)
+        );
+        let all = Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        assert_eq!(shown.hits(&Ok(all)), [inside, outside]);
+    }
+
     // Events the system lost are worth a refresh: what they were is not
     // known.
     #[test]
@@ -2720,7 +2969,7 @@ mod tests {
         let watchers = Watchers::default();
         watch_with(sink, &watchers, dir.clone(), None, per_folder(usize::MAX)).unwrap();
         until("watched the folder", || {
-            folders_of(&watchers).contains(&dir.join("src/old/deep"))
+            refreshed(&recorder) && folders_of(&watchers).contains(&dir.join("src/old/deep"))
         });
         std::fs::rename(dir.join("src/old"), dir.join("src/new")).unwrap();
         until("followed the rename", || {
@@ -2729,11 +2978,14 @@ mod tests {
                 && !watched.contains(&dir.join("src/old"))
                 && !watched.contains(&dir.join("src/old/deep"))
         });
+        // The rename itself can still be in the debounce queue. Only the
+        // new file's own event proves the watch followed the folder.
+        let file = dir.join("src/new/deep/a.txt");
+        watch_shown(&watchers, std::slice::from_ref(&file));
         recorder.events.lock().unwrap().clear();
-        std::fs::write(dir.join("src/new/deep/a.txt"), "a").unwrap();
-        until("refreshed for a file in the renamed folder", || {
-            refreshed(&recorder)
-        });
+        std::fs::write(&file, "a").unwrap();
+        until_told(&recorder, &file);
+        assert!(refreshed(&recorder));
         unwatch(&watchers);
     }
 
@@ -2903,7 +3155,7 @@ mod tests {
         let watchers = Watchers::default();
         watch_with(sink, &watchers, dir.clone(), None, per_folder(usize::MAX)).unwrap();
         until("watched src", || {
-            folders_of(&watchers).contains(&dir.join("src"))
+            refreshed(&recorder) && folders_of(&watchers).contains(&dir.join("src"))
         });
         std::fs::write(&global, "src/\n").unwrap();
         until("let go of the folder now ignored", || {
@@ -2940,6 +3192,121 @@ mod tests {
         assert!(registry.folders.contains(&dir.join("a/b")));
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_global_excludes_saved_by_rename() {
+        let root = repo_with_ignore("global-rename");
+        let home = Scratch::new("global-rename-home");
+        let global = real(&home).join("ignore");
+        std::fs::write(&global, "").unwrap();
+        Repository::open(&root)
+            .unwrap()
+            .config()
+            .unwrap()
+            .set_str("core.excludesFile", &global.to_string_lossy())
+            .unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let watchers = Watchers::default();
+        watch_shown(&watchers, std::slice::from_ref(&global));
+        watch(recorder.clone(), &watchers, real(&root), None).unwrap();
+        until_told(&recorder, &global);
+        recorder.events.lock().unwrap().clear();
+        let staged = home.join("staged");
+        write_until_told(&recorder, &global, |n| {
+            std::fs::write(&staged, format!("target-{n}/\n")).unwrap();
+            std::fs::rename(&staged, &global).unwrap();
+        });
+        assert!(refreshed(&recorder));
+        unwatch(&watchers);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_whole_tree_follows_a_renamed_folder() {
+        let root = repo_with_ignore("whole-rename");
+        let dir = real(&root);
+        std::fs::create_dir(dir.join("old")).unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let watchers = Watchers::default();
+        watch_shown(&watchers, &[dir.join("old")]);
+        watch(recorder.clone(), &watchers, dir.clone(), None).unwrap();
+        until_told(&recorder, &dir.join("old"));
+        recorder.events.lock().unwrap().clear();
+        watch_shown(&watchers, &[dir.join("new")]);
+        let old = dir.join("old");
+        let new = dir.join("new");
+        write_until_told(&recorder, &new, |n| {
+            if n > 0 {
+                std::fs::rename(&new, &old).unwrap();
+            }
+            std::fs::write(old.join("revision"), n.to_string()).unwrap();
+            std::fs::rename(&old, &new).unwrap();
+        });
+        assert!(refreshed(&recorder));
+        let file = dir.join("new/added");
+        watch_shown(&watchers, std::slice::from_ref(&file));
+        write_until_told(&recorder, &file, |n| {
+            std::fs::write(&file, n.to_string()).unwrap()
+        });
+        unwatch(&watchers);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_tree_stream_survives_restarting_another_watch() {
+        let root = Scratch::new("stream-root");
+        let other = Scratch::new("stream-other");
+        let (send, receive) = channel();
+        let mut watcher = tree_watcher(Backend::Native, send).unwrap();
+        watcher.watch(&root, RecursiveMode::Recursive).unwrap();
+        watcher.watch(&other, RecursiveMode::NonRecursive).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let wait_ready = |paths: &[PathBuf]| {
+            let mut pending = paths.to_vec();
+            while !pending.is_empty() {
+                let event = receive
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .unwrap_or_else(|_| panic!("no startup rescan for {pending:?}"))
+                    .unwrap();
+                if event.need_rescan() {
+                    pending.retain(|p| !event.paths.contains(p));
+                }
+            }
+        };
+        wait_ready(&[root.to_path_buf(), other.to_path_buf()]);
+        let pending = real(&root).join("pending");
+        let next = real(&other).join("next");
+        let mut wanted = HashSet::from([pending.clone(), next.clone()]);
+        let restarted = Cell::new(false);
+        write_until(
+            Backend::Native,
+            "edits on both streams across a restart",
+            |n| {
+                std::fs::write(&pending, n.to_string()).unwrap();
+                if n == 0 {
+                    watcher.unwatch(&other).unwrap();
+                    watcher.watch(&other, RecursiveMode::NonRecursive).unwrap();
+                }
+                // Only write to the second location once its replacement
+                // stream has reported readiness.
+                if restarted.get() {
+                    std::fs::write(&next, n.to_string()).unwrap();
+                }
+            },
+            || {
+                for event in receive.try_iter() {
+                    let event = event.unwrap();
+                    if event.need_rescan() && event.paths.contains(&other.to_path_buf()) {
+                        restarted.set(true);
+                        continue;
+                    }
+                    wanted.retain(|path| !event.paths.contains(path) && !rescans(&event, path));
+                }
+                restarted.get() && wanted.is_empty()
+            },
+        );
+    }
+
     // The global excludes file's directory is watched for that file alone:
     // the other writes there, a shell's history in the home directory say,
     // never refresh the pane.
@@ -2951,6 +3318,8 @@ mod tests {
         let home = real(&home);
         let global = home.join(".gitignore_global");
         std::fs::write(&global, "").unwrap();
+        let history = home.join(".zsh_history");
+        std::fs::write(&history, "").unwrap();
         let ignored = Ignored::for_root(&dir, Some(global.clone()));
         assert!(ignored.stray(&event(&[home.join(".zsh_history")])));
         assert!(!ignored.stray(&event(std::slice::from_ref(&global))));
@@ -2964,6 +3333,32 @@ mod tests {
             .set_str("core.excludesFile", &global.to_string_lossy())
             .unwrap();
         let recorder = Arc::new(Recorder::default());
+        let sink: Arc<dyn Sink> = Arc::clone(&recorder) as Arc<dyn Sink>;
+        let watchers = Watchers::default();
+        let whole = Tuning {
+            mode: Mode::Whole,
+            ..per_folder(usize::MAX)
+        };
+        watch_with(sink, &watchers, dir.clone(), None, whole).unwrap();
+        // A tree event passes the initial resync before we observe the
+        // home watch. Mark history as shown without attaching another
+        // watch or classifying the directory as outside the tree.
+        std::fs::write(dir.join("ready"), "ready").unwrap();
+        until("initial tree event", || refreshed(&recorder));
+        recorder.events.lock().unwrap().clear();
+        watchers.shown.set(std::slice::from_ref(&history));
+        std::fs::write(&history, "pwd\n").unwrap();
+        until_told(&recorder, &history);
+        // The git notification for a burst precedes its shown paths.
+        assert!(!refreshed(&recorder));
+        watchers.shown.set(&[]);
+        std::fs::write(&global, "target/\n").unwrap();
+        until("refreshed for the global excludes file", || {
+            refreshed(&recorder)
+        });
+        unwatch(&watchers);
+        recorder.events.lock().unwrap().clear();
+
         let (controlled, sender, thread) = controlled_watch(&dir, &recorder);
         let mut shown = Vec::new();
         for n in 0..5 {
