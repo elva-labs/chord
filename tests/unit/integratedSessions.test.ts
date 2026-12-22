@@ -3566,6 +3566,23 @@ describe("a session read again when its machine is back", () => {
 });
 
 describe("conversations taken up after their machine restarted", () => {
+  it("delivers a first prompt and owed work once to the run that won the start", async () => {
+    const row = create(PROJECT, null, "claude-code", null, "First prompt", null, null, undefined, "integrated");
+    const link = linkFor(row.key);
+    link.owed.push({ text: "Owed work", images: [], from: "starter" });
+    const { id } = fake.start({ project: PROJECT, agent: row.agent, token: row.token });
+    const seam = (window as unknown as { __CHORD_CORE__: { integratedStart: () => Promise<never> } }).__CHORD_CORE__;
+    seam.integratedStart = async () => { throw new Error("session already running: " + id); };
+    await launch(row.key);
+    await launch(row.key);
+    expect(handleOf(row.key)).toBe(id);
+    await vi.waitFor(() => expect(fake.calls.filter(c => c.method === "send")).toHaveLength(2));
+    expect(fake.calls.filter(c => c.method === "send")).toMatchObject([
+      { id, text: "First prompt" }, { id, text: "Owed work" },
+    ]);
+    expect(link.owed).toEqual([]);
+  });
+
   it("attaches to the live run named by a refused start", async () => {
     const { session, key, handle } = await started();
     fake.end(handle, true);

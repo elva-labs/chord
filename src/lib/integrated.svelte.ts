@@ -1293,6 +1293,12 @@ async function begin(key: string, link: Link, starting: Session, told: Told, sto
   // started on, which a reload goes on with; an agent that makes its own
   // id is kept once ready names it.
   rememberWorkflow(row);
+  sendWaiting(row, link);
+}
+
+/** Work addressed to this row goes to whichever run won its start. */
+function sendWaiting(row: Session, link: Link) {
+  const key = row.key;
   if (row.prompt !== null && !link.prompted && link.handle !== null) {
     link.prompted = true;
     link.promptMessage = send(key, row.prompt, [], starterOf(key) ?? pluginMarkFor(key));
@@ -1367,7 +1373,10 @@ async function startFailed(key: string, link: Link, error: unknown) {
   if (live && row) {
     const host = hostOf(row.project);
     const handle = host === null ? live[1] : `${host}#${live[1]}`;
-    if (await reattach(key, handle, true, { following: true }) === "up") return;
+    if (await reattach(key, handle, true, { following: true }) === "up") {
+      sendWaiting(row, link);
+      return;
+    }
   }
   // The core tells of the other device's run before it lets the start
   // that lost go: a row already taking that run up follows it, and fails
