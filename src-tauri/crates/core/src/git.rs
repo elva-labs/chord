@@ -2096,6 +2096,24 @@ pub fn review_targets(root: &Path) -> Result<ReviewTargets, String> {
     })
 }
 
+// Complete walks depend only on immutable object ids. Missing objects
+// may arrive on a fetch, so incomplete walks never enter the cache.
+type HistoryCache<const N: usize, T> =
+    std::sync::LazyLock<std::sync::Mutex<HashMap<[git2::Oid; N], T>>>;
+
+fn history_cache<const N: usize, T>() -> std::sync::Mutex<HashMap<[git2::Oid; N], T>> {
+    std::sync::Mutex::new(HashMap::new())
+}
+
+fn remember<const N: usize, T>(cache: &HistoryCache<N, T>, key: [git2::Oid; N], result: T) {
+    if let Ok(mut entries) = cache.lock() {
+        if entries.len() >= 1024 {
+            entries.clear();
+        }
+        entries.insert(key, result);
+    }
+}
+
 /// A commit met on a walk of history.
 struct Met {
     /// Which of the walk's two commits it comes before, and whether it
@@ -2147,9 +2165,19 @@ fn date_and_parents(odb: &git2::Odb, commit: git2::Oid) -> Option<(i64, Vec<git2
 /// goes by [`date_and_parents`] alone, and history ends at a commit that is
 /// not here.
 fn shared(repo: &Repository, one: git2::Oid, other: git2::Oid) -> Vec<git2::Oid> {
+    static CACHE: HistoryCache<2, Vec<git2::Oid>> = std::sync::LazyLock::new(history_cache);
+    let key = [one, other];
+    if let Some(result) = CACHE
+        .lock()
+        .ok()
+        .and_then(|entries| entries.get(&key).cloned())
+    {
+        return result;
+    }
     let Ok(odb) = repo.odb() else {
         return Vec::new();
     };
+    let mut complete = true;
     let mut met: HashMap<git2::Oid, Met> = HashMap::new();
     let mut waiting = std::collections::BinaryHeap::new();
     // How many of those waiting do not come before one found.
@@ -2159,7 +2187,10 @@ fn shared(repo: &Repository, one: git2::Oid, other: git2::Oid) -> Vec<git2::Oid>
     loop {
         for (commit, marks) in to_mark.drain(..) {
             let at = met.entry(commit).or_insert_with(|| {
-                let (date, parents) = date_and_parents(&odb, commit).unwrap_or((i64::MIN, vec![]));
+                let (date, parents) = date_and_parents(&odb, commit).unwrap_or_else(|| {
+                    complete = false;
+                    (i64::MIN, vec![])
+                });
                 Met {
                     marks: 0,
                     waits: false,
@@ -2201,6 +2232,9 @@ fn shared(repo: &Repository, one: git2::Oid, other: git2::Oid) -> Vec<git2::Oid>
         to_mark.extend(at.parents.iter().map(|parent| (*parent, marks)));
     }
     found.retain(|commit| met.get(commit).is_some_and(|at| at.marks & OLDER == 0));
+    if complete {
+        remember(&CACHE, key, found.clone());
+    }
     found
 }
 
