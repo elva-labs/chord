@@ -2850,20 +2850,17 @@ mod overlap_tests {
     }
 
     #[test]
-    fn announced_together_run_one_at_a_time() {
+    fn unasked_edits_block_until_their_status_is_known() {
         let root = crate::scratch::Scratch::new("step");
         let mut d = permission_driver(&root, Some(AcceptEdits));
+        let edit = json!({"filePath":"same"});
         for id in ["a", "b", "c"] {
-            progress(&mut d, id, "edit", json!({"filePath":"same"}));
+            progress(&mut d, id, "edit", edit.clone());
         }
-        for id in ["a", "b", "c"] {
-            let mut out = ask(&mut d, id, "edit", json!({"filePath":"same"}));
-            if out.writes.is_empty() {
-                out = advance_acp(&mut d, 300);
-            }
-            assert_eq!(out.writes.len(), 1, "{out:?}");
-            end(&mut d, id);
-        }
+        assert!(ask(&mut d, "a", "edit", edit).writes.is_empty());
+        assert!(advance_acp(&mut d, 300).writes.is_empty());
+        assert!(end(&mut d, "b").writes.is_empty());
+        assert_eq!(end(&mut d, "c").writes.len(), 1);
     }
 
     #[test]
@@ -3082,5 +3079,37 @@ mod overlap_tests {
             }
             assert!(d.answer(&card(&d), Choice::Allow, None).is_err(), "{stage}");
         }
+    }
+
+    #[test]
+    fn one_progress_is_enough_for_an_unasked_non_shell_writer() {
+        let root = crate::scratch::Scratch::new("single");
+        for (kind, raw) in [
+            ("other", json!({"a":1})),
+            ("think", json!({"subagent_type":"general"})),
+            ("edit", json!({"filePath":"f"})),
+        ] {
+            let mut d = permission_driver(&root, Some(Auto));
+            progress(&mut d, "x", kind, raw);
+            assert!(read(&mut d).again.is_some());
+            assert!(advance_acp(&mut d, 110).writes.is_empty());
+            advance_acp(&mut d, 2100);
+            assert_eq!(d.asked.len(), 1);
+        }
+    }
+
+    #[test]
+    fn new_writer_gets_a_probe_when_the_previous_one_ends() {
+        let root = crate::scratch::Scratch::new("new-writer");
+        let mut d = permission_driver(&root, Some(Auto));
+        ask(&mut d, "w", "edit", json!({"path":"notes"}));
+        read(&mut d);
+        let command = json!({"command":"touch notes","cwd":root.path()});
+        progress(&mut d, "x", "execute", command.clone());
+        let o = end(&mut d, "w");
+        assert!(o.writes.is_empty() && o.again.is_some());
+        progress(&mut d, "x", "execute", command);
+        assert!(advance_acp(&mut d, 110).writes.is_empty());
+        assert_eq!(end(&mut d, "x").writes.len(), 1);
     }
 }

@@ -558,6 +558,7 @@ struct Block {
 #[derive(Debug, Default)]
 pub(crate) struct Call {
     progress: u8,
+    probe_until: Option<std::time::Instant>,
     read_only_tool: bool,
     warned_subagent: bool,
     evidence: Option<Box<permissions::Evidence>>,
@@ -680,7 +681,7 @@ enum Check {
 
 enum WaitFor {
     Input,
-    Progress,
+    Progress(Option<std::time::Instant>),
     Writers(HashSet<String>),
 }
 
@@ -2430,6 +2431,8 @@ impl AcpDriver {
             evidence.observe(update);
             call.read_only_tool = evidence.read_only_tool(&self.project);
             call.observe_progress(update);
+            call.probe_until
+                .get_or_insert_with(|| (self.now)() + std::time::Duration::from_millis(100));
         }
         let error = call.update(&registry, &id, update, names, &mut out.events);
         if call.evidence.as_ref().is_some_and(|e| e.subagent)
@@ -2602,8 +2605,17 @@ impl AcpDriver {
             }
             if open.progress >= 2 {
                 blockers.insert(id.clone());
-            } else {
+            } else if open.probe_until.is_some_and(|until| (self.now)() < until) {
                 announced = true;
+            } else if open.kind.as_deref() != Some("execute")
+                || !open
+                    .raw_input
+                    .as_ref()
+                    .is_some_and(|raw| raw["command"].is_string())
+            {
+                // A shell call reports progress again at execution. An MCP tool,
+                // edit or subagent can finish its work without a second update.
+                blockers.insert(id.clone());
             }
         }
         (blockers, announced)
@@ -2689,7 +2701,7 @@ impl AcpDriver {
         let mut ready = Vec::new();
         for w in std::mem::take(&mut self.waiting) {
             if match &w.reason {
-                WaitFor::Progress => false,
+                WaitFor::Progress(_) => false,
                 WaitFor::Input => {
                     input
                         && w.params["toolCall"]["toolCallId"] == id
@@ -2909,8 +2921,10 @@ impl AcpDriver {
                 decision = Decision::Ask;
             }
             let (blockers, announced) = self.overlaps(&p.call, &snapshot);
-            let overlap = !blockers.is_empty() || self.writers.contains_key(&None);
-            let probe = announced && matches!(check, Check::Initial | Check::InputReady);
+            let overlap = !blockers.is_empty()
+                || self.writers.contains_key(&None)
+                || announced && check == Check::Expired;
+            let probe = announced && !matches!(check, Check::Expired | Check::Refresh);
             if (overlap || probe)
                 && !incomplete
                 && !reused
@@ -2923,8 +2937,8 @@ impl AcpDriver {
             {
                 let now = (self.now)();
                 let deadline = match check {
-                    Check::Retry(d) => d,
                     _ if probe => now + std::time::Duration::from_millis(100),
+                    Check::Retry(d) => d,
                     Check::Initial | Check::InputReady | Check::Probe => {
                         now + std::time::Duration::from_secs(2)
                     }
@@ -2933,7 +2947,11 @@ impl AcpDriver {
                 if deadline > now {
                     self.waiting.push(WaitingInput {
                         reason: if probe {
-                            WaitFor::Progress
+                            WaitFor::Progress(if let Check::Retry(d) = check {
+                                Some(d)
+                            } else {
+                                None
+                            })
                         } else {
                             WaitFor::Writers(blockers)
                         },
@@ -2942,7 +2960,7 @@ impl AcpDriver {
                         deadline,
                     });
                     let delay = deadline - now;
-                    if !matches!(check, Check::Retry(_)) {
+                    if probe || !matches!(check, Check::Retry(_)) {
                         out.again = Some(out.again.map_or(delay, |other| other.min(delay)));
                     }
                     return;
@@ -3734,10 +3752,10 @@ impl Driver for AcpDriver {
                 break;
             };
             let w = self.waiting.remove(at);
-            let check = if matches!(w.reason, WaitFor::Progress) {
-                Check::Probe
-            } else {
-                Check::Expired
+            let check = match w.reason {
+                WaitFor::Progress(Some(deadline)) => Check::Retry(deadline),
+                WaitFor::Progress(None) => Check::Probe,
+                _ => Check::Expired,
             };
             self.judge_permission(w.id, &w.params, &mut out, check);
         }
