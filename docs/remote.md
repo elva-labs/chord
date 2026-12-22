@@ -789,6 +789,12 @@ machine at once, and both act on the same sessions. Each says who it is in its
 hello: an id it keeps across its runs, and the computer's name. The name is
 for saying who did what, not for trust, which is in the account's keys.
 
+The machine reserves a session's token while it starts. A second start
+of a live session gets the id of the run to follow. A window restarting
+its own run waits for the machine to accept the stop before starting
+again. Other windows follow the new run by the same token, even when
+the conversation changes after /clear.
+
 Every event goes to every computer, and a request from any is taken. A session
 or shell started on one shows on the other, under each project it has open on
 that machine, as an ordinary row that is unread until opened; nothing opens a

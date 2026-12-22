@@ -6,6 +6,11 @@ import type { ElsewhereSession, RelayMachine, RelayStanding, SessionHereRow } fr
 const STUDIO = "chord://m-studio";
 const THERE = `${STUDIO}/Users/sam/chord`;
 
+import { followReadMarks } from "$lib/sessionsHeld.svelte";
+import type { SessionsHeldChanges } from "$lib/core";
+
+let heldChanged: (changes: SessionsHeldChanges) => void;
+
 const fake = {
   calls: [] as string[],
   agent: fakeIntegrated(),
@@ -25,6 +30,13 @@ vi.mock("$lib/core", async (actual) => ({
     },
     relayMachines: async () => ({ relay: { state: "connected" }, machines: [machine()] }),
     setWindowTitle: async () => {},
+    onSessionsHeldRead: async () => () => {},
+    onSessionsHeldUnread: async () => () => {},
+    onSessionsHeld: async (listener: typeof heldChanged) => {
+      heldChanged = listener;
+      return () => {};
+    },
+    onRemoteState: async () => () => {},
     sessionsHeld: async (host: string) => {
       fake.calls.push(`held ${host}`);
       return { rows: fake.rows };
@@ -284,6 +296,31 @@ describe("opening a session on its machine", () => {
     expect((await openOnMachine(one()))?.key).toBe(row.key);
     expect(handleOf(row.key)).toBe(next);
     expect(conversationOf(row.key).ended).toBeNull();
+    expect(sessions.all).toHaveLength(1);
+  });
+
+  it("follows a host window restart announced only through held sessions", async () => {
+    const stop = await followReadMarks();
+    const first = running();
+    const row = (await openOnMachine(one()))!;
+    const off = fake.agent.subscribe(heard);
+    fake.agent.end(first, true);
+    const next = running();
+    heldChanged({ host: STUDIO, rows: [held({ run: next })], gone: [] });
+    await vi.waitFor(() => expect(handleOf(row.key)).toBe(next));
+    expect(row.status).toBe("running");
+    off();
+    stop();
+  });
+
+  it("moves an existing row to its new conversation after /clear", async () => {
+    const before = reopened(THERE, "before-clear", "claude-code", null, null, null, "integrated", null, true, "t-relay");
+    before.status = "exited";
+    const run = running();
+    const row = await openOnMachine(one());
+    expect(row?.key).toBe(before.key);
+    expect(row?.id).toBe("conv-relay");
+    expect(handleOf(before.key)).toBe(run);
     expect(sessions.all).toHaveLength(1);
   });
 

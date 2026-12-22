@@ -1131,7 +1131,7 @@ function runOfStart(
 
 /** Asks the core to start the agent behind a row, as the row is now and
     told what it is told, and takes the run up once it is. */
-async function begin(key: string, link: Link, starting: Session, told: Told) {
+async function begin(key: string, link: Link, starting: Session, told: Told, stopping?: Promise<void>) {
   if (starting.team !== null && !switches.agents) startedWithout(link, starting.team, "off");
   const runsAs = runsAsOf(starting);
   link.ranOn = {
@@ -1212,7 +1212,12 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     ...(Object.keys(agentSettings).length === 0 ? {} : { agentSettings }),
     ...(fork === null ? {} : { fork }),
     ...(forked === null ? {} : { forked }),
-  }, (options) => core().integratedStart(options));
+  }, async (options) => {
+    // Capture this pick before a second one changes the row, but let
+    // the core accept the stop before claiming the token again.
+    if (stopping) await stopping;
+    return core().integratedStart(options);
+  });
   // Another device or computer started the session again as this start was
   // on its way, and the row follows that run: this one is let go, so the
   // session never runs twice.
@@ -1354,6 +1359,15 @@ const STARTED_ELSEWHERE = "being started again on another device";
 
 async function startFailed(key: string, link: Link, error: unknown) {
   link.busy = false;
+  // A window can win the start without sending a started event. Its
+  // core names the run in its own namespace.
+  const live = /^session already running: (int-\d+)$/.exec(message(error));
+  const row = byKey(key);
+  if (live && row) {
+    const host = hostOf(row.project);
+    const handle = host === null ? live[1] : `${host}#${live[1]}`;
+    if (await reattach(key, handle) === "up") return;
+  }
   // The core tells of the other device's run before it lets the start
   // that lost go: a row already taking that run up follows it, and fails
   // only where the run it took up was gone.
@@ -1594,8 +1608,8 @@ export async function leadFromHere(key: string, name: string | null, held: numbe
   try {
     // The core keeps the run of a lead it still runs, so the end waits
     // for the stop.
+    await stopping;
     if (left !== null) {
-      await stopping;
       try {
         await core().runEnd(session.project, session.token);
       } catch (error) {
@@ -1693,7 +1707,7 @@ async function restart(key: string, session: Session, link: Link) {
       await stopping;
       await core().runEnd(session.project, session.token);
     }
-    await begin(key, link, session, toldFor(session));
+    await begin(key, link, session, toldFor(session), stopping);
   } catch (error) {
     await startFailed(key, link, error);
     link.after = null;
@@ -2018,9 +2032,7 @@ export async function startAgain(key: string): Promise<void> {
     link.conversation.letGo();
     byHandle.delete(handle);
     stopped.add(handle);
-    core()
-      .integratedStop(handle)
-      .catch(() => {});
+    await core().integratedStop(handle).catch(() => {});
   }
   await resume(key);
 }
@@ -2171,7 +2183,7 @@ function freshConversation(was: Conversation): Conversation {
  * there and is the row's; "gone" when the core runs nothing under the
  * handle, or runs another session under it, or the agent ended.
  */
-export function reattach(key: string, handle: string, spoken = true): Promise<Reattached> {
+export function reattach(key: string, handle: string, spoken = true, conversation?: string): Promise<Reattached> {
   const link = linkFor(key);
   // A session pick and the project's running list can find the same run
   // together. Only one reader owns the events around its snapshot.
@@ -2192,11 +2204,13 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
       const snapshotting = core().integratedSnapshot(handle);
       // What it said before goes above what is heard meanwhile; for a fork
       // nothing was said in, what it goes on from.
-      const row = byKey(key);
-      const again = forks.again(key);
+      const current = byKey(key);
+      const moved = conversation !== undefined && current !== null && current.id !== conversation;
+      const row = moved ? { ...current, id: conversation, resumedFrom: conversation } : current;
+      const again = moved ? null : forks.again(key);
       // Another window may have continued the conversation since the run
       // we saw end. Keep the old thread until the new run is confirmed.
-      const thread = link.conversation.ended === null ? link.conversation : freshConversation(link.conversation);
+      const thread = !moved && link.conversation.ended === null ? link.conversation : freshConversation(link.conversation);
       const earlier =
         row === null || thread.earlier !== null || thread.entries.length > 0
           ? null
@@ -2207,7 +2221,7 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
       const session = byKey(key);
       if (
         session === null ||
-        (snapshot.ready !== null && session.id !== null && snapshot.ready.sessionId !== session.id) ||
+        (snapshot.ready !== null && row?.id != null && snapshot.ready.sessionId !== row.id) ||
         // A row named by its id takes up only a run that has said that id:
         // one that has not may be a newer session the core numbered the
         // same, and the row would be a running session named by an id no
@@ -2217,6 +2231,7 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
         throw new Error(ANOTHER_SESSION);
       await earlier;
       if (byKey(key) !== session) throw new Error(ANOTHER_SESSION);
+      if (moved) identify(session, conversation);
       if (thread !== link.conversation) {
         clearStop(link);
         link.conversation = thread;
@@ -2321,7 +2336,17 @@ export async function followElsewhere(key: string, handle: string): Promise<Reat
   return how;
 }
 
-async function layAgain(key: string, handle: string, line: string | null, keeps: boolean): Promise<Reattached> {
+/** The host's own window reports a restart or /clear through the session
+    it holds. Only a row already following the token takes up the change. */
+export function followHeldRun(row: Session, handle: string, conversation: string | null): Promise<Reattached> {
+  const link = linkFor(row.key);
+  if (link.takingUp === handle && link.attaching !== null) return link.attaching;
+  if (link.handle === null) return reattach(row.key, handle, conversation !== null, conversation ?? undefined);
+  if (link.handle === handle && (conversation === null || row.id === conversation)) return Promise.resolve("up");
+  return layAgain(row.key, handle, null, true, conversation ?? undefined);
+}
+
+async function layAgain(key: string, handle: string, line: string | null, keeps: boolean, conversation?: string): Promise<Reattached> {
   const link = linkFor(key);
   const had = link.handle;
   const beganIt = link.beganIt;
@@ -2333,7 +2358,7 @@ async function layAgain(key: string, handle: string, line: string | null, keeps:
   const fresh = freshConversation(was);
   clearStop(link);
   link.conversation = fresh;
-  const how = await reattach(key, handle);
+  const how = await reattach(key, handle, true, conversation);
   if (how === "up" && line !== null) fresh.readAgainAt(said, line);
   if (how !== "up" && keeps && had !== null && link.handle === null) {
     link.handle = had;
@@ -3161,10 +3186,8 @@ async function startFresh(
   link.conversation.letGo();
   byHandle.delete(handle);
   stopped.add(handle);
-  core()
-    .integratedStop(handle)
-    .catch(() => {});
   link.busy = true;
+  await core().integratedStop(handle).catch(() => {});
   link.prompted = true;
   try {
     await begin(key, link, row, toldFor(row));
@@ -3421,10 +3444,8 @@ export async function resumeWhole(key: string): Promise<boolean> {
   link.conversation.letGo();
   byHandle.delete(handle);
   stopped.add(handle);
-  core()
-    .integratedStop(handle)
-    .catch(() => {});
   link.busy = true;
+  await core().integratedStop(handle).catch(() => {});
   try {
     await begin(key, link, session, toldFor(session));
   } catch (error) {

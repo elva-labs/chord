@@ -8,7 +8,7 @@
 import { continuing } from "$lib/continuing.svelte";
 import { core, type ElsewhereSession, type RelayMachine, type RelayStanding, type SessionHereRow } from "$lib/core";
 import { closeElsewhereIfMoved, elsewhere, showElsewhere } from "$lib/elsewhere.svelte";
-import { dropKept, handleOf, reattach } from "$lib/integrated.svelte";
+import { dropKept, followHeldRun, handleOf } from "$lib/integrated.svelte";
 import { apart, atStart, lastSeenLine, readRelay, relay } from "$lib/relay.svelte";
 import { hostOf } from "$lib/remotePath";
 import { byKey, close, reopened, sessions, takeUpTerminal, takingUpPty, type Session } from "$lib/sessions.svelte";
@@ -135,7 +135,7 @@ async function followHeld(path: string, held: SessionHereRow, run: string): Prom
   const terminal = held.terminal && held.run !== null;
   const existing = sessions.all.find((row) =>
     row.project === path && row.token === held.token && row.kind === (terminal ? "terminal" : "integrated") &&
-    (terminal ? (row.ptyId ?? takingUpPty(row.key)) === run : row.id === held.conversation),
+    (!terminal || (row.ptyId ?? takingUpPty(row.key)) === run),
   );
   const row = existing ?? reopened(
     path, held.conversation, held.harness, held.cwd, held.model, held.harnessAccount,
@@ -153,7 +153,7 @@ async function followHeld(path: string, held: SessionHereRow, run: string): Prom
     }
     return row;
   }
-  const how = await reattach(row.key, run, held.conversation !== null);
+  const how = await followHeldRun(row, run, held.conversation);
   if (how !== "up" || handleOf(row.key) !== run) {
     // A row made only for a failed attachment must never wake as a
     // separate run. Closing it must leave the host's run alone.

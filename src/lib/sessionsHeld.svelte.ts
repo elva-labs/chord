@@ -16,7 +16,7 @@ import { core, type SessionHereRow, type SessionsHeldChanges } from "$lib/core";
 import { changedWait } from "$lib/presence.svelte";
 import { hostOf } from "$lib/remotePath";
 import { rowOf } from "$lib/elsewhere.svelte";
-import { effortNow, modeNow, readsOnlyNext, runIdOf, waitsFor, waitsOn } from "$lib/integrated.svelte";
+import { effortNow, followHeldRun, linkOf, modeNow, readsOnlyNext, runIdOf, waitsFor, waitsOn } from "$lib/integrated.svelte";
 import { checkRestoredWaiting, lastActive, markRead, markUnread, sessions, type Session } from "$lib/sessions.svelte";
 
 /** The tokens of sessions of projects on other machines marked read here
@@ -110,10 +110,14 @@ function heardFrom({ rows, gone, host }: SessionsHeldChanges) {
     const key = host === undefined ? null : theirKey(host, row.token);
     const was = key === null ? undefined : theirs.get(key);
     if (key !== null) theirs.set(key, { lastTurn: row.lastTurn, unread: row.unread });
-    if (row.unread || row.waits != null) continue;
     const session = sessions.all.find(
       (candidate) => candidate.token === row.token && hostOf(candidate.project) === (host ?? null),
     );
+    if (host && !row.terminal && row.run && hostOf(row.run) === host &&
+        session?.kind === "integrated" && session.project === row.project && !linkOf(session.key)?.busy) {
+      void followHeldRun(session, row.run, row.conversation);
+    }
+    if (row.unread || row.waits != null) continue;
     if (!session?.unread || waitsOn(session) !== null) continue;
 
     // A stored row defaults to read. A transition on the host proves a

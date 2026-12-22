@@ -3566,6 +3566,17 @@ describe("a session read again when its machine is back", () => {
 });
 
 describe("conversations taken up after their machine restarted", () => {
+  it("attaches to the live run named by a refused start", async () => {
+    const { session, key, handle } = await started();
+    fake.end(handle, true);
+    const next = fake.start({ project: PROJECT, agent: session.agent, token: session.token, session: session.id! });
+    const seam = (window as unknown as { __CHORD_CORE__: { integratedStart: () => Promise<never> } }).__CHORD_CORE__;
+    seam.integratedStart = async () => { throw new Error(`session already running: ${next.id}`); };
+    await resume(key);
+    expect(handleOf(key)).toBe(next.id);
+    expect(session.status).toBe("running");
+  });
+
   it("one whose start fails shows its error under the update line, and the other resumes", async () => {
     const one = await started({ prompt: "Count the files" });
     const two = await started({ prompt: "List the tests" });
