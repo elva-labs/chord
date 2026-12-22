@@ -3701,6 +3701,78 @@ fn hunks(old: &str, new: &str) -> Vec<Hunk> {
         .collect()
 }
 
+impl AcpDriver {
+    fn approval_held(&self, request: &str) -> Option<String> {
+        let Asking::Permission {
+            pending: Some(p), ..
+        } = &self.asked.get(request)?.asking
+        else {
+            return None;
+        };
+        if p.evidence.input_changed || p.call.as_ref().is_some_and(|id| self.finished.contains(id))
+        {
+            return Some("Chord refused the request because the tool input changed while waiting for approval.".into());
+        }
+        let (decision, current) = self.assess(p);
+        if let permissions::Decision::Refuse(reason) = decision {
+            return Some(reason);
+        }
+        (current.fingerprints() != p.fingerprints).then(|| {
+            "Chord refused the request because its targets changed while waiting for approval."
+                .into()
+        })
+    }
+
+    /// The option the user chose goes back. Cancelling stops the turn, and
+    /// every other request that waits is answered cancelled with it. The
+    /// protocol takes no words with a refusal.
+    fn permission_line(&mut self, request: &str, choice: Choice) -> Result<String, String> {
+        let Some(Asked {
+            id,
+            asking:
+                Asking::Permission {
+                    options,
+                    switches,
+                    edits,
+                    pending,
+                },
+        }) = self.asked.get(request)
+        else {
+            return Err("the agent is not waiting on that request".into());
+        };
+        if self.policy.is_some()
+            && choice == Choice::Allow
+            && (self.awaiting_hold() || (*edits && self.plan()))
+        {
+            return Err("the session cannot approve this request in its current mode".into());
+        }
+        let answer = options
+            .answer(choice)
+            .ok_or_else(|| format!("{} did not offer that choice", self.profile.label))?;
+        let line = acp_rpc::answer(id, answer);
+        let switches = *switches;
+        if choice == Choice::Allow {
+            if let Some(p) = pending.as_ref().filter(|p| p.may_write) {
+                self.writers.insert(p.call.clone(), None);
+            }
+        }
+        self.asked.remove(request);
+        if switches && matches!(choice, Choice::Allow | Choice::AllowAlways) {
+            if let Some(turn) = self.turn.as_mut() {
+                turn.switch_allowed = true;
+            }
+        }
+        if choice != Choice::Cancel {
+            return Ok(line);
+        }
+        // The cancel goes before the answer, as the protocol has it.
+        let mut lines = self.interrupt();
+        let at = lines.len().min(1);
+        lines.insert(at, line);
+        Ok(lines.join("\n"))
+    }
+}
+
 impl Driver for AcpDriver {
     fn opening(&mut self) -> Vec<String> {
         let (line, _) = self.rpc.request(
@@ -3905,81 +3977,32 @@ impl Driver for AcpDriver {
             .collect();
     }
 
-    fn approval_held(&self, request: &str) -> Option<String> {
-        let Asking::Permission {
-            pending: Some(p), ..
-        } = &self.asked.get(request)?.asking
-        else {
-            return None;
-        };
-        if p.evidence.input_changed || p.call.as_ref().is_some_and(|id| self.finished.contains(id))
-        {
-            return Some("Chord refused the request because the tool input changed while waiting for approval.".into());
+    fn answer_or_refuse(
+        &mut self,
+        request: &str,
+        choice: Choice,
+        _message: Option<&str>,
+    ) -> Result<(String, Option<String>), String> {
+        if choice == Choice::Allow {
+            if let Some(reason) = self.approval_held(request) {
+                return Ok((self.permission_line(request, Choice::Deny)?, Some(reason)));
+            }
         }
-        let (decision, current) = self.assess(p);
-        if let permissions::Decision::Refuse(reason) = decision {
-            return Some(reason);
-        }
-        (current.fingerprints() != p.fingerprints).then(|| {
-            "Chord refused the request because its targets changed while waiting for approval."
-                .into()
-        })
+        Ok((self.permission_line(request, choice)?, None))
     }
 
-    /// The option the user chose goes back. Cancelling stops the turn, and
-    /// every other request that waits is answered cancelled with it. The
-    /// protocol takes no words with a refusal.
     fn answer(
         &mut self,
         request: &str,
         choice: Choice,
         _message: Option<&str>,
     ) -> Result<String, String> {
-        let Some(Asked {
-            id,
-            asking:
-                Asking::Permission {
-                    options,
-                    switches,
-                    edits,
-                    pending,
-                },
-        }) = self.asked.get(request)
-        else {
-            return Err("the agent is not waiting on that request".into());
-        };
-        if self.policy.is_some()
-            && choice == Choice::Allow
-            && (self.awaiting_hold()
-                || (*edits && self.plan())
-                || self.approval_held(request).is_some())
-        {
-            return Err("the session cannot approve this request in its current mode".into());
-        }
-        let answer = options
-            .answer(choice)
-            .ok_or_else(|| format!("{} did not offer that choice", self.profile.label))?;
-        let line = acp_rpc::answer(id, answer);
-        let switches = *switches;
         if choice == Choice::Allow {
-            if let Some(p) = pending.as_ref().filter(|p| p.may_write) {
-                self.writers.insert(p.call.clone(), None);
+            if let Some(reason) = self.approval_held(request) {
+                return Err(reason);
             }
         }
-        self.asked.remove(request);
-        if switches && matches!(choice, Choice::Allow | Choice::AllowAlways) {
-            if let Some(turn) = self.turn.as_mut() {
-                turn.switch_allowed = true;
-            }
-        }
-        if choice != Choice::Cancel {
-            return Ok(line);
-        }
-        // The cancel goes before the answer, as the protocol has it.
-        let mut lines = self.interrupt();
-        let at = lines.len().min(1);
-        lines.insert(at, line);
-        Ok(lines.join("\n"))
+        self.permission_line(request, choice)
     }
 
     /// The answers go back by the values the form gave for the labels

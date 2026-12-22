@@ -1699,9 +1699,16 @@ pub trait Driver: Send {
         None
     }
 
-    /// A hold that requires a refusal in place of a pending approval.
-    fn approval_held(&self, _request: &str) -> Option<String> {
-        None
+    /// Settle a permission in one check. A driver that has to deny an
+    /// approval returns the denial line and its explanation together.
+    fn answer_or_refuse(
+        &mut self,
+        request: &str,
+        choice: Choice,
+        message: Option<&str>,
+    ) -> Result<(String, Option<String>), String> {
+        self.answer(request, choice, message)
+            .map(|line| (line, None))
     }
 
     /// The line that answers a permission request.
@@ -5636,7 +5643,7 @@ pub fn answer(
     settle(
         &live,
         |_| Ok(answered),
-        |driver| driver.answer(request, choice, message),
+        |driver| driver.answer_or_refuse(request, choice, message),
     )
 }
 
@@ -5696,7 +5703,9 @@ pub fn reply(
             by: crate::caller::current(),
         })
     };
-    settle(&live, answered, |driver| driver.reply(request, answers))
+    settle(&live, answered, |driver| {
+        driver.reply(request, answers).map(|line| (line, None))
+    })
 }
 
 /// What the user gave a request: a choice for a permission, answers for a
@@ -5941,37 +5950,20 @@ fn call_named(input: &Value, description: Option<&str>) -> String {
 fn settle(
     live: &Live,
     answered: impl FnOnce(&Tracker) -> Result<Event, String>,
-    line: impl FnOnce(&mut dyn Driver) -> Result<String, String>,
+    line: impl FnOnce(&mut dyn Driver) -> Result<(String, Option<String>), String>,
 ) -> Result<(), String> {
     let went = {
         let mut machine = live.machine.lock().expect("machine lock");
         let mut answered = answered(&machine.tracker)?;
         let mut out = Vec::new();
-        let held = match &answered {
-            Event::Answered {
-                request,
-                choice: Choice::Allow,
-                answers: None,
-                ..
-            } => machine.driver.approval_held(request),
-            _ => None,
-        };
-        let line = match (&mut answered, held) {
-            (
-                Event::Answered {
-                    request, choice, ..
-                },
-                Some(message),
-            ) => {
-                *choice = Choice::Deny;
-                out.push(Event::Notice {
-                    level: NoticeLevel::Warning,
-                    message,
-                });
-                machine.driver.answer(request, Choice::Deny, None)?
-            }
-            _ => line(machine.driver.as_mut())?,
-        };
+        let (line, held) = line(machine.driver.as_mut())?;
+        if let (Event::Answered { choice, .. }, Some(message)) = (&mut answered, held) {
+            *choice = Choice::Deny;
+            out.push(Event::Notice {
+                level: NoticeLevel::Warning,
+                message,
+            });
+        }
         machine.wake_after_interrupt();
         let went = live.enqueue(line)?;
         machine.tracker.observe(answered, &mut out);

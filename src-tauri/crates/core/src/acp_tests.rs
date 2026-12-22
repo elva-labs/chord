@@ -3151,3 +3151,18 @@ mod overlap_tests {
         }
     }
 }
+
+#[test]
+fn settling_a_changed_approval_returns_the_denial_and_reason_together() {
+    let root = crate::scratch::Scratch::new("held-answer");
+    let mut d = permission_driver(&root, Some(crate::conversation_policy::Policy::AskFirst));
+    let params =
+        permission_request(json!({"toolCallId":"a","kind":"search","rawInput":{"pattern":"KEY"}}));
+    decide_request(&mut d, &params);
+    let key = d.asked.keys().next().unwrap().clone();
+    std::fs::write(root.path().join(".env"), "").unwrap();
+    let (line, why) = d.answer_or_refuse(&key, Choice::Allow, None).unwrap();
+    assert!(line.contains("\"no\""));
+    assert!(why.unwrap().contains("changed"));
+    assert!(d.asked.is_empty());
+}
