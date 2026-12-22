@@ -3682,7 +3682,10 @@ fn raw_git_blob_has_no_safe_path() {
         &h,
         Mode::AllowInProject,
         Ask,
-        &[&format!("git show {blob}")],
+        &[
+            &format!("git show {blob}"),
+            &format!("git show --stat {blob}"),
+        ],
     );
 }
 

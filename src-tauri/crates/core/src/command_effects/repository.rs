@@ -436,6 +436,7 @@ impl Scan<'_> {
         args: &[String],
     ) -> Result<bool, git2::Error> {
         let mut revisions = Vec::new();
+        let mut cached = false;
         let mut limit = None;
         let mut it = args.iter();
         while let Some(arg) = it.next() {
@@ -450,9 +451,14 @@ impl Scan<'_> {
                 limit = it.next().and_then(|n| n.parse::<usize>().ok());
                 continue;
             }
-            if v.starts_with('-') {
+            if v == "--output" {
+                it.next();
+                continue;
+            }
+            if let Some(flag) = v.strip_prefix('-') {
+                cached |= matches!(flag, "cached" | "staged");
                 if op == "log" {
-                    if let Ok(n) = v[1..].parse::<usize>() {
+                    if let Ok(n) = flag.parse::<usize>() {
                         limit = Some(n);
                     } else if !matches!(v, "--patch" | "-p" | "--oneline" | "--stat") {
                         return Ok(true);
@@ -489,9 +495,6 @@ impl Scan<'_> {
             Err(e) => return Err(e),
         };
         if op == "diff" {
-            let cached = args
-                .iter()
-                .any(|a| matches!(a.as_str(), "--cached" | "--staged"));
             let diff = match revisions.as_slice() {
                 [a, b] if !cached => {
                     repo.diff_tree_to_tree(Some(&a.tree()?), Some(&b.tree()?), None)?
@@ -1010,6 +1013,8 @@ impl Scan<'_> {
         let mut update_only = false;
         let mut force_add = false;
         let mut editor = commit;
+        let mut summary = false;
+        let mut explicit_patch = false;
         let mut it = rest.iter();
         while let Some(x) = it.next() {
             if options && x == "--" {
@@ -1017,6 +1022,8 @@ impl Scan<'_> {
                 continue;
             }
             if options && x.starts_with('-') {
+                summary |= matches!(x.as_str(), "--stat" | "--name-only" | "--name-status");
+                explicit_patch |= matches!(x.as_str(), "-p" | "--patch");
                 match (op, x.as_str()) {
                     ("log", "-n") => {
                         if it.next().is_none_or(|n| n.parse::<u32>().is_err()) {
@@ -1205,14 +1212,20 @@ impl Scan<'_> {
         if lfs {
             self.path(&child, Read, repo.commondir().join("lfs/objects"));
         }
-        let flags = rest.iter().take_while(|v| v.as_str() != "--");
-        let explicit_patch = flags
-            .clone()
-            .any(|v| matches!(v.as_str(), "-p" | "--patch"));
-        let summary = !rest.iter().any(|a| a == "--output")
-            && flags
-                .clone()
-                .any(|v| matches!(v.as_str(), "--stat" | "--name-only" | "--name-status"));
+        // A blob selected by object ID is printed even with --stat.
+        if op == "show"
+            && summary
+            && rest
+                .iter()
+                .take_while(|v| v.as_str() != "--")
+                .filter(|v| !v.starts_with('-'))
+                .any(|v| {
+                    repo.revparse_single(v)
+                        .is_ok_and(|obj| obj.peel_to_commit().is_err())
+                })
+        {
+            self.effect(Secret);
+        }
         if matches!(op, "show" | "diff" | "log")
             && (explicit_patch || op != "log" && !summary)
             && self.protected_history(&repo, op, rest).unwrap_or(true)
