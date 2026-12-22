@@ -22,7 +22,7 @@
 //! shares with its own remote's confirmed default branch. Without a
 //! base every file counts as new. See [`Runs::landed_apart`].
 //! An unchanged checkout recorded before the lead started contributes
-//! nothing. A clean starting commit still on its branch can narrow the
+//! nothing. A starting commit still on its branch can narrow the
 //! change after checking for merged work. See [`Place::read`]. The change
 //! is the paths changed since the base and a hash of the lines taken out
 //! and put in there, with no lines around them, each run placed in the
@@ -272,7 +272,7 @@ pub struct Run {
     pub lead: String,
     /// By canonical checkout root, never refreshed on a join or resume.
     #[serde(skip)]
-    pub(crate) checkouts: HashMap<PathBuf, git::Checkout>,
+    pub(crate) checkouts: git::Checkouts,
     pub team: Team,
     pub folder: PathBuf,
     /// The commit the folder was at when the run began; none before its
@@ -714,7 +714,7 @@ impl Place {
         let tree = git::tree_hash(folder);
         let current = initial.and_then(|_| git::Checkout::read(folder, Some(tree.as_ref().ok()?)));
         if let Some((before, now)) = initial.zip(current.as_ref()) {
-            if before == now {
+            if before.index.is_some() && before == now {
                 let base = Some(before.head.as_str());
                 let counted = Ok(before.committed.clone());
                 let mut place =
@@ -756,9 +756,15 @@ impl Place {
             }
             // An unstaged edit can hide a staged change or a new commit.
             if !place.changed_any() {
-                let hidden = [&now.committed, &now.index]
-                    .into_iter()
-                    .find(|id| place.tree.as_ref() != Ok(*id));
+                let hidden = std::iter::once(&now.committed)
+                    .chain(&now.index)
+                    .find(|id| place.tree.as_ref() != Ok(*id))
+                    .map(|id| Ok(id.clone()))
+                    .or_else(|| {
+                        now.index
+                            .is_none()
+                            .then(|| Err("the index could not be read".into()))
+                    });
                 if let Some(hidden) = hidden {
                     let mut measured = Place::measured(
                         folder,
@@ -766,7 +772,7 @@ impl Place {
                         place.start.as_deref(),
                         place.base.clone(),
                         place.tree.clone(),
-                        Ok(hidden.clone()),
+                        hidden,
                     );
                     measured.by = place.by;
                     place = measured;
@@ -1161,12 +1167,16 @@ impl State {
             if !open || !place.changed_any() {
                 continue;
             }
-            if git::committed_before(
-                &place.folder,
-                place.base.as_deref(),
-                place.tip.as_deref(),
-                self.run.at,
-            ) {
+            let existing =
+                checkout_root(&place.folder).and_then(|root| self.run.checkouts.get(&root));
+            if existing.is_some_and(|start| !start.as_ref().is_some_and(git::Checkout::clean))
+                || git::committed_before(
+                    &place.folder,
+                    place.base.as_deref(),
+                    place.tip.as_deref(),
+                    self.run.at,
+                )
+            {
                 messages.push(format!(
                     "Chord cannot tell which work in {} predates the run. Approval by the gate's agent clears the gate. For unrelated work the user can waive the gate in the window.",
                     place.folder.display()
@@ -2388,16 +2398,6 @@ pub(crate) fn begin_with_projects(
     // there. Read each checkout once, outside the database write lock.
     // A conversation taking up a team may already have written in any
     // of these checkouts, including worktrees of its previous members.
-    let mut checkouts = HashMap::new();
-    let roots = projects
-        .iter()
-        .map(PathBuf::as_path)
-        .chain([folder])
-        .flat_map(|path| {
-            git::project_checkouts(path)
-                .into_iter()
-                .chain(checkout_root(path))
-        });
     let existing: bool = runs
         .conn
         .query_row(
@@ -2406,16 +2406,13 @@ pub(crate) fn begin_with_projects(
             |row| row.get(0),
         )
         .map_err(|e| e.to_string())?;
-    if !from_here && !existing {
-        for root in roots {
-            if root.to_str().is_none() || checkouts.contains_key(&root) {
-                continue;
-            }
-            if let Some(start) = git::Checkout::read(&root, None) {
-                checkouts.insert(root, start);
-            }
-        }
-    }
+    let checkouts = if from_here || existing {
+        HashMap::new()
+    } else {
+        git::starting_checkouts(
+            std::iter::once(folder).chain(projects.iter().map(PathBuf::as_path)),
+        )
+    };
     runs.at_once(|runs| {
         runs.prune()?;
         if from_here {
@@ -3853,7 +3850,7 @@ fn state_in(runs: &Runs, lead: &str, known: Known) -> Result<Option<State>, Stri
     let places: Vec<Place> = folders
         .iter()
         .map(|(folder, member)| {
-            let initial = checkout_root(folder).and_then(|root| run.checkouts.get(&root));
+            let initial = checkout_root(folder).and_then(|root| run.checkouts.get(&root)?.as_ref());
             let Some(member) = member else {
                 let tip = known.lead.tip.as_deref();
                 return Place::read(folder, &from, run.base.as_deref(), tip, None, initial);

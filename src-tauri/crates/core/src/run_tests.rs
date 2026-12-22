@@ -9278,3 +9278,116 @@ fn approval_clears_the_gate_even_without_a_record() {
     assert!(!held_there(home.path(), &other));
     assert!(test_stop_held(home.path(), "lead").is_none());
 }
+
+fn partial_feature(label: &str, prepare: impl FnOnce(&Path)) -> (Scratch, Scratch, Scratch) {
+    let (home, dir, other) = open_feature(label, prepare);
+    builds_in(home.path(), &other);
+    let place = now_in(home.path(), &other);
+    assert_eq!(place.base, git::head(&other), "{label} {place:?}");
+    let run = Runs::open(home.path())
+        .unwrap()
+        .run("lead")
+        .unwrap()
+        .unwrap();
+    let start = run.checkouts[&dunce::canonicalize(&other).unwrap()]
+        .as_ref()
+        .unwrap();
+    assert!(start.index.is_some(), "{label}");
+    (home, dir, other)
+}
+
+#[test]
+fn nested_checkouts_leave_only_their_own_paths_for_review() {
+    for nested in ["clone", "worktree"] {
+        let (home, _dir, other) = partial_feature(nested, |dir| {
+            if nested == "clone" {
+                git(dir, &["clone", "-q", ".", "inner"]);
+            } else {
+                git(
+                    dir,
+                    &["worktree", "add", "-q", "-b", "n", ".claude/worktrees/n"],
+                );
+            }
+        });
+        let path = if nested == "clone" {
+            "inner"
+        } else {
+            ".claude/worktrees/n"
+        };
+        assert_eq!(now_in(home.path(), &other).changed.unwrap(), [path]);
+        assert!(held_there(home.path(), &other));
+        assert!(gates_say(home.path()).contains("predates the run"));
+        if nested == "worktree" {
+            git(&other, &["worktree", "remove", path]);
+            assert!(!held_there(home.path(), &other));
+        }
+    }
+}
+
+#[test]
+fn oversized_untracked_files_keep_the_starting_commit() {
+    let (home, _dir, other) = partial_feature("oversized", |dir| {
+        std::fs::File::create(dir.join("big"))
+            .unwrap()
+            .set_len(65 << 20)
+            .unwrap();
+    });
+    assert_eq!(now_in(home.path(), &other).changed.unwrap(), ["big"]);
+    std::fs::remove_file(other.join("big")).unwrap();
+    assert!(!held_there(home.path(), &other));
+    write(&other, "during", "work");
+    commit(&other);
+    assert!(held_there(home.path(), &other));
+}
+
+#[test]
+fn split_and_sparse_indexes_keep_the_starting_commit() {
+    for kind in ["split", "sparse"] {
+        let (home, _dir, other) = partial_feature(kind, |dir| {
+            if kind == "split" {
+                git(dir, &["update-index", "--split-index"]);
+            } else {
+                git(
+                    dir,
+                    &[
+                        "sparse-checkout",
+                        "set",
+                        "--cone",
+                        "--sparse-index",
+                        "nothing",
+                    ],
+                );
+            }
+        });
+        assert!(!held_there(home.path(), &other), "{kind}");
+        write(&other, "during", "work");
+        assert_eq!(now_in(home.path(), &other).changed.unwrap(), ["during"]);
+        assert!(held_there(home.path(), &other));
+    }
+}
+
+#[test]
+fn edits_hidden_by_index_flags_still_hold() {
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        let (home, _dir, other) = partial_feature(flag, |dir| {
+            git(dir, &["update-index", flag, "lib/base"]);
+            write(dir, "lib/base", "local");
+        });
+        assert_eq!(now_in(home.path(), &other).changed.unwrap(), ["lib/base"]);
+        assert!(held_there(home.path(), &other));
+    }
+}
+
+#[test]
+fn a_clean_filter_that_changes_the_starting_files_still_holds() {
+    let (home, _dir, other) = partial_feature("filtered", |dir| {
+        git(dir, &["config", "filter.up.clean", "tr a-z A-Z"]);
+        write(dir, ".gitattributes", "*.up filter=up\n");
+        write(dir, "z.up", "hello");
+    });
+    assert!(now_in(home.path(), &other)
+        .changed
+        .unwrap()
+        .contains(&"z.up".to_string()));
+    assert!(held_there(home.path(), &other));
+}

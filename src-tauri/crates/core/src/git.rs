@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use git2::{AttrCheckFlags, AttrValue, DiffFormat, DiffOptions, Repository, Status, StatusOptions};
 use serde::{Deserialize, Serialize};
@@ -1287,6 +1288,99 @@ pub fn head(dir: &Path) -> Option<String> {
         .filter(|hash| !hash.is_empty())
 }
 
+/// A key with no value is a checkout that existed but could not be read.
+pub(crate) type Checkouts = HashMap<PathBuf, Option<Checkout>>;
+
+/// Inventory first, so that a slow working tree cannot cost the other
+/// checkouts their starting commits. Only results received before this
+/// returns can go into the run, even if a filesystem call stalls.
+pub(crate) fn starting_checkouts<'a>(projects: impl Iterator<Item = &'a Path>) -> Checkouts {
+    use std::sync::{mpsc, Arc, Mutex};
+    let until = Instant::now() + Duration::from_millis(1700);
+    let mut starts = Checkouts::new();
+    let mut roots = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut linked = Vec::new();
+    for dir in projects {
+        if Instant::now() >= until {
+            break;
+        }
+        let Ok(repo) = open(dir) else { continue };
+        if let Some(root) = repo.workdir() {
+            roots.push(canonical(root));
+        }
+        if !seen.insert(canonical(repo.commondir())) {
+            continue;
+        }
+        if let Ok(main) = Repository::open(repo.commondir()) {
+            roots.extend(main.workdir().map(canonical));
+        }
+        if let Ok(names) = repo.worktrees() {
+            for name in names.iter().flatten().flatten() {
+                if Instant::now() >= until {
+                    break;
+                }
+                if let Ok(tree) = repo.find_worktree(name) {
+                    linked.push(canonical(tree.path()));
+                }
+            }
+        }
+    }
+    let mut jobs = Vec::new();
+    for root in roots.into_iter().chain(linked) {
+        if root.to_str().is_none() || starts.contains_key(&root) {
+            continue;
+        }
+        jobs.push(root.clone());
+        starts.insert(root, None);
+    }
+    let workers = jobs.len().min(4);
+    let jobs = Arc::new(Mutex::new(jobs.into_iter()));
+    let (send, receive) = mpsc::channel();
+    for _ in 0..workers {
+        let jobs = jobs.clone();
+        let send = send.clone();
+        std::thread::spawn(move || {
+            let mut pending = Vec::new();
+            while Instant::now() < until {
+                let Some(dir) = jobs.lock().unwrap().next() else {
+                    break;
+                };
+                let limit = Instant::now() + Duration::from_millis(350);
+                let Some(start) = Checkout::read(&dir, None) else {
+                    continue;
+                };
+                if send.send((dir.clone(), Some(start.clone()))).is_err() {
+                    return;
+                }
+                if start.index.is_some() && Instant::now() < limit {
+                    pending.push((dir, start, limit.saturating_duration_since(Instant::now())));
+                }
+            }
+            for (dir, mut start, budget) in pending {
+                if Instant::now() >= until {
+                    break;
+                }
+                let limit = until.min(Instant::now() + budget);
+                start.tree = working_files(&dir, limit);
+                if Instant::now() < limit
+                    && start.tree.is_some()
+                    && send.send((dir, Some(start))).is_err()
+                {
+                    break;
+                }
+            }
+        });
+    }
+    drop(send);
+    while let Ok((dir, start)) =
+        receive.recv_timeout(until.saturating_duration_since(Instant::now()))
+    {
+        starts.insert(dir, start);
+    }
+    starts
+}
+
 /// The checkout Chord saw before any session of a run could write.
 /// The index matters even when an unstaged edit hides a staged change.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1294,60 +1388,41 @@ pub(crate) struct Checkout {
     pub head: String,
     pub committed: String,
     branch: String,
-    pub index: String,
-    tree: String,
+    pub index: Option<String>,
+    pub tree: Option<String>,
 }
 
 impl Checkout {
-    /// At run start no project code, including hooks and clean filters,
-    /// should run. Only the in-memory index changes. At a gate use the
-    /// working tree already read for the change.
     pub fn read(dir: &Path, tree: Option<&str>) -> Option<Self> {
         let repo = open(dir).ok()?;
+        let root = repo.workdir()?;
+        if tree.is_none() && canonical(root) != dir {
+            return None;
+        }
         let reference = repo.head().ok()?;
         let commit = reference.peel_to_commit().ok()?;
-        let head = commit.id().to_string();
-        let branch = reference.name().ok()?.to_string();
-        // Open projects may never join the run. Keep their untracked
-        // contents out of the repository's object store.
-        if tree.is_none() {
-            if dunce::canonicalize(repo.workdir()?).ok()? != dir {
-                return None;
+        let index = (|| {
+            if tree.is_none() {
+                repo.odb().ok()?.add_new_mempack_backend(1000).ok()?;
             }
-            repo.odb().ok()?.add_new_mempack_backend(1000).ok()?;
-        }
-        let mut files = repo.index().ok()?;
-        let index = files.write_tree_to(&repo).ok()?.to_string();
-        let tree = match tree {
-            Some(tree) => tree.to_string(),
-            None => {
-                // Bound the file contents held in memory for one checkout.
-                let mut left = 64_u64 * 1024 * 1024;
-                let mut budget = |path: &Path, _: &[u8]| {
-                    let bytes = match dir.join(path).symlink_metadata() {
-                        Ok(meta) => meta.len(),
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
-                        Err(_) => return -1,
-                    };
-                    let Some(rest) = left.checked_sub(bytes) else {
-                        return -1;
-                    };
-                    left = rest;
-                    0
-                };
-                files
-                    .add_all(["*"], git2::IndexAddOption::DEFAULT, Some(&mut budget))
-                    .ok()?;
-                files.write_tree_to(&repo).ok()?.to_string()
-            }
-        };
+            repo.index()
+                .ok()?
+                .write_tree_to(&repo)
+                .ok()
+                .map(|id| id.to_string())
+        })()
+        .or_else(|| index_tree(root, &repo));
         Some(Self {
-            head,
+            head: commit.id().to_string(),
             committed: commit.tree_id().to_string(),
-            branch,
+            branch: reference.name().ok()?.to_string(),
             index,
-            tree,
+            tree: tree.map(str::to_string),
         })
+    }
+
+    pub fn clean(&self) -> bool {
+        self.tree.as_ref() == Some(&self.committed) && self.index == self.tree
     }
 
     /// The starting commit can narrow the change only on its own branch,
@@ -1356,11 +1431,77 @@ impl Checkout {
         let start = before.head.as_str();
         base != Some(start)
             && self.branch == before.branch
-            && before.tree == before.committed
-            && before.index == before.committed
             && (self.head == start || merge_base(dir, &self.head, start).as_deref() == Some(start))
             && base.is_none_or(|id| merge_base(dir, id, start).as_deref() == Some(id))
     }
+}
+
+/// Keep untracked contents out of the object store. No project hooks
+/// or clean filters run in checkouts that may never join the run.
+fn working_files(dir: &Path, until: Instant) -> Option<String> {
+    let repo = Repository::open(dir).ok()?;
+    repo.odb().ok()?.add_new_mempack_backend(1000).ok()?;
+    let mut files = repo.index().ok()?;
+    // Skip every path on the first pass. Check the combined size
+    // before adding any blobs, then enforce the limit again on read.
+    for skip in [true, false] {
+        let mut any = false;
+        let mut left = 64_u64 * 1024 * 1024;
+        let mut budget = |path: &Path, _: &[u8]| {
+            if Instant::now() >= until {
+                return -1;
+            }
+            any = true;
+            let bytes = match dir.join(path).symlink_metadata() {
+                Ok(meta) if meta.is_file() || meta.is_symlink() => meta.len(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+                _ => return -1,
+            };
+            let Some(rest) = left.checked_sub(bytes) else {
+                return -1;
+            };
+            left = rest;
+            i32::from(skip)
+        };
+        if files
+            .add_all(["*"], git2::IndexAddOption::DEFAULT, Some(&mut budget))
+            .is_err()
+        {
+            return None;
+        }
+        if !any {
+            break;
+        }
+    }
+    files.write_tree_to(&repo).ok().map(|id| id.to_string())
+}
+
+/// Git understands split and sparse indexes that libgit2 cannot open.
+/// Give it private copies of both the index and the writable object store.
+fn index_tree(dir: &Path, repo: &Repository) -> Option<String> {
+    let scratch = tempfile::tempdir().ok()?;
+    let index = scratch.path().join("index");
+    copy_index(&repo.path().join("index"), &index).ok()?;
+    printed(
+        as_named(dir)
+            .env("GIT_INDEX_FILE", &index)
+            .env("GIT_OBJECT_DIRECTORY", scratch.path())
+            .env(
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                repo.commondir().join("objects"),
+            )
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .args([
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.splitIndex=false",
+                "write-tree",
+            ]),
+    )
+    .ok()
 }
 
 /// Whether a commit after `base` up to the folder's HEAD, or any commit
