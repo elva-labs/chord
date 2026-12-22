@@ -696,8 +696,8 @@ the session's own folder.
 Chord checks that the worktree and repository name one another in Git's
 records, as described below. A `core.worktree` setting cannot establish
 that link. Chord asks about the session's folder alone when it cannot
-verify the link or the main checkout is the user's home, a parent of it
-or the chats folder. An existing decision for the folder or worktree
+verify the link or the main checkout is Chord's own folder, a folder
+inside it or a folder above it. An existing decision for the folder or worktree
 also keeps the question local, as does a refusal at the repository root.
 
 Claude Code's print mode skips its own trust question. A trusted folder's

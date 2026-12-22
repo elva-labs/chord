@@ -22,13 +22,19 @@ pub(crate) fn chats(home: &Path, folder: &Path) -> bool {
     folder == chats || resolved(folder) == resolved(&chats)
 }
 
-/// A card must never expand a worktree grant to the user's home, a
-/// parent of it, or the directory reserved for one-time chat passes.
+/// A worktree grant cannot expand to Chord's own folder, its contents
+/// or its ancestors. The home stays protected even when Chord's folder
+/// is a link to another location.
 pub(crate) fn offer<'a>(home: &Path, folder: &'a Path) -> Option<Checkout<'a>> {
     let mut repo = linked(folder)?;
     repo.root = dunce::canonicalize(repo.root).ok()?;
     let home_path = dunce::canonicalize(home).ok()?;
-    if home_path.starts_with(&repo.root) || chats(home, &repo.root) {
+    let chord = resolved(&crate::home::dir(&home_path));
+    if home_path.starts_with(&repo.root)
+        || chord.starts_with(&repo.root)
+        || repo.root.starts_with(&chord)
+        || chats(home, &repo.root)
+    {
         return None;
     }
     Some(repo)

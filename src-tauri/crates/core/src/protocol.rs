@@ -3415,8 +3415,8 @@ mod tests {
     }
 
     #[test]
-    fn worktree_trust_never_promotes_home_its_parent_or_chats() {
-        for which in ["home", "parent", "chats", "project"] {
+    fn worktree_trust_never_promotes_chords_folder_its_contents_or_its_ancestors() {
+        for which in ["home", "parent", "chord", "chats", "inside", "project"] {
             let scratch = crate::scratch::Scratch::new("trust-boundary");
             let home = scratch.join("home");
             std::fs::create_dir(&home).unwrap();
@@ -3424,11 +3424,17 @@ mod tests {
             let root = match which {
                 "home" => home.clone(),
                 "parent" => scratch.to_path_buf(),
+                "chord" => crate::home::dir(&home),
                 "chats" => crate::chats::path(&home),
+                "inside" => crate::home::dir(&home).join("nested/repo"),
                 _ => home.join("repo"),
             };
             let repo = crate::hook::tests::repository(&root);
-            let tree = scratch.join("tree");
+            let tree = if which == "inside" {
+                crate::home::dir(&home).join("tree")
+            } else {
+                scratch.join("tree")
+            };
             repo.worktree("tree", &tree, None).unwrap();
             let sub = tree.join("pkg");
             std::fs::create_dir(&sub).unwrap();
@@ -3462,6 +3468,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worktree_trust_protects_the_resolved_chord_folder_and_its_parents() {
+        let scratch = crate::scratch::Scratch::new("trust-chord-link");
+        let home = scratch.join("home");
+        std::fs::create_dir(&home).unwrap();
+        let root = scratch.join("repo");
+        let repo = crate::hook::tests::repository(&root);
+        let tree = scratch.join("tree");
+        repo.worktree("tree", &tree, None).unwrap();
+        assert!(crate::trust::offer(&home, &tree).is_some());
+        let chord = root.join("data");
+        std::fs::create_dir(&chord).unwrap();
+        std::os::unix::fs::symlink(&chord, crate::home::dir(&home)).unwrap();
+        assert!(crate::trust::offer(&home, &tree).is_none());
     }
 
     #[cfg(unix)]
