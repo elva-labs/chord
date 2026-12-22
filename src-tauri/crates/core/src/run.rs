@@ -23,7 +23,7 @@
 //! base every file counts as new. See [`Runs::landed_apart`].
 //! An unchanged checkout recorded before the lead started contributes
 //! nothing. A starting commit still on its branch can narrow the
-//! change after checking for merged work. See [`Place::read`]. The change
+//! change before checking for merged work. See [`Place::read`]. The change
 //! is the paths changed since the base and a hash of the lines taken out
 //! and put in there, with no lines around them, each run placed in the
 //! file as the base has it; see [`git::change_hash`]. Paths, in the change
@@ -725,11 +725,32 @@ impl Place {
             }
         }
         let mut place = Place::of_tree(folder, from, start, tip, tree);
+        // A removal can be invisible from the common ancestor. Measure
+        // from the recorded commit before deciding what has landed, with
+        // the original base as the lower bound on default-branch history.
+        if let Some((before, now)) = initial.zip(current.as_ref()) {
+            if now.continues(folder, before, place.base.as_deref()) {
+                place = Place::from_base(
+                    folder,
+                    from,
+                    place.base.as_deref(),
+                    tip,
+                    Some(before.head.clone()),
+                    place.tree.clone(),
+                );
+                place.by = Some(CountedBy::Recorded);
+            }
+        }
+        let floor = if place.by == Some(CountedBy::Recorded) {
+            place.start.as_deref()
+        } else {
+            recorded
+        };
         // A squash can leave the start off the branch. The moved base
         // is on it even when the change from there is empty.
         if !place.merged && (place.changed_any() || place.base.as_deref() != start) {
             if let Ok(tree) = &place.tree {
-                match git::landing(folder, tree, place.base.as_deref(), tip, recorded) {
+                match git::landing(folder, tree, place.base.as_deref(), tip, floor) {
                     git::Landing::Merged => place.merged = true,
                     git::Landing::Open => (),
                     git::Landing::Limited => {
@@ -741,19 +762,7 @@ impl Place {
                 }
             }
         }
-        if let Some((before, now)) = initial.zip(current.as_ref()).filter(|_| !place.merged) {
-            // Let landing and rebases use the full change first.
-            if now.continues(folder, before, place.base.as_deref()) {
-                place = Place::measured(
-                    folder,
-                    from,
-                    Some(&before.head),
-                    Some(before.head.clone()),
-                    place.tree.clone(),
-                    place.tree.clone(),
-                );
-                place.by = Some(CountedBy::Recorded);
-            }
+        if let Some(now) = current.as_ref().filter(|_| !place.merged) {
             // An unstaged edit can hide a staged change or a new commit.
             if !place.changed_any() {
                 let hidden = std::iter::once(&now.committed)

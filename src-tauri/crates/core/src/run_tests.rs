@@ -9391,3 +9391,60 @@ fn a_clean_filter_that_changes_the_starting_files_still_holds() {
         .contains(&"z.up".to_string()));
     assert!(held_there(home.path(), &other));
 }
+
+#[test]
+fn a_squash_stays_out_of_later_work_in_a_recorded_checkout() {
+    let home = Scratch::new("run-home-owner-squash");
+    let dir = repo("owner-squash");
+    write(&dir, "file", "a");
+    commit(&dir);
+    follows(&dir, &dir);
+    git(&dir, &["checkout", "-qb", "work"]);
+    fetched(&dir, "HEAD");
+    let w = worktree(&dir, "w");
+    write(&w, "owner", "owner");
+    commit(&w);
+    begun_with(home.path(), &dir, std::slice::from_ref(&w));
+    joins_as(home.path(), "dev", &w);
+    write(&w, "one", "one");
+    commit(&w);
+    assert_eq!(now_in(home.path(), &w).changed.unwrap(), ["one"]);
+    main_moves(&dir, &[("owner", "owner"), ("one", "one")]);
+    assert!(now_in(home.path(), &w).merged);
+    write(&w, "two", "two");
+    commit(&w);
+    assert_eq!(now_in(home.path(), &w).changed.unwrap(), ["two"]);
+    git(&w, &["reset", "-q", "--hard", "HEAD~1"]);
+    assert!(now_in(home.path(), &w).merged);
+    change_main(&dir, || std::fs::remove_file(dir.join("one")).unwrap());
+    assert!(held_there(home.path(), &w));
+    let _ = std::fs::remove_dir_all(w);
+}
+
+#[test]
+fn removing_part_of_the_owners_work_requires_review() {
+    for landed in [true, false] {
+        let home = Scratch::new("run-home-owner-removal");
+        let dir = repo("owner-removal");
+        write(&dir, "file", "a");
+        commit(&dir);
+        follows(&dir, &dir);
+        git(&dir, &["checkout", "-qb", "work"]);
+        fetched(&dir, "HEAD");
+        let w = worktree(&dir, "w");
+        write(&w, "keep", "keep");
+        write(&w, "guard", "guard");
+        commit(&w);
+        if landed {
+            main_moves(&dir, &[("keep", "keep"), ("guard", "guard")]);
+        }
+        begun_with(home.path(), &dir, std::slice::from_ref(&w));
+        joins_as(home.path(), "dev", &w);
+        approved_now(home.path());
+        std::fs::remove_file(w.join("guard")).unwrap();
+        commit(&w);
+        assert_eq!(now_in(home.path(), &w).changed.unwrap(), ["guard"]);
+        assert!(held_there(home.path(), &w));
+        let _ = std::fs::remove_dir_all(w);
+    }
+}

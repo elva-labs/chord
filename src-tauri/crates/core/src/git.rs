@@ -3051,11 +3051,15 @@ pub fn without_landed(
             return None;
         }
         let on_main = repo.find_commit(tip).ok()?.tree().ok()?;
-        let base = repo
-            .find_commit(git2::Oid::from_str(base?).ok()?)
-            .ok()?
-            .tree()
-            .ok()?;
+        let base = git2::Oid::from_str(base?).ok()?;
+        // A checkout can start ahead of the common ancestor. Restoring
+        // the ancestor's version is work even where main still has it.
+        let original = if base != start && !from_start(&repo, tip, base) {
+            Some(repo.find_commit(start).ok()?.tree().ok()?)
+        } else {
+            None
+        };
+        let base = repo.find_commit(base).ok()?.tree().ok()?;
         let now = repo.find_tree(git2::Oid::from_str(tree).ok()?).ok()?;
         let diff = repo.diff_tree_to_tree(Some(&base), Some(&now), None).ok()?;
         let mut update = git2::build::TreeUpdateBuilder::new();
@@ -3063,17 +3067,14 @@ pub fn without_landed(
         for delta in diff.deltas() {
             let (old, new) = (delta.old_file(), delta.new_file());
             let path = new.path().or(old.path())?;
-            let there = on_main.get_path(path).ok();
-            let landed = match there {
-                None => !new.exists(),
-                Some(entry) => {
-                    new.exists()
-                        && entry.id() == new.id()
-                        && entry.filemode() == i32::from(new.mode())
-                }
-            };
-            if !landed {
+            let there = entry(&on_main, path).ok()?;
+            if there != entry(&now, path).ok()? {
                 continue;
+            }
+            if let Some(original) = &original {
+                if there == entry(original, path).ok()? {
+                    continue;
+                }
             }
             if old.exists() {
                 update.upsert(path, old.id(), old.mode());
