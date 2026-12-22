@@ -83,6 +83,36 @@ fn a_folder_is_trusted_by_its_own_record_or_one_above_it() {
     assert!(!claude_trusts(&state, &inner));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_claude_worktree_trust_decision_under_an_alias_is_updated_in_place() {
+    let (home, project) = fixture("claude-alias");
+    let repo = crate::hook::tests::repository(&project);
+    let tree = home.join("tree");
+    repo.worktree("tree", &tree, None).unwrap();
+    let alias = home.join("alias");
+    std::os::unix::fs::symlink(&tree, &alias).unwrap();
+    let state = home.join(".claude.json");
+    let key = alias.to_str().unwrap();
+    let from = project.to_str().unwrap();
+    let initial = json!({"projects":{
+        from:{"hasTrustDialogAccepted":true},
+        key:{"hasTrustDialogAccepted":false}
+    }})
+    .to_string();
+    std::fs::write(&state, &initial).unwrap();
+    trust_claude(&state, from, key).unwrap();
+    assert_eq!(std::fs::read_to_string(&state).unwrap(), initial);
+    assert!(!claude_trusts(&state, &alias));
+    assert_eq!(claude_trust_target(&home, &state, &alias), alias);
+    confirm_trust(&home, &state, &alias, &alias).unwrap();
+    assert!(claude_trusts(&state, &alias));
+    assert_eq!(
+        read_settings(&state)["projects"][key]["hasTrustDialogAccepted"],
+        true
+    );
+}
+
 // The untracked settings file, so nobody finds this in a diff.
 #[test]
 fn writes_to_settings_local_not_the_shared_one() {

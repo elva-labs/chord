@@ -4084,9 +4084,22 @@ impl Core {
         } else {
             protocol.trust_target(home, expanded.as_deref(), vars, folder)
         };
+        // A different spelling of the same folder is not a wider grant.
+        let worktree = if target == folder
+            || target == resolved
+            || crate::trust::resolved(&target) == resolved
+        {
+            None
+        } else {
+            Some(serde_json::json!({
+                "inside": !folder.join(".git").is_file(),
+                "scope": protocol.worktree_trust_scope(),
+            }))
+        };
         Ok(serde_json::json!({
             "trusted": trusted,
             "resolved": resolved,
+            "worktree": worktree,
             "target": target,
             "foreign": foreign,
         }))
@@ -4132,6 +4145,9 @@ impl Core {
                 });
                 return Ok(());
             }
+        }
+        if crate::trust::chats(home, folder) {
+            return Err("The chats folder cannot be trusted permanently.".into());
         }
         match expected {
             Some(path) => protocol.trust_confirmed(home, expanded.as_deref(), vars, folder, path),

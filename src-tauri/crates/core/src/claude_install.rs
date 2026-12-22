@@ -368,13 +368,10 @@ pub(crate) fn claude_trust_like(ctx: &InstallCtx, from: &str, to: &str) -> Resul
 
 fn trust_claude(claude: &Path, from: &str, to: &str) -> Result<(), String> {
     update_settings(claude, |state| {
-        let trusted = state
-            .get("projects")
-            .and_then(|projects| projects.get(from))
-            .and_then(|project| project.get("hasTrustDialogAccepted"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if trusted {
+        let Some(projects) = state.get("projects").and_then(Value::as_object) else {
+            return Ok(false);
+        };
+        if decision(projects, from) == Some(true) && decision(projects, to).is_none() {
             accept_trust(state, to)
         } else {
             Ok(false)
@@ -417,9 +414,51 @@ fn claude_keys(folder: &Path) -> Vec<String> {
     keys
 }
 
+fn decision(projects: &Map<String, Value>, key: &str) -> Option<bool> {
+    projects.get(key)?.get("hasTrustDialogAccepted")?.as_bool()
+}
+
+fn trust_target(home: &Path, state: &Map<String, Value>, folder: &Path) -> PathBuf {
+    let projects = state.get("projects").and_then(Value::as_object);
+    let decided = |path| {
+        projects.is_some_and(|projects| {
+            claude_keys(path)
+                .iter()
+                .any(|key| decision(projects, key).is_some())
+        })
+    };
+    let given = folder.to_string_lossy().replace('\\', "/");
+    if projects.is_some_and(|projects| decision(projects, &given).is_some()) {
+        return folder.to_owned();
+    }
+    if let Some(repo) = crate::trust::offer(home, folder) {
+        if !decided(folder) && !decided(repo.path) && !decided(&repo.root) {
+            return repo.root;
+        }
+    }
+    crate::trust::resolved(folder)
+}
+
+pub(crate) fn claude_trust_target(home: &Path, state: &Path, folder: &Path) -> PathBuf {
+    trust_target(home, &read_settings(state), folder)
+}
+
+pub(crate) fn confirm_trust(
+    home: &Path,
+    state: &Path,
+    folder: &Path,
+    expected: &Path,
+) -> Result<(), String> {
+    update_settings(state, |read| {
+        let target = trust_target(home, read, folder);
+        crate::integrated::check_trust_target(&target, expected)?;
+        accept_trust(read, &target.to_string_lossy().replace('\\', "/"))
+    })
+}
+
 /// Whether Claude Code holds a folder as trusted, by the record its own
-/// trust question writes in the state file given: the folder's, or that of
-/// a folder above it, says yes.
+/// trust question writes in the state file given. It can trust a folder
+/// directly, through a parent, or through a linked worktree's main checkout.
 pub fn claude_trusts(state: &Path, folder: &Path) -> bool {
     claude_trusts_apart_from(state, folder, None)
 }
@@ -432,18 +471,26 @@ pub fn claude_trusts_apart_from(state: &Path, folder: &Path, apart: Option<&Path
     let Some(projects) = read.get("projects").and_then(Value::as_object) else {
         return false;
     };
-    let says_yes = |key: &str| {
-        projects
-            .get(key)
-            .and_then(|project| project.get("hasTrustDialogAccepted"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
+    let says_yes =
+        |key: &str| !skipped.iter().any(|s| s == key) && decision(projects, key) == Some(true);
+    let refused = |path| {
+        claude_keys(path)
+            .iter()
+            .any(|key| decision(projects, key) == Some(false))
     };
+    if refused(folder) {
+        return false;
+    }
+    if let Some(repo) = crate::trust::linked(folder) {
+        if !refused(repo.path) && claude_keys(&repo.root).iter().any(|key| says_yes(key)) {
+            return true;
+        }
+    }
     claude_keys(folder).iter().any(|key| {
         let mut at = Some(Path::new(key));
         while let Some(path) = at {
             let key = path.to_string_lossy().replace('\\', "/");
-            if !key.is_empty() && !skipped.contains(&key) && says_yes(&key) {
+            if !key.is_empty() && says_yes(&key) {
                 return true;
             }
             at = path.parent();

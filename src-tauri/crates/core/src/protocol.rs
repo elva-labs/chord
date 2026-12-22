@@ -3322,10 +3322,15 @@ mod tests {
         let trust = |args| dispatch(&core, "integrated_trust", args, no_output);
         for agent in ["codex", "antigravity", "claude-code"] {
             let mut args = json!({"agent": agent, "project": home.path(), "cwd": tree, "configDir": home.join(agent)});
-            let target = if agent == "claude-code" { &tree } else { &root };
             let shown = status(&args);
             assert_eq!(shown["resolved"], json!(tree));
-            assert_eq!(shown["target"], json!(target), "{agent}");
+            assert_eq!(shown["target"], json!(root), "{agent}");
+            let scope = match agent {
+                "codex" => "covers the whole repository and all its worktrees, including later ones. Folders and worktrees with their own records keep them.",
+                "antigravity" => "covers the project and all its worktrees, including later ones.",
+                _ => "covers the whole repository and all its worktrees, including later ones.",
+            };
+            assert_eq!(shown["worktree"], json!({"inside": false, "scope": scope}));
             args["expected"] = json!(other);
             assert!(trust(args.clone()).is_err());
             assert_eq!(status(&args)["trusted"], false);
@@ -3333,7 +3338,7 @@ mod tests {
             trust(args.clone()).unwrap();
             assert_eq!(status(&args)["trusted"], true);
             args["cwd"] = json!(other);
-            assert_eq!(status(&args)["trusted"], agent != "claude-code");
+            assert_eq!(status(&args)["trusted"], true);
         }
 
         // A window that did not send a target only showed the worktree.
@@ -3342,6 +3347,169 @@ mod tests {
         assert_eq!(status(&old)["trusted"], true);
         old["project"] = json!(other);
         assert_eq!(status(&old)["trusted"], false);
+    }
+
+    #[test]
+    fn worktree_trust_requires_the_checkout_and_repository_to_name_each_other() {
+        let home = crate::scratch::Scratch::new("trust-ownership");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.to_path_buf());
+        let root = home.join("repo");
+        let repo = crate::hook::tests::repository(&root);
+        let tree = home.join("tree");
+        repo.worktree("tree", &tree, None).unwrap();
+        let copied = home.join("copied");
+        std::fs::create_dir(&copied).unwrap();
+        std::fs::copy(tree.join(".git"), copied.join(".git")).unwrap();
+        let forged = home.join("forged");
+        let git = forged.join("g");
+        std::fs::create_dir_all(&git).unwrap();
+        std::fs::write(forged.join(".git"), "gitdir: ./g\n").unwrap();
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/x\n").unwrap();
+        std::fs::write(
+            git.join("commondir"),
+            format!("{}\n", root.join(".git").display()),
+        )
+        .unwrap();
+        std::fs::write(
+            git.join("gitdir"),
+            format!("{}\n", forged.join(".git").display()),
+        )
+        .unwrap();
+        let elsewhere = home.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        repo.config()
+            .unwrap()
+            .set_str("core.worktree", elsewhere.to_str().unwrap())
+            .unwrap();
+
+        for agent in ["antigravity", "claude-code", "codex"] {
+            let args = |path: &std::path::Path| json!({"agent":agent,"project":path,"configDir":home.join(agent)});
+            let status =
+                |path| dispatch(&core, "integrated_trust_status", args(path), no_output).unwrap();
+            dispatch(&core, "integrated_trust", args(&elsewhere), no_output).unwrap();
+            assert_eq!(
+                status(&tree)["target"],
+                json!(dunce::canonicalize(&root).unwrap()),
+                "{agent}"
+            );
+            assert_eq!(status(&tree)["trusted"], false);
+            let mut answer = args(&tree);
+            answer["expected"] = status(&tree)["target"].clone();
+            let dot = tree.join(".git");
+            let contents = std::fs::read(&dot).unwrap();
+            std::fs::write(&dot, "gitdir: ./missing").unwrap();
+            assert!(dispatch(&core, "integrated_trust", answer, no_output).is_err());
+            std::fs::write(&dot, contents).unwrap();
+            assert_eq!(status(&root)["trusted"], false);
+            dispatch(&core, "integrated_trust", args(&root), no_output).unwrap();
+            assert_eq!(status(&tree)["trusted"], true);
+            for fake in [&copied, &forged] {
+                assert_eq!(
+                    status(fake)["target"],
+                    json!(dunce::canonicalize(fake).unwrap()),
+                    "{agent}"
+                );
+                assert_eq!(status(fake)["trusted"], false, "{agent}: {fake:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn worktree_trust_never_promotes_home_its_parent_or_chats() {
+        for which in ["home", "parent", "chats", "project"] {
+            let scratch = crate::scratch::Scratch::new("trust-boundary");
+            let home = scratch.join("home");
+            std::fs::create_dir(&home).unwrap();
+            let core = Core::in_home(Arc::new(Recorder::default()), home.clone());
+            let root = match which {
+                "home" => home.clone(),
+                "parent" => scratch.to_path_buf(),
+                "chats" => crate::chats::path(&home),
+                _ => home.join("repo"),
+            };
+            let repo = crate::hook::tests::repository(&root);
+            let tree = scratch.join("tree");
+            repo.worktree("tree", &tree, None).unwrap();
+            let sub = tree.join("pkg");
+            std::fs::create_dir(&sub).unwrap();
+            for agent in ["codex", "antigravity", "claude-code"] {
+                for folder in [&sub, &tree] {
+                    let mut args =
+                        json!({"agent":agent,"project":folder,"configDir":home.join(agent)});
+                    let status =
+                        dispatch(&core, "integrated_trust_status", args.clone(), no_output)
+                            .unwrap();
+                    let expected = if which == "project" { &root } else { folder };
+                    assert_eq!(
+                        status["target"],
+                        json!(dunce::canonicalize(expected).unwrap()),
+                        "{which} {agent}"
+                    );
+                    if which == "project" {
+                        assert_eq!(status["worktree"]["inside"], folder == &sub);
+                    } else {
+                        assert!(status["worktree"].is_null());
+                        args["expected"] = json!(dunce::canonicalize(&root).unwrap());
+                        assert!(
+                            dispatch(&core, "integrated_trust", args.clone(), no_output).is_err()
+                        );
+                        args["expected"] = status["target"].clone();
+                        dispatch(&core, "integrated_trust", args.clone(), no_output).unwrap();
+                        let after =
+                            dispatch(&core, "integrated_trust_status", args, no_output).unwrap();
+                        assert_eq!(after["trusted"], true);
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worktree_trust_never_records_a_link_to_chats() {
+        let home = crate::scratch::Scratch::new("trust-chats-link");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.to_path_buf());
+        let chats = crate::chats::path(&home);
+        std::fs::create_dir_all(&chats).unwrap();
+        let alias = home.join("alias");
+        std::os::unix::fs::symlink(&chats, &alias).unwrap();
+        for agent in ["codex", "antigravity", "claude-code"] {
+            let args = json!({"agent":agent,"project":alias,"configDir":home.join(agent)});
+            assert!(dispatch(&core, "integrated_trust", args.clone(), no_output).is_err());
+            let status = dispatch(&core, "integrated_trust_status", args, no_output).unwrap();
+            assert_eq!(status["trusted"], false);
+        }
+    }
+
+    #[test]
+    fn claude_worktree_trust_preserves_an_explicit_decision() {
+        let home = crate::scratch::Scratch::new("trust-claude");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.to_path_buf());
+        let root = home.join("repo");
+        let repo = crate::hook::tests::repository(&root);
+        let tree = home.join("tree");
+        repo.worktree("tree", &tree, None).unwrap();
+        let root = dunce::canonicalize(root).unwrap();
+        let tree = dunce::canonicalize(tree).unwrap();
+        let file = home.join(".claude.json");
+        let mut args =
+            json!({"agent":"claude-code","project":tree,"configDir":home.path(),"expected":root});
+        for refused in [&root, &tree] {
+            let key = refused.to_str().unwrap().replace('\\', "/");
+            let state = json!({"projects":{key:{"hasTrustDialogAccepted":false}}}).to_string();
+            std::fs::write(&file, &state).unwrap();
+            let status =
+                dispatch(&core, "integrated_trust_status", args.clone(), no_output).unwrap();
+            assert_eq!(status["target"], json!(tree));
+            assert!(dispatch(&core, "integrated_trust", args.clone(), no_output).is_err());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), state);
+        }
+        args["expected"] = json!(tree);
+        dispatch(&core, "integrated_trust", args.clone(), no_output).unwrap();
+        assert_eq!(
+            dispatch(&core, "integrated_trust_status", args, no_output).unwrap()["trusted"],
+            true
+        );
     }
 
     #[test]
