@@ -11996,11 +11996,11 @@ pub(crate) mod tests {
         let first = window_starts_it(&core, &project).unwrap();
         let refused = window_starts_it(&core, &project).unwrap_err();
         assert_eq!(refused, format!("session already running: {}", first.id));
-        assert_eq!(runs_of_held(&core), [first.id.clone()]);
+        assert_eq!(runs_of_held(&core), std::slice::from_ref(&first.id));
         core.integrated_stop(&first.id).unwrap();
         let next = window_starts_it(&core, &project).unwrap();
         assert_ne!(first.id, next.id);
-        assert_eq!(runs_of_held(&core), [next.id.clone()]);
+        assert_eq!(runs_of_held(&core), std::slice::from_ref(&next.id));
         core.integrated_stop(&next.id).unwrap();
     }
 
