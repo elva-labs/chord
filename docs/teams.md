@@ -162,16 +162,23 @@ or a folder one of them is in. A path the lead leaves out puts its gate off
 until the change touches it, and by then the building the gate was meant
 to approve first is done.
 
-Before the lead can write, Chord records the branch, commit, index and
-working files of the lead's checkout and the projects open on that machine,
-including their main checkouts and worktrees Chord manages. It includes
-untracked files and leaves out ignored files. Chord skips a checkout
-without a commit, one it cannot read or one with more than 64 MiB of
-working files to add to its in-memory index. A checkout that still
-matches all four contributes no change. Starting another member or
-resuming the lead leaves that record alone. A session taking up a team
-partway through its conversation keeps its pending edits in the change
-as described above.
+Before a new lead can write, Chord lists the checkouts of its repository
+and the other projects open on that machine. It records each checkout's
+branch, commit, index and working files, including untracked files and
+leaving out ignored files. A checkout that still matches all four
+contributes no change. Joining another member or resuming the lead leaves
+the record alone. A session taking up a team partway through a conversation
+makes no such record. The conversation could already have written in any
+of those folders, including worktrees used by a previous team.
+
+Chord reads up to four checkouts at once and limits the time spent on
+each and on the whole record. It keeps the starting commit even when
+it cannot read the working files. This can happen with a nested repository,
+a split or sparse index, or more than 64 MiB of files to add to the
+in-memory index. Files left over in the checkout can then hold a gate.
+So can earlier edits to files marked `assume-unchanged` or `skip-worktree`,
+and files a Git clean filter transforms. Chord runs no project filters
+when recording the start.
 
 The change is the work in each checkout the run's work is in, committed
 or not, untracked files included: the lines it adds and removes in each
@@ -303,9 +310,14 @@ fetched.
 Chord cannot establish a checkout's starting state from commit dates or
 Git's logs. A project opened later, a checkout Chord could not read and
 a run begun without that record can therefore include unrelated work.
-Where the gate waits for a first approval, `gates`, the hand-over refusal
-and the lead's held stop name the folder and explain that the user can
-waive the gate in the window. An older commit can prompt the same warning.
+While a gate waits for a first approval, evidence of older work can
+prompt a warning. This includes an older commit or a checkout that
+already existed with pending or unreadable files. A missing record
+alone says nothing about the age of a new worktree. The warning in
+`gates`, the hand-over refusal and the lead's held stop names the folder.
+The lead still asks for the verdicts the gates name and waits for them.
+Approval by the gate's agent clears the gate. For unrelated work the
+user can instead waive the gate in the window.
 
 Measuring the change by its lines has two weaknesses:
 
@@ -553,14 +565,14 @@ repository's own remote. The usual base is the newest commit shared
 with that remote's default branch. A rebase on that branch moves the
 base. A clean checkout on that branch has no change.
 
-On a branch that started clean and still contains its starting commit,
+On the same branch, while it still contains the starting commit,
 Chord counts from that commit when it follows the usual base or when
-there is no known base.
-A different branch or rewritten history uses the usual base. In a
-checkout that started with pending edits, changing the checkout can
-bring those edits and older commits into review together with the new
-work. Staging a change and restoring the working file can leave work
-in the index even when the working files show no change.
+there is no known base. Files already on the default branch still drop
+out of the change. A different branch or rewritten history uses the
+usual base. Changing a checkout with pending edits can bring those edits
+into review together with the new work. Staging a change and restoring
+the working file can leave work in the index even when the working files
+show no change.
 
 The run's sessions were at work before that member joined, so nothing the
 repository says of itself by then is taken on its word: not where its
@@ -990,6 +1002,12 @@ Chord does not know, one in a line that runs another command, such
 as `git merge b && git push origin main`, one sent by any other program
 or through `sh -c`, a branch no folder of the run is on, one in another
 repository, and every merge of a pull request.
+
+A named local branch that no folder of the run is on can carry work
+that none of those gates saw. Chord holds the push unless the branch's
+tip is in the history of the confirmed default branch or of a starting
+commit. Checking the branch out in a folder of the run brings its
+change before the gates.
 
 Only commits go out, so a push or a pull request is held as well while
 the files in a folder it may send from differ from that folder's last
