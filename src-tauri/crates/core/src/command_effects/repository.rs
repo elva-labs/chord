@@ -555,9 +555,23 @@ impl Scan<'_> {
         let fetch = op == "fetch" && rest.is_empty();
         let push = op == "push";
         if push {
-            let operands = rest.strip_prefix(&["-u".to_owned()]).unwrap_or(rest);
-            if !matches!(operands,[remote,branch] if !remote.starts_with('-') && !branch.starts_with(['-','+']) && !branch.starts_with("refs/") && !branch.contains(':') && git2::Reference::is_valid_name(&format!("refs/heads/{branch}")) && repo.find_reference(&format!("refs/tags/{branch}")).is_err())
-            {
+            let operands = match rest {
+                [flag, tail @ ..] if flag == "-u" || flag == "--set-upstream" => tail,
+                _ => rest,
+            };
+            let plain = match operands {
+                [remote, branch] => {
+                    !remote.starts_with('-')
+                        && !branch.starts_with(['-', '+'])
+                        && !branch.starts_with("refs/")
+                        && !branch.starts_with("tags/")
+                        && !branch.contains(':')
+                        && git2::Reference::is_valid_name(&format!("refs/heads/{branch}"))
+                        && matches!(repo.find_reference(&format!("refs/tags/{branch}")),Err(e) if e.code()==git2::ErrorCode::NotFound)
+                }
+                _ => false,
+            };
+            if !plain {
                 self.opaque("only a single plain branch push is verified");
             }
             let remote = rest.iter().find(|v| !v.starts_with('-'));
@@ -633,6 +647,7 @@ impl Scan<'_> {
                                 || key.ends_with(".lfsurl"));
                 if (push || op == "fetch")
                     && !key.starts_with("includeif.")
+                    && !(push && key == "push.default")
                     && !fetch_setting(key, value.unwrap_or_default())
                 {
                     self.opaque(if key == "core.alternaterefscommand" {
@@ -890,7 +905,7 @@ impl Scan<'_> {
                     ("commit", "--no-edit") => editor = false,
                     ("commit", "--edit" | "-e") => self.opaque("explicit commit editor"),
                     ("commit", "-S" | "--gpg-sign" | "--amend" | "--no-verify")
-                    | ("push", "--force" | "-u" | "--tags")
+                    | ("push", "-u" | "--set-upstream")
                     | ("status", "--short" | "-s" | "--porcelain")
                     | ("diff", "--cached" | "--stat" | "--staged") => {}
                     (

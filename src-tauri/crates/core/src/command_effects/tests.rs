@@ -3428,6 +3428,17 @@ fn only_plain_branch_and_pull_request_publication() {
     let (_d, h) = fixture();
     let repo = git2::Repository::init(&h.cwd).unwrap();
     repo.remote("origin", "https://example.org/p.git").unwrap();
+    repo.config()
+        .unwrap()
+        .set_str("push.default", "simple")
+        .unwrap();
+    repo.reference(
+        "refs/tags/v1.2.3",
+        repo.blob(b"tag").unwrap(),
+        false,
+        "fixture",
+    )
+    .unwrap();
     fs::write(h.cwd.join("package.json"), "{}").unwrap();
     cases(
         &h,
@@ -3440,6 +3451,9 @@ fn only_plain_branch_and_pull_request_publication() {
             "git push origin :main",
             "git push --delete origin main",
             "git push origin refs/tags/v1",
+            "git push origin v1.2.3",
+            "git push origin tags/v1.2.3",
+            "cargo publish --no-verify",
             "git push --tags origin",
             "git push --mirror origin",
             "git push --force-with-lease origin main",
