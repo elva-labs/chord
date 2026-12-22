@@ -10,7 +10,7 @@ fn fixture() -> (Scratch, Host) {
     let cwd = root.join("project");
     fs::create_dir(&cwd).unwrap();
     fs::create_dir(cwd.join("pkg")).unwrap();
-    let identities="shopt setopt unsetopt date touch ls grep rg ag head cat printf echo cp rm mv mkdir sed find env sh bash git cd cargo make npm pnpm yarn bun curl wget invoke-webrequest iwr irm invoke-restmethod get-content set-content remove-item move-item copy-item type del dir cmd pwsh gh sudo".split_whitespace().map(|n|(n.into(),"fixture-v1".into())).collect();
+    let identities="shopt setopt unsetopt sort uniq cut diff test [ date touch ls grep rg ag head cat printf echo cp rm mv mkdir sed find env sh bash git cd cargo make npm pnpm yarn bun curl wget invoke-webrequest iwr irm invoke-restmethod get-content set-content remove-item move-item copy-item type del dir cmd pwsh gh sudo".split_whitespace().map(|n|(n.into(),"fixture-v1".into())).collect();
     (
         dir,
         Host {
@@ -827,7 +827,12 @@ fn shared_tools_do_not_authorize_main_checkout_writes() {
 #[test]
 fn git_revisions_and_local_operations() {
     let (_dir, h) = fixture();
-    git2::Repository::init(&h.cwd).unwrap();
+    let repo = git2::Repository::init(&h.cwd).unwrap();
+    main_branch(&repo);
+    let tip = repo.head().unwrap().peel_to_commit().unwrap();
+    for name in ["base", "topic"] {
+        repo.branch(name, &tip, false).unwrap();
+    }
     for rev in [
         "HEAD~1",
         "HEAD^",
@@ -3855,5 +3860,87 @@ fn git_named_add_and_blame() {
         Mode::AllowInProject,
         Ask,
         &["git blame .env", "git blame --contents ../x README.md"],
+    );
+}
+
+#[test]
+fn verified_pipe_readers() {
+    let (_d, mut h) = fixture();
+    for name in ["tail", "wc"] {
+        h.identities.insert(name.into(), "fixture".into());
+    }
+    for reader in [
+        "tail -20",
+        "head",
+        "grep FAIL",
+        "wc -l",
+        "cat",
+        "sort -n",
+        "uniq",
+        "cut -c1-80",
+        "sed -n 1,20p",
+    ] {
+        check(&h, Posix, &format!("cargo test 2>&1 | {reader}"), Allow);
+    }
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Ask,
+        &[
+            "cargo test | cat README.md",
+            "cargo test | cat > out",
+            "cargo test | tee",
+            "cargo test | sh",
+            "cargo test | cargo check",
+            "uniq x ../out",
+            "sort -o ../out",
+            "cut -c1-2 ../x",
+            "diff . x",
+        ],
+    );
+    cases(
+        &h,
+        Mode::Plan,
+        Allow,
+        &[
+            "diff a b",
+            "test -f README.md",
+            "[ -f x ]",
+            "echo \"---\"",
+            "sed -n '/a/,/b/p' file",
+        ],
+    );
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Allow,
+        &[
+            "gh pr checks",
+            "gh pr checks 12",
+            "gh run view",
+            "gh run view 12 --log-failed",
+        ],
+    );
+}
+
+#[test]
+fn literal_documents_stop_at_the_first_delimiter() {
+    let (_d, h) = fixture();
+    cases(
+        &h,
+        Mode::Plan,
+        Allow,
+        &["cat <<'EOF'\n$TOKEN\nEOF", "wc -l <<X\nhello\nX"],
+    );
+    cases(&h, Mode::Auto, Allow, &["cat > notes.txt <<'X'\nhello\nX"]);
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Ask,
+        &[
+            "cat <<X\n$(cat ../out)\nX",
+            "cat <<X\nhello\nX\ncat ../out",
+            "sh <<X\ncat ../out\nX",
+        ],
     );
 }

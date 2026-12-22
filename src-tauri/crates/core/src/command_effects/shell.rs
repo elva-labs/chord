@@ -71,6 +71,40 @@ fn error_options(args: &[String]) -> bool {
     !args.is_empty()
 }
 
+fn literal_document(line: &str) -> Option<&str> {
+    let (header, body) = line.split_once('\n')?;
+    let (reader, marker) = header.split_once("<<")?;
+    if !header.is_ascii() {
+        return None;
+    }
+    let reader = reader.trim_matches([' ', '\t']);
+    let valid = matches!(
+        reader,
+        "cat" | "wc" | "wc -l" | "head" | "tail" | "sort" | "uniq"
+    ) || reader.strip_prefix("cat >").is_some_and(|p| {
+        !p.trim().is_empty()
+            && p.trim()
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"./_-".contains(&b))
+    });
+    if !valid {
+        return None;
+    }
+    let marker = marker.trim_matches([' ', '\t']);
+    let quoted = marker.strip_prefix('\'').and_then(|s| s.strip_suffix('\''));
+    let tag = quoted.unwrap_or(marker);
+    if tag.is_empty()
+        || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        || quoted.is_none() && body.contains(['$', '`', '\\'])
+        || body.contains('\r')
+    {
+        return None;
+    }
+    let mut lines = body.lines();
+    lines.find(|v| *v == tag)?;
+    lines.next().is_none().then_some(reader)
+}
+
 fn project_tool(name: &str) -> bool {
     matches!(
         name,
@@ -157,7 +191,7 @@ impl Scan<'_> {
                 self.effect(Bulk)
             }
             let paths = if s.globs.is_none()
-                && matches!(args.first().map(String::as_str), Some("ls" | "cat"))
+                && matches!(args.first().map(String::as_str), Some("ls" | "cat" | "wc"))
                 && value
                     .rsplit('/')
                     .next()
@@ -277,9 +311,13 @@ impl Scan<'_> {
         let a = &self.paths;
         if conflict(&a.dependencies[start.0..stage.0], &a.changes[stage.1..])
             || conflict(&a.dependencies[stage.0..], &a.changes[start.1..stage.1])
-            || self.report.effects[start.2..]
+            || self.report.effects[stage.2..]
                 .iter()
                 .any(|e| matches!(e.kind, Execute | Downloaded))
+            || self.report.effects.len() > stage.2
+                && self.report.effects[start.2..stage.2]
+                    .iter()
+                    .any(|e| matches!(e.kind, Execute | Downloaded))
         {
             self.opaque("concurrent pipeline effects");
         }
@@ -292,6 +330,13 @@ impl Scan<'_> {
             return;
         }
         self.report.commands.push(line.into());
+        // A complete literal here-document supplies stdin to one reader.
+        // Leave expansions, additional statements and redirections opaque.
+        let line = if sh == Posix {
+            literal_document(line).unwrap_or(line)
+        } else {
+            line
+        };
         let original = self.source.clone();
         self.source = line.into();
         let sh = s.shell;
@@ -637,7 +682,9 @@ impl Scan<'_> {
                 {
                     self.opaque("unsupported expansion")
                 }
-                if matches!(c, '*' | '?' | '[') {
+                if matches!(c, '*' | '?' | '[')
+                    && !(c == '[' && !w.started && args.is_empty() && iter.peek() == Some(&' '))
+                {
                     if sh == Posix {
                         w.pattern = true
                     } else {

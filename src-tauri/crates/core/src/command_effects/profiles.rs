@@ -50,6 +50,52 @@ impl Scan<'_> {
             "ls" => "laAh1dtSrR",
             "head" | "tail" => "qv",
             "wc" => "clmwL",
+            "sort" => "nruf",
+            "uniq" => "cdui",
+            "diff" => "uqiws",
+            "test" | "[" if !ps && !cmd => {
+                let operands = if name == "[" {
+                    args.strip_suffix(&["]".to_owned()]).unwrap_or_default()
+                } else {
+                    args
+                };
+                if let [op, file] = operands {
+                    if matches!(op.as_str(), "-f" | "-d" | "-e") {
+                        self.path(s, Read, file);
+                        return;
+                    }
+                }
+                self.opaque("unsupported file test");
+                return;
+            }
+            "cut" => {
+                let mut it = args.iter();
+                while let Some(a) = it.next() {
+                    if let Some(range) = a
+                        .strip_prefix("-c")
+                        .or_else(|| a.strip_prefix("-f"))
+                        .or_else(|| a.strip_prefix("-b"))
+                    {
+                        let range = if range.is_empty() {
+                            it.next().map(String::as_str).unwrap_or_default()
+                        } else {
+                            range
+                        };
+                        if range.is_empty()
+                            || !range
+                                .bytes()
+                                .all(|b| b.is_ascii_digit() || matches!(b, b',' | b'-'))
+                        {
+                            self.opaque("invalid cut range");
+                        }
+                    } else if a.starts_with('-') {
+                        self.opaque("unsupported cut option");
+                    } else {
+                        self.path(s, Read, a);
+                    }
+                }
+                return;
+            }
             "pwd" if args.is_empty() => {
                 self.path(s, List, ".");
                 return;
@@ -108,7 +154,23 @@ impl Scan<'_> {
                     if matches!(args, [kind, action, ..] if kind == "pr" && action == "create") {
                         self.record_effect(Publish);
                     }
-                    if !matches!(args, [kind, action] if kind == "pr" && matches!(action.as_str(),"view"|"list"))
+                    let read = match args {
+                        [kind, action] => {
+                            kind == "pr" && action == "checks" || kind == "run" && action == "view"
+                        }
+                        [kind, action, id, tail @ ..]
+                            if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) =>
+                        {
+                            kind == "pr" && action == "checks" && tail.is_empty()
+                                || kind == "run"
+                                    && action == "view"
+                                    && (tail.is_empty()
+                                        || matches!(tail,[flag] if flag=="--log-failed"))
+                        }
+                        _ => false,
+                    };
+                    if !read
+                        && !matches!(args, [kind, action] if kind == "pr" && matches!(action.as_str(),"view"|"list"))
                         && !matches!(args,[kind,action,id] if matches!(kind.as_str(),"issue"|"pr") && action=="view" && !id.is_empty() && id.bytes().all(|b|b.is_ascii_digit()))
                         && !matches!(args, [kind, action, flag] if kind == "pr" && action == "create" && flag == "--fill")
                     {
@@ -332,6 +394,9 @@ impl Scan<'_> {
                     list_recursive |= arg.contains('R');
                     list_hidden |= arg.contains(['a', 'A'])
                 }
+                if name == "echo" && arg.bytes().all(|c| c == b'-') {
+                    continue;
+                }
                 if !arg[1..].chars().all(|c| flags.contains(c)) {
                     self.unknown(arg)
                 }
@@ -347,6 +412,12 @@ impl Scan<'_> {
                 self.unknown(arg)
             }
             paths.push(arg.as_str())
+        }
+        if name == "uniq" && paths.len() > 1 {
+            self.opaque("uniq output operand");
+        }
+        if name == "diff" && (paths.len() != 2 || paths.iter().any(|p| s.cwd.join(p).is_dir())) {
+            self.opaque("directory or incomplete diff");
         }
         match name {
             "echo" | "printf" => {}
@@ -779,6 +850,14 @@ impl Scan<'_> {
                 continue;
             }
 
+            if script
+                .strip_prefix('/')
+                .and_then(|v| v.strip_suffix("/p"))
+                .and_then(|v| v.split_once("/,/"))
+                .is_some_and(|(a, b)| [a, b].iter().all(|p| !p.is_empty() && !p.contains('/')))
+            {
+                continue;
+            }
             for op in script.split([';', '\n']).map(str::trim) {
                 let op = if let Some(sub) = op.strip_prefix("s/") {
                     if sub.matches('/').count() != 2 {
