@@ -3469,9 +3469,11 @@ reads the conversation and the run's current state, then follows its
 events. You can send a message, answer a question or interrupt from either
 window. Both show the result and see the run end.
 
-When the session has no run, the machine that holds it resumes its
-conversation. That machine checks for a run or a start already under way
-so the session cannot start twice. When opening fails, the card says why
+When an integrated session has no run, its machine resumes the
+conversation. Only one start can claim the session. When another window
+is already starting it, Chord waits briefly for the run and joins it.
+A stopped terminal session must be started on its machine first.
+When opening fails, the card says why
 under the buttons. A machine too old to list the sessions it holds needs
 an update before Chord can open one here.
 

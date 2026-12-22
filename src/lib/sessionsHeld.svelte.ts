@@ -97,6 +97,28 @@ function forget(host: string) {
   for (const key of theirs.keys()) if (key.startsWith(theirKey(host, ""))) theirs.delete(key);
 }
 
+const starting = new Set<(row: SessionHereRow) => void>();
+
+/** A host that refused a simultaneous start can still be waiting for
+    its window to report the run. Read once for a report that beat the
+    refusal, and listen for one that follows it. */
+export function waitForHeldRun(host: string, project: string, token: string): Promise<SessionHereRow | null> {
+  return new Promise((resolve) => {
+    const finish = (row: SessionHereRow | null) => {
+      clearTimeout(timer);
+      starting.delete(accept);
+      resolve(row);
+    };
+    const accept = (row: SessionHereRow) => {
+      if (row.token === token && row.project === project && row.run && hostOf(row.run) === host)
+        finish(row);
+    };
+    const timer = setTimeout(() => finish(null), 3000);
+    starting.add(accept);
+    void core().sessionsHeld(host).then(({ rows }) => rows.forEach(accept), () => finish(null));
+  });
+}
+
 /** Takes what another machine says of the sessions it holds: when each
     last had a turn, and which were read there since they were unread. A
     machine that keeps no unread, such as one with no window, never marks
@@ -106,6 +128,7 @@ function heardFrom({ rows, gone, host }: SessionsHeldChanges) {
     for (const token of gone) theirs.delete(theirKey(host, token));
   }
   for (const row of rows) {
+    if (host && hostOf(row.project) === host) for (const accept of starting) accept(row);
     changedWait(host ?? null, row.token);
     const key = host === undefined ? null : theirKey(host, row.token);
     const was = key === null ? undefined : theirs.get(key);

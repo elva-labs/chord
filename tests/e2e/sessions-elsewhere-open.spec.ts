@@ -301,6 +301,15 @@ test("a host without sessions_held needs an update and never starts a copy", asy
   expect(await page.evaluate(() => (window as unknown as StudioWindow).__integrated.calls.some(c => c.method === "start"))).toBe(false);
 });
 
+test("a stopped terminal stays on its card without starting a conversation", async ({ page }) => {
+  const row = await setup(page, studio("online", true));
+  await page.evaluate(() => { (window as unknown as StudioWindow).__heldRows![0].terminal = true; });
+  await row.click();
+  await expect(page.getByTestId("open-on-failed")).toContainText("terminal session");
+  expect(await remoteCalls(page)).not.toContain("sessions_held_resume t-relay");
+  await expect(page.getByTestId("composer-input")).toHaveCount(0);
+});
+
 test("a missing terminal falls back to the card and retry attaches to the original pty", async ({ page }) => {
   const row = await setup(page, studio("online", true));
   const run = `${STUDIO}#pty-1`;

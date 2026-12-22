@@ -337,10 +337,33 @@ describe("opening a session on its machine", () => {
     expect(sessions.all).toHaveLength(1);
   });
 
-  it("leaves a refused resume on the card without starting a second run", async () => {
-    fake.resumeError = "the session runs already";
+  it("never resumes a stopped terminal as an integrated conversation", async () => {
+    fake.rows = [held({ terminal: true })];
     expect(await openOnMachine(one())).toBeNull();
-    expect(openOn.failed["t-relay"]).toContain("runs already");
+    expect(openOn.failed["t-relay"]).toContain("terminal session");
+    expect(fake.calls).toEqual(["open d-studio", `held ${STUDIO}`]);
+    expect(elsewhere.at?.mode).toBe("card");
+  });
+
+  it("waits for the host's start to appear and follows it without resuming twice", async () => {
+    const stop = await followReadMarks();
+    fake.resumeError = "the session t-relay runs already";
+    const opening = openOnMachine(one());
+    await vi.waitFor(() => expect(fake.calls).toContain(`resume ${THERE} t-relay`));
+    expect(elsewhere.at?.mode).toBe("opening");
+    const run = running();
+    heldChanged({ host: STUDIO, rows: fake.rows, gone: [] });
+    const row = await opening;
+    expect(handleOf(row!.key)).toBe(run);
+    expect(row?.following).toBe(true);
+    expect(fake.calls.filter(c => c.startsWith("resume"))).toHaveLength(1);
+    stop();
+  });
+
+  it("leaves a refused resume on the card without starting a second run", async () => {
+    fake.resumeError = "account unavailable";
+    expect(await openOnMachine(one())).toBeNull();
+    expect(openOn.failed["t-relay"]).toContain("account unavailable");
     expect(elsewhere.at?.mode).toBe("card");
     expect(sessions.all).toEqual([]);
   });

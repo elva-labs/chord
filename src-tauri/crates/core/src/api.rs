@@ -5497,6 +5497,9 @@ impl Core {
         if row.run.is_some() || self.token_live(token) {
             return Err(runs_already());
         }
+        if row.terminal {
+            return Err("this terminal session must be started on its machine".into());
+        }
         if let Some(machine) = self.continues_on(token) {
             return Err(format!(
                 "the session {token} continues on {machine}; bring it back here first"

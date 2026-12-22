@@ -223,7 +223,7 @@ Selecting a session under On other machines [opens its live
 conversation](reference/sessions.md#opening-a-session-on-its-machine).
 Like the phone, the desktop looks up the session by token in
 `sessions_held`. It follows the run by its id even when the machine's
-own window started it. Only a session without a run needs
+own window started it. Only an integrated session without a run needs
 `sessions_held_resume`.
 
 ### The sessions a machine holds
@@ -260,7 +260,7 @@ connected it looks every two seconds whether what it holds changed, as long
 as something runs, ran at the last look, or its session store or settings
 were written since.
 
-A session that no longer runs is started again from its conversation with
+An integrated session that ended can start again from its conversation with
 `sessions_held_resume` and its token, as its row says it: the same harness,
 account, folder, model, mode, effort and Codex profile, reading only if it
 did. A session that ended on a machine with no window keeps no effort or

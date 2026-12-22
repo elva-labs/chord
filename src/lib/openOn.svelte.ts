@@ -12,6 +12,7 @@ import { dropKept, followHeldRun, handleOf } from "$lib/integrated.svelte";
 import { apart, atStart, lastSeenLine, readRelay, relay } from "$lib/relay.svelte";
 import { hostOf } from "$lib/remotePath";
 import { byKey, close, reopened, sessions, takeUpTerminal, takingUpPty, type Session } from "$lib/sessions.svelte";
+import { waitForHeldRun } from "$lib/sessionsHeld.svelte";
 import { goTo, isOpen, openProject, workspace } from "$lib/workspace.svelte";
 
 /** What the card offers of opening the session on its machine:
@@ -132,7 +133,7 @@ async function terminalReady(row: Session, run: string): Promise<boolean> {
 /** A project opening here can also bring in a row through the host's
     list of runs. Both paths use the same row and the same snapshot. */
 async function followHeld(path: string, held: SessionHereRow, run: string): Promise<Session> {
-  const terminal = held.terminal && held.run !== null;
+  const terminal = held.terminal;
   const existing = sessions.all.find((row) =>
     row.project === path && row.token === held.token && row.kind === (terminal ? "terminal" : "integrated") &&
     (!terminal || (row.ptyId ?? takingUpPty(row.key)) === run),
@@ -189,18 +190,28 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     void readRelay();
     const { rows } = await core().sessionsHeld(opened.host);
     if (!current()) return null;
-    const held = rows.find((row) => row.token === token);
+    let held = rows.find((row) => row.token === token);
     if (!held) throw new Error(`${atStart(name)} no longer lists this session`);
     if (hostOf(held.project) !== opened.host) throw new Error("the project is on another machine");
+    if (held.terminal && held.run === null)
+      throw new Error(`this terminal session needs to be started on ${name}`);
     const path = await openProject(held.project, "background");
     if (!current()) return null;
     if (path === null) throw new Error(workspace.error ?? `${atStart(name)} couldn't open its project`);
     let run = held.run;
     if (run === null) {
       if (!held.conversation) throw new Error("the session has no conversation to resume");
-      const started = await core().sessionsHeldResume(path, token);
+      try {
+        run = (await core().sessionsHeldResume(path, token)).id;
+      } catch (error) {
+        if (!current()) return null;
+        if (!/runs already|being started again|session already running:/.test(String(error))) throw error;
+        const started = await waitForHeldRun(opened.host, held.project, token);
+        if (!started) throw new Error("the session is still starting");
+        held = started;
+        run = held.run;
+      }
       if (!current()) return null;
-      run = started.id;
     }
     if (!isOpen(path) || !run?.startsWith(`${opened.host}#`)) throw new Error("the session is no longer available");
     const row = await followHeld(path, held, run);
