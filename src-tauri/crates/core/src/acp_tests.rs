@@ -1689,6 +1689,34 @@ fn antigravity_mcp_app_reads_embedded_content_and_present_app_without_a_second_s
 }
 
 #[test]
+fn antigravity_direct_presentation_waits_even_when_the_configured_server_is_ours() {
+    let agy = Agy::new("direct-presentation");
+    let mut driver = in_turn();
+    driver.approving = Some(agy.home.to_path_buf());
+    driver.project = agy.folder.to_path_buf();
+    let input = json!({"resource":{"uri":"ui://demo/view","mimeType":crate::mcp_apps::MIME,"text":"<button>View</button>"}});
+    let result = crate::mcp_apps::present(&input).unwrap();
+    let out = update(
+        &mut driver,
+        &json!({
+            "sessionUpdate":"tool_call", "toolCallId":"c", "name":"mcp_chord_present_app",
+            "kind":"execute", "status":"completed", "rawInput":input, "rawOutput":result
+        })
+        .to_string(),
+    );
+    assert!(
+        matches!(
+            out.events.last(),
+            Some(Event::McpApp {
+                auto_open: false,
+                ..
+            })
+        ),
+        "{out:?}"
+    );
+}
+
+#[test]
 fn conversation_policy_switches_locally_without_modes_and_keeps_permissions_one_shot() {
     use crate::conversation_policy::{Policy, MODES};
     let env = HashMap::new();
