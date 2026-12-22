@@ -27,7 +27,12 @@ impl<H: Http> Http for Bounded<H> {
     }
 }
 
-use chord_link::account_inbox::{maintain, receive, Delivery, Registration};
+use tauri::Manager;
+
+// WorkManager also runs without an Activity or a relay connection.
+pub static APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+
+use chord_link::account_inbox::{maintain_with_publish, receive, Delivery, Registration};
 use jni::{
     jni_sig, jni_str,
     objects::{JObject, JString},
@@ -84,7 +89,7 @@ pub extern "system" fn Java_com_elvalabs_chord_NotificationWorker_run<'local>(
                 let allowed = env
                     .call_method(&worker, jni_str!("allowed"), jni_sig!(() -> boolean), &[])?
                     .z()?;
-                let result = maintain(&account.client, allowed, || {
+                let result = maintain_with_publish(&account.client, allowed, || {
                     let address = parking_lot::MutexGuard::unlocked(&mut lock, || {
                         let value = env
                             .call_method(
@@ -110,6 +115,10 @@ pub extern "system" fn Java_com_elvalabs_chord_NotificationWorker_run<'local>(
                         return Some(String::new());
                     }
                     address
+                }, || {
+                    if let Some(app) = APP.get() {
+                        app.state::<crate::sessions::Sessions>().choices_changed();
+                    }
                 });
                 if leaving() {
                     return Ok(jni::sys::JNI_FALSE);

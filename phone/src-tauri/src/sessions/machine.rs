@@ -197,6 +197,14 @@ impl Machine {
         self.announced.notify_all();
     }
 
+    pub fn choices_changed(&self) {
+        let _ = self.connection.call_within(
+            "notification_choices_changed",
+            json!({}),
+            Duration::from_secs(5),
+        );
+    }
+
     pub fn notifications(&self) -> bool {
         self.connection.accepts_notification_reports()
     }
@@ -819,6 +827,31 @@ pub(crate) mod tests {
             }));
             let machine = Machine::open(carried, "Phone", quiet(), unheard()).unwrap();
             assert_eq!(machine.composer_controls(), supported);
+        }
+    }
+
+    #[test]
+    fn choices_signal_is_empty_and_needs_its_own_capability() {
+        for supported in [false, true] {
+            let (carried, far) = FarEnd::start(Box::new(move |method, _| match method {
+                "hello" => {
+                    let mut answer = hello_ok()?;
+                    answer["can"] = if supported {
+                        json!(["notifications", "notificationRefresh"])
+                    } else {
+                        json!(["notifications"])
+                    };
+                    Ok(answer)
+                }
+                _ => Ok(json!({"rows":[]})),
+            }));
+            let machine = Machine::open(carried, "Phone", quiet(), unheard()).unwrap();
+            machine.choices_changed();
+            assert_eq!(lock(&far.calls).len(), if supported { 3 } else { 2 });
+            if supported {
+                assert_eq!(lock(&far.calls)[2], "notification_choices_changed");
+                assert_eq!(lock(&far.params)[2], json!({}));
+            }
         }
     }
 

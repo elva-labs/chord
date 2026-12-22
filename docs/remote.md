@@ -302,6 +302,12 @@ A device can mark a held session unread with `sessions_held_unread`, naming its 
 
 ### Notification reports
 
+After writing its sealed notification choices, a phone sends
+`notification_choices_changed` with empty parameters to connected hosts
+that list `notificationRefresh` in their hello. Each host reads the
+records from the service. It accepts one such refresh every three seconds
+and combines intervening requests into one more read.
+
 A host that lists `notifications` in the `can` of its hello accepts two
 reports. Both name a session by its token and go to the machine that runs
 it. A desktop checks the connected host's capability and reports only

@@ -415,6 +415,23 @@ fn edits_apply_offline_then_merge_on_the_host_without_replacing_unknown_fields()
 }
 
 #[test]
+fn choices_signal_only_after_a_write_including_opt_out() {
+    let b = ready();
+    let writes = std::cell::Cell::new(0);
+    let send = || maintain_with_publish(&b.client, true, || None, || writes.set(writes.get() + 1));
+    b.desk.server.state().offline = true;
+    assert!(send().is_err());
+    assert_eq!(writes.get(), 0);
+    b.desk.server.state().offline = false;
+    send().unwrap();
+    send().unwrap();
+    assert_eq!(writes.get(), 1);
+    choices(&b, json!({"on":false}));
+    send().unwrap();
+    assert_eq!(writes.get(), 2);
+}
+
+#[test]
 fn registration_refresh_replacement_refusal_and_removal() {
     let b = with_sender();
     let register = |value: &str| maintain(&b.client, true, || Some(value.into())).unwrap();

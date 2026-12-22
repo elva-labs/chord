@@ -1072,6 +1072,8 @@ pub fn run() {
         .manage(sessions::Sessions::default())
         .on_window_event(follow_the_foreground)
         .setup(|app| {
+            #[cfg(target_os = "android")]
+            let _ = background_android::APP.set(app.handle().clone());
             let platform = platform(app.handle());
             let scans = Arc::new(Scans::default());
             let handle = app.handle().clone();

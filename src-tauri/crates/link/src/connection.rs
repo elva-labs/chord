@@ -90,6 +90,7 @@ impl Link {
 #[derive(Default)]
 struct Place {
     notifications: bool,
+    notification_refresh: bool,
     instance: Option<String>,
     seq: u64,
     /// The request that is the hello of the current opening, whose answer
@@ -306,6 +307,7 @@ impl Connection {
                 let mut place = self.place.lock().expect("place lock");
                 place.hello = None;
                 place.notifications = false;
+                place.notification_refresh = false;
             }
             *self.about.lock().expect("about lock") = None;
             self.alive.store(true, Ordering::SeqCst);
@@ -515,6 +517,11 @@ impl Connection {
             // Counted under the link's lock, as each opening is.
             let opening = self.opening.load(Ordering::SeqCst);
             let goes = self.is_alive() && on.is_none_or(|on| on == opening);
+            if method == "notification_choices_changed"
+                && !self.place.lock().expect("place lock").notification_refresh
+            {
+                return Err("notification refresh needs a newer host".into());
+            }
             if matches!(method, "sessions_held_open" | "sessions_held_seen")
                 && !self.accepts_notification_reports()
             {
@@ -730,6 +737,8 @@ impl Place {
     /// events after it follow on from.
     fn settle(&mut self, answer: &Value) {
         self.notifications = crate::protocol::can(answer, crate::protocol::NOTIFICATIONS);
+        self.notification_refresh =
+            crate::protocol::can(answer, crate::protocol::NOTIFICATION_REFRESH);
         match answer["instance"].as_str() {
             Some(instance) => {
                 self.instance = Some(instance.to_string());

@@ -228,6 +228,15 @@ impl Following {
         }
     }
 
+    pub fn choices_changed(&self) {
+        for slot in lock(&self.inner.slots).values() {
+            if let Slot::Open(machine) = slot {
+                let machine = Arc::clone(machine);
+                thread::spawn(move || machine.choices_changed());
+            }
+        }
+    }
+
     /// Asks the account who is there, reads the records again, and tries
     /// every machine that is waiting to be tried again.
     pub fn try_now(&self) {

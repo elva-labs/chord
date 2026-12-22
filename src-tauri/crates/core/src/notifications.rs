@@ -117,6 +117,7 @@ pub(crate) struct Host {
     timer: std::sync::OnceLock<std::thread::Thread>,
     #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     sync: Mutex<delivery::SyncState>,
+    refresh: std::sync::atomic::AtomicBool,
     input: std::sync::atomic::AtomicU64,
     db: Mutex<Connection>,
     clock: Box<dyn Fn() -> u64 + Send + Sync>,
@@ -154,6 +155,7 @@ impl Host {
             timer: Default::default(),
             #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
             sync: Default::default(),
+            refresh: Default::default(),
             input: Default::default(),
             db: Mutex::new(db),
             clock: Box::new(|| {
@@ -167,6 +169,17 @@ impl Host {
             runs: Mutex::default(),
         }))
     }
+    pub(crate) fn choices_changed(&self) {
+        if !self
+            .refresh
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            if let Some(worker) = self.sender.get() {
+                worker.unpark();
+            }
+        }
+    }
+
     fn now(&self) -> u64 {
         (self.clock)()
     }

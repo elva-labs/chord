@@ -24,7 +24,7 @@ use std::{
 };
 
 mod registration;
-pub use registration::{maintain, unregister, Registration};
+pub use registration::{maintain, maintain_with_publish, unregister, Registration};
 
 pub const FILE: &str = "inbox.json";
 const WINDOW: u64 = 900;

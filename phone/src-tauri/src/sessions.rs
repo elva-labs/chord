@@ -400,6 +400,12 @@ impl Sessions {
         self.following()?.machine(device)
     }
 
+    pub fn choices_changed(&self) {
+        if let Some(following) = self.following() {
+            following.choices_changed();
+        }
+    }
+
     /// Tries every machine again now. Nothing while nothing is followed.
     pub fn try_now(&self) {
         if let Some(following) = self.following() {

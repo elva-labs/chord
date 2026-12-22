@@ -141,6 +141,7 @@ pub fn unknown_method(error: &str) -> bool {
 pub const PHONE_COMPOSER: &str = "phoneComposer";
 
 pub const NOTIFICATIONS: &str = "notifications";
+pub const NOTIFICATION_REFRESH: &str = "notificationRefresh";
 
 /// Says a history and its images are read by the name of their account.
 pub const HISTORY_BY_ACCOUNT: &str = "historyByAccount";
@@ -169,6 +170,7 @@ pub const PHONE_METHODS: &[&str] = &[
     "running",
     "sessions_held",
     "sessions_held_read",
+    "notification_choices_changed",
     "sessions_held_seen",
     "sessions_held_open",
     "sessions_held_unread",

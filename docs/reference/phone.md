@@ -559,7 +559,10 @@ notification.
 The host checks the service once an hour after an answer and after a minute
 when the check fails. While the first answer or device list is missing, it
 keeps waits in memory for up to an hour. A restart drops these candidates.
-The daemon refreshes phone choices when it refreshes relay peers.
+After a phone writes its choices, it asks connected hosts to read them
+again. The daemon also checks every five minutes when it refreshes relay
+peers. This covers missed requests and older phones or hosts. A wait
+that no phone wanted when the host checked it stays silent.
 
 The host seals the session title, the kind of event, the machine and project
 ids and the destination under the account's newest key. A request can include
