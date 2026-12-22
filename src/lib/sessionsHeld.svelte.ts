@@ -138,7 +138,6 @@ function heardFrom({ rows, gone, host }: SessionsHeldChanges) {
     );
     if (host && !row.terminal && row.run && hostOf(row.run) === host &&
         session?.kind === "integrated" && session.project === row.project && !linkOf(session.key)?.busy) {
-      if (runIdOf(session) !== row.run) session.following = true;
       void followHeldRun(session, row.run, row.conversation);
     }
     if (row.unread || row.waits != null) continue;

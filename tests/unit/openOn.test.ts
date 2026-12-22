@@ -6,6 +6,8 @@ import type { ElsewhereSession, RelayMachine, RelayStanding, SessionHereRow } fr
 const STUDIO = "chord://m-studio";
 const THERE = `${STUDIO}/Users/sam/chord`;
 
+import { adopt } from "$lib/clients.svelte";
+import { stopStarted } from "$lib/conductor.svelte";
 import { followReadMarks } from "$lib/sessionsHeld.svelte";
 import type { SessionsHeldChanges } from "$lib/core";
 
@@ -69,9 +71,9 @@ import { closeElsewhere, elsewhere, elsewhereFor, showElsewhere } from "$lib/els
 import { continuing } from "$lib/continuing.svelte";
 import { actionFor, openOn, openOnFor, openOnMachine, openOnOf, resetOpenOn } from "$lib/openOn.svelte";
 import { relay, resetRelay } from "$lib/relay.svelte";
-import { closeProject, reopened, reset as resetSessions, sessions } from "$lib/sessions.svelte";
+import { close, closeProject, reopened, reset as resetSessions, sessions } from "$lib/sessions.svelte";
 import { reset as resetWorkflows } from "$lib/workflows.svelte";
-import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
+import { openProject, reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
 
 const NOW = new Date(2026, 11, 15, 15, 0, 0).getTime();
 const SEEN = Math.floor(new Date(2026, 11, 15, 14, 2, 0).getTime() / 1000);
@@ -275,6 +277,42 @@ describe("opening a session on its machine", () => {
     expect(sessions.active).toBe(row!.key);
     expect(elsewhere.at).toBeNull();
     expect(workspace.active).toBe(THERE);
+  });
+
+  it.each(["row", "project"])("stops a local session resumed by another device on %s close", async (what) => {
+    const project = "/here";
+    await openProject(project);
+    const row = reopened(project, "conv-relay", "claude-code", null, null, null, "integrated", null, true, "t-relay");
+    const { id } = fake.agent.start({ project, agent: row.agent, token: row.token, session: row.id! });
+    expect(adopt({
+      id, kind: "integrated", sessionId: row.id, startedBy: { client: "phone", label: "Phone" },
+      about: { project, token: row.token, kind: "integrated", agent: row.agent },
+    })).toBe("adopted");
+    await vi.waitFor(() => expect(handleOf(row.key)).toBe(id));
+    if (what === "row") close(row.key);
+    else closeProject(project);
+    expect(fake.agent.calls).toContainEqual({ method: "stop", id });
+    await vi.waitFor(() => expect(fake.calls).toContain("end run"));
+  });
+
+  it("the agent's stop ends even a followed remote session", async () => {
+    const id = running();
+    const row = (await openOnMachine(one()))!;
+    stopStarted(row.key);
+    expect(fake.agent.calls).toContainEqual({ method: "stop", id });
+  });
+
+  it("a failed held restart leaves this window in charge of the original run", async () => {
+    const stop = await followReadMarks();
+    const row = (await openOnMachine(one()))!;
+    const id = handleOf(row.key);
+    const other = `${STUDIO}#int-99`;
+    heldChanged({ host: STUDIO, rows: [held({ run: other })], gone: [] });
+    await vi.waitFor(() => expect(handleOf(row.key)).toBe(id));
+    expect(fake.calls).toContain(`snapshot ${other}`);
+    close(row.key);
+    expect(fake.agent.calls).toContainEqual({ method: "stop", id });
+    stop();
   });
 
   it("closing the project detaches from a turn started on the host", async () => {

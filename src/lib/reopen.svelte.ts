@@ -700,7 +700,7 @@ export function reopen(
       running,
       entry.own === true,
     );
-    row.following = entry.following === true;
+    row.following = entry.following === true && hostOf(row.project) !== null;
     row.madeTree = entry.made === true;
     row.runsOn = entry.runsOn ?? null;
     row.activeAt = entry.active ?? null;

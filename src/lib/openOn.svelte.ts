@@ -147,15 +147,15 @@ async function followHeld(path: string, held: SessionHereRow, run: string): Prom
     row.profile = held.profile;
     row.unread = held.unread;
   }
-  if (!existing || (terminal ? row.ptyId : handleOf(row.key)) !== run) row.following = held.run !== null;
   if (terminal) {
+    if (!existing || row.ptyId !== run) row.following = true;
     if (!await terminalReady(row, run)) {
       if (!existing && row.ptyId === null) close(row.key, true);
       throw new Error("the terminal could not be opened");
     }
     return row;
   }
-  const how = await followHeldRun(row, run, held.conversation);
+  const how = await followHeldRun(row, run, held.conversation, held.run !== null);
   if (how !== "up" || handleOf(row.key) !== run) {
     // A row made only for a failed attachment must never wake as a
     // separate run. Closing it must leave the host's run alone.

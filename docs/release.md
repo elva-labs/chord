@@ -137,7 +137,8 @@ Older versions preserve the optional desktop snapshot as an unknown
 top-level key in the session store. They read their usual window copies
 of the rows, marks and models, ignoring extra fields and trailing model
 values. The optional `following` flag on a session row says another
-window or device started its run. A version without the flag reads the
+window or device started its run on a remote machine. A version without
+the flag reads the
 row as its own and ignores a terminal's saved token.
 A different run that rewrites the rows without a timestamp
 identifies a return from one of those versions.

@@ -1367,8 +1367,7 @@ async function startFailed(key: string, link: Link, error: unknown) {
   if (live && row) {
     const host = hostOf(row.project);
     const handle = host === null ? live[1] : `${host}#${live[1]}`;
-    row.following = true;
-    if (await reattach(key, handle) === "up") return;
+    if (await reattach(key, handle, true, { following: true }) === "up") return;
   }
   // The core tells of the other device's run before it lets the start
   // that lost go: a row already taking that run up follows it, and fails
@@ -2111,16 +2110,20 @@ function again(session: Session) {
     for a passing reason and may still run it. */
 export type Reattached = "up" | "gone" | "failed";
 
+/** A change of conversation or ownership takes effect with the snapshot.
+    Reading the same run again keeps its ownership. */
+type Attachment = { conversation?: string; following?: boolean };
+
 /** Rows on another machine whose session could not be taken up because
     the machine was out of reach, by row key: the handle it may still run
     under there, kept in the record and tried again once the machine is
     back. No run starts for such a row while its session may still run. */
-const kept = new SvelteMap<string, { handle: string; spoken: boolean }>();
+const kept = new SvelteMap<string, { handle: string; spoken: boolean; attachment: Attachment }>();
 
-function keepToTakeUp(key: string, handle: string, spoken: boolean) {
+function keepToTakeUp(key: string, handle: string, spoken: boolean, attachment: Attachment) {
   const session = byKey(key);
   if (session === null || hostOf(session.project) === null) return;
-  kept.set(key, { handle, spoken });
+  kept.set(key, { handle, spoken, attachment });
 }
 
 /** The handle a row's session may still run under on a machine that was
@@ -2138,7 +2141,7 @@ export function dropKept(key: string) {
 /** Tries again to take up each session on `host` that could not be
     taken up while it was out of reach. */
 export function retakeConversations(host: string) {
-  for (const [key, { handle, spoken }] of [...kept]) {
+  for (const [key, { handle, spoken, attachment }] of [...kept]) {
     const session = byKey(key);
     if (session === null) {
       kept.delete(key);
@@ -2147,7 +2150,7 @@ export function retakeConversations(host: string) {
     if (hostOf(session.project) !== host || linkFor(key).busy || handleOf(key) !== null) continue;
     // A row that was to start while it waited starts once the machine
     // says it runs the session no longer.
-    void reattach(key, handle, spoken).then((how) => {
+    void reattach(key, handle, spoken, attachment).then((how) => {
       if (how === "gone" && byKey(key)?.status === "starting") void launch(key);
     });
   }
@@ -2161,7 +2164,7 @@ export function retakeConversations(host: string) {
 async function tookUpKept(key: string): Promise<boolean> {
   const waiting = kept.get(key);
   if (waiting === undefined) return false;
-  const how = await reattach(key, waiting.handle, waiting.spoken);
+  const how = await reattach(key, waiting.handle, waiting.spoken, waiting.attachment);
   return how !== "gone";
 }
 
@@ -2185,7 +2188,8 @@ function freshConversation(was: Conversation): Conversation {
  * there and is the row's; "gone" when the core runs nothing under the
  * handle, or runs another session under it, or the agent ended.
  */
-export function reattach(key: string, handle: string, spoken = true, conversation?: string): Promise<Reattached> {
+export function reattach(key: string, handle: string, spoken = true, attachment: Attachment = {}): Promise<Reattached> {
+  const { conversation, following } = attachment;
   const link = linkFor(key);
   // A session pick and the project's running list can find the same run
   // together. Only one reader owns the events around its snapshot.
@@ -2249,6 +2253,7 @@ export function reattach(key: string, handle: string, spoken = true, conversatio
       const { before, after, marked } = aroundSnapshot(heard, snapshot);
       const at = snapshot.seq;
       link.handle = handle;
+      if (following !== undefined) session.following = following && hostOf(session.project) !== null;
       link.laid = at === undefined ? null : { handle, seq: at };
       link.ranWith = { compactAt: snapshot.compactAt, compactsAsSet: snapshot.compactsAsSet };
       heardRanWith(hostOf(session.project), link.ranWith);
@@ -2297,7 +2302,7 @@ export function reattach(key: string, handle: string, spoken = true, conversatio
       const said = message(error);
       const gone = said === ANOTHER_SESSION || said.includes(NO_SUCH_SESSION) || said === "the agent ended";
       if (gone) kept.delete(key);
-      else keepToTakeUp(key, handle, spoken);
+      else keepToTakeUp(key, handle, spoken, attachment);
       return gone ? "gone" : "failed";
     } finally {
       link.busy = false;
@@ -2333,22 +2338,23 @@ export async function readAgain(key: string, handle: string, line: string | null
  */
 export async function followElsewhere(key: string, handle: string): Promise<Reattached> {
   const had = linkFor(key).handle;
-  const how = await layAgain(key, handle, null, true);
+  const how = await layAgain(key, handle, null, true, { following: true });
   if (how === "up" && had !== null && had !== handle) letGo(had);
   return how;
 }
 
 /** The host's own window reports a restart or /clear through the session
     it holds. Only a row already following the token takes up the change. */
-export function followHeldRun(row: Session, handle: string, conversation: string | null): Promise<Reattached> {
+export function followHeldRun(row: Session, handle: string, conversation: string | null, following = true): Promise<Reattached> {
   const link = linkFor(row.key);
   if (link.takingUp === handle && link.attaching !== null) return link.attaching;
-  if (link.handle === null) return reattach(row.key, handle, conversation !== null, conversation ?? undefined);
+  const attachment = { conversation: conversation ?? undefined, following: link.handle === handle ? undefined : following };
+  if (link.handle === null) return reattach(row.key, handle, conversation !== null, attachment);
   if (link.handle === handle && (conversation === null || row.id === conversation)) return Promise.resolve("up");
-  return layAgain(row.key, handle, null, true, conversation ?? undefined);
+  return layAgain(row.key, handle, null, true, attachment);
 }
 
-async function layAgain(key: string, handle: string, line: string | null, keeps: boolean, conversation?: string): Promise<Reattached> {
+async function layAgain(key: string, handle: string, line: string | null, keeps: boolean, attachment?: Attachment): Promise<Reattached> {
   const link = linkFor(key);
   const had = link.handle;
   const beganIt = link.beganIt;
@@ -2360,7 +2366,7 @@ async function layAgain(key: string, handle: string, line: string | null, keeps:
   const fresh = freshConversation(was);
   clearStop(link);
   link.conversation = fresh;
-  const how = await reattach(key, handle, true, conversation);
+  const how = await reattach(key, handle, true, attachment);
   if (how === "up" && line !== null) fresh.readAgainAt(said, line);
   if (how !== "up" && keeps && had !== null && link.handle === null) {
     link.handle = had;

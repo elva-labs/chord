@@ -62,9 +62,8 @@ function adoptSession(
   if (holding !== undefined) {
     const was = handleOf(holding.key);
     if (was === handle) return null;
-    holding.following = true;
     if (was === null && holding.status !== "running") {
-      void reattach(holding.key, handle);
+      void reattach(holding.key, handle, true, { following: true });
       return "adopted";
     }
     // Started again elsewhere: the row follows the new run, laid again.
@@ -87,9 +86,8 @@ function adoptSession(
     true,
     about.token,
   );
-  row.following = true;
   row.unread = true;
-  void reattach(row.key, handle);
+  void reattach(row.key, handle, true, { following: true });
   return "adopted";
 }
 
@@ -116,7 +114,7 @@ function adoptTerminal(
     true,
     about.token ?? null,
   );
-  row.following = true;
+  row.following = hostOf(project) !== null;
   row.unread = true;
   takeUpTerminal(row.key, ptyId);
   return "adopted";

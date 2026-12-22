@@ -48,8 +48,8 @@ tag when that is not the harnesses' own, and a button that starts a session in
 it. Beside that button, while the pointer is on the header, a ⋯ opens the
 project's own menu, New session and, set apart below a separator and in the
 colour of a removal, Close project; a right click on the header opens it
-too. Closing a project stops the sessions this window started and leaves
-those started elsewhere running. The header stays in
+too. Closing a project stops its local sessions and the remote sessions
+this window started. The header stays in
 view while the project's rows scroll under it, until the next project's
 pushes it out, and the list's scroll bar is drawn over the headers as it is
 over the rows. A hairline separates one project from the next. A new
@@ -73,10 +73,12 @@ Delete does the same for the row under the cursor. Stop, or Close on a row
 with nothing running, in the row's menu stops the session and leaves it
 under the project's own past.
 
-For a run started by another window or device, Close here in the row's
-menu and closing the project both leave the run going. Stop on the named
-machine stops it for everyone. This also applies to a terminal and after
-this app restarts.
+When another window or device starts a run on a remote machine, Close
+here in the row's menu and closing the project both leave the run going.
+Stop on the named machine stops it for everyone. This also applies to a
+terminal and after this app restarts. On the machine running the session,
+closing its row or project stops it even when a phone resumed it. An
+agent stopping a session it started always ends the run.
 
 Closing the session on screen leaves none selected, and the agent pane shows
 its empty state with the New session button. No other row takes its place,
@@ -92,9 +94,9 @@ first, at the top of the pane; see
 [the editor](../editor.md#nothing-unsaved-goes-unasked). So does closing one
 while a shell that goes with it has something running, naming what runs.
 
-Closing a terminal this window started stops its process and clears the
-id. Closing a terminal started elsewhere disconnects this window from its
-output. The terminal view itself sends no signal on teardown. On shutdown the pty master closes
+Stopping a terminal ends its process and clears the id. Close here
+disconnects this window from its output. The terminal view itself sends
+no signal on teardown. On shutdown the pty master closes
 with the process and the harness sees SIGHUP. Picking a session that belongs
 to another project brings that project forward. A session that hangs under
 the session that started it, in another project, is drawn there: picking it

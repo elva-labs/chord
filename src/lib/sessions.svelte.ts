@@ -139,7 +139,7 @@ export interface Session {
       started it the other way, or reopened it the other way from its menu.
       Otherwise it follows the setting, and moves when that is switched. */
   ownWay: boolean;
-  /** The current run was started by another window or device. Closing
+  /** Another window or device started this run on a remote machine. Closing
       this row leaves it running there. */
   following?: boolean;
   ptyId: string | null;
