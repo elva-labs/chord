@@ -163,13 +163,15 @@ until the change touches it, and by then the building the gate was meant
 to approve first is done.
 
 Before a new lead can write, Chord lists the checkouts of its repository
-and the other projects open on that machine. It records each checkout's
-branch, commit, index and working files, including untracked files and
-leaving out ignored files. A checkout that still matches all four
-contributes no change. Joining another member or resuming the lead leaves
-the record alone. A session taking up a team partway through a conversation
-makes no such record. The conversation could already have written in any
-of those folders, including worktrees used by a previous team.
+and the other projects open on that machine. It records the tips of
+local branches in each repository, including branches no checkout is on.
+It records each checkout's branch, commit, index and working files.
+It includes untracked files and leaves out ignored files. A checkout
+that still matches all four contributes no change. Joining another
+member or resuming the lead leaves the record alone. A session taking up
+a team partway through a conversation makes no such record. The session
+could already have written in any of those folders, including worktrees
+used by a previous team.
 
 Chord reads up to four checkouts at once and limits the time spent on
 each and on the whole record. It keeps the starting commit even when
@@ -311,10 +313,11 @@ Chord cannot establish a checkout's starting state from commit dates or
 Git's logs. A project opened later, a checkout Chord could not read and
 a run begun without that record can therefore include unrelated work.
 While a gate waits for a first approval, evidence of older work can
-prompt a warning. This includes an older commit or a checkout that
-already existed with pending or unreadable files. A missing record
-alone says nothing about the age of a new worktree. The warning in
-`gates`, the hand-over refusal and the lead's held stop names the folder.
+prompt a warning. This includes an older commit, edits recorded at the
+start, or pending files in a checkout whose files Chord could not read
+at the start. A clean checkout gets no warning just because Chord ran
+out of time to read its files. The warning names the folder in `gates`,
+the hand-over refusal and the lead's held stop.
 The lead still asks for the verdicts the gates name and waits for them.
 Approval by the gate's agent clears the gate. For unrelated work the
 user can instead waive the gate in the window.
@@ -1000,14 +1003,22 @@ branches. Any other hand-over is judged in every folder: a push that
 names no branch or names `HEAD` without a folder, one with an option
 Chord does not know, one in a line that runs another command, such
 as `git merge b && git push origin main`, one sent by any other program
-or through `sh -c`, a branch no folder of the run is on, one in another
-repository, and every merge of a pull request.
+or through `sh -c`, a branch no folder of the run is on, and every
+merge of a pull request. Chord does not hold a push it can identify as
+coming from a repository outside the run.
 
-A named local branch that no folder of the run is on can carry work
-that none of those gates saw. Chord holds the push unless the branch's
-tip is in the history of the confirmed default branch or of a starting
-commit. Checking the branch out in a folder of the run brings its
-change before the gates.
+A branch no folder of the run is on can carry work the gates have
+never seen. Chord checks its tip against the confirmed default branch
+and the starting commits and local branch tips recorded in that
+repository. A commit in any of those histories needs no further review.
+New commits on a branch the owner already had are subject to review.
+
+For other tips, each change gate needs a standing waiver or an approval
+of the tip's exact tree in that repository. The latest verdict on that
+tree for that gate counts. A later request for changes to it cancels
+the approval. This lets the lead send approved branches in a stack or
+remove a member's worktree before pushing its approved branch. A team
+without change gates has no such check.
 
 Only commits go out, so a push or a pull request is held as well while
 the files in a folder it may send from differ from that folder's last
@@ -1056,9 +1067,11 @@ turn interrupt. The reviewer can decide before the interrupt arrives.
 For conversations started in a run, Chord sets
 Git's hooks directory in the process environment. The pre-push hook
 checks the run again just before Git sends the changes, including when
-a script runs Git. It checks the branches Git names and checks every
-folder when it cannot identify the source. It explains a refusal. A
-waiver, a new verdict or leaving the run takes effect on the next push.
+a script runs Git. It checks the object id Git supplies, following a
+tag to its commit. A push by commit id gets the same checks as a push
+by branch. Chord checks every folder for a deletion or an unknown
+source. It explains a refusal. A waiver, a new verdict or leaving
+the run takes effect on the next push.
 
 Once the push is free, the repository's pre-push hook receives the same
 arguments and input. Other hooks go straight to the repository's hooks.
