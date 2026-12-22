@@ -4413,3 +4413,24 @@ fn changing_shell_matches_require_fixed_readers() {
         }
     }
 }
+
+#[test]
+fn git_pathspecs_are_not_literal_filenames() {
+    let (_d, mut h) = fixture();
+    git2::Repository::init(&h.cwd).unwrap();
+    fs::write(h.cwd.join("credentials.py"), "K").unwrap();
+    for platform in [Platform::Bsd, Platform::Gnu] {
+        h.platform = platform;
+        cases(
+            &h,
+            Mode::AllowInProject,
+            Ask,
+            &[
+                "git add ':(glob)**/*.py'",
+                r"git add 'credentials\.py'",
+                r"git rm -- 'credentials\.py'",
+                "git add '[^a]*'",
+            ],
+        );
+    }
+}
