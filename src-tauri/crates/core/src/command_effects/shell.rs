@@ -71,6 +71,13 @@ fn error_options(args: &[String]) -> bool {
     !args.is_empty()
 }
 
+fn project_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "vitest" | "tsc" | "eslint" | "prettier" | "vite" | "svelte-check"
+    )
+}
+
 fn interpreter(s: &State) -> Option<&str> {
     s.interpreter
         .as_deref()?
@@ -229,7 +236,30 @@ impl Scan<'_> {
                 }
             }
         }
+        // A chain of literal checks shares the package execution scope.
+        // Each tool still goes through executable and argument validation.
+        s.tool_chain = s.package_script
+            && line.contains("&&")
+            && line.split("&&").all(|step| {
+                let mut words = step.split_ascii_whitespace();
+                words.next().is_some_and(project_tool)
+                    && words.all(|arg| {
+                        matches!(
+                            arg,
+                            "run"
+                                | "--run"
+                                | "--noEmit"
+                                | "--check"
+                                | "--watch=false"
+                                | "."
+                                | "--no-color"
+                        )
+                    })
+            });
         self.shell_body(s, line, d);
+        if s.tool_chain {
+            self.report.changes.push(s.cwd.clone());
+        }
         self.prior = self.report.changes.len();
     }
 
@@ -910,10 +940,7 @@ impl Scan<'_> {
         if let Some(bin) = self.project_bin(s, name) {
             if matches!(self.host.lookup, Lookup::Session { .. })
                 && !(s.package_script
-                    && matches!(
-                        name,
-                        "vitest" | "tsc" | "eslint" | "prettier" | "vite" | "svelte-check"
-                    )
+                    && project_tool(name)
                     && self.host.platform != Platform::Windows
                     && project_executable(&bin)
                     && bin.starts_with(&s.cwd)
@@ -939,7 +966,9 @@ impl Scan<'_> {
             }
             self.path(s, Execute, bin);
             self.local_tool(s, tail);
-            self.report.changes.push(s.cwd.clone());
+            if !s.tool_chain {
+                self.report.changes.push(s.cwd.clone());
+            }
             return;
         }
         if s.shell == Posix && name == "set" {

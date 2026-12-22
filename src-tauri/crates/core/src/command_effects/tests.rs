@@ -3267,16 +3267,17 @@ fn review_scripts() {
     use std::os::unix::fs::PermissionsExt;
     fs::write(bin.join("vitest"), "").unwrap();
     fs::set_permissions(bin.join("vitest"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::copy(bin.join("vitest"), bin.join("tsc")).unwrap();
     fs::write(
         h.cwd.join("package.json"),
-        r#"{"scripts":{"test":"vitest run","hello":"echo hi","install":"echo hi"}}"#,
+        r#"{"scripts":{"test":"vitest run","hello":"echo hi","install":"echo hi","check":"tsc --noEmit && vitest run"}}"#,
     )
     .unwrap();
     cases(
         &h,
         Mode::AllowInProject,
         Allow,
-        &["npm test", "npm run hello"],
+        &["npm test", "npm run hello", "npm run check"],
     );
     cases(
         &h,
