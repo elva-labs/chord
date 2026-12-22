@@ -128,11 +128,24 @@ fn overlaps(a: &Path, b: &Path) -> bool {
     a.iter().zip(b).all(|(x, y)| x.eq_ignore_ascii_case(y))
 }
 
+fn conflict(inputs: &[PathBuf], changes: &[PathBuf]) -> bool {
+    inputs
+        .iter()
+        .any(|p| changes.iter().any(|q| overlaps(p, q)))
+}
 impl Analysis {
     pub fn depends_on(&self, running: &Analysis) -> bool {
-        self.dependencies
-            .iter()
-            .any(|p| running.changes.iter().any(|q| overlaps(p, q)))
+        let unknown = |a: &Analysis| {
+            !a.ambiguous.is_empty()
+                || !a.unresolved.is_empty()
+                || a.effects
+                    .iter()
+                    .any(|e| matches!(e.kind, Execute | Downloaded))
+        };
+        unknown(self)
+            || unknown(running)
+            || conflict(&self.dependencies, &running.changes)
+            || conflict(&running.dependencies, &self.changes)
     }
 
     /// A cached answer is usable only with the same fingerprint. Recompute

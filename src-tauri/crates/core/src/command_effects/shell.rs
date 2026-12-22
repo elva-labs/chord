@@ -235,6 +235,24 @@ impl Scan<'_> {
 
     // Parenthesized subshells inherit shell variables. New interpreters
     // receive only exported variables.
+    fn boundary(&self) -> (usize, usize, usize) {
+        (
+            self.report.dependencies.len(),
+            self.report.changes.len(),
+            self.report.effects.len(),
+        )
+    }
+    fn check_pipeline(&mut self, start: (usize, usize, usize), stage: (usize, usize, usize)) {
+        let a = &self.report;
+        if conflict(&a.dependencies[start.0..stage.0], &a.changes[stage.1..])
+            || conflict(&a.dependencies[stage.0..], &a.changes[start.1..stage.1])
+            || a.effects[start.2..]
+                .iter()
+                .any(|e| matches!(e.kind, Execute | Downloaded))
+        {
+            self.opaque("concurrent pipeline effects");
+        }
+    }
     fn shell_body(&mut self, s: &mut State, line: &str, d: usize) {
         if !self.spend(d) || line.len() > 65536 || line.contains('\0') {
             self.opaque("invalid shell input");
@@ -262,6 +280,8 @@ impl Scan<'_> {
         let mut args = vec![];
         let mut redirect = None;
         let mut piped = false;
+        let mut pipeline = self.boundary();
+        let mut stage = pipeline;
         let mut conditional = false;
         let mut any = false;
         let mut expanded_bytes = 0;
@@ -553,6 +573,13 @@ impl Scan<'_> {
                         self.opaque("empty stage")
                     }
                     self.prior = self.report.changes.len();
+                    if piped {
+                        self.check_pipeline(pipeline, stage);
+                    }
+                    stage = self.boundary();
+                    if !pipe {
+                        pipeline = stage;
+                    }
                     piped = pipe;
                     conditional = double;
                     continue;
@@ -592,6 +619,9 @@ impl Scan<'_> {
         }
         if !args.is_empty() {
             self.command(s, &args, d + 1)
+        }
+        if piped {
+            self.check_pipeline(pipeline, stage);
         }
         self.source = original
     }

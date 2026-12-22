@@ -3454,3 +3454,24 @@ fn only_plain_branch_and_pull_request_publication() {
         ],
     );
 }
+
+#[test]
+fn pipeline_conflicts_are_symmetric() {
+    let (_d, h) = fixture();
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Ask,
+        &[
+            "cat file moved/l/f > got | mv dir moved",
+            "mv dir moved | cat moved/l",
+            "cat file & mv dir moved",
+        ],
+    );
+    let a = |line| analyze(&h, Input::Text(Posix, line));
+    let read = a("cat moved/l/f");
+    for other in ["mv dir moved", "unknown", "cargo test"] {
+        assert!(read.depends_on(&a(other)) && a(other).depends_on(&read));
+    }
+    assert!(!read.depends_on(&a("touch elsewhere")));
+}
