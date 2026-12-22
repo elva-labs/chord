@@ -535,9 +535,17 @@ impl Scan<'_> {
         }
         for x in [&full, &p] {
             for c in x.iter() {
-                let n = c.to_string_lossy().to_ascii_lowercase();
+                let n = c.to_string_lossy().to_uppercase().to_lowercase();
+                // Unknown volume normalization rules cannot prove distinct names.
+                if self.host.platform == Platform::Bsd && !c.is_ascii() && k != List {
+                    self.effect(if k == Read { Secret } else { Security });
+                }
                 if k != List
                     && (n.starts_with(".env")
+                        || n.ends_with(".env")
+                        || n.contains(".env.")
+                        || n.starts_with("secrets.")
+                        || n.ends_with(".key")
                         || n.contains("credential")
                         || matches!(
                             n.as_str(),

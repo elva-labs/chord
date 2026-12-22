@@ -3149,3 +3149,23 @@ fn review_network() {
     );
     cases(&h, Mode::AllowInProject, Allow, &["gh pr create --fill"]);
 }
+
+#[test]
+fn review_names() {
+    let (_d, mut h) = fixture();
+    h.platform = Platform::Bsd;
+    h.config_paths.push(h.cwd.join("opencode.json"));
+    cases(&h, Mode::AllowInProject, Ask, &["echo x > opencode.jſon"]);
+    for mode in [Mode::Plan, Mode::AllowInProject] {
+        cases(
+            &h,
+            mode,
+            Ask,
+            &[
+                "cat config/secrets.yml",
+                "cat config/master.key",
+                "cat prod.env",
+            ],
+        );
+    }
+}
