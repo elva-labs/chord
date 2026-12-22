@@ -182,14 +182,42 @@ A clean checkout on that branch counts as merged even when the starting
 commit reached it as a squash. Where the branch contains the starting
 commit, a clean checkout with the same files as the branch counts too.
 
-A clean folder also counts as merged when the default branch took in its
-whole change in one commit after the newest commit they share.
-Later edits on that branch, even to the same lines, leave the folder
-merged. Chord follows the first parent back at most 8,192 commits and
-checks at most 128 that touch the changed paths. Applying the change to
-the commit must leave its files untouched, and undoing it on the parent
-must leave the parent's files untouched. Where Chord cannot establish a
-match it keeps the change in the gate.
+For a clean folder Chord also looks for a squash after the newest
+commit the folder shares with the default branch. One commit must have
+changed every path in the folder's change. Applying the change to that
+commit must leave its files untouched, and undoing it on the first parent
+must leave the parent's files untouched. The commit can include other
+work. Chord compares file contents and modes directly, ignoring Git merge
+drivers and attributes. A rename needs both the removal and the addition.
+Binary files, symbolic links and submodule references need an exact match.
+
+A member may have branched from the lead before the lead's starting
+commit reached the default branch as a squash. Chord looks back only as
+far as the default branch recorded at the start of the run. The lead's
+change must have been absent there and present in the parent of the
+member's squash. The two squashes must have landed in that order.
+
+A later edit to the same lines leaves the folder merged. Restoring the
+original lines, removing an added file or restoring a deleted file brings
+the work back into review. Chord treats a text conflict in both directions
+as a later edit. A clean application that would put missing lines back means
+the change still needs review. This also applies to the lead's folder.
+An earlier approval cannot cover extra work on the strength of a squash
+that the default branch has undone.
+
+Chord compares the folder's net change. A commit that takes part of it
+back can leave a smaller change already covered by the same squash.
+Separate commits that together brought in the work can still match the
+current files as described below. Once those files differ, Chord does
+not combine commits to prove a historical match.
+
+The search follows at most 8,192 first parents and checks up to 128
+commits that changed every required path. It checks up to 512 paths and
+compares text files up to 2 MiB each. It checks a 750 ms time budget
+between steps and before accepting a match. Reading the history to find
+the shared base and confirming the remote take additional time. When the
+search reaches a limit, the change stays in review and the gate explains
+why. Repeated readings reuse the result for the same commits and tree.
 
 `gates` and the refusal name merged folders. An edit there brings the
 folder back. When no folder remains, the gate still judges the lead's
