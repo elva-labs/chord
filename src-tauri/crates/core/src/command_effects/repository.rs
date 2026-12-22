@@ -546,7 +546,17 @@ impl Scan<'_> {
         }
         Ok(false)
     }
+    // gh discovers remotes and reads configuration for every repository query.
+    // Branch selection also reads HEAD and the configured push destination.
+    pub(super) fn github_metadata(&mut self, s: &State, d: usize) {
+        self.git_command(s, &["remote".into(), "-v".into()], d, true);
+    }
+
     pub(super) fn git(&mut self, s: &State, args: &[String], d: usize) {
+        self.git_command(s, args, d, false);
+    }
+
+    fn git_command(&mut self, s: &State, args: &[String], d: usize, github_metadata: bool) {
         let mut child = s.clone();
         if s.env.iter().any(|(k, v)| {
             k.to_ascii_uppercase().starts_with("GIT_")
@@ -674,10 +684,11 @@ impl Scan<'_> {
         let Ok(config) = self.git_config(
             &child,
             &repo,
-            matches!(
-                op,
-                "status" | "diff" | "show" | "log" | "add" | "ls-files" | "rev-parse"
-            ),
+            github_metadata
+                || matches!(
+                    op,
+                    "status" | "diff" | "show" | "log" | "add" | "ls-files" | "rev-parse"
+                ),
         ) else {
             self.opaque("missing git configuration");
             return;
@@ -936,6 +947,7 @@ impl Scan<'_> {
             self.opaque("unsupported blame arguments");
         }
         if !fetch
+            && !github_metadata
             && !matches!(
                 op,
                 "commit"
@@ -1025,6 +1037,7 @@ impl Scan<'_> {
                 summary |= matches!(x.as_str(), "--stat" | "--name-only" | "--name-status");
                 explicit_patch |= matches!(x.as_str(), "-p" | "--patch");
                 match (op, x.as_str()) {
+                    ("remote", "-v") if github_metadata => {}
                     ("log", "-n") => {
                         if it.next().is_none_or(|n| n.parse::<u32>().is_err()) {
                             self.opaque("invalid log count");

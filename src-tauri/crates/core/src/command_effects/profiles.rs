@@ -186,12 +186,20 @@ impl Scan<'_> {
                         }
                         _ => false,
                     };
+                    let create = matches!(args, [kind, action, flag] if kind == "pr" && action == "create" && flag == "--fill");
                     if !read
                         && !matches!(args, [kind, action] if kind == "pr" && matches!(action.as_str(),"view"|"list"))
                         && !matches!(args,[kind,action,id] if matches!(kind.as_str(),"issue"|"pr") && action=="view" && !id.is_empty() && id.bytes().all(|b|b.is_ascii_digit()))
-                        && !matches!(args, [kind, action, flag] if kind == "pr" && action == "create" && flag == "--fill")
+                        && !create
                     {
                         self.opaque("unverified GitHub operation");
+                    } else if !self.verified(s, "git") || s.package_script {
+                        self.opaque("unverified GitHub CLI git lookup");
+                    } else if create {
+                        self.git(s, &["status".into(), "--porcelain".into()], d + 1);
+                        self.git(s, &["log".into()], d + 1);
+                    } else {
+                        self.github_metadata(s, d + 1);
                     }
                     return;
                 }

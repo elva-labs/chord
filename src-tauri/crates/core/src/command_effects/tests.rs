@@ -3899,6 +3899,7 @@ fn git_named_add_and_blame() {
 #[test]
 fn verified_pipe_readers() {
     let (_d, mut h) = fixture();
+    git2::Repository::init(&h.cwd).unwrap();
     for name in ["tail", "wc"] {
         h.identities.insert(name.into(), "fixture".into());
     }
@@ -4136,4 +4137,58 @@ fn bsd_dash_operands_resolve_links() {
             "touch file -c",
         ],
     );
+}
+
+#[test]
+fn github_checks_implicit_git_commands() {
+    let (_d, mut h) = fixture();
+    let commands = [
+        "gh pr create --fill",
+        "gh pr view",
+        "gh pr view 12",
+        "gh pr checks",
+        "gh pr checks 12",
+        "gh pr list",
+        "gh issue view 1",
+        "gh run view",
+        "gh run view 12 --log-failed",
+    ];
+    let repo = git2::Repository::init(&h.cwd).unwrap();
+    main_branch(&repo);
+    let mut cfg = repo.config().unwrap();
+    for platform in [Platform::Bsd, Platform::Gnu] {
+        h.platform = platform;
+        cases(&h, Mode::AllowInProject, Allow, &commands);
+        cfg.set_str("core.fsmonitor", "./monitor").unwrap();
+        cases(&h, Mode::AllowInProject, Ask, &commands);
+        cfg.remove("core.fsmonitor").unwrap();
+        fs::write(
+            h.cwd.join("shared.gitconfig"),
+            "[core]\nfsmonitor = ./monitor\n",
+        )
+        .unwrap();
+        cfg.set_str("include.path", "../shared.gitconfig").unwrap();
+        cases(&h, Mode::AllowInProject, Ask, &commands);
+        fs::write(h.cwd.join("shared.gitconfig"), "").unwrap();
+        cases(
+            &h,
+            Mode::AllowInProject,
+            Ask,
+            &[
+                "echo x > shared.gitconfig && gh pr create --fill",
+                "echo x > shared.gitconfig && gh pr list",
+                "echo x > pkg/HEAD && cd pkg && gh pr checks",
+            ],
+        );
+        cfg.remove("include.path").unwrap();
+        let hook = repo.path().join("hooks/post-index-change");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        fs::write(&hook, "#!/bin/sh\necho ok\n").unwrap();
+        cases(&h, Mode::AllowInProject, Ask, &["gh pr create --fill"]);
+        cases(&h, Mode::AllowInProject, Allow, &["gh pr list"]);
+        fs::remove_file(hook).unwrap();
+        cfg.set_str("diff.external", "./driver").unwrap();
+        cases(&h, Mode::AllowInProject, Ask, &["gh pr create --fill"]);
+        cfg.remove("diff.external").unwrap();
+    }
 }
