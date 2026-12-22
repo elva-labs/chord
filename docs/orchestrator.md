@@ -1009,7 +1009,9 @@ whether to trust it. The caller and the new session show the question on
 their rows, including while it waits behind another question. Before
 showing the card Chord checks again and continues without asking when
 the harness already trusts the folder. The card names the project,
-the folder the harness will record and the harness itself. It names the
+the folder the harness will record and the harness itself. For a grant
+that covers the repository it also names the session's working folder
+and explains which other worktrees the answer covers. It names the
 login when there is a choice and says how far [trust](integrated.md#trust)
 reaches. Trust records the answer with that harness on the project's
 machine and continues the same start.

@@ -1812,8 +1812,9 @@ message that is not a slash command, as [names](#names) describes.
 Before a session can run it may need the user. In a folder the harness has
 not been told to trust, and in the [chats folder](#the-chats-folder) while
 it holds files Chord did not write, the pane asks whether to trust it.
-The card names the folder the harness will record, which can be the
-repository root for a linked worktree. A yes in the chats folder lets
+The card names the folder the harness will record. When that is the
+repository root, it also names the worktree or folder inside it where
+the session runs and says how far trust reaches. A yes in the chats folder lets
 only that start through. See [trust](../integrated.md#trust).
 
 Under an account that is not signed in, the pane says so, naming

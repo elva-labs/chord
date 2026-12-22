@@ -685,20 +685,32 @@ effort picked in it is not kept.
 
 ## Trust
 
-Print mode skips the harness's own question of whether a folder's files are
-to be trusted, and a trusted folder's hooks and MCP servers run. So before
-it starts a session, the core reads the record that question writes: the
-`hasTrustDialogAccepted` entry for the folder, or for a folder above it,
-in the state file of the account the session runs under. For a session
-under no account that is the state file in the `CLAUDE_CONFIG_DIR` of the
-environment the Claude Code process starts with, else `.claude.json` in
-the user's home; the tool server's entry and the hooks' check of it use
-the same file. A start in a folder with no such entry fails with an error of its own kind, which the
-window can tell from other failures. The window asks the user, and on a
-yes the trust command writes the entry for the folder, where the harness's
-own question would have, and the session can start. A worktree Chord makes gets the entry when its project has one. Nothing is made
-for the session, not even the account's folder, before the folder is
-trusted.
+In a linked worktree, including a folder inside one, Chord asks to trust
+the main checkout of the repository. The card names both the session's
+folder and the folder the harness will record. It shows where a link leads
+and explains how the answer applies to other worktrees, including later
+ones. The core checks the choice again before writing. A different folder
+needs a fresh answer. A window or host without this check can record only
+the session's own folder.
+
+Chord checks that the worktree and repository name one another in Git's
+records, as described below. A `core.worktree` setting cannot establish
+that link. Chord asks about the session's folder alone when it cannot
+verify the link or the main checkout is the user's home, a parent of it
+or the chats folder. An existing decision for the folder or worktree
+also keeps the question local, as does a refusal at the repository root.
+
+Claude Code's print mode skips its own trust question. A trusted folder's
+hooks and MCP servers can run. Before starting a session, Chord reads the
+`hasTrustDialogAccepted` entry in the account's state file. Trust can come
+from the folder itself, a folder above it or the main checkout of a linked
+worktree. Claude Code uses the main checkout's record when loading project
+permissions in a linked worktree. Without an account, Chord uses the
+state file in the `CLAUDE_CONFIG_DIR` the process starts with, or
+`.claude.json` in the user's home when that variable is unset. The tool
+server's entry and the hooks' check of it use the same file. The window
+asks before starting in an untrusted folder. Chord creates nothing for
+the session, including the account's folder, before the user agrees.
 
 Codex keeps the same answer in its configuration, as a `trust_level` for
 a folder in the `config.toml` of its home. That is the account's home, or
@@ -722,24 +734,16 @@ its own that leads to it. That folder is the root. Any other checkout with
 a `.git` file, a submodule or one whose git directory is kept elsewhere,
 has no root, and only its own record counts.
 
-For a linked worktree with no record of its own, Chord asks to trust the
-repository root. That answer covers later worktrees without records. When
-the root has a record that does not say `trusted`, or the worktree has any
-record of its own, Chord asks about the worktree alone. Copying trust
-when Chord makes a worktree also leaves an existing record for that path
-alone. In other folders the answer applies to the folder the session runs in.
+Codex looks up the resolved path first, then the path as given. On
+Windows it ignores differences in ASCII letter case, preferring a key
+in lowercase. Copying trust to a new worktree leaves existing decisions
+under either spelling alone.
 
-Antigravity CLI keeps it in `trustedWorkspaces` in its own settings file
-under its folder in the home, a list of folders by their resolved paths. A
-start in a conversation is a yes where the list names the folder or the
-project the folder is a worktree of, and otherwise fails as for Claude Code,
-asking the user. For a linked worktree a yes adds the main checkout to
-the list, so it covers the project's other worktrees too. Elsewhere it adds
-the folder itself.
-
-The card names the folder Chord will record. The core checks the choice
-again before writing. A different folder needs a fresh answer. A window
-or host without this check can record only the session's own folder.
+Antigravity CLI lists resolved paths in `trustedWorkspaces` in the user's
+settings. Chord starts a conversation without asking when that list names
+the session's folder or the project whose linked worktree contains it.
+Chord checks the link in the same way when reading and granting trust.
+A yes adds the exact path checked against the card.
 
 The chats folder is the one folder Chord answers for itself, for each of
 the three harnesses. The core checks it at every start, whatever the
