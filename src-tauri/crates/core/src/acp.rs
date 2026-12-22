@@ -641,6 +641,7 @@ impl Call {
 /// decision and compare dependencies. Each held request is recorded once.
 #[derive(Debug)]
 struct PendingPermission {
+    incomplete: Option<Value>,
     refused: std::cell::Cell<bool>,
     evidence: permissions::Evidence,
     call: Option<String>,
@@ -649,10 +650,17 @@ struct PendingPermission {
     fingerprints: Vec<[u8; 32]>,
 }
 
+struct WaitingInput {
+    id: Value,
+    params: Value,
+    deadline: std::time::Instant,
+}
+
 /// One session's side of ACP.
 struct AcpDriver {
     policy: Option<crate::conversation_policy::Selection>,
     now: Box<dyn Fn() -> std::time::Instant + Send>,
+    waiting: Vec<WaitingInput>,
     reassert_by: Option<std::time::Instant>,
     /// Validated cards in arrival order. Their requests count against ASKED_KEEP.
     paused: Vec<(String, Event)>,
@@ -797,6 +805,7 @@ impl AcpDriver {
         Self {
             policy: launch.policy,
             now: Box::new(std::time::Instant::now),
+            waiting: Vec::new(),
             reassert_by: None,
             paused: Vec::new(),
             registry: launch.registry.clone(),
@@ -2363,6 +2372,9 @@ impl AcpDriver {
             }
         }
         let error = call.update(&registry, &id, update, names, &mut out.events);
+        if self.policy.is_some() && permissions::complete_input(update) {
+            self.input_arrived(&id, out);
+        }
         let Some(error) = error else {
             return;
         };
@@ -2399,7 +2411,9 @@ impl AcpDriver {
     // The agent's requests of the client.
 
     fn asked(&mut self, id: Value, method: &str, params: &Value, out: &mut Reading) {
-        if self.asked.values().any(|asked| asked.id == id) {
+        if self.asked.values().any(|asked| asked.id == id)
+            || self.waiting.iter().any(|w| w.id == id)
+        {
             out.writes.push(acp_rpc::refuse(
                 &id,
                 acp_rpc::INVALID_REQUEST,
@@ -2485,9 +2499,11 @@ impl AcpDriver {
             self.profile.binary,
             self.profile.config_paths,
         );
-        let snapshot = p
-            .evidence
-            .inspect(host, p.foreign, self.profile.binary == "opencode");
+        let snapshot = p.evidence.inspect(
+            host,
+            p.foreign || p.incomplete.is_some(),
+            self.profile.binary == "opencode",
+        );
         let held = held.or_else(|| {
             self.run
                 .as_ref()
@@ -2507,6 +2523,47 @@ impl AcpDriver {
     }
 
     fn permission(&mut self, id: Value, params: &Value, out: &mut Reading) {
+        self.judge_permission(id, params, out, true)
+    }
+
+    fn input_arrived(&mut self, id: &str, out: &mut Reading) {
+        // A replacement gets a fresh key so a click on the earlier card cannot approve it.
+        let cards: Vec<_> = self
+            .asked
+            .iter()
+            .filter_map(|(key, asked)| {
+                let Asking::Permission {
+                    pending: Some(p), ..
+                } = &asked.asking
+                else {
+                    return None;
+                };
+                if p.call.as_deref() != Some(id) {
+                    return None;
+                }
+                Some((key.clone(), p.incomplete.clone()?))
+            })
+            .collect();
+        for (request, params) in cards {
+            let asked = self.asked.remove(&request).expect("pending permission");
+            if let Some(at) = self.paused.iter().position(|(key, _)| key == &request) {
+                self.paused.remove(at);
+            } else {
+                out.events.push(Event::Withdrawn { request });
+            }
+            self.judge_permission(asked.id, &params, out, false);
+        }
+        while let Some(at) = self
+            .waiting
+            .iter()
+            .position(|w| w.params["toolCall"]["toolCallId"] == id)
+        {
+            let w = self.waiting.remove(at);
+            self.judge_permission(w.id, &w.params, out, false);
+        }
+    }
+
+    fn judge_permission(&mut self, id: Value, params: &Value, out: &mut Reading, wait: bool) {
         let registry = self.registry.current();
         let label = self.profile.label;
         use crate::conversation_policy::{Decision as Record, Outcome, Review, Rule};
@@ -2647,7 +2704,20 @@ impl AcpDriver {
                 .cloned()
                 .unwrap_or_default();
             evidence.observe(call);
+            let incomplete =
+                !foreign && call_id.is_some() && evidence.needs_input(open.is_some(), call);
+            if incomplete && wait && self.asked.len() + self.waiting.len() < ASKED_KEEP {
+                let delay = std::time::Duration::from_millis(250);
+                self.waiting.push(WaitingInput {
+                    id,
+                    params: params.clone(),
+                    deadline: (self.now)() + delay,
+                });
+                out.again = Some(delay);
+                return;
+            }
             let mut p = Box::new(PendingPermission {
+                incomplete: incomplete.then(|| params.clone()),
                 refused: Default::default(),
                 evidence,
                 call: call_id.clone().filter(|_| !foreign),
@@ -2686,6 +2756,8 @@ impl AcpDriver {
             }
             let reason = if options.answer(Choice::Allow).is_none() {
                 "The agent offers no one-time approval. Chord cannot grant persistent access."
+            } else if incomplete {
+                "The agent has not confirmed the final tool input. The working directory may differ."
             } else if state.effective == crate::conversation_policy::Policy::AskFirst {
                 "Ask first sends every permission request to you."
             } else if matches!(rule, Rule::Publish | Rule::Push) {
@@ -2742,7 +2814,7 @@ impl AcpDriver {
             out.writes.push(acp_rpc::answer(&id, allow));
             return;
         }
-        if self.asked.len() >= ASKED_KEEP {
+        if self.asked.len() + self.waiting.len() >= ASKED_KEEP {
             record(out, Outcome::Refused, Rule::QueueFull, vec![]);
             let why = format!(
                 "{label} asked to use {tool} while {ASKED_KEEP} of its requests wait for you, so Chord refused it."
@@ -2831,7 +2903,7 @@ impl AcpDriver {
     fn question(&mut self, id: Value, params: &Value, out: &mut Reading) {
         let label = self.profile.label;
         let read = asks::form(params).and_then(|read| {
-            if self.asked.len() >= ASKED_KEEP {
+            if self.asked.len() + self.waiting.len() >= ASKED_KEEP {
                 Err(format!("{ASKED_KEEP} of its requests wait for you"))
             } else {
                 Ok(read)
@@ -2869,6 +2941,11 @@ impl AcpDriver {
     /// the protocol asks, and the window stops asking.
     fn withdrawn(&mut self, params: &Value, out: &mut Reading) {
         let id = &params["requestId"];
+        if let Some(at) = self.waiting.iter().position(|w| w.id == *id) {
+            self.waiting.remove(at);
+            out.writes.push(acp_rpc::answer(id, asks::cancelled()));
+            return;
+        }
         let found = self
             .asked
             .iter()
@@ -2905,6 +2982,9 @@ impl AcpDriver {
     }
 
     fn cancel_paused(&mut self, out: &mut Reading) {
+        for w in self.waiting.drain(..) {
+            out.writes.push(acp_rpc::answer(&w.id, asks::cancelled()));
+        }
         for (request, _) in self.paused.drain(..) {
             if let Some(asked) = self.asked.remove(&request) {
                 out.writes.push(asked.cancelled());
@@ -3393,6 +3473,11 @@ impl Driver for AcpDriver {
                     ))
                 }
             }
+        }
+        let now = (self.now)();
+        while out.fatal.is_none() && self.waiting.first().is_some_and(|w| w.deadline <= now) {
+            let w = self.waiting.remove(0);
+            self.judge_permission(w.id, &w.params, &mut out, false);
         }
         if out.fatal.is_some() {
             self.cancel_paused(&mut out);

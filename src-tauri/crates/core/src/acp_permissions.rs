@@ -14,6 +14,7 @@ pub(super) struct Evidence {
     other_locations: Option<Value>,
     diffs: Option<Value>,
     conflict: bool,
+    confirmed: bool,
 }
 
 fn merge(slot: &mut Option<Value>, value: &Value) -> bool {
@@ -29,9 +30,51 @@ fn merge(slot: &mut Option<Value>, value: &Value) -> bool {
     }
 }
 
+fn command_input(v: &Value) -> bool {
+    ["command", "cmd", "CommandLine", "commandLine"]
+        .iter()
+        .any(|key| v.get(*key).is_some())
+}
+
+fn directory_input(v: &Value) -> bool {
+    [
+        "cwd",
+        "workdir",
+        "workingDirectory",
+        "Cwd",
+        "WorkingDirectory",
+    ]
+    .iter()
+    .any(|key| v.get(*key).and_then(literal).is_some())
+}
+
+pub(super) fn complete_input(call: &Value) -> bool {
+    let v = &call["rawInput"];
+    call["status"] != "pending" && command_input(v) && directory_input(v)
+}
+
 impl Evidence {
+    pub(super) fn needs_input(&self, open: bool, call: &Value) -> bool {
+        self.kind.as_ref().and_then(Value::as_str) == Some("execute")
+            && !self.confirmed
+            && self.raw.as_ref().is_some_and(command_input)
+            && (open || !complete_input(call))
+    }
+
     pub(super) fn observe(&mut self, call: &Value) {
         self.conflict |= merge(&mut self.kind, &call["kind"]);
+        // An announcement can carry the session directory before the tool has its input.
+        if call["sessionUpdate"] == "tool_call"
+            && call["status"] == "pending"
+            && call["kind"] == "execute"
+            && call["rawInput"]
+                .as_object()
+                .is_some_and(|o| o.len() == 1 && o.contains_key("cwd"))
+            && call.get("args").is_none()
+        {
+            return;
+        }
+        self.confirmed |= call.get("sessionUpdate").is_some() && complete_input(call);
         for key in ["args", "rawInput"] {
             let value = &call[key];
             if let (Some(Value::Object(old)), Some(fields)) = (&mut self.raw, value.as_object()) {
@@ -163,7 +206,10 @@ impl Evidence {
             && path.is_none()
             && source.is_none()
             && destination.is_none()
-            && (locations.is_empty() || cwd.is_some_and(|p| locations == [p]))
+            && (locations.is_empty()
+                || cwd.is_some_and(|p| {
+                    locations.len() == 1 && base.join(locations[0]) == base.join(p)
+                }))
             && diffs.is_empty()
         {
             let action = match command? {

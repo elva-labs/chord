@@ -1926,7 +1926,7 @@ fn policy_cards_keep_the_proposal_but_decisions_exclude_private_inputs() {
     );
     let mut plan = permission_driver(&root, Some(Policy::Plan));
     let params = permission_request(
-        json!({"toolCallId":"b","kind":"execute","rawInput":{"command":"echo private-input > .env"}}),
+        json!({"toolCallId":"b","kind":"execute","rawInput":{"command":"echo private-input > .env","cwd":root.path()}}),
     );
     let out = decide_request(&mut plan, &params);
     let Event::PermissionDecision { decision, .. } = &out.events[0] else {
@@ -1976,7 +1976,7 @@ fn added_permissions_check_holds_before_and_after_a_card() {
         Some(crate::conversation_policy::Policy::AllowInProject),
     );
     let params = permission_request(
-        json!({"toolCallId":"a","kind":"execute","rawInput":{"command":["git","push","origin","main"]}}),
+        json!({"toolCallId":"a","kind":"execute","rawInput":{"command":["git","push","origin","main"],"cwd":root.path()}}),
     );
     let out = decide_request(&mut driver, &params);
     let [Event::PermissionAsked { request, .. }] = &out.events[..] else {
@@ -2074,7 +2074,7 @@ fn added_permissions_resolve_cargo_from_the_agent_path() {
         json!("cargo test")
     };
     let params = permission_request(
-        json!({"toolCallId":"a","kind":"execute","rawInput":{"command":command}}),
+        json!({"toolCallId":"a","kind":"execute","rawInput":{"command":command,"cwd":project}}),
     );
     #[cfg(unix)]
     std::os::unix::fs::symlink(&bin, base.join("linked")).unwrap();
@@ -2125,7 +2125,7 @@ fn added_permissions_revalidate_the_executable_after_a_card() {
     process.env_clear().env("PATH", &bin);
     driver.permission_host(Default::default(), &process);
     let params = permission_request(
-        json!({"toolCallId":"a","kind":"execute","rawInput":{"command":["cargo","test"]}}),
+        json!({"toolCallId":"a","kind":"execute","rawInput":{"command":["cargo","test"],"cwd":project}}),
     );
     let out = decide_request(&mut driver, &params);
     let [Event::PermissionAsked { request, .. }] = &out.events[..] else {
@@ -2350,5 +2350,80 @@ fn live_relative_edit() {
             decide_request(&mut d, &a[2]).writes.len(),
             usize::from(same)
         );
+    }
+}
+
+#[test]
+fn live_late_directory() {
+    use crate::conversation_policy::Policy::*;
+    let temp = crate::scratch::Scratch::new("late");
+    let root = dunce::canonicalize(temp.path()).unwrap();
+    let project = root.join("project");
+    std::fs::create_dir_all(project.join("sub")).unwrap();
+    std::fs::write(root.join("outside"), "private").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("outside"), project.join("sub/notes")).unwrap();
+    let a = captured(&project, "late");
+    for mode in [Auto, AskFirst, Plan] {
+        let mut d = permission_driver(&project, Some(mode));
+        d.environment.insert("PATH".into(), "/bin:/usr/bin".into());
+        update(&mut d, &a[0]["update"].to_string());
+        let early = decide_request(&mut d, &a[1]);
+        assert!(
+            early.again.is_some() && early.events.is_empty() && early.writes.is_empty(),
+            "{early:?}"
+        );
+        if mode == AskFirst {
+            let now = (d.now)() + std::time::Duration::from_secs(2);
+            d.now = Box::new(move || now);
+            assert!(matches!(
+                d.later().events.as_slice(),
+                [Event::PermissionAsked { .. }]
+            ));
+        }
+        let out = update(&mut d, &a[2]["update"].to_string());
+        if mode == Plan {
+            assert!(!out.writes.iter().any(|w| w.contains("once")));
+            continue;
+        }
+        let (key, input) = out
+            .events
+            .iter()
+            .find_map(|e| match e {
+                Event::PermissionAsked { request, input, .. } => Some((request, input)),
+                _ => None,
+            })
+            .expect("updated card");
+        assert_eq!(input["workdir"], "sub");
+        assert_eq!(d.asked.len(), 1);
+        d.answer(key, Choice::Allow, None).unwrap();
+    }
+}
+
+#[test]
+fn waiting_for_command_input_leaves_controls_and_other_requests_live() {
+    use crate::conversation_policy::Policy::*;
+    let root = crate::scratch::Scratch::new("waiting");
+    let a = captured(&root, "late");
+    for cancel in [true, false] {
+        let mut d = permission_driver(&root, Some(Auto));
+        update(&mut d, &a[0]["update"].to_string());
+        assert!(decide_request(&mut d, &a[1]).again.is_some());
+        let read = permission_request(
+            json!({"toolCallId":"other","kind":"read","rawInput":{"path":"notes"}}),
+        );
+        assert_eq!(decide_request(&mut d, &read).writes.len(), 1);
+        d.control(&Control::SetPolicy(Plan)).unwrap();
+        if cancel {
+            assert!(d.interrupt().iter().any(|w| w.contains("cancelled")));
+        }
+        let now = (d.now)() + std::time::Duration::from_secs(2);
+        d.now = Box::new(move || now);
+        let out = d.later();
+        assert_eq!(out.writes.len(), usize::from(!cancel));
+        if !cancel {
+            assert!(out.writes[0].contains("reject"));
+        }
+        assert!(d.later().writes.is_empty());
     }
 }

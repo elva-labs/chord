@@ -4524,8 +4524,28 @@ fn watch_laters(live: &Arc<Live>) {
     live.machine.lock().expect("machine lock").laters = Some(laters);
     let live = Arc::downgrade(live);
     std::thread::spawn(move || {
-        for at in due {
-            std::thread::sleep(at.saturating_duration_since(Instant::now()));
+        // A permission deadline can precede a mode confirmation already queued.
+        let mut pending = std::collections::BinaryHeap::<std::cmp::Reverse<Instant>>::new();
+        loop {
+            let next = match pending.peek() {
+                Some(std::cmp::Reverse(at)) => {
+                    due.recv_timeout(at.saturating_duration_since(Instant::now()))
+                }
+                None => match due.recv() {
+                    Ok(at) => Ok(at),
+                    Err(_) => return,
+                },
+            };
+            match next {
+                Ok(at) => {
+                    pending.push(std::cmp::Reverse(at));
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Timeout) => {
+                    pending.pop();
+                }
+            }
             let Some(live) = live.upgrade() else {
                 return;
             };
