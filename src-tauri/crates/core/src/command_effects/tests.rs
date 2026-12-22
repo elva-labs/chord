@@ -3331,3 +3331,23 @@ fn conditional_git_paths_are_not_proven_by_canonical_nonmatches() {
         cases(&h, Mode::Plan, Allow, &["git status"]);
     }
 }
+
+#[test]
+fn npm_commands_are_not_manifest_shortcuts() {
+    let (_d, h) = fixture();
+    fs::write(h.cwd.join("package.json"),r#"{"scripts":{"link":"echo ok","version":"echo ok","rebuild":"echo ok","pack":"echo ok","logout":"echo ok","star":"echo ok"}}"#).unwrap();
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Ask,
+        &[
+            "npm link",
+            "npm version",
+            "npm rebuild",
+            "npm pack",
+            "npm logout",
+            "npm star",
+        ],
+    );
+    cases(&h, Mode::AllowInProject, Allow, &["npm run link"]);
+}

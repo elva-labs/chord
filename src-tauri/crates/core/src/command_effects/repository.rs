@@ -1167,6 +1167,16 @@ impl Scan<'_> {
                 dry_run = false
             }
         }
+        if name == "npm"
+            && !explicit_script
+            && !matches!(script.as_str(), "test" | "start" | "stop" | "restart")
+            && !(npm_publish && dry_run)
+        {
+            self.opaque("npm operation is not a package script");
+        }
+        if name == "npm" && !explicit_script && script == "restart" {
+            self.opaque("npm restart can invoke stop and start");
+        }
         match script.as_str() {
             "publish" if npm_publish && dry_run => {}
             "login" | "token" => {
