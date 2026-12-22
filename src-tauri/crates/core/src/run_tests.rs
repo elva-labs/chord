@@ -8946,3 +8946,18 @@ fn a_move_that_restores_the_original_blob_needs_review() {
     });
     assert_undo_held(home.path(), &dir);
 }
+#[test]
+fn an_undo_and_a_conflict_in_one_step_still_need_review() {
+    let mine = SQUASH_LINES.replace("c\n", "C\n").replace("k\n", "K\n");
+    let (home, dir) = landed_with_extra_work("undo-conflict", Some(&mine));
+    main_moves(&dir, &[("x", &SQUASH_LINES.replace("k\n", "later\n"))]);
+    assert_undo_held(home.path(), &dir);
+}
+
+#[test]
+fn an_original_line_beside_an_edit_in_one_step_still_needs_review() {
+    let mine = SQUASH_LINES.replace("c\n", "C\n");
+    let (home, dir) = landed_with_extra_work("undo-next", Some(&mine));
+    main_moves(&dir, &[("x", &SQUASH_LINES.replace("d\n", "D\n"))]);
+    assert_undo_held(home.path(), &dir);
+}

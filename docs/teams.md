@@ -200,14 +200,24 @@ far as the default branch recorded at the start of the run. The lead's
 change must have been absent there and present in the parent of the
 member's squash. The two squashes must have landed in that order.
 
-After a squash, later edits to the same lines leave the folder merged.
-So does deleting or renaming a file that existed before the work began.
+After a squash, Chord checks the versions of each changed path on the
+default branch, newest first. The most recent version that clearly
+contains or undoes the change decides whether it still counts as merged.
 Restoring the original file or lines, or removing a file the work added,
-brings the work back into review. Chord treats a conflict in both directions
-as a later edit. A clean application that would put missing lines back means
-the change still needs review. This also applies to the lead's folder.
-An earlier approval cannot cover extra work that the default branch
-has undone, even when the folder's commit is in the branch's history.
+brings the work back into review until the change lands again. A later
+edit to the same lines leaves merged work merged. Deleting or renaming
+a file that existed before the work began preserves the last decision
+for that path. An earlier approval cannot cover extra work that the
+default branch has undone, even when the folder's commit is in its history.
+
+A conflict in one part of a file can leave changes elsewhere in the file
+that still apply. Chord keeps the default branch's lines at the conflict
+and checks whether applying the rest would change the file. It also checks
+for original lines the work removed. A single commit can make an undo
+hard to distinguish from an edit. Chord recognises a rename that restores
+the exact original file under a new name, but can miss a restoration
+combined with other edits during the move. Edits to neighbouring lines
+in the same commit can also obscure which lines were restored.
 
 Chord compares the folder's net change. A commit that takes part of it
 back can leave a smaller change already covered by the same squash.
@@ -216,7 +226,7 @@ current files as described below. Once those files differ, Chord does
 not combine commits to prove a historical match.
 
 The search follows at most 8,192 first parents and checks up to 128
-commits that changed every required path. It checks up to 512 paths and
+commits that touched any required path. It checks up to 512 paths and
 compares text files up to 2 MiB each. It checks a 750 ms time budget
 between steps and before accepting a match. Reading the history to find
 the shared base and confirming the remote take additional time. When the

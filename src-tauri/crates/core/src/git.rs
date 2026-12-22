@@ -2515,6 +2515,51 @@ fn cached_search(
     Some(result)
 }
 
+// A conflict only describes the overlapping lines. Keeping main's side
+// there still applies any missing, independent part of the folder's work.
+fn conflict_leaves_work(
+    repo: &Repository,
+    base: Entry,
+    work: Entry,
+    current: Entry,
+) -> Option<bool> {
+    let old = repo.find_blob(base?.0).ok()?;
+    let new = repo.find_blob(work?.0).ok()?;
+    let main = repo.find_blob(current?.0).ok()?;
+    let merged = git2::merge_file(
+        git2::MergeFileInput::new().content(old.content()),
+        git2::MergeFileInput::new().content(main.content()),
+        git2::MergeFileInput::new().content(new.content()),
+        Some(git2::MergeFileOptions::new().favor(git2::FileFavor::Ours)),
+    )
+    .ok()?;
+    if !merged.is_automergeable() || merged.content() != main.content() {
+        return Some(true);
+    }
+
+    // Adjacent edits can share a conflict. Each original line removed
+    // by the folder must also have been removed on main.
+    let mut options = DiffOptions::new();
+    options
+        .context_lines(0)
+        .interhunk_lines(0)
+        .indent_heuristic(false);
+    let mut missing = Vec::new();
+    for (blob, mark) in [(&new, true), (&main, false)] {
+        let patch = git2::Patch::from_blobs(&old, None, blob, None, Some(&mut options)).ok()?;
+        for i in 0..patch.num_hunks() {
+            let (hunk, _) = patch.hunk(i).ok()?;
+            let start = hunk.old_start() as usize;
+            let end = start + hunk.old_lines() as usize;
+            if end > missing.len() {
+                missing.resize(end, false);
+            }
+            missing[start..end].fill(mark);
+        }
+    }
+    Some(missing.contains(&true))
+}
+
 // Versions are newest first. The first definite match or undo decides
 // each path. A later edit alone cannot cancel an earlier undo.
 fn still_landed(
@@ -2558,7 +2603,11 @@ fn still_landed(
                 FileMatch::Missing => return Some(Landing::Open),
                 FileMatch::TooLarge => return Some(Landing::Limited),
                 FileMatch::Conflict => match compare_file(repo, new, old, now).ok()? {
-                    FileMatch::Conflict => (),
+                    FileMatch::Conflict => {
+                        if conflict_leaves_work(repo, old, new, now)? {
+                            return Some(Landing::Open);
+                        }
+                    }
                     FileMatch::TooLarge => return Some(Landing::Limited),
                     _ => return Some(Landing::Open),
                 },
