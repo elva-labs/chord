@@ -948,7 +948,8 @@ impl Scan<'_> {
         self.path(&child, Read, root);
         self.path(
             &child,
-            if file_op || add || commit || checkout || stash || op == "status" {
+            // Status may refresh cached stat data without changing staged content.
+            if file_op || add || commit || checkout || stash {
                 Write
             } else {
                 Read

@@ -3199,3 +3199,15 @@ fn review_include() {
     .unwrap();
     cases(&h, Mode::AllowInProject, Ask, &["git status"]);
 }
+
+#[test]
+fn review_status() {
+    let (_d, h) = fixture();
+    let repo = git2::Repository::init(&h.cwd).unwrap();
+    cases(&h, Mode::Plan, Allow, &["git status"]);
+    repo.config()
+        .unwrap()
+        .set_str("core.fsmonitor", "dangerous")
+        .unwrap();
+    cases(&h, Mode::Plan, Refuse, &["git status"]);
+}
