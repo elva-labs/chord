@@ -154,6 +154,17 @@ impl Evidence {
     fn decode(&self) -> Option<Request<'_>> {
         self.decode_at(Path::new("."))
     }
+    /// Classifying an unasked call must never start a filesystem walk.
+    pub(super) fn read_only_tool(&self, base: &Path) -> bool {
+        match self.decode_at(base).map(|request| request.action) {
+            Some(Action::Grep { .. } | Action::Todo | Action::Fetch) => true,
+            Some(Action::Files(files)) => files
+                .iter()
+                .all(|(kind, _)| matches!(kind, Kind::Read | Kind::List)),
+            _ => false,
+        }
+    }
+
     fn decode_at(&self, base: &Path) -> Option<Request<'_>> {
         if self.conflict || self.subagent {
             return None;
