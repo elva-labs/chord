@@ -1649,6 +1649,32 @@ it("consumes only the core's automatic start once and retires the handle on resu
   expect(conversation.call(call)?.app?.token).toBeNull();
 });
 
+it.each([
+  ["The user denied this tool.", true],
+  ["MCP app ready. Open the tool step to use it.", false],
+  ["MCP app ready in the conversation.", false],
+] as const)("shows only successful past presentations for %s", (output, error) => {
+  const c = new Conversation();
+  c.lay({ cut: false, items: [
+    { at: 1, event: { type: "toolStarted", parent: null, call: "p", kind: "mcp", name: "mcp__chord__present_app" } },
+    { at: 2, event: { type: "toolFinished", parent: null, call: "p", output, error, changes: [], truncated: false } },
+  ] }, null);
+  render(Parts, { parts: [c.call("p")!], root: null });
+  if (error) expect(screen.queryByTestId("mcp-app")).toBeNull();
+  else expect(screen.getByTestId("mcp-app").textContent?.trim()).toBe("This app is no longer running.");
+});
+
+it("retires presentations heard before the reload snapshot", () => {
+  const { fake, conversation, id, send } = played({}, "codex");
+  send(M1, "show");
+  fake.startTurn(id);
+  const call = fake.startTool(id, "mcp__chord__present_app", {}, { kind: "mcp" });
+  fake.finishTool(id, call, "Ready");
+  conversation.apply({ type: "mcpApp", call, token: "view", server: "chord", autoOpen: true });
+  conversation.restore(fake.snapshot(id));
+  expect(conversation.call(call)?.app?.takeAutomaticStart()).toBe(false);
+});
+
 it("draws old presentations as text even when the transcript includes a handle", () => {
   const conversation = new Conversation();
   const call = "past";
@@ -1661,7 +1687,7 @@ it("draws old presentations as text even when the transcript includes a handle",
   expect(step.app?.token).toBeNull();
   expect(step.app?.takeAutomaticStart()).toBe(false);
   render(Parts, { parts: [step], root: null });
-  expect(screen.getByTestId("mcp-app")).toHaveTextContent("App unavailable. Ready");
+  expect(screen.getByTestId("mcp-app")).toHaveTextContent("This app is no longer running.");
   expect(screen.queryByTestId("app-open")).toBeNull();
 });
 

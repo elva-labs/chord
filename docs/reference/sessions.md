@@ -1069,8 +1069,8 @@ the oldest. Tall views scroll inside the conversation.
 
 When a view fails, expires or takes more than 15 seconds to start, its
 line shows that it is unavailable and gives the start of the text result.
-A resumed conversation can show the same line for a past app when the
-transcript identifies it. Subagent calls have text alone. The
+After a reload or restart a past app stays stopped. Its line says it
+is no longer running. Failed or denied presentations have only the step. Subagent calls have text alone. The
 [phone](phone.md#reading-parts-of-a-conversation) shows a text line.
 
 All three harnesses can show a self-contained view returned with a tool

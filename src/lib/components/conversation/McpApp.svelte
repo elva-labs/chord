@@ -119,51 +119,56 @@
 
 <svelte:window onmessage={receive} />
 <section data-testid="mcp-app" data-app-owner={questionId}>
-  <header>
-    <strong><Plain text={appServerName(app.tool)} /></strong>
-    <span class="server">· <Plain text={appServerName(app.server)} /></span>
-    {#if !available || app.failed}
-      <span class="fallback" role="status">App unavailable.{#if result}{" "}<Plain text={result.slice(0, 256)} />{/if}</span>
-    {/if}
-    {#if available && status === "closed"}
-      <button onclick={open} data-thread-item data-testid="app-open">Open</button>
-    {:else if available}
-      {#if status === "loading"}<span>Loading…</span>{/if}
-      <button onclick={dismiss} data-thread-item aria-label="Close app" data-testid="app-close">Close</button>
-    {/if}
-  </header>
-  {#if appServerName(app.server) !== fullName}
-    <details><summary>Full server name</summary><div class="server-name"><Plain text={fullName} /></div></details>
-  {/if}
-  {#if available && status !== "closed"}
-    <div class="view" style:height="{height}px">
-      {#if src}
-        <iframe bind:this={frame} {src} title="MCP app sandbox" sandbox="allow-scripts"
-          referrerpolicy="no-referrer" inert={status !== "ready"} hidden={status !== "ready"} data-testid="app-frame"></iframe>
+  {#if !available}
+    <span class="expired">This app is no longer running.</span>
+  {:else}
+    <header>
+      <strong><Plain text={appServerName(app.tool)} /></strong>
+      <span class="server">· <Plain text={appServerName(app.server)} /></span>
+      {#if app.failed}
+        <span class="fallback" role="status">App unavailable.{#if result}{" "}<Plain text={result.slice(0, 256)} />{/if}</span>
       {/if}
-    </div>
-    {#if refusal}<p role="status">{refusal}</p>{/if}
-    {#if pending}
-      {@const question = pending}
-      <div use:focusQuestion data-testid="app-consent">
-        <AskCard whatId={questionId} role="alertdialog" aria-modal="false" aria-labelledby={questionId}
-          onkeydown={(event) => { if (event.key === "Escape") { event.preventDefault(); answer(false); } }}>
-          {#snippet what()}Run <bdi>{question.name}</bdi> on <Plain text={appServerName(app.server)} />?{/snippet}
-          {#snippet thing()}<pre>{JSON.stringify(question.arguments, null, 2)}</pre>{/snippet}
-          {#snippet actions()}
-            <AskChoices label="App call permission" choices={[
-              { id: "deny", label: "Deny", testid: "app-deny", run: () => answer(false) },
-              { id: "allow", label: "Allow once", testid: "app-allow", primary: true, run: () => answer(true) },
-            ]} />
-          {/snippet}
-        </AskCard>
+      {#if status === "closed"}
+        <button onclick={open} data-thread-item data-testid="app-open">Open</button>
+      {:else}
+        {#if status === "loading"}<span>Loading…</span>{/if}
+        <button onclick={dismiss} data-thread-item aria-label="Close app" data-testid="app-close">Close</button>
+      {/if}
+    </header>
+    {#if appServerName(app.server) !== fullName}
+      <details><summary>Full server name</summary><div class="server-name"><Plain text={fullName} /></div></details>
+    {/if}
+    {#if status !== "closed"}
+      <div class="view" style:height="{height}px">
+        {#if src}
+          <iframe bind:this={frame} {src} title="MCP app sandbox" sandbox="allow-scripts"
+            referrerpolicy="no-referrer" inert={status !== "ready"} hidden={status !== "ready"} data-testid="app-frame"></iframe>
+        {/if}
       </div>
+      {#if refusal}<p role="status">{refusal}</p>{/if}
+      {#if pending}
+        {@const question = pending}
+        <div use:focusQuestion data-testid="app-consent">
+          <AskCard whatId={questionId} role="alertdialog" aria-modal="false" aria-labelledby={questionId}
+            onkeydown={(event) => { if (event.key === "Escape") { event.preventDefault(); answer(false); } }}>
+            {#snippet what()}Run <bdi>{question.name}</bdi> on <Plain text={appServerName(app.server)} />?{/snippet}
+            {#snippet thing()}<pre>{JSON.stringify(question.arguments, null, 2)}</pre>{/snippet}
+            {#snippet actions()}
+              <AskChoices label="App call permission" choices={[
+                { id: "deny", label: "Deny", testid: "app-deny", run: () => answer(false) },
+                { id: "allow", label: "Allow once", testid: "app-allow", primary: true, run: () => answer(true) },
+              ]} />
+            {/snippet}
+          </AskCard>
+        </div>
+      {/if}
     {/if}
   {/if}
 </section>
 
 <style>
   section { min-width: 0; max-width: var(--conv-measure); overflow-wrap: anywhere; color: var(--ink); font-family: var(--chrome); }
+  .expired { color: var(--ink-2); font-size: var(--conv-small); }
   header { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink-2); }
   header strong, .server, .fallback { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   header strong { color: var(--ink); font-weight: 500; }

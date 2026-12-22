@@ -2245,6 +2245,8 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
       void rejoined(key);
       kept.delete(key);
       for (const body of after) deliver(key, link, body);
+      // Events buffered while reattaching can describe an app that froze the window.
+      link.conversation.retireApps();
       // The row is settled as everything heard leaves the session: a
       // request answered after the snapshot does not ring. A state played
       // after it settled the row already, and rang where it rings.

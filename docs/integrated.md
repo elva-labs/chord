@@ -350,6 +350,10 @@ three running views mounted even when the thread scrolls past them.
 [The conversation reference](reference/sessions.md#mcp-apps) covers
 closing a view and what happens when the view is unavailable.
 
+The sandbox shares the window's process. As with a presented HTML page,
+a script that never yields can freeze the window. Reloading the window
+or restarting Chord leaves past apps stopped.
+
 After initialization the sandboxed view receives the arguments
 and result, including structured content and tool metadata where available.
 It can report its height. Close app asks it to tear down and waits up to

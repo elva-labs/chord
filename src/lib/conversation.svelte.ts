@@ -960,7 +960,14 @@ export class Conversation {
       this.settings = copy(from.settings);
       this.agentSettings = copy(from.agentSettings);
     }
-    this.entries = [...copy(taken), ...this.entries];
+    const inherited = copy(taken);
+    for (const entry of inherited) {
+      if (entry.kind !== "agent") continue;
+      for (const part of entry.parts) {
+        if (part.kind === "tool" && part.app) part.app = new AppView(part.app.server, part.app.tool, null);
+      }
+    }
+    this.entries = [...inherited, ...this.entries];
     for (const id of said) {
       const message = from.messages[id];
       if (message !== undefined) this.messages[id] = { ...copy(message), conversationId: message.conversationId ?? from.sessionId };
@@ -1040,10 +1047,15 @@ export class Conversation {
     return left;
   }
 
+  /** A handle belongs only to the live run that issued it. */
+  retireApps() {
+    for (const call of this.#calls.values()) if (call.app) call.app.token = null;
+  }
+
   /** The session starts again after it ended: what ended it is over, and
       the thread goes on under it. */
   resumed() {
-    for (const call of this.#calls.values()) if (call.app) call.app.token = null;
+    this.retireApps();
     this.#changed();
     this.ended = null;
     this.notLoggedIn = false;
@@ -1336,7 +1348,7 @@ export class Conversation {
       }
       case "mcpApp": {
         const call = this.#calls.get(event.call);
-        if (call?.tool === "mcp" && call.done && !call.error && !call.parent && !call.app?.token) {
+        if (call?.tool === "mcp" && call.done && !call.error && !call.parent && !call.app) {
           const tool = event.tool ?? mcpName(call.name)?.tool ?? call.name;
           call.app = new AppView(event.server, tool, this.#laying ? null : event.token, event.autoOpen === true);
         }
@@ -1364,7 +1376,7 @@ export class Conversation {
         call.gap = false;
         call.until = now;
         // A transcript holds the presentation's text, never a live handle.
-        if (this.#laying && !call.parent && call.tool === "mcp" && call.name === "mcp__chord__present_app")
+        if (this.#laying && !call.error && !call.parent && call.tool === "mcp" && call.name === "mcp__chord__present_app")
           call.app = new AppView("chord", "present_app", null);
         // A call that never said its input whole has what streamed of it,
         // and a subagent's blocks end with the call that started it.
@@ -1596,6 +1608,7 @@ export class Conversation {
    * with it, and one from after it is newer.
    */
   restore(snapshot: IntegratedSnapshot, heard: readonly IntegratedEventBody[] = []) {
+    this.retireApps();
     this.#changed();
     const now = this.#clock();
     this.late = true;

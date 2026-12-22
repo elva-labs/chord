@@ -678,7 +678,7 @@ test("an MCP app step keeps its text without desktop controls", async ({ page })
     { at: NOW + 2, event: { type: "mcpApp", call: "app", token: "view", server: "demo" } },
   );
   await openConversation(page, { snapshot: null, history }, { sessions: list({ running: false, live: false }) });
-  await expect(page.getByTestId("app-text")).toContainText("Desktop app · The chart has twelve entries.");
+  await expect(page.getByTestId("app-text")).toHaveText("This app is no longer running.");
   await expect(page.getByTestId("app-open")).toHaveCount(0);
   const step = page.getByTestId("step-row").filter({ hasText: /view/ });
   // Work and tool steps are folded independently.

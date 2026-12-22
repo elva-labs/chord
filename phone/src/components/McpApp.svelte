@@ -6,7 +6,9 @@
 </script>
 
 <div data-testid="app-text">
+  {#if !app.token}This app is no longer running.{:else}
   <Plain text={app.tool} /> · <Plain text={app.server} /> · Desktop app{#if result}{" · "}<Plain text={result.slice(0, 256)} />{/if}
+  {/if}
 </div>
 
 <style>
