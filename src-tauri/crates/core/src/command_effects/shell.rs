@@ -74,7 +74,7 @@ fn error_options(args: &[String]) -> bool {
 fn project_tool(name: &str) -> bool {
     matches!(
         name,
-        "vitest" | "tsc" | "eslint" | "prettier" | "vite" | "svelte-check"
+        "vitest" | "tsc" | "eslint" | "prettier" | "vite" | "svelte-check" | "svelte-kit"
     )
 }
 
@@ -247,6 +247,9 @@ impl Scan<'_> {
                         matches!(
                             arg,
                             "run"
+                                | "sync"
+                                | "--tsconfig"
+                                | "./tsconfig.json"
                                 | "--run"
                                 | "--noEmit"
                                 | "--check"

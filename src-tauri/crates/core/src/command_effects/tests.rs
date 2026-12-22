@@ -3267,17 +3267,24 @@ fn review_scripts() {
     use std::os::unix::fs::PermissionsExt;
     fs::write(bin.join("vitest"), "").unwrap();
     fs::set_permissions(bin.join("vitest"), fs::Permissions::from_mode(0o755)).unwrap();
-    fs::copy(bin.join("vitest"), bin.join("tsc")).unwrap();
+    for tool in ["tsc", "svelte-kit", "svelte-check"] {
+        fs::copy(bin.join("vitest"), bin.join(tool)).unwrap();
+    }
     fs::write(
         h.cwd.join("package.json"),
-        r#"{"scripts":{"test":"vitest run","hello":"echo hi","install":"echo hi","check":"tsc --noEmit && vitest run"}}"#,
+        r#"{"scripts":{"test":"vitest run","hello":"echo hi","install":"echo hi","types":"tsc --noEmit && vitest run","check":"svelte-kit sync && svelte-check --tsconfig ./tsconfig.json"}}"#,
     )
     .unwrap();
     cases(
         &h,
         Mode::AllowInProject,
         Allow,
-        &["npm test", "npm run hello", "npm run check"],
+        &[
+            "npm test",
+            "npm run hello",
+            "npm run check",
+            "npm run types",
+        ],
     );
     cases(
         &h,
