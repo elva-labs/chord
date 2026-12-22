@@ -2349,15 +2349,7 @@ enum FileMatch {
     Present,
     Missing,
     Conflict,
-}
-
-fn absorbs(
-    repo: &Repository,
-    base: Entry,
-    work: Entry,
-    current: Entry,
-) -> Result<bool, git2::Error> {
-    Ok(compare_file(repo, base, work, current)? == FileMatch::Present)
+    TooLarge,
 }
 
 // Repository merge drivers and attributes are under the checkout's control.
@@ -2390,9 +2382,7 @@ fn compare_file(
     let odb = repo.odb()?;
     for id in [a, b, c] {
         if odb.read_header(id)?.0 > 2 * 1024 * 1024 {
-            return Err(git2::Error::from_str(
-                "file too large for a landing comparison",
-            ));
+            return Ok(FileMatch::TooLarge);
         }
     }
     let a = repo.find_blob(a)?;
@@ -2430,12 +2420,13 @@ fn unchanged(
             .new_file()
             .path()
             .ok_or_else(|| git2::Error::from_str("unreadable path"))?;
-        if !absorbs(
+        if compare_file(
             repo,
             entry(base, path)?,
             entry(work, path)?,
             entry(current, path)?,
-        )? {
+        )? != FileMatch::Present
+        {
             return Ok(false);
         }
     }
@@ -2464,12 +2455,31 @@ fn landed_since(
     tip: git2::Oid,
     floor: git2::Oid,
 ) -> Option<Landing> {
+    let began = std::time::Instant::now();
+    cached_search(repo, base, work, tip, floor, || {
+        began.elapsed() >= std::time::Duration::from_millis(750)
+    })
+}
+
+fn cached_search(
+    repo: &Repository,
+    base: git2::Oid,
+    work: &git2::Tree,
+    tip: git2::Oid,
+    floor: git2::Oid,
+    expired: impl Fn() -> bool,
+) -> Option<Landing> {
     static CACHE: HistoryCache<4, Landing> = std::sync::LazyLock::new(history_cache);
     let key = [base, work.id(), tip, floor];
     if let Some(result) = CACHE.lock().ok()?.get(&key) {
         return Some(*result);
     }
-    let result = scan_history(repo, base, work, tip, floor)?;
+    let result = scan_history(repo, base, work, tip, floor, &expired);
+    // A timeout describes this reading alone. A later one can finish.
+    if expired() {
+        return Some(Landing::Limited);
+    }
+    let result = result?;
     remember(&CACHE, key, result);
     Some(result)
 }
@@ -2502,15 +2512,15 @@ fn still_landed(
         if old.is_none() {
             continue;
         }
-        match compare_file(repo, old, new, now) {
-            Ok(FileMatch::Present) => (),
-            Ok(FileMatch::Missing) => return Some(Landing::Open),
-            Ok(FileMatch::Conflict) => match compare_file(repo, new, old, now) {
-                Ok(FileMatch::Conflict) => (),
-                Ok(_) => return Some(Landing::Open),
-                Err(_) => return Some(Landing::Limited),
+        match compare_file(repo, old, new, now).ok()? {
+            FileMatch::Present => (),
+            FileMatch::Missing => return Some(Landing::Open),
+            FileMatch::Conflict => match compare_file(repo, new, old, now).ok()? {
+                FileMatch::Conflict => (),
+                FileMatch::TooLarge => return Some(Landing::Limited),
+                _ => return Some(Landing::Open),
             },
-            Err(_) => return Some(Landing::Limited),
+            FileMatch::TooLarge => return Some(Landing::Limited),
         }
     }
     Some(Landing::Merged)
@@ -2522,8 +2532,8 @@ fn scan_history(
     work: &git2::Tree,
     tip: git2::Oid,
     floor: git2::Oid,
+    expired: &impl Fn() -> bool,
 ) -> Option<Landing> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(750);
     let before = repo.find_commit(base).ok()?.tree().ok()?;
     let diff = repo
         .diff_tree_to_tree(Some(&before), Some(work), None)
@@ -2552,7 +2562,7 @@ fn scan_history(
         if id == floor {
             return Some(Landing::Open);
         }
-        if std::time::Instant::now() >= deadline {
+        if expired() {
             return Some(Landing::Limited);
         }
         let parent = *date_and_parents(&odb, id)?.1.first()?;
@@ -2572,23 +2582,22 @@ fn scan_history(
                 return Some(Landing::Limited);
             }
             let mut matches = true;
-            for (change, &(from, to)) in paths.iter().zip(&entries) {
-                if std::time::Instant::now() >= deadline {
+            'paths: for (change, &(from, to)) in paths.iter().zip(&entries) {
+                if expired() {
                     return Some(Landing::Limited);
                 }
-                let both = absorbs(repo, change.base, change.work, to).and_then(|after| {
-                    if after {
-                        absorbs(repo, change.work, change.base, from)
-                    } else {
-                        Ok(false)
+                for (old, new, current) in [
+                    (change.base, change.work, to),
+                    (change.work, change.base, from),
+                ] {
+                    match compare_file(repo, old, new, current).ok()? {
+                        FileMatch::Present => (),
+                        FileMatch::TooLarge => return Some(Landing::Limited),
+                        _ => {
+                            matches = false;
+                            break 'paths;
+                        }
                     }
-                });
-                let Ok(both) = both else {
-                    return Some(Landing::Limited);
-                };
-                if !both {
-                    matches = false;
-                    break;
                 }
             }
             if matches && from_start(repo, parent, floor) {
@@ -2609,17 +2618,12 @@ fn scan_history(
                         return Some(Landing::Open);
                     }
                 }
-                let result = still_landed(
+                return still_landed(
                     repo,
                     &before,
                     work,
                     &repo.find_commit(tip).ok()?.tree().ok()?,
-                )?;
-                return Some(if std::time::Instant::now() < deadline {
-                    result
-                } else {
-                    Landing::Limited
-                });
+                );
             }
         }
         id = parent;
@@ -5108,6 +5112,21 @@ pub(crate) mod tests {
             !merged(&dir, &tree, Some(&start)),
             "the commit that goes out holds more than the branch's files"
         );
+    }
+
+    #[test]
+    fn a_timed_out_search_retries_the_same_commits() {
+        let (dir, start) = followed("retry-landing");
+        let body = uuid::Uuid::new_v4().to_string();
+        let tip = commit_on(&dir, &start, &[("work", &body), ("other", "extra")]);
+        let work = commit_on(&dir, &start, &[("work", &body)]);
+        let repo = open(&dir).unwrap();
+        let [base, tip, work] = [start, tip, work].map(|id| git2::Oid::from_str(&id).unwrap());
+        let tree = repo.find_commit(work).unwrap().tree().unwrap();
+        let read = |expired| cached_search(&repo, base, &tree, tip, base, || expired);
+        assert_eq!(read(true), Some(Landing::Limited));
+        assert_eq!(read(false), Some(Landing::Merged));
+        assert_eq!(read(true), Some(Landing::Merged));
     }
 
     #[test]

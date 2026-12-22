@@ -217,7 +217,8 @@ compares text files up to 2 MiB each. It checks a 750 ms time budget
 between steps and before accepting a match. Reading the history to find
 the shared base and confirming the remote take additional time. When the
 search reaches a limit, the change stays in review and the gate explains
-why. Repeated readings reuse the result for the same commits and tree.
+why. The next reading retries a search that ran out of time. Chord reuses
+completed results and fixed limits for the same commits and tree.
 
 `gates` and the refusal name merged folders. An edit there brings the
 folder back. When no folder remains, the gate still judges the lead's
