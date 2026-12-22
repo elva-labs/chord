@@ -776,6 +776,8 @@ dependencies = [
  "libc",
  "ml-dsa",
  "ml-kem",
+ "objc2-core-foundation",
+ "objc2-security",
  "qrcode",
  "rand_core 0.10.1",
  "rand_core 0.6.4",
