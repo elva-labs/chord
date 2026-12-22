@@ -14,7 +14,7 @@ mod repository;
 mod search;
 mod shell;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub const PROFILE_VERSION: u32 = 31;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {

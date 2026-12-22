@@ -3432,6 +3432,7 @@ fn only_plain_branch_and_pull_request_publication() {
     let (_d, h) = fixture();
     let repo = git2::Repository::init(&h.cwd).unwrap();
     repo.remote("origin", "https://example.org/p.git").unwrap();
+    main_branch(&repo);
     repo.config()
         .unwrap()
         .set_str("push.default", "simple")
@@ -3734,5 +3735,57 @@ fn secret_source_extensions() {
             "cat .env.ts",
             "cat .ssh/id_rsa.rs",
         ],
+    );
+}
+
+pub(crate) fn main_branch(repo: &git2::Repository) {
+    let sig = git2::Signature::now("Fixture", "test@example.org").unwrap();
+    let tree = repo
+        .find_tree(repo.index().unwrap().write_tree().unwrap())
+        .unwrap();
+    repo.commit(Some("refs/heads/main"), &sig, &sig, "fixture", &tree, &[])
+        .unwrap();
+    repo.set_head("refs/heads/main").unwrap();
+    let mut cfg = repo.config().unwrap();
+    cfg.set_str("branch.main.remote", "origin").unwrap();
+    cfg.set_str("branch.main.merge", "refs/heads/main").unwrap();
+}
+
+#[test]
+fn push_requires_a_local_branch_and_same_name() {
+    let (_d, h) = fixture();
+    let repo = git2::Repository::init(&h.cwd).unwrap();
+    repo.remote("origin", "https://example.org/p.git").unwrap();
+    main_branch(&repo);
+    let head = repo.head().unwrap().peel_to_commit().unwrap();
+    for name in [
+        "refs/heads/feature",
+        "refs/notes/commits",
+        "refs/remotes/origin/main",
+    ] {
+        repo.reference(name, head.id(), false, "fixture").unwrap();
+    }
+    let mut cfg = repo.config().unwrap();
+    cfg.set_str("push.default", "upstream").unwrap();
+    cfg.set_str("branch.feature.remote", "origin").unwrap();
+    cfg.set_str("branch.feature.merge", "refs/heads/main")
+        .unwrap();
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Ask,
+        &[
+            "git push origin feature",
+            "git push -u origin feature",
+            "git push origin origin/main",
+            "git push origin notes/commits",
+            "git push origin nosuch",
+        ],
+    );
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Allow,
+        &["git push", "git push origin main", "git push origin HEAD"],
     );
 }

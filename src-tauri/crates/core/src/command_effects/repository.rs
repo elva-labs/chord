@@ -25,6 +25,72 @@ fn standard_lfs_filter(key: &str, value: &str) -> bool {
     )
 }
 
+fn plain_push(
+    repo: &Repository,
+    config: &git2::Config,
+    args: &[String],
+) -> Result<bool, git2::Error> {
+    let operands = match args {
+        [flag, tail @ ..] if matches!(flag.as_str(), "-u" | "--set-upstream") => tail,
+        _ => args,
+    };
+    let head = repo.head().ok().filter(|h| h.is_branch());
+    let current = head.as_ref().and_then(|h| h.shorthand().ok());
+    let (explicit, name) = match operands {
+        [] if args.is_empty() => (None, current),
+        [remote, branch] => (
+            Some(remote.as_str()),
+            if branch == "HEAD" {
+                current
+            } else {
+                Some(branch.as_str())
+            },
+        ),
+        _ => return Ok(false),
+    };
+    let Some(name) = name else {
+        return Ok(false);
+    };
+    let reference = format!("refs/heads/{name}");
+    if name.starts_with(['-', '+'])
+        || name.starts_with("refs/")
+        || !git2::Reference::is_valid_name(&reference)
+        || !matches!(repo.find_reference(&format!("refs/tags/{name}")),Err(e) if e.code()==git2::ErrorCode::NotFound)
+    {
+        return Ok(false);
+    }
+    repo.find_reference(&reference)?.peel_to_commit()?;
+    let upstream = config.get_string(&format!("branch.{name}.remote")).ok();
+    let Some(remote) = explicit.or(upstream.as_deref()) else {
+        return Ok(false);
+    };
+    if remote.is_empty()
+        || remote.starts_with('-')
+        || !remote
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+    {
+        return Ok(false);
+    }
+    let url = config.get_string(&format!("remote.{remote}.url"))?;
+    if !url.starts_with("https://") && !ssh_remote(&url) {
+        return Ok(false);
+    }
+    let default = match config.get_string("push.default") {
+        Ok(v) => v,
+        Err(e) if e.code() == git2::ErrorCode::NotFound => "simple".into(),
+        Err(e) => return Err(e),
+    };
+    let merge = config.get_string(&format!("branch.{name}.merge")).ok();
+    let same = upstream.as_deref() == Some(remote) && merge.as_deref() == Some(&reference);
+    Ok(match default.as_str() {
+        "simple" => same || explicit.is_some() && merge.is_none(),
+        "current" => explicit.is_some() || same,
+        "upstream" | "tracking" => same,
+        _ => false,
+    })
+}
+
 fn ssh_remote(url: &str) -> bool {
     if url.starts_with("ssh://") {
         return true;
@@ -609,37 +675,8 @@ impl Scan<'_> {
         let mut custom_lfs = false;
         let fetch = op == "fetch" && rest.is_empty();
         let push = op == "push";
-        if push {
-            let operands = match rest {
-                [flag, tail @ ..] if flag == "-u" || flag == "--set-upstream" => tail,
-                _ => rest,
-            };
-            let plain = match operands {
-                [remote, branch] => {
-                    !remote.starts_with('-')
-                        && !branch.starts_with(['-', '+'])
-                        && !branch.starts_with("refs/")
-                        && !branch.starts_with("tags/")
-                        && !branch.contains(':')
-                        && git2::Reference::is_valid_name(&format!("refs/heads/{branch}"))
-                        && matches!(repo.find_reference(&format!("refs/tags/{branch}")),Err(e) if e.code()==git2::ErrorCode::NotFound)
-                }
-                _ => false,
-            };
-            if !plain {
-                self.opaque("only a single plain branch push is verified");
-            }
-            let remote = rest.iter().find(|v| !v.starts_with('-'));
-            if !remote.is_some_and(|v| {
-                !v.is_empty()
-                    && v.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-                    && config
-                        .get_string(&format!("remote.{v}.url"))
-                        .is_ok_and(|url| url.starts_with("https://") || ssh_remote(&url))
-            }) {
-                self.opaque("unverified push remote");
-            }
+        if push && !plain_push(&repo, &config, rest).unwrap_or(false) {
+            self.opaque("unverified push branch or destination");
         }
         let mut uses_ssh = false;
         let mut custom_transport = s.env.keys().any(|key| {

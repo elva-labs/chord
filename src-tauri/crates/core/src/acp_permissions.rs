@@ -821,6 +821,7 @@ mod tests {
         for line in ["git push origin main", "gh pr create --fill"] {
             let (temp, mut h) = fixture();
             let repo = git2::Repository::init(&h.cwd).unwrap();
+            effects::tests::main_branch(&repo);
             repo.remote("origin", "https://example.org/project.git")
                 .unwrap();
             h.lookup = effects::Lookup::Supplied;
