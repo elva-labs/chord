@@ -313,6 +313,7 @@ mod stand_in {
         next: u64,
         heard: Vec<Heard>,
         while_asked: Option<Box<dyn FnOnce() + Send>>,
+        before_unheard: Option<Box<dyn FnOnce() + Send>>,
         camera: Camera,
         scans: Vec<Result<Scanned, PlatformError>>,
         scanning: u32,
@@ -350,6 +351,7 @@ mod stand_in {
                     next: 0,
                     heard: Vec::new(),
                     while_asked: None,
+                    before_unheard: None,
                     camera: Camera::Ready,
                     scans: Vec::new(),
                     scanning: 0,
@@ -425,6 +427,12 @@ mod stand_in {
         /// it is locked, before whoever asked has the answer.
         pub fn after_next_lock_answer(&self, then: impl FnOnce() + Send + 'static) {
             self.state().while_asked = Some(Box::new(then));
+        }
+
+        /// Runs `then` once, just before the next answer to whether a lock
+        /// is unheard.
+        pub fn before_next_unheard_answer(&self, then: impl FnOnce() + Send + 'static) {
+            self.state().before_unheard = Some(Box::new(then));
         }
 
         /// Sets or removes the phone's screen lock, and tells whoever
@@ -600,6 +608,10 @@ mod stand_in {
         }
 
         fn lock_unheard(&self) -> bool {
+            let then = self.state().before_unheard.take();
+            if let Some(then) = then {
+                then();
+            }
             self.unheard.load(Ordering::SeqCst)
         }
 

@@ -290,7 +290,9 @@ impl Gate {
     /// to be heard. It asks the phone nothing and waits on no lock, so it
     /// answers on any thread and under any lock.
     pub fn is_open(&self) -> bool {
-        self.open.load(Ordering::SeqCst) && !self.platform.lock_unheard()
+        // The app is closed before a lock counts as heard, so a lock no
+        // longer waiting here shows in what is read after it.
+        !self.platform.lock_unheard() && self.open.load(Ordering::SeqCst)
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
@@ -919,6 +921,17 @@ mod tests {
         assert_eq!(started.last(), view(State::Open, false));
         started.platform.hear_lock();
         assert_eq!(started.last(), view(State::Locked, false));
+    }
+
+    #[test]
+    fn a_lock_heard_as_the_gate_is_asked_leaves_it_closed() {
+        let started = opened();
+        started.platform.report_lock();
+        let platform = started.platform.clone();
+        started
+            .platform
+            .before_next_unheard_answer(move || platform.hear_lock());
+        assert!(!started.gate.is_open());
     }
 
     #[test]
