@@ -502,12 +502,8 @@ fn trust_codex(codex: &Path, from: &str, to: &str) -> Result<(), String> {
     if level.as_deref() == Some("trusted") {
         let projects =
             document["projects"].or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
-        let already = projects
-            .get(to)
-            .and_then(|project| project.get("trust_level"))
-            .and_then(|level| level.as_str())
-            == Some("trusted");
-        if !already {
+        // A reused worktree path may already have its own decision.
+        if projects.get(to).is_none() {
             let mut table = toml_edit::Table::new();
             table["trust_level"] = toml_edit::value("trusted");
             projects[to] = toml_edit::Item::Table(table);

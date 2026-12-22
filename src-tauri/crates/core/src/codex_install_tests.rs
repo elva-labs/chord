@@ -278,6 +278,15 @@ fn a_worktrees_codex_trust_goes_to_the_home_the_launch_environment_names() {
 
     test_trust_like(&home, &project, &worktree, &[], &env).unwrap();
     assert!(codex_trusts(&shell.join("config.toml"), &worktree));
+
+    // A worktree path may have a decision from an earlier checkout.
+    let own_record = format!("{trusting}[projects.'{}']\nnote = 1\n", key(&worktree));
+    std::fs::write(shell.join("config.toml"), &own_record).unwrap();
+    test_trust_like(&home, &project, &worktree, &[], &env).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(shell.join("config.toml")).unwrap(),
+        own_record
+    );
     assert!(
         !codex_trusts(&own.join("config.toml"), &worktree),
         "nothing under the user's own home"
