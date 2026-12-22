@@ -716,7 +716,10 @@ fn a_store_an_unfinished_build_recorded_is_given_what_it_lacks() {
     let conn = RUNS.open(&file).unwrap();
     let whole = layout(&conn);
     conn.execute_batch(
-        "ALTER TABLE verdicts DROP COLUMN tree_base; DROP TABLE passes; DROP INDEX keeps_by_gate",
+        "ALTER TABLE verdicts DROP COLUMN tree_base;
+         ALTER TABLE verdicts DROP COLUMN repository;
+         ALTER TABLE runs DROP COLUMN branch_tips;
+         DROP TABLE passes; DROP INDEX keeps_by_gate",
     )
     .unwrap();
     std::fs::remove_file(backup_of(&file)).unwrap();
