@@ -309,8 +309,9 @@ builds always require signing.
   manually, and give it the https address of the account service's
   development stage, to download the debug-signed arm64 APK from the
   `phone-firebase-dev` artifact. That option requires the development
-  secret and the address, which the APK talks to. Each build removes its configuration file on exit. The APK
-  contains the client configuration. Never use a service account key.
+  secret and the address, which the APK talks to. Each build removes its
+  configuration file on exit. The APK contains the client configuration.
+  Never use a service account key.
 - **Windows**: a code-signing certificate through the Tauri bundle
   configuration or Azure Trusted Signing. Not wired yet.
 
