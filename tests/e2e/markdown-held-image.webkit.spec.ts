@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { FRAME_ROOT, installFakeCore, PROJECT, type GitFixture } from "./fake";
+import { columnsAtRest, FRAME_ROOT, installFakeCore, PROJECT, type GitFixture } from "./fake";
 
 /**
  * A Markdown document drawn in the viewer fetches an image from the web
@@ -14,7 +14,6 @@ import { FRAME_ROOT, installFakeCore, PROJECT, type GitFixture } from "./fake";
  */
 
 const MOD = "ControlOrMeta";
-const AGENT = "section[data-pane='agent']";
 const FIXTURE: GitFixture = {
   status: [
     { path: "report.md", status: "M", add: 1, del: 1, binary: false },
@@ -82,23 +81,24 @@ async function picture(figure: Locator): Promise<string> {
   return decodeURIComponent(src.slice(src.indexOf(",") + 1));
 }
 
-/** Waits for whatever the page has begun to reach the test. */
+/** Give the rendered document a paint and wait for its image requests to finish. */
 async function settle(page: Page) {
-  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 100))));
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(done)));
+  await page.waitForFunction(() => Array.from(document.images).every((image) => image.complete));
 }
 
 async function preview(page: Page, markdown: string) {
   await installFakeCore(page, { open: [PROJECT], fixture: FIXTURE });
-  await page.goto("/");
-  await expect(page.locator(AGENT)).toBeVisible();
-  await page.evaluate((text) => {
+  await page.addInitScript((text) => {
     (window as unknown as { __markdown?: string }).__markdown = text;
   }, markdown);
+  await page.goto("/");
   await page.getByTestId("file-tree").getByText("report.md").first().click();
   await expect(page.getByTestId("shell")).toHaveAttribute("data-mode", "reviewing");
+  await columnsAtRest(page);
   await page.keyboard.press(`${MOD}+p`);
-  await page.keyboard.type("preview");
-  await page.keyboard.press("Enter");
+  await page.getByTestId("palette-field").fill("preview");
+  await page.getByTestId("palette-row").getByText("Preview file", { exact: true }).click();
 }
 
 test("fetches an image from the web only once the user loads it", async ({ page }) => {
@@ -124,7 +124,7 @@ test("fetches an image from the web only once the user loads it", async ({ page 
   await expect(chart).toBeVisible();
   await expect(chart.locator(".held-what")).toHaveText("The image “chart” from track.example");
   await expect(chart.locator("code.held-address")).toHaveText(CHART);
-  // Read in one frame: the viewer may still be sliding in.
+  // Compare both boxes in the same frame.
   const { area, box } = await document.evaluate((element) => {
     const held = element.querySelector("[data-held]")!;
     return { area: element.getBoundingClientRect().toJSON(), box: held.getBoundingClientRect().toJSON() };
@@ -256,7 +256,7 @@ test("draws a diagram file that names the web as a picture, and fetches nothing"
   const fetched = await watch(page);
   await installFakeCore(page, { open: [PROJECT], fixture: FIXTURE });
   await page.goto("/");
-  await expect(page.locator(AGENT)).toBeVisible();
+  await page.waitForFunction(() => "__presentRequest" in window);
   const files = DIAGRAMS.map((_, i) => `${PROJECT}/out/d${i}.mmd`);
   await page.evaluate(
     ([paths, codes]) => {
