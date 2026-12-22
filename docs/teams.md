@@ -1025,9 +1025,17 @@ the approval. A clean rebase can keep a folder's approval while changing
 the tree, so pushing after leaving that branch can still require review.
 Approved branches in a stack can go together once the current folders
 pass their gates. An open gate on an upper branch can still hold a push
-of a lower branch that no folder is on. Runs already under way when
-Chord first records starting tips and repositories for approvals may
-lack that evidence. A team without change gates has no such check.
+of a lower branch that no folder is on. A run begun on an older version
+may lack starting tips or the repository for an approval. Chord can
+use only the history and approvals it can place in that repository.
+A team without change gates has no such check.
+
+When the user waives a change gate, Chord records the local branch tips
+and the commits checked out in the run's folders, by repository. For a
+commit no folder of the run is on, the waiver must still stand and the
+commit must be one of those tips or in its history in that repository.
+A waiver with no recorded tips still covers the changes in the folders
+where it was given.
 
 Only commits go out, so a push or a pull request is held as well while
 the files in a folder it may send from differ from that folder's last
@@ -1081,8 +1089,8 @@ Git gives the hook, even when the working tree is elsewhere. It uses
 the hook's current directory when Git gives none. It checks the object
 id Git supplies, following a tag to its commit. A push by commit id
 gets the same checks as a push by branch. Chord checks every folder
-for a deletion or an unknown source. It explains a refusal. A waiver, a new verdict or leaving
-the run takes effect on the next push.
+for a deletion or an unknown source. It explains a refusal. A waiver,
+a new verdict or leaving the run takes effect on the next push.
 
 Once the push is free, the repository's pre-push hook receives the same
 arguments and input. Other hooks go straight to the repository's hooks.

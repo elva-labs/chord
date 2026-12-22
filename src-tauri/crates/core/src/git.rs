@@ -1294,6 +1294,52 @@ pub(crate) type Checkouts = HashMap<PathBuf, Option<Checkout>>;
 /// Commit ids of local branches, by shared Git directory.
 pub(crate) type BranchTips = HashMap<PathBuf, Vec<String>>;
 
+fn local_tips(repo: &Repository, until: Option<Instant>) -> Vec<String> {
+    let mut tips = Vec::new();
+    if let Ok(branches) = repo.branches(Some(git2::BranchType::Local)) {
+        for branch in branches {
+            if until.is_some_and(|end| Instant::now() >= end) {
+                break;
+            }
+            if let Some(id) = branch.ok().and_then(|(branch, _)| branch.get().target()) {
+                tips.push(id.to_string());
+            }
+        }
+    }
+    tips
+}
+
+/// Local branches in the run's repositories and the heads of its
+/// folders, including detached heads. Unreadable tips get no waiver.
+pub(crate) fn waiver_tips<'a>(
+    folders: impl Iterator<Item = &'a Path>,
+    repositories: impl Iterator<Item = &'a Path>,
+) -> BranchTips {
+    let mut tips = BranchTips::new();
+    for folder in folders {
+        let Ok(repo) = open(folder) else { continue };
+        let common = canonical(repo.commondir());
+        if common.to_str().is_none() {
+            continue;
+        }
+        let local = tips
+            .entry(common)
+            .or_insert_with(|| local_tips(&repo, None));
+        if let Some(head) = repo.head().ok().and_then(|head| head.target()) {
+            local.push(head.to_string());
+        }
+    }
+    // A member's worktree can be gone while its repository remains.
+    for common in repositories {
+        if !tips.contains_key(common) {
+            if let Ok(repo) = Repository::open(common) {
+                tips.insert(common.to_path_buf(), local_tips(&repo, None));
+            }
+        }
+    }
+    tips
+}
+
 /// Inventory first, so that a slow working tree cannot cost the other
 /// checkouts their starting commits. Only results received before this
 /// returns can go into the run, even if a filesystem call stalls.
@@ -1318,17 +1364,7 @@ pub(crate) fn starting_checkouts<'a>(
         if common.to_str().is_none() || tips.contains_key(&common) {
             continue;
         }
-        let local = tips.entry(common).or_default();
-        if let Ok(branches) = repo.branches(Some(git2::BranchType::Local)) {
-            for branch in branches {
-                if Instant::now() >= until {
-                    break;
-                }
-                if let Some(id) = branch.ok().and_then(|(branch, _)| branch.get().target()) {
-                    local.push(id.to_string());
-                }
-            }
-        }
+        tips.insert(common, local_tips(&repo, Some(until)));
         if let Ok(main) = Repository::open(repo.commondir()) {
             roots.extend(main.workdir().map(canonical));
         }
@@ -2493,11 +2529,10 @@ pub(crate) fn outgoing_base(
         .copied()
         .filter(|start| from_start(repo, commit, *start))
         .collect();
-    let latest =
-        starts
-            .iter()
-            .copied()
-            .reduce(|a, b| if from_start(repo, b, a) { b } else { a })?;
+    let latest = starts
+        .iter()
+        .copied()
+        .reduce(|a, b| if from_start(repo, b, a) { b } else { a })?;
     starts
         .iter()
         .all(|start| from_start(repo, latest, *start))

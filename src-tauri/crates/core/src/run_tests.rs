@@ -4680,6 +4680,7 @@ fn a_waiver_recorded_on_a_change_that_could_not_be_read_covers_nothing() {
         folder: Some(dir.path().to_path_buf()),
         on: None,
         base: None,
+        tips: git::BranchTips::new(),
     }])
     .unwrap();
     runs.conn
@@ -9766,4 +9767,69 @@ fn a_path_gate_counts_from_the_owners_tip_and_holds_without_a_base() {
     assert_eq!(push_held(home.path(), "owner"), None);
     assert!(push_held(home.path(), "deletion").is_some());
     assert!(push_held(home.path(), "unknown").is_some());
+}
+
+#[test]
+fn a_waiver_does_not_cover_later_commits_on_another_branch() {
+    let (home, dir) = started("push-after-waiver", QUICK_FIX, &[("rev", REVIEWER, true)]);
+    on_side_branch(&dir);
+    waived(home.path(), 1, "checked").unwrap();
+    git(&dir, &["checkout", "-qb", "later"]);
+    write(&dir, "later", "new work");
+    commit(&dir);
+    git(&dir, &["checkout", "-q", "one"]);
+    assert_eq!(change_standing(home.path()), Standing::Waived);
+    assert!(push_held(home.path(), "later").is_some());
+    assert!(hook_held(home.path(), &dir, "later").is_some());
+}
+
+#[test]
+fn a_waiver_includes_a_detached_heads_history_only_in_its_repository() {
+    let (home, dir, other) = open_feature("waive-detached", |_| {});
+    builds_in(home.path(), &other);
+    git(&other, &["checkout", "-q", "--detach"]);
+    write(&other, "first", "new");
+    commit(&other);
+    let first = git::head(&other).unwrap();
+    write(&other, "second", "more");
+    commit(&other);
+    let second = git::head(&other).unwrap();
+    write(&dir, "lead", "change");
+    commit(&dir);
+    waived(home.path(), 1, "checked").unwrap();
+    git(&other, &["checkout", "-q", "feature"]);
+    assert_eq!(change_standing(home.path()), Standing::Waived);
+    assert_eq!(hook_held(home.path(), &other, &first), None);
+    assert_eq!(hook_held(home.path(), &other, &second), None);
+    git(&dir, &["fetch", "-q", other.to_str().unwrap(), &second]);
+    assert!(hook_held(home.path(), &dir, &second).is_some());
+}
+
+#[test]
+fn a_waiver_without_tips_still_covers_the_folder_only() {
+    let (home, dir) = started("push-old-waiver", QUICK_FIX, &[("rev", REVIEWER, true)]);
+    on_side_branch(&dir);
+    git(&dir, &["checkout", "-q", "main"]);
+    let waiver = waived(home.path(), 1, "checked").unwrap();
+    let old: Vec<_> = waiver
+        .covers
+        .iter()
+        .map(|one| {
+            serde_json::json!({
+                "folder": one.folder, "on": one.on, "base": one.base
+            })
+        })
+        .collect();
+    Runs::open(home.path())
+        .unwrap()
+        .conn
+        .execute(
+            "UPDATE waived SET covers = ?1",
+            [serde_json::to_string(&old).unwrap()],
+        )
+        .unwrap();
+    assert_eq!(change_standing(home.path()), Standing::Waived);
+    assert_eq!(push_held(home.path(), "main"), None);
+    assert!(push_held(home.path(), "one").is_some());
+    assert!(hook_held(home.path(), &dir, "one").is_some());
 }

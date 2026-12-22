@@ -420,6 +420,19 @@ pub struct Waiver {
     pub covers: Vec<Covered>,
 }
 
+impl Waiver {
+    fn covers_commit(&self, repo: &git2::Repository, common: &Path, id: git2::Oid) -> bool {
+        self.covers
+            .first()
+            .and_then(|covered| covered.tips.get(common))
+            .is_some_and(|tips| {
+                tips.iter().any(|tip| {
+                    git2::Oid::from_str(tip).is_ok_and(|tip| git::from_start(repo, tip, id))
+                })
+            })
+    }
+}
+
 /// The user's allowance of another round of a gate that waited for them,
 /// on the plan or in one place.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -483,6 +496,11 @@ pub struct Covered {
     pub on: Option<String>,
     #[serde(default)]
     pub base: Option<String>,
+    /// A change waiver stores its repository tips once, with its first
+    /// folder. Replacing the waiver also replaces the tips, even when
+    /// the writer knows only the folder fields.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    tips: git::BranchTips,
 }
 
 /// The lead's keep of an approval that went out of date in one place,
@@ -1378,7 +1396,7 @@ impl State {
         let gates: Vec<_> = self
             .gates
             .iter()
-            .filter(|g| g.gate.when == When::Change && g.standing != Standing::Waived)
+            .filter(|g| g.gate.when == When::Change)
             .collect();
         if gates.is_empty() {
             return None;
@@ -1429,10 +1447,21 @@ impl State {
                 if here
                     .clone()
                     .any(|p| git::head(&p.folder).as_ref() == Some(&tip))
-                    || gates
-                        .iter()
-                        .all(|gate| self.approved_tree(&gate.gate, &common, &tree))
                 {
+                    continue;
+                }
+                let pending: Vec<_> = gates
+                    .iter()
+                    .filter(|gate| {
+                        let waived = gate.standing == Standing::Waived
+                            && gate
+                                .waiver
+                                .as_ref()
+                                .is_some_and(|w| w.covers_commit(&repo, &common, id));
+                        !waived && !self.approved_tree(&gate.gate, &common, &tree)
+                    })
+                    .collect();
+                if pending.is_empty() {
                     continue;
                 }
                 let known: Vec<_> =
@@ -1455,13 +1484,12 @@ impl State {
                     let from = git::prefix(&self.run.folder).ok()?;
                     git::changed_paths(&common, &from, Some(&base.to_string()), &tree).ok()
                 });
-                if gates.iter().any(|gate| {
-                    !self.approved_tree(&gate.gate, &common, &tree)
-                        && gate.gate.touches.as_ref().is_none_or(|globs| {
-                            paths
-                                .as_ref()
-                                .is_none_or(|paths| team::touches(globs, paths))
-                        })
+                if pending.iter().any(|gate| {
+                    gate.gate.touches.as_ref().is_none_or(|globs| {
+                        paths
+                            .as_ref()
+                            .is_none_or(|paths| team::touches(globs, paths))
+                    })
                 }) {
                     return Some(format!(
                         "Sending is held. Chord cannot account for {name} in {}. Check out the commit in a folder of the run for review.",
@@ -3297,6 +3325,7 @@ pub fn waive(
                 folder: None,
                 on: plan,
                 base: None,
+                tips: git::BranchTips::new(),
             }]
         }
         When::Change => {
@@ -3322,7 +3351,20 @@ pub fn waive(
                     folder: Some(place.folder.clone()),
                     on: Some(change),
                     base: place.base.clone(),
+                    tips: git::BranchTips::new(),
                 });
+            }
+            if let Some(first) = covers.first_mut() {
+                first.tips = git::waiver_tips(
+                    now_state.places.iter().map(|p| p.folder.as_path()),
+                    now_state
+                        .members
+                        .iter()
+                        .filter(|m| !m.reads_only)
+                        .filter_map(|m| m.apart.as_ref())
+                        .filter(|apart| !apart.repository.is_empty())
+                        .map(|apart| Path::new(&apart.repository)),
+                );
             }
             covers
         }
@@ -3471,6 +3513,7 @@ fn to_allow(now_state: &State, gate: i64, seen: &Seen) -> Result<Vec<Covered>, S
                 folder: None,
                 on: plan,
                 base: None,
+                tips: git::BranchTips::new(),
             }])
         }
         When::Change => {
@@ -3502,6 +3545,7 @@ fn to_allow(now_state: &State, gate: i64, seen: &Seen) -> Result<Vec<Covered>, S
                         folder: Some(place.folder.clone()),
                         on: place.change.clone().ok(),
                         base: place.base.clone(),
+                        tips: git::BranchTips::new(),
                     })
                 })
                 .collect();
@@ -3786,6 +3830,7 @@ pub fn hand_over(
             folder: None,
             on: now_state.plan.as_ref().map(|plan| plan.hash.clone()),
             base: None,
+            tips: git::BranchTips::new(),
         }];
         for place in now_state.judged() {
             let change = place.change.clone().map_err(|_| {
@@ -3798,6 +3843,7 @@ pub fn hand_over(
                 folder: Some(place.folder.clone()),
                 on: Some(change),
                 base: place.base.clone(),
+                tips: git::BranchTips::new(),
             });
         }
         let handed = HandOver {
