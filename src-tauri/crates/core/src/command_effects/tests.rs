@@ -988,7 +988,8 @@ fn configured_signing_helpers_are_analyzed_when_invoked() {
     check(&h, Posix, "git commit -m x", Ask);
     cfg.set_str("gpg.program", "local-verifier").unwrap();
     check(&h, Posix, "git log --format=%h", Allow);
-    check(&h, Posix, "git log --format=%G?", Review);
+    // An unquoted question mark expands before Git sees the format.
+    check(&h, Posix, "git log --format=%G?", Ask);
     check(&h, Posix, "git log '--format=%G?'", Review);
     cfg.set_bool("log.showSignature", true).unwrap();
     check(&h, Posix, "git log", Review);

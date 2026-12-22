@@ -189,8 +189,15 @@ impl Scan<'_> {
             }
             // The shell can expand a different set (including new operands)
             // before launch. Only fixed readers can rely on a snapshot.
+            let program = args.iter().map(String::as_str).find(|arg| {
+                !assignment(arg)
+                    && !matches!(
+                        *arg,
+                        "command" | "time" | "exec" | "builtin" | "!" | "--" | "-p"
+                    )
+            });
             if !matches!(
-                args.first().map(String::as_str),
+                program,
                 Some(
                     "cat"
                         | "ls"
