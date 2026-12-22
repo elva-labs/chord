@@ -102,7 +102,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -472,6 +472,7 @@ fn read_tombstone(json: &[u8]) -> Option<Stamp> {
 
 /// The record sync of one account on this machine.
 pub struct Engine {
+    pub(super) home: PathBuf,
     account: Id,
     pub(super) folder: Folder,
     store: AccountStore,
@@ -1098,6 +1099,7 @@ impl Engine {
     ) -> Self {
         Engine {
             account,
+            home: home.to_owned(),
             folder: Folder::new(home, &account),
             store,
             api,
@@ -3247,6 +3249,35 @@ fn merge_mirrored(
     ids: &Ids,
     now: u64,
 ) -> (bool, bool) {
+    // A repair is evidence about an existing session, never a request
+    // to restore it or to override a claim racing the upload.
+    if kind.kind == kinds::SESSION.kind
+        && match incoming {
+            Incoming::Body(body) => {
+                body.fields
+                    .get("starter")
+                    .is_some_and(|entry| !entry.value.is_null())
+                    || body.fields.contains_key("moved")
+            }
+            _ => true,
+        }
+    {
+        if let Some(mirror) = state
+            .records
+            .get_mut(kind.kind)
+            .and_then(|records| records.get_mut(id))
+        {
+            let repaired = mirror.body.fields.get("starter").is_some_and(|field| {
+                mirror
+                    .rest
+                    .get("starterChecked")
+                    .is_some_and(|mark| mark == &field.stamp.to_string())
+            });
+            if repaired && mirror.pending.remove("starter") {
+                mirror.body.fields.remove("starter");
+            }
+        }
+    }
     match incoming {
         Incoming::Body(body) => {
             if !projects::takes(state, kind, id, body, ids) {

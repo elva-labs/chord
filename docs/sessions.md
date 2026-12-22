@@ -40,7 +40,7 @@ A project you have not used for a week folds under Inactive at the foot of the p
 
 ## Past sessions
 
-Under the live sessions sit the ones you ran in the project lately. Click one to resume it. Finished sessions another started stay in Earlier. Resuming one puts it under its starter if the starter is open. When a fresh run left no transcript, you can open the earlier conversation from Earlier as a session of your own. A session not active for more than 14 days folds there at once, unless it is unread or running, or one it started is. Once a project has more than three rows with nothing running, the rest fold into a quiet line at its end, such as `Earlier · 8`, which counts the older sessions too, including ones run from a plain terminal. A row that is unread stays out of the fold until you read it. Opened, it shows the folded rows and a row that opens a searchable list of the older ones. See [past sessions](reference/sessions.md#past-sessions).
+Under the live sessions sit the ones you ran in the project lately. Click one to resume it. Finished sessions another started stay in Earlier, including in projects opened through the relay. Resuming one puts it under its starter if the starter is open. When a fresh run left no transcript, you can open the earlier conversation from Earlier as a session of your own. A session not active for more than 14 days folds there at once, unless it is unread or running, or one it started is. Once a project has more than three rows with nothing running, the rest fold into a quiet line at its end, such as `Earlier · 8`, which counts the older sessions too, including ones run from a plain terminal. A row that is unread stays out of the fold until you read it. Opened, it shows the folded rows and a row that opens a searchable list of the older ones. See [past sessions](reference/sessions.md#past-sessions).
 
 When the app starts again, the sessions that were open come back as rows with the time they had, and the one on screen resumes. Each session on this machine that was running when the app quit or stopped unexpectedly resumes by itself, with a line in its thread saying it was stopped for the restart. When Chord was quit with a newer version already installed, as after `brew upgrade`, a turn the agent was at work on goes on by itself: Chord sends the agent one message asking it to, and the row says `Went on after the update`. A question or permission a session waited on comes back on its card, with what was picked and typed; its answer then goes to the agent as your message. A session another session started comes back under its starter, and a line sent to it starts it. See [after a restart](reference/sessions.md#after-a-restart).
 
@@ -113,12 +113,12 @@ uploads Claude Code, Codex and Antigravity CLI conversations, encrypted,
 alongside work snapshots.
 See [conversations in the account](reference/sessions.md#conversations-in-the-account).
 
-A Claude Code, Codex or Antigravity CLI session from another machine
-shows in its project under On other machines, a session another session
-started there only through its starter, and its card continues it
-here, an Antigravity CLI one only where the project is in the same
-folder on both machines: the conversation and its work are placed in
-this checkout or a new worktree, and it opens in Chord with one line
+On other machines lists only main sessions. Continuing a session
+another started makes it a main session on its new machine.
+The card of a Claude Code, Codex or Antigravity CLI session lets you
+continue it here. Antigravity CLI needs the same project folder on
+both machines. Chord moves the conversation and its work to
+this checkout or a new worktree and opens the session with one line
 told to the agent ahead of your first message. A question or permission
 it waited on there comes back on its card, as after a restart of Chord.
 Where that machine lets

@@ -3023,6 +3023,10 @@ whose each one is. Resuming one adopts it.
 
 A session started by another stays in Earlier once its row is gone,
 regardless of its login or whether a restart left its end unrecorded.
+A project opened through the relay follows the same rule using the
+starts the other desktop remembers. Conversations with the same
+unambiguous session token there stay together even without a link
+between their conversation ids.
 Resuming the session while its starter is open puts it under that starter.
 When a fresh run from notes left no transcript, the earlier conversation
 stays in Earlier too. Opening that earlier conversation by hand gives it
@@ -3289,15 +3293,19 @@ bound.
 
 ### Continuing a session here
 
-A session that ran on another machine, in a project switched on for
-sync, shows in its project under On other machines. A session another
-session started there is not listed while its starter is listed from the
-same machine and in the same project: the starter's row stands for the
-sessions it started, as it holds them on its own machine. Otherwise it
-is listed on its own: when its starter was continued here or on a third
-machine, is no longer in the account, or is in another project. The
-list is this machine's own: a window with another machine's project
-open through the relay does not take that machine's list. The fold
+On other machines lists the main sessions of a project switched on for
+sync. A session another started stays off the list even when its starter
+is in another project, has continued on another machine or is gone.
+Continuing the started session itself on another machine makes it a
+main session there.
+
+For older account records without a starter, the machine that ran the
+session checks its [usage log](#usage-log) and the starts its desktop
+remembers. It adds a known starter to the record. A session with no
+record of a start by another session still appears as a main session.
+
+The list belongs to the machine running the window. Opening a project
+through the relay leaves that list in place. The fold
 stands open by itself while one of those sessions runs on its machine or
 has work not pushed, or while its card shows the run of continuing it
 here. Once you open or close it, that project's fold stays as you left

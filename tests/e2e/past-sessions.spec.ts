@@ -36,6 +36,31 @@ async function withTwo(page: Page, settings: Record<string, unknown> = {}) {
   await expect(page.locator(AGENT)).toBeVisible();
 }
 
+test("a relay project keeps the host's finished starts in Earlier", async ({ page }) => {
+  const host = "chord://lab";
+  const project = host + PROJECT;
+  const ids = ["ordinary", "child", "before"];
+  await installFakeCore(page, {
+    open: [project],
+    transcripts: ids.map(id => ({ id, title: id, modified: Math.floor(Date.now() / 1000), size: 100 })),
+  });
+  await page.addInitScript(({ project, file, ids }) => {
+    localStorage.setItem(file, JSON.stringify({
+      mine: { [project]: ids },
+      desktop: { rows: { open: [] }, waiting: {}, starters: { child: "gone", fresh: "gone" } },
+      continuations: { fresh: { from: "before", back: null, took: "before" } },
+    }));
+  }, { project, file: SESSION_STORE_FILE + "@" + host, ids });
+  await page.goto("/");
+  const past = page.getByTestId("past-session");
+  await expect(past).toHaveCount(1);
+  await expect(past).toContainText("ordinary");
+  await page.getByTestId("earlier-fold").click();
+  const earlier = page.getByTestId("resume-row");
+  await expect(earlier.filter({ hasText: "child" })).toBeVisible();
+  await expect(earlier.filter({ hasText: "before" })).toBeVisible();
+});
+
 test("shows the received page when an added harness cannot finish listing", async ({ page }) => {
   await installFakeCore(page, {
     open: [PROJECT], agents: ["opencode"], policies: null,

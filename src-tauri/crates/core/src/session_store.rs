@@ -79,6 +79,28 @@ pub fn store_path(home: &Path) -> PathBuf {
     crate::home::dir(home).join(FILE)
 }
 
+/// The desktop keeps its starter list by conversation. Only a
+/// non-quarantined binding on this machine can identify an account row.
+pub fn desktop_starters(home: &Path) -> Option<BTreeMap<String, String>> {
+    let data = match read_file(&store_path(home)) {
+        Found::Whole(data) => data,
+        Found::Missing => return Some(BTreeMap::new()),
+        Found::Unreadable(_) => return None,
+    };
+    let mut starts = BTreeMap::new();
+    if let Some(desktop) = data.extra.get("desktop") {
+        for (id, value) in desktop.get("starters")?.as_object()? {
+            if data.quarantined.contains(id) {
+                continue;
+            }
+            if let (Some(binding), Some(owner)) = (data.tokens.get(id), value.as_str()) {
+                starts.insert(binding.token.clone(), owner.to_owned());
+            }
+        }
+    }
+    Some(starts)
+}
+
 fn default_version() -> u32 {
     VERSION
 }

@@ -8,7 +8,7 @@ import type { SessionKind } from "$lib/sessionKind.svelte";
 import { isProfileName } from "$lib/codexProfiles.svelte";
 import { isStoredHarness } from "$lib/harness.svelte";
 import { pendingMove, recordMove } from "$lib/sessionMoves.svelte";
-import { cameBackOver, carryOver, workOver } from "$lib/conductor.svelte";
+import { cameBackOver, carryOver, desktopStarters, workOver } from "$lib/conductor.svelte";
 import { handleOf, keptHandle, reattach } from "$lib/integrated.svelte";
 import { turnGoesOn } from "$lib/cutTurn.svelte";
 import { goOnAfterUpdate, stoppedForRestart } from "$lib/reconnect.svelte";
@@ -439,7 +439,7 @@ function write(open: Open[], active: string | null, { version, run }: Writer) {
     ...(version === null ? {} : { version }),
     ...(run === null ? {} : { run }),
   };
-  if (saveDesktop) return saveDesktop({ rows, waiting: waitingRecord(), models: modelRecords() });
+  if (saveDesktop) return saveDesktop({ rows, waiting: waitingRecord(), models: modelRecords(), starters: desktopStarters() });
   try {
     localStorage.setItem(KEY, JSON.stringify(rows));
   } catch {

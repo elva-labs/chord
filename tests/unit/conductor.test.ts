@@ -46,6 +46,7 @@ import {
   allowedProjects,
   treesMadeBy,
   conductor,
+  desktopStarters,
   handle,
   loadStarted,
   once,
@@ -92,6 +93,7 @@ import {
   failed,
   forProject,
   historyFor,
+  takeRemoteStarts,
   outsideFor,
   identified,
   isLive,
@@ -557,6 +559,69 @@ it("keeps finished starts in Earlier even when the project still claims their tr
   }));
   expect(historyFor(A).map((entry) => entry.id)).toEqual(["ordinary"]);
   expect(outsideFor(A).map((entry) => entry.id)).toEqual(["ended", "done", "closed"]);
+});
+
+it("shares put-away local starts without requiring the starter to be open or sharing outside paths", () => {
+  const entry = { project: A, worktree: null, agent: "claude-code", name: null, left: "done" } as const;
+  conductor.started["old-token"] = [
+    { ...entry, id: "child" },
+    { ...entry, id: "elsewhere", project: "chord://other/work" },
+  ];
+  conductor.started[outsideCaller(B)] = [{ ...entry, id: "outside" }];
+  expect(desktopStarters()).toEqual({ child: "old-token", outside: "" });
+});
+
+it("keeps a child's starter when the starter goes on from notes or resumes with a new token", async () => {
+  const { goOnAtFigure, resetGoingOn } = await import("$lib/goingOn.svelte");
+  resetGoingOn();
+  onTestFinished(() => {
+    resetGoingOn();
+    localStorage.removeItem("chord.wentOn");
+    localStorage.removeItem("chord.tookOver");
+  });
+  const lead = live(A, "pty-lead", "lead");
+  const token = lead.token;
+  conductor.started[token] = [
+    { id: "child", project: B, worktree: null, agent: "claude-code", name: null, left: "done" },
+  ];
+  goOnAtFigure(lead, "lead", { context: 200_000, idle: 0, goesOn: true, briefing: null });
+  started(lead.key, "pty-fresh", "fresh");
+  expect(lead.token).toBe(token);
+  expect(desktopStarters()).toEqual({ child: token });
+  const second = create(A, "fresh", "claude-code");
+  expect(second.token).not.toBe(token);
+  close(lead.key);
+  expect(desktopStarters()).toEqual({ child: token });
+});
+
+it("folds a host's started history by lineage and token without taking control of its sessions", async () => {
+  const { emptySessionStore } = await import("$lib/sessionStore");
+  const { takeStoredContinuations } = await import("$lib/goingOn.svelte");
+  const host = "chord://lab";
+  const project = host + A;
+  const ids = ["first", "same-token", "ambiguous", "ordinary"];
+  const data = {
+    ...emptySessionStore(), mine: { [project]: ids },
+    tokens: Object.fromEntries(["fresh", "same-token", "ambiguous"].map(id => [id, { project, token: "kid" }])),
+    quarantined: ["ambiguous"],
+    continuations: { fresh: { from: "first", back: null, took: "first" } },
+    desktop: { rows: {}, waiting: {}, starters: { fresh: "gone" } },
+  };
+  takeStoredContinuations(host, data);
+  onTestFinished(() => takeStoredContinuations(host, emptySessionStore()));
+  for (const path of [project, A]) {
+    sessions.mine[path] = ids;
+    sessions.history[path] = ids.map(id => ({
+      id, title: id, agent: "claude-code", account: null, modified: Date.now() / 1000, size: 100,
+    }));
+  }
+  takeRemoteStarts(host, data);
+  expect(historyFor(project).map(row => row.id)).toEqual(["ambiguous", "ordinary"]);
+  expect(outsideFor(project).map(row => row.id)).toEqual(["first", "same-token"]);
+  expect(historyFor(A).map(row => row.id)).toEqual(ids);
+  expect(conductor.started).toEqual({});
+  takeRemoteStarts(host, emptySessionStore());
+  expect(historyFor(project).map(row => row.id)).toEqual(ids);
 });
 
 describe("the projects tool", () => {

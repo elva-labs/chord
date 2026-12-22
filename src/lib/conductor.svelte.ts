@@ -5194,6 +5194,17 @@ export function startedFor(key: string | null): string | null {
 // for the user over it unless it needs a permission.
 onDirected((session) => startedFor(session.key) !== null);
 
+/** The local desktop's starts, including those put away. A folder
+    identifies an outside caller only in this window. */
+export function desktopStarters(): Record<string, string> {
+  const starts = new Map<string, string>();
+  for (const [id, { entry, owner }] of owners) {
+    if (hostOf(entry.project) === null)
+      starts.set(id, byFolder(owner) || outsideFolder(owner) !== null ? "" : owner);
+  }
+  return Object.fromEntries(starts);
+}
+
 /** A fresh run may have left no transcript. Its earlier conversations
     stay in Earlier, but resuming one by hand gives it a row of its own. */
 const historyOwners = $derived.by(() => {

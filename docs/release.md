@@ -125,6 +125,14 @@ reading it and writes it as absent. A list or a table in such a file is read one
 entry at a time, so an entry of a later shape costs that entry and not the
 file. A test holds the settings file as the last releases wrote it, with
 content made up for it, and a change to the shape of a file adds one.
+
+The desktop snapshot can include starters by conversation id. Older
+versions ignore these and can replace the snapshot without them. The
+desktop rebuilds the list from its own records. The local sync mirror
+keeps the result of each starter check as an extra field that older
+versions preserve. A recovered starter uses the account record's
+existing starter field.
+
 The session store's optional continuation table keeps ancestry and reversible
 replacements independently of row and token versions. Empty entries record
 intentional removals. Each entry is read separately; an entry of an unknown

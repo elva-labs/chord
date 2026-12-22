@@ -4090,7 +4090,7 @@ export interface SessionContinuation {
 }
 
 export interface SessionStoreData {
-  desktop?: { rows: unknown; waiting: unknown; models?: unknown };
+  desktop?: { rows: unknown; waiting: unknown; models?: unknown; starters?: Record<string, string> };
   continuations?: Record<string, SessionContinuation>;
   sessionLogins?: Record<string, SessionLogin>;
   version?: number;

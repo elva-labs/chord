@@ -90,6 +90,7 @@ import {
   identified as wentOnAs,
   lineage,
   lineageOf,
+  wholeLineageOf,
   spoke,
   hiddenConversations,
   leftBy,
@@ -520,6 +521,7 @@ function persistSessionStoreChange(project: string, change: SessionStoreChange) 
 
 configureSessionStore({
   current: snapshotSessionStore,
+  starts: takeRemoteStarts,
   hostOfId(id) {
     const project = projectOfConversation(id);
     return project === null ? null : hostOf(project);
@@ -1769,6 +1771,38 @@ export function everyPast(project: string): HistoryEntry[] {
   return closed(project);
 }
 
+/** A host's starter list only classifies history. It gives the viewing
+    window no control over the sessions on that list. */
+const remoteStarts = new SvelteMap<string, Set<string>>();
+
+export function takeRemoteStarts(host: string, data: SessionStoreData) {
+  const starts = new Set<string>();
+  const tokens = new Set<string>();
+  const ambiguous = new Set(data.quarantined);
+  for (const [id, starter] of Object.entries(data.desktop?.starters ?? {})) {
+    if (typeof starter !== "string") continue;
+    starts.add(id);
+    const token = data.tokens[id]?.token;
+    if (token && !ambiguous.has(id)) tokens.add(token);
+  }
+  for (const [id, kept] of Object.entries(data.tokens))
+    if (!ambiguous.has(id) && tokens.has(kept.token)) starts.add(id);
+  const previous = remoteStarts.get(host);
+  if (previous?.size === starts.size && [...starts].every(id => previous.has(id))) return;
+  remoteStarts.set(host, starts);
+}
+
+const remoteHistory = $derived.by(() => {
+  const history = new Map<string, Set<string>>();
+  for (const [host, starts] of remoteStarts) {
+    const ids = new Set<string>();
+    for (const child of starts)
+      for (const id of wholeLineageOf(child, host + "/")) ids.add(id);
+    history.set(host, ids);
+  }
+  return history;
+});
+
 let startedHistory = (_project: string, _id: string) => false;
 
 /** Who says whether a past conversation belongs to a session another
@@ -1781,7 +1815,9 @@ export function onStartedHistory(check: typeof startedHistory) {
     started, including earlier conversations it went on from and starts
     whose end went unrecorded at a restart. */
 function listed(project: string, transcript: HistoryEntry): boolean {
-  return isMine(project, transcript.id) && !aged(transcript) && !startedHistory(project, transcript.id);
+  const host = hostOf(project);
+  return isMine(project, transcript.id) && !aged(transcript) && !startedHistory(project, transcript.id)
+    && (host === null || !remoteHistory.get(host)?.has(transcript.id));
 }
 
 /** Past sessions this app ran lately, ready to resume. */
@@ -5159,6 +5195,7 @@ export function reset() {
   ordinals = {};
   dirtyMirror.clear();
   mirrorFlushScheduled = false;
+  remoteStarts.clear();
   resetSessionStore();
   resetExits();
 }

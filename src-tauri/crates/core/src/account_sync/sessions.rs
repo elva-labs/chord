@@ -516,7 +516,15 @@ impl Engine {
             fields.insert("last_turn".into(), opt_u64(session.last_turn));
             fields.insert("home".into(), home.clone());
             fields.insert("work".into(), opt_str(&session.work));
-            fields.insert("starter".into(), opt_str(&session.starter));
+            // Losing the window's link does not detach a child. Only a
+            // claim clears the field, and a moved session stays detached.
+            let moved = locked
+                .state
+                .mirror(kinds::SESSION.kind, &id)
+                .is_some_and(|m| m.body.fields.contains_key("moved"));
+            if let Some(starter) = session.starter.as_ref().filter(|_| !moved) {
+                fields.insert("starter".into(), Value::String(starter.clone()));
+            }
             let state_now = if session.running { "running" } else { "idle" };
             let held_state = locked
                 .state
@@ -602,11 +610,127 @@ impl Engine {
         Ok(stamped)
     }
 
+    /// Check a bounded batch even when the window has no rows. A miss is
+    /// remembered in the local mirror only, never sent as a null starter.
+    /// A positive check keeps the exact stamp so an incoming deletion or
+    /// claim can cancel this write without dropping a later window edit.
+    pub(super) fn repair_starters(&self, now: u64) -> Result<bool, Error> {
+        const BATCH: usize = 32;
+        let kind = &kinds::SESSION;
+        let state = self.folder.peek()?;
+        if !switched_on(&state, kind.part) || held_newer(&state, kind.kind) {
+            return Ok(false);
+        }
+        let Some(records) = state.records.get(kind.kind) else {
+            return Ok(false);
+        };
+        let unchecked = |mirror: &super::state::Mirror| {
+            !mirror.gone
+                && !mirror.deleting
+                && !mirror.too_large
+                && mirror
+                    .body
+                    .fields
+                    .get("starter")
+                    .is_none_or(|entry| entry.value.is_null())
+                && !mirror.body.unread.contains_key("starter")
+                && !mirror.body.fields.contains_key("moved")
+                && !mirror.body.unread.contains_key("moved")
+                && mirror.rest.get("starterChecked").is_none_or(|v| v == false)
+        };
+        if !records.values().any(unchecked) {
+            return Ok(false);
+        }
+        let (device, ids) = self.device_and_ids()?;
+        let home = device.to_string();
+        let eligible = |state: &State, id: &str| {
+            let mirror = state.mirror(kind.kind, id)?;
+            let original = mirror.body.fields.get("home")?;
+            if !unchecked(mirror) || original.value != home || original.device != device {
+                return None;
+            }
+            // A window can lose a known link and write null later. A
+            // claim also writes moved and changes home in the same write.
+            if let Some(clear) = mirror.body.fields.get("starter") {
+                if clear.device != device || clear.stamp <= original.stamp {
+                    return None;
+                }
+            }
+            let item = items::winning(kind, id, &mirror.body, &ids)?;
+            let (session, _) = session_of(&item, id, &ids)?;
+            project_syncs(state, &ids, &session.project).then_some(session.token)
+        };
+        // The window can still be restoring its starts. A false marker
+        // means only the log has been checked. Neither read holds the lock.
+        let mut candidates = records
+            .iter()
+            .filter_map(|(id, mirror)| {
+                let token = eligible(&state, id)?;
+                Some((
+                    id.clone(),
+                    token,
+                    mirror.rest.contains_key("starterChecked"),
+                ))
+            })
+            .peekable();
+        if candidates.peek().is_none() {
+            return Ok(false);
+        }
+        let desktop = crate::session_store::desktop_starters(&self.home);
+        let mut candidates = candidates.filter(|(_, _, logged)| !logged || desktop.is_some());
+        let batch: Vec<_> = candidates.by_ref().take(BATCH).collect();
+        let more = candidates.next().is_some();
+        let mut checked = Vec::new();
+        for (id, token, logged) in batch {
+            let owner = if logged {
+                None
+            } else {
+                let Ok(owner) = crate::usage::starter(&self.home, &token) else {
+                    continue;
+                };
+                owner
+            };
+            let owner = owner.or_else(|| desktop.as_ref()?.get(&token).cloned());
+            checked.push((id, token, owner));
+        }
+        if checked.is_empty() {
+            return Ok(false);
+        }
+        let mut locked = self.folder.lock()?;
+        if !switched_on(&locked.state, kind.part) || held_newer(&locked.state, kind.kind) {
+            return Ok(false);
+        }
+        let mut changed = false;
+        for (id, token, starter) in checked {
+            if eligible(&locked.state, &id).as_ref() != Some(&token) {
+                continue;
+            }
+            let marker =
+                if let Some(owner) = starter.filter(|s| is_valid_record_id(s) && *s != token) {
+                    let mut fields = Map::new();
+                    fields.insert("starter".into(), Value::String(owner));
+                    stamp(&mut locked.state, kind, &id, fields, device, now);
+                    let mirror = locked.state.mirror_mut(kind.kind, &id);
+                    Value::String(mirror.body.fields["starter"].stamp.to_string())
+                } else {
+                    Value::Bool(desktop.is_some())
+                };
+            locked
+                .state
+                .mirror_mut(kind.kind, &id)
+                .rest
+                .insert("starterChecked".into(), marker);
+            changed = true;
+        }
+        if changed {
+            locked.save()?;
+        }
+        Ok(more && changed)
+    }
+
     /// The sessions of the user's other machines in projects whose
-    /// `project` record has `sync` on, newest turn first. A session another
-    /// session started is left out while its starter is among them from
-    /// the same machine and in the same project: the starter's row stands
-    /// for the sessions it started.
+    /// `project` record has `sync` on, newest turn first. Only the
+    /// session's own starter field determines whether it is a main row.
     pub fn elsewhere(&self) -> Result<Vec<Elsewhere>, Error> {
         let device = self.this_device()?;
         let ids = self.ids()?;
@@ -623,7 +747,10 @@ impl Engine {
             .filter_map(|(id, mirror)| {
                 let item = items::winning(&kinds::SESSION, id, &mirror.body, &ids)?;
                 let (one, work) = session_of(&item, id, &ids)?;
-                if one.home == device || !project_syncs(&state, &ids, &one.project) {
+                if one.starter.is_some()
+                    || one.home == device
+                    || !project_syncs(&state, &ids, &one.project)
+                {
                     return None;
                 }
                 let mut one = one.with_records(work.as_deref(), &state, &ids);
@@ -631,17 +758,6 @@ impl Engine {
                 Some(one)
             })
             .collect();
-        let starters: Vec<(String, Id, String)> = found
-            .iter()
-            .map(|one| (one.token.clone(), one.home, one.project.clone()))
-            .collect();
-        found.retain(|one| {
-            one.starter.as_ref().is_none_or(|starter| {
-                !starters.iter().any(|(token, home, project)| {
-                    token == starter && *home == one.home && *project == one.project
-                })
-            })
-        });
         found.sort_by(|a, b| {
             let at = |one: &Elsewhere| one.last_turn.or(one.started).unwrap_or(0);
             at(b).cmp(&at(a)).then_with(|| a.token.cmp(&b.token))
