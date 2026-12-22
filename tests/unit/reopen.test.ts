@@ -183,6 +183,31 @@ describe("settling the start", () => {
 });
 
 describe("keeping the record", () => {
+  it("recovers a manual reopen only for a legacy earlier row without a starter", async () => {
+    const { heldRowOf } = await import("$lib/sessionsHeld.svelte");
+    const { emptySessionStore } = await import("$lib/sessionStore");
+    const ids = ["manual", "explicit", "child"];
+    takeStoredContinuations(null, {
+      ...emptySessionStore(),
+      continuations: Object.fromEntries(ids.map(id => [id + "-fresh", { from: id, back: null, took: id }])),
+    });
+    conductor.started.lead = [{ id: "child", project: A, worktree: null, agent: "claude-code", name: null }];
+    localStorage.setItem(KEY, JSON.stringify({ open: [...ids, "main"].map(id => ({
+      project: A, id, agent: "claude-code", startIn: null, model: null,
+      ...(id === "explicit" ? { detached: false } : {}),
+    })) }));
+    stop = reopen();
+    flushSync();
+    takeStoredContinuations(null, emptySessionStore());
+    const held = (id: string) => heldRowOf(forProject(A).find(row => row.id === id)!);
+    expect(held("manual")).toMatchObject({ detached: true, starter: null });
+    expect(held("child").starter).toBe("lead");
+    expect(held("main").detached).not.toBe(true);
+    expect(held("explicit").detached).not.toBe(true);
+    expect(record().open).toContainEqual(expect.objectContaining({ id: "explicit", detached: false }));
+    expect(record().open).toContainEqual(expect.objectContaining({ id: "manual", detached: true }));
+  });
+
   it("keeps a detached earlier row across restarts even with its successor in history", async () => {
     const { heldRowOf } = await import("$lib/sessionsHeld.svelte");
     const { going } = await import("$lib/goingOn.svelte");

@@ -1,6 +1,6 @@
 import { desktopWriter, installedWindow, type Snapshot } from "$lib/desktopSnapshot";
 import { modelRecords, restoreModels } from "$lib/sessionModels";
-import { hiddenConversations } from "$lib/goingOn.svelte";
+import { hiddenConversations, wentOnFromConversation } from "$lib/goingOn.svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { core, type HarnessId, type SessionFork } from "$lib/core";
 import { keepFork, startedForks, storedForks } from "$lib/forkStore.svelte";
@@ -8,7 +8,7 @@ import type { SessionKind } from "$lib/sessionKind.svelte";
 import { isProfileName } from "$lib/codexProfiles.svelte";
 import { isStoredHarness } from "$lib/harness.svelte";
 import { pendingMove, recordMove } from "$lib/sessionMoves.svelte";
-import { cameBackOver, carryOver, desktopStarters, workOver } from "$lib/conductor.svelte";
+import { cameBackOver, carryOver, desktopStarters, startedFor, workOver } from "$lib/conductor.svelte";
 import { handleOf, keptHandle, reattach } from "$lib/integrated.svelte";
 import { turnGoesOn } from "$lib/cutTurn.svelte";
 import { goOnAfterUpdate, stoppedForRestart } from "$lib/reconnect.svelte";
@@ -696,7 +696,18 @@ export function reopen(
       running,
       entry.own === true,
     );
-    row.detached = entry.detached === true;
+    // An older window can leave an independently opened earlier
+    // conversation on record without saying how it was opened.
+    if (typeof entry.detached === "boolean") {
+      row.detached = entry.detached;
+    } else if (
+      entry.detached === undefined &&
+      entry.id !== null &&
+      startedFor(row.key) === null &&
+      wentOnFromConversation(entry.project, entry.id)
+    ) {
+      row.detached = true;
+    }
     row.madeTree = entry.made === true;
     row.runsOn = entry.runsOn ?? null;
     row.activeAt = entry.active ?? null;
@@ -814,7 +825,7 @@ export function reopen(
             ...(session.profile !== null ? { profile: session.profile } : {}),
             ...(session.accountNamed ? { named: true } : {}),
             kind: session.kind,
-            ...(session.detached ? { detached: true, token: session.token } : {}),
+            ...(session.detached === undefined ? {} : { detached: session.detached, token: session.token }),
             ...(session.ownWay ? { own: true } : {}),
             ...(session.madeTree ? { made: true } : {}),
             ...(workOver(session) ? { over: true } : {}),
