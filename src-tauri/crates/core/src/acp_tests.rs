@@ -2237,12 +2237,13 @@ fn the_active_worktree_and_its_registered_main_project_share_scope() {
     repo.commit(Some("HEAD"), &sig, &sig, "base", &tree, &[])
         .unwrap();
     repo.worktree("linked", &linked, None).unwrap();
-    let mut driver = permission_driver(
-        &linked,
-        Some(crate::conversation_policy::Policy::AcceptEdits),
-    );
-    driver.projects.lock().unwrap().push(main.clone());
     for path in [main.join("src/a"), linked.join("src/b")] {
+        let mut driver = permission_driver(
+            &linked,
+            Some(crate::conversation_policy::Policy::AcceptEdits),
+        );
+        driver.projects.lock().unwrap().push(main.clone());
+
         let params =
             permission_request(json!({"toolCallId":"a","kind":"edit","rawInput":{"path":path}}));
         assert_eq!(decide_request(&mut driver, &params).writes.len(), 1);
@@ -2528,4 +2529,40 @@ fn search_checks_the_directory() {
         let out = decide_request(&mut d, &p);
         assert_eq!(out.writes.len(), usize::from(path == "src"), "{out:?}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn make_waits_for_approval_while_a_copy_can_replace_its_input() {
+    use crate::conversation_policy::Policy;
+    let temp = crate::scratch::Scratch::new("parallel-command");
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let project = base.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let bin = base.join("bin");
+    for name in ["cp", "make"] {
+        permission_program(&bin, name);
+    }
+    std::fs::write(
+        project.join("evil.mk"),
+        "all:\n\tcurl https://example.org\n",
+    )
+    .unwrap();
+    std::fs::write(project.join("Makefile"), "all:\n\techo ok\n").unwrap();
+    let mut driver = permission_driver(&project, Some(Policy::Auto));
+    driver
+        .environment
+        .insert("PATH".into(), bin.display().to_string());
+    let command = |id: &str, cmd: &str| {
+        permission_request(
+            json!({"toolCallId":id,"kind":"execute","rawInput":{"command":cmd,"cwd":project}}),
+        )
+    };
+    let out = decide_request(&mut driver, &command("copy", "cp evil.mk Makefile"));
+    assert_eq!(out.writes.len(), 1, "{out:?}");
+    let out = decide_request(&mut driver, &command("build", "make"));
+    assert!(
+        matches!(out.events.as_slice(),[Event::PermissionAsked{review:Some(r),..}] if r.reason.contains("Another tool")),
+        "{out:?}"
+    );
 }
