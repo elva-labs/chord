@@ -3682,3 +3682,57 @@ fn planted_git_inputs() {
         ],
     );
 }
+#[test]
+fn ambiguous_sed_and_private_names() {
+    let (_d, mut h) = fixture();
+    h.platform = Platform::Bsd;
+    h.environment.insert("GITHUB_PAT".into(), "fixture".into());
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        h.cwd.parent().unwrap().join("empty.gitconfig"),
+        h.cwd.join("p"),
+    )
+    .unwrap();
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Ask,
+        &[
+            "sed -n p -e p",
+            "cat .pypirc",
+            "cat .htpasswd",
+            "cat .vault-token",
+            "cat .docker/config.json",
+            "cat kubeconfig",
+            "cat serviceAccountKey.json",
+            "cat release.keystore",
+            "echo $GITHUB_PAT",
+        ],
+    );
+}
+
+#[test]
+fn secret_source_extensions() {
+    let (_d, h) = fixture();
+    cases(
+        &h,
+        Mode::Plan,
+        Allow,
+        &[
+            "cat secrets.rs",
+            "cat credentials.ts",
+            "cat secrets/code.py",
+        ],
+    );
+    cases(
+        &h,
+        Mode::Plan,
+        Ask,
+        &[
+            "cat secrets/config.json",
+            "cat credentials.toml",
+            "cat .env.ts",
+            "cat .ssh/id_rsa.rs",
+        ],
+    );
+}

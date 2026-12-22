@@ -388,7 +388,7 @@ impl Scan<'_> {
                 remaining = remaining.saturating_sub(1);
                 if remaining == 0
                     || entry.name().is_err()
-                    || entry.name().is_ok_and(|n| protected_name(n.as_ref()))
+                    || entry.name().is_ok_and(|n| protected_path(Path::new(n)))
                 {
                     sensitive = true;
                     git2::TreeWalkResult::Abort
@@ -1098,7 +1098,7 @@ impl Scan<'_> {
             for entry in index.iter() {
                 if patch
                     && std::str::from_utf8(&entry.path)
-                        .map_or(true, |name| Path::new(name).iter().any(protected_name))
+                        .map_or(true, |name| protected_path(Path::new(name)))
                 {
                     self.effect(Secret);
                 }

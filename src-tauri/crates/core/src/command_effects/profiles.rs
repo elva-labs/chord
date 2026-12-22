@@ -723,6 +723,7 @@ impl Scan<'_> {
         let mut backup = None;
         let mut files = vec![];
         let mut scripts = vec![];
+        let mut implicit = false;
         let mut it = args.iter();
         let mut options = true;
         while let Some(a) = it.next() {
@@ -738,6 +739,9 @@ impl Scan<'_> {
                     self.opaque("missing suffix")
                 }
             } else if options && a == "-e" {
+                if implicit {
+                    self.opaque("mixed implicit and explicit sed programs");
+                }
                 if let Some(x) = it.next() {
                     scripts.push(x)
                 } else {
@@ -748,6 +752,7 @@ impl Scan<'_> {
                     self.unknown(a)
                 }
             } else if scripts.is_empty() {
+                implicit = true;
                 scripts.push(a)
             } else {
                 files.push(a);

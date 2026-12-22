@@ -181,25 +181,73 @@ fn mac_names_equal(x: &str, y: &str) -> bool {
     }
 }
 
-fn protected_name(component: &std::ffi::OsStr) -> bool {
+fn protected_path(path: &Path) -> bool {
+    let source = path
+        .extension()
+        .and_then(|v| v.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "rs" | "ts"
+                    | "tsx"
+                    | "js"
+                    | "jsx"
+                    | "mjs"
+                    | "cjs"
+                    | "svelte"
+                    | "vue"
+                    | "py"
+                    | "go"
+                    | "md"
+                    | "java"
+                    | "kt"
+                    | "swift"
+                    | "rb"
+                    | "c"
+                    | "h"
+                    | "cpp"
+                    | "hpp"
+                    | "cs"
+                    | "css"
+                    | "html"
+                    | "sh"
+            )
+        });
+    path.iter()
+        .any(|component| protected_name(component, source))
+}
+fn protected_name(component: &std::ffi::OsStr, source: bool) -> bool {
     let n = component.to_string_lossy().to_uppercase().to_lowercase();
     n.starts_with(".env")
         || n.ends_with(".env")
         || n.contains(".env.")
-        || n.contains("credential")
+        || !source && n.contains("credential")
         || n.starts_with("id_")
         || n.starts_with("service-account") && n.ends_with(".json")
-        || ["secret", "secrets"].iter().any(|stem| {
-            n.strip_prefix(stem)
-                .is_some_and(|tail| tail.is_empty() || tail.starts_with(['.', '-', '_']))
-        })
+        || !source
+            && ["secret", "secrets"].iter().any(|stem| {
+                n.strip_prefix(stem)
+                    .is_some_and(|tail| tail.is_empty() || tail.starts_with(['.', '-', '_']))
+            })
         || matches!(
             n.as_str(),
-            ".ssh" | ".aws" | ".npmrc" | ".netrc" | ".pgpass" | ".kube"
+            ".pypirc"
+                | ".htpasswd"
+                | ".vault-token"
+                | ".docker"
+                | "kubeconfig"
+                | "serviceaccountkey.json"
+                | ".ssh"
+                | ".aws"
+                | ".npmrc"
+                | ".netrc"
+                | ".pgpass"
+                | ".kube"
         )
         || [
             ".pem",
             ".key",
+            ".keystore",
             ".p12",
             ".pfx",
             ".jks",
@@ -657,11 +705,12 @@ impl Scan<'_> {
             self.effect(Security);
         }
         for x in [&full, &p] {
+            if k != List && protected_path(x) {
+                self.effect(Secret);
+            }
             for c in x.iter() {
                 let n = c.to_string_lossy().to_uppercase().to_lowercase();
-                if k != List && protected_name(c) {
-                    self.effect(Secret);
-                }
+
                 if !matches!(k, List | Read)
                     && matches!(
                         n.as_str(),
