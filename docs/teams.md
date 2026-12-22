@@ -787,9 +787,16 @@ and the lead kept an approval, that it did and why. A gate that waits for
 the user is named on the line, with Another round and Waive beside it. The
 step is read from the plan, the gates, what changed in the run's folders
 and which of its sessions are at work, so it goes back to Build while the
-builder fixes what a review found. Closed, the line is one line high: a
-sentence it has no room for is cut, and shown whole on hover and in the
-opened flow.
+builder fixes what a review found.
+
+The closed strip stays one row high. As space narrows, finished steps
+shrink to checks, then only the current step remains. A finished run
+keeps all its checks. The buttons stay in view. The words between the
+steps and the buttons end in an ellipsis where they no longer fit.
+Pull request and issue links show the repository and number, such as
+`chord #991`. Other addresses show the host and a short path. Hover over
+the words or open the strip to read the full text and addresses. Screen
+readers get the full text and step names at every width.
 
 The line opens to the team's flow, top to bottom: who plans, with the plan
 to open, each approval with how it stands, who builds and on which model,
@@ -820,10 +827,13 @@ in the window offers End run, which asks first and then ends the run by
 its lead, and says so when the run cannot be ended. The line is read again
 when the run moves, once for a burst of moves, after a waiver, an allowed
 round or End run, when the session comes into sight and when a turn ends.
+A read that takes more than 0.8 seconds shows a ring beside the arrow.
+The ring stays still with reduced motion.
 A running lead that has been spoken to and whose chip names a team, read
 to be in no run, says on the line that nothing is held. Where the window
 read it in its run, the line says the run has ended and holds again from
-the session's next start. Where the run cannot be read, the line keeps
+the session's next start. Hover over this message or open it with Enter
+or Space to read it in full. Where the run cannot be read, the line keeps
 what it last read of it. With nothing read, a lead spoken to whose chip
 names a team, or a session the window read in a run, says on the line that
 the team's run can't be read. The line opens to what that holds and to the

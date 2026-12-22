@@ -35,7 +35,7 @@ function changed(run: RunState) {
 }
 
 /** Why a folder of the run's work cannot be read, where one cannot. */
-function unread(run: RunState): string | null {
+export function unreadWork(run: RunState): string | null {
   for (const place of run.places) {
     if (place.merged) continue;
     if ("error" in place.change) return place.change.error;
@@ -49,7 +49,7 @@ export function stepOf(run: RunState, working: Working): Step {
   const change = gatesOn(run, "change");
   const places = changed(run);
   const open = run.gates.some(holds);
-  if (places.length > 0 && places.every((place) => place.merged) && !open && unread(run) === null) return "done";
+  if (places.length > 0 && places.every((place) => place.merged) && !open && unreadWork(run) === null) return "done";
 
   const build = builder(run);
   const joined = build !== null && (run.members ?? []).some((member) => member.agent === build);
@@ -86,7 +86,7 @@ export function approvals(run: RunState, when: "plan" | "change"): { passed: num
 }
 
 const times = (count: number) => (count === 1 ? "once" : count === 2 ? "twice" : `${count} times`);
-const sentence = (text: string) => text.charAt(0).toLocaleUpperCase() + text.slice(1);
+const sentence = (text: string) => /^https?:\/\//i.test(text) ? text : text.charAt(0).toLocaleUpperCase() + text.slice(1);
 
 /** A number as a place in a series: 1st, 2nd, 3rd, 4th, 11th, 21st. */
 export function ordinal(n: number): string {
@@ -133,7 +133,7 @@ export const roundLine = (gate: RunGateState) => `I allowed ${gate.gate.who} ano
 export function saying(run: RunState, step: Step | null, working: Working): { who: string; what: string } {
   const limit = waitingOnYou(run);
   if (limit !== null) return { who: limit.gate.who, what: `asked for changes ${times(limit.asks)}` };
-  const broken = unread(run);
+  const broken = unreadWork(run);
   if (broken !== null) return { who: "", what: sentence(broken) };
   if (step === null) {
     const held = run.gates.find(holds);
@@ -206,4 +206,22 @@ export function memberWords(run: RunState, step: Step, token: string, busy: bool
   if (agent === builder(run)) return past("build", step) ? "builds next" : past(step, "build") ? "built" : null;
   if (agent === planner(run) && run.plan !== null) return "wrote the plan";
   return null;
+}
+
+/** Compact addresses for the closed strip. Keep the original text for speech and details. */
+export function shortLinks(text: string): string {
+  return text.replace(/https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]}]/gi, address => {
+    let url: URL;
+    try {
+      url = new URL(address);
+    } catch {
+      return address;
+    }
+    const issue = url.pathname.match(/^\/[^/]+\/([^/]+)\/(?:pull|issues)\/(\d+)(?:\/|$)/);
+    if (issue) return `${issue[1]} #${issue[2]}`;
+    const first = url.pathname.split("/")[1];
+    const path = first ? "/" + first.slice(0, 16) : "";
+    const cut = url.pathname.length > Math.max(1, path.length) || url.search || url.hash;
+    return url.host + path + (cut ? (url.pathname.startsWith(path + "/") ? "/…" : "…") : "");
+  });
 }

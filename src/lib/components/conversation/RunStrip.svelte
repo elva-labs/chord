@@ -20,6 +20,8 @@
     roundLine,
     roundOf,
     saying,
+    shortLinks,
+    unreadWork,
     waitingOnYou,
     type Step,
   } from "$lib/runSteps";
@@ -190,6 +192,7 @@
   });
   /** Whether why the run cannot be read is shown. */
   let whyOpen = $state(false);
+  let endedOpen = $state(false);
   let shown = $derived(run?.gates.find((gate) => gate.gate.id === record) ?? null);
 
   const WORDS: Record<GateStanding, string> = {
@@ -290,12 +293,17 @@
     done: "Done",
   };
 
+  let fullLine = $derived(said === null ? "" : step === "done" && run?.handedOver
+    ? `${said.what}: ${run.handedOver.line}`
+    : `${said.who} ${said.what}`.trim());
+
   /** The closed line as it is read out: where the run is, then what is said. */
   let spoken = $derived.by(() => {
     if (run === null || said === null) return "";
     const at = step === "planGates" ? approvals(run, "plan") : step === "changeGates" ? approvals(run, "change") : null;
     const stage = step === null ? "" : `${STAGE[step]}${at === null ? "" : `, ${at.passed} of ${at.of}`}`;
-    return [stage, `${said.who} ${said.what}`.trim()].filter((part) => part !== "").join(". ");
+    const steps = runStops.map(stop => stop.kind === "step" ? stop.name : `${stop.count} ${stop.when} approval${stop.count === 1 ? "" : "s"}`);
+    return [stage, fullLine, steps.join(", ")].filter((part) => part !== "").join(". ");
   });
 
   function standing(gate: RunGateState): string {
@@ -648,8 +656,11 @@
     </span>
     {#if gate.gate.added}<span class="gsub">Added by the lead</span>{/if}
     {#if gate.kept !== null}<span class="gsub wraps" data-testid="gate-kept">{keptBy(gate)}: {gate.kept.reason}</span>{/if}
-    {#if reviewLine(gateAttempts(run, gate)) !== null}<span class="gsub" data-testid="gate-fallback-line">{reviewLine(gateAttempts(run, gate))}</span>{/if}
-    {#if holds(gate) && gate.atLimit}<span class="gsub" data-testid="gate-limit">{forYou(gate.reason)}</span>
+    {#if reviewLine(gateAttempts(run, gate)) !== null}<span class="gsub wraps" data-testid="gate-fallback-line">{reviewLine(gateAttempts(run, gate))}</span>{/if}
+    {#if holds(gate) && !gate.atLimit && gate.reason}
+      <span class="gsub wraps">{forYou(gate.reason)}</span>
+    {/if}
+    {#if holds(gate) && gate.atLimit}<span class="gsub wraps" data-testid="gate-limit">{forYou(gate.reason)}</span>
     {:else if allowedSaid(gate) !== null}<span class="gsub" data-testid="gate-allowed">{allowedSaid(gate)}</span>
     {:else if roundOf(gate) !== null}<span class="gsub" data-testid="gate-round">{roundOf(gate)}</span>
     {:else if earlier(gate)}<span class="gsub" data-testid="gate-earlier">Waived by you for an earlier {gate.gate.when === "plan" ? "plan" : "change"}</span>{/if}
@@ -681,7 +692,7 @@
         aria-expanded={previewOpen}
         aria-label="{picked.name}'s flow: {summed}"
         onclick={() => (previewOpen = !previewOpen)}
-        title={previewOpen ? "Hide the team's flow" : "Show the team's flow"}
+        title={summed}
         data-testid="team-track-toggle"
       >
         <span class="room" bind:this={room}>
@@ -718,7 +729,7 @@
         aria-expanded={open}
         aria-label={spoken}
         onclick={() => (open = !open)}
-        title={open ? "Hide the steps" : "Show the steps"}
+        title={fullLine || spoken}
         data-testid="gate-line-toggle"
       >
         <span class="trk" data-testid="run-track">
@@ -726,19 +737,18 @@
             {#if index > 0}<i class="ln" aria-hidden="true"></i>{/if}
             {#if stop.kind === "step"}
               {@const state = stepState(stop.name)}
-              <span class="s {state}" class:last={index === runStops.length - 1} data-state={state}>{#if state === "done"}<Icon name="check" size={11} />{/if}{stop.name}</span>
+              <span class="s {state}" data-state={state}>{#if state === "done"}<Icon name="check" size={11} />{/if}<span>{stop.name}</span></span>
             {:else}
               {@const at = track(stop.when)}
               {#if at !== null}
                 <span class="s g {at.state}" data-state={at.state} data-testid="run-approvals-{stop.when}"
-                  ><Icon name={at.state === "done" ? "check" : "shield"} size={at.state === "done" ? 11 : 12} />{at.text}</span
+                  ><Icon name={at.state === "done" ? "check" : "shield"} size={at.state === "done" ? 11 : 12} /><span>{at.text}</span></span
                 >
               {/if}
             {/if}
           {/each}
         </span>
-        <span class="now" title={step === "done" && run.handedOver ? `${said.what}: ${run.handedOver.line}` : `${said.who} ${said.what}`.trim()} data-testid="gate-line-why">{#if said.who !== ""}<b>{said.who}</b>{" "}{/if}{said.what}</span>
-        {#if rereading.of[sessionKey]}<span class="reread" data-testid="run-rereading">Reading the run…</span>{/if}
+        <span class="now" title={fullLine} data-testid="gate-line-why">{#if said.who !== ""}<b>{said.who}</b>{" "}{/if}{shortLinks(said.what)}</span>
       </button>
       {#if limit !== null && !open}
         <button type="button" class="wv shown" disabled={allowing !== null} onclick={() => void anotherRound(limit!, true)} data-testid="run-another-round">{allowing === limit!.gate.id ? "Allowing…" : "Another round"}</button>
@@ -754,6 +764,11 @@
           data-testid="gate-line-end">End run</button
         >
       {/if}
+      <span class="slot">
+        {#if rereading.of[sessionKey]}
+          <span class="reread" role="status" aria-label="Reading the run…" data-testid="run-rereading"></span>
+        {/if}
+      </span>
       <button type="button" class="tg" tabindex="-1" aria-hidden="true" onclick={() => (open = !open)}>
         <Icon name={open ? "down" : "upc"} size={12} />
       </button>
@@ -781,6 +796,9 @@
       </div>
     {/if}
     {#if open}
+      {#if said.who || unreadWork(run)}
+        <div class="detail">{fullLine}</div>
+      {/if}
       <ol class="flow" aria-label="The run's steps" data-testid="gate-rows">
         <li class="fr" class:todo={step !== null && mark("plan") === "todo"} aria-current={mark("plan") === "live" ? "step" : undefined} data-testid="run-step-plan">
           {@render node(mark("plan"))}
@@ -819,7 +837,7 @@
         class="toggle lone"
         aria-expanded={whyOpen}
         onclick={() => (whyOpen = !whyOpen)}
-        title={whyOpen ? "Hide why" : "Show why"}
+        title="The team's run can't be read"
         data-testid="gate-line-unread-toggle"
       >
         <span class="shield"><Icon name="shield" size={13} /></span>
@@ -842,12 +860,14 @@
 {:else if endedTeam !== null}
   <div class="gbox quiet" data-testid="gate-line-ended">
     <div class="gbar">
-      <span class="toggle still">
+      <button type="button" class="toggle lone" aria-expanded={endedOpen} title={endedWords} onclick={() => (endedOpen = !endedOpen)}>
         <span class="shield"><Icon name="shield" size={13} /></span>
         <b>Gates</b>
-        <span class="why" data-testid="gate-line-ended-why">{endedWords}</span>
-      </span>
+        <span class="now why" data-testid="gate-line-ended-why">{endedWords}</span>
+        <Icon name={endedOpen ? "down" : "upc"} size={12} />
+      </button>
     </div>
+    {#if endedOpen}<div class="detail" data-testid="ended-detail">{endedWords}</div>{/if}
   </div>
 {/if}
 
@@ -1004,6 +1024,7 @@
   .review-record p { margin: 0; }
   .review-record .btn { margin-top: 10px; }
   .gbox {
+    container: strip / inline-size;
     position: relative;
     max-width: 740px;
     margin: 0 auto 6px;
@@ -1011,10 +1032,6 @@
     background: var(--field-bg);
     box-shadow: inset 0 0 0 1px var(--divider, var(--rule));
     font-family: var(--chrome);
-  }
-
-  .gbox {
-    container-type: inline-size;
   }
 
   .gbox.ask {
@@ -1031,6 +1048,7 @@
     align-items: center;
     gap: 6px;
     padding-right: 6px;
+    height: 32px;
   }
 
   .gbox.open .gbar {
@@ -1038,13 +1056,14 @@
   }
 
   .toggle {
+    container: line / inline-size;
     flex: 1;
     min-width: 0;
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    gap: 4px 10px;
-    padding: 6px 4px 6px 8px;
+    gap: 10px;
+    height: 100%;
+    padding: 0 4px 0 8px;
     border: 0;
     border-radius: calc(var(--radius) + 5px);
     background: none;
@@ -1058,21 +1077,7 @@
     cursor: pointer;
   }
 
-  .toggle.still {
-    flex-wrap: nowrap;
-    align-items: baseline;
-    cursor: default;
-    gap: 8px;
-    padding-left: 12px;
-  }
-
-  .quiet .toggle.still {
-    padding-block: 2px;
-    color: var(--ink-3);
-  }
-
   .toggle.lone {
-    flex-wrap: nowrap;
     gap: 8px;
     padding-left: 12px;
   }
@@ -1120,10 +1125,9 @@
     font-weight: 500;
   }
 
-  /* Said whole, over as many lines as a narrow column needs. */
-  .why {
-    min-width: 0;
-    white-space: normal;
+  .detail {
+    padding: 4px 12px 8px;
+    font-size: var(--conv-meta);
     overflow-wrap: anywhere;
     color: var(--ink);
   }
@@ -1237,13 +1241,30 @@
     white-space: nowrap;
   }
 
-  .reread {
+  .slot {
     flex: none;
-    margin-left: 8px;
-    color: var(--ink-3);
-    font-size: 11px;
+    width: 12px;
+    height: 12px;
+  }
+
+  .reread {
+    display: block;
+    height: 100%;
+    border: 1.5px solid var(--rule-strong);
+    border-top-color: var(--ink-2);
+    border-radius: 50%;
     opacity: 0;
     animation: reread-in 0.2s ease 0.8s forwards;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .reread {
+      animation: reread-in 0.2s ease 0.8s forwards, spin 1s linear infinite;
+    }
+  }
+
+  @keyframes spin {
+    to { transform: rotate(1turn); }
   }
 
   @keyframes reread-in {
@@ -1256,29 +1277,46 @@
     font-weight: 600;
   }
 
-  /* A narrow column keeps the step the run is on and drops the rest of
-     the track; a done run keeps Hand over. */
-  @container (max-width: 520px) {
-    .toggle > .trk .s:not(.live),
-    .toggle > .trk .ln {
+  @container strip (max-width: 620px) {
+    .s.done { padding-inline: 5px; }
+    .s.done span { display: none; }
+    /* A plan approval still has the entire build and hand-over ahead. */
+    .gbar:has(.wv) .trk:has(.live ~ .todo ~ .todo) > :not(.live),
+    .gbar:has(.end) .trk:has(.todo) > :not(.live) { display: none; }
+  }
+
+  @container strip (max-width: 430px) {
+    .toggle > .trk:has(.live) > :not(.live),
+    .toggle > .trk:not(:has(.live, .done)) {
       display: none;
     }
+  }
 
-    .toggle > .trk:not(:has(.live)) .s.last.done {
-      display: inline-flex;
-    }
+  /* The action labels can leave less room than the strip width suggests. */
+  @container line (max-width: 260px) {
+    .toggle > .trk:has(.live) > :not(.live) { display: none; }
+  }
 
-    /* A gate that waits for the user offers two answers, which a narrow
-       column puts on a row of their own under the line it keeps whole. */
-    .gbar:has(> .wv) {
+  /* Keep the actions at chrome size even with large conversation text. */
+  .gbar .wv,
+  .gbar .end {
+    font-size: min(var(--conv-meta), 13px);
+  }
+
+  @container strip (max-width: 500px) {
+    .gbar:has(.wv) { gap: 4px; }
+    .gbar:has(.wv) .toggle { gap: 6px; padding-right: 0; }
+    .gbar:has(.wv) .s { letter-spacing: normal; padding-inline: 4px; }
+    .gbar .wv, .gbar .end { padding-inline: 5px; font-size: min(var(--conv-meta), 12px); }
+    .gbar:has(.end) .wv { padding-inline: 3px; }
+    .gbar:has(.end):has(.wv) { gap: 2px; padding-right: 2px; }
+    .gbar:has(.end) .wv, .gbar:has(.wv) .end { font-size: 11px; }
+  }
+
+  @container strip (max-width: 430px) {
+    .fr.gt .e {
+      grid-column: 2 / -1;
       flex-wrap: wrap;
-      justify-content: flex-end;
-      row-gap: 0;
-      padding-bottom: 5px;
-    }
-
-    .gbar:has(> .wv) > .toggle {
-      flex-basis: 100%;
     }
   }
 
@@ -1292,7 +1330,6 @@
 
   .end {
     flex: none;
-    font-size: var(--conv-meta);
   }
 
   .flow {
