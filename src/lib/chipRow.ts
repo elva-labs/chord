@@ -2,9 +2,8 @@
  * Which of the composer's chips its row has room for. The row is one line:
  * the paper clip, the chips, the plus, what the context takes, and Send at
  * its end. What does not fit goes behind the plus, which then counts it, so
- * a chip is either in the row or in the plus's menu. Only the model's name
- * is ever cut short, and the mode's while the session reads only, whose lock
- * never leaves the row.
+ * a chip is either in the row or in the plus's menu. The model and account
+ * names can be cut short, as can the mode while the session reads only.
  *
  * The widths are measured by the composer; what is worked out here is which
  * go first.
@@ -41,12 +40,14 @@ export interface Row {
   gap: number;
   /** How wide what never leaves it is: the paper clip, Send, and Stop. */
   always: number[];
+  /** A new chat's account, whole. It stays beside the model. */
+  account?: number | null;
   /** Every chip that would show but the model's, in the order they show. */
   chips: RowChip[];
   /** The model's, whole and at its narrowest. */
   model: { width: number; least: number };
   /** The plus alone, and with a count beside it. */
-  plus: { bare: number; counting: number };
+  plus: { bare: number; counting: number; digit: number };
   /** Whether the plus is there with every chip in the row. */
   offers: boolean;
   /** What the context takes; null while nothing is known of it. */
@@ -79,8 +80,11 @@ export function fitRow(row: Row): Fitted {
   const fits = (model: number) => {
     const inRow = row.chips.filter((chip) => !fitted.behind.includes(chip.key));
     const parts = [...row.always, model, ...inRow.map((chip) => width(chip))];
-    if (fitted.count > 0) parts.push(row.plus.counting);
-    else if (row.offers || fitted.behind.length > 0) parts.push(row.plus.bare);
+    if (row.account != null) parts.push(row.account);
+    if (fitted.count > 0) {
+      const extra = String(fitted.count).length - 1;
+      parts.push(row.plus.counting + extra * row.plus.digit);
+    } else if (row.offers || fitted.behind.length > 0) parts.push(row.plus.bare);
     if (fitted.context) parts.push(row.context ?? 0);
     if (fitted.after) parts.push(row.after ?? 0);
     const taken = parts.reduce((sum, part) => sum + part, 0) + row.gap * (parts.length - 1);
@@ -111,7 +115,7 @@ export function fitRow(row: Row): Fitted {
   if (fits(row.model.width)) return comeBack();
   if (!fits(row.model.least)) leave(LAST);
   fitted.short = !fits(row.model.width);
-  fitted.cut = !fits(row.model.least) && row.chips.some((chip) => chip.stays !== undefined);
+  fitted.cut = !fits(row.model.least) && (row.account != null || row.chips.some((chip) => chip.stays !== undefined));
   return fitted;
 
   /** The context, and then the words on the next turn's model, have the

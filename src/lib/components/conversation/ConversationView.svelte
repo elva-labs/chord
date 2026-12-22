@@ -100,7 +100,6 @@
    * says why and offers to start again.
    */
   interface Props {
-    chatControls?: Snippet;
     floating?: boolean;
     chatCards?: Snippet<[number]>;
     session: Session;
@@ -112,7 +111,7 @@
     covered?: boolean;
   }
 
-  let { session, active, covered = false, chatControls, chatCards, floating = false }: Props = $props();
+  let { session, active, covered = false, chatCards, floating = false }: Props = $props();
 
   // The steps of its calls on a conductor's tool say where each was
   // carried out, which the session's token tells.
@@ -815,7 +814,6 @@
         </div>
         <Dock bind:this={dock} sessionKey={session.key} agent={name} {active} onAnswered={answered} off={offLine !== null} />
         <Composer
-          {chatControls}
           {floating}
           sessionKey={session.key}
           {conversation}

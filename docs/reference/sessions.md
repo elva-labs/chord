@@ -3102,7 +3102,9 @@ remote machine has none.
 
 ### Starting a chat
 
-New chat in the palette, beside New session in an empty project, and the window's plus and Cmd+N each start a new chat in the window at once. A new chat uses the account set for Chats under Harness accounts, or As projects to follow Every project. That choice uses the chats folder's account override. The account and harness controls before the first message apply only to that conversation. Switching harnesses starts the chat with the new harness’s login.
+New chat in the palette, beside New session in an empty project, and the window's plus and Cmd+N each start a new chat in the window at once. A new chat uses the account set for Chats under Harness accounts, or As projects to follow Every project. That choice uses the chats folder's account override.
+
+Before the first message, the account chip beside the model opens a menu to choose the account and harness for this chat. The chip stays in the row both in the window and in the middle. A long account name ends in an ellipsis where space runs out. Hover over the chip to read the full name. Switching harnesses starts the chat with the new harness’s login.
 
 A chat gets no more than a project's session does. The hooks answer covers
 the chats folder as it covers an open project, and a chat runs in the
