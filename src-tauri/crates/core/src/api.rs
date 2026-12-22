@@ -3492,6 +3492,16 @@ impl Core {
             }),
             _ => sink,
         };
+        let sink: Arc<dyn Sink> = if run.policy.is_some() {
+            Arc::new(crate::conversation_policy::DecisionSink {
+                sink,
+                store: Arc::clone(self.session_store()?),
+                agent: agent.into(),
+                session: std::sync::Mutex::new(session.clone()),
+            })
+        } else {
+            sink
+        };
         // A run started again goes on with the fork's own conversation.
         let kept = Run {
             session: session.clone(),
@@ -4552,6 +4562,58 @@ impl Core {
         }
     }
 
+    fn history_decisions(
+        &self,
+        agent: &str,
+        session: &str,
+        history: &mut crate::integrated::History,
+    ) {
+        use crate::integrated::{Event, Said};
+        if !history
+            .items
+            .iter()
+            .any(|s| matches!(s.event, Event::ToolStarted { .. }))
+        {
+            return;
+        }
+        let Ok(store) = self.session_store().and_then(|store| store.get()) else {
+            return;
+        };
+        let Some(rows) = store
+            .data
+            .extra
+            .get("permissionDecisions")
+            .and_then(|v| v.get(agent))
+            .and_then(|v| v.get(session))
+        else {
+            return;
+        };
+        for said in std::mem::take(&mut history.items) {
+            let at = said.at;
+            let call = match &said.event {
+                Event::ToolStarted { call, .. } => Some(call.clone()),
+                _ => None,
+            };
+            history.items.push(said);
+            if let Some(call) = call {
+                if let Ok(decisions) = serde_json::from_value::<
+                    Vec<crate::conversation_policy::Decision>,
+                >(rows[&call].clone())
+                {
+                    for decision in decisions {
+                        history.items.push(Said {
+                            at,
+                            model: None,
+                            event: Event::PermissionDecision {
+                                call: call.clone(),
+                                decision,
+                            },
+                        })
+                    }
+                }
+            }
+        }
+    }
     /// Adds the authors kept by this machine to the harness's history.
     fn history_senders(&self, history: &mut crate::integrated::History) {
         for said in &mut history.items {
@@ -4579,6 +4641,9 @@ impl Core {
         };
         let mut history = records.history(&ctx, project, cwd, session)?;
         self.history_senders(&mut history);
+        if registry.manifest_hash(agent).is_some() {
+            self.history_decisions(agent, session, &mut history);
+        }
         Ok(Some(history))
     }
 
@@ -4600,6 +4665,9 @@ impl Core {
         ctx.images_apart = true;
         let mut history = records.history(&ctx, project, cwd, session)?;
         self.history_senders(&mut history);
+        if registry.manifest_hash(agent).is_some() {
+            self.history_decisions(agent, session, &mut history);
+        }
         history.images_apart();
         Ok(Some(history))
     }
@@ -16809,6 +16877,7 @@ pub(crate) mod tests {
             reads_only: false,
             choices: vec![offer(Choice::Allow), offer(Choice::Deny)],
             page: None,
+            review: None,
             before_restart: false,
         }
     }

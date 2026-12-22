@@ -141,6 +141,84 @@ impl crate::events::Sink for ChildSink {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Outcome {
+    Allowed,
+    Refused,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Rule {
+    Read,
+    Write,
+    Delete,
+    Move,
+    Execute,
+    Publish,
+    Network,
+    Sensitive,
+    Outside,
+    Unknown,
+    Gate,
+    ReadOnly,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Decision {
+    pub mode: Policy,
+    pub outcome: Outcome,
+    pub rule: Rule,
+    pub targets: Vec<String>,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Review {
+    pub mode: Policy,
+    pub rule: Rule,
+    pub project: String,
+    pub branch: Option<String>,
+    pub harness: String,
+}
+
+pub(crate) struct DecisionSink {
+    pub sink: std::sync::Arc<dyn crate::events::Sink>,
+    pub store: std::sync::Arc<crate::session_store::SessionStore>,
+    pub agent: String,
+    pub session: std::sync::Mutex<Option<String>>,
+}
+
+impl crate::events::Sink for DecisionSink {
+    fn emit(&self, event: &str, payload: serde_json::Value) {
+        if event == crate::integrated::INTEGRATED_EVENT {
+            match payload["type"].as_str() {
+                Some("ready") => {
+                    *self.session.lock().unwrap() = payload["sessionId"].as_str().map(String::from)
+                }
+                Some("permissionDecision") => {
+                    if let (Some(id), Some(call), Ok(decision)) = (
+                        self.session.lock().unwrap().clone(),
+                        payload["call"].as_str(),
+                        serde_json::from_value::<Decision>(payload["decision"].clone()),
+                    ) {
+                        if let Err(error) =
+                            self.store.keep_decision(&self.agent, &id, call, decision)
+                        {
+                            eprintln!("Could not keep a permission decision: {error}")
+                        }
+                    }
+                }
+                _ => (),
+            }
+        }
+        self.sink.emit(event, payload)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

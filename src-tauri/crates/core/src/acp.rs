@@ -2449,7 +2449,15 @@ impl AcpDriver {
         self.refusals += 1;
     }
 
-    fn assess(&self, p: &PendingPermission) -> (permissions::Decision, Vec<[u8; 32]>) {
+    fn assess(
+        &self,
+        p: &PendingPermission,
+    ) -> (
+        permissions::Decision,
+        Vec<[u8; 32]>,
+        crate::conversation_policy::Rule,
+        Vec<String>,
+    ) {
         let state = self.policy_state().expect("permission policy");
         let registry = self.registry.current();
         let held = p
@@ -2491,15 +2499,34 @@ impl AcpDriver {
                 crate::run::lead_of(home, token).map_or(true, |lead| lead.is_some())
             });
         let decision = snapshot.decide(state.effective, state.reads_only, held, team);
-        (decision, snapshot.fingerprints())
+        let (rule, targets) = snapshot.summary(&self.project);
+        (decision, snapshot.fingerprints(), rule, targets)
     }
 
     fn permission(&mut self, id: Value, params: &Value, out: &mut Reading) {
         let registry = self.registry.current();
         let label = self.profile.label;
+        use crate::conversation_policy::{Decision as Record, Outcome, Review, Rule};
+        let started = std::time::Instant::now();
         let call = &params["toolCall"];
         let call_id = text(&call["toolCallId"]);
         let foreign = self.foreign(params);
+        let record = |out: &mut Reading, outcome, rule, targets| {
+            if let (Some(state), Some(call)) =
+                (self.policy_state(), call_id.as_ref().filter(|_| !foreign))
+            {
+                out.events.push(Event::PermissionDecision {
+                    call: call.clone(),
+                    decision: Record {
+                        mode: state.effective,
+                        outcome,
+                        rule,
+                        targets,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                    },
+                });
+            }
+        };
         let open = call_id
             .as_ref()
             .filter(|_| !foreign)
@@ -2588,6 +2615,7 @@ impl AcpDriver {
             if let Some((home, token)) = &self.run {
                 crate::run::refused(home, token);
             }
+            record(out, Outcome::Refused, Rule::Gate, vec![]);
             self.turn_down(acp_rpc::answer(&id, options.refusal()), held, out);
             return;
         }
@@ -2603,7 +2631,8 @@ impl AcpDriver {
             return;
         }
         let mut pending = None;
-        if self.policy.is_some() {
+        let mut review = None;
+        if let Some(state) = self.policy_state() {
             use permissions::Decision;
             let mut evidence = open
                 .and_then(|o| o.evidence.as_deref())
@@ -2618,12 +2647,15 @@ impl AcpDriver {
                 command,
                 fingerprints: Vec::new(),
             });
-            let (mut decision, first) = self.assess(&p);
+            let (mut decision, first, mut rule, mut paths) = self.assess(&p);
             p.fingerprints = first;
             if decision == Decision::AllowOnce && !self.awaiting_hold() {
                 if let Some(allow) = options.answer(Choice::Allow) {
-                    let (fresh, targets) = self.assess(&p);
+                    let (fresh, targets, fresh_rule, fresh_paths) = self.assess(&p);
+                    rule = fresh_rule;
+                    paths = fresh_paths;
                     if fresh == Decision::AllowOnce && targets == p.fingerprints {
+                        record(out, Outcome::Allowed, rule, paths);
                         out.writes.push(acp_rpc::answer(&id, allow));
                         return;
                     }
@@ -2631,9 +2663,31 @@ impl AcpDriver {
                 }
             }
             if let Decision::Refuse(reason) = decision {
+                record(
+                    out,
+                    Outcome::Refused,
+                    if p.refused.get() {
+                        Rule::Gate
+                    } else {
+                        Rule::ReadOnly
+                    },
+                    paths,
+                );
                 self.turn_down(acp_rpc::answer(&id, options.refusal()), reason, out);
                 return;
             }
+            review = Some(Box::new(Review {
+                mode: state.effective,
+                rule,
+                project: self
+                    .project
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                branch: crate::git::branch(&self.project),
+                harness: label.into(),
+            }));
             pending = Some(p);
         } else if let Some(allow) = self.approved(call, foreign, &options) {
             out.writes.push(acp_rpc::answer(&id, allow));
@@ -2688,6 +2742,7 @@ impl AcpDriver {
             reads_only: self.plan(),
             choices: options.offers.clone(),
             page: None,
+            review,
             before_restart: false,
         };
         if self.awaiting_hold() {
@@ -3434,7 +3489,7 @@ impl Driver for AcpDriver {
         else {
             return None;
         };
-        let (decision, current) = self.assess(p);
+        let (decision, current, ..) = self.assess(p);
         if let permissions::Decision::Refuse(reason) = decision {
             return Some(reason);
         }

@@ -4673,6 +4673,7 @@ impl AppServer {
                         && !(attached && crate::show::CONTAINED_TOOLS.contains(&tool.as_str())),
                     choices: asked.offers(),
                     page: None,
+                    review: None,
                     before_restart: false,
                 });
                 self.asked.insert(key, asked);
@@ -4706,6 +4707,7 @@ impl AppServer {
                         asking: Asking::Page,
                     };
                     out.events.push(Event::PermissionAsked {
+                        review: None,
                         request: key.clone(),
                         call: None,
                         parent: child.clone(),
@@ -4768,6 +4770,7 @@ impl AppServer {
             reads_only: self.reads_only && matches!(asked.asking, Asking::Permissions { .. }),
             choices: asked.offers(),
             page: None,
+            review: None,
             before_restart: false,
         });
         self.asked.insert(key, asked);

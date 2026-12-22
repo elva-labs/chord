@@ -1881,6 +1881,14 @@ fn added_permissions_require_policy_and_a_real_one_shot_option() {
         out.writes,
         [acp_rpc::answer(&json!(42), asks::selected("one"))]
     );
+    let [Event::PermissionDecision { call, decision }] = &out.events[..] else {
+        panic!("missing decision")
+    };
+    assert_eq!(call, "a");
+    assert_eq!(decision.targets, [Path::new("new/file").to_string_lossy()]);
+    assert!(!serde_json::to_string(decision)
+        .unwrap()
+        .contains(root.to_str().unwrap()));
     params["sessionId"] = json!("foreign");
     assert!(decide_request(&mut driver, &params).writes.is_empty());
     params["sessionId"] = json!("s");
@@ -1915,7 +1923,10 @@ fn added_permissions_reconcile_updates_and_recheck_plan() {
         out.writes,
         [acp_rpc::answer(&json!(42), asks::selected("no"))]
     );
-    assert!(matches!(&out.events[..], [Event::Notice { .. }]));
+    assert!(matches!(
+        &out.events[..],
+        [Event::PermissionDecision { .. }, Event::Notice { .. }]
+    ));
 }
 
 #[test]
@@ -1945,7 +1956,7 @@ fn added_permissions_check_holds_before_and_after_a_card() {
         [acp_rpc::answer(&json!(42), asks::selected("no"))]
     );
     assert!(
-        matches!(&out.events[..],[Event::Notice{message,..}] if message.starts_with("Handing over is held"))
+        matches!(&out.events[..],[Event::PermissionDecision{..},Event::Notice{message,..}] if message.starts_with("Handing over is held"))
     );
 }
 

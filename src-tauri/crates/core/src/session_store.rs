@@ -1169,6 +1169,48 @@ impl SessionStore {
         Ok(Some(bound))
     }
 
+    pub(crate) fn keep_decision(
+        &self,
+        agent: &str,
+        id: &str,
+        call: &str,
+        decision: crate::conversation_policy::Decision,
+    ) -> Result<(), String> {
+        let _guard = self
+            .writing
+            .lock()
+            .map_err(|_| "the session store is stuck")?;
+        let target = resolve_path(&self.path);
+        let _lock = lock_resolved(&target)?;
+        let mut data = match read_file(&target) {
+            Found::Whole(data) => *data,
+            Found::Missing => SessionData::default(),
+            Found::Unreadable(reason) => return Err(reason),
+        };
+        let mut rows = data
+            .extra
+            .entry("permissionDecisions".into())
+            .or_insert_with(|| serde_json::json!({}));
+        for key in [agent, id] {
+            rows = rows
+                .as_object_mut()
+                .ok_or("invalid permission decisions")?
+                .entry(key)
+                .or_insert_with(|| serde_json::json!({}));
+        }
+        rows.as_object_mut()
+            .ok_or("invalid conversation decisions")?
+            .entry(call)
+            .or_insert_with(|| serde_json::json!([]))
+            .as_array_mut()
+            .ok_or("invalid call decisions")?
+            .push(serde_json::json!(decision));
+        data.revision = data.revision.saturating_add(1);
+        write_atomic_resolved(&target, &render(&data)?)?;
+        self.announce(&data);
+        Ok(())
+    }
+
     pub(crate) fn keep_child_bound(
         &self,
         agent: &str,
@@ -1854,6 +1896,25 @@ mod tests {
         (home, sink, store)
     }
 
+    #[test]
+    fn decisions_survive_a_reopen_by_agent_session_and_call() {
+        let (home, sink, store) = make_store();
+        let tap = crate::conversation_policy::DecisionSink {
+            sink: sink.clone(),
+            store: Arc::new(store),
+            agent: "added".into(),
+            session: Default::default(),
+        };
+        tap.emit(
+            crate::integrated::INTEGRATED_EVENT,
+            serde_json::json!({"type":"ready","sessionId":"s"}),
+        );
+        tap.emit(crate::integrated::INTEGRATED_EVENT,serde_json::json!({"type":"permissionDecision","call":"c","decision":{"mode":"auto","outcome":"allowed","rule":"write","targets":["src/lib.rs"],"elapsedMs":1,"command":"unused"}}));
+        let data = SessionStore::new(home.path(), sink).get().unwrap().data;
+        let saved = &data.extra["permissionDecisions"]["added"]["s"]["c"][0];
+        assert_eq!(saved["targets"][0], "src/lib.rs");
+        assert!(saved.get("command").is_none());
+    }
     #[test]
     fn conversation_policy_child_bound_is_saved_on_ready_and_only_tightens() {
         let (home, sink, store) = make_store();

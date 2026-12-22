@@ -345,6 +345,7 @@ fn delegated_questions_and_completions_are_silent_permissions_go_to_parent_once(
     assert_eq!(count(&host), 0);
     for before_restart in [false, false, true] {
         emit(Event::PermissionAsked {
+            review: None,
             request: "p".into(),
             call: None,
             parent: None,
