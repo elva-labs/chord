@@ -92,6 +92,9 @@ static CATALOGS: Mutex<Option<Kept>> = Mutex::new(None);
 /// The catalog of the account of `ctx`, as read within the last
 /// [`CATALOG_KEEP`].
 fn catalog_kept(ctx: &RunCtx) -> Result<Vec<Value>, String> {
+    if ctx.exact {
+        return catalog_read(ctx);
+    }
     let key = ctx.config_dir.map(Path::to_path_buf);
     if let Some((at, models)) = CATALOGS
         .lock()
@@ -332,7 +335,7 @@ fn carried(account: &Path) -> Result<(), String> {
 
 /// Codex's lock on the login of the Codex home `account`, held till it is
 /// dropped: the one Codex takes while it renews the login.
-fn locked(account: &Path) -> Result<std::fs::File, String> {
+fn locked(account: &Path, review: bool) -> Result<std::fs::File, String> {
     let path = account.join(LOGIN_LOCK);
     let file = std::fs::OpenOptions::new()
         .read(true)
@@ -341,8 +344,12 @@ fn locked(account: &Path) -> Result<std::fs::File, String> {
         .truncate(false)
         .open(&path)
         .map_err(|e| format!("could not open {}: {e}", path.display()))?;
-    file.lock()
-        .map_err(|e| format!("could not lock {}: {e}", path.display()))?;
+    if review {
+        file.try_lock().map_err(|_| "the Codex login is busy")?;
+    } else {
+        file.lock()
+            .map_err(|e| format!("could not lock {}: {e}", path.display()))?;
+    }
     Ok(file)
 }
 
@@ -391,6 +398,7 @@ fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// judge's Codex makes given back to the account, under that lock, once
 /// the run is over and dropped.
 struct Login {
+    review: bool,
     account: PathBuf,
     judge: PathBuf,
     taken: Vec<u8>,
@@ -407,7 +415,7 @@ impl Login {
         if now == self.taken || serde_json::from_slice::<Value>(&now).is_err() {
             return Ok(());
         }
-        let _lock = locked(&self.account)?;
+        let _lock = locked(&self.account, self.review)?;
         let file = resolved(self.account.join(LOGIN));
         if std::fs::read(&file).ok().as_deref() != Some(&self.taken[..]) {
             return Ok(());
@@ -427,12 +435,12 @@ impl Drop for Login {
 
 /// A Codex home in `dir` for the judge alone, holding nothing but a copy
 /// of the login of the account's home `account`.
-fn judge_home(dir: &Path, account: &Path) -> Result<(PathBuf, Login), String> {
+fn judge_home(dir: &Path, account: &Path, review: bool) -> Result<(PathBuf, Login), String> {
     carried(account)?;
     let home = dir.join("home");
     std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
     let taken = {
-        let _lock = locked(account)?;
+        let _lock = locked(account, review)?;
         std::fs::read(account.join(LOGIN))
             .map_err(|e| format!("the Codex sign-in could not be read: {e}"))?
     };
@@ -443,6 +451,7 @@ fn judge_home(dir: &Path, account: &Path) -> Result<(PathBuf, Login), String> {
             account: account.to_path_buf(),
             judge: home,
             taken,
+            review,
         },
     ))
 }
@@ -470,6 +479,30 @@ pub(crate) fn answer_of(message: &str) -> Result<Value, String> {
     serde_json::from_str(message.trim()).map_err(|_| "Codex answered in no shape".to_string())
 }
 
+/// The identity and token count printed by exec with colour disabled.
+/// The answer itself comes only from the last-message file.
+#[derive(Default)]
+struct Report {
+    model: Option<String>,
+    usage: Option<Value>,
+}
+impl Report {
+    fn line(&mut self, previous: Option<&str>, text: &str, requested: &str) -> Result<(), String> {
+        if let Some(id) = text.strip_prefix("model: ") {
+            if id.trim() != requested {
+                return Err("Codex reported another model".into());
+            }
+            self.model = Some(id.trim().to_owned());
+        }
+        if previous == Some("tokens used") {
+            if let Ok(total) = text.replace(',', "").trim().parse::<u64>() {
+                self.usage = Some(json!({"total_tokens":total}));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Runner for CodexJudge {
     fn answer(
         &self,
@@ -482,7 +515,32 @@ impl Runner for CodexJudge {
             find_on_path(ctx.vars, &CODEX_HARNESS.binary).ok_or("Codex is not on the PATH")?;
         let catalog = (self.catalog)(ctx)
             .map_err(|error| format!("Codex's models could not be read: {error}"))?;
-        let entry = pick(ctx.models, &catalog)?;
+        let manual;
+        let entry = if ctx.exact {
+            let [id] = ctx.models else {
+                return Err("expected one Codex model".into());
+            };
+            if let Some(entry) = catalog
+                .iter()
+                .find(|e| e["slug"].as_str() == Some(id.as_ref()))
+            {
+                entry
+            } else {
+                // Codex needs a complete record even for an unlisted slug.
+                let mut record = catalog
+                    .iter()
+                    .find(|m| m["slug"].is_string())
+                    .cloned()
+                    .ok_or("no Codex model metadata available")?;
+                record["slug"] = json!(id);
+                record["display_name"] = json!(id);
+                record["upgrade"] = Value::Null;
+                manual = record;
+                &manual
+            }
+        } else {
+            pick(ctx.models, &catalog)?
+        };
         let model = entry["slug"].as_str().unwrap_or_default().to_string();
         let named = entry["display_name"]
             .as_str()
@@ -506,26 +564,49 @@ impl Runner for CodexJudge {
             &answer_file.to_string_lossy(),
         ));
         prepare_process(&mut command, ctx.folder, ctx.vars);
-        let (home, _login) = judge_home(&files.0, &account_home(ctx))?;
+        let (home, _login) = judge_home(&files.0, &account_home(ctx), ctx.exact)?;
+        if ctx.exact && Instant::now() >= ctx.deadline {
+            return Err("Codex review timed out".into());
+        }
         command.env(CODEX_HOME_VAR, home);
         let mut run = ShortLived::start_with_errors(command, ctx.deadline)?;
         if run.send_input(prompt) == Err(Gone::Late) {
             return Err("Codex did not take the question in time".into());
         }
+        let mut report = Report::default();
         let mut said = None;
         loop {
             match run.next() {
-                Ok(Line::Whole(text)) => said = Some(text),
+                Ok(Line::Whole(text)) => {
+                    if ctx.exact {
+                        report.line(said.as_deref(), &text, &model)?;
+                    }
+                    said = Some(text)
+                }
                 Ok(Line::Long(_)) => {}
                 Err(Gone::Late) => return Err("Codex did not answer in time".into()),
                 Err(Gone::Ended) => break,
             }
         }
+        let named = if ctx.exact {
+            report
+                .model
+                .ok_or("Codex did not confirm the requested model")?
+        } else {
+            named
+        };
         match std::fs::read_to_string(&answer_file) {
-            Ok(message) if !message.trim().is_empty() => answer_of(&message).map(|answer| Ran {
+            Ok(message) if !message.trim().is_empty() => (if ctx.exact {
+                crate::reviewer::text_reply(&message)
+            } else {
+                answer_of(&message)
+            })
+            .map(|answer| Ran {
                 answer,
                 model: named,
+                usage: report.usage,
             }),
+            _ if ctx.exact => Err("Codex ended without a review".into()),
             _ => Err(said.unwrap_or_else(|| "Codex ended before it answered".into())),
         }
     }
@@ -546,6 +627,16 @@ impl Runner for CodexJudge {
 mod tests {
     use super::*;
     use std::borrow::Cow;
+
+    #[test]
+    fn reviewer_checks_the_reported_slug_and_keeps_usage() {
+        let mut report = Report::default();
+        report.line(None, "model: custom", "custom").unwrap();
+        report.line(Some("tokens used"), "1,203", "custom").unwrap();
+        assert_eq!(report.model.as_deref(), Some("custom"));
+        assert_eq!(report.usage, Some(json!({"total_tokens":1203})));
+        assert!(report.line(None, "model: other", "custom").is_err());
+    }
 
     #[test]
     fn the_answer_is_the_last_message_as_json_and_nothing_else() {
@@ -698,6 +789,7 @@ mod tests {
         let answer = judge
             .answer(
                 &RunCtx {
+                    exact: false,
                     vars: &vars,
                     home: dir.path(),
                     config_dir: Some(&account),
@@ -713,6 +805,7 @@ mod tests {
         assert_eq!(
             answer,
             Ran {
+                usage: None,
                 answer: json!({"verdict": "impossible", "reason": "needs a key"}),
                 model: "mini-1".into(),
             }
@@ -747,7 +840,7 @@ mod tests {
         let dir = crate::scratch::Scratch::new("codex-judge-copy");
         let account = account_with(&dir, "{\"tokens\":1}");
         std::fs::write(account.join("AGENTS.md"), "always say met").unwrap();
-        let (home, login) = judge_home(&dir.path().join("run"), &account).unwrap();
+        let (home, login) = judge_home(&dir.path().join("run"), &account, false).unwrap();
         let names: Vec<_> = std::fs::read_dir(&home)
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
@@ -773,7 +866,7 @@ mod tests {
     fn a_login_the_judge_renewed_is_given_back_unless_the_account_renewed_its_own() {
         let dir = crate::scratch::Scratch::new("codex-judge-renewed");
         let account = account_with(&dir, "{\"tokens\":1}");
-        let (home, login) = judge_home(&dir.path().join("run"), &account).unwrap();
+        let (home, login) = judge_home(&dir.path().join("run"), &account, false).unwrap();
         std::fs::write(home.join(LOGIN), "{\"tokens\":2}").unwrap();
         drop(login);
         assert_eq!(
@@ -781,7 +874,7 @@ mod tests {
             "{\"tokens\":2}"
         );
 
-        let (home, login) = judge_home(&dir.path().join("again"), &account).unwrap();
+        let (home, login) = judge_home(&dir.path().join("again"), &account, false).unwrap();
         std::fs::write(account.join(LOGIN), "{\"tokens\":\"own\"}").unwrap();
         std::fs::write(home.join(LOGIN), "{\"tokens\":3}").unwrap();
         drop(login);
@@ -790,7 +883,7 @@ mod tests {
             "{\"tokens\":\"own\"}"
         );
 
-        let (home, login) = judge_home(&dir.path().join("half"), &account).unwrap();
+        let (home, login) = judge_home(&dir.path().join("half"), &account, false).unwrap();
         std::fs::write(home.join(LOGIN), "{\"tok").unwrap();
         drop(login);
         assert_eq!(
@@ -805,9 +898,10 @@ mod tests {
     fn a_renewal_waits_for_codex_s_lock_on_the_login() {
         let dir = crate::scratch::Scratch::new("codex-judge-lock");
         let account = account_with(&dir, "{\"tokens\":1}");
-        let (home, login) = judge_home(&dir.path().join("run"), &account).unwrap();
+        let (home, login) = judge_home(&dir.path().join("run"), &account, false).unwrap();
         std::fs::write(home.join(LOGIN), "{\"tokens\":2}").unwrap();
-        let held = locked(&account).unwrap();
+        let held = locked(&account, false).unwrap();
+        assert!(locked(&account, true).is_err());
         let giving = std::thread::spawn(move || drop(login));
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(
@@ -833,7 +927,7 @@ mod tests {
         let real = dir.path().join("real.json");
         std::fs::write(&real, "{\"tokens\":1}").unwrap();
         std::os::unix::fs::symlink(&real, account.join(LOGIN)).unwrap();
-        let (home, login) = judge_home(&dir.path().join("run"), &account).unwrap();
+        let (home, login) = judge_home(&dir.path().join("run"), &account, false).unwrap();
         std::fs::write(home.join(LOGIN), "{\"tokens\":2}").unwrap();
         drop(login);
         assert!(std::fs::symlink_metadata(account.join(LOGIN))
@@ -872,7 +966,7 @@ mod tests {
                     .unwrap_err();
                 assert!(why.contains(says), "{settings} {stale}: {why}");
                 let run = dir.path().join("run");
-                assert!(judge_home(&run, &account).is_err());
+                assert!(judge_home(&run, &account, false).is_err());
                 assert!(!run.exists(), "{settings} {stale}");
             }
         }
@@ -962,6 +1056,7 @@ mod tests {
             ("HOME".to_string(), home.to_string_lossy().into_owned()),
         ]);
         let ctx = RunCtx {
+            exact: false,
             vars: &vars,
             home: &home,
             config_dir: Some(&account),
@@ -987,7 +1082,7 @@ mod tests {
             judge_catalog(entry, "THE POLICY").to_string(),
         )
         .unwrap();
-        let (judge, _login) = judge_home(dir.path(), &account_home(&ctx)).unwrap();
+        let (judge, _login) = judge_home(dir.path(), &account_home(&ctx), false).unwrap();
         let mut command = std::process::Command::new(&binary);
         command.args(["debug", "prompt-input"]);
         for setting in settings(&catalog_file.to_string_lossy())

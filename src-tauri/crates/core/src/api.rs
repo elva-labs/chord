@@ -1808,6 +1808,45 @@ impl Core {
         )
     }
 
+    pub fn reviewer_routes(&self) -> Result<Vec<crate::reviewer::Route>, String> {
+        use crate::reviewer::Transport;
+        Ok(self
+            .builtin_reviewers(
+                &self.registry.snapshot(),
+                &self.settings()?.load().settings.accounts,
+            )?
+            .routes())
+    }
+
+    fn builtin_reviewers<'a>(
+        &'a self,
+        registry: &'a adapter::Registry,
+        accounts: &'a crate::settings::Accounts,
+    ) -> Result<crate::reviewer::Builtins<'a>, String> {
+        Ok(crate::reviewer::Builtins {
+            home: self.home().ok_or("no home directory")?,
+            registry,
+            accounts,
+            vars: &env::environment().vars,
+        })
+    }
+
+    pub fn review(
+        &self,
+        request: &crate::reviewer::Request,
+    ) -> Result<crate::reviewer::Response, crate::reviewer::AskUser> {
+        use crate::reviewer::{review, AskUser};
+        let settings = self.settings().map_err(AskUser)?.load().settings;
+        let pin = settings
+            .reviewer
+            .ok_or_else(|| AskUser("no reviewer selected".into()))?;
+        let registry = self.registry.snapshot();
+        let routes = self
+            .builtin_reviewers(&registry, &settings.accounts)
+            .map_err(AskUser)?;
+        review(&routes, &pin, request)
+    }
+
     pub fn reviewer_get(&self) -> Result<Option<crate::reviewer::Pin>, String> {
         Ok(self.settings()?.load().settings.reviewer)
     }

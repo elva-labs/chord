@@ -66,19 +66,20 @@ fn is_slug(word: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '-' | '_'))
 }
 
+fn offers(lines: &[String]) -> impl Iterator<Item = (&str, &str)> {
+    lines
+        .iter()
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(slug, name)| (slug.trim(), name.trim()))
+        .filter(|(slug, name)| is_slug(slug) && !name.is_empty() && !name.contains('\t'))
+}
+
 /// The models the lines of `agy models` list, as a conversation offers
 /// them. A line that is not two columns, a slug and a name, is passed
 /// over.
 pub(crate) fn listed(lines: &[String]) -> Vec<ModelInfo> {
     let mut models: Vec<ModelInfo> = Vec::new();
-    for line in lines {
-        let Some((slug, name)) = line.split_once('\t') else {
-            continue;
-        };
-        let (slug, name) = (slug.trim(), name.trim());
-        if !is_slug(slug) || name.is_empty() || name.contains('\t') {
-            continue;
-        }
+    for (slug, name) in offers(lines) {
         let (value, name, effort) = match family_of(slug, name) {
             Some((family, bare, effort)) => (family, bare, Some(effort)),
             None => (slug, name, None),
@@ -119,6 +120,20 @@ pub fn read(
     project: &Path,
     deadline: Instant,
 ) -> Result<ModelCatalog, String> {
+    let lines = output(env, account, project, deadline)?;
+    let models = listed(&lines);
+    if models.is_empty() {
+        return Err(format!("{} listed no models", ANTIGRAVITY_HARNESS.product));
+    }
+    Ok(ModelCatalog { models })
+}
+
+fn output(
+    env: &HashMap<String, String>,
+    account: Option<&Path>,
+    project: &Path,
+    deadline: Instant,
+) -> Result<Vec<String>, String> {
     let product = ANTIGRAVITY_HARNESS.product;
     let binary = find_on_path(env, &ANTIGRAVITY_HARNESS.binary)
         .ok_or_else(|| format!("{product} is not on the PATH"))?;
@@ -145,11 +160,7 @@ pub fn read(
             Err(Gone::Ended) => break,
         }
     }
-    let models = listed(&lines);
-    if models.is_empty() {
-        return Err(format!("{product} listed no models"));
-    }
-    Ok(ModelCatalog { models })
+    Ok(lines)
 }
 
 #[cfg(test)]
@@ -160,17 +171,30 @@ pub struct AntigravityModels;
 
 impl crate::models::Models for AntigravityModels {
     fn read(&self, ctx: &crate::models::ModelsCtx<'_>) -> Result<ModelCatalog, String> {
-        let account = ctx
-            .home
-            .zip(ctx.config_dir)
-            .filter(|_| ANTIGRAVITY_HARNESS.moves_home())
-            .map(|(home, dir)| crate::account::run_home(&ANTIGRAVITY_HARNESS, home, Some(dir)))
-            .filter(|account| Some(account.as_path()) != ctx.home);
         read(
             ctx.env,
-            account.as_deref(),
+            account_home(ctx).as_deref(),
             ctx.project,
             Instant::now() + crate::limits::READ_WAIT,
         )
     }
+}
+
+/// A reviewer pins the full slug, including the effort suffix.
+pub(crate) fn reviewer_models(ctx: &crate::models::ModelsCtx) -> Result<Vec<String>, String> {
+    let lines = output(
+        ctx.env,
+        account_home(ctx).as_deref(),
+        ctx.project,
+        Instant::now() + crate::limits::READ_WAIT,
+    )?;
+    Ok(offers(&lines).map(|(slug, _)| slug.to_owned()).collect())
+}
+
+fn account_home(ctx: &crate::models::ModelsCtx) -> Option<std::path::PathBuf> {
+    ctx.home
+        .zip(ctx.config_dir)
+        .filter(|_| ANTIGRAVITY_HARNESS.moves_home())
+        .map(|(home, dir)| crate::account::run_home(&ANTIGRAVITY_HARNESS, home, Some(dir)))
+        .filter(|account| Some(account.as_path()) != ctx.home)
 }

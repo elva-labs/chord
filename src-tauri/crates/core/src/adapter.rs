@@ -17,6 +17,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::claude_harness::CLAUDE_CODE_HARNESS;
+use crate::claude_judge::{catalogue as claude_catalogue, CLAUDE_CODE_JUDGE};
 use crate::cmd_shim;
 use crate::codex_harness::CODEX_HARNESS;
 use crate::env::find_on_path;
@@ -1002,6 +1003,23 @@ pub trait Harness: Send + Sync {
         None
     }
 
+    /// Exact invocation ids, including those outside the goal judge's shortlist.
+    fn reviewer_models(&self, ctx: &crate::models::ModelsCtx) -> Result<Vec<String>, String> {
+        Ok(self
+            .models()
+            .ok_or("no model catalogue")?
+            .read(ctx)?
+            .models
+            .into_iter()
+            .map(|m| m.value)
+            .collect())
+    }
+
+    /// Login overrides that must not follow a review into a named account.
+    fn reviewer_login_vars(&self) -> &[&str] {
+        &[]
+    }
+
     fn profiles(&self) -> Option<&dyn crate::profiles::Profiles> {
         None
     }
@@ -1816,7 +1834,15 @@ impl Harness for ClaudeCode {
     }
 
     fn judge(&self) -> Option<&dyn crate::judge::Runner> {
-        Some(&crate::claude_judge::CLAUDE_CODE_JUDGE)
+        Some(&CLAUDE_CODE_JUDGE)
+    }
+
+    fn reviewer_models(&self, ctx: &crate::models::ModelsCtx) -> Result<Vec<String>, String> {
+        claude_catalogue(ctx)
+    }
+
+    fn reviewer_login_vars(&self) -> &[&str] {
+        &CLAUDE_SIGNED_IN_VARS
     }
 
     fn signed_in(&self, ctx: &AccountCtx<'_>) -> Option<bool> {
@@ -2009,6 +2035,10 @@ impl Harness for Codex {
 
     fn judge(&self) -> Option<&dyn crate::judge::Runner> {
         Some(&crate::codex_judge::CODEX_JUDGE)
+    }
+
+    fn reviewer_login_vars(&self) -> &[&str] {
+        &["OPENAI_API_KEY", "CODEX_API_KEY"]
     }
 
     fn signed_in(&self, ctx: &AccountCtx<'_>) -> Option<bool> {
@@ -2265,6 +2295,14 @@ impl Default for Registry {
 }
 
 impl Registry {
+    #[cfg(test)]
+    pub(crate) fn for_test(harnesses: Vec<std::sync::Arc<dyn Harness>>) -> Self {
+        Self {
+            harnesses,
+            ..Self::default()
+        }
+    }
+
     /// The owner's current snapshot, or this standalone registry's snapshot.
     pub fn current(&self) -> std::sync::Arc<Self> {
         self.owner

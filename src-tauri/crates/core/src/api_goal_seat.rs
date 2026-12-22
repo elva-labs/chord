@@ -207,6 +207,7 @@ impl Seat for CoreSeat {
         std::fs::create_dir_all(&folder)
             .map_err(|e| format!("{} could not be made: {e}", folder.display()))?;
         let ctx = crate::judge::RunCtx {
+            exact: false,
             vars: &vars,
             home,
             config_dir: chosen.config_dir.as_deref(),

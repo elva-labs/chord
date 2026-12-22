@@ -269,6 +269,8 @@ pub struct RunCtx<'a> {
     pub config_dir: Option<&'a Path>,
     pub folder: &'a Path,
     pub deadline: Instant,
+    /// Reviews require exactly one model and the identity reported by the harness.
+    pub exact: bool,
     pub models: &'a [std::borrow::Cow<'static, str>],
 }
 
@@ -276,6 +278,7 @@ pub struct RunCtx<'a> {
 /// model it ran on, as its harness names it to the user.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ran {
+    pub usage: Option<Value>,
     pub answer: Value,
     pub model: String,
 }

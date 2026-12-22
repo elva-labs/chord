@@ -1090,6 +1090,23 @@ async fn reviewer_get(
 }
 
 #[tauri::command]
+async fn reviewer_routes(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    let remotes = Arc::clone(&remotes);
+    blocking(move || match route(&project) {
+        Route::Local(_) => value(core.reviewer_routes()?),
+        Route::Remote { host, .. } => remotes
+            .connection(&host)?
+            .call("reviewer_routes", json!({})),
+    })
+    .await
+}
+
+#[tauri::command]
 async fn reviewer_set(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
@@ -5490,6 +5507,7 @@ pub fn run() {
             integrated_snapshot,
             integrated_history,
             history_images,
+            reviewer_routes,
             reviewer_get,
             reviewer_set,
             harness_models,

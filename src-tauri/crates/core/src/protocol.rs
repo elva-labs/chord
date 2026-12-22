@@ -1409,6 +1409,7 @@ fn run(
                 &p.refs,
             )?)
         }
+        "reviewer_routes" => value(core.reviewer_routes()?),
         "reviewer_get" => value(core.reviewer_get()?),
         "reviewer_set" => {
             let pin = parse(params.get("pin").ok_or("missing reviewer pin")?.clone())?;

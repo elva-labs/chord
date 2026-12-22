@@ -50,6 +50,68 @@ fn args<'a>(model: &'a str, policy: &'a str, schema: &'a str) -> Vec<&'a str> {
     ]
 }
 
+/// A control request alone lists the account's models without starting a turn.
+pub(crate) fn catalogue(ctx: &crate::models::ModelsCtx) -> Result<Vec<String>, String> {
+    let binary = find_on_path(ctx.env, &CLAUDE_CODE_HARNESS.binary)
+        .ok_or("Claude Code is not on the PATH")?;
+    let mut command = process(&binary, ctx.env);
+    command.args([
+        "-p",
+        "--verbose",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--safe-mode",
+        "--no-session-persistence",
+        "--strict-mcp-config",
+        "--setting-sources",
+        "user",
+        "--tools",
+        "",
+    ]);
+    prepare_process(&mut command, ctx.project, ctx.env);
+    command.env(SAFE_MODE_VAR, "1");
+    if let Some(dir) = ctx.config_dir {
+        command.env(CLAUDE_CONFIG_VAR, dir);
+    }
+    let mut run = ShortLived::start(
+        command,
+        std::time::Instant::now() + crate::limits::READ_WAIT,
+        |_| None,
+    )?;
+    run.write(
+        r#"{"type":"control_request","request_id":"models","request":{"subtype":"initialize"}}"#,
+    )?;
+    while let Ok(Line::Whole(text)) = run.next() {
+        if let Ok(line) = serde_json::from_str::<Value>(&text) {
+            let response = &line["response"];
+            if line["type"] == "control_response"
+                && response["request_id"] == "models"
+                && response["subtype"] == "success"
+            {
+                return Ok(model_ids(&response["response"]));
+            }
+        }
+    }
+    Err("Claude Code did not report its models".into())
+}
+
+fn model_ids(body: &Value) -> Vec<String> {
+    body["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            m["resolvedModel"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| m["value"].as_str())
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
 /// The structured answer in Claude Code's result line, or why there is
 /// none.
 pub(crate) fn answer_of(line: &Value) -> Option<Result<Value, String>> {
@@ -74,6 +136,40 @@ fn family(model: &str) -> String {
     let mut chars = model.chars();
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()
+    })
+}
+
+fn reviewed(line: &Value) -> Result<Ran, String> {
+    let answer = answer_of(line)
+        .ok_or("Claude Code returned extra output")?
+        .map_err(|_| "Claude Code did not return a structured review")?;
+    let mut ids = line["modelUsage"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.keys())
+        .map(String::as_str)
+        .chain(line["model"].as_str());
+    let model = ids.next().ok_or("Claude Code did not identify its model")?;
+    if ids.any(|id| id != model) {
+        return Err("Claude Code reported conflicting models".into());
+    }
+    if !line["result"].is_null()
+        && line["result"] != ""
+        && line["result"]
+            .as_str()
+            .and_then(|s| crate::reviewer::text_reply(s).ok())
+            .as_ref()
+            != Some(&answer)
+    {
+        return Err("Claude Code returned extra output".into());
+    }
+    Ok(Ran {
+        answer,
+        model: model.into(),
+        usage: line
+            .get("usage")
+            .or_else(|| line.get("modelUsage"))
+            .cloned(),
     })
 }
 
@@ -106,9 +202,17 @@ impl Runner for ClaudeCodeJudge {
             Err(Gone::Late) => return Err("Claude Code did not take the question in time".into()),
             Err(Gone::Ended) | Ok(()) => {}
         }
+        let mut reply = None;
         loop {
             match run.next() {
                 Ok(Line::Whole(text)) => {
+                    if ctx.exact {
+                        if reply.is_some() {
+                            return Err("Claude Code returned extra output".into());
+                        }
+                        reply = Some(reviewed(&crate::reviewer::text_reply(&text)?)?);
+                        continue;
+                    }
                     let Ok(line) = serde_json::from_str::<Value>(&text) else {
                         continue;
                     };
@@ -116,10 +220,15 @@ impl Runner for ClaudeCodeJudge {
                         return answer.map(|answer| Ran {
                             answer,
                             model: family(model),
+                            usage: None,
                         });
                     }
                 }
+                Ok(Line::Long(_)) if ctx.exact => return Err("Claude Code output too long".into()),
                 Ok(Line::Long(_)) => {}
+                Err(Gone::Ended) if ctx.exact => {
+                    return reply.ok_or_else(|| "Claude Code ended without a review".into())
+                }
                 Err(Gone::Late) => return Err("Claude Code did not answer in time".into()),
                 Err(Gone::Ended) => return Err("Claude Code ended before it answered".into()),
             }
@@ -131,6 +240,25 @@ impl Runner for ClaudeCodeJudge {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reviewer_uses_the_resolved_id_and_checks_the_result() {
+        assert_eq!(
+            model_ids(
+                &json!({"models":[{"value":"alias","resolvedModel":"exact"},{"value":"custom"}]})
+            ),
+            ["exact", "custom"]
+        );
+        let mut line = json!({"type":"result","subtype":"success","structured_output":{"choice":"yes"},"modelUsage":{"exact":{}}});
+        assert_eq!(reviewed(&line).unwrap().model, "exact");
+        line["result"] = json!("extra");
+        assert!(reviewed(&line).is_err());
+        line["result"] = Value::Null;
+        line["modelUsage"]["other"] = json!({});
+        assert!(reviewed(&line).is_err());
+        line["modelUsage"] = Value::Null;
+        assert!(reviewed(&line).is_err());
+    }
 
     #[test]
     fn the_answer_is_the_result_line_s_structured_output() {
@@ -198,6 +326,7 @@ mod tests {
         wait: std::time::Duration,
     ) -> RunCtx<'a> {
         RunCtx {
+            exact: false,
             vars,
             home: folder,
             config_dir: None,
@@ -233,6 +362,7 @@ mod tests {
         assert_eq!(
             answer,
             Ran {
+                usage: None,
                 answer: json!({"verdict": "not_met", "reason": "tests fail"}),
                 model: "Haiku".into(),
             }
