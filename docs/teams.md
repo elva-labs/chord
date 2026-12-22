@@ -199,9 +199,10 @@ far as the default branch recorded at the start of the run. The lead's
 change must have been absent there and present in the parent of the
 member's squash. The two squashes must have landed in that order.
 
-After a squash, a later edit to the same lines leaves the folder merged.
-Restoring the original lines, removing an added file or restoring a
-deleted file brings the work back into review. Chord treats a text conflict in both directions
+After a squash, later edits to the same lines leave the folder merged.
+So does deleting or renaming a file that existed before the work began.
+Restoring the original file or lines, or removing a file the work added,
+brings the work back into review. Chord treats a conflict in both directions
 as a later edit. A clean application that would put missing lines back means
 the change still needs review. This also applies to the lead's folder.
 An earlier approval cannot cover extra work that the default branch

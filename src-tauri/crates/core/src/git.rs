@@ -2518,12 +2518,12 @@ fn still_landed(
         if new == now {
             continue;
         }
-        if now.is_none() || new.is_none() || old == now {
+        // Absence restores the original state only for a file the work
+        // added. Removing or renaming an existing file is a later edit.
+        if old == now {
             return Some(Landing::Open);
         }
-        // An added file still exists. For an edit, a clean application
-        // that changes the tip means at least part of the patch is gone.
-        if old.is_none() {
+        if old.is_none() || new.is_none() || now.is_none() {
             continue;
         }
         match compare_file(repo, old, new, now).ok()? {

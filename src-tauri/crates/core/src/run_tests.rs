@@ -8790,3 +8790,32 @@ fn a_reachable_lead_head_cannot_extend_approval_to_undone_work() {
     assert!(now_in(home.path(), &dir).merged);
     assert_eq!(change_standing(home.path()), Standing::OutOfDate);
 }
+
+#[test]
+fn removing_a_squashed_path_undoes_only_an_addition() {
+    for action in ["delete", "rename", "remove-added"] {
+        let (home, dir) = on_a_branch(&format!("squash-{action}"), &[("existing", "old")]);
+        let path = if action == "remove-added" {
+            "added"
+        } else {
+            "existing"
+        };
+        write(&dir, path, "mine");
+        commit(&dir);
+        main_moves(&dir, &[(path, "mine"), ("extra", "extra")]);
+        git(&dir, &["checkout", "-q", "main"]);
+        if action == "rename" {
+            git(&dir, &["mv", path, "renamed"]);
+        } else {
+            git(&dir, &["rm", "-q", path]);
+        }
+        git(&dir, &["commit", "-qm", action]);
+        git(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&dir, &["checkout", "-q", "work"]);
+        assert_eq!(
+            now_in(home.path(), &dir).merged,
+            action != "remove-added",
+            "{action}"
+        );
+    }
+}
