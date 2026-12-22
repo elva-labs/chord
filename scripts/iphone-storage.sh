@@ -69,9 +69,16 @@ runtime=$(xcrun simctl list runtimes -j | jq -er --arg model "$model" '
   | max_by(.version | split(".") | map(tonumber)) | .identifier')
 device=$(xcrun simctl create "Chord storage $$" "$model" "$runtime")
 xcrun simctl bootstatus "$device" -b
+# The tests keep the app from finishing its launch, which iOS ends after a
+# time a slow virtual Mac can reach.
+xcrun simctl spawn "$device" defaults write com.apple.springboard FBLaunchWatchdogScale 10
 for crate in link phone; do
   bundle="com.elvalabs.chord.storage.$crate"
   xcrun simctl install "$device" "$scratch/$crate.app"
   xcrun simctl launch --console "$device" "$bundle" ios_storage | tee "$scratch/output"
-  grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$scratch/output"
+  if ! grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$scratch/output"; then
+    xcrun simctl spawn "$device" log show --last 5m --style compact \
+      --predicate "process IN {'SpringBoard', 'runningboardd'} AND eventMessage CONTAINS '$bundle'" | tail -40
+    exit 1
+  fi
 done
