@@ -5585,8 +5585,40 @@ fn push_state(home: &Path, token: &str) -> Result<Option<State>, String> {
     state_in(&runs, &lead, known)
 }
 
-/// Check the local refs Git gives pre-push. Unknown sources, deletions and
-/// an empty list need every place checked.
+/// Git supplies the actual object id even for a tag, a revision
+/// expression, or a branch that has moved since Git resolved it.
+fn pushed(dir: &Path, refs: &[u8]) -> Result<Vec<Sent>, String> {
+    let repo = git::open(dir)?;
+    refs.split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let id = line
+                .split(|byte| *byte == b' ')
+                .nth(1)
+                .and_then(|id| std::str::from_utf8(id).ok())
+                .filter(|id| id.len() == 40)
+                .and_then(|id| git2::Oid::from_str(id).ok())
+                .ok_or("Git did not name the object being pushed.")?;
+            if id.is_zero() {
+                return Ok(Sent::Other);
+            }
+            let commit = repo
+                .find_object(id, None)
+                .and_then(|object| object.peel_to_commit())
+                .map_err(|_| {
+                    format!(
+                        "Chord cannot read the commit being pushed in {}.",
+                        dir.display()
+                    )
+                })?;
+            Ok(Sent::Commit {
+                dir: dir.to_path_buf(),
+                id: commit.id(),
+            })
+        })
+        .collect()
+}
+
 pub fn check_push(
     registry: &crate::adapter::Registry,
     home: &Path,
@@ -5596,31 +5628,22 @@ pub fn check_push(
     if token.is_empty() || !home.is_absolute() {
         return Err("Missing Chord run context".into());
     }
-    let dir = std::env::current_dir().ok();
-    let sent = std::str::from_utf8(refs)
-        .ok()
-        .filter(|s| !s.is_empty())
-        .and_then(|refs| {
-            let dir = dir?;
-            Some(
-                refs.lines()
-                    .map(
-                        |line| match line.split_once(' ').map(|(source, _)| source) {
-                            Some("HEAD") => Sent::Head(dir.clone()),
-                            Some(source) if source.starts_with("refs/heads/") => Sent::Branch {
-                                name: source["refs/heads/".len()..].into(),
-                                dir: Some(dir.clone()),
-                            },
-                            _ => Sent::Other,
-                        },
-                    )
-                    .collect::<Vec<_>>(),
-            )
-        });
     if paused(registry, home) {
         return Ok(());
     }
-    if let Some(reason) = held_for_state(push_state(home, token), sent.as_deref()) {
+    let held = match push_state(home, token) {
+        Ok(None) => return Ok(()),
+        Ok(Some(state)) => {
+            let dir = std::env::current_dir().map_err(|e| e.to_string())?;
+            if state.outside_run(&dir) {
+                return Ok(());
+            }
+            let sent = pushed(&dir, refs)?;
+            state.sending_held((!sent.is_empty()).then_some(sent.as_slice()))
+        }
+        Err(e) => held_for_state(Err(e), None),
+    };
+    if let Some(reason) = held {
         refused(home, token);
         return Err(reason);
     }

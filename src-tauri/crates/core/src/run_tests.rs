@@ -9659,6 +9659,28 @@ fn an_owners_unmerged_branch_passes_only_up_to_its_starting_tip() {
 }
 
 #[test]
+fn pre_push_checks_the_supplied_object_even_for_tags_and_moved_names() {
+    let (home, dir) = started("push-id", QUICK_FIX, &[("rev", REVIEWER, true)]);
+    approved_now(home.path());
+    on_side_branch(&dir);
+    let id = git::head(&dir).unwrap();
+    git(&dir, &["tag", "-a", "tagged", "-m", "tag"]);
+    let tag = git(&dir, &["rev-parse", "tagged"]);
+    git(&dir, &["checkout", "-q", "main"]);
+    let main = git::head(&dir).unwrap();
+    let state = push_state(home.path(), "lead").unwrap().unwrap();
+    let held = |source: &str, oid: &str| {
+        let line = format!("{source} {oid} refs/heads/new {}\n", "0".repeat(40));
+        state.sending_held(Some(&pushed(&dir, line.as_bytes()).unwrap()))
+    };
+    assert!(held(&id, &id).is_some());
+    assert!(held("refs/tags/light", &id).is_some());
+    assert!(held("refs/tags/tagged", &tag).is_some());
+    assert!(held("refs/heads/main", &id).is_some());
+    assert_eq!(held("refs/heads/one", &main), None);
+}
+
+#[test]
 fn a_missing_starting_tree_alone_does_not_warn_about_older_work() {
     let (home, _dir, other) = open_feature("push-partial", |_| {});
     let runs = Runs::open(home.path()).unwrap();
