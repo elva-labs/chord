@@ -225,6 +225,10 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       options.pairing ?? (sessions.inAccount ? { state: "paired", login: null } : { state: "unpaired", ended: null });
     const pairingListeners = new Set<(view: PairingView) => void>();
     const tellPairing = (view: PairingView) => {
+      // The sealed outbox belongs to one pairing, even while the old
+      // sessions list is still on screen.
+      if (pairing.state === "paired" && (view.state !== "paired" || view.account !== pairing.account))
+        heard.outgoing = null;
       pairing = view;
       if (gate !== "open") return;
       for (const listener of pairingListeners) listener(view);
