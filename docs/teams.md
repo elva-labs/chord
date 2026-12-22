@@ -290,14 +290,12 @@ gate; its change is still the whole of it, so an approval of work that
 reached the default branch stands. What the remote holds counts only once
 fetched.
 
-A gate held on commits that are not the run's, such as the user's branch
-not yet merged, is cleared as any other: the lead asks the gate's agent to
-read the change, and its approval passes the gate, with no waiver from the
-user. When a change gate holds, Chord checks for commits since the
-folder's base dated before the run began. It leaves out commits known
-to be on the remote's default branch. When any remain, the hand-over
-refusal, the lead's held stop and the gates tool explain that the gate's
-agent can clear it by approving the change.
+Chord cannot establish a checkout's starting state from commit dates or
+Git's logs. A project opened later, a checkout Chord could not read and
+a run begun without that record can therefore include unrelated work.
+Where the gate waits for a first approval, `gates`, the hand-over refusal
+and the lead's held stop name the folder and explain that the user can
+waive the gate in the window. An older commit can prompt the same warning.
 
 Measuring the change by its lines has two weaknesses:
 
@@ -581,11 +579,10 @@ address beside the commit the change counts from, with line breaks and other
 characters that do not show written as their codes. Check the address: one
 changed before the first member joined there is the one Chord asks.
 
-A repository with no remote at all counts from the commit checked out when
-the first member joined there, also where a remote is added later. Nothing
-says which commits were there before the run, so `gates` and the gate's own
-line say that earlier commits are not in the change. One with no commit yet
-counts from none: every file is new.
+A repository with no remote can use the same starting record. Without
+one every file counts as new. A remote added later changes nothing.
+An ongoing run keeps any base already recorded when a member joined
+a repository with no remote.
 
 A member recorded by a Chord that measured only the lead's repository has no
 commit to count from. It is given one in the same way, with the remote
@@ -1198,10 +1195,6 @@ uses hooks.
   the remote's default branch as if merged there, and is left out of the
   change once fetched. Neither does one made after the remote-tracking
   branch was moved by hand to the commit pushed;
-- commits made in another repository with no remote before the first member
-  joins there. A session can take the remote away first. The change counts
-  from the commit checked out at the joining, and `gates` and the gate's
-  line say that earlier commits are not in it;
 - another address given to the remote of another repository, or other git
   settings for reaching it, before the first member joins there. Chord then
   asks that server, and `gates` names the address as git has it, which a

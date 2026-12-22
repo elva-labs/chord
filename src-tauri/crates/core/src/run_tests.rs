@@ -6420,7 +6420,7 @@ fn a_plain_runs_held_hand_over_says_nothing_of_commits_it_did_not_make() {
 }
 
 #[test]
-fn the_owners_branch_not_yet_on_main_holds_until_the_gates_agent_reads_it() {
+fn switching_to_an_older_branch_holds_and_offers_a_waiver() {
     let (home, dir, base, tree_dir) = following("owners-unmerged");
     made_before_the_run(&dir, &base, "mine", "src/owners.rs");
     git(&dir, &["checkout", "-q", "mine"]);
@@ -6428,11 +6428,11 @@ fn the_owners_branch_not_yet_on_main_holds_until_the_gates_agent_reads_it() {
         holds(home.path()),
         "nothing proves the commit is not the run's"
     );
-    let clears = "the gate's agent approving them clears the gate, no waiver needed";
+    let clears = "The user can waive the gate";
     let refused = test_hand_over(home.path(), "lead", "the pull request").unwrap_err();
     assert!(refused.contains(clears), "{refused}");
-    assert!(!refused.contains(&base), "a short hash: {refused}");
-    assert!(refused.contains(&base[..7]), "{refused}");
+    assert!(refused.contains(&dir.display().to_string()), "{refused}");
+    assert!(!refused.contains("approving them"));
     let now = state(home.path(), "lead").unwrap().unwrap();
     let told = crate::mcp::gates_text(&now);
     assert!(told.contains(clears), "{told}");
@@ -6735,7 +6735,7 @@ fn work_pushed_straight_to_the_default_branch_is_held_after_a_later_fetch() {
     main_gains(&dir, &bare, "src/theirs.rs");
     at_remote(&dir, &bare, &["fetch", "-q", "origin"]);
     let why = format!(
-        "Commit {} was pushed there from a repository of the run. To clear the gate, have its agent approve the change.",
+        "Commit {} was pushed there from a repository of the run. The user can waive the gate.",
         &commit[..7]
     );
     held_in(home.path(), &tree_dir, &why);
@@ -6961,7 +6961,7 @@ fn a_file_that_gives_commits_other_parents_leaves_nothing_out() {
     for (file, why) in [
         (
             shared.join("info/grafts"),
-            "can make git count any commit as merged. To clear the gate, remove that file, or have its agent approve the change.",
+            "can make git count any commit as merged. To clear the gate, remove that file, or the user can waive it.",
         ),
         (
             shared.join("shallow"),
@@ -7938,58 +7938,27 @@ fn a_file_that_alters_another_repository_s_history_holds_only_there() {
 }
 
 #[test]
-fn a_repository_with_no_remote_counts_from_its_commit_as_the_member_joined() {
+fn joining_an_unknown_repository_without_a_remote_cannot_hide_work() {
     let (home, _dir) = on_a_branch("apart-alone", &[("a.txt", "a\n")]);
     let other = repo("apart-alone-other");
     write(&other, "b.txt", "b\n");
     commit(&other);
-    let joined = git(&other, &["rev-parse", "HEAD"]);
     builds_in(home.path(), &other);
-    assert_eq!(now_in(home.path(), &other).changed, Ok(vec![]));
-    assert!(!held_there(home.path(), &other));
-    // The gates tool's line of the folder and the gate's own both say so,
-    // with nothing there for the gate to judge too.
-    let left_out = "earlier commits are not in the change";
-    let says_so = || {
-        let gate = change_gate(home.path());
-        assert!(gate.reason.contains(left_out), "{}", gate.reason);
-        let said = gates_say(home.path());
-        let counted = format!("counted from the commit {joined}, the one it was at when");
-        assert!(said.contains(&counted), "{said}");
-    };
-    says_so();
-    write(&other, "c.txt", "c\n");
-    commit(&other);
-    let place = now_in(home.path(), &other);
-    assert_eq!(place.base.as_ref(), Some(&joined));
-    assert_eq!(place.changed, Ok(vec!["c.txt".to_string()]));
+    assert_eq!(now_in(home.path(), &other).base, None);
     assert!(held_there(home.path(), &other));
-    says_so();
+    assert!(gates_say(home.path()).contains("The user can waive the gate"));
     given_in(home.path(), Some(&other)).unwrap();
     assert!(!held_there(home.path(), &other));
-    says_so();
 
-    // A remote added since, with all of it, changes nothing.
+    // The remote added after joining cannot bless a later commit.
+    write(&other, "c.txt", "c\n");
+    commit(&other);
     follows(&other, &other);
     git(&other, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    let place = now_in(home.path(), &other);
-    assert_eq!(place.base.as_ref(), Some(&joined));
-    assert!(!place.merged);
-
-    // The work of the first is still the run's for one that joins on it.
+    assert!(held_there(home.path(), &other));
     let second = worktree(&other, "second");
-    join(
-        home.path(),
-        "lead",
-        "dev2",
-        "Developer",
-        &second,
-        None,
-        false,
-        "",
-    )
-    .unwrap();
-    assert_eq!(now_in(home.path(), &second).base, Some(joined));
+    joins_as(home.path(), "dev2", &second);
+    assert!(held_there(home.path(), &second));
 }
 
 #[test]
@@ -8165,7 +8134,7 @@ fn followed_to_a_server_of_its_own(dir: &Path) {
 
 #[test]
 fn a_branch_that_could_not_be_followed_as_a_member_joined_is_never_followed() {
-    let only = "Only its agent's approval or the user's waiver clears the gate";
+    let only = "The user can waive the gate";
     for older in [false, true] {
         for what in ["path", "unfetched", "copy"] {
             let label = format!("apart-final-{what}-{older}");
@@ -8214,7 +8183,7 @@ fn a_branch_that_could_not_be_followed_as_a_member_joined_is_never_followed() {
 
 #[test]
 fn a_repository_put_where_a_member_joined_in_none_of_its_own_is_never_followed() {
-    let only = "Only its agent's approval or the user's waiver clears the gate";
+    let only = "The user can waive the gate";
     for what in ["plain", "unrelated", "unopened"] {
         for read_between in [true, false] {
             let label = format!("apart-later-{what}-{read_between}");

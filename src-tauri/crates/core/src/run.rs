@@ -319,10 +319,9 @@ pub struct Member {
     /// there before it joined count in its change. In another repository
     /// than the lead's, one that shares no history with the run, the newest
     /// commit shared with the default branch of that repository's own
-    /// remote once that remote confirmed it, or with no remote at all the
-    /// commit the folder was at when the first member joined there. None,
-    /// counting every path of the folder, where there is no such commit or
-    /// it is not known.
+    /// remote once that remote confirmed it. Older runs can have a base
+    /// recorded at joining in repositories with no remote. None where
+    /// there is no known base.
     pub base: Option<String>,
     /// A digest of where its repository's history was cut off when it
     /// joined; see [`default_branch::cut_off`]. None for a folder in no
@@ -1107,36 +1106,35 @@ impl State {
         (!held.is_empty()).then(|| held.join(" "))
     }
 
-    /// What clears a gate on the change open in a folder holding commits
-    /// since its base dated before the run began, where its agent still
-    /// takes verdicts. Every commit not on the followed remote's default
-    /// branch counts as the run's, whoever made it, so the gate holds on
-    /// such a commit, such as the user's own branch checked out there, and
-    /// the gate's agent approving clears it with no waiver from the user.
-    /// None where no gate on the change is open in such a folder.
+    /// Dates can prompt a warning but never exempt work. A checkout
+    /// absent from the starting record has no evidence even of old edits.
     pub fn commits_held(&self) -> Option<String> {
-        let place = self
-            .gates
-            .iter()
-            .filter(|gate| gate.gate.when == When::Change && gate.standing.open())
-            .flat_map(|gate| &gate.folders)
-            .filter(|folder| folder.standing.open() && !folder.at_limit)
-            .find_map(|folder| {
-                self.places.iter().find(|place| {
-                    same(&place.folder, &folder.folder)
-                        && git::committed_before(
-                            &place.folder,
-                            place.base.as_deref(),
-                            place.tip.as_deref(),
-                            self.run.at,
-                        )
-                })
-            })?;
-        Some(format!(
-            "Commits in {} since {} that predate the run count as its own until on the remote's default branch; the gate's agent approving them clears the gate, no waiver needed.",
-            place.folder.display(),
-            place.base.as_deref().map_or("its first commit", |base| base.get(..7).unwrap_or(base)),
-        ))
+        let mut messages = Vec::new();
+        for place in &self.places {
+            let open =
+                self.gates.iter().flat_map(|gate| &gate.folders).any(|one| {
+                    one.standing == Standing::Waiting && same(&one.folder, &place.folder)
+                });
+            if !open || !place.changed_any() {
+                continue;
+            }
+            let recorded = checkout_root(&place.folder)
+                .is_some_and(|root| self.run.checkouts.contains_key(&root));
+            if !recorded
+                || git::committed_before(
+                    &place.folder,
+                    place.base.as_deref(),
+                    place.tip.as_deref(),
+                    self.run.at,
+                )
+            {
+                messages.push(format!(
+                    "Chord cannot tell which work in {} predates the run. The user can waive the gate in the window.",
+                    place.folder.display()
+                ));
+            }
+        }
+        (!messages.is_empty()).then(|| messages.join(" "))
     }
 
     /// Whether a hand-over stands: no gate is open, and the plan and the
@@ -1274,7 +1272,7 @@ impl State {
                 return None;
             }
             if gate.gate.when == When::Plan || gate.folders.is_empty() {
-                return Some(&gate.reason);
+                return Some((&gate.reason, None));
             }
             gate.folders
                 .iter()
@@ -1282,11 +1280,19 @@ impl State {
                     folder.standing.open()
                         && from.iter().any(|place| same(&place.folder, &folder.folder))
                 })
-                .map(|folder| &folder.reason)
+                .map(|folder| {
+                    (
+                        &folder.reason,
+                        (gate.folders.len() == 1).then_some(&folder.folder),
+                    )
+                })
         });
         match open {
-            Some(reason) => {
+            Some((reason, folder)) => {
                 let mut held = vec![format!("Handing over is held: {reason}. A push or a pull request waits until every gate passes in the folders on what it sends, or the user waives the gate.")];
+                if let Some(folder) = folder {
+                    held.push(format!("The gate holds in {}.", folder.display()));
+                }
                 held.extend(self.merged_folders());
                 Some(held.join(" "))
             }
@@ -1624,7 +1630,7 @@ impl Runs {
         let mut unknown = None;
         if known.no_remote {
             unknown = Some(format!(
-                "Its repository follows no remote, and the folder shares no commit with what was there when the first member joined. {}",
+                "Its repository follows no remote. {}",
                 default_branch::FOR_GOOD
             ));
         } else if known.repository.is_empty() {
@@ -1778,18 +1784,7 @@ impl Runs {
                 unfollowed(repository, alone)
             })
         });
-        let base = head.and_then(|head| {
-            if known.no_remote && before.is_empty() {
-                return Some(head);
-            }
-            let first = || before.iter().find_map(|member| member.base.as_ref());
-            let from = if known.no_remote {
-                first()
-            } else {
-                known.tip()
-            };
-            git::merge_base(folder, from?, &head)
-        });
+        let base = head.and_then(|head| git::merge_base(folder, known.tip()?, &head));
         Ok((base, Some(known)))
     }
 
@@ -5291,6 +5286,12 @@ fn stop_hold(registry: &crate::adapter::Registry, home: &Path, state: &State) ->
         return None;
     }
     let held = state.handing_over_held()?;
+    if state.commits_held().is_some() {
+        return Some(StopHold {
+            told: format!("{held} Ask the user about work that may be unrelated to the run."),
+            held,
+        });
+    }
     let keep = if state.keepable() {
         " keep an approval that is out of date where the change since needs no second look,"
     } else {
