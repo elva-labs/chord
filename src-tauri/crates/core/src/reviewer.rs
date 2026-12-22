@@ -15,6 +15,9 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[path = "reviewer_opencode.rs"]
+mod opencode;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pin {
@@ -175,14 +178,14 @@ pub fn review(
     Ok(response)
 }
 
-pub(crate) struct Builtins<'a> {
+pub(crate) struct Harnesses<'a> {
     pub registry: &'a Registry,
     pub home: &'a Path,
     pub vars: &'a HashMap<String, String>,
     pub accounts: &'a Accounts,
 }
 
-impl Builtins<'_> {
+impl Harnesses<'_> {
     fn directory(&self, id: &str, name: Option<&str>) -> Result<Option<PathBuf>, String> {
         let Some(name) = name else { return Ok(None) };
         let dir = self
@@ -247,7 +250,46 @@ impl Builtins<'_> {
         )
     }
 
+    fn added<T>(
+        &self,
+        h: &dyn Harness,
+        dir: Option<&Path>,
+        review: Option<(&str, Instant)>,
+        run: impl FnOnce(std::process::Command, &Path) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let cwd = scratch.path().join("work");
+        std::fs::create_dir(&cwd).map_err(|e| e.to_string())?;
+        let cmd = opencode::launch(h, self.home, self.vars, dir, scratch.path(), &cwd, review)?;
+        run(cmd, &cwd)
+    }
+
     fn route(&self, h: &dyn Harness, account: Option<String>, dir: Option<&Path>) -> Route {
+        if h.source().is_some() {
+            let mut models = h
+                .describe()
+                .models
+                .iter()
+                .map(|m| m.id.to_string())
+                .collect();
+            let unavailable = self
+                .added(h, dir, None, |cmd, cwd| {
+                    crate::acp::reviewer::discover(
+                        cmd,
+                        cwd,
+                        Instant::now() + std::time::Duration::from_secs(10),
+                        &mut models,
+                    )
+                })
+                .err();
+            return Route {
+                route: h.id().to_owned(),
+                account,
+                local: false,
+                models,
+                unavailable,
+            };
+        }
         let vars = self.environment(h, dir);
         let mut route = Route {
             route: h.id().to_owned(),
@@ -274,10 +316,10 @@ impl Builtins<'_> {
     }
 }
 
-impl Transport for Builtins<'_> {
+impl Transport for Harnesses<'_> {
     fn routes(&self) -> Vec<Route> {
         let mut result = Vec::new();
-        for h in self.registry.adapters().filter(|h| h.source().is_none()) {
+        for h in self.registry.adapters() {
             let id = h.id();
             result.push(self.route(h, None, None));
             for name in self.accounts.list.keys() {
@@ -290,14 +332,22 @@ impl Transport for Builtins<'_> {
     }
 
     fn send(&self, pin: &Pin, request: &Request) -> Result<Response, String> {
-        if pin.model.starts_with('-') {
-            return Err("a reviewer model cannot be a command line option".into());
-        }
         let dir = self.directory(&pin.route, pin.account.as_deref())?;
         let harness = self
             .registry
             .adapter_for(&pin.route)
             .ok_or("unknown reviewer route")?;
+        if harness.source().is_some() {
+            return self.added(
+                harness,
+                dir.as_deref(),
+                Some((&pin.model, request.deadline)),
+                |cmd, cwd| crate::acp::reviewer::send(cmd, cwd, &pin.model, request),
+            );
+        }
+        if pin.model.starts_with('-') {
+            return Err("a reviewer model cannot be a command line option".into());
+        }
         let vars = self.environment(harness, dir.as_deref());
         let chosen = self.choose(&pin.route, dir.as_deref(), &vars)?;
         let folder = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -442,7 +492,7 @@ mod tests {
                 },
             );
         }
-        let transport = Builtins {
+        let transport = Harnesses {
             home: home.path(),
             registry: &registry,
             vars: &HashMap::new(),

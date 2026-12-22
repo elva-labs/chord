@@ -128,6 +128,39 @@ impl ShortLived {
         })
     }
 
+    /// Keeps the pipe open for the next RPC without letting a stalled
+    /// reader hold the caller beyond the shared deadline.
+    pub(crate) fn write_until(&mut self, line: String) -> Result<(), Gone> {
+        let mut stdin = self.stdin.take().ok_or(Gone::Ended)?;
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            if writeln!(stdin, "{line}").is_ok() {
+                let _ = tx.send(stdin);
+            }
+        });
+        self.stdin = Some(
+            rx.recv_timeout(self.deadline.saturating_duration_since(Instant::now()))
+                .map_err(|error| match error {
+                    RecvTimeoutError::Timeout => Gone::Late,
+                    RecvTimeoutError::Disconnected => Gone::Ended,
+                })?,
+        );
+        Ok(())
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn review_pid(&self) -> libc::pid_t {
+        self.child.as_ref().unwrap().id() as libc::pid_t
+    }
+
+    pub(crate) fn abort(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            kill_tree(&mut child);
+            let _ = child.wait();
+        }
+        self.stdin.take();
+    }
+
     /// Writes one line to the process's input.
     pub(crate) fn write(&mut self, line: &str) -> Result<(), String> {
         let stdin = self.stdin.as_mut().ok_or("it has ended")?;
@@ -171,7 +204,13 @@ impl ShortLived {
     /// The next line of the process's output, waiting for it no later than
     /// the deadline.
     pub(crate) fn next(&mut self) -> Result<Line, Gone> {
-        let left = self.deadline.saturating_duration_since(Instant::now());
+        self.next_until(self.deadline)
+    }
+
+    pub(crate) fn next_until(&mut self, deadline: Instant) -> Result<Line, Gone> {
+        let left = deadline
+            .min(self.deadline)
+            .saturating_duration_since(Instant::now());
         match self.lines.recv_timeout(left) {
             Ok(line) => Ok(line),
             Err(RecvTimeoutError::Timeout) => Err(Gone::Late),

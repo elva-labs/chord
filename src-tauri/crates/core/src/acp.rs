@@ -74,6 +74,8 @@ mod asks;
 mod config;
 #[path = "acp_permissions.rs"]
 mod permissions;
+#[path = "acp_reviewer.rs"]
+pub(crate) mod reviewer;
 
 use config::{Config, Setting};
 

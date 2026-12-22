@@ -228,6 +228,10 @@ impl Harness for ManifestHarness {
         Some(&self.file)
     }
 
+    fn reviewer_manifest(&self) -> Option<&crate::manifest::Manifest> {
+        Some(&self.manifest)
+    }
+
     fn detect(&self, vars: &HashMap<String, String>) -> Option<PathBuf> {
         match crate::manifest::locate(vars, &self.manifest.binary, self.identity) {
             crate::manifest::Located::Is(path) => Some(path),

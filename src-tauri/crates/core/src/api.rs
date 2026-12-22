@@ -1811,19 +1811,19 @@ impl Core {
     pub fn reviewer_routes(&self) -> Result<Vec<crate::reviewer::Route>, String> {
         use crate::reviewer::Transport;
         Ok(self
-            .builtin_reviewers(
+            .review_transports(
                 &self.registry.snapshot(),
                 &self.settings()?.load().settings.accounts,
             )?
             .routes())
     }
 
-    fn builtin_reviewers<'a>(
+    fn review_transports<'a>(
         &'a self,
         registry: &'a adapter::Registry,
         accounts: &'a crate::settings::Accounts,
-    ) -> Result<crate::reviewer::Builtins<'a>, String> {
-        Ok(crate::reviewer::Builtins {
+    ) -> Result<crate::reviewer::Harnesses<'a>, String> {
+        Ok(crate::reviewer::Harnesses {
             home: self.home().ok_or("no home directory")?,
             registry,
             accounts,
@@ -1842,7 +1842,7 @@ impl Core {
             .ok_or_else(|| AskUser("no reviewer selected".into()))?;
         let registry = self.registry.snapshot();
         let routes = self
-            .builtin_reviewers(&registry, &settings.accounts)
+            .review_transports(&registry, &settings.accounts)
             .map_err(AskUser)?;
         review(&routes, &pin, request)
     }
