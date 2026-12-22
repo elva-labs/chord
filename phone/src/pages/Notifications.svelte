@@ -3,10 +3,12 @@
   import BladeMark from "$lib/components/BladeMark.svelte";
   import PushedBar from "../pairing/PushedBar.svelte";
   import {phone} from "../phone";
+  import {platformWords} from "../platform";
   import {back} from "../route.svelte";
   import {following,machineName} from "../sessions.svelte";
   import {notificationStore, kinds, outdated, toggle, type Kind} from "../notifications.svelte";
 
+  const says=platformWords();
   const store=notificationStore(phone());
   const state=store.state;
   const machines=$derived(following.list?.machines ?? []);
@@ -17,7 +19,7 @@
   const old=$derived(state.data===null || state.system.problem==="older");
   const unsupported=$derived(state.data?.unsupported || state.system.problem==="unsupported");
   function retry() {
-    window.ChordSystem?.retryNotices();
+    window.ChordSystem?.retryNotices?.();
     void store.load();
   }
   onMount(()=>{
@@ -74,16 +76,16 @@
     <div class="set">
       {#if !state.system.enabled}
         <section class="warning" data-testid="notification-blocked">
-          <b>Notifications are off in Android</b>
-          <small>Allow notifications for Chord in Android. Your choices on this phone are saved.</small>
-          <button class="primary" onclick={()=>window.ChordSystem?.noticeSettings("")}>Open system settings</button>
+          <b>Notifications are off in {says.noticesIn}</b>
+          <small>Allow notifications for Chord in {says.noticesIn}. Your choices on this phone are saved.</small>
+          <button class="primary" onclick={()=>window.ChordSystem?.noticeSettings?.("")}>{says.openNoticeSettings}</button>
         </section>
       {:else}
         {#each state.system.blocked as kind}
           <section class="warning" data-testid="notification-blocked">
-            <b>{kinds[kind]} are off in Android</b>
-            <small>Turn on {kinds[kind]} in Android to hear about {kind==="permission"?"permission requests":kinds[kind].toLowerCase()}.</small>
-            <button class="primary" onclick={()=>window.ChordSystem?.noticeSettings(kind)}>Open system settings</button>
+            <b>{kinds[kind]} are off in {says.noticesIn}</b>
+            <small>Turn on {kinds[kind]} in {says.noticesIn} to hear about {kind==="permission"?"permission requests":kinds[kind].toLowerCase()}.</small>
+            <button class="primary" onclick={()=>window.ChordSystem?.noticeSettings?.(kind)}>{says.openNoticeSettings}</button>
           </section>
         {/each}
         {#if !state.system.blocked.length}
@@ -166,7 +168,7 @@
   }
 
   .set {
-    padding: 0 14px calc(24px + var(--inset-bottom));
+    padding: 0 calc(var(--inset-right) + 14px) calc(24px + var(--inset-bottom)) calc(var(--inset-left) + 14px);
   }
 
   h3 {

@@ -3,7 +3,8 @@
    * The first screen of a phone in no account: the mark, what the app is
    * for, the three steps of adding the phone from a desktop, and the two
    * ways in at the foot, scanning the desktop's code or typing the short
-   * code under it. Why the last pairing ended, or why the phone left its
+   * code under it. A phone Chord does not scan on is told of the typed code
+   * alone. Why the last pairing ended, or why the phone left its
    * account, is said above them. A build that does not talk to the
    * production account service says so at the foot; one that talks to
    * none cannot pair.
@@ -12,9 +13,12 @@
   import Page from "./Page.svelte";
   import "../pairing/pairing.css";
   import { phone } from "../phone";
+  import { offers, platformWords } from "../platform";
   import { endedWords, pairing, scanCode, typeCode } from "../pairing.svelte";
   import { account, stageWords } from "../stage.svelte";
 
+  const can = offers();
+  const [codeStart, codeRest] = platformWords().codeStep;
   const stage = $derived(stageWords(account.stage));
   const view = $derived(pairing.view);
   const said = $derived(pairing.said ?? (view.state === "unpaired" ? endedWords(view.ended) : null));
@@ -32,7 +36,7 @@
   </div>
   <ol class="steps" data-testid="welcome-steps">
     <li><span class="num">1</span><span>On your desktop open <b>Settings › Chord account › Add a phone</b>.</span></li>
-    <li><span class="num">2</span><span><b>Scan the code</b> it shows, or type the short code under it.</span></li>
+    <li><span class="num">2</span><span><b>{codeStart}</b>{codeRest}</span></li>
     <li><span class="num">3</span><span><b>Check the six digits</b> match, and add the phone on the desktop.</span></li>
   </ol>
   <span class="grow"></span>
@@ -40,14 +44,16 @@
     <p class="pair-said" data-testid="welcome-said" role="status">{said}</p>
   {/if}
   <div class="ways">
-    <button class="pair-btn pri" data-testid="scan" disabled={closed} onclick={() => scanCode(phone())}>
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-        <path d="M4 8h3l2-2.5h6L17 8h3v11H4z" stroke-linejoin="round" />
-        <circle cx="12" cy="13" r="3.5" />
-      </svg>
-      Scan the code
-    </button>
-    <button class="pair-btn" data-testid="type-code" disabled={closed} onclick={typeCode}>Type the pairing code</button>
+    {#if can.scan}
+      <button class="pair-btn pri" data-testid="scan" disabled={closed} onclick={() => scanCode(phone())}>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <path d="M4 8h3l2-2.5h6L17 8h3v11H4z" stroke-linejoin="round" />
+          <circle cx="12" cy="13" r="3.5" />
+        </svg>
+        Scan the code
+      </button>
+    {/if}
+    <button class="pair-btn" class:pri={!can.scan} data-testid="type-code" disabled={closed} onclick={typeCode}>Type the pairing code</button>
   </div>
   {#if stage}
     <p class="stage" data-testid="welcome-stage">{stage}</p>

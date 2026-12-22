@@ -3,6 +3,7 @@ import { closeTalk } from "./talk.svelte";
 import { clearOutboxes } from "./outbox.svelte";
 import { completed, setAccountGeneration } from "./phone";
 import type { PairingEnded, PairingTrouble, PairingView, Phone, ScanEnd } from "./phone";
+import { platformWords } from "./platform";
 import { current, home, push, replace, back } from "./route.svelte";
 
 /**
@@ -130,7 +131,7 @@ export function stuckWords(trouble: PairingTrouble): { title: string; body: stri
     case "unreadable":
       return {
         title: "Chord could not read this phone's keys",
-        body: "The phone's keystore did not answer just now. Nothing was changed. Try again in a moment.",
+        body: platformWords().keysUnread,
       };
     case "damaged":
       return {
