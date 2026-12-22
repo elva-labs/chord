@@ -4225,3 +4225,25 @@ fn script_secrets_in_worktree_and_patch() {
         }
     }
 }
+
+#[test]
+fn push_requires_a_direct_branch() {
+    let (_d, mut h) = fixture();
+    let repo = git2::Repository::init(&h.cwd).unwrap();
+    repo.remote("origin", "https://example.org/p.git").unwrap();
+    main_branch(&repo);
+    repo.reference_symbolic("refs/heads/alias", "refs/heads/main", false, "fixture")
+        .unwrap();
+    for platform in [Platform::Bsd, Platform::Gnu] {
+        h.platform = platform;
+        cases(&h, Mode::AllowInProject, Ask, &["git push origin alias"]);
+    }
+    repo.reference_symbolic("HEAD", "refs/heads/alias", true, "fixture")
+        .unwrap();
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Ask,
+        &["git push", "git push origin HEAD"],
+    );
+}

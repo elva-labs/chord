@@ -34,8 +34,10 @@ fn plain_push(
         [flag, tail @ ..] if matches!(flag.as_str(), "-u" | "--set-upstream") => tail,
         _ => args,
     };
-    let head = repo.head().ok().filter(|h| h.is_branch());
-    let current = head.as_ref().and_then(|h| h.shorthand().ok());
+    let head = repo.find_reference("HEAD")?;
+    let current = head
+        .symbolic_target()?
+        .and_then(|name| name.strip_prefix("refs/heads/"));
     let (explicit, name) = match operands {
         [] if args.is_empty() => (None, current),
         [remote, branch] => (
@@ -59,7 +61,11 @@ fn plain_push(
     {
         return Ok(false);
     }
-    repo.find_reference(&reference)?.peel_to_commit()?;
+    let branch = repo.find_reference(&reference)?;
+    if branch.target().is_none() {
+        return Ok(false);
+    }
+    branch.peel_to_commit()?;
     let upstream = config.get_string(&format!("branch.{name}.remote")).ok();
     let Some(remote) = explicit.or(upstream.as_deref()) else {
         return Ok(false);
