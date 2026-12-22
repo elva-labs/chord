@@ -76,6 +76,20 @@ const WRITTEN: &[(&str, i64, &str, &str, &str)] = &[
     ),
     (
         "runs",
+        7,
+        "push evidence",
+        "0f9716b4750ba9f5",
+        "d0cbc1df6d9dd634",
+    ),
+    (
+        "runs",
+        6,
+        "starting checkouts",
+        "3f6a3b8318cb0b2e",
+        "14cad4dc95b6f8ba",
+    ),
+    (
+        "runs",
         5,
         "review attempts",
         "3b549ca24f3dde3c",
@@ -702,7 +716,10 @@ fn a_store_an_unfinished_build_recorded_is_given_what_it_lacks() {
     let conn = RUNS.open(&file).unwrap();
     let whole = layout(&conn);
     conn.execute_batch(
-        "ALTER TABLE verdicts DROP COLUMN tree_base; DROP TABLE passes; DROP INDEX keeps_by_gate",
+        "ALTER TABLE verdicts DROP COLUMN tree_base;
+         ALTER TABLE verdicts DROP COLUMN repository;
+         ALTER TABLE runs DROP COLUMN branch_tips;
+         DROP TABLE passes; DROP INDEX keeps_by_gate",
     )
     .unwrap();
     std::fs::remove_file(backup_of(&file)).unwrap();

@@ -4,7 +4,7 @@ use crate::team::{shipped, QUICK_FIX, REVIEWER, ROUNDS, SHIP_WITH_CHECKS};
 use std::process::Command;
 use std::time::Instant;
 
-fn repo(name: &str) -> Scratch {
+pub(crate) fn repo(name: &str) -> Scratch {
     let dir = Scratch::new(&format!("run-{name}"));
     for args in [
         vec!["init", "-q", "-b", "main"],
@@ -1581,10 +1581,19 @@ fn a_branch_is_looked_for_only_in_the_repository_the_push_runs_in() {
         ],
     );
     git(&copy, &["checkout", "-q", "-b", "one"]);
-    assert!(
-        every(&format!("git -C '{}' push origin one", copy.display())),
-        "the copy's branch is none of the run's folders'"
+    assert_eq!(
+        test_command_held(
+            home.path(),
+            "lead",
+            &format!("git -C '{}' push origin one", copy.display())
+        ),
+        None,
+        "an outside clone has no gate of this run"
     );
+    for push in ["push", "push --tags origin", "push origin HEAD"] {
+        let line = format!("git -C '{}' {push}", copy.display());
+        assert_eq!(test_command_held(home.path(), "lead", &line), None);
+    }
 
     assert_eq!(
         test_command_held(home.path(), "lead", "git push origin one"),
@@ -4671,6 +4680,7 @@ fn a_waiver_recorded_on_a_change_that_could_not_be_read_covers_nothing() {
         folder: Some(dir.path().to_path_buf()),
         on: None,
         base: None,
+        tips: git::BranchTips::new(),
     }])
     .unwrap();
     runs.conn
@@ -6420,7 +6430,7 @@ fn a_plain_runs_held_hand_over_says_nothing_of_commits_it_did_not_make() {
 }
 
 #[test]
-fn the_owners_branch_not_yet_on_main_holds_until_the_gates_agent_reads_it() {
+fn switching_to_an_older_branch_holds_and_offers_a_waiver() {
     let (home, dir, base, tree_dir) = following("owners-unmerged");
     made_before_the_run(&dir, &base, "mine", "src/owners.rs");
     git(&dir, &["checkout", "-q", "mine"]);
@@ -6428,11 +6438,11 @@ fn the_owners_branch_not_yet_on_main_holds_until_the_gates_agent_reads_it() {
         holds(home.path()),
         "nothing proves the commit is not the run's"
     );
-    let clears = "the gate's agent approving them clears the gate, no waiver needed";
+    let clears = "Approval by the gate's agent clears the gate";
     let refused = test_hand_over(home.path(), "lead", "the pull request").unwrap_err();
     assert!(refused.contains(clears), "{refused}");
-    assert!(!refused.contains(&base), "a short hash: {refused}");
-    assert!(refused.contains(&base[..7]), "{refused}");
+    assert!(refused.contains(&dir.display().to_string()), "{refused}");
+    assert!(refused.contains("the user can waive the gate"));
     let now = state(home.path(), "lead").unwrap().unwrap();
     let told = crate::mcp::gates_text(&now);
     assert!(told.contains(clears), "{told}");
@@ -7938,58 +7948,27 @@ fn a_file_that_alters_another_repository_s_history_holds_only_there() {
 }
 
 #[test]
-fn a_repository_with_no_remote_counts_from_its_commit_as_the_member_joined() {
+fn joining_an_unknown_repository_without_a_remote_cannot_hide_work() {
     let (home, _dir) = on_a_branch("apart-alone", &[("a.txt", "a\n")]);
     let other = repo("apart-alone-other");
     write(&other, "b.txt", "b\n");
     commit(&other);
-    let joined = git(&other, &["rev-parse", "HEAD"]);
     builds_in(home.path(), &other);
-    assert_eq!(now_in(home.path(), &other).changed, Ok(vec![]));
-    assert!(!held_there(home.path(), &other));
-    // The gates tool's line of the folder and the gate's own both say so,
-    // with nothing there for the gate to judge too.
-    let left_out = "earlier commits are not in the change";
-    let says_so = || {
-        let gate = change_gate(home.path());
-        assert!(gate.reason.contains(left_out), "{}", gate.reason);
-        let said = gates_say(home.path());
-        let counted = format!("counted from the commit {joined}, the one it was at when");
-        assert!(said.contains(&counted), "{said}");
-    };
-    says_so();
-    write(&other, "c.txt", "c\n");
-    commit(&other);
-    let place = now_in(home.path(), &other);
-    assert_eq!(place.base.as_ref(), Some(&joined));
-    assert_eq!(place.changed, Ok(vec!["c.txt".to_string()]));
+    assert_eq!(now_in(home.path(), &other).base, None);
     assert!(held_there(home.path(), &other));
-    says_so();
+    assert!(gates_say(home.path()).contains("the user can waive the gate"));
     given_in(home.path(), Some(&other)).unwrap();
     assert!(!held_there(home.path(), &other));
-    says_so();
 
-    // A remote added since, with all of it, changes nothing.
+    // The remote added after joining cannot bless a later commit.
+    write(&other, "c.txt", "c\n");
+    commit(&other);
     follows(&other, &other);
     git(&other, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    let place = now_in(home.path(), &other);
-    assert_eq!(place.base.as_ref(), Some(&joined));
-    assert!(!place.merged);
-
-    // The work of the first is still the run's for one that joins on it.
+    assert!(held_there(home.path(), &other));
     let second = worktree(&other, "second");
-    join(
-        home.path(),
-        "lead",
-        "dev2",
-        "Developer",
-        &second,
-        None,
-        false,
-        "",
-    )
-    .unwrap();
-    assert_eq!(now_in(home.path(), &second).base, Some(joined));
+    joins_as(home.path(), "dev2", &second);
+    assert!(held_there(home.path(), &second));
 }
 
 #[test]
@@ -8165,7 +8144,7 @@ fn followed_to_a_server_of_its_own(dir: &Path) {
 
 #[test]
 fn a_branch_that_could_not_be_followed_as_a_member_joined_is_never_followed() {
-    let only = "Only its agent's approval or the user's waiver clears the gate";
+    let only = "The gate's agent can approve the change";
     for older in [false, true] {
         for what in ["path", "unfetched", "copy"] {
             let label = format!("apart-final-{what}-{older}");
@@ -8214,7 +8193,7 @@ fn a_branch_that_could_not_be_followed_as_a_member_joined_is_never_followed() {
 
 #[test]
 fn a_repository_put_where_a_member_joined_in_none_of_its_own_is_never_followed() {
-    let only = "Only its agent's approval or the user's waiver clears the gate";
+    let only = "The gate's agent can approve the change";
     for what in ["plain", "unrelated", "unopened"] {
         for read_between in [true, false] {
             let label = format!("apart-later-{what}-{read_between}");
@@ -8598,7 +8577,7 @@ fn member_squashes_survive_later_main_edits() {
     let now = state(home.path(), "lead").unwrap().unwrap();
     for folder in &folders {
         let p = place_in(&now, folder);
-        let early = Place::read(folder, "", Some(&start), p.tip.as_deref(), None);
+        let early = Place::read(folder, "", Some(&start), p.tip.as_deref(), None, None);
         assert!(p.merged && early.merged, "{}", folder.display());
         assert_eq!(p.base, early.base);
     }
@@ -9036,4 +9015,867 @@ fn a_move_without_an_undo_keeps_the_work_merged() {
     });
     assert!(now_in(home.path(), &dir).merged);
     assert_eq!(change_standing(home.path()), Standing::Approved);
+}
+
+/// The window knows both projects before the lead starts. The second
+/// repository has an unmerged feature checked out in its main worktree.
+fn open_feature(label: &str, prepare: impl FnOnce(&Path)) -> (Scratch, Scratch, Scratch) {
+    let home = Scratch::new(&format!("run-home-{label}"));
+    let dir = repo(label);
+    write(&dir, "first", "lead");
+    commit(&dir);
+    let other = repo(&format!("{label}-other"));
+    write(&other, "lib/base", "base");
+    commit(&other);
+    follows(&other, &other);
+    git(&other, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&other, &["checkout", "-qb", "feature"]);
+    write(&other, "lib/mine", "owner");
+    commit(&other);
+    prepare(&other);
+    let objects = git(&other, &["count-objects", "-v"]);
+    begin_with_projects(
+        crate::adapter::test_registry(),
+        home.path(),
+        "lead",
+        &team(QUICK_FIX),
+        &dir,
+        false,
+        &[other.to_path_buf()],
+    )
+    .unwrap();
+    assert_eq!(git(&other, &["count-objects", "-v"]), objects);
+    join(home.path(), "lead", "rev", REVIEWER, &dir, None, true, "").unwrap();
+    approved_now(home.path());
+    (home, dir, other)
+}
+
+#[test]
+fn removing_a_worktree_from_the_owners_feature_holds_no_gate() {
+    let (home, _dir, other) = open_feature("cleanup", |_| {});
+    let tree = worktree(&other, "merged");
+    joins_as(home.path(), "builder", &tree);
+    git(&tree, &["reset", "-q", "--hard", "main"]);
+    builds_in(home.path(), &other);
+    git(&other, &["worktree", "remove", tree.to_str().unwrap()]);
+    assert_eq!(git(&other, &["rev-list", "--count", "main..HEAD"]), "1");
+    assert_eq!(now_in(home.path(), &other).changed, Ok(vec![]));
+    assert_eq!(change_standing(home.path()), Standing::Approved);
+    assert_eq!(test_stop_held(home.path(), "lead"), None);
+    assert!(test_hand_over(home.path(), "lead", "Cleaned up.").is_ok());
+}
+
+#[test]
+fn a_dirty_checkout_only_matches_with_its_original_index_and_files() {
+    let (home, _dir, other) = open_feature("dirty-owner", |other| {
+        write(other, "lib/base", "staged");
+        git(other, &["add", "lib/base"]);
+        write(other, "lib/base", "unstaged");
+        write(other, "new", "untracked");
+    });
+    let sub = other.join("lib");
+    builds_in(home.path(), &sub);
+    assert!(!held_there(home.path(), &sub));
+    assert_eq!(
+        test_command_held(home.path(), "lead", "gh pr merge 1"),
+        None
+    );
+    git(&other, &["add", "lib/base"]);
+    assert!(held_there(home.path(), &sub));
+    write(&other, "lib/base", "staged");
+    git(&other, &["add", "lib/base"]);
+    write(&other, "lib/base", "unstaged");
+    assert!(!held_there(home.path(), &sub));
+    write(&other, "new", "different");
+    assert!(held_there(home.path(), &sub));
+}
+
+#[test]
+fn a_write_from_elsewhere_before_joining_cannot_become_the_start() {
+    let (home, dir, other) = open_feature("earlier-write", |_| {});
+    joins_as(home.path(), "first", &dir);
+    write(&other, "lib/new", "run");
+    let path = other.to_str().unwrap();
+    git(&dir, &["-C", path, "add", "lib/new"]);
+    let made = Command::new("git")
+        .current_dir(&dir)
+        .args(["-C", path, "commit", "-qm", "backdated"])
+        .env("GIT_COMMITTER_DATE", "@1000000000 +0000")
+        .env("GIT_AUTHOR_DATE", "@1000000000 +0000")
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    git(&other, &["reflog", "expire", "--expire=all", "--all"]);
+    builds_in(home.path(), &other);
+    joins_as(home.path(), "again", &other);
+    test_begin(home.path(), "lead", &team(QUICK_FIX), &dir).unwrap();
+    assert!(held_there(home.path(), &other));
+    assert_eq!(now_in(home.path(), &other).changed.unwrap(), ["lib/new"]);
+}
+
+#[test]
+fn changing_the_feature_by_amend_reset_rebase_or_switch_requires_review() {
+    let (home, _dir, other) = open_feature("rewrite-owner", |_| {});
+    let before = git(&other, &["rev-parse", "HEAD"]);
+    builds_in(home.path(), &other);
+    write(&other, "extra", "unreviewed");
+    git(&other, &["add", "extra"]);
+    git(&other, &["commit", "-q", "--amend", "--no-edit"]);
+    assert!(held_there(home.path(), &other));
+    let made = git(&other, &["rev-parse", "HEAD"]);
+    git(&other, &["reset", "-q", "--hard", &before]);
+    assert!(!held_there(home.path(), &other));
+    git(&other, &["reset", "-q", "--hard", &made]);
+    assert!(held_there(home.path(), &other));
+    git(&other, &["checkout", "-qb", "another", &before]);
+    assert!(held_there(home.path(), &other));
+    git(&other, &["rebase", "-q", "--onto", "feature", "main"]);
+    assert!(held_there(home.path(), &other));
+}
+
+#[test]
+fn an_older_run_never_learns_a_start_from_a_late_join() {
+    let (home, dir, other) = open_feature("old-run", |_| {});
+    Runs::open(home.path())
+        .unwrap()
+        .conn
+        .execute("UPDATE runs SET checkouts = NULL, at = at + 60", [])
+        .unwrap();
+    test_begin(home.path(), "lead", &team(QUICK_FIX), &dir).unwrap();
+    builds_in(home.path(), &other);
+    assert!(held_there(home.path(), &other));
+    for why in [
+        gates_say(home.path()),
+        refusal(home.path()),
+        test_stop_held(home.path(), "lead").unwrap(),
+    ] {
+        assert!(why.contains(other.to_str().unwrap()), "{why}");
+        assert!(why.contains("the user can waive the gate"), "{why}");
+        assert!(why.contains("Approval by the gate's agent"), "{why}");
+    }
+    waived(home.path(), 1, "This is my branch.").unwrap();
+    assert!(!held_there(home.path(), &other));
+    write(&other, "pending", "work");
+    assert!(held_there(home.path(), &other));
+}
+
+#[test]
+fn the_working_files_cannot_hide_new_staged_or_committed_work() {
+    let (home, _dir, other) = open_feature("masked", |_| {});
+    builds_in(home.path(), &other);
+    write(&other, "lib/base", "staged");
+    git(&other, &["add", "lib/base"]);
+    write(&other, "lib/base", "base");
+    assert_eq!(now_in(home.path(), &other).changed.unwrap(), ["lib/base"]);
+    assert!(held_there(home.path(), &other));
+    git(&other, &["commit", "-qm", "hidden"]);
+    assert!(held_there(home.path(), &other));
+}
+
+#[test]
+fn earlier_absolute_edits_in_a_known_checkout_hold_even_without_a_remote() {
+    let (home, dir, other) = open_feature("absolute", |dir| {
+        git(dir, &["remote", "remove", "origin"]);
+    });
+    joins_as(home.path(), "first", &dir);
+    write(&other, "lib/new", "pending");
+    builds_in(home.path(), &other);
+    assert_eq!(now_in(home.path(), &other).changed.unwrap(), ["lib/new"]);
+    assert!(held_there(home.path(), &other));
+    commit(&other);
+    assert!(held_there(home.path(), &other));
+}
+
+#[test]
+fn the_leads_preexisting_edits_do_not_join_a_fresh_run() {
+    let home = Scratch::new("run-dirty-lead");
+    let dir = repo("dirty-lead");
+    write(&dir, "file", "committed");
+    commit(&dir);
+    write(&dir, "file", "before");
+    test_begin(home.path(), "lead", &team(QUICK_FIX), &dir).unwrap();
+    assert_eq!(now_in(home.path(), &dir).changed, Ok(vec![]));
+    write(&dir, "file", "during");
+    assert_eq!(now_in(home.path(), &dir).changed.unwrap(), ["file"]);
+}
+
+fn begun_with(home: &Path, dir: &Path, others: &[PathBuf]) {
+    begin_with_projects(
+        crate::adapter::test_registry(),
+        home,
+        "lead",
+        &team(QUICK_FIX),
+        dir,
+        false,
+        others,
+    )
+    .unwrap();
+    join(home, "lead", "rev", REVIEWER, dir, None, true, "").unwrap();
+}
+
+#[test]
+fn taking_up_a_team_again_keeps_unreviewed_work_in_scope() {
+    let home = Scratch::new("run-home-take-up-again");
+    let dir = repo("take-up-again");
+    write(&dir, "f", "a");
+    commit(&dir);
+    begun_with(home.path(), &dir, &[]);
+    let w = dir.join(".claude/worktrees/w");
+    git(
+        &dir,
+        &["worktree", "add", "-q", "-b", "w", w.to_str().unwrap()],
+    );
+    write(&dir, ".git/info/exclude", ".claude\n");
+    joins_as(home.path(), "dev", &w);
+    write(&w, "bad", "unreviewed");
+    commit(&w);
+    assert!(held_there(home.path(), &w));
+    end(home.path(), "lead").unwrap();
+    begin(
+        crate::adapter::test_registry(),
+        home.path(),
+        "lead",
+        &team(QUICK_FIX),
+        &dir,
+        true,
+    )
+    .unwrap();
+    join(home.path(), "lead", "rev", REVIEWER, &dir, None, true, "").unwrap();
+    approved_now(home.path());
+    joins_as(home.path(), "dev2", &w);
+    assert!(held_there(home.path(), &w));
+    assert!(test_command_held(home.path(), "lead", "git push origin w").is_some());
+}
+
+#[test]
+fn a_new_worktree_sends_the_lead_to_the_reviewer() {
+    let home = Scratch::new("run-home-rv1");
+    let dir = repo("rv1");
+    write(&dir, "src/main.rs", "x\n");
+    commit(&dir);
+    begun_with(home.path(), &dir, &[]);
+    let w = worktree(&dir, "fresh");
+    joins_as(home.path(), "dev", &w);
+    write(&w, "src/new.rs", "new\n");
+    commit(&w);
+    let held = test_stop_hold(home.path(), "lead").unwrap();
+    assert!(held
+        .told
+        .contains("Ask for the verdicts it names and wait for them"));
+    for why in [held.told, refusal(home.path()), gates_say(home.path())] {
+        assert!(!why.contains("predates the run"), "{why}");
+        assert!(!why.contains("unrelated work"), "{why}");
+    }
+    given_in(home.path(), Some(&w)).unwrap();
+    assert!(test_stop_held(home.path(), "lead").is_none());
+    assert!(test_hand_over(home.path(), "lead", "done").is_ok());
+}
+
+#[test]
+fn approval_clears_the_gate_even_without_a_record() {
+    let (home, _dir, other) = open_feature("owner-approval", |_| {});
+    Runs::open(home.path())
+        .unwrap()
+        .conn
+        .execute("UPDATE runs SET checkouts = NULL, at = at + 60", [])
+        .unwrap();
+    builds_in(home.path(), &other);
+    let held = test_stop_hold(home.path(), "lead").unwrap();
+    assert!(held
+        .told
+        .contains("Ask for the verdicts it names and wait for them"));
+    given_in(home.path(), Some(&other)).unwrap();
+    assert!(!held_there(home.path(), &other));
+    assert!(test_stop_held(home.path(), "lead").is_none());
+}
+
+fn partial_feature(label: &str, prepare: impl FnOnce(&Path)) -> (Scratch, Scratch, Scratch) {
+    let (home, dir, other) = open_feature(label, prepare);
+    builds_in(home.path(), &other);
+    let place = now_in(home.path(), &other);
+    assert_eq!(place.base, git::head(&other), "{label} {place:?}");
+    let run = Runs::open(home.path())
+        .unwrap()
+        .run("lead")
+        .unwrap()
+        .unwrap();
+    let start = run.checkouts[&dunce::canonicalize(&other).unwrap()]
+        .as_ref()
+        .unwrap();
+    assert!(start.index.is_some(), "{label}");
+    (home, dir, other)
+}
+
+#[test]
+fn nested_checkouts_leave_only_their_own_paths_for_review() {
+    for nested in ["clone", "worktree"] {
+        let (home, _dir, other) = partial_feature(nested, |dir| {
+            if nested == "clone" {
+                git(dir, &["clone", "-q", ".", "inner"]);
+            } else {
+                git(
+                    dir,
+                    &["worktree", "add", "-q", "-b", "n", ".claude/worktrees/n"],
+                );
+            }
+        });
+        let path = if nested == "clone" {
+            "inner"
+        } else {
+            ".claude/worktrees/n"
+        };
+        assert_eq!(now_in(home.path(), &other).changed.unwrap(), [path]);
+        assert!(held_there(home.path(), &other));
+        assert!(gates_say(home.path()).contains("predates the run"));
+        if nested == "worktree" {
+            git(&other, &["worktree", "remove", path]);
+            assert!(!held_there(home.path(), &other));
+        }
+    }
+}
+
+#[test]
+fn oversized_untracked_files_keep_the_starting_commit() {
+    let (home, _dir, other) = partial_feature("oversized", |dir| {
+        std::fs::File::create(dir.join("big"))
+            .unwrap()
+            .set_len(65 << 20)
+            .unwrap();
+    });
+    assert_eq!(now_in(home.path(), &other).changed.unwrap(), ["big"]);
+    std::fs::remove_file(other.join("big")).unwrap();
+    assert!(!held_there(home.path(), &other));
+    write(&other, "during", "work");
+    commit(&other);
+    assert!(held_there(home.path(), &other));
+}
+
+#[test]
+fn split_and_sparse_indexes_keep_the_starting_commit() {
+    for kind in ["split", "sparse"] {
+        let (home, _dir, other) = partial_feature(kind, |dir| {
+            if kind == "split" {
+                git(dir, &["update-index", "--split-index"]);
+            } else {
+                git(
+                    dir,
+                    &[
+                        "sparse-checkout",
+                        "set",
+                        "--cone",
+                        "--sparse-index",
+                        "nothing",
+                    ],
+                );
+            }
+        });
+        assert!(!held_there(home.path(), &other), "{kind}");
+        write(&other, "during", "work");
+        assert_eq!(now_in(home.path(), &other).changed.unwrap(), ["during"]);
+        assert!(held_there(home.path(), &other));
+    }
+}
+
+#[test]
+fn edits_hidden_by_index_flags_still_hold() {
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        let (home, _dir, other) = partial_feature(flag, |dir| {
+            git(dir, &["update-index", flag, "lib/base"]);
+            write(dir, "lib/base", "local");
+        });
+        assert_eq!(now_in(home.path(), &other).changed.unwrap(), ["lib/base"]);
+        assert!(held_there(home.path(), &other));
+    }
+}
+
+#[test]
+fn a_clean_filter_that_changes_the_starting_files_still_holds() {
+    let (home, _dir, other) = partial_feature("filtered", |dir| {
+        git(dir, &["config", "filter.up.clean", "tr a-z A-Z"]);
+        write(dir, ".gitattributes", "*.up filter=up\n");
+        write(dir, "z.up", "hello");
+    });
+    assert!(now_in(home.path(), &other)
+        .changed
+        .unwrap()
+        .contains(&"z.up".to_string()));
+    assert!(held_there(home.path(), &other));
+}
+
+#[test]
+fn a_squash_stays_out_of_later_work_in_a_recorded_checkout() {
+    let home = Scratch::new("run-home-owner-squash");
+    let dir = repo("owner-squash");
+    write(&dir, "file", "a");
+    commit(&dir);
+    follows(&dir, &dir);
+    git(&dir, &["checkout", "-qb", "work"]);
+    fetched(&dir, "HEAD");
+    let w = worktree(&dir, "w");
+    write(&w, "owner", "owner");
+    commit(&w);
+    begun_with(home.path(), &dir, std::slice::from_ref(&w));
+    joins_as(home.path(), "dev", &w);
+    write(&w, "one", "one");
+    commit(&w);
+    assert_eq!(now_in(home.path(), &w).changed.unwrap(), ["one"]);
+    main_moves(&dir, &[("owner", "owner"), ("one", "one")]);
+    assert!(now_in(home.path(), &w).merged);
+    write(&w, "two", "two");
+    commit(&w);
+    assert_eq!(now_in(home.path(), &w).changed.unwrap(), ["two"]);
+    git(&w, &["reset", "-q", "--hard", "HEAD~1"]);
+    assert!(now_in(home.path(), &w).merged);
+    change_main(&dir, || std::fs::remove_file(dir.join("one")).unwrap());
+    assert!(held_there(home.path(), &w));
+    let _ = std::fs::remove_dir_all(w);
+}
+
+#[test]
+fn removing_part_of_the_owners_work_requires_review() {
+    for landed in [true, false] {
+        let home = Scratch::new("run-home-owner-removal");
+        let dir = repo("owner-removal");
+        write(&dir, "file", "a");
+        commit(&dir);
+        follows(&dir, &dir);
+        git(&dir, &["checkout", "-qb", "work"]);
+        fetched(&dir, "HEAD");
+        let w = worktree(&dir, "w");
+        write(&w, "keep", "keep");
+        write(&w, "guard", "guard");
+        commit(&w);
+        if landed {
+            main_moves(&dir, &[("keep", "keep"), ("guard", "guard")]);
+        }
+        begun_with(home.path(), &dir, std::slice::from_ref(&w));
+        joins_as(home.path(), "dev", &w);
+        approved_now(home.path());
+        std::fs::remove_file(w.join("guard")).unwrap();
+        commit(&w);
+        assert_eq!(now_in(home.path(), &w).changed.unwrap(), ["guard"]);
+        assert!(held_there(home.path(), &w));
+        let _ = std::fs::remove_dir_all(w);
+    }
+}
+
+#[test]
+fn switching_back_cannot_release_a_push_of_an_unreviewed_branch() {
+    let (home, _dir, other) = open_feature("side-branch", |_| {});
+    builds_in(home.path(), &other);
+    git(&other, &["branch", "owner", "feature"]);
+    git(&other, &["checkout", "-qb", "sneaky"]);
+    write(&other, "bad", "unreviewed");
+    commit(&other);
+    let held = |command: &str| test_command_held(home.path(), "dev", command);
+    assert!(held("git push origin sneaky").is_some());
+    git(&other, &["checkout", "-q", "feature"]);
+    assert!(held("git push origin sneaky").unwrap().contains("sneaky"));
+    assert!(held(&format!(
+        "git -C '{}' push origin +sneaky:main",
+        other.display()
+    ))
+    .is_some());
+    assert!(held("git push origin main sneaky").is_some());
+    assert_eq!(held("git push origin owner"), None);
+    assert_eq!(held("git push origin main"), None);
+    let state = push_state(home.path(), "dev").unwrap().unwrap();
+    assert!(state
+        .sending_held(Some(&[
+            Sent::Other,
+            Sent::Branch {
+                name: "sneaky".into(),
+                dir: Some(other.to_path_buf())
+            }
+        ]))
+        .is_some());
+    git(&other, &["checkout", "-q", "sneaky"]);
+    given_in(home.path(), Some(&other)).unwrap();
+    assert_eq!(held("git push origin sneaky"), None);
+    git(&other, &["checkout", "-q", "main"]);
+    let runs = Runs::open(home.path()).unwrap();
+    runs.conn
+        .execute("UPDATE runs SET checkouts = NULL, branch_tips = NULL", [])
+        .unwrap();
+    assert_eq!(held("git push origin sneaky"), None);
+    // A verdict without a recorded repository cannot travel with the tree.
+    runs.conn
+        .execute("UPDATE verdicts SET repository = NULL", [])
+        .unwrap();
+    assert!(held("git push origin sneaky").is_some());
+}
+
+fn push_held(home: &Path, refs: &str) -> Option<String> {
+    test_command_held(home, "lead", &format!("git push origin {refs}"))
+}
+
+#[test]
+fn an_approved_branch_can_be_pushed_after_removing_its_worktree() {
+    let (home, dir) = started("push-removed", QUICK_FIX, &[("rev", REVIEWER, true)]);
+    let w = worktree(&dir, "member");
+    builds_in(home.path(), &w);
+    write(&w, "new.rs", "work");
+    commit(&w);
+    given_in(home.path(), Some(&w)).unwrap();
+    git(&dir, &["worktree", "remove", w.to_str().unwrap()]);
+    approved_now(home.path());
+    assert_eq!(push_held(home.path(), "member"), None);
+}
+
+#[test]
+fn a_members_approved_branch_can_be_sent_after_integration_and_a_switch() {
+    let (home, dir) = started("push-integrated", QUICK_FIX, &[("rev", REVIEWER, true)]);
+    let w = worktree(&dir, "member");
+    builds_in(home.path(), &w);
+    write(&w, "feature", "work");
+    commit(&w);
+    given_in(home.path(), Some(&w)).unwrap();
+    git(&dir, &["merge", "-q", "member"]);
+    write(&dir, "release", "ready");
+    commit(&dir);
+    given_in(home.path(), Some(&dir)).unwrap();
+    git(&w, &["checkout", "-qb", "next", "main"]);
+    given_in(home.path(), Some(&w)).unwrap();
+    assert_eq!(push_held(home.path(), "main member"), None);
+    let _ = std::fs::remove_dir_all(w);
+}
+
+fn on_side_branch(dir: &Path) {
+    git(dir, &["checkout", "-qb", "one"]);
+    write(dir, "one", "first");
+    commit(dir);
+}
+
+#[test]
+fn each_approved_tree_in_a_stack_can_be_sent() {
+    let (home, dir) = started("push-stack", QUICK_FIX, &[("rev", REVIEWER, true)]);
+    on_side_branch(&dir);
+    approved_now(home.path());
+    git(&dir, &["checkout", "-qb", "two"]);
+    write(&dir, "two", "second");
+    commit(&dir);
+    approved_now(home.path());
+    assert_eq!(push_held(home.path(), "one two"), None);
+    assert_eq!(push_held(home.path(), "one"), None);
+    assert_eq!(
+        test_command_held(home.path(), "lead", "gh pr create --head one"),
+        None
+    );
+}
+
+#[test]
+fn a_later_request_for_changes_revokes_the_tree_approval() {
+    let (home, dir) = started("push-revoked", QUICK_FIX, &[("rev", REVIEWER, true)]);
+    on_side_branch(&dir);
+    approved_now(home.path());
+    asked_in(home.path(), &dir).unwrap();
+    git(&dir, &["checkout", "-q", "main"]);
+    approved_now(home.path());
+    assert!(push_held(home.path(), "one").is_some());
+}
+
+#[test]
+fn a_tree_needs_approval_from_each_change_gate() {
+    let mut t = team(SHIP_WITH_CHECKS);
+    t.gates = team(QUICK_FIX).gates;
+    let (home, dir) = started_with(
+        "push-gates",
+        &t,
+        &[("rev", REVIEWER, true), ("test", "Tester", true)],
+    );
+    on_side_branch(&dir);
+    approved_now(home.path());
+    git(&dir, &["checkout", "-q", "main"]);
+    test_gate_add(home.path(), "lead", "Tester", When::Change, None).unwrap();
+    given_in(home.path(), Some(&dir)).unwrap();
+    given(home.path(), "test", When::Change, true, "", None).unwrap();
+    assert!(test_stop_held(home.path(), "lead").is_none());
+    assert!(push_held(home.path(), "one").is_some());
+}
+
+#[test]
+fn identical_trees_in_another_repository_cannot_supply_an_approval() {
+    let (home, dir, other) = open_feature("push-twin", |_| {});
+    builds_in(home.path(), &other);
+    git(&other, &["checkout", "-qb", "twin"]);
+    git(&other, &["rm", "-qr", "lib"]);
+    write(&other, "first", "lead");
+    commit(&other);
+    assert_eq!(git::head_tree(&dir), git::head_tree(&other));
+    git(&other, &["checkout", "-q", "feature"]);
+    assert_eq!(test_stop_held(home.path(), "lead"), None);
+    assert!(push_held(home.path(), "twin").is_some());
+}
+
+#[test]
+fn a_standing_waiver_releases_a_side_branch_until_the_work_changes() {
+    let (home, dir) = started("push-waiver", QUICK_FIX, &[("rev", REVIEWER, true)]);
+    on_side_branch(&dir);
+    git(&dir, &["checkout", "-q", "main"]);
+    waived(home.path(), 1, "checked").unwrap();
+    assert_eq!(push_held(home.path(), "one"), None);
+    write(&dir, "later", "new");
+    commit(&dir);
+    approved_now(home.path());
+    assert!(push_held(home.path(), "one").is_some());
+}
+
+#[test]
+fn a_team_without_change_gates_can_push_a_side_branch() {
+    for plan_only in [true, false] {
+        let mut t = team(QUICK_FIX);
+        if plan_only {
+            t.gates[0].when = When::Plan;
+        } else {
+            t.gates.clear();
+        }
+        let (home, dir) = started_with("push-no-gate", &t, &[("rev", REVIEWER, true)]);
+        on_side_branch(&dir);
+        git(&dir, &["checkout", "-q", "main"]);
+        if plan_only {
+            assert!(push_held(home.path(), "one").is_some());
+            plan(home.path(), "lead", "ship", &[]).unwrap();
+            given(home.path(), "rev", When::Plan, true, "", None).unwrap();
+        }
+        assert_eq!(push_held(home.path(), "one"), None);
+    }
+}
+
+#[test]
+fn an_owners_unmerged_branch_passes_only_up_to_its_starting_tip() {
+    let home = Scratch::new("run-home-owner-tip");
+    let dir = repo("owner-tip");
+    write(&dir, "base", "base");
+    commit(&dir);
+    on_side_branch(&dir);
+    git(&dir, &["checkout", "-q", "main"]);
+    begun_with(home.path(), &dir, &[]);
+    approved_now(home.path());
+    assert_eq!(push_held(home.path(), "one"), None);
+    git(&dir, &["checkout", "-q", "one"]);
+    write(&dir, "two", "new");
+    commit(&dir);
+    git(&dir, &["checkout", "-q", "main"]);
+    assert!(push_held(home.path(), "one").is_some());
+}
+
+#[test]
+fn pre_push_checks_the_supplied_object_even_for_tags_and_moved_names() {
+    let (home, dir) = started("push-id", QUICK_FIX, &[("rev", REVIEWER, true)]);
+    approved_now(home.path());
+    on_side_branch(&dir);
+    let id = git::head(&dir).unwrap();
+    git(&dir, &["tag", "-a", "tagged", "-m", "tag"]);
+    let tag = git(&dir, &["rev-parse", "tagged"]);
+    git(&dir, &["checkout", "-q", "main"]);
+    let main = git::head(&dir).unwrap();
+    let state = push_state(home.path(), "lead").unwrap().unwrap();
+    let held = |source: &str, oid: &str| {
+        let line = format!("{source} {oid} refs/heads/new {}\n", "0".repeat(40));
+        state.sending_held(Some(&pushed(&dir, line.as_bytes()).unwrap()))
+    };
+    assert!(held(&id, &id).is_some());
+    assert!(held("refs/tags/light", &id).is_some());
+    assert!(held("refs/tags/tagged", &tag).is_some());
+    assert!(held("refs/heads/main", &id).is_some());
+    assert_eq!(held("refs/heads/one", &main), None);
+}
+
+#[test]
+fn a_missing_starting_tree_alone_does_not_warn_about_older_work() {
+    let (home, _dir, other) = open_feature("push-partial", |_| {});
+    let runs = Runs::open(home.path()).unwrap();
+    let mut run = runs.run("lead").unwrap().unwrap();
+    run.checkouts
+        .get_mut(&dunce::canonicalize(&other).unwrap())
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .tree = None;
+    runs.conn
+        .execute(
+            "UPDATE runs SET checkouts = ?1",
+            [serde_json::to_string(&run.checkouts).unwrap()],
+        )
+        .unwrap();
+    builds_in(home.path(), &other);
+    write(&other, "during", "work");
+    commit(&other);
+    assert!(held_there(home.path(), &other));
+    assert!(!gates_say(home.path()).contains("predates the run"));
+}
+
+fn hook_held(home: &Path, dir: &Path, rev: &str) -> Option<String> {
+    let id = git(dir, &["rev-parse", rev]);
+    let line = format!("refs/heads/q {id} refs/heads/q {}\n", "0".repeat(40));
+    let state = push_state(home, "lead").unwrap().unwrap();
+    state.sending_held(Some(&pushed(dir, line.as_bytes()).unwrap()))
+}
+
+#[test]
+fn a_branch_without_a_worktree_needs_reviews_for_planned_or_changed_paths() {
+    let mut t = team(SHIP_WITH_CHECKS);
+    t.gates = team(QUICK_FIX).gates;
+    let mut infra = t.gates[0].clone();
+    infra.who = "Tester".into();
+    infra.touches = Some(vec!["infra/**".into()]);
+    t.gates.push(infra);
+    let (home, dir) = started_with(
+        "push-paths",
+        &t,
+        &[("rev", REVIEWER, true), ("test", "Tester", true)],
+    );
+    let w = worktree(&dir, "member");
+    builds_in(home.path(), &w);
+    write(&w, "new.rs", "work");
+    commit(&w);
+    given_in(home.path(), Some(&w)).unwrap();
+    git(&w, &["branch", "code"]);
+    write(&w, "infra/deploy", "ship");
+    commit(&w);
+    given_in(home.path(), Some(&w)).unwrap();
+    git(&dir, &["worktree", "remove", w.to_str().unwrap()]);
+    approved_now(home.path());
+    assert!(push_held(home.path(), "member").is_some());
+    assert!(hook_held(home.path(), &dir, "member").is_some());
+    assert_eq!(push_held(home.path(), "code"), None);
+    assert_eq!(hook_held(home.path(), &dir, "code"), None);
+
+    plan(home.path(), "lead", "Deploy", &["infra/x".into()]).unwrap();
+    given(home.path(), "test", When::Change, true, "", None).unwrap();
+    assert_eq!(push_held(home.path(), "main"), None);
+    assert!(push_held(home.path(), "code").is_some());
+    assert!(hook_held(home.path(), &dir, "code").is_some());
+}
+
+#[test]
+fn a_path_gate_counts_from_the_owners_tip_and_holds_without_a_base() {
+    let home = Scratch::new("run-home-owner-path");
+    let dir = repo("owner-path");
+    write(&dir, "base", "base");
+    commit(&dir);
+    git(&dir, &["checkout", "-qb", "owner"]);
+    write(&dir, "infra/job", "owner");
+    commit(&dir);
+    git(&dir, &["checkout", "-q", "main"]);
+    let mut t = team(QUICK_FIX);
+    t.gates[0].touches = Some(vec!["infra/**".into()]);
+    test_begin(home.path(), "lead", &t, &dir).unwrap();
+    git(&dir, &["checkout", "-q", "owner"]);
+    write(&dir, "code", "new");
+    commit(&dir);
+    git(&dir, &["checkout", "-qb", "deletion"]);
+    git(&dir, &["rm", "-q", "infra/job"]);
+    commit(&dir);
+    git(&dir, &["checkout", "--orphan", "unknown"]);
+    commit(&dir);
+    git(&dir, &["checkout", "-q", "main"]);
+    assert_eq!(push_held(home.path(), "owner"), None);
+    assert!(push_held(home.path(), "deletion").is_some());
+    assert!(push_held(home.path(), "unknown").is_some());
+}
+
+#[test]
+fn a_waiver_does_not_cover_later_commits_on_another_branch() {
+    let (home, dir) = started("push-after-waiver", QUICK_FIX, &[("rev", REVIEWER, true)]);
+    on_side_branch(&dir);
+    waived(home.path(), 1, "checked").unwrap();
+    git(&dir, &["checkout", "-qb", "later"]);
+    write(&dir, "later", "new work");
+    commit(&dir);
+    git(&dir, &["checkout", "-q", "one"]);
+    assert_eq!(change_standing(home.path()), Standing::Waived);
+    assert!(push_held(home.path(), "later").is_some());
+    assert!(hook_held(home.path(), &dir, "later").is_some());
+}
+
+#[test]
+fn a_waiver_includes_a_detached_heads_history_only_in_its_repository() {
+    let (home, dir, other) = open_feature("waive-detached", |_| {});
+    builds_in(home.path(), &other);
+    git(&other, &["checkout", "-q", "--detach"]);
+    write(&other, "first", "new");
+    commit(&other);
+    let first = git::head(&other).unwrap();
+    write(&other, "second", "more");
+    commit(&other);
+    let second = git::head(&other).unwrap();
+    write(&dir, "lead", "change");
+    commit(&dir);
+    waived(home.path(), 1, "checked").unwrap();
+    git(&other, &["checkout", "-q", "feature"]);
+    assert_eq!(change_standing(home.path()), Standing::Waived);
+    assert_eq!(hook_held(home.path(), &other, &first), None);
+    assert_eq!(hook_held(home.path(), &other, &second), None);
+    git(&dir, &["fetch", "-q", other.to_str().unwrap(), &second]);
+    assert!(hook_held(home.path(), &dir, &second).is_some());
+}
+
+#[test]
+fn a_waiver_without_tips_still_covers_the_folder_only() {
+    let (home, dir) = started("push-old-waiver", QUICK_FIX, &[("rev", REVIEWER, true)]);
+    on_side_branch(&dir);
+    git(&dir, &["checkout", "-q", "main"]);
+    let waiver = waived(home.path(), 1, "checked").unwrap();
+    let old: Vec<_> = waiver
+        .covers
+        .iter()
+        .map(|one| {
+            serde_json::json!({
+                "folder": one.folder, "on": one.on, "base": one.base
+            })
+        })
+        .collect();
+    Runs::open(home.path())
+        .unwrap()
+        .conn
+        .execute(
+            "UPDATE waived SET covers = ?1",
+            [serde_json::to_string(&old).unwrap()],
+        )
+        .unwrap();
+    assert_eq!(change_standing(home.path()), Standing::Waived);
+    assert_eq!(push_held(home.path(), "main"), None);
+    assert!(push_held(home.path(), "one").is_some());
+    assert!(hook_held(home.path(), &dir, "one").is_some());
+}
+
+#[test]
+fn an_outgoing_branch_counts_only_its_own_paths_after_main_moves_on() {
+    let home = Scratch::new("run-home-push-merged-main");
+    let dir = repo("push-merged-main");
+    write(&dir, "base", "base");
+    commit(&dir);
+    follows(&dir, &dir);
+    git(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&dir, &["checkout", "-qb", "lead"]);
+    let mut t = team(QUICK_FIX);
+    t.gates[0].touches = Some(vec!["infra/**".into()]);
+    test_begin(home.path(), "lead", &t, &dir).unwrap();
+
+    git(&dir, &["checkout", "-qb", "code"]);
+    write(&dir, "code", "feature");
+    commit(&dir);
+    main_moves(&dir, &[("infra/deploy", "from main")]);
+    git(&dir, &["merge", "-q", "--no-edit", "origin/main"]);
+    git(&dir, &["checkout", "-qb", "also-infra"]);
+    write(&dir, "infra/deploy", "unreviewed");
+    commit(&dir);
+    main_moves(&dir, &[("later", "from main")]);
+    git(&dir, &["checkout", "-q", "lead"]);
+    let known = state(home.path(), "lead").unwrap().unwrap();
+    assert_eq!(known.places[0].tip, Some(git(&dir, &["rev-parse", "main"])));
+    assert_eq!(known.handing_over_held(), None);
+    assert!(push_held(home.path(), "also-infra").is_some());
+    assert!(hook_held(home.path(), &dir, "also-infra").is_some());
+    assert_eq!(push_held(home.path(), "code"), None);
+    assert_eq!(hook_held(home.path(), &dir, "code"), None);
+
+    // A local tracking ref alone cannot make the branch's edit known.
+    git(
+        &dir,
+        &["update-ref", "refs/remotes/origin/main", "also-infra"],
+    );
+    assert!(push_held(home.path(), "also-infra").is_some());
+    assert!(hook_held(home.path(), &dir, "also-infra").is_some());
 }
