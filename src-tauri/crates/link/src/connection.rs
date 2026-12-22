@@ -90,6 +90,7 @@ impl Link {
 #[derive(Default)]
 struct Place {
     notifications: bool,
+    notification_refresh: bool,
     instance: Option<String>,
     seq: u64,
     /// The request that is the hello of the current opening, whose answer
@@ -306,6 +307,7 @@ impl Connection {
                 let mut place = self.place.lock().expect("place lock");
                 place.hello = None;
                 place.notifications = false;
+                place.notification_refresh = false;
             }
             *self.about.lock().expect("about lock") = None;
             self.alive.store(true, Ordering::SeqCst);
@@ -459,7 +461,18 @@ impl Connection {
     /// The same as [`Connection::call`], over the opening `opening` only:
     /// once the stream ended, or another was opened, nothing is sent.
     pub fn call_on(&self, opening: u64, method: &str, params: Value) -> Result<Value, String> {
-        self.send(method, params, CALL_TIMEOUT, Some(opening), false)?
+        self.call_on_within(opening, method, params, CALL_TIMEOUT)
+    }
+
+    /// Like `call_on` for short-lived reports with their own deadline.
+    pub fn call_on_within(
+        &self,
+        opening: u64,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        self.send(method, params, timeout, Some(opening), false)?
     }
 
     /// Calls on one opening, keeping a peer refusal separate from transport loss.
@@ -515,6 +528,11 @@ impl Connection {
             // Counted under the link's lock, as each opening is.
             let opening = self.opening.load(Ordering::SeqCst);
             let goes = self.is_alive() && on.is_none_or(|on| on == opening);
+            if method == "notification_choices_changed"
+                && !self.place.lock().expect("place lock").notification_refresh
+            {
+                return Err("notification refresh needs a newer host".into());
+            }
             if matches!(method, "sessions_held_open" | "sessions_held_seen")
                 && !self.accepts_notification_reports()
             {
@@ -730,6 +748,8 @@ impl Place {
     /// events after it follow on from.
     fn settle(&mut self, answer: &Value) {
         self.notifications = crate::protocol::can(answer, crate::protocol::NOTIFICATIONS);
+        self.notification_refresh =
+            crate::protocol::can(answer, crate::protocol::NOTIFICATION_REFRESH);
         match answer["instance"].as_str() {
             Some(instance) => {
                 self.instance = Some(instance.to_string());

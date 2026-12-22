@@ -529,6 +529,19 @@ Open takes you through App lock to the conversation. A tap does not
 answer a request or mark it read. The machine must still have the
 request open to accept an answer.
 
+While App lock is open and the conversation is in front and connected,
+the phone [reports it open](../remote.md#notification-reports). Once
+the page has caught up, it marks the finished turn or request it shows
+as seen. This clears the notice on the account's other phones too.
+Leaving the conversation, losing the connection, locking the app,
+going into the background or three minutes without input ends the report.
+
+The phone skips a late alert only while that report is active and the
+page has caught up. The verified event must belong to the machine and
+session on screen. For a request, the page must show that request.
+For a finished turn, the page must show the turn as finished. An alert
+that arrives while the page is still catching up can appear.
+
 ## Host notifications
 
 The machine that runs a session keeps track of each question or permission
@@ -559,7 +572,10 @@ notification.
 The host checks the service once an hour after an answer and after a minute
 when the check fails. While the first answer or device list is missing, it
 keeps waits in memory for up to an hour. A restart drops these candidates.
-The daemon refreshes phone choices when it refreshes relay peers.
+After a phone writes its choices, it asks connected hosts to read them
+again. The daemon also checks every five minutes when it refreshes relay
+peers. This covers missed requests and older phones or hosts. A wait
+that no phone wanted when the host checked it stays silent.
 
 The host seals the session title, the kind of event, the machine and project
 ids and the destination under the account's newest key. A request can include

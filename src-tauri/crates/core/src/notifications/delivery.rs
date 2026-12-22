@@ -206,6 +206,7 @@ struct Login {
     host: Id,
     generation: u64,
     check: u64,
+    next_hint: u64,
     enabled: bool,
     records: Option<Vec<Record>>,
     changes: u64,
@@ -230,6 +231,7 @@ impl Login {
             },
             generation: state.generation,
             check: 0,
+            next_hint: 0,
             enabled: false,
             records: None,
             changes: 0,
@@ -647,7 +649,23 @@ impl Host {
         if !login.enabled {
             return Some(delay);
         }
-        if state.listed && (*revision != state.revision || self.account.lock().unwrap().is_none()) {
+        // Consume one hint per interval across all connections. A write during
+        // a read leaves a trailing hint, including while that read is in flight.
+        let mut hinted = false;
+        if state.listed && self.refresh.load(Ordering::Relaxed) {
+            let now = self.now();
+            if now >= login.next_hint {
+                self.refresh.store(false, Ordering::Relaxed);
+                login.next_hint = now + 3_000;
+                login.records = None;
+                hinted = true;
+            } else {
+                delay = delay.min(Duration::from_millis(login.next_hint - now));
+            }
+        }
+        if state.listed
+            && (hinted || *revision != state.revision || self.account.lock().unwrap().is_none())
+        {
             if let Some(snapshot) = login.refresh(&state, home) {
                 let current = self.sync.lock().unwrap();
                 if current.revision != state.revision {
@@ -661,6 +679,10 @@ impl Host {
                 }
                 *revision = state.revision;
             } else {
+                if hinted {
+                    self.refresh.store(true, Ordering::Relaxed);
+                    login.next_hint = self.now() + 60_000;
+                }
                 delay = delay.min(retry)
             }
         }
@@ -1108,6 +1130,71 @@ mod loop_tests {
                 })
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn choice_hints_coalesce_and_read_the_last_edit_without_a_peer_refresh() {
+        use chord_link::account_sync::body::{Body, Entry, Stamp};
+        let mut run = Loop::new(true);
+        run.host.sync.lock().unwrap().phones.insert(id(3));
+        let page = |records| RecordPage {
+            records,
+            next: None,
+            feed: 0,
+        };
+        run.enable();
+        run.world.fake.answer(200, &page(vec![]));
+        run.step();
+        assert!(!run.host.enabled());
+
+        let mut body = Body::default();
+        body.set(
+            "on",
+            Entry::new(serde_json::json!(true), Stamp::new(1, 0), id(3)),
+        );
+        let phone = id(3).to_string();
+        let place = RecordPlace {
+            account: &id(1),
+            kind: "notifications",
+            id: &phone,
+            version: 1,
+            schema: 1,
+        };
+        let bytes = crate::account_crypto::envelope::seal_record(
+            run.world.record().epoch_keys().unwrap(),
+            &place,
+            &body.to_json(),
+        )
+        .unwrap();
+        let on = Record {
+            id: phone,
+            kind: "notifications".into(),
+            schema: 1,
+            version: 1,
+            updated: 1,
+            updated_by: id(3),
+            chord_version: String::new(),
+            size: bytes.len() as u64,
+            deleted: false,
+            body: Some(bytes.into()),
+        };
+        run.world
+            .fake
+            .answer(200, &page(vec![on]))
+            .answer(200, &page(vec![]));
+        run.host.choices_changed();
+        run.step();
+        assert!(run.host.enabled());
+        for _ in 0..100 {
+            run.host.choices_changed();
+            assert_eq!(run.step(), Some(Duration::from_secs(3)));
+        }
+        assert_eq!(run.world.fake.sent().len(), 4);
+        run.world.fake.answer(200, &page(vec![]));
+        run.advance(3);
+        run.step();
+        assert!(!run.host.enabled());
+        assert_eq!(run.world.fake.sent().len(), 5);
     }
 
     #[test]
