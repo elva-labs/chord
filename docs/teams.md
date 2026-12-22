@@ -1013,12 +1013,21 @@ and the starting commits and local branch tips recorded in that
 repository. A commit in any of those histories needs no further review.
 New commits on a branch the owner already had are subject to review.
 
-For other tips, each change gate needs a standing waiver or an approval
-of the tip's exact tree in that repository. The latest verdict on that
+For other tips, Chord compares the tip with the latest known starting
+commit in its history. A gate limited to paths applies only when that
+comparison shows a change on those paths, or Chord cannot establish
+the starting commit or read the comparison.
+
+Each applicable change gate needs a standing waiver or an approval of
+the tip's exact tree in that repository. The latest verdict on that
 tree for that gate counts. A later request for changes to it cancels
-the approval. This lets the lead send approved branches in a stack or
-remove a member's worktree before pushing its approved branch. A team
-without change gates has no such check.
+the approval. A clean rebase can keep a folder's approval while changing
+the tree, so pushing after leaving that branch can still require review.
+Approved branches in a stack can go together once the current folders
+pass their gates. An open gate on an upper branch can still hold a push
+of a lower branch that no folder is on. Runs already under way when
+Chord first records starting tips and repositories for approvals may
+lack that evidence. A team without change gates has no such check.
 
 Only commits go out, so a push or a pull request is held as well while
 the files in a folder it may send from differ from that folder's last

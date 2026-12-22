@@ -2481,6 +2481,29 @@ pub(crate) fn from_start(repo: &Repository, commit: git2::Oid, start: git2::Oid)
     commit == start || shared(repo, commit, start).contains(&start)
 }
 
+/// The latest known starting point for an outgoing commit. When it
+/// merges unrelated lines of known work, neither line alone is a base.
+pub(crate) fn outgoing_base(
+    repo: &Repository,
+    commit: git2::Oid,
+    known: &[git2::Oid],
+) -> Option<git2::Oid> {
+    let starts: Vec<_> = known
+        .iter()
+        .copied()
+        .filter(|start| from_start(repo, commit, *start))
+        .collect();
+    let latest =
+        starts
+            .iter()
+            .copied()
+            .reduce(|a, b| if from_start(repo, b, a) { b } else { a })?;
+    starts
+        .iter()
+        .all(|start| from_start(repo, latest, *start))
+        .then_some(latest)
+}
+
 /// The newest commit both are or come after, by the commits' own objects
 /// and nothing else in the repository; see [`shared`]. None where they
 /// share no history that is here.

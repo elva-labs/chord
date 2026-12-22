@@ -9703,3 +9703,67 @@ fn a_missing_starting_tree_alone_does_not_warn_about_older_work() {
     assert!(held_there(home.path(), &other));
     assert!(!gates_say(home.path()).contains("predates the run"));
 }
+
+fn hook_held(home: &Path, dir: &Path, rev: &str) -> Option<String> {
+    let id = git(dir, &["rev-parse", rev]);
+    let line = format!("refs/heads/q {id} refs/heads/q {}\n", "0".repeat(40));
+    let state = push_state(home, "lead").unwrap().unwrap();
+    state.sending_held(Some(&pushed(dir, line.as_bytes()).unwrap()))
+}
+
+#[test]
+fn a_branch_without_a_worktree_needs_only_reviews_for_paths_it_changes() {
+    let mut t = team(SHIP_WITH_CHECKS);
+    t.gates = team(QUICK_FIX).gates;
+    let mut infra = t.gates[0].clone();
+    infra.who = "Tester".into();
+    infra.touches = Some(vec!["infra/**".into()]);
+    t.gates.push(infra);
+    let (home, dir) = started_with(
+        "push-paths",
+        &t,
+        &[("rev", REVIEWER, true), ("test", "Tester", true)],
+    );
+    let w = worktree(&dir, "member");
+    builds_in(home.path(), &w);
+    write(&w, "new.rs", "work");
+    commit(&w);
+    given_in(home.path(), Some(&w)).unwrap();
+    git(&w, &["branch", "code"]);
+    write(&w, "infra/deploy", "ship");
+    commit(&w);
+    given_in(home.path(), Some(&w)).unwrap();
+    git(&dir, &["worktree", "remove", w.to_str().unwrap()]);
+    approved_now(home.path());
+    assert!(push_held(home.path(), "member").is_some());
+    assert!(hook_held(home.path(), &dir, "member").is_some());
+    assert_eq!(push_held(home.path(), "code"), None);
+    assert_eq!(hook_held(home.path(), &dir, "code"), None);
+}
+
+#[test]
+fn a_path_gate_counts_from_the_owners_tip_and_holds_without_a_base() {
+    let home = Scratch::new("run-home-owner-path");
+    let dir = repo("owner-path");
+    write(&dir, "base", "base");
+    commit(&dir);
+    git(&dir, &["checkout", "-qb", "owner"]);
+    write(&dir, "infra/job", "owner");
+    commit(&dir);
+    git(&dir, &["checkout", "-q", "main"]);
+    let mut t = team(QUICK_FIX);
+    t.gates[0].touches = Some(vec!["infra/**".into()]);
+    test_begin(home.path(), "lead", &t, &dir).unwrap();
+    git(&dir, &["checkout", "-q", "owner"]);
+    write(&dir, "code", "new");
+    commit(&dir);
+    git(&dir, &["checkout", "-qb", "deletion"]);
+    git(&dir, &["rm", "-q", "infra/job"]);
+    commit(&dir);
+    git(&dir, &["checkout", "--orphan", "unknown"]);
+    commit(&dir);
+    git(&dir, &["checkout", "-q", "main"]);
+    assert_eq!(push_held(home.path(), "owner"), None);
+    assert!(push_held(home.path(), "deletion").is_some());
+    assert!(push_held(home.path(), "unknown").is_some());
+}

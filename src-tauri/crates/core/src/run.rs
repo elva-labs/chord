@@ -1435,7 +1435,7 @@ impl State {
                 {
                     continue;
                 }
-                let mut known =
+                let known: Vec<_> =
                     here.filter_map(|p| p.tip.as_ref())
                         .chain(self.run.base.iter().filter(|_| {
                             git::common_dir(&self.run.folder).as_ref() == Some(&common)
@@ -1444,9 +1444,24 @@ impl State {
                         .chain(self.run.checkouts.iter().filter_map(|(root, start)| {
                             let head = &start.as_ref()?.head;
                             (git::common_dir(root).as_ref() == Some(&common)).then_some(head)
-                        }));
-                if !known.any(|tip| {
-                    git2::Oid::from_str(tip).is_ok_and(|tip| git::from_start(&repo, tip, id))
+                        }))
+                        .filter_map(|tip| git2::Oid::from_str(tip).ok())
+                        .collect();
+                if known.iter().any(|tip| git::from_start(&repo, *tip, id)) {
+                    continue;
+                }
+                let paths = std::cell::LazyCell::new(|| {
+                    let base = git::outgoing_base(&repo, id, &known)?;
+                    let from = git::prefix(&self.run.folder).ok()?;
+                    git::changed_paths(&common, &from, Some(&base.to_string()), &tree).ok()
+                });
+                if gates.iter().any(|gate| {
+                    !self.approved_tree(&gate.gate, &common, &tree)
+                        && gate.gate.touches.as_ref().is_none_or(|globs| {
+                            paths
+                                .as_ref()
+                                .is_none_or(|paths| team::touches(globs, paths))
+                        })
                 }) {
                     return Some(format!(
                         "Sending is held. Chord cannot account for {name} in {}. Check out the commit in a folder of the run for review.",
