@@ -455,10 +455,18 @@ its permission pill shows the harness's mode, and its ellipsis opens the
 composer controls. Model, effort and context details are in that sheet.
 Every control has a touch target of at least 48 pixels.
 
-A picked image shows a thumbnail before it can be sent. A failed attachment
-keeps the draft and asks for another pick or a choice to continue without
-that image. Pending reads stay with the draft when the conversation screen
-closes. Images are scaled before sending.
+The picker and the images it reads stay with the draft that opened it,
+even through a lock or a switch to another conversation. Signing out
+discards the pick. Send waits for the picker and for the images to load.
+Cancelling leaves the draft alone. Each image shows a thumbnail and is
+scaled before sending.
+
+When an image cannot be read, the composer asks the writer to pick again
+or continue without it. The same warning appears one second after a return
+without a result or cancellation. A photo that arrives before the writer
+chooses either option attaches and clears the warning. A draft saved while
+the picker is open or an image is loading records that it needs an image.
+After a restart the composer offers the same choice.
 
 Sent images are read from the computer's transcript when needed again.
 They are not kept on the phone between app starts. While the computer is

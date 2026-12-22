@@ -564,6 +564,8 @@ test("pairing leaving an account clears its draft despite an old sessions list",
   await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() });
   await page.getByTestId("composer-field").fill("Private draft from the first account");
   const chooser = await openPicker(page);
+  await page.clock.runFor(300);
+  await expect.poll(async () => (await heard(page)).outgoing).toContain("Private draft");
   await setPairing(page, { state: "unpaired", ended: "removed" });
   await expect(page.getByTestId("welcome")).toBeVisible();
   await setPairing(page, { state: "paired", login: "second-account", account: 2 });
@@ -1069,6 +1071,28 @@ test("a missing picker result holds Send until the late photo arrives", async ({
   await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
   await expect(page.getByTestId("attach-error")).toHaveCount(0);
   await expect(page.getByTestId("send")).toBeEnabled();
+});
+
+test("a fresh page asks for an interrupted pick before sending restored words", async ({ page, context }) => {
+  const conversation = { snapshot: relaySnapshot(false), history: relayDone() };
+  await openConversation(page, conversation);
+  await page.getByTestId("composer-field").fill("Include the photo");
+  await openPicker(page);
+  await page.clock.runFor(300);
+  await expect.poll(async () => (await heard(page)).outgoing).toContain('"missingImages":true');
+  const outgoing = (await heard(page)).outgoing!;
+  await page.close();
+
+  const reopened = await context.newPage();
+  await installFakePhone(reopened, { sessions: list(), outgoing, conversations: { [RELAY]: conversation } });
+  await reopened.goto("/");
+  await row(reopened, RELAY).click();
+  await expect(reopened.getByTestId("composer-field")).toHaveValue("Include the photo");
+  await expect(reopened.getByTestId("attach-error")).toBeVisible();
+  await expect(reopened.getByTestId("send")).toBeDisabled();
+  await reopened.getByRole("button", { name: "continue without it" }).click();
+  await expect(reopened.getByTestId("send")).toBeEnabled();
+  await reopened.close();
 });
 
 test("a pending attachment survives locking and remounting the conversation", async ({ page }) => {
