@@ -4,6 +4,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../src-tauri"
 export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
+export PATH="$DEVELOPER_DIR/usr/bin:$PATH"
 export IPHONEOS_DEPLOYMENT_TARGET=18.0
 scratch=$(mktemp -d)
 device=
@@ -27,7 +28,18 @@ for crate in link phone; do
   <key>application-identifier</key><string>CHORDTESTS.$bundle</string>
 </dict></plist>
 PLIST
-  derq query -f xml -i "$scratch/$crate.plist" -o "$scratch/$crate.der" --raw
+  # The DER entitlement dictionary contains the same single string as the plist.
+  openssl asn1parse -genconf /dev/stdin -noout -out "$scratch/$crate.der" <<ASN1
+asn1=IMPLICIT:16A,SEQUENCE:entitlements
+[entitlements]
+version=INTEGER:1
+dictionary=IMPLICIT:16,SEQUENCE:items
+[items]
+identifier=SEQUENCE:entry
+[entry]
+key=UTF8:application-identifier
+value=UTF8:CHORDTESTS.$bundle
+ASN1
   binary=$(cargo rustc --locked --target aarch64-apple-ios-sim -p "chord-$crate" \
     --lib --profile test --message-format=json-render-diagnostics -- \
     -C "link-arg=-Wl,-sectcreate,__TEXT,__entitlements,$scratch/$crate.plist" \

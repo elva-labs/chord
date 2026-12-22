@@ -130,6 +130,25 @@ mod tests {
     use chord_link::account_store::{keychain::MemoryKeychain, KeychainError};
     use chord_link::scratch::Scratch;
 
+    #[cfg(all(target_os = "ios", target_env = "sim"))]
+    #[test]
+    fn opening_the_keychain_clears_a_previous_installation() {
+        use chord_link::account_store::keychain::SystemKeychain;
+
+        // The simulator test app has a fresh container and its own access group.
+        let folder = no_backup_folder().unwrap();
+        assert!(!folder.join(MARKER).exists());
+        SystemKeychain::new()
+            .unwrap()
+            .set("leftover", b"old")
+            .unwrap();
+
+        let chain = keychain().unwrap();
+        assert!(chain.get("leftover").unwrap().is_none());
+        assert!(folder.join(MARKER).is_file());
+        assert!(excluded(&folder).unwrap());
+    }
+
     #[test]
     fn only_a_marker_spares_the_current_installation() {
         let home = Scratch::new("install");

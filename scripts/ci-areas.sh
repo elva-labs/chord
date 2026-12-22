@@ -16,7 +16,7 @@
 #             chord-link it builds on
 #   emulator  the phone app's device check on an emulator: the Android build,
 #             which the check installs, and the check itself
-#   simulator the iPhone app and the page and Rust it builds on
+#   simulator the iPhone app, its page and the storage tests in the phone and chord-link
 #   docs_only neither rust, frontend nor phone applies; only the naming check runs
 #
 # A path the script does not recognise sets every flag, so a new kind of file
