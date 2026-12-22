@@ -3379,3 +3379,16 @@ fn redirects_require_a_complete_descriptor() {
     );
     cases(&h, Mode::Plan, Allow, &["cat file 2>&1"]);
 }
+
+#[test]
+fn sed_grammar_and_trailing_options() {
+    let (_d, mut h) = fixture();
+    cases(&h, Mode::Plan, Refuse, &["sed -n 5p file -i"]);
+    h.platform = Platform::Bsd;
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Ask,
+        &["sed 's/[/]/w pkg/w /outside/file' file"],
+    );
+}

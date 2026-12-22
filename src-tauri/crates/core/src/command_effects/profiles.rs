@@ -696,6 +696,7 @@ impl Scan<'_> {
     }
     fn sed(&mut self, s: &State, args: &[String], d: usize) {
         let mut backup = None;
+        let mut files = vec![];
         let mut scripts = vec![];
         let mut it = args.iter();
         let mut options = true;
@@ -724,15 +725,18 @@ impl Scan<'_> {
             } else if scripts.is_empty() {
                 scripts.push(a)
             } else {
-                self.path(s, Read, a);
-                if let Some(suffix) = backup {
-                    self.path(s, Write, a);
-                    if !suffix.is_empty() {
-                        if suffix.contains('*') {
-                            self.opaque("backup pattern")
-                        }
-                        self.path(s, Write, format!("{a}{suffix}"));
+                files.push(a);
+            }
+        }
+        for a in files {
+            self.path(s, Read, a);
+            if let Some(suffix) = backup {
+                self.path(s, Write, a);
+                if !suffix.is_empty() {
+                    if suffix.contains('*') {
+                        self.opaque("backup pattern")
                     }
+                    self.path(s, Write, format!("{a}{suffix}"));
                 }
             }
         }
@@ -740,8 +744,17 @@ impl Scan<'_> {
             self.opaque("missing sed program")
         }
         for script in scripts {
+            if script.contains(['[', ']', '\\', ';', '\n']) {
+                self.opaque("complex sed program");
+                continue;
+            }
+
             for op in script.split([';', '\n']).map(str::trim) {
                 let op = if let Some(sub) = op.strip_prefix("s/") {
+                    if sub.matches('/').count() != 2 {
+                        self.opaque("complex substitution");
+                        continue;
+                    }
                     let Some((_, flags)) = sub.split_once('/').and_then(|(_, v)| v.split_once('/'))
                     else {
                         self.unknown(op);
