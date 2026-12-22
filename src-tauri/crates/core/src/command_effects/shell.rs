@@ -187,8 +187,33 @@ impl Scan<'_> {
             if quoted_meta {
                 self.opaque("mixed quoted pattern")
             }
-            if args.first().is_some_and(|x| x == "rm") {
-                self.effect(Bulk)
+            // The shell can expand a different set (including new operands)
+            // before launch. Only fixed readers can rely on a snapshot.
+            let program = args.iter().map(String::as_str).find(|arg| {
+                !assignment(arg)
+                    && !matches!(
+                        *arg,
+                        "command" | "time" | "exec" | "builtin" | "!" | "--" | "-p"
+                    )
+            });
+            if !matches!(
+                program,
+                Some(
+                    "cat"
+                        | "ls"
+                        | "wc"
+                        | "head"
+                        | "tail"
+                        | "grep"
+                        | "rg"
+                        | "ag"
+                        | "cut"
+                        | "diff"
+                        | "sort"
+                )
+            ) {
+                self.effect(Bulk);
+                self.opaque("variable shell operands");
             }
             let paths = if s.globs.is_none()
                 && matches!(args.first().map(String::as_str), Some("ls" | "cat" | "wc"))

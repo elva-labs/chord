@@ -816,6 +816,10 @@ fn shared_tools_do_not_authorize_main_checkout_writes() {
     check(&h, Posix, "npm run check", Allow);
     check(&h, Posix, "cat node_modules/.bin/tsc", Allow);
     check(&h, Posix, "rm node_modules/.bin/tsc", Ask);
+    let find = "find node_modules/ -name '*.pem' -exec cat {} +";
+    check(&h, Posix, find, Allow);
+    fs::write(modules.join("key.pem"), "fixture").unwrap();
+    check(&h, Posix, find, Ask);
     fs::remove_file(link).unwrap();
     let other = Scratch::new("foreign-tools");
     fs::create_dir_all(other.path().join(".bin")).unwrap();
@@ -988,7 +992,8 @@ fn configured_signing_helpers_are_analyzed_when_invoked() {
     check(&h, Posix, "git commit -m x", Ask);
     cfg.set_str("gpg.program", "local-verifier").unwrap();
     check(&h, Posix, "git log --format=%h", Allow);
-    check(&h, Posix, "git log --format=%G?", Review);
+    // An unquoted question mark expands before Git sees the format.
+    check(&h, Posix, "git log --format=%G?", Ask);
     check(&h, Posix, "git log '--format=%G?'", Review);
     cfg.set_bool("log.showSignature", true).unwrap();
     check(&h, Posix, "git log", Review);
@@ -4294,6 +4299,183 @@ fn standalone_pat_is_a_credential() {
             Mode::AllowInProject,
             Ask,
             &["echo $PAT", "curl https://x/$PAT"],
+        );
+    }
+}
+
+#[test]
+fn find_judges_actions_even_without_matches() {
+    let (_d, mut h) = fixture();
+    for platform in [Platform::Bsd, Platform::Gnu] {
+        h.platform = platform;
+        for line in [
+            "find . -name '[^a]*' -exec rm {} +",
+            r"find . -name '\b' -exec rm {} +",
+            "find . -name 'b**' -exec rm {} +",
+            "find . -name missing -exec rm {} +",
+            "find . -name missing -exec touch {} +",
+            "find . -name missing -exec rm file \\;",
+            "find . -name missing -exec git push origin main {} +",
+        ] {
+            let a = analyze(&h, Input::Text(Posix, line));
+            assert!(a.effects.iter().any(|e| e.kind == Bulk), "{line}: {a:?}");
+            assert_eq!(
+                a.decide(Mode::AllowInProject, false, true, None).verdict,
+                Ask,
+                "{line}"
+            );
+        }
+        cases(
+            &h,
+            Mode::AllowInProject,
+            Ask,
+            &[
+                "find . -name '[^a]*' -exec cat {} +",
+                r"find . -name '\b'",
+                "find . -name 'b**'",
+                "find . -name missing -exec cat ../outside {} +",
+            ],
+        );
+        cases(
+            &h,
+            Mode::Plan,
+            Allow,
+            &["find . -name missing -exec cat {} +"],
+        );
+    }
+}
+
+#[test]
+fn find_settles_expression_before_actions() {
+    let (_d, mut h) = fixture();
+    fs::write(h.cwd.join("pkg/.env"), "").unwrap();
+    for platform in [Platform::Bsd, Platform::Gnu] {
+        h.platform = platform;
+        cases(
+            &h,
+            Mode::AllowInProject,
+            Ask,
+            &[
+                "find . -maxdepth 0 -exec rm {} + -maxdepth 5",
+                "find . -maxdepth 0 -maxdepth 5 -exec cat {} +",
+                "find . -exec cat {} + -mindepth 2",
+                "find . -mindepth 0 -mindepth 1",
+                "find . -name a -name b",
+                "find . -type f -type d",
+                "find . -exec cat {} + -type f",
+                "find . -delete -name x",
+                "find . -delete -delete",
+            ],
+        );
+        cases(
+            &h,
+            Mode::Plan,
+            Allow,
+            &[
+                "find . -maxdepth 1 -exec cat {} +",
+                "find . -mindepth 3 -exec cat {} +",
+            ],
+        );
+        for (line, deep) in [
+            ("find . -maxdepth 1 -delete", false),
+            ("find . -delete", true),
+            ("find . -delete -name x", true),
+            ("find . -maxdepth 0 -exec rm {} + -maxdepth 5", true),
+        ] {
+            let a = check(&h, Posix, line, Ask);
+            assert_eq!(
+                a.effects.iter().any(|e| e.kind == Delete
+                    && e.target
+                        .as_ref()
+                        .is_some_and(|p| p.resolved.ends_with(".env"))),
+                deep,
+                "{line}"
+            );
+        }
+    }
+}
+
+#[test]
+fn changing_shell_matches_require_fixed_readers() {
+    let (_d, mut h) = fixture();
+    for platform in [Platform::Bsd, Platform::Gnu] {
+        h.platform = platform;
+        for nullglob in [false, true] {
+            h.globs.as_mut().unwrap().nullglob = nullglob;
+            cases(
+                &h,
+                Mode::AllowInProject,
+                Ask,
+                &[
+                    "touch file missing*",
+                    "cp file b missing*",
+                    "rm file missing*",
+                    "cat **/*.py",
+                    "uniq file missing*",
+                    "sed -i s/a/b/ missing*",
+                ],
+            );
+        }
+    }
+}
+
+#[test]
+fn git_pathspecs_are_not_literal_filenames() {
+    let (_d, mut h) = fixture();
+    git2::Repository::init(&h.cwd).unwrap();
+    fs::write(h.cwd.join("credentials.py"), "K").unwrap();
+    for platform in [Platform::Bsd, Platform::Gnu] {
+        h.platform = platform;
+        cases(
+            &h,
+            Mode::AllowInProject,
+            Ask,
+            &[
+                "git add ':(glob)**/*.py'",
+                r"git add 'credentials\.py'",
+                r"git rm -- 'credentials\.py'",
+                "git add '[^a]*'",
+            ],
+        );
+    }
+}
+
+#[test]
+fn search_filters_respect_matcher_widths() {
+    let (_d, mut h) = fixture();
+    h.environment.insert("LC_ALL".into(), "C".into());
+    fs::create_dir(h.cwd.join("secrets")).unwrap();
+    fs::write(h.cwd.join("secrets/å.py"), "K").unwrap();
+    for platform in [Platform::Bsd, Platform::Gnu] {
+        h.platform = platform;
+        cases(
+            &h,
+            Mode::AllowInProject,
+            Ask,
+            &[
+                "grep -r --include='??.py' K .",
+                "grep -r --exclude '?.py' K .",
+                "grep -r --include='[^a]*' K .",
+                "rg -g '??.py' K .",
+                "rg -g '[^a]*' K .",
+                "find . -name '??.py' -exec cat {} +",
+            ],
+        );
+    }
+}
+
+#[test]
+fn find_negation_is_an_expression_even_when_the_filename_exists() {
+    let (_d, mut h) = fixture();
+    fs::write(h.cwd.join("!"), "").unwrap();
+    fs::write(h.cwd.join("credentials.py"), "K").unwrap();
+    for platform in [Platform::Bsd, Platform::Gnu] {
+        h.platform = platform;
+        cases(
+            &h,
+            Mode::AllowInProject,
+            Ask,
+            &["find . '!' -name '*.rs' -exec cat {} +"],
         );
     }
 }

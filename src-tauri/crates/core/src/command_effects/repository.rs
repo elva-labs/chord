@@ -1161,7 +1161,7 @@ impl Scan<'_> {
                     continue;
                 }
 
-                if x.contains(['*', '?', '[', ':']) {
+                if x.contains(['*', '?', '[', ':', '\\']) {
                     self.opaque("complex git pathspec")
                 }
                 let path = self.path(&child, Read, x);
