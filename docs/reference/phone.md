@@ -525,9 +525,10 @@ the registration. An offline sign-out can require
 
 The push carries an event id. Chord fetches and decrypts the details
 on the phone. The lock screen shows only “A session needs you”.
-Open takes you through App lock to the conversation. A tap does not
-answer a request or mark it read. The machine must still have the
-request open to accept an answer.
+Open takes you through App lock to the conversation. For a permission
+or question, it opens the session that asked, even when another session
+started it. A tap does not answer a request or mark it read. The machine
+must still have the request open to accept an answer.
 
 While App lock is open and the conversation is in front and connected,
 the phone [reports it open](../remote.md#notification-reports). Once
@@ -547,8 +548,7 @@ that arrives while the page is still catching up can appear.
 The machine that runs a session keeps track of each question or permission
 waiting for a person and each turn the person started or answered. It does
 so with or without a window. An automatic answer or a turn another session
-answers for needs no notification. A permission passed to the person
-belongs in the conversation where they answer it.
+answers for needs no notification.
 
 The host creates an event only when the account service offers notifications,
 the project shares its sessions and a phone wants the event. Computer input
@@ -564,10 +564,11 @@ from the phone inbox.
 
 With a current
 [open report](../remote.md#notification-reports), the host waits up to five
-seconds for the person to see the request or turn. Closing the last open
-conversation ends the delay. Nothing is sent for a wait that ended or was
-seen in that time. A restart during those five seconds drops the pending
-notification.
+seconds for the person to see the request or turn. For a request, both
+the asking session and its starter's desktop dock count. Closing the
+last open conversation ends the delay. Nothing is sent for a wait that
+ended or was seen in that time. A restart during those five seconds
+drops the pending notification.
 
 The host checks the service once an hour after an answer and after a minute
 when the check fails. While the first answer or device list is missing, it

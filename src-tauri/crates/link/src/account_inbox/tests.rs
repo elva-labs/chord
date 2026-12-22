@@ -336,7 +336,18 @@ fn a_finished_page_silences_only_a_verified_finished_turn() {
 }
 
 #[test]
-fn a_child_permission_targets_the_starter_but_only_the_child_can_silence_it() {
+fn a_question_with_a_starter_opens_the_asking_session() {
+    let b = ready();
+    let event = event_with(&b, 21, |body| body.conversation = Some("parent".into()));
+    assert!(receive(&b.client, Some(event.id)).show.is_some());
+    let tap = destination(&b.client, event.id);
+    assert_eq!(tap["machine"], id(2).to_string());
+    assert_eq!(tap["token"], "private session");
+    assert_eq!(tap["request"], "request");
+}
+
+#[test]
+fn a_child_permission_opens_and_is_silenced_only_in_the_child() {
     let b = ready();
     event_with(&b, 21, |body| {
         body.kind = NotificationKind::Permission;
@@ -346,6 +357,7 @@ fn a_child_permission_targets_the_starter_but_only_the_child_can_silence_it() {
     let request = Alert::Request("request".into());
     delivery.suppress_visible(|_, token, alert| token == "parent" && alert == &request);
     delivery.suppress_visible(|host, _, _| host == id(3).to_string());
+    delivery.suppress_visible(|_, _, alert| alert == &Alert::Request("other".into()));
     delivery.suppress_visible(|_, _, alert| alert == &Alert::Finished);
     assert!(delivery.show.is_some());
     delivery.suppress_visible(|host, token, alert| {
@@ -354,7 +366,7 @@ fn a_child_permission_targets_the_starter_but_only_the_child_can_silence_it() {
     assert!(delivery.show.is_none() && delivery.details.is_none());
     assert!(receive(&b.client, Some(id(21))).show.is_none());
     let tap = destination(&b.client, id(21));
-    assert_eq!(tap["token"], "parent");
+    assert_eq!(tap["token"], "private session");
     assert_eq!(tap["request"], "request");
     b.put_project(2, 2, "github.com/a/private", false);
     assert_eq!(destination(&b.client, id(21)), "expired");

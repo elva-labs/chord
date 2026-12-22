@@ -312,7 +312,8 @@ impl Host {
         let db = self.db.lock().unwrap();
         let mut turns = db.prepare("SELECT last,seen FROM turns WHERE token=?")?;
         let mut asks = db.prepare(
-            "SELECT request,seen FROM waits WHERE conversation=? AND turn IS NULL ORDER BY rowid",
+            "SELECT request,seen FROM waits
+             WHERE (conversation=?1 OR session=?1) AND turn IS NULL ORDER BY rowid",
         )?;
         for row in rows {
             row.requests.clear();

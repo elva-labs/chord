@@ -135,25 +135,53 @@ test("without an advertised capability Settings omits Notifications", async ({ p
   await expect(page.getByTestId("settings-notifications")).toHaveCount(0);
 });
 
-test("a child permission routed to the starter finds no matching card there", async ({ page }) => {
-  const sessions = mockupList();
-  sessions.sessions.find(row => row.token === "relay")!.waits = null;
-  sessions.sessions.push(session("child", "Child", { starter: "relay", waits: "permission", running: true }));
-  await installFakePhone(page, {
-    sessions,
-    resolutions: [target],
-    conversations: {
-      relay: { snapshot: relaySnapshot(false), history: relayHistory() },
-      child: {
-        snapshot: { ...relaySnapshot(), state: "asking", requests: [ASKS_TO_RUN] },
-        history: relayHistory(),
+for (const kind of ["permission", "question"] as const) {
+  test(`a child ${kind} notification opens and answers in the asking session`, async ({ page }) => {
+    const sessions = mockupList();
+    sessions.machines[0].notifications = true;
+    sessions.sessions.push(session("child", "Child", { starter: "relay", waits: kind, running: true }));
+    const request = kind === "permission" ? ASKS_TO_RUN : {
+      type: "questionAsked" as const, request: "r1", call: null, parent: null,
+      questions: [{ question: "Continue?", header: null, multiple: false, secret: false, other: true,
+        options: [{ label: "Yes", description: "Continue working" }] }],
+    };
+    await installFakePhone(page, {
+      sessions,
+      resolutions: [{ ...target, token: "child", title: "Child" }],
+      conversations: {
+        relay: {
+          snapshot: { ...relaySnapshot(), run: "starter-run", state: "asking", requests: [ASKS_TO_RUN] },
+          history: relayHistory(),
+        },
+        child: {
+          snapshot: { ...relaySnapshot(), state: "asking", requests: [request] },
+          history: relayHistory(),
+        },
       },
-    },
+    });
+    await page.goto("/");
+    await expect(page.getByTestId("conversation")).toHaveAttribute("data-token", "child");
+    await expect(page.getByTestId("conversation-ask")).toBeInViewport();
+    await expect.poll(async () => (await heard(page)).calls.find(c =>
+      c.method === "conversation_shown" && c.params.request === "r1"
+    )).toMatchObject({ machine: STUDIO, token: "child", params: { open: true, active: true } });
+    if (kind === "permission") {
+      await page.getByTestId("choice-allow").click();
+    } else {
+      await page.getByTestId("question-option").click();
+      await page.getByTestId("question-send").click();
+    }
+    await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
+    const answers = (await heard(page)).calls.filter(c =>
+      c.method === "integrated_answer" || c.method === "integrated_reply"
+    );
+    expect(answers).toMatchObject([{
+      machine: STUDIO, token: "child",
+      method: kind === "permission" ? "integrated_answer" : "integrated_reply",
+      params: { request: "r1", run: "run-2", ...(kind === "permission" ? { choice: "allow" } : { answers: [["Yes"]] }) },
+    }]);
   });
-  await page.goto("/");
-  await expect(page.getByTestId("notice-message")).toContainText("This notification has expired");
-  await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
-});
+}
 
 test("a stale tap does not select a different live request", async ({ page }) => {
   await installFakePhone(page, {
