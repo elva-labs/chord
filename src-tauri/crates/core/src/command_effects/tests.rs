@@ -3392,3 +3392,25 @@ fn sed_grammar_and_trailing_options() {
         &["sed 's/[/]/w pkg/w /outside/file' file"],
     );
 }
+
+#[test]
+fn git_status_checks_hook_configuration() {
+    let (_d, h) = fixture();
+    let repo = git2::Repository::init(&h.cwd).unwrap();
+    let global = &h.environment["GIT_CONFIG_GLOBAL"];
+    for config in [
+        "[core]\n hooksPath = ~/hh\n",
+        "[hook \"x\"]\n command = echo hi\n event = post-index-change\n",
+    ] {
+        fs::write(global, config).unwrap();
+        cases(&h, Mode::Plan, Refuse, &["git status"]);
+    }
+    fs::write(global, "").unwrap();
+    fs::create_dir_all(repo.path().join("hooks")).unwrap();
+    fs::write(
+        repo.path().join("hooks/post-index-change"),
+        "#!/bin/sh\necho hi\n",
+    )
+    .unwrap();
+    cases(&h, Mode::Plan, Refuse, &["git status"]);
+}

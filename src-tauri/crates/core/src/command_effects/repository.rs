@@ -559,6 +559,12 @@ impl Scan<'_> {
                 {
                     self.opaque("configured submodule diff");
                 }
+                if key.starts_with("hook.")
+                    || key == "core.hookspath"
+                        && value.map_or(true, |v| v.starts_with(['~', '%']) || v.is_empty())
+                {
+                    self.opaque("unresolved Git hook configuration");
+                }
                 if key == "include.path" && value.is_ok_and(|v| v.starts_with('~')) {
                     self.opaque("environment-dependent Git include")
                 }
@@ -1070,6 +1076,9 @@ impl Scan<'_> {
         } {
             let p = hooks.join(hook);
             if let Some(body) = self.body(&p) {
+                if op == "status" {
+                    self.opaque("status hook");
+                }
                 self.path(&child, Execute, p);
                 if !body.starts_with("#!/bin/sh\n") && !body.starts_with("#!/bin/bash\n") {
                     self.opaque("unknown hook interpreter")
