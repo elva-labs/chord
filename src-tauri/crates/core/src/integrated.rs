@@ -1440,6 +1440,11 @@ pub trait Protocol: Send + Sync {
         self.trusted(home, config_dir, env, folder)
     }
 
+    /// Completes "Trusting [repository] ..." on a worktree's trust card.
+    fn worktree_trust_scope(&self) -> &'static str {
+        "covers the whole repository and all its worktrees, including later ones."
+    }
+
     /// The folder a yes on the card would record.
     fn trust_target(
         &self,

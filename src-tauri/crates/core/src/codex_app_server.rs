@@ -436,6 +436,10 @@ impl Protocol for CodexAppServer {
         crate::codex_install::codex_trusts(&config_file(home, config_dir, env), folder)
     }
 
+    fn worktree_trust_scope(&self) -> &'static str {
+        "covers the whole repository and all its worktrees, including later ones. Folders and worktrees with their own records keep them."
+    }
+
     fn trust_target(
         &self,
         home: &Path,
@@ -443,7 +447,7 @@ impl Protocol for CodexAppServer {
         env: &HashMap<String, String>,
         folder: &Path,
     ) -> PathBuf {
-        crate::codex_install::codex_trust_target(&config_file(home, config_dir, env), folder)
+        crate::codex_install::codex_trust_target(home, &config_file(home, config_dir, env), folder)
     }
 
     fn trust_confirmed(
@@ -457,7 +461,7 @@ impl Protocol for CodexAppServer {
         crate::codex_install::record_trust(
             &config_file(home, config_dir, env),
             folder,
-            Some(expected),
+            Some((home, expected)),
         )
     }
 

@@ -297,154 +297,75 @@ fn codex_keys(folder: &Path) -> Vec<String> {
     keys
 }
 
-/// The most of a git metadata file Codex reads.
-const CODEX_GIT_FILE_LIMIT: u64 = 64 * 1024;
-
-/// A git metadata file's text, as Codex reads one: a plain file, not a
-/// link, and no larger than its limit.
-fn codex_git_file(path: &Path) -> Option<String> {
-    let link = std::fs::symlink_metadata(path).ok()?;
-    let metadata = std::fs::metadata(path).ok()?;
-    if link.file_type().is_symlink() || !metadata.is_file() || metadata.len() > CODEX_GIT_FILE_LIMIT
-    {
-        return None;
-    }
-    let bytes = std::fs::read(path).ok()?;
-    (bytes.len() as u64 <= CODEX_GIT_FILE_LIMIT)
-        .then(|| String::from_utf8_lossy(&bytes).trim_ascii().to_string())
-        .filter(|text| !text.is_empty())
-}
-
-/// Where a `.git` file points, from the folder it is in.
-fn codex_gitdir(dot_git: &Path) -> Option<PathBuf> {
-    let text = codex_git_file(dot_git)?;
-    let target = text.strip_prefix("gitdir:")?.trim_ascii();
-    if target.is_empty() {
-        return None;
-    }
-    Some(lexical(&dot_git.parent()?.join(target)))
-}
-
-/// A path with its `.` and `..` parts worked out by name alone.
-fn lexical(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                if !out.pop() {
-                    out.push(part);
-                }
-            }
-            _ => out.push(part),
-        }
-    }
-    out
-}
-
-/// The repository root Codex takes a folder's trust from when the folder
-/// has no record of its own, or None, by Codex's own rule:
-///
-/// - The checkout is the nearest folder, the given one or above, with a
-///   `.git`; a `.git` folder with no `HEAD` in it is passed over.
-/// - A checkout with a `.git` folder is its own root.
-/// - A checkout with a `.git` file is a root only through a linked
-///   worktree: its git directory is in a `worktrees` folder of a common
-///   directory, records this checkout and that common directory, and the
-///   folder holding the common directory has a `.git` that leads to it.
-///   That folder is the root. A checkout whose git directory is kept
-///   elsewhere, a submodule among them, has none.
-fn codex_repository_root(folder: &Path) -> Option<PathBuf> {
-    let canonical = |path: &Path| dunce::canonicalize(path).ok();
-    let mut from = if folder.is_dir() {
-        folder
-    } else {
-        folder.parent()?
-    };
-    let checkout = loop {
-        let found = from.ancestors().find(|at| at.join(".git").exists())?;
-        let dot_git = found.join(".git");
-        if !dot_git.is_dir() || dot_git.join("HEAD").exists() {
-            break found;
-        }
-        from = found.parent()?;
-    };
-    let dot_git = checkout.join(".git");
-    if dot_git.is_dir() {
-        return Some(checkout.to_path_buf());
-    }
-    let git_dir = codex_gitdir(&dot_git)?;
-    if !std::fs::metadata(&git_dir).ok()?.is_dir()
-        || std::fs::symlink_metadata(&git_dir)
-            .ok()?
-            .file_type()
-            .is_symlink()
-    {
-        return None;
-    }
-    let resolved = canonical(&git_dir)?;
-    let worktrees = resolved.parent()?;
-    if worktrees.file_name()? != "worktrees" {
-        return None;
-    }
-    let common = worktrees.parent()?;
-    let registered = lexical(&resolved.join(codex_git_file(&resolved.join("gitdir"))?));
-    if registered.file_name()? != ".git" {
-        return None;
-    }
-    let linked = resolved.join(codex_git_file(&resolved.join("commondir"))?);
-    if canonical(registered.parent()?)? != canonical(checkout)?
-        || canonical(&linked)?.as_path() != common
-    {
-        return None;
-    }
-    let root = git_dir.parent()?.parent()?.parent()?;
-    let main = root.join(".git");
-    let main_git_dir = if main.is_dir() {
-        main
-    } else {
-        codex_gitdir(&main)?
-    };
-    (canonical(&main_git_dir)?.as_path() == common).then(|| root.to_path_buf())
-}
-
-/// The first key Codex finds for this folder, including records without
-/// a trust level. The resolved spelling takes precedence.
-fn project_key(document: &toml_edit::DocumentMut, folder: &Path) -> Option<String> {
+/// Codex looks for the normalized key first. Multiple case variants on
+/// Windows are resolved in byte order, independently of the TOML order.
+fn lookup_key(document: &toml_edit::DocumentMut, spelling: &str, windows: bool) -> Option<String> {
     let projects = document.get("projects")?.as_table_like()?;
+    if !windows {
+        return projects.contains_key(spelling).then(|| spelling.to_owned());
+    }
+    let lower = spelling.to_ascii_lowercase();
+    if projects.contains_key(&lower) {
+        return Some(lower);
+    }
+    projects
+        .iter()
+        .map(|(key, _)| key)
+        .filter(|key| key.eq_ignore_ascii_case(spelling))
+        .min()
+        .map(str::to_owned)
+}
+
+fn project_key(document: &toml_edit::DocumentMut, folder: &Path) -> Option<String> {
     codex_keys(folder)
         .into_iter()
-        .find(|key| projects.contains_key(key))
+        .find_map(|key| lookup_key(document, &key, cfg!(windows)))
 }
 
-fn trust_key(document: &toml_edit::DocumentMut, folder: &Path) -> String {
+/// Do not shadow a record under an alias by creating a canonical key.
+/// Only the harness's lookup keys can grant trust.
+fn has_record(document: &toml_edit::DocumentMut, folder: &Path) -> bool {
+    if project_key(document, folder).is_some() {
+        return true;
+    }
+    let Ok(real) = dunce::canonicalize(folder) else {
+        return false;
+    };
+    document
+        .get("projects")
+        .and_then(|p| p.as_table_like())
+        .is_some_and(|projects| {
+            projects.iter().any(|(key, _)| {
+                let path = Path::new(key);
+                path.is_absolute() && dunce::canonicalize(path).is_ok_and(|p| p == real)
+            })
+        })
+}
+
+fn trust_key(document: &toml_edit::DocumentMut, home: &Path, folder: &Path) -> String {
     if let Some(key) = project_key(document, folder) {
         return key;
     }
-    // Only a linked checkout offers its main checkout for confirmation.
-    // A root with its own refusal must keep it.
-    if folder.join(".git").is_file() {
-        if let Some(root) = codex_repository_root(folder) {
-            if project_key(document, &root).is_none() {
-                return codex_keys(&root).remove(0);
-            }
+    if let Some(repo) = crate::trust::offer(home, folder) {
+        if !has_record(document, repo.path) && !has_record(document, &repo.root) {
+            return repo.root.to_string_lossy().into_owned();
         }
     }
     codex_keys(folder).remove(0)
 }
 
-pub(crate) fn codex_trust_target(config: &Path, folder: &Path) -> PathBuf {
+pub(crate) fn codex_trust_target(home: &Path, config: &Path, folder: &Path) -> PathBuf {
     let document = std::fs::read_to_string(config)
         .ok()
         .and_then(|text| text.parse().ok())
         .unwrap_or_default();
-    trust_key(&document, folder).into()
+    trust_key(&document, home, folder).into()
 }
 
 /// Whether Codex holds a folder as trusted, by the records its own trust
 /// question writes in the configuration given. The folder's own record
 /// decides when there is one, whatever it says; else the record of the
-/// repository it is in, as [`codex_repository_root`] finds it. A folder
+/// repository it is in, as [`crate::trust::checkout`] finds it. A folder
 /// between the two counts for nothing, and only a `trust_level` of
 /// `trusted` is a yes.
 pub fn codex_trusts(config: &Path, folder: &Path) -> bool {
@@ -464,8 +385,8 @@ pub fn codex_trusts(config: &Path, folder: &Path) -> bool {
     if let Some(trusted) = record(folder) {
         return trusted;
     }
-    codex_repository_root(folder)
-        .and_then(|root| record(&root))
+    crate::trust::checkout(folder)
+        .and_then(|repo| record(&repo.root))
         .unwrap_or(false)
 }
 
@@ -488,16 +409,16 @@ pub fn codex_trust(config: &Path, folder: &Path) -> Result<(), String> {
 pub(crate) fn record_trust(
     config: &Path,
     folder: &Path,
-    expected: Option<&Path>,
+    confirmation: Option<(&Path, &Path)>,
 ) -> Result<(), String> {
     edit_toml(config, |document| {
-        let key = match expected {
-            Some(expected) => {
-                let key = trust_key(document, folder);
+        let key = match confirmation {
+            Some((home, expected)) => {
+                let key = trust_key(document, home, folder);
                 crate::integrated::check_trust_target(Path::new(&key), expected)?;
                 key
             }
-            None => codex_keys(folder).remove(0),
+            None => project_key(document, folder).unwrap_or_else(|| codex_keys(folder).remove(0)),
         };
         let projects =
             document["projects"].or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
@@ -537,23 +458,23 @@ fn trust_codex(codex: &Path, from: &str, to: &str) -> Result<(), String> {
     let mut document = text
         .parse::<toml_edit::DocumentMut>()
         .map_err(|e| format!("could not read {}: {e}", codex.display()))?;
-    let level = document
-        .get("projects")
-        .and_then(|projects| projects.get(from))
-        .and_then(|project| project.get("trust_level"))
+    if has_record(&document, Path::new(to)) {
+        return Ok(());
+    }
+    let Some(source) = project_key(&document, Path::new(from)) else {
+        return Ok(());
+    };
+    let projects = &mut document["projects"];
+    if projects[&source]
+        .get("trust_level")
         .and_then(|level| level.as_str())
-        .map(str::to_string);
-    if level.as_deref() == Some("trusted") {
-        let projects =
-            document["projects"].or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
-        // A reused worktree path may already have its own decision.
-        if projects.get(to).is_none() {
-            let mut table = toml_edit::Table::new();
-            table["trust_level"] = toml_edit::value("trusted");
-            projects[to] = toml_edit::Item::Table(table);
-            std::fs::write(codex, document.to_string())
-                .map_err(|e| format!("could not write {}: {e}", codex.display()))?;
-        }
+        == Some("trusted")
+    {
+        let mut table = toml_edit::Table::new();
+        table["trust_level"] = toml_edit::value("trusted");
+        projects[to] = toml_edit::Item::Table(table);
+        std::fs::write(codex, document.to_string())
+            .map_err(|e| format!("could not write {}: {e}", codex.display()))?;
     }
     Ok(())
 }
