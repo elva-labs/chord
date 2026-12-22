@@ -9188,3 +9188,51 @@ fn the_leads_preexisting_edits_do_not_join_a_fresh_run() {
     write(&dir, "file", "during");
     assert_eq!(now_in(home.path(), &dir).changed.unwrap(), ["file"]);
 }
+
+fn begun_with(home: &Path, dir: &Path, others: &[PathBuf]) {
+    begin_with_projects(
+        crate::adapter::test_registry(),
+        home,
+        "lead",
+        &team(QUICK_FIX),
+        dir,
+        false,
+        others,
+    )
+    .unwrap();
+    join(home, "lead", "rev", REVIEWER, dir, None, true, "").unwrap();
+}
+
+#[test]
+fn taking_up_a_team_again_keeps_unreviewed_work_in_scope() {
+    let home = Scratch::new("run-home-take-up-again");
+    let dir = repo("take-up-again");
+    write(&dir, "f", "a");
+    commit(&dir);
+    begun_with(home.path(), &dir, &[]);
+    let w = dir.join(".claude/worktrees/w");
+    git(
+        &dir,
+        &["worktree", "add", "-q", "-b", "w", w.to_str().unwrap()],
+    );
+    write(&dir, ".git/info/exclude", ".claude\n");
+    joins_as(home.path(), "dev", &w);
+    write(&w, "bad", "unreviewed");
+    commit(&w);
+    assert!(held_there(home.path(), &w));
+    end(home.path(), "lead").unwrap();
+    begin(
+        crate::adapter::test_registry(),
+        home.path(),
+        "lead",
+        &team(QUICK_FIX),
+        &dir,
+        true,
+    )
+    .unwrap();
+    join(home.path(), "lead", "rev", REVIEWER, &dir, None, true, "").unwrap();
+    approved_now(home.path());
+    joins_as(home.path(), "dev2", &w);
+    assert!(held_there(home.path(), &w));
+    assert!(test_command_held(home.path(), "lead", "git push origin w").is_some());
+}

@@ -2399,7 +2399,8 @@ pub(crate) fn begin_with_projects(
     let runs = Runs::open(home)?;
     // A session can write in another open project before anyone joins
     // there. Read each checkout once, outside the database write lock.
-    let lead_root = checkout_root(folder);
+    // A conversation taking up a team may already have written in any
+    // of these checkouts, including worktrees of its previous members.
     let mut checkouts = HashMap::new();
     let roots = projects
         .iter()
@@ -2410,16 +2411,22 @@ pub(crate) fn begin_with_projects(
                 .into_iter()
                 .chain(checkout_root(path))
         });
-    for root in roots {
-        // Taking up a team mid-conversation explicitly includes pending edits.
-        if root.to_str().is_none()
-            || checkouts.contains_key(&root)
-            || (from_here && Some(&root) == lead_root.as_ref())
-        {
-            continue;
-        }
-        if let Some(start) = git::Checkout::read(&root, None) {
-            checkouts.insert(root, start);
+    let existing: bool = runs
+        .conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM runs WHERE lead = ?1)",
+            [lead],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if !from_here && !existing {
+        for root in roots {
+            if root.to_str().is_none() || checkouts.contains_key(&root) {
+                continue;
+            }
+            if let Some(start) = git::Checkout::read(&root, None) {
+                checkouts.insert(root, start);
+            }
         }
     }
     runs.at_once(|runs| {
