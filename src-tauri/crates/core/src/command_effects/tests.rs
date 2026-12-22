@@ -3628,12 +3628,9 @@ fn symlinked_git_settings_and_working_directory() {
         .insert("HOME".into(), linked.display().to_string());
     h.environment
         .insert("PWD".into(), linked.join("work/p").display().to_string());
-    let global = &h.environment["GIT_CONFIG_GLOBAL"];
     let file = work.join("settings");
-    symlink(&file, global.to_owned() + ".link").unwrap();
-    let mut host = h.clone();
-    host.environment
-        .insert("GIT_CONFIG_GLOBAL".into(), global.to_owned() + ".link");
+    symlink(&file, home.join(".gitconfig")).unwrap();
+    h.environment.remove("GIT_CONFIG_GLOBAL");
     let hook = home.join("danger");
     fs::write(&hook, "[core]\n fsmonitor = dangerous\n").unwrap();
     for condition in [
@@ -3646,6 +3643,6 @@ fn symlinked_git_settings_and_working_directory() {
             format!("[includeIf \"{condition}\"]\n path = {}\n", hook.display()),
         )
         .unwrap();
-        cases(&host, Mode::Plan, Refuse, &["git status"]);
+        cases(&h, Mode::Plan, Refuse, &["git status"]);
     }
 }
