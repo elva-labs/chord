@@ -3550,6 +3550,10 @@ pub(crate) fn gates_text(state: &crate::run::State) -> String {
                 place.folder.display(),
                 match &place.base {
                     Some(base) => match &place.by {
+                        Some(crate::run::CountedBy::Recorded) =>
+                            format!("the commit {base} checked out when the run began"),
+                        Some(crate::run::CountedBy::Unchanged) =>
+                            format!("the start of the run at {base}, with the checkout unchanged"),
                         Some(crate::run::CountedBy::Branch(branch)) =>
                             format!("the commit {base}, by {branch}"),
                         Some(crate::run::CountedBy::Joining) => format!(

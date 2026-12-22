@@ -162,6 +162,17 @@ or a folder one of them is in. A path the lead leaves out puts its gate off
 until the change touches it, and by then the building the gate was meant
 to approve first is done.
 
+Before the lead can write, Chord records the branch, commit, index and
+working files of the lead's checkout and the projects open on that machine,
+including their main checkouts and worktrees Chord manages. It includes
+untracked files and leaves out ignored files. Chord skips a checkout
+without a commit, one it cannot read or one with more than 64 MiB of
+working files to add to its in-memory index. A checkout that still
+matches all four contributes no change. Starting another member or
+resuming the lead leaves that record alone. A session taking up a team
+partway through its conversation keeps its pending edits in the change
+as described above.
+
 The change is the work in each checkout the run's work is in, committed
 or not, untracked files included: the lines it adds and removes in each
 file from its base, as a hash, and the paths changed there. A file's lines
@@ -272,11 +283,10 @@ A push from a clone outside the run can leave no such record. Chord then
 counts the work as landed once fetched, even if nobody reviewed it.
 Holding the gate cannot undo the push.
 
-So a commit in a folder of the run counts as the run's, whoever made it
-and however it got there, unless it is on the followed remote's default
-branch. Nothing else tells the run's commits from others: a commit made in
-a worktree or clone of its own and brought in by a merge, a reset or a
-fetch counts, and so does one the user made.
+Work brought into a folder of the run counts regardless of who did it.
+That includes an edit through an absolute path or a commit made with
+`git -C` before the first member started there. An amend, rebase, reset
+or branch switch can bring unreviewed work into the change too.
 
 A file the change touches is left out of it where its contents and mode in
 the checkout are already those on that branch, as Chord knows it and where
@@ -532,15 +542,25 @@ worktree of it. One that shares history with the commit the run began at,
 such as a clone of the lead's, is measured as the lead's own: what counts as
 merged is what the lead's repository has fetched. Where a clone has fetched
 newer commits of the default branch they are in its change, and `gates` says
-to run `git fetch` in the lead's folder. Any other is measured by its own
-remote and never by the lead's:
+to run `git fetch` in the lead's folder.
 
-- the change counts from the newest commit the folder shares with the
-  default branch of the remote that repository follows. Commits made there
-  before the member joined count unless they are on that branch;
-- a rebase on that branch moves the base, and work that reached it is
-  merged;
-- a clean worktree on that branch has no change and holds nothing.
+Starting a member in a second repository to remove a merged worktree
+leaves the user's own feature branch out of review when the main checkout
+still matches the start.
+
+For a changed checkout Chord checks for merged work against the
+repository's own remote. The usual base is the newest commit shared
+with that remote's default branch. A rebase on that branch moves the
+base. A clean checkout on that branch has no change.
+
+On a branch that started clean and still contains its starting commit,
+Chord counts from that commit when it follows the usual base or when
+there is no known base.
+A different branch or rewritten history uses the usual base. In a
+checkout that started with pending edits, changing the checkout can
+bring those edits and older commits into review together with the new
+work. Staging a change and restoring the working file can leave work
+in the index even when the working files show no change.
 
 The run's sessions were at work before that member joined, so nothing the
 repository says of itself by then is taken on its word: not where its
@@ -554,9 +574,9 @@ limits as for [the lead's](#the-remote-a-run-follows), and once it has
 confirmed the branch that is kept, and the branch is followed on from there
 as the lead's is.
 
-Until then, or where the remote cannot confirm it, every file in the folder
-counts as new, and `gates` says why and what clears it. These hold until
-the gate's agent approves the change:
+Until then, or where the remote cannot confirm it, every file counts as
+new unless Chord can use the checkout's starting record. Chord cannot
+confirm a branch in the following cases.
 
 - a push to that branch since the run began, by git's log in a repository
   of the run. One from before the run holds nothing, as where the owner
@@ -973,8 +993,8 @@ repository, and every merge of a pull request.
 
 Only commits go out, so a push or a pull request is held as well while
 the files in a folder it may send from differ from that folder's last
-commit, approved or not: work not yet committed, or committed with more
-left beside it. A push judged by its branch looks only at the folders on
+commit, approved or not, except in a checkout that still matches the
+start of the run. A push judged by its branch looks only at the folders on
 it, and any other at every folder. Commit the work, or remove what should
 not go out, and the hand-over is free. Uncommitted work does not hold the
 lead's stop.

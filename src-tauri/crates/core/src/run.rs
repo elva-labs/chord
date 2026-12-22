@@ -18,14 +18,12 @@
 //! newest commit the branch shares with that branch as the remote is known
 //! to have it, unless that leaves nothing changed and the branch contains
 //! the start. See [`crate::default_branch`] and [`git::moved_base`].
-//! A folder in a repository that shares no history with the run's goes
-//! by the default branch of its own remote. It counts from the newest
-//! commit it shares with that branch. A rebase moves that base, and the
-//! branch can merge the work. Where there is no such branch it counts from
-//! the commit it was at when the first member joined there, and with no
-//! commit then, from none, every file being new. So does one whose member
-//! was recorded with no commit to count from, until that branch is known
-//! for sure; see [`Runs::landed_apart`]. The change
+//! A folder in another repository counts from the newest commit it
+//! shares with its own remote's confirmed default branch. Without a
+//! base every file counts as new. See [`Runs::landed_apart`].
+//! An unchanged checkout recorded before the lead started contributes
+//! nothing. A clean starting commit still on its branch can narrow the
+//! change after checking for merged work. See [`Place::read`]. The change
 //! is the paths changed since the base and a hash of the lines taken out
 //! and put in there, with no lines around them, each run placed in the
 //! file as the base has it; see [`git::change_hash`]. Paths, in the change
@@ -664,21 +662,21 @@ pub struct Place {
     /// is not known.
     #[serde(skip)]
     pub unsure: Option<String>,
-    /// In another repository than the lead's, what says which commit the
-    /// change counts from.
+    /// How the checkout's base was determined.
     #[serde(skip)]
     pub by: Option<CountedBy>,
 }
 
-/// What says which commit the change in another repository than the lead's
-/// counts from.
+/// The evidence for a checkout's base.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CountedBy {
+    /// The branch, commit, index and working tree still match the run start.
+    Unchanged,
+    /// New work on the branch checked out when the run began.
+    Recorded,
     /// The branch its remote confirmed, named with the remote's address.
     Branch(String),
-    /// The commit that was there when the first member joined, the
-    /// repository having no remote that says which commits were there before
-    /// the run.
+    /// A joining commit kept by an older run in a repository with no remote.
     Joining,
 }
 
@@ -711,8 +709,22 @@ impl Place {
         start: Option<&str>,
         tip: Option<&str>,
         recorded: Option<&str>,
+        initial: Option<&git::Checkout>,
     ) -> Place {
-        let mut place = Place::of_tree(folder, from, start, tip, git::tree_hash(folder));
+        let tree = git::tree_hash(folder);
+        let current = initial.and_then(|_| git::Checkout::read(folder, Some(tree.as_ref().ok()?)));
+        if let Some((before, now)) = initial.zip(current.as_ref()) {
+            if before == now {
+                let base = Some(before.head.as_str());
+                let counted = Ok(before.committed.clone());
+                let mut place =
+                    Place::measured(folder, from, base, Some(before.head.clone()), tree, counted);
+                place.by = Some(CountedBy::Unchanged);
+                place.tip = tip.map(str::to_string);
+                return place;
+            }
+        }
+        let mut place = Place::of_tree(folder, from, start, tip, tree);
         // A squash can leave the start off the branch. The moved base
         // is on it even when the change from there is empty.
         if !place.merged && (place.changed_any() || place.base.as_deref() != start) {
@@ -726,6 +738,38 @@ impl Place {
                             folder.display()
                         ));
                     }
+                }
+            }
+        }
+        if let Some((before, now)) = initial.zip(current.as_ref()).filter(|_| !place.merged) {
+            // Let landing and rebases use the full change first.
+            if now.continues(folder, before, place.base.as_deref()) {
+                place = Place::measured(
+                    folder,
+                    from,
+                    Some(&before.head),
+                    Some(before.head.clone()),
+                    place.tree.clone(),
+                    place.tree.clone(),
+                );
+                place.by = Some(CountedBy::Recorded);
+            }
+            // An unstaged edit can hide a staged change or a new commit.
+            if !place.changed_any() {
+                let hidden = [&now.committed, &now.index]
+                    .into_iter()
+                    .find(|id| place.tree.as_ref() != Ok(*id));
+                if let Some(hidden) = hidden {
+                    let mut measured = Place::measured(
+                        folder,
+                        from,
+                        place.start.as_deref(),
+                        place.base.clone(),
+                        place.tree.clone(),
+                        Ok(hidden.clone()),
+                    );
+                    measured.by = place.by;
+                    place = measured;
                 }
             }
         }
@@ -1186,10 +1230,11 @@ impl State {
                 .any(|folder| folder.standing.approved() && same(&folder.folder, &place.folder))
         };
         let place = places.iter().find(|place| {
-            place
-                .tree
-                .as_ref()
-                .is_ok_and(|tree| place.head.as_ref() != Some(tree))
+            place.by != Some(CountedBy::Unchanged)
+                && place
+                    .tree
+                    .as_ref()
+                    .is_ok_and(|tree| place.head.as_ref() != Some(tree))
                 && (!approved || approved_in(place))
         })?;
         let what = if approved_in(place) {
@@ -3806,14 +3851,15 @@ fn state_in(runs: &Runs, lead: &str, known: Known) -> Result<Option<State>, Stri
     let places: Vec<Place> = folders
         .iter()
         .map(|(folder, member)| {
+            let initial = checkout_root(folder).and_then(|root| run.checkouts.get(&root));
             let Some(member) = member else {
                 let tip = known.lead.tip.as_deref();
-                return Place::read(folder, &from, run.base.as_deref(), tip, None);
+                return Place::read(folder, &from, run.base.as_deref(), tip, None, initial);
             };
             let mut place = match known.apart.get(&member.token) {
                 Some((base, landed)) => {
                     let tip = landed.tip.as_deref();
-                    let mut place = Place::read(folder, &from, base.as_deref(), tip, None);
+                    let mut place = Place::read(folder, &from, base.as_deref(), tip, None, initial);
                     place.unsure = landed.unsure.clone().or(place.unsure);
                     place
                 }
@@ -3829,8 +3875,14 @@ fn state_in(runs: &Runs, lead: &str, known: Known) -> Result<Option<State>, Stri
                         .as_ref()
                         .filter(|_| member.base == run.base)
                         .map(|branch| branch.tip.as_str());
-                    let mut place =
-                        Place::read(folder, &from, member.base.as_deref(), tip, recorded);
+                    let mut place = Place::read(
+                        folder,
+                        &from,
+                        member.base.as_deref(),
+                        tip,
+                        recorded,
+                        initial,
+                    );
                     if with_lead && place.changed_any() {
                         let base = place.base.as_deref();
                         place.unsure =
@@ -3840,6 +3892,10 @@ fn state_in(runs: &Runs, lead: &str, known: Known) -> Result<Option<State>, Stri
                     place
                 }
             };
+            if place.by.is_some() {
+                place.unsure = None;
+                return place;
+            }
             if let Some(apart) = member.apart.as_ref().filter(|_| place.base.is_some()) {
                 place.by = if apart.no_remote {
                     Some(CountedBy::Joining)

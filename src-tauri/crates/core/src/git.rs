@@ -1349,6 +1349,18 @@ impl Checkout {
             tree,
         })
     }
+
+    /// The starting commit can narrow the change only on its own branch,
+    /// while still in its history and ahead of the usual base.
+    pub fn continues(&self, dir: &Path, before: &Self, base: Option<&str>) -> bool {
+        let start = before.head.as_str();
+        base != Some(start)
+            && self.branch == before.branch
+            && before.tree == before.committed
+            && before.index == before.committed
+            && (self.head == start || merge_base(dir, &self.head, start).as_deref() == Some(start))
+            && base.is_none_or(|id| merge_base(dir, id, start).as_deref() == Some(id))
+    }
 }
 
 /// Whether a commit after `base` up to the folder's HEAD, or any commit

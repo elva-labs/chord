@@ -8567,7 +8567,7 @@ fn member_squashes_survive_later_main_edits() {
     let now = state(home.path(), "lead").unwrap().unwrap();
     for folder in &folders {
         let p = place_in(&now, folder);
-        let early = Place::read(folder, "", Some(&start), p.tip.as_deref(), None);
+        let early = Place::read(folder, "", Some(&start), p.tip.as_deref(), None, None);
         assert!(p.merged && early.merged, "{}", folder.display());
         assert_eq!(p.base, early.base);
     }
