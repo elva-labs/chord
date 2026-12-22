@@ -182,6 +182,17 @@ class SystemPlugin: Plugin {
     return error.code == LAError.passcodeNotSet.rawValue ? false : nil
   }
 
+  /// Lifts this cover once the page says it has drawn two frames. A page that failed to run the script or has not
+  /// answered, as one being loaded again, is asked again each second until it does or another cover is laid.
+  private func liftOnceDrawn(_ number: Int32) {
+    guard number == covers, cover?.isHidden == false else { return }
+    let drawn = "await new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)))"
+    page?.callAsyncJavaScript(drawn, arguments: [:], in: nil, in: .defaultClient) { [weak self] result in
+      if case .success = result { self?.lift(number) }
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.liftOnceDrawn(number) }
+  }
+
   private func lift(_ number: Int32) {
     guard number == covers else { return }
     cover?.isHidden = true
@@ -223,17 +234,12 @@ class SystemPlugin: Plugin {
     }
   }
 
-  /// The page has heard every change sent before this cover's number. Two frames later it has drawn them. A page that
-  /// does not answer stays covered.
+  /// The page has heard every change sent before this cover's number. Two frames later it has drawn them.
   @objc func uncover(_ invoke: Invoke) throws {
     let number = try invoke.parseArgs(UncoverArgs.self).cover
     DispatchQueue.main.async { [self] in
       invoke.resolve()
-      guard let page else { return }
-      let drawn = "await new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)))"
-      page.callAsyncJavaScript(drawn, arguments: [:], in: nil, in: .defaultClient) { [weak self] _ in
-        self?.lift(number)
-      }
+      liftOnceDrawn(number)
     }
   }
 
