@@ -2440,9 +2440,7 @@ impl AcpDriver {
                         let mut current = p.evidence.clone();
                         current.observe(update);
                         p.input_changed |= current != p.evidence
-                            || given_input(update).is_some_and(|raw| {
-                                Some(raw) != call.raw_input.as_ref().or_else(|| p.evidence.raw())
-                            });
+                            || given_input(update).is_some_and(|raw| Some(raw) != p.evidence.raw());
                     }
                 }
             }

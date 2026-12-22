@@ -2945,4 +2945,19 @@ mod overlap_tests {
         assert!(read(&mut d).again.is_some());
         assert_eq!(end(&mut d, "a").writes.len(), 1);
     }
+
+    #[test]
+    fn repeating_the_requested_input_after_an_empty_announcement_keeps_approval() {
+        let root = crate::scratch::Scratch::new("repeated");
+        let mut d = permission_driver(&root, Some(AskFirst));
+        update(
+            &mut d,
+            r#"{"sessionUpdate":"tool_call","toolCallId":"g","kind":"search","title":"grep","status":"pending","rawInput":{}}"#,
+        );
+        let input = json!({"pattern":"API_KEY","include":"*"});
+        ask(&mut d, "g", "search", input.clone());
+        let key = d.asked.keys().next().unwrap().clone();
+        progress(&mut d, "g", "search", input);
+        assert!(d.answer(&key, Choice::Allow, None).is_ok());
+    }
 }
