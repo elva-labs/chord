@@ -315,7 +315,6 @@ printf '%s\n' "$@" > "$dir/args"
 printf '%s\n' "$CLAUDE_CONFIG_DIR" > "$dir/config"
 printf '%s\n' "$CLAUDE_CODE_SAFE_MODE" > "$dir/safe"
 pwd > "$dir/cwd"
-echo $$ > "$dir/pid"
 IFS= read -r line
 printf '%s\n' "$line" > "$dir/asked"
 id=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
@@ -436,24 +435,17 @@ fn claude_code_under_its_own_directory_is_left_to_find_it() {
 #[test]
 fn a_read_that_is_not_answered_ends_at_its_deadline_and_the_process_with_it() {
     let (dir, vars) = stand_in("claude", CLAUDE_STAND_IN, None);
-    let started = Instant::now();
-    let error = test_read(
-        "claude-code",
-        &vars,
-        None,
-        &work(&dir),
-        Duration::from_millis(1500),
-    )
+    let error = crate::short_lived::testing::check_cleanup(|| {
+        test_read(
+            "claude-code",
+            &vars,
+            None,
+            &work(&dir),
+            Duration::from_millis(1500),
+        )
+    })
     .unwrap_err();
     assert_eq!(error, Unread::Late);
-    assert!(started.elapsed() < Duration::from_secs(10));
-    let pid: i32 = written(&dir, "pid").parse().unwrap();
-    // Its input closed, the stand-in ends; whatever is left is killed.
-    let until = Instant::now() + Duration::from_secs(10);
-    while unsafe { libc::kill(pid, 0) } == 0 {
-        assert!(Instant::now() < until, "the stand-in is still running");
-        std::thread::sleep(Duration::from_millis(20));
-    }
 }
 
 #[cfg(unix)]
