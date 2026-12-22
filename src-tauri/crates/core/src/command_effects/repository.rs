@@ -456,7 +456,7 @@ impl Scan<'_> {
                 continue;
             }
             if let Some(flag) = v.strip_prefix('-') {
-                cached |= matches!(flag, "cached" | "staged");
+                cached |= matches!(v, "--cached" | "--staged");
                 if op == "log" {
                     if let Ok(n) = flag.parse::<usize>() {
                         limit = Some(n);

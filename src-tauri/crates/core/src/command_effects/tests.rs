@@ -3631,6 +3631,8 @@ fn patch_output_includes_protected_index_and_history() {
             "git show",
             "git show HEAD",
             "git diff --cached",
+            "git diff --staged",
+            "git diff --output patch --cached",
             "git log -p",
         ],
     );
