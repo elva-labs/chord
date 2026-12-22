@@ -2476,6 +2476,11 @@ fn live_subagent() {
     let mut d = permission_driver(&temp, Some(Auto));
     update(&mut d, &a[0]["update"].to_string());
     let out = update(&mut d, &a[2]["update"].to_string());
+    assert!(!out.events.iter().any(|e| matches!(e, Event::Notice { .. })));
+    let out = update(
+        &mut d,
+        r#"{"sessionUpdate":"tool_call_update","toolCallId":"task","status":"in_progress","rawOutput":{"output":"started"}}"#,
+    );
     assert!(out
         .events
         .iter()
@@ -2565,4 +2570,42 @@ fn make_waits_for_approval_while_a_copy_can_replace_its_input() {
         matches!(out.events.as_slice(),[Event::PermissionAsked{review:Some(r),..}] if r.reason.contains("Another tool")),
         "{out:?}"
     );
+}
+
+fn advance_acp(driver: &mut AcpDriver, ms: u64) -> Reading {
+    let now = (driver.now)() + std::time::Duration::from_millis(ms);
+    driver.now = Box::new(move || now);
+    driver.later()
+}
+
+#[test]
+fn review_slow_task_end() {
+    let root = crate::scratch::Scratch::new("slow-task");
+    let mut d = permission_driver(&root, Some(crate::conversation_policy::Policy::Auto));
+    let a = captured(&root, "task");
+    update(&mut d, &a[2]["update"].to_string());
+    d.interrupt();
+    update(
+        &mut d,
+        r#"{"sessionUpdate":"tool_call_update","toolCallId":"task","status":"failed"}"#,
+    );
+    assert!(d.interrupt_timeout().is_none());
+    assert!(advance_acp(&mut d, 6000).fatal.is_none());
+}
+
+#[test]
+fn review_task_notice() {
+    use crate::conversation_policy::Policy::*;
+    for mode in [Plan, Auto] {
+        let root = crate::scratch::Scratch::new("task-card");
+        let mut d = permission_driver(&root, Some(mode));
+        let a = captured(&root, "task");
+        update(&mut d, &a[0]["update"].to_string());
+        decide_request(&mut d, &a[1]);
+        let o = update(&mut d, &a[2]["update"].to_string());
+        assert!(
+            !o.events.iter().any(|e| matches!(e, Event::Notice { .. })),
+            "{o:?}"
+        );
+    }
 }

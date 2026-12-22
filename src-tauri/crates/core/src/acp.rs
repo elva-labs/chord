@@ -2351,6 +2351,12 @@ impl AcpDriver {
         true
     }
 
+    fn subagent_open(&self) -> bool {
+        self.calls
+            .values()
+            .any(|c| c.evidence.as_ref().is_some_and(|e| e.subagent))
+    }
+
     fn tool(&mut self, update: &Value, out: &mut Reading) {
         let registry = self.registry.current();
         let Some(id) = text(&update["toolCallId"]) else {
@@ -2382,7 +2388,8 @@ impl AcpDriver {
         if call.evidence.as_ref().is_some_and(|e| e.subagent)
             && !call.warned_subagent
             && !self.writers.contains(&Some(id.clone()))
-            && (update["status"] == "in_progress" || error == Some(false))
+            // ACP can announce in_progress before asking for permission.
+            && (error == Some(false) || (error.is_none() && update.get("rawOutput").is_some_and(|v|!v.is_null())))
         {
             call.warned_subagent = true;
             out.events.push(Event::Notice {
@@ -2399,6 +2406,9 @@ impl AcpDriver {
             return;
         };
         let call = self.calls.remove(&id).expect("the call");
+        if self.cancel_by.is_some() && !self.subagent_open() {
+            self.cancel_by = None;
+        }
         self.writers.remove(&Some(id.clone()));
         self.finished.insert(id.clone());
         out.events.push(finished(&id, &call, error));
@@ -3517,7 +3527,7 @@ impl Driver for AcpDriver {
             }
         }
         let now = (self.now)();
-        if self.cancel_by.is_some_and(|deadline| now >= deadline) {
+        if self.cancel_by.is_some_and(|deadline| now >= deadline) && self.subagent_open() {
             out.fatal=Some((ErrorKind::Agent,"The agent did not stop its subagent after cancellation. Chord stopped the session.".into()));
         }
         while out.fatal.is_none() && self.waiting.first().is_some_and(|w| w.deadline <= now) {
