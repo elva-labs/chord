@@ -104,7 +104,6 @@ import {
 import { readRun } from "$lib/runs.svelte";
 import { logUsage } from "$lib/usageLog";
 import {
-  askWhole,
   briefingBack,
   briefingFor,
   briefingGone,
@@ -172,6 +171,7 @@ import {
   originOf,
   rowName,
   starterTokenOf,
+  prepareWholeResume,
   NAME_LENGTH,
   type Carried,
   type Session,
@@ -3386,8 +3386,7 @@ export async function resumeWhole(key: string): Promise<boolean> {
   if (session === null || went === null) return false;
   // A row left from the last quit resumes it whole once it starts.
   if (session.status === "dormant") {
-    askWhole(key);
-    session.resumedFrom = went.from;
+    prepareWholeResume(session, went.from);
     earlierIdChanged(key, session.id, went.from);
     session.id = went.from;
     return true;
@@ -3396,8 +3395,7 @@ export async function resumeWhole(key: string): Promise<boolean> {
   // Not while the agent waits on the user: the request would go with the
   // run left.
   if (link.busy || link.handle === null || session.working || link.conversation.open.length > 0) return false;
-  askWhole(key);
-  session.resumedFrom = went.from;
+  prepareWholeResume(session, went.from);
   link.conversation.wentOn = false;
   link.conversation.afterLimit = null;
   link.conversation.beganHere(Date.now());

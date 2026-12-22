@@ -587,16 +587,22 @@ impl SessionData {
                 .is_some_and(|kept| token.as_str() == Some(&kept.token))
         });
         for row in snapshot["rows"]["open"].as_array().into_iter().flatten() {
-            if row["detached"] != true {
+            let Some(manual) = row["detached"].as_bool() else {
                 continue;
-            }
+            };
             let Some(id) = row["id"].as_str() else {
                 continue;
             };
-            if let Some(binding) = self.tokens.get(id) {
-                if row["token"] == binding.token && row["project"] == binding.project {
-                    detached.insert(id.to_owned(), row["token"].clone());
-                }
+            let Some(binding) = self.tokens.get(id) else {
+                continue;
+            };
+            if row["token"] != binding.token || row["project"] != binding.project {
+                continue;
+            }
+            if manual {
+                detached.insert(id.to_owned(), row["token"].clone());
+            } else {
+                detached.remove(id);
             }
         }
         if !detached.is_empty() {
@@ -2471,6 +2477,24 @@ mod tests {
         data.tokens.get_mut("first").unwrap().token = "new".into();
         assert!(data.apply(&closed));
         assert!(data.extra["desktop"].get("detached").is_none());
+    }
+
+    #[test]
+    fn resuming_the_child_whole_clears_only_the_matching_desktop_detachment() {
+        let mut data: SessionData = serde_json::from_value(serde_json::json!({
+            "tokens": {"first":{"token":"kid","project":"/work"}},
+            "desktop":{"detached":{"first":"kid"}}
+        }))
+        .unwrap();
+        let resume = |token: &str| Change::Desktop {
+            snapshot: serde_json::json!({
+                "rows":{"open":[{"project":"/work","id":"first","token":token,"detached":false}]}
+            }),
+        };
+        data.apply(&resume("another"));
+        assert!(data.detached("first"));
+        data.apply(&resume("kid"));
+        assert!(!data.detached("first"));
     }
 
     #[test]

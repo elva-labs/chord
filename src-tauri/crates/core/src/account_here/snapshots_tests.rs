@@ -243,7 +243,7 @@ impl SnapWorld {
             running,
             cwd: None,
             starter: None,
-            detached: false,
+            detached: None,
         }
     }
 
@@ -1308,7 +1308,7 @@ fn conversation_world(name: &str) -> (SnapWorld, Arc<Engine>, String) {
         running: false,
         work: None,
         starter: None,
-        detached: false,
+        detached: None,
     };
     engine.sessions_here(&[session], &[], &[], T0).unwrap();
     (world, engine, project)
@@ -1792,7 +1792,7 @@ mod conversation_worker_fixture {
                     running,
                     work: None,
                     starter: None,
-                    detached: false,
+                    detached: None,
                 }],
                 &[],
                 &[],

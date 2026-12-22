@@ -38,7 +38,7 @@ fn session(project: &str, work: &str, running: bool) -> SessionHere {
         running,
         work: Some(work.into()),
         starter: None,
-        detached: false,
+        detached: None,
     }
 }
 
@@ -1378,9 +1378,24 @@ fn manually_reopening_an_earlier_conversation_clears_and_blocks_the_starter() {
     let a = a.restarted(&world);
     a.engine.repair_starters(T0 + 13000).unwrap();
     a.engine
-        .sessions_here(&[row], &[], &[], T0 + 14000)
+        .sessions_here(std::slice::from_ref(&row), &[], &[], T0 + 14000)
         .unwrap();
     a.engine.flush(T0 + 17000, false).unwrap();
     b.engine.pull(T0 + 18000).unwrap();
     assert_eq!(listed(&b), [TOKEN]);
+
+    let mut resumed = serde_json::to_value(&row).unwrap();
+    resumed["conversation"] = json!("earlier");
+    resumed["detached"] = json!(false);
+    a.engine
+        .sessions_here(
+            &[serde_json::from_value(resumed).unwrap()],
+            &[],
+            &[],
+            T0 + 19000,
+        )
+        .unwrap();
+    a.engine.flush(T0 + 22000, false).unwrap();
+    b.engine.pull(T0 + 23000).unwrap();
+    assert!(listed(&b).is_empty());
 }

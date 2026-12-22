@@ -36,7 +36,8 @@ function theirKey(host: string, token: string): string {
 export function heldRowOf(session: Session): SessionHereRow {
   return {
     ...rowOf(session),
-    ...(session.detached ? { detached: true, starter: null } : {}),
+    detached: session.detached,
+    ...(session.detached ? { starter: null } : {}),
     run: runIdOf(session),
     model: session.runsOn ?? session.model,
     mode: modeNow(session),

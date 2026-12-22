@@ -149,7 +149,7 @@ export interface Session {
   id: string | null;
   /** A Claude Code session id, when this one was resumed from a transcript. */
   resumedFrom: string | null;
-  /** An earlier conversation the user opened as an independent row. */
+  /** True for an independent earlier row, false when the child resumes it whole. */
   detached?: boolean;
   /** Position among the project's sessions at creation. Stable, unlike the
       index in a list that closing another row would renumber. */
@@ -3945,6 +3945,13 @@ export async function reopenOtherWay(key: string, bySetting = false): Promise<bo
   return stopped;
 }
 
+/** Capture the starter before the link moves to the earlier id. */
+export function prepareWholeResume(session: Session, from: string) {
+  if (starterOf(session.key) !== null) session.detached = false;
+  wholeNext(session.key);
+  session.resumedFrom = from;
+}
+
 /**
  * Starts a terminal row that went on from its notes on the whole of the
  * conversation it went on from, as the user asked from its menu. Its run
@@ -3959,8 +3966,7 @@ export async function resumeWholeTerminal(key: string, from: string): Promise<bo
   const restart = () => {
     const row = byKey(key);
     if (row === null) return;
-    wholeNext(key);
-    row.resumedFrom = from;
+    prepareWholeResume(row, from);
     earlierIdChanged(key, row.id, from);
     row.id = from;
     row.prompt = null;

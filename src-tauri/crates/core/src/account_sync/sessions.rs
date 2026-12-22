@@ -106,9 +106,10 @@ pub struct SessionHere {
     /// The token of the session that started it, for one another session
     /// started.
     pub starter: Option<String>,
-    /// An earlier conversation opened as a main row with the child's token.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub detached: bool,
+    /// True for a manual reopen, false when the child resumes whole.
+    /// A row without a decision leaves the stored link alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detached: Option<bool>,
 }
 
 /// One checkout of this machine and how its work stands.
@@ -532,15 +533,22 @@ impl Engine {
             fields.insert("last_turn".into(), opt_u64(session.last_turn));
             fields.insert("home".into(), home.clone());
             fields.insert("work".into(), opt_str(&session.work));
-            // A missing window link alone cannot detach a child. A
-            // manual reopen or a claim keeps it detached across restarts.
+            // Only a child explicitly taking its conversation back can
+            // undo a manual detachment. A claim always takes precedence.
             let held = locked.state.mirror(kinds::SESSION.kind, &id);
-            let detached = held.is_some_and(|m| m.body.fields.contains_key("detached"));
+            let detached = held
+                .and_then(|m| m.body.fields.get("detached"))
+                .is_some_and(|entry| entry.value == true);
             let moved = held.is_some_and(|m| m.body.fields.contains_key("moved"));
-            if session.detached || detached {
+            let starter = session.starter.as_ref().filter(|_| !moved);
+            let rejoining = session.detached == Some(false) && starter.is_some();
+            if session.detached == Some(true) || (detached && !rejoining) {
                 fields.insert("detached".into(), Value::Bool(true));
                 fields.insert("starter".into(), Value::Null);
-            } else if let Some(starter) = session.starter.as_ref().filter(|_| !moved) {
+            } else if let Some(starter) = starter {
+                if detached {
+                    fields.insert("detached".into(), Value::Bool(false));
+                }
                 fields.insert("starter".into(), Value::String(starter.clone()));
             }
             let state_now = if session.running { "running" } else { "idle" };
@@ -661,7 +669,11 @@ impl Engine {
                     .get("starter")
                     .is_none_or(|entry| entry.value.is_null())
                 && !mirror.body.unread.contains_key("starter")
-                && !mirror.body.fields.contains_key("detached")
+                && mirror
+                    .body
+                    .fields
+                    .get("detached")
+                    .is_none_or(|entry| entry.value != true)
                 && !mirror.body.unread.contains_key("detached")
                 && !mirror.body.fields.contains_key("moved")
                 && !mirror.body.unread.contains_key("moved")

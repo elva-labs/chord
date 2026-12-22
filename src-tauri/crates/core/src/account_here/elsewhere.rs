@@ -85,9 +85,10 @@ pub struct SessionRow {
     /// started.
     #[serde(default)]
     pub starter: Option<String>,
-    /// An earlier conversation opened as a main row with the child's token.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub detached: bool,
+    /// True for a manual reopen, false when the child resumes whole.
+    /// A row without a decision leaves the stored link alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detached: Option<bool>,
 }
 
 impl From<&crate::sessions_held::HeldRow> for SessionRow {

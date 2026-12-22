@@ -386,6 +386,22 @@ describe("a session that moves back to an id it had", () => {
     expect(spawned.at(-1)).toMatchObject({ session: "lead-1", continues: "lead-2" });
   });
 
+  it.each(["terminal", "integrated"] as const)("clears a manual detachment when the %s child resumes whole", async kind => {
+    const { heldRowOf } = await import("$lib/sessionsHeld.svelte");
+    const { openPast } = await import("$lib/sessions.svelte");
+    sessions.tokens.first = { project: A, token: "kid" };
+    sessions.tokens.fresh = { project: A, token: "kid" };
+    going.lineage.fresh = "first";
+    conductor.started.lead = [{ id: "fresh", project: A, worktree: null, agent: "claude-code", name: null }];
+    const manual = openPast(A, { id: "first", title: null, agent: "claude-code", account: null, modified: 1, size: 1 });
+    expect(heldRowOf(manual)).toMatchObject({ token: "kid", detached: true });
+    close(manual.key);
+    const child = reopened(A, "fresh", "claude-code", null, null, null, kind);
+    going.runs[child.key] = { from: "first", context: 400_000, briefing: null, spoken: false, id: "fresh" };
+    expect(await (kind === "terminal" ? resumeWholeTerminal(child.key, "first") : resumeWhole(child.key))).toBe(true);
+    expect(heldRowOf(child)).toMatchObject({ token: "kid", conversation: "first", starter: "lead", detached: false });
+  });
+
   it("keeps a reloaded integrated child attached while resuming its whole conversation", async () => {
     const { heldRowOf } = await import("$lib/sessionsHeld.svelte");
     const before = create(A, "first", "claude-code", null, null, null, null, null, "integrated");
