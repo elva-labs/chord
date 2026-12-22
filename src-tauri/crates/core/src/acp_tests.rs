@@ -1919,6 +1919,11 @@ fn policy_cards_keep_the_proposal_but_decisions_exclude_private_inputs() {
     assert_eq!(review.mode_label, "Auto");
     assert_eq!(input["command"], "git push origin main");
     assert!(!serde_json::to_string(review).unwrap().contains("git push"));
+    let mut ask = permission_driver(&root, Some(Policy::AskFirst));
+    let asked = decide_request(&mut ask, &params);
+    assert!(
+        matches!(&asked.events[..],[Event::PermissionAsked{review:Some(r),..}] if r.reason=="Ask first sends every permission request to you.")
+    );
     let mut plan = permission_driver(&root, Some(Policy::Plan));
     let params = permission_request(
         json!({"toolCallId":"b","kind":"execute","rawInput":{"command":"echo private-input > .env"}}),

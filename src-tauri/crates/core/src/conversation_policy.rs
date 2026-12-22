@@ -61,6 +61,28 @@ pub fn offered(harnesses: &serde_json::Value, agent: &str) -> bool {
     })
 }
 
+/// Only the desktop and host together can offer policy controls.
+pub fn prepare_catalogue(list: &mut serde_json::Value) {
+    let builtins = crate::adapter::Registry::default();
+    for i in 0..list.as_array().map_or(0, Vec::len) {
+        let Some(id) = list[i]["id"].as_str() else {
+            continue;
+        };
+        let added = ENABLED && builtins.adapter_for(id).is_none();
+        let supported = added && offered(list, id);
+        if let Some(row) = list[i].as_object_mut() {
+            if added {
+                row.insert("added".into(), true.into());
+            } else {
+                row.remove("added");
+            }
+            if !supported {
+                row.remove("conversationPolicies");
+            }
+        }
+    }
+}
+
 /// A client opts in only for a harness that advertised conversation policies.
 /// A resumed child carries both its selection and the original standing limit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,6 +261,16 @@ impl crate::events::Sink for DecisionSink {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn disabled_desktop_hides_even_a_newer_hosts_catalogue() {
+        let mut list = serde_json::json!([{"id":"added-agent","added":true,"conversationPolicies":MODES,"modes":["native"]}]);
+        prepare_catalogue(&mut list);
+        assert_eq!(
+            list,
+            serde_json::json!([{"id":"added-agent","modes":["native"]}])
+        );
+    }
+
     use super::*;
     #[test]
     fn child_and_read_only_limits_survive_changes_and_resume() {

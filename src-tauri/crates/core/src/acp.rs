@@ -2686,6 +2686,8 @@ impl AcpDriver {
             }
             let reason = if options.answer(Choice::Allow).is_none() {
                 "The agent offers no one-time approval. Chord cannot grant persistent access."
+            } else if state.effective == crate::conversation_policy::Policy::AskFirst {
+                "Ask first sends every permission request to you."
             } else if matches!(rule, Rule::Publish | Rule::Push) {
                 match p
                     .command
@@ -2713,9 +2715,6 @@ impl AcpDriver {
                     }
                     Rule::Network => "This request uses the network.",
                     Rule::Unknown => "Chord could not verify all the effects of this request.",
-                    _ if state.effective == crate::conversation_policy::Policy::AskFirst => {
-                        "Ask first sends every permission request to you."
-                    }
                     _ if state.effective == crate::conversation_policy::Policy::AcceptEdits
                         && p.command.is_some() =>
                     {

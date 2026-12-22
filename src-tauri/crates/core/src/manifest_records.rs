@@ -307,14 +307,22 @@ impl Records for AcpRecords {
             "session/load",
             json!({ "sessionId": session, "cwd": folder.to_string_lossy(), "mcpServers": [] }),
         )?;
-        Ok(replayed(ctx.registry, &updates))
+        Ok(replayed(
+            ctx.registry,
+            &updates,
+            crate::conversation_policy::ENABLED,
+        ))
     }
 }
 
 /// A conversation as the updates of its replay tell it: the user's
 /// messages, each beginning a turn, and what the agent said, thought and did in
 /// it.
-pub(crate) fn replayed(registry: &crate::adapter::Registry, updates: &[Value]) -> History {
+pub(crate) fn replayed(
+    registry: &crate::adapter::Registry,
+    updates: &[Value],
+    policies: bool,
+) -> History {
     let mut calls = std::collections::HashMap::<&str, crate::acp::Call>::new();
     let mut finished = std::collections::HashSet::new();
     let mut told = Told::default();
@@ -324,7 +332,7 @@ pub(crate) fn replayed(registry: &crate::adapter::Registry, updates: &[Value]) -
             Some("user_message_chunk") => told.user(text),
             Some("agent_message_chunk") => told.said(false, text),
             Some("agent_thought_chunk") => told.said(true, text),
-            Some("tool_call" | "tool_call_update") => {
+            Some("tool_call" | "tool_call_update") if policies => {
                 let Some(id) = update["toolCallId"]
                     .as_str()
                     .filter(|id| !id.is_empty() && !finished.contains(id))

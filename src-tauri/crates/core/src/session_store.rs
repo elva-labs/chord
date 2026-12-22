@@ -59,6 +59,14 @@ use crate::goals::{
 /// The file's name under Chord's home directory.
 pub const FILE: &str = "sessions.json";
 
+const DECISION_BYTES: u64 = 8 * 1024 * 1024;
+#[derive(Serialize, Deserialize)]
+struct CallDecision {
+    agent: String,
+    call: String,
+    decision: crate::conversation_policy::Decision,
+}
+
 /// Current schema version written to `sessions.json`.
 pub const VERSION: u32 = 1;
 
@@ -1169,6 +1177,19 @@ impl SessionStore {
         Ok(Some(bound))
     }
 
+    /// The agent owns the ACP transcript. Chord's part of the record uses
+    /// the conversation id as an opaque key, never as a path component.
+    fn decision_path(&self, id: &str) -> PathBuf {
+        use sha2::Digest;
+        let key: String = sha2::Sha256::digest(id.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        self.path
+            .with_file_name("permissions")
+            .join(format!("{key}.jsonl"))
+    }
+
     pub(crate) fn keep_decision(
         &self,
         agent: &str,
@@ -1176,39 +1197,60 @@ impl SessionStore {
         call: &str,
         decision: crate::conversation_policy::Decision,
     ) -> Result<(), String> {
-        let _guard = self
-            .writing
-            .lock()
-            .map_err(|_| "the session store is stuck")?;
-        let target = resolve_path(&self.path);
-        let _lock = lock_resolved(&target)?;
-        let mut data = match read_file(&target) {
-            Found::Whole(data) => *data,
-            Found::Missing => SessionData::default(),
-            Found::Unreadable(reason) => return Err(reason),
-        };
-        let mut rows = data
-            .extra
-            .entry("permissionDecisions".into())
-            .or_insert_with(|| serde_json::json!({}));
-        for key in [agent, id] {
-            rows = rows
-                .as_object_mut()
-                .ok_or("invalid permission decisions")?
-                .entry(key)
-                .or_insert_with(|| serde_json::json!({}));
+        use std::io::Write;
+        let mut line = serde_json::to_vec(&CallDecision {
+            agent: agent.into(),
+            call: call.into(),
+            decision,
+        })
+        .map_err(|e| e.to_string())?;
+        line.push(b'\n');
+        // Serialize appends with removal across cores without reading or
+        // announcing the session index.
+        let _lock = lock_resolved(&resolve_path(&self.path))?;
+        let path = self.decision_path(id);
+        std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+        let mut options = File::options();
+        options.append(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
         }
-        rows.as_object_mut()
-            .ok_or("invalid conversation decisions")?
-            .entry(call)
-            .or_insert_with(|| serde_json::json!([]))
-            .as_array_mut()
-            .ok_or("invalid call decisions")?
-            .push(serde_json::json!(decision));
-        data.revision = data.revision.saturating_add(1);
-        write_atomic_resolved(&target, &render(&data)?)?;
-        self.announce(&data);
-        Ok(())
+        let mut file = options.open(path).map_err(|e| e.to_string())?;
+        if file
+            .metadata()
+            .map_err(|e| e.to_string())?
+            .len()
+            .saturating_add(line.len() as u64)
+            > DECISION_BYTES
+        {
+            return Err("conversation permission record is full".into());
+        }
+        file.write_all(&line).map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn decisions(
+        &self,
+        agent: &str,
+        id: &str,
+    ) -> BTreeMap<String, Vec<crate::conversation_policy::Decision>> {
+        use std::io::{BufRead, BufReader, Read};
+        let mut rows = BTreeMap::<_, Vec<_>>::new();
+        let Ok(file) = File::open(self.decision_path(id)) else {
+            return rows;
+        };
+        for line in BufReader::new(file.take(DECISION_BYTES))
+            .split(b'\n')
+            .map_while(Result::ok)
+        {
+            if let Ok(item) = serde_json::from_slice::<CallDecision>(&line) {
+                if item.agent == agent {
+                    rows.entry(item.call).or_default().push(item.decision);
+                }
+            }
+        }
+        rows
     }
 
     pub(crate) fn keep_child_bound(
@@ -1521,6 +1563,15 @@ impl SessionStore {
         if data.apply(change) {
             data.revision = data.revision.saturating_add(1);
             write_atomic_resolved(&target, &render(&data)?)?;
+            if let Change::Disown { id, .. } = change {
+                if !data.mine.values().any(|ids| ids.contains(id)) {
+                    if let Err(e) = std::fs::remove_file(self.decision_path(id)) {
+                        if e.kind() != std::io::ErrorKind::NotFound {
+                            eprintln!("Could not remove permission record: {e}");
+                        }
+                    }
+                }
+            }
             self.announce(&data);
         }
         let revision = data.revision;
@@ -1899,6 +1950,9 @@ mod tests {
     #[test]
     fn decisions_survive_a_reopen_by_agent_session_and_call() {
         let (home, sink, store) = make_store();
+        store.hand_over(SessionData::default()).unwrap();
+        sink.take();
+        let before = std::fs::read(store.path()).unwrap();
         let tap = crate::conversation_policy::DecisionSink {
             sink: sink.clone(),
             store: Arc::new(store),
@@ -1910,10 +1964,32 @@ mod tests {
             serde_json::json!({"type":"ready","sessionId":"s"}),
         );
         tap.emit(crate::integrated::INTEGRATED_EVENT,serde_json::json!({"type":"permissionDecision","call":"c","decision":{"mode":"auto","outcome":"allowed","rule":"write","targets":["src/lib.rs"],"elapsedMs":1,"command":"unused"}}));
-        let data = SessionStore::new(home.path(), sink).get().unwrap().data;
-        let saved = &data.extra["permissionDecisions"]["added"]["s"]["c"][0];
-        assert_eq!(saved["targets"][0], "src/lib.rs");
-        assert!(saved.get("command").is_none());
+        let store = SessionStore::new(home.path(), sink.clone());
+        assert_eq!(sink.take().len(), 2);
+        assert_eq!(std::fs::read(store.path()).unwrap(), before);
+        let file = store.decision_path("s");
+        let first = std::fs::read_to_string(&file).unwrap();
+        assert!(!first.contains("unused"));
+        let saved = store.decisions("added", "s")["c"][0].clone();
+        assert_eq!(saved.targets, ["src/lib.rs"]);
+        std::fs::write(
+            &file,
+            format!("{}{}", first, first.replace("allowed", "future")),
+        )
+        .unwrap();
+        store.keep_decision("added", "s", "c", saved).unwrap();
+        assert_eq!(store.decisions("added", "s")["c"].len(), 2);
+        assert!(store.decisions("other", "s").is_empty());
+        store
+            .update(
+                &Change::Disown {
+                    project: "p".into(),
+                    id: "s".into(),
+                },
+                None,
+            )
+            .unwrap();
+        assert!(!file.exists());
     }
     #[test]
     fn conversation_policy_child_bound_is_saved_on_ready_and_only_tightens() {

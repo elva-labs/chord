@@ -4576,18 +4576,13 @@ impl Core {
         {
             return;
         }
-        let Ok(store) = self.session_store().and_then(|store| store.get()) else {
+        let Ok(store) = self.session_store() else {
             return;
         };
-        let Some(rows) = store
-            .data
-            .extra
-            .get("permissionDecisions")
-            .and_then(|v| v.get(agent))
-            .and_then(|v| v.get(session))
-        else {
+        let mut rows = store.decisions(agent, session);
+        if rows.is_empty() {
             return;
-        };
+        }
         for said in std::mem::take(&mut history.items) {
             let at = said.at;
             let call = match &said.event {
@@ -4596,10 +4591,7 @@ impl Core {
             };
             history.items.push(said);
             if let Some(call) = call {
-                if let Ok(decisions) = serde_json::from_value::<
-                    Vec<crate::conversation_policy::Decision>,
-                >(rows[&call].clone())
-                {
+                if let Some(decisions) = rows.remove(&call) {
                     for decision in decisions {
                         history.items.push(Said {
                             at,
@@ -4642,7 +4634,7 @@ impl Core {
         };
         let mut history = records.history(&ctx, project, cwd, session)?;
         self.history_senders(&mut history);
-        if registry.manifest_hash(agent).is_some() {
+        if crate::conversation_policy::ENABLED && registry.manifest_hash(agent).is_some() {
             self.history_decisions(agent, session, &mut history);
         }
         Ok(Some(history))
@@ -4666,7 +4658,7 @@ impl Core {
         ctx.images_apart = true;
         let mut history = records.history(&ctx, project, cwd, session)?;
         self.history_senders(&mut history);
-        if registry.manifest_hash(agent).is_some() {
+        if crate::conversation_policy::ENABLED && registry.manifest_hash(agent).is_some() {
             self.history_decisions(agent, session, &mut history);
         }
         history.images_apart();
@@ -6876,13 +6868,19 @@ pub(crate) mod tests {
                 },
             )
             .unwrap();
-        let mut history = crate::manifest_records::replayed(
-            &crate::adapter::Registry::default(),
-            &[
-                serde_json::json!({"sessionUpdate":"tool_call","toolCallId":"a","kind":"edit","rawInput":{"path":"retry.ts"}}),
-                serde_json::json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"failed"}),
-            ],
-        );
+        let updates = [
+            serde_json::json!({"sessionUpdate":"tool_call","toolCallId":"a","kind":"edit","rawInput":{"path":"retry.ts"}}),
+            serde_json::json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"failed"}),
+        ];
+        let registry = crate::adapter::Registry::default();
+        assert!(crate::manifest_records::replayed(
+            &registry,
+            &updates,
+            crate::conversation_policy::ENABLED
+        )
+        .items
+        .is_empty());
+        let mut history = crate::manifest_records::replayed(&registry, &updates, true);
         let restarted = core_at(&home);
         restarted.history_decisions("added", "other", &mut history);
         restarted.history_decisions("added", "s", &mut history);
