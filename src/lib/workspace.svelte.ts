@@ -502,7 +502,7 @@ async function openRequested() {
   for (const path of await core().takeOpened()) await openPath(path);
 }
 
-/** Removes a project from the window, stopping everything running in it. */
+/** Removes a project from the window, detaching from runs started elsewhere. */
 export function close(path: string) {
   // The orchestrator folder is closed for good: it leaves the pane.
   if (isOrchestratorFolder(path)) closeFolder();

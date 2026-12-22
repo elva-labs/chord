@@ -827,8 +827,10 @@ it, so the other shows the run's sessions but not its board. Only a desktop
 whose hello says it conducts is chosen; a call made while none such is
 connected goes to every computer there.
 
-**Stopping and quitting.** A session is the machine's, so stopping it stops it
-for both. The project's menu says which other computers are connected, and the
+**Stopping and quitting.** Closing a row or project leaves a run started
+by another window or device running there. The row's menu offers Close
+here and a separate Stop action that names the machine. Stopping a run
+stops it for everyone. The project's menu says which other computers are connected, and the
 Stop sessions and quit questions say that they are following the sessions too.
 
 ## Secrets

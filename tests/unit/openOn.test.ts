@@ -46,6 +46,8 @@ vi.mock("$lib/core", async (actual) => ({
       if (fake.resumeError) throw new Error(fake.resumeError);
       return fake.agent.start({ project, agent: "claude-code", token, session: "conv-relay" }, STUDIO);
     },
+    integratedStop: async (id: string) => fake.agent.stop(id),
+    runEnd: async () => { fake.calls.push("end run"); },
     integratedSnapshot: async (id: string) => {
       fake.calls.push(`snapshot ${id}`);
       if (fake.snapshotGate) await fake.snapshotGate;
@@ -261,6 +263,17 @@ describe("opening a session on its machine", () => {
     expect(sessions.active).toBe(row!.key);
     expect(elsewhere.at).toBeNull();
     expect(workspace.active).toBe(THERE);
+  });
+
+  it("closing the project detaches from a turn started on the host", async () => {
+    const run = running();
+    fake.agent.startTurn(run);
+    await openOnMachine(one());
+    closeProject(THERE);
+    await Promise.resolve();
+    expect(fake.agent.calls.filter(c => c.method === "stop")).toEqual([]);
+    expect(fake.calls).not.toContain("end run");
+    expect(fake.agent.snapshot(run).turn).toBe(true);
   });
 
   it("shares the attachment already underway for the same project and run", async () => {

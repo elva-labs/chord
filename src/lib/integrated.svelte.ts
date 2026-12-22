@@ -1249,6 +1249,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told, sto
       .catch(() => {});
     return;
   }
+  row.following = false;
   link.handle = started.id;
   link.laid = null;
   // A fork that could not be made again goes on as a fresh conversation,
@@ -1366,6 +1367,7 @@ async function startFailed(key: string, link: Link, error: unknown) {
   if (live && row) {
     const host = hostOf(row.project);
     const handle = host === null ? live[1] : `${host}#${live[1]}`;
+    row.following = true;
     if (await reattach(key, handle) === "up") return;
   }
   // The core tells of the other device's run before it lets the start
@@ -4410,8 +4412,8 @@ onAgentsSwitched((on) => {
   }
 });
 
-/** The row is closed: its agent is stopped, and its last words let go.
-    Settles once the core has the stop, or could not be asked. */
+/** Closing detaches a follower. Only the window that started the run
+    stops it on close, unless the user explicitly chose Stop. */
 async function stop(session: Session): Promise<void> {
   const link = links.get(session.key);
   cancelSignIn(session.key);
@@ -4426,6 +4428,7 @@ async function stop(session: Session): Promise<void> {
   if (link?.handle === null || link === undefined) return;
   const handle = link.handle;
   byHandle.delete(handle);
+  if (session.following) return;
   stopped.add(handle);
   await core()
     .integratedStop(handle)

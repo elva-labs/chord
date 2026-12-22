@@ -277,6 +277,7 @@ const tauriCore: Core = {
     channel.onmessage = (message) => onOutput(toBytes(message));
     return invoke<string>("pty_shell", { ...options, onOutput: channel });
   },
+  ptyDetach: (id) => invoke<void>("pty_detach", { id }),
   async ptyReattach(id, onOutput) {
     const channel = new Channel<unknown>();
     channel.onmessage = (message) => onOutput(toBytes(message));
@@ -999,6 +1000,7 @@ const detachedCore: Core = {
   async spawnShell() {
     throw new Error("not connected to Chord's core");
   },
+  async ptyDetach() {},
   async ptyReattach() {
     throw new Error("not connected to Chord's core");
   },

@@ -62,6 +62,7 @@ function adoptSession(
   if (holding !== undefined) {
     const was = handleOf(holding.key);
     if (was === handle) return null;
+    holding.following = true;
     if (was === null && holding.status !== "running") {
       void reattach(holding.key, handle);
       return "adopted";
@@ -86,6 +87,7 @@ function adoptSession(
     true,
     about.token,
   );
+  row.following = true;
   row.unread = true;
   void reattach(row.key, handle);
   return "adopted";
@@ -110,7 +112,11 @@ function adoptTerminal(
     about.model ?? null,
     about.account ?? null,
     "terminal",
+    null,
+    true,
+    about.token ?? null,
   );
+  row.following = true;
   row.unread = true;
   takeUpTerminal(row.key, ptyId);
   return "adopted";

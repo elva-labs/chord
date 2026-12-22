@@ -360,6 +360,7 @@ export async function installFakeCore(
   page: Page,
   options: {
     open?: string[];
+    keepWorkspace?: boolean;
     opened?: string[];
     fixture?: GitFixture;
     /** A settings file already on the machine. */
@@ -468,7 +469,7 @@ export async function installFakeCore(
 
   await installNoopCore(page);
   await page.addInitScript(
-    ({ open, opened, fixture, settings, settingsFile, styles, stylesFile, sessionStoreFile, transcripts, agents, integrable, active, used, held, buildAndReview, direct, orchestratorFolder, orchestratorTranscripts, chatsFolder, chatsForeign, chatsError, chatTranscripts, projectIdentities, accountHomes }) => {
+    ({ open, keepWorkspace, opened, fixture, settings, settingsFile, styles, stylesFile, sessionStoreFile, transcripts, agents, integrable, active, used, held, buildAndReview, direct, orchestratorFolder, orchestratorTranscripts, chatsFolder, chatsForeign, chatsError, chatTranscripts, projectIdentities, accountHomes }) => {
       const state = { fixture, changed: null as unknown, opened };
       (window as unknown as Record<string, unknown>).__fixture = state;
       const hostFromProject = (project: string): string | null => /^chord:\/\/[^/#]*/.exec(project)?.[0] ?? null;
@@ -535,13 +536,12 @@ export async function installFakeCore(
         return news.reason;
       };
 
-      if (open.length > 0) {
-        localStorage.setItem(
-          "chord.workspace",
-          JSON.stringify({ open, active: active ?? open[0] }),
-        );
-      } else {
-        localStorage.removeItem("chord.workspace");
+      if (!keepWorkspace || localStorage.getItem("chord.workspace") === null) {
+        if (open.length > 0) {
+          localStorage.setItem("chord.workspace", JSON.stringify({ open, active: active ?? open[0] }));
+        } else {
+          localStorage.removeItem("chord.workspace");
+        }
       }
       // The projects on record were in use a moment ago, so none of them
       // starts folded under Inactive unless a test says when it was used.
@@ -2075,6 +2075,10 @@ export async function installFakeCore(
           w.__say ??= (id, text) =>
             w.__outputs?.[id]?.(new TextEncoder().encode(text));
           return { ptyId, sessionId: minted ? null : sessionId };
+        },
+        ptyDetach: async (id: string) => {
+          const w = window as unknown as { __outputs?: Record<string, unknown> };
+          delete w.__outputs?.[id];
         },
         // A pty on another machine runs on there across a reload, in
         // `fake.remotePtys`, and is taken up again with what its ring
@@ -5206,6 +5210,7 @@ export async function installFakeCore(
     },
     {
       open: options.open ?? [PROJECT],
+      keepWorkspace: options.keepWorkspace,
       opened: options.opened ?? [],
       fixture: options.fixture ?? DEFAULT_FIXTURE,
       settings: options.settings ?? null,

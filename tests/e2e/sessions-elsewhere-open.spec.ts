@@ -53,6 +53,8 @@ const heldSession: SessionHereRow = {
 async function setup(page: Page, relay: unknown, held: string[] = []) {
   await installFakeCore(page, {
     open: [CHORD],
+    keepIntegrated: true,
+    keepWorkspace: true,
     held,
     projectIdentities: { [CHORD]: { identity: IDENTITY } },
     settings: { integrated: ["claude-code"] },
@@ -315,4 +317,61 @@ test("a missing terminal falls back to the card and retry attaches to the origin
   await expect(page.getByTestId("terminal").locator(".xterm-rows")).toContainText(`kept on the machine: ${run}`);
   expect(await page.evaluate(() => (window as unknown as { __spawns?: unknown[] }).__spawns ?? [])).toEqual([]);
   expect(await remoteCalls(page)).not.toContain("sessions_held_resume t-relay");
+});
+
+async function studioTurn(page: Page, permission = false) {
+  const row = await setup(page, studio("online", true));
+  const run = await page.evaluate(({ host, permission }) => {
+    const { __integrated: agent, __heldRows } = window as unknown as StudioWindow;
+    const held = __heldRows![0];
+    const { id } = agent.start({
+      project: held.project, agent: held.harness, token: held.token, session: held.conversation!,
+    }, host);
+    held.run = id;
+    held.running = true;
+    agent.startTurn(id);
+    if (permission) agent.ask(id, "Bash", { command: "ls src" });
+    return id;
+  }, { host: STUDIO, permission });
+  await row.click();
+  return run;
+}
+
+test("after a restart the same run keeps a pending permission and takes one queued message", async ({ page }) => {
+  const run = await studioTurn(page, true);
+  const dock = page.getByTestId("permission-dock");
+  await expect(dock).toContainText("ls src");
+  await page.reload();
+  await expect(dock).toContainText("ls src");
+  await page.getByTestId("choice-allow").click();
+  await expect(dock).toHaveCount(0);
+  const input = page.getByTestId("composer-input");
+  await input.fill("Check tests too");
+  await input.press("Enter");
+  const waiting = page.getByTestId("user-message").filter({ hasText: "Check tests too" });
+  await expect(waiting).toHaveAttribute("data-state", "queued");
+  await page.evaluate((id) => {
+    const agent = (window as unknown as StudioWindow).__integrated;
+    agent.endTurn(id);
+    agent.turn(id, "All done.");
+  }, run);
+  await expect(waiting).toHaveAttribute("data-state", "taken");
+  await page.getByTestId("session-row").click({ button: "right" });
+  await page.getByTestId("session-menu-close-here").click();
+  await expect(page.getByTestId("session-row")).toHaveCount(0);
+  const calls = await page.evaluate(() => (window as unknown as StudioWindow).__integrated.calls);
+  expect(calls.filter(c => c.method === "answer")).toMatchObject([{ id: run, choice: "allow" }]);
+  expect(calls.filter(c => c.method === "send")).toMatchObject([{ id: run, text: "Check tests too" }]);
+  expect(calls.filter(c => c.method === "stop" || c.method === "start")).toEqual([]);
+});
+
+test("stopping a followed session explicitly stops it on Studio", async ({ page }) => {
+  const run = await studioTurn(page);
+  await expect(page.getByTestId("stop")).toBeVisible();
+  await page.getByTestId("session-row").click({ button: "right" });
+  await expect(page.getByTestId("session-menu-stop")).toHaveText("Stop on Studio");
+  await page.getByTestId("session-menu-stop").click();
+  await expect(page.getByTestId("session-row")).toHaveCount(0);
+  const calls = await page.evaluate(() => (window as unknown as StudioWindow).__integrated.calls);
+  expect(calls.filter(c => c.method === "stop")).toMatchObject([{ id: run }]);
 });

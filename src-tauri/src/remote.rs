@@ -759,6 +759,20 @@ impl Remotes {
         self.reach.called(host)
     }
 
+    /// A closed view no longer takes the terminal's output, even after
+    /// a connection still on its way back reconnects.
+    pub fn detach_terminal(&self, host: &str, id: &str) {
+        let connection = self
+            .hosts
+            .lock()
+            .expect("hosts lock")
+            .get(host)
+            .map(|known| Arc::clone(&known.connection));
+        if let Some(connection) = connection {
+            connection.detach_terminal(id);
+        }
+    }
+
     /// Returns an already-open connection to `host` without opening one.
     pub fn live_connection(&self, host: &str) -> Option<Arc<Connection>> {
         let hosts = self.hosts.lock().expect("hosts lock");

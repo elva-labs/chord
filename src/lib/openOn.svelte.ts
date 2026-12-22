@@ -146,6 +146,7 @@ async function followHeld(path: string, held: SessionHereRow, run: string): Prom
     row.profile = held.profile;
     row.unread = held.unread;
   }
+  if (!existing || (terminal ? row.ptyId : handleOf(row.key)) !== run) row.following = held.run !== null;
   if (terminal) {
     if (!await terminalReady(row, run)) {
       if (!existing && row.ptyId === null) close(row.key, true);

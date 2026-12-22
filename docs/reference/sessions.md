@@ -72,6 +72,11 @@ Delete does the same for the row under the cursor. Stop, or Close on a row
 with nothing running, in the row's menu stops the session and leaves it
 under the project's own past.
 
+For a run started by another window or device, Close here in the row's
+menu and closing the project both leave the run going. Stop on the named
+machine stops it for everyone. This also applies to a terminal and after
+this app restarts.
+
 Closing the session on screen leaves none selected, and the agent pane shows
 its empty state with the New session button. No other row takes its place,
 since a row left from the last quit would start as soon as it was on screen.
@@ -86,9 +91,9 @@ first, at the top of the pane; see
 [the editor](../editor.md#nothing-unsaved-goes-unasked). So does closing one
 while a shell that goes with it has something running, naming what runs.
 
-The kill lives in one place: closing a session stops its pty and clears the
-id, and the terminal's own teardown does not, so a second signal never lands
-on an id that may since have been reused. On shutdown the pty master closes
+Closing a terminal this window started stops its process and clears the
+id. Closing a terminal started elsewhere disconnects this window from its
+output. The terminal view itself sends no signal on teardown. On shutdown the pty master closes
 with the process and the harness sees SIGHUP. Picking a session that belongs
 to another project brings that project forward. A session that hangs under
 the session that started it, in another project, is drawn there: picking it

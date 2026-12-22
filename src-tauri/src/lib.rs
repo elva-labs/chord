@@ -5161,6 +5161,15 @@ async fn pty_reattach(
     .await
 }
 
+/// Drops this window's output channel without killing the terminal.
+#[tauri::command]
+fn pty_detach(remotes: State<'_, Arc<Remotes>>, hub: State<'_, Arc<Hub>>, id: String) {
+    match route(&id) {
+        Route::Local(id) => hub.detach_here(&id),
+        Route::Remote { host, rest } => remotes.detach_terminal(&host, &rest),
+    }
+}
+
 /// Stops every session and terminal on a host.
 #[tauri::command]
 async fn remote_stop_sessions(
@@ -5682,6 +5691,7 @@ pub fn run() {
             remote_running,
             remote_client,
             pty_reattach,
+            pty_detach,
             remote_stop_sessions,
             remote_dirs,
             relay_machines,

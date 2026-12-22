@@ -139,6 +139,9 @@ export interface Session {
       started it the other way, or reopened it the other way from its menu.
       Otherwise it follows the setting, and moves when that is switched. */
   ownWay: boolean;
+  /** The current run was started by another window or device. Closing
+      this row leaves it running there. */
+  following?: boolean;
   ptyId: string | null;
   status: SessionStatus;
   /** The Claude Code session id. Known from the start when resuming, and from
@@ -3082,6 +3085,7 @@ async function tookUp(
   rows: number,
   onOutput: (bytes: Uint8Array) => void,
 ): Promise<boolean | null> {
+  const following = byKey(key)?.following;
   let end: PtyEnd | null;
   try {
     end = await core().ptyReattach(ptyId, (bytes) => {
@@ -3092,6 +3096,10 @@ async function tookUp(
     const session = byKey(key);
     if (session === null) return false;
     const gone = String(error).includes("no such session");
+    if (gone && following) {
+      session.status = "exited";
+      return false;
+    }
     if (gone && woken) return null;
     // A machine that could not be asked is asked again at the next start.
     if (!gone) takingUp.set(key, { ptyId, woken: false });
@@ -3107,6 +3115,10 @@ async function tookUp(
     .resize(ptyId, cols, rows)
     .catch(() => {});
   if (started(key, ptyId, null)) return true;
+  if (following) {
+    await core().ptyDetach(ptyId).catch(() => {});
+    return false;
+  }
   core()
     .kill(ptyId)
     .catch(() => {});
@@ -3562,6 +3574,7 @@ export async function launch(
         onOutput(bytes);
       }),
     );
+    session.following = false;
     if (started(key, ptyId, sessionId, effort)) return true;
     // The row was closed while the process was coming up. Nothing owns it
     // now, so it must not be left running.
@@ -4065,6 +4078,13 @@ async function letGoOf(project: string, request: string) {
   }
 }
 
+/** The explicit Stop action also stops a run another window started. */
+export function stopAndClose(key: string) {
+  const session = byKey(key);
+  if (session) session.following = false;
+  close(key);
+}
+
 /** Closes a row. Its shells go with it, unless they are kept for the row
     that takes its place: see `handOver`. A row closed stays on the account
     as ended, since it can be resumed from Earlier; one `pruned` off the
@@ -4081,7 +4101,11 @@ export function close(key: string, keepShells = false, pruned = false) {
   // keeps the run of a lead it still runs.
   const stopping = Promise.resolve(session.kind === "integrated" ? stopIntegrated(session) : undefined);
 
-  if (session.ptyId !== null) {
+  takingUp.delete(key);
+  if (session.ptyId !== null && session.following) {
+    void core().ptyDetach(session.ptyId).catch(() => {});
+    session.ptyId = null;
+  } else if (session.ptyId !== null) {
     const ptyId = session.ptyId;
     // Its end, heard once the row has gone, still says whether the agent
     // wrote down the mode it ran in.
@@ -4121,7 +4145,7 @@ export function close(key: string, keepShells = false, pruned = false) {
   // failure leaves the run as it was, for the user to end.
   const heldElsewhere = sessions.all.some((row) => row.key !== key && row.token === session.token);
   if (pruned && !heldElsewhere && session.token !== "") sessionsGone([session.token]);
-  if (!keepShells && !heldElsewhere && session.kind === "integrated" && session.token !== "")
+  if (!session.following && !keepShells && !heldElsewhere && session.kind === "integrated" && session.token !== "")
     void stopping
       .then(() => core().runEnd(session.project, session.token))
       .catch(() => {});

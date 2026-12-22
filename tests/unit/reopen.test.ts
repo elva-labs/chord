@@ -74,6 +74,8 @@ const spawned: SpawnOptions[] = [];
     longer runs. */
 const takenUp = vi.hoisted(() => ({
   ids: [] as string[],
+  killed: [] as string[],
+  detached: [] as string[],
   gone: new Set<string>(),
   away: new Set<string>(),
   ended: new Map<string, { code: number | null; clean: boolean }>(),
@@ -87,7 +89,8 @@ vi.mock("$lib/core", () => ({
       spawned.push(options);
       return { ptyId: `pty-${spawned.length + 10}`, sessionId: options.session ?? null };
     },
-    kill: async () => {},
+    ptyDetach: async (id: string) => { takenUp.detached.push(id); },
+    kill: async (id: string) => { takenUp.killed.push(id); },
     resize: async () => {},
     ptyReattach: async (id: string) => {
       if (takenUp.gone.has(id)) throw new Error("no such session");
@@ -398,6 +401,23 @@ describe("terminals on another machine", () => {
     takenUp.ended.clear();
     localStorage.removeItem("chord.remoteShells");
     workspace.open.push(repo(R));
+  });
+
+  it("detaches a followed terminal on close even after the app restarts", async () => {
+    takenUp.killed.length = 0;
+    takenUp.detached.length = 0;
+    localStorage.setItem(KEY, JSON.stringify({
+      open: [{ project: R, id: "conv-7", agent: "claude-code", startIn: null, model: null, pty: PTY, following: true, token: "t-7" }],
+      active: null,
+    }));
+    stop = reopen();
+    const [back] = forProject(R);
+    expect(await launch(back.key, 80, 24, () => {})).toBe(true);
+    flushSync();
+    expect(JSON.parse(localStorage.getItem(KEY)!).open[0]).toMatchObject({ following: true, token: "t-7" });
+    close(back.key);
+    expect(takenUp.killed).toEqual([]);
+    expect(takenUp.detached).toEqual([PTY]);
   });
 
   it("keeps the pty of a terminal session there on record, and shows it again rather than resuming", async () => {

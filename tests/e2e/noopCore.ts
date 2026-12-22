@@ -74,6 +74,7 @@ export const noopCore = (): Core => {
     onIntegratedEvent: listening,
     spawnShell: nothing,
     ptyReattach: nothing,
+    ptyDetach: nothing,
     write: nothing,
     resize: nothing,
     kill: nothing,

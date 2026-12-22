@@ -45,6 +45,7 @@
     byActivity,
     byKey,
     close as closeSession,
+    stopAndClose,
     defaultAgent,
     drafting,
     forProject,
@@ -721,6 +722,8 @@
     if (session === null) return [];
     const other = otherWayFor(session);
     const live = isLive(session);
+    const following = live && session.following;
+    const host = hostOf(session.project);
     const wentOnNow = wholeOf(session);
     const byChat = chatOf(session);
     const held = heldBy(session.token);
@@ -829,12 +832,19 @@
             },
           ]),
       {
-        id: "session-menu-stop",
-        label: live ? "Stop" : "Close",
-        destructive: true,
+        id: following ? "session-menu-close-here" : "session-menu-stop",
+        label: following ? "Close here" : live ? "Stop" : "Close",
+        destructive: !following,
         disabled: false,
         run: () => void closeSessionAsking(session),
       },
+      ...(following ? [{
+        id: "session-menu-stop",
+        label: host ? `Stop on ${machineName(host)}` : "Stop for everyone",
+        destructive: true,
+        disabled: false,
+        run: () => void closeSessionAsking(session, true),
+      }] : []),
     ];
   });
 
@@ -1618,7 +1628,7 @@
   /** Closes a session, asking first when tabs beside it hold the only
       copy of unsaved edits or one of its shells is busy. Once the user has
       said to, its shells close with it, whatever runs in them. */
-  async function closeSessionAsking(session: Session) {
+  async function closeSessionAsking(session: Session, stop = false) {
     const { key, project } = session;
     const read = readBusy(`session:${key}`, { session: key });
     if (read === null) return;
@@ -1628,7 +1638,8 @@
       [key],
       () => {
         closeShells({ project, session: key });
-        closeSession(key);
+        if (stop) stopAndClose(key);
+        else closeSession(key);
       },
       "session",
       busy,
