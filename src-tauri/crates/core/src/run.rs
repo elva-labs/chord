@@ -1117,15 +1117,23 @@ impl State {
     /// branch is held too, and what clears the gate; see
     /// [`State::landed_held`] and [`State::commits_held`].
     pub fn handing_over_held(&self) -> Option<String> {
-        self.first_open(None).map(|gate| {
-            let mut held = vec![format!("Handing over is held: {}.", gate.reason)];
-            if gate.gate.when == When::Change {
-                held.extend(self.landed_held());
-                held.extend(self.commits_held());
-                held.extend(self.merged_folders());
+        self.hand_over_hold().map(|(held, _)| held)
+    }
+
+    /// The reason and whether it names work that may predate the run.
+    fn hand_over_hold(&self) -> Option<(String, bool)> {
+        let gate = self.first_open(None)?;
+        let mut held = vec![format!("Handing over is held: {}.", gate.reason)];
+        let mut uncertain = false;
+        if gate.gate.when == When::Change {
+            held.extend(self.landed_held());
+            if let Some(why) = self.commits_held() {
+                uncertain = true;
+                held.push(why);
             }
-            held.join(" ")
-        })
+            held.extend(self.merged_folders());
+        }
+        Some((held.join(" "), uncertain))
     }
 
     /// Why what is new on the remote's default branch is not left out of
@@ -5341,19 +5349,15 @@ fn stop_hold(registry: &crate::adapter::Registry, home: &Path, state: &State) ->
     if state.waits_for_the_user() || paused(registry, home) {
         return None;
     }
-    let held = state.handing_over_held()?;
-    if state.commits_held().is_some() {
-        return Some(StopHold {
-            told: format!("{held} Ask the user about work that may be unrelated to the run."),
-            held,
-        });
-    }
-    let keep = if state.keepable() {
-        " keep an approval that is out of date where the change since needs no second look,"
+    let (held, uncertain) = state.hand_over_hold()?;
+    let next = if uncertain {
+        "Ask the user about work that may be unrelated to the run."
+    } else if state.keepable() {
+        "Ask for the verdicts it names and wait for them, keep an approval that is out of date where the change since needs no second look, or stop to ask the user."
     } else {
-        ""
+        "Ask for the verdicts it names and wait for them, or stop to ask the user."
     };
-    let told = format!("{held} The gates tool says what each gate waits on. Ask for the verdicts it names and wait for them,{keep} or stop to ask the user.");
+    let told = format!("{held} The gates tool says what each gate waits on. {next}");
     Some(StopHold { held, told })
 }
 
