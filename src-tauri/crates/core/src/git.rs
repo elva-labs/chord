@@ -1291,15 +1291,20 @@ pub fn head(dir: &Path) -> Option<String> {
 /// A key with no value is a checkout that existed but could not be read.
 pub(crate) type Checkouts = HashMap<PathBuf, Option<Checkout>>;
 
+/// Commit ids of local branches, by shared Git directory.
+pub(crate) type BranchTips = HashMap<PathBuf, Vec<String>>;
+
 /// Inventory first, so that a slow working tree cannot cost the other
 /// checkouts their starting commits. Only results received before this
 /// returns can go into the run, even if a filesystem call stalls.
-pub(crate) fn starting_checkouts<'a>(projects: impl Iterator<Item = &'a Path>) -> Checkouts {
+pub(crate) fn starting_checkouts<'a>(
+    projects: impl Iterator<Item = &'a Path>,
+) -> (Checkouts, BranchTips) {
     use std::sync::{mpsc, Arc, Mutex};
     let until = Instant::now() + Duration::from_millis(1700);
     let mut starts = Checkouts::new();
     let mut roots = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut tips = BranchTips::new();
     let mut linked = Vec::new();
     for dir in projects {
         if Instant::now() >= until {
@@ -1309,8 +1314,20 @@ pub(crate) fn starting_checkouts<'a>(projects: impl Iterator<Item = &'a Path>) -
         if let Some(root) = repo.workdir() {
             roots.push(canonical(root));
         }
-        if !seen.insert(canonical(repo.commondir())) {
+        let common = canonical(repo.commondir());
+        if common.to_str().is_none() || tips.contains_key(&common) {
             continue;
+        }
+        let local = tips.entry(common).or_default();
+        if let Ok(branches) = repo.branches(Some(git2::BranchType::Local)) {
+            for branch in branches {
+                if Instant::now() >= until {
+                    break;
+                }
+                if let Some(id) = branch.ok().and_then(|(branch, _)| branch.get().target()) {
+                    local.push(id.to_string());
+                }
+            }
         }
         if let Ok(main) = Repository::open(repo.commondir()) {
             roots.extend(main.workdir().map(canonical));
@@ -1378,7 +1395,7 @@ pub(crate) fn starting_checkouts<'a>(projects: impl Iterator<Item = &'a Path>) -
     {
         starts.insert(dir, start);
     }
-    starts
+    (starts, tips)
 }
 
 /// The checkout Chord saw before any session of a run could write.
@@ -5119,6 +5136,7 @@ pub(crate) mod tests {
         let run = crate::run::Run {
             lead: "lead".into(),
             checkouts: HashMap::new(),
+            branch_tips: HashMap::new(),
             team: crate::team::shipped().remove(0),
             folder: dir.to_path_buf(),
             base: start.map(str::to_string),

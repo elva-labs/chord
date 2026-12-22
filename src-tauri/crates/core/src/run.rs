@@ -273,6 +273,8 @@ pub struct Run {
     /// By canonical checkout root, never refreshed on a join or resume.
     #[serde(skip)]
     pub(crate) checkouts: git::Checkouts,
+    #[serde(skip)]
+    pub(crate) branch_tips: git::BranchTips,
     pub team: Team,
     pub folder: PathBuf,
     /// The commit the folder was at when the run began; none before its
@@ -398,6 +400,9 @@ pub struct Verdict {
     /// such base was recorded.
     #[serde(skip)]
     pub tree_base: Option<String>,
+    /// The repository of the reviewed tree, even after its worktree goes.
+    #[serde(skip)]
+    pub(crate) repository: Option<PathBuf>,
     pub at: i64,
 }
 
@@ -1599,7 +1604,7 @@ impl Runs {
         let row = self
             .conn
             .query_row(
-                "SELECT team, folder, base, at, followed, landed, pushed, checkouts FROM runs
+                "SELECT team, folder, base, at, followed, landed, pushed, checkouts, branch_tips FROM runs
                  WHERE lead = ?1 AND lead NOT IN (SELECT lead FROM ended)",
                 params![lead],
                 |row| {
@@ -1612,12 +1617,14 @@ impl Runs {
                         row.get::<_, Option<String>>(5)?,
                         row.get::<_, Option<String>>(6)?,
                         row.get::<_, Option<String>>(7)?,
+                        row.get::<_, Option<String>>(8)?,
                     ))
                 },
             )
             .optional()
             .map_err(failed)?;
-        let Some((team, folder, base, at, followed, landed, pushed, checkouts)) = row else {
+        let Some((team, folder, base, at, followed, landed, pushed, checkouts, branch_tips)) = row
+        else {
             return Ok(None);
         };
         let team = team::read_stored(&team, || {
@@ -1632,6 +1639,9 @@ impl Runs {
         })?;
         Ok(Some(Run {
             lead: lead.to_string(),
+            branch_tips: branch_tips
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_default(),
             checkouts: checkouts
                 .and_then(|text| serde_json::from_str(&text).ok())
                 .unwrap_or_default(),
@@ -2078,7 +2088,7 @@ impl Runs {
             .conn
             .prepare(
                 "SELECT id, gate, token, agent, agent_version, seen, plan, brief, approved,
-                        findings, at, folder, base, follow_ups, tree, tree_base
+                        findings, at, folder, base, follow_ups, tree, tree_base, repository
                  FROM verdicts WHERE lead = ?1 ORDER BY id",
             )
             .map_err(failed)?;
@@ -2101,6 +2111,7 @@ impl Runs {
                     follow_ups: row.get::<_, Option<String>>(13)?.unwrap_or_default(),
                     tree: row.get(14)?,
                     tree_base: row.get(15)?,
+                    repository: row.get::<_, Option<String>>(16)?.map(PathBuf::from),
                 })
             })
             .map_err(failed)?;
@@ -2474,8 +2485,8 @@ pub(crate) fn begin_with_projects(
             |row| row.get(0),
         )
         .map_err(|e| e.to_string())?;
-    let checkouts = if from_here || existing {
-        HashMap::new()
+    let (checkouts, branch_tips) = if from_here || existing {
+        Default::default()
     } else {
         git::starting_checkouts(
             std::iter::once(folder).chain(projects.iter().map(PathBuf::as_path)),
@@ -2496,6 +2507,7 @@ pub(crate) fn begin_with_projects(
         let run = Run {
             lead: lead.to_string(),
             checkouts,
+            branch_tips,
             team: team.clone(),
             folder: folder.to_path_buf(),
             base: git::head(folder),
@@ -2513,8 +2525,8 @@ pub(crate) fn begin_with_projects(
         let team_json = serde_json::to_string(&team::for_file(team)).map_err(|e| e.to_string())?;
         runs.conn
             .execute(
-                "INSERT INTO runs (lead, team, folder, base, at, followed, checkouts)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO runs (lead, team, folder, base, at, followed, checkouts, branch_tips)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     lead,
                     team_json,
@@ -2522,7 +2534,8 @@ pub(crate) fn begin_with_projects(
                     run.base,
                     run.at,
                     followed,
-                    serde_json::to_string(&run.checkouts).map_err(|e| e.to_string())?
+                    serde_json::to_string(&run.checkouts).map_err(|e| e.to_string())?,
+                    serde_json::to_string(&run.branch_tips).map_err(|e| e.to_string())?
                 ],
             )
             .map_err(failed)?;
@@ -4989,6 +5002,7 @@ pub fn verdict(
             )
         });
     }
+    let repository = read_folder.as_deref().and_then(git::common_dir);
     let at = now();
     runs.at_once(|runs| {
         attempts::accept(
@@ -5004,9 +5018,9 @@ pub fn verdict(
                 .execute(
                     "INSERT INTO verdicts (lead, gate, token, agent, agent_version, seen, plan,
                                            brief, approved, findings, at, folder, base,
-                                           follow_ups, tree, tree_base)
+                                           follow_ups, tree, tree_base, repository)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                             ?15, ?16)",
+                             ?15, ?16, ?17)",
                     params![
                         member.lead,
                         gate.gate.id,
@@ -5023,7 +5037,8 @@ pub fn verdict(
                         base,
                         follow_ups,
                         tree,
-                        tree_base
+                        tree_base,
+                        repository.as_deref().and_then(Path::to_str)
                     ],
                 )
                 .map_err(failed)?;

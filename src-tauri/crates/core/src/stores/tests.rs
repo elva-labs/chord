@@ -76,6 +76,13 @@ const WRITTEN: &[(&str, i64, &str, &str, &str)] = &[
     ),
     (
         "runs",
+        7,
+        "push evidence",
+        "0f9716b4750ba9f5",
+        "d0cbc1df6d9dd634",
+    ),
+    (
+        "runs",
         6,
         "starting checkouts",
         "3f6a3b8318cb0b2e",
