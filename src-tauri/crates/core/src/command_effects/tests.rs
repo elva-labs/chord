@@ -3302,3 +3302,32 @@ fn suffix_probes_after_changes() {
         ],
     );
 }
+
+#[test]
+fn conditional_git_paths_are_not_proven_by_canonical_nonmatches() {
+    let (_d, mut h) = fixture();
+    git2::Repository::init(&h.cwd).unwrap();
+    let global = PathBuf::from(&h.environment["GIT_CONFIG_GLOBAL"]);
+    h.environment.insert("PWD".into(), "/tmp/alias/p".into());
+    for condition in [
+        "gitdir:~/work/",
+        "gitdir:./p/",
+        "gitdir:/tmp/alias/",
+        "hasconfig:remote.*.url:https://example.org/**",
+    ] {
+        fs::write(
+            &global,
+            format!("[includeIf \"{condition}\"]\n path = settings\n"),
+        )
+        .unwrap();
+        let path = global.with_file_name("settings");
+        fs::write(&path, "[core]\n fsmonitor = dangerous\n").unwrap();
+        cases(&h, Mode::Plan, Refuse, &["git status"]);
+        fs::write(
+            &path,
+            "[push]\n default = simple\n[credential]\n helper = osxkeychain\n",
+        )
+        .unwrap();
+        cases(&h, Mode::Plan, Allow, &["git status"]);
+    }
+}

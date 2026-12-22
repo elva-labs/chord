@@ -117,7 +117,7 @@ impl Scan<'_> {
     fn conditional_config(
         &mut self,
         s: &State,
-        repo: &Repository,
+        context: (&Repository, bool),
         file: &Path,
         condition: &str,
         value: &str,
@@ -126,6 +126,7 @@ impl Scan<'_> {
         if depth > 10 || !self.spend(depth) {
             return None;
         }
+        let (repo, local) = context;
         let parent = file.parent()?;
         let expand = |v: &str| -> Option<PathBuf> {
             if let Some(tail) = v.strip_prefix("~/") {
@@ -138,58 +139,33 @@ impl Scan<'_> {
                 Some(parent.join(v))
             }
         };
-        let (kind, pattern) = condition.split_once(':')?;
-        let (mut pattern, targets) = match kind {
-            "gitdir" | "gitdir/i" => {
-                let mut p = if pattern.starts_with("~/") || pattern.starts_with("./") {
-                    expand(pattern)?.to_str()?.replace('\\', "/")
-                } else if Path::new(pattern).is_absolute() {
-                    pattern.into()
-                } else {
-                    pattern
-                        .strip_prefix("**/")
-                        .map_or_else(|| format!("**/{pattern}"), |_| pattern.into())
-                };
-                if pattern.ends_with('/') && !p.ends_with('/') {
-                    p.push('/');
-                }
-                let real = dunce::canonicalize(repo.path()).ok()?;
-                (
-                    p,
-                    vec![repo.path().to_str()?.to_owned(), real.to_str()?.to_owned()],
-                )
+        // A nonmatch on the canonical gitdir alone is inconclusive. Git
+        // also tests logical paths, including PWD and symlinked home paths.
+        // Inspect both outcomes unless a literal suffix excludes every spelling.
+        if let Some(suffix) = condition.strip_prefix("gitdir:**/").filter(|v| {
+            v.ends_with("/.git")
+                && v.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
+        }) {
+            if !repo.path().ends_with(suffix)
+                && !s.cwd.join(".git").ends_with(suffix)
+                && s.env
+                    .get("PWD")
+                    .is_none_or(|pwd| !Path::new(pwd).join(".git").ends_with(suffix))
+                && repo.workdir() == Some(s.cwd.as_path())
+            {
+                return Some(());
             }
-            "onbranch" => {
-                let head = repo.find_reference("HEAD").ok()?;
-                self.depend(&repo.path().join("HEAD"));
-                (
-                    pattern.into(),
-                    vec![head
-                        .symbolic_target()
-                        .ok()??
-                        .strip_prefix("refs/heads/")?
-                        .into()],
-                )
-            }
-            _ => return None,
-        };
-        if pattern.ends_with('/') {
-            pattern.push_str("**");
-        }
-        if !pattern.is_ascii() || pattern.contains(['[', '\\']) || pattern.contains("/../") {
-            return None;
-        }
-        let glob = glob::Pattern::new(&pattern).ok()?;
-        let opts = glob::MatchOptions {
-            case_sensitive: kind != "gitdir/i",
-            require_literal_separator: true,
-            require_literal_leading_dot: false,
-        };
-        if !targets
-            .iter()
-            .any(|t| glob.matches_with(t.replace('\\', "/").trim_end_matches('/'), opts))
+        } else if ![
+            "gitdir:",
+            "gitdir/i:",
+            "onbranch:",
+            "hasconfig:remote.*.url:",
+        ]
+        .iter()
+        .any(|prefix| condition.starts_with(prefix))
         {
-            return Some(());
+            return None;
         }
         let path = expand(value)?;
         self.body(&path)?;
@@ -205,7 +181,7 @@ impl Scan<'_> {
                 if entry.include_depth() != 0 || !entry.has_value() {
                     return None;
                 }
-                self.conditional_config(s, repo, &path, cond, entry.value().ok()?, depth + 1)?;
+                self.conditional_config(s, context, &path, cond, entry.value().ok()?, depth + 1)?;
             } else if !matches!(
                 key,
                 "user.name"
@@ -217,13 +193,19 @@ impl Scan<'_> {
                     | "core.ignorecase"
                     | "core.precomposeunicode"
             ) && !key.starts_with("color.")
+                && !(local && matches!(key, "push.default" | "credential.helper"))
             {
                 return None;
             }
         }
         Some(())
     }
-    fn git_config(&mut self, s: &State, repo: &Repository) -> Result<git2::Config, git2::Error> {
+    fn git_config(
+        &mut self,
+        s: &State,
+        repo: &Repository,
+        local: bool,
+    ) -> Result<git2::Config, git2::Error> {
         use git2::{Config, ConfigLevel};
         let mut config = Config::new()?;
         let home = s
@@ -284,7 +266,14 @@ impl Scan<'_> {
                                     .value()
                                     .ok()
                                     .and_then(|value| {
-                                        self.conditional_config(s, repo, &path, condition, value, 1)
+                                        self.conditional_config(
+                                            s,
+                                            (repo, local),
+                                            &path,
+                                            condition,
+                                            value,
+                                            1,
+                                        )
                                     })
                                     .is_none()
                             {
@@ -442,7 +431,14 @@ impl Scan<'_> {
         if unbounded && self.agent_config(root, true) {
             self.effect(Security)
         }
-        let Ok(config) = self.git_config(&child, &repo) else {
+        let Ok(config) = self.git_config(
+            &child,
+            &repo,
+            matches!(
+                op,
+                "status" | "diff" | "show" | "log" | "add" | "ls-files" | "rev-parse"
+            ),
+        ) else {
             self.opaque("missing git configuration");
             return;
         };
