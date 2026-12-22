@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[path = "reviewer_opencode.rs"]
-mod opencode;
+pub(crate) mod opencode;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -183,6 +183,7 @@ pub(crate) struct Harnesses<'a> {
     pub home: &'a Path,
     pub vars: &'a HashMap<String, String>,
     pub accounts: &'a Accounts,
+    pub managed: fn(&HashMap<String, String>) -> bool,
 }
 
 impl Harnesses<'_> {
@@ -254,13 +255,13 @@ impl Harnesses<'_> {
         &self,
         h: &dyn Harness,
         dir: Option<&Path>,
-        review: Option<(&str, Instant)>,
-        run: impl FnOnce(std::process::Command, &Path) -> Result<T, String>,
+        review: Option<(&str, &Request)>,
+        run: impl FnOnce(opencode::Launch, &Path) -> Result<T, String>,
     ) -> Result<T, String> {
         let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
         let cwd = scratch.path().join("work");
         std::fs::create_dir(&cwd).map_err(|e| e.to_string())?;
-        let cmd = opencode::launch(h, self.home, self.vars, dir, scratch.path(), &cwd, review)?;
+        let cmd = opencode::launch(self, h, dir, scratch.path(), &cwd, review)?;
         run(cmd, &cwd)
     }
 
@@ -273,14 +274,7 @@ impl Harnesses<'_> {
                 .map(|m| m.id.to_string())
                 .collect();
             let unavailable = self
-                .added(h, dir, None, |cmd, cwd| {
-                    crate::acp::reviewer::discover(
-                        cmd,
-                        cwd,
-                        Instant::now() + std::time::Duration::from_secs(10),
-                        &mut models,
-                    )
-                })
+                .added(h, dir, None, |cmd, cwd| cmd.discover(cwd, &mut models))
                 .err();
             return Route {
                 route: h.id().to_owned(),
@@ -321,11 +315,26 @@ impl Transport for Harnesses<'_> {
         let mut result = Vec::new();
         for h in self.registry.adapters() {
             let id = h.id();
-            result.push(self.route(h, None, None));
+            let mut accounts = vec![(None, None)];
             for name in self.accounts.list.keys() {
                 if let Ok(Some(dir)) = self.directory(id, Some(name)) {
-                    result.push(self.route(h, Some(name.clone()), Some(&dir)));
+                    accounts.push((Some(name.clone()), Some(dir)));
                 }
+            }
+            if h.source().is_none() {
+                result.extend(
+                    accounts
+                        .into_iter()
+                        .map(|(name, dir)| self.route(h, name, dir.as_deref())),
+                );
+            } else {
+                std::thread::scope(|scope| {
+                    let jobs: Vec<_> = accounts
+                        .into_iter()
+                        .map(|(name, dir)| scope.spawn(move || self.route(h, name, dir.as_deref())))
+                        .collect();
+                    result.extend(jobs.into_iter().map(|job| job.join().unwrap()));
+                });
             }
         }
         result
@@ -341,8 +350,8 @@ impl Transport for Harnesses<'_> {
             return self.added(
                 harness,
                 dir.as_deref(),
-                Some((&pin.model, request.deadline)),
-                |cmd, cwd| crate::acp::reviewer::send(cmd, cwd, &pin.model, request),
+                Some((&pin.model, request)),
+                |cmd, cwd| crate::acp::reviewer::send(cmd.command, cwd, &pin.model, request),
             );
         }
         if pin.model.starts_with('-') {
@@ -493,6 +502,7 @@ mod tests {
             );
         }
         let transport = Harnesses {
+            managed: |_| false,
             home: home.path(),
             registry: &registry,
             vars: &HashMap::new(),

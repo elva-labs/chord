@@ -64,14 +64,14 @@ impl ShortLived {
         deadline: Instant,
         answered: fn(&[u8]) -> Option<i64>,
     ) -> Result<Self, String> {
-        Self::spawn(command, deadline, answered, false, None)
+        Self::spawn(command, deadline, answered, false, None, LINE_KEEP)
     }
 
     /// As [`ShortLived::start`], with the lines of its errors read as well,
     /// among those of its output, for a process that says only there what
     /// keeps it from answering.
     pub(crate) fn start_with_errors(command: Command, deadline: Instant) -> Result<Self, String> {
-        Self::spawn(command, deadline, |_| None, true, None)
+        Self::spawn(command, deadline, |_| None, true, None, LINE_KEEP)
     }
 
     /// One-shot reviews consume each stream to EOF, including an unterminated
@@ -82,7 +82,7 @@ impl ShortLived {
         errors: bool,
         limit: usize,
     ) -> Result<Self, String> {
-        Self::spawn(command, deadline, |_| None, errors, Some(limit))
+        Self::spawn(command, deadline, |_| None, errors, Some(limit), LINE_KEEP)
     }
 
     fn spawn(
@@ -91,6 +91,7 @@ impl ShortLived {
         answered: fn(&[u8]) -> Option<i64>,
         errors: bool,
         limit: Option<usize>,
+        line_limit: usize,
     ) -> Result<Self, String> {
         command
             .stdin(Stdio::piped())
@@ -117,9 +118,9 @@ impl ShortLived {
         let (sender, lines) = mpsc::channel();
         if let Some(stderr) = child.stderr.take() {
             let sender = sender.clone();
-            std::thread::spawn(move || read_lines(stderr, &sender, answered, limit));
+            std::thread::spawn(move || read_lines(stderr, &sender, answered, limit, line_limit));
         }
-        std::thread::spawn(move || read_lines(stdout, &sender, answered, limit));
+        std::thread::spawn(move || read_lines(stdout, &sender, answered, limit, line_limit));
         Ok(Self {
             child: Some(child),
             stdin: Some(stdin),
@@ -148,9 +149,52 @@ impl ShortLived {
         Ok(())
     }
 
+    pub(crate) fn acp_review(command: Command, deadline: Instant) -> Result<Self, String> {
+        Self::spawn(command, deadline, |_| None, false, None, 512 * 1024)
+    }
+
+    /// Probe output is usable only after a successful exit.
+    pub(crate) fn probe(command: Command, deadline: Instant) -> Result<String, String> {
+        if Instant::now() >= deadline {
+            return Err("probe timed out".into());
+        }
+        let mut process = Self::review(command, deadline, false, 1024 * 1024)?;
+        process.close_input();
+        let mut text = String::new();
+        loop {
+            match process.next() {
+                Ok(Line::Whole(line)) => {
+                    text.push_str(&line);
+                    text.push('\n');
+                }
+                Err(Gone::Ended) => break,
+                _ => {
+                    process.abort();
+                    return Err("invalid or timed out probe output".into());
+                }
+            }
+        }
+        let child = process.child.as_mut().unwrap();
+        while !ended(child) {
+            if Instant::now() >= deadline {
+                process.abort();
+                return Err("probe timed out".into());
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let mut child = process.child.take().unwrap();
+        #[cfg(unix)]
+        kill_tree(&mut child);
+        if child.wait().is_ok_and(|status| status.success()) {
+            Ok(text)
+        } else {
+            Err("OpenCode isolation probe failed".into())
+        }
+    }
+
     #[cfg(all(test, unix))]
-    pub(crate) fn review_pid(&self) -> libc::pid_t {
-        self.child.as_ref().unwrap().id() as libc::pid_t
+    pub(crate) fn take_test_output(&mut self) -> Receiver<Line> {
+        std::mem::replace(&mut self.lines, mpsc::channel().1)
     }
 
     pub(crate) fn abort(&mut self) {
@@ -286,6 +330,7 @@ fn read_lines(
     lines: &Sender<Line>,
     answered: fn(&[u8]) -> Option<i64>,
     limit: Option<usize>,
+    line_limit: usize,
 ) {
     if let Some(limit) = limit {
         let mut output = String::new();
@@ -325,7 +370,7 @@ fn read_lines(
         };
         let end = available.iter().position(|&byte| byte == b'\n');
         let piece = &available[..end.unwrap_or(available.len())];
-        if !long && line.len() + piece.len() > LINE_KEEP {
+        if !long && line.len() + piece.len() > line_limit {
             long = true;
             head = line.iter().chain(piece).take(HEAD_KEEP).copied().collect();
             line = Vec::new();
@@ -361,7 +406,7 @@ mod tests {
     fn oversized_review_streams_are_drained_and_rejected() {
         let mut input = std::io::Cursor::new(vec![b'x'; 128 * 1024]);
         let (send, recv) = mpsc::channel();
-        read_lines(&mut input, &send, |_| None, Some(1024));
+        read_lines(&mut input, &send, |_| None, Some(1024), LINE_KEEP);
         assert_eq!(input.position(), 128 * 1024);
         assert!(matches!(recv.try_recv(), Ok(Line::Long(None))));
         assert!(recv.try_recv().is_err());

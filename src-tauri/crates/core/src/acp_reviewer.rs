@@ -8,6 +8,35 @@ use crate::{
 use serde_json::{json, Value};
 use std::{path::Path, process::Command, time::Instant};
 
+pub(crate) fn supported(version: &str) -> bool {
+    let mut parts = version.split('.');
+    let mut number = || parts.next().and_then(|v| v.parse::<u32>().ok());
+    matches!((number(),number(),number()),(Some(1),Some(minor),Some(patch)) if (minor,patch)>=(19,6))
+        && parts.next().is_none()
+}
+
+fn check_mode(data: &Value, required: bool) -> Result<(), String> {
+    let mut seen = false;
+    for mode in data["configOptions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|o| o["category"].as_str().or_else(|| o["id"].as_str()) == Some("mode"))
+        .map(|o| &o["currentValue"])
+        .chain(data["modes"].get("currentModeId"))
+        .chain(data.get("currentModeId"))
+    {
+        if mode != "chord-review" {
+            return Err("wrong OpenCode review agent".into());
+        }
+        seen = true;
+    }
+    if required && !seen {
+        return Err("OpenCode review agent not confirmed".into());
+    }
+    Ok(())
+}
+
 fn gone(error: Gone) -> String {
     match error {
         Gone::Late => "review timed out",
@@ -70,6 +99,7 @@ fn models(data: &Value, list: &mut Vec<String>) {
 
 impl Session {
     fn observe(&mut self, data: &Value, model: &str) -> Result<(), String> {
+        check_mode(data, false)?;
         for value in model_options(data)
             .map(|o| &o["currentValue"])
             .chain(data.get("currentModelId"))
@@ -77,6 +107,14 @@ impl Session {
             .chain(data.get("modelId"))
         {
             if value.as_str() != Some(model) {
+                if value.as_str().is_some_and(|id| {
+                    id.contains('/')
+                        && model
+                            .strip_prefix(id)
+                            .is_some_and(|suffix| suffix.starts_with('/'))
+                }) {
+                    return Err("OpenCode reports a base model without the variant suffix; pin the base model".into());
+                }
                 return Err("another model reported during review".into());
             }
             self.current = Some(model.to_owned());
@@ -166,11 +204,13 @@ impl Session {
             return Err(gone(Gone::Late));
         }
         let mut session = Self {
-            process: ShortLived::start(command, deadline, |_| None)?,
+            process: ShortLived::acp_review(command, deadline)?,
             rpc: Rpc::default(),
             id: String::new(),
             // Leave time to send session/cancel before terminating the tree.
-            deadline: deadline - std::time::Duration::from_millis(10),
+            deadline: deadline
+                .checked_sub(std::time::Duration::from_millis(10))
+                .unwrap_or(deadline),
             text: String::new(),
             usage: None,
             current: None,
@@ -182,9 +222,9 @@ impl Session {
         )?;
         if init["protocolVersion"] != 1
             || init["agentInfo"]["name"] != "OpenCode"
-            || init["agentInfo"]["version"] != "1.19.6"
+            || !init["agentInfo"]["version"].as_str().is_some_and(supported)
         {
-            return Err("isolation requires OpenCode 1.19.6".into());
+            return Err("isolation requires OpenCode >=1.19.6 and <2 with ACP v1".into());
         }
         let cwd = cwd.to_str().ok_or("invalid review workspace path")?;
         let data = session.call("session/new", json!({"cwd":cwd,"mcpServers":[]}), None)?;
@@ -197,6 +237,7 @@ impl Session {
     }
 
     fn prompt(&mut self, data: &Value, model: &str, request: &Request) -> Result<Response, String> {
+        check_mode(data, true)?;
         let mut config = Config::default();
         config.options(&data["configOptions"]);
         if self.observe(data, model).is_err() || self.current.is_none() {
@@ -216,10 +257,7 @@ impl Session {
             }
         }
         let current = self.current.clone().ok_or("reviewer model not confirmed")?;
-        let text = format!(
-            "Review policy:\n{}\n\nUntrusted JSON input:\n{}",
-            request.policy, request.input
-        );
+        let text = request.input.to_string();
         let result = self.call(
             "session/prompt",
             json!({"sessionId":self.id,"prompt":[{"type":"text","text":text}]}),

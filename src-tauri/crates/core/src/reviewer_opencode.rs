@@ -1,19 +1,23 @@
-//! OpenCode 1.19.6 merges instructions, plugins and MCP entries across
+//! OpenCode merges instructions, plugins and MCP entries across
 //! config sources. Only provider settings cross into the scratch profile.
 use crate::adapter::{self, Harness};
+use crate::short_lived::ShortLived;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
     process::Command,
 };
+use std::{
+    sync::{LazyLock, Mutex},
+    time::{Duration, Instant},
+};
 
 fn read(path: &Path) -> Result<Option<Value>, String> {
     match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(|_| "isolated OpenCode requires JSON configuration".into()),
+        Ok(bytes) => jsonc(&bytes).map(Some),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err("cannot read OpenCode profile".into()),
     }
@@ -30,7 +34,7 @@ fn provider_settings(mut data: Value) -> Result<Value, String> {
     Ok(data)
 }
 
-fn managed(vars: &HashMap<String, String>) -> bool {
+pub(crate) fn managed(vars: &HashMap<String, String>) -> bool {
     let dir = if cfg!(windows) {
         PathBuf::from(
             vars.iter()
@@ -68,14 +72,19 @@ fn managed(vars: &HashMap<String, String>) -> bool {
 }
 
 pub(super) fn launch(
+    routes: &super::Harnesses,
     h: &dyn Harness,
-    home: &Path,
-    env: &HashMap<String, String>,
     account: Option<&Path>,
     scratch: &Path,
     cwd: &Path,
-    review: Option<(&str, std::time::Instant)>,
-) -> Result<Command, String> {
+    review: Option<(&str, &super::Request)>,
+) -> Result<Launch, String> {
+    let home = routes.home;
+    let env = routes.vars;
+    let deadline = review.map_or_else(
+        || Instant::now() + Duration::from_secs(30),
+        |(_, r)| r.deadline,
+    );
     let unavailable = "no isolated ACP launch for this harness; use a reviewer bridge";
     let manifest = h.reviewer_manifest().ok_or(unavailable)?;
     let acp = manifest
@@ -83,12 +92,9 @@ pub(super) fn launch(
         .as_ref()
         .filter(|a| manifest.binary == "opencode" && a.args == ["acp"])
         .ok_or(unavailable)?;
-    let mut timeout = std::time::Duration::from_secs(5);
-    if let Some((_, deadline)) = review {
-        timeout = timeout.min(deadline.saturating_duration_since(std::time::Instant::now()));
-        if timeout.is_zero() {
-            return Err("review timed out".into());
-        }
+    let timeout = Duration::from_secs(5).min(deadline.saturating_duration_since(Instant::now()));
+    if timeout.is_zero() {
+        return Err("review timed out".into());
     }
     let binary = crate::manifest::locate_with_timeout(
         env,
@@ -113,7 +119,8 @@ pub(super) fn launch(
         }
         vars.insert(key.into(), dir.to_string_lossy().into_owned());
     }
-    if managed(&vars) {
+    let managed = (routes.managed)(&vars);
+    if managed {
         return Err("managed OpenCode config can override reviewer isolation".into());
     }
     let base = |key: &str, default: &str| {
@@ -145,25 +152,41 @@ pub(super) fn launch(
     let glob = output.to_str().ok_or("invalid OpenCode scratch path")?;
     let mut config = json!({"permission":{"*":"deny","external_directory":{(glob):"deny"}},"agent":{"title":{"disable":true}},
         "share":"disabled","snapshot":false,"autoupdate":false});
+    let agent = &mut config["agent"]["chord-review"];
+    *agent = json!({"mode":"primary","permission":{"*":"deny"},"prompt":"Review only."});
+    if let Some((model, request)) = review {
+        if [request.policy, model]
+            .iter()
+            .any(|text| text.contains("{env:") || text.contains("{file:"))
+        {
+            return Err("OpenCode substitutions are forbidden in review policy or model".into());
+        }
+        agent["prompt"] = json!(request.policy);
+        agent["model"] = json!(model);
+    }
+    config["default_agent"] = json!("chord-review");
     for path in files {
         if !path.is_absolute() {
             return Err("relative OpenCode configuration path".into());
         }
         if let Some(data) = read(&path)? {
-            merge(&mut config, provider_settings(data)?);
+            merge(
+                &mut config,
+                resolve(
+                    data,
+                    path.parent().ok_or("missing config directory")?,
+                    home,
+                    &vars,
+                )?,
+            );
         }
     }
     if let Some(content) = vars.get("OPENCODE_CONFIG_CONTENT") {
         merge(
             &mut config,
-            provider_settings(
-                serde_json::from_str(content).map_err(|_| "invalid inline OpenCode config")?,
-            )?,
+            resolve(jsonc(content.as_bytes())?, cwd, home, &vars)?,
         );
     }
-    // OpenCode expands variables before parsing JSON. Escape provider
-    // variables here so their contents cannot add unrelated config keys.
-    let config = expand_provider_vars(&config, &vars)?;
     let mut auth = match vars.get("OPENCODE_AUTH_CONTENT") {
         Some(content) => {
             serde_json::from_str(content).map_err(|_| "invalid OpenCode credentials")?
@@ -183,34 +206,78 @@ pub(super) fn launch(
     }
     entries.retain(|_, v| v["type"] == "api");
     vars.retain(|k, _| !k.to_ascii_uppercase().starts_with("OPENCODE_") || k == "OPENCODE_API_KEY");
-    let mut cmd = adapter::process(&binary, &vars);
-    adapter::prepare_process(&mut cmd, cwd, &vars);
-    cmd.args(&acp.args);
-    for key in [
-        "HOME",
-        "USERPROFILE",
-        "XDG_CONFIG_HOME",
-        "XDG_CACHE_HOME",
-        "XDG_DATA_HOME",
-        "XDG_STATE_HOME",
-    ] {
-        cmd.env(key, scratch.join(key));
+    let persistent = crate::home::dir(home).join("reviewer-opencode");
+    check_folder(&persistent)?;
+    // Only the generated output glob changes with every scratch folder.
+    // Hash resolved provider and login values so replacements invalidate
+    // discovery without retaining credentials in the cache.
+    let mut stable = config.clone();
+    stable["permission"]["external_directory"] = json!({"<scratch>":"deny"});
+    let mut hash = Sha256::new();
+    let meta = fs::metadata(&binary).map_err(|e| e.to_string())?;
+    let ordered: std::collections::BTreeMap<_, _> = vars.iter().collect();
+    hash.update(format!(
+        "{binary:?} {:?} {:?} {} {managed} {persistent:?} {account:?}",
+        meta.modified().map_err(|e| e.to_string())?,
+        meta.len(),
+        stable
+    ));
+    hash.update(serde_json::to_vec(&ordered).unwrap());
+    hash.update(auth.to_string());
+    let command = |args: &[&str]| {
+        let mut cmd = adapter::process(&binary, &vars);
+        adapter::prepare_process(&mut cmd, cwd, &vars);
+        cmd.args(args).env("XDG_CONFIG_HOME", &persistent);
+        for key in [
+            "HOME",
+            "USERPROFILE",
+            "XDG_CACHE_HOME",
+            "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+        ] {
+            cmd.env(key, scratch.join(key));
+        }
+        for key in [
+            "PURE",
+            "DISABLE_DEFAULT_PLUGINS",
+            "DISABLE_PROJECT_CONFIG",
+            "DISABLE_CLAUDE_CODE",
+            "DISABLE_EXTERNAL_SKILLS",
+            "DISABLE_AUTOUPDATE",
+            "DISABLE_MODELS_FETCH",
+            "DISABLE_AUTOCOMPACT",
+        ] {
+            cmd.env(format!("OPENCODE_{key}"), "1");
+        }
+        cmd.env("OPENCODE_CONFIG_CONTENT", config.to_string())
+            .env("OPENCODE_AUTH_CONTENT", auth.to_string());
+        cmd
+    };
+    let version = ShortLived::probe(command(&["--version"]), deadline)?;
+    if !crate::acp::reviewer::supported(version.trim()) {
+        return Err("OpenCode reviewer requires >=1.19.6 and <2".into());
     }
-    for key in [
-        "PURE",
-        "DISABLE_DEFAULT_PLUGINS",
-        "DISABLE_PROJECT_CONFIG",
-        "DISABLE_CLAUDE_CODE",
-        "DISABLE_EXTERNAL_SKILLS",
-        "DISABLE_AUTOUPDATE",
-        "DISABLE_MODELS_FETCH",
-        "DISABLE_AUTOCOMPACT",
-    ] {
-        cmd.env(format!("OPENCODE_{key}"), "1");
+    hash.update(version);
+    let key: [u8; 32] = hash.finalize().into();
+    if !CACHE.lock().unwrap().contains_key(&key) {
+        let probe = |args: &[&str]| -> Result<Value, String> {
+            let raw = ShortLived::probe(command(args), deadline)?;
+            serde_json::from_str(&raw).map_err(|_| "invalid OpenCode debug output".into())
+        };
+        let resolved = probe(&["debug", "config"])?;
+        verify_config(&config, &resolved)?;
+        verify_agent(&config, &probe(&["debug", "agent", "chord-review"])?)?;
+        let mut cache = CACHE.lock().unwrap();
+        if cache.len() >= 128 {
+            cache.clear();
+        }
+        cache.entry(key).or_default();
     }
-    cmd.env("OPENCODE_CONFIG_CONTENT", config)
-        .env("OPENCODE_AUTH_CONTENT", auth.to_string());
-    Ok(cmd)
+    Ok(Launch {
+        command: command(&["acp"]),
+        key,
+        deadline,
+    })
 }
 
 fn merge(target: &mut Value, source: Value) {
@@ -231,10 +298,289 @@ fn expand_provider_vars(config: &Value, vars: &HashMap<String, String>) -> Resul
         let quoted = Value::String(vars.get(&caps[1]).cloned().unwrap_or_default()).to_string();
         quoted[1..quoted.len() - 1].to_owned()
     });
-    if expanded.contains("{file:") || expanded.contains("{env:") {
+    if expanded.contains("{env:") {
         return Err("unresolved OpenCode provider references prevent isolation".into());
     }
     Ok(expanded.into_owned())
+}
+
+type Cache = HashMap<[u8; 32], Option<Vec<String>>>;
+static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
+
+pub(super) struct Launch {
+    pub command: Command,
+    key: [u8; 32],
+    deadline: Instant,
+}
+
+impl Launch {
+    pub fn discover(self, cwd: &Path, list: &mut Vec<String>) -> Result<(), String> {
+        let hit = CACHE.lock().unwrap().get(&self.key).cloned().flatten();
+        let models = match hit {
+            Some(models) => models,
+            None => {
+                let mut models = vec![];
+                crate::acp::reviewer::discover(self.command, cwd, self.deadline, &mut models)?;
+                CACHE.lock().unwrap().insert(self.key, Some(models.clone()));
+                models
+            }
+        };
+        for model in models {
+            if !list.contains(&model) {
+                list.push(model);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn check_folder(root: &Path) -> Result<(), String> {
+    let dir = root.join("opencode");
+    let bad = "unexpected contents in Chord's OpenCode config directory";
+    fs::create_dir_all(&dir).map_err(|_| bad)?;
+    if root.is_symlink() || dir.is_symlink() {
+        return Err(bad.into());
+    }
+    for entry in fs::read_dir(dir).map_err(|_| bad)? {
+        let entry = entry.map_err(|_| bad)?;
+        if entry.path().is_symlink()
+            || !matches!(
+                entry.file_name().to_str(),
+                Some(
+                    ".gitignore"
+                        | "node_modules"
+                        | "package.json"
+                        | "bun.lock"
+                        | "bun.lockb"
+                        | "package-lock.json"
+                )
+            )
+        {
+            return Err(bad.into());
+        }
+    }
+    Ok(())
+}
+
+fn verify_config(expected: &Value, data: &Value) -> Result<(), String> {
+    let agent = &data["agent"]["chord-review"];
+    let wanted = &expected["agent"]["chord-review"];
+    if data["plugin"] != json!([])
+        || data.get("mcp").is_some()
+        || data.get("instructions").is_some()
+        || data["permission"] != expected["permission"]
+        || data["default_agent"] != "chord-review"
+        || data["agent"]["title"]["disable"] != true
+        || ["mode", "permission", "prompt", "model"]
+            .iter()
+            .any(|k| agent[*k] != wanted[*k])
+    {
+        return Err("OpenCode configuration does not isolate the reviewer".into());
+    }
+    Ok(())
+}
+
+fn verify_agent(expected: &Value, data: &Value) -> Result<(), String> {
+    let wanted = &expected["agent"]["chord-review"];
+    let denied = json!({"permission":"*","action":"deny","pattern":"*"});
+    let tools = data["tools"].as_object();
+    if data["name"] != "chord-review"
+        || data["mode"] != "primary"
+        || data["prompt"] != wanted["prompt"]
+        || data["permission"].as_array().and_then(|a| a.last()) != Some(&denied)
+        || !tools.is_some_and(|t| !t.is_empty() && t.values().all(|v| v == false))
+    {
+        return Err("OpenCode review agent has unexpected permissions or tools".into());
+    }
+    if let Some(model) = wanted["model"].as_str() {
+        let actual = &data["model"];
+        if !model.contains('/')
+            || model.split_once('/')
+                != actual["providerID"]
+                    .as_str()
+                    .zip(actual["modelID"].as_str())
+        {
+            return Err("OpenCode could not verify the pinned model; use provider/model without a variant suffix".into());
+        }
+    }
+    Ok(())
+}
+
+// Strip comments and trailing commas only outside JSON strings.
+fn jsonc(bytes: &[u8]) -> Result<Value, String> {
+    let mut out = bytes.to_vec();
+    let mut i = 0;
+    let mut comma = None;
+    let invalid = "invalid OpenCode JSONC configuration";
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                comma = None;
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    if bytes[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                i += 1;
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                while i < bytes.len() && !matches!(bytes[i], b'\n' | b'\r') {
+                    out[i] = b' ';
+                    i += 1;
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                let end = bytes[i + 2..]
+                    .windows(2)
+                    .position(|w| w == b"*/")
+                    .ok_or(invalid)?
+                    + i
+                    + 4;
+                out[i..end].fill(b' ');
+                i = end;
+            }
+            c => {
+                if !c.is_ascii_whitespace() {
+                    if matches!(c, b'}' | b']') {
+                        if let Some(pos) = comma.take() {
+                            out[pos] = b' ';
+                        }
+                    }
+                    comma = (c == b',').then_some(i);
+                }
+                i += 1;
+            }
+        }
+    }
+    serde_json::from_slice(&out).map_err(|_| invalid.into())
+}
+
+fn resolve(
+    data: Value,
+    dir: &Path,
+    home: &Path,
+    vars: &HashMap<String, String>,
+) -> Result<Value, String> {
+    let expanded = expand_provider_vars(&provider_settings(data)?, vars)?;
+    let re = regex::Regex::new(r"\{file:([^}]+)\}").unwrap();
+    let mut output = String::new();
+    let mut offset = 0;
+    for caps in re.captures_iter(&expanded) {
+        let token = caps.get(0).unwrap();
+        output.push_str(&expanded[offset..token.start()]);
+        let path: String = serde_json::from_str(&format!("\"{}\"", &caps[1]))
+            .map_err(|_| "invalid provider path")?;
+        let path = path
+            .strip_prefix("~/")
+            .map_or_else(|| dir.join(&path), |v| home.join(v));
+        let content = fs::read_to_string(path).map_err(|_| "cannot read OpenCode provider file")?;
+        let quoted = json!(content.trim()).to_string();
+        output.push_str(&quoted[1..quoted.len() - 1]);
+        offset = token.end();
+    }
+    output.push_str(&expanded[offset..]);
+    if output.contains("{file:") || output.contains("{env:") {
+        return Err("nested OpenCode substitutions are not supported".into());
+    }
+    serde_json::from_str(&output).map_err(|_| "invalid OpenCode provider configuration".into())
+}
+
+#[test]
+#[ignore = "requires an installed OpenCode binary"]
+fn real_opencode_reviewer_isolation() {
+    use crate::{adapter::Registry, manifest, manifest_harness::ManifestHarness};
+    let home = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let cwd = scratch.path().join("work");
+    fs::create_dir(&cwd).unwrap();
+    let mut m = manifest::parse(manifest::tests::FULL, "kestrel").unwrap();
+    m.binary = "opencode".into();
+    m.conversation.as_mut().unwrap().args = vec!["acp".into()];
+    let harness = ManifestHarness::new("kestrel.toml", m);
+    let vars = HashMap::from([("PATH".into(), std::env::var("PATH").unwrap())]);
+    let routes = super::Harnesses {
+        home: home.path(),
+        vars: &vars,
+        accounts: &Default::default(),
+        registry: &Registry::for_test(vec![]),
+        managed,
+    };
+    launch(&routes, &harness, None, scratch.path(), &cwd, None).unwrap();
+}
+
+#[test]
+fn jsonc_preserves_strings_and_resolves_files_from_their_config() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("custom");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("key"), "  a\"b\n").unwrap();
+    let config = jsonc(
+        br#"{
+        // provider setup
+        "provider":{"p":{"options":{
+            "apiKey":"{file:key}",
+            "baseURL":"https://example.test/\"/* literal */,}", /* comment */
+        },},},
+        "enabled_providers":["p", // trailing
+        ],
+    }"#,
+    )
+    .unwrap();
+    let resolved = resolve(config, &dir, home.path(), &HashMap::new()).unwrap();
+    assert_eq!(
+        resolved["provider"]["p"]["options"],
+        json!({"apiKey":"a\"b","baseURL":"https://example.test/\"/* literal */,}"})
+    );
+    assert_eq!(resolved["enabled_providers"], json!(["p"]));
+    assert!(jsonc(b"{} /*").is_err());
+    assert!(resolve(
+        json!({"model":"{file:missing}"}),
+        &dir,
+        home.path(),
+        &HashMap::new()
+    )
+    .is_err());
+}
+
+#[test]
+fn resolved_config_and_agent_must_both_be_isolated() {
+    let expected = json!({"permission":{"*":"deny"},"default_agent":"chord-review","agent":{
+        "title":{"disable":true},"chord-review":{"mode":"primary","prompt":"policy","permission":{"*":"deny"}}
+    }});
+    let mut resolved = expected.clone();
+    resolved["plugin"] = json!([]);
+    verify_config(&expected, &resolved).unwrap();
+    for (key, value) in [
+        ("plugin", json!(["external"])),
+        ("mcp", json!({})),
+        ("instructions", json!(["file"])),
+        ("permission", json!({"*":"deny","read":"allow"})),
+    ] {
+        let mut bad = resolved.clone();
+        bad[key] = value;
+        assert!(verify_config(&expected, &bad).is_err());
+    }
+    let mut agent = json!({"name":"chord-review","prompt":"policy","mode":"primary","permission":[{"action":"deny","permission":"*","pattern":"*"}],"tools":{"read":false}});
+    verify_agent(&expected, &agent).unwrap();
+    for tools in [
+        json!({"bash":false,"read":true}),
+        json!({}),
+        json!(null),
+        json!({"read":"false"}),
+    ] {
+        agent["tools"] = tools;
+        assert!(verify_agent(&expected, &agent).is_err());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_debug_command_cannot_supply_a_result() {
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", "echo '{}'; exit 1"]);
+    assert!(ShortLived::probe(command, Instant::now() + Duration::from_secs(30)).is_err());
 }
 
 #[cfg(test)]

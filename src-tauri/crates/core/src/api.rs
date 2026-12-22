@@ -1824,6 +1824,7 @@ impl Core {
         accounts: &'a crate::settings::Accounts,
     ) -> Result<crate::reviewer::Harnesses<'a>, String> {
         Ok(crate::reviewer::Harnesses {
+            managed: crate::reviewer::opencode::managed,
             home: self.home().ok_or("no home directory")?,
             registry,
             accounts,
