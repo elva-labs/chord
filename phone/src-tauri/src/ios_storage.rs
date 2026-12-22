@@ -32,11 +32,19 @@ fn prepare(folder: &Path, chain: &dyn Keychain) -> Result<(), PlatformError> {
     // device-only class is writable before allowing any account reads.
     chain.set("phone-opened", b"1").map_err(refused)?;
     chain.delete("phone-opened").map_err(refused)?;
-    if !installed {
-        // Existence alone records success. A crash before creation leaves
-        // the next launch to repeat the whole idempotent wipe.
-        fs::File::create_new(marker).map_err(refused)?;
-    }
+    // A previous launch may have created the marker but failed to flush it.
+    // Make both the file and its directory entry durable before handing out
+    // a store that can accept new keys.
+    fs::File::options()
+        .write(true)
+        .create_new(!installed)
+        .open(marker)
+        .and_then(|file| file.sync_all())
+        .map_err(refused)?;
+    #[cfg(unix)]
+    fs::File::open(folder)
+        .and_then(|dir| dir.sync_all())
+        .map_err(refused)?;
     Ok(())
 }
 
