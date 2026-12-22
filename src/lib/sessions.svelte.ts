@@ -1738,8 +1738,15 @@ function closed(project: string): HistoryEntry[] {
   // from the moment its row decides to go on.
   const leaving = leftBy(forProject(project).map(row => row.key));
   const detached = desktopDetachments.get(hostOf(project));
-  const hidden = hiddenConversations(project, new Set([...known.map((entry) => entry.id), ...open]),
-    detached ? new Set([...open, ...detached]) : open);
+  const visible = new Set([...known.map(entry => entry.id), ...open]);
+  const hidden = hiddenConversations(project, visible, open);
+  if (detached?.size) {
+    // A detached row stands apart from the child, but its own fresh
+    // runs still take the place of their earlier conversations.
+    const marked = new Set([...visible].filter(id => detached.has(id)));
+    const replaced = marked.size > 1 ? hiddenConversations(project, visible, open, marked) : null;
+    for (const id of marked) if (!replaced?.has(id)) hidden.delete(id);
+  }
   return known.filter(
     (transcript) =>
       !open.has(transcript.id) &&

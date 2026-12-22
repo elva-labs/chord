@@ -676,6 +676,32 @@ it("keeps a desktop detachment visible even through a logged successor", async (
   expect(historyFor(project)).toEqual([]);
 });
 
+it("lists only the latest transcript when a detached conversation goes on from notes", async () => {
+  const { emptySessionStore } = await import("$lib/sessionStore");
+  const { takeStoredContinuations } = await import("$lib/goingOn.svelte");
+  const ids = ["first", "fresh"];
+  const data = {
+    ...emptySessionStore(), mine: { [A]: ids },
+    tokens: Object.fromEntries(ids.map(id => [id, { project: A, token: "kid" }])),
+    continuations: { fresh: { from: "first", back: null, took: "first" } },
+    desktop: { rows: {}, waiting: {}, detached: { first: "kid", fresh: "kid" } },
+  };
+  takeStoredContinuations(null, data);
+  onTestFinished(() => {
+    takeStoredContinuations(null, emptySessionStore());
+    takeRemoteStarts(null, emptySessionStore());
+  });
+  sessions.mine[A] = ids;
+  sessions.history[A] = ids.map(id => ({
+    id, title: id, agent: "claude-code", account: null, modified: Date.now() / 1000, size: 100,
+  }));
+  takeRemoteStarts(null, data);
+  expect(historyFor(A).map(row => row.id)).toEqual(["fresh"]);
+  expect(outsideFor(A)).toEqual([]);
+  sessions.history[A] = sessions.history[A].slice(0, 1);
+  expect(historyFor(A).map(row => row.id)).toEqual(["first"]);
+});
+
 it("folds a host's started history by lineage but keeps unrelated main rows sharing a token", async () => {
   const { emptySessionStore } = await import("$lib/sessionStore");
   const { takeStoredContinuations } = await import("$lib/goingOn.svelte");
