@@ -248,6 +248,14 @@ fn codex_takes_a_repository_root_only_from_a_worktree_s_main_checkout() {
     assert!(!codex_trusts(&config, &module), "super2");
     trusting(&[&module]);
     assert!(codex_trusts(&config, &module), "its own record");
+
+    std::fs::write(&config, "").unwrap();
+    for folder in [base.path(), &sep, &module, &inside] {
+        assert_eq!(
+            codex_trust_target(&config, folder),
+            dunce::canonicalize(folder).unwrap()
+        );
+    }
 }
 
 #[test]

@@ -419,6 +419,7 @@ struct SignInParams {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct IntegratedTrustParams {
+    expected: Option<PathBuf>,
     agent: String,
     project: PathBuf,
     #[serde(default)]
@@ -1267,9 +1268,9 @@ fn run(
             let p: IntegratedTrustParams = parse(params)?;
             core.integrated_trust(
                 &p.agent,
-                &p.project,
-                p.cwd.as_deref(),
+                p.cwd.as_deref().unwrap_or(&p.project),
                 p.config_dir.as_deref(),
+                p.expected.as_deref(),
             )?;
             Ok(Value::Null)
         }
@@ -3301,6 +3302,83 @@ mod tests {
             Some("The user declined the change.")
         );
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn worktree_trust_records_only_the_folder_confirmed_over_the_wire() {
+        let home = crate::scratch::Scratch::new("trust-target");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.to_path_buf());
+        let root = home.join("repo");
+        let repo = crate::hook::tests::repository(&root);
+        let root = dunce::canonicalize(root).unwrap();
+        let tree = home.join("first");
+        repo.worktree("first", &tree, None).unwrap();
+        let tree = dunce::canonicalize(tree).unwrap();
+        let other = home.join("second");
+        repo.worktree("second", &other, None).unwrap();
+        let status = |args: &Value| {
+            dispatch(&core, "integrated_trust_status", args.clone(), no_output).unwrap()
+        };
+        let trust = |args| dispatch(&core, "integrated_trust", args, no_output);
+        for agent in ["codex", "antigravity", "claude-code"] {
+            let mut args = json!({"agent": agent, "project": home.path(), "cwd": tree, "configDir": home.join(agent)});
+            let target = if agent == "claude-code" { &tree } else { &root };
+            let shown = status(&args);
+            assert_eq!(shown["resolved"], json!(tree));
+            assert_eq!(shown["target"], json!(target), "{agent}");
+            args["expected"] = json!(other);
+            assert!(trust(args.clone()).is_err());
+            assert_eq!(status(&args)["trusted"], false);
+            args["expected"] = shown["target"].clone();
+            trust(args.clone()).unwrap();
+            assert_eq!(status(&args)["trusted"], true);
+            args["cwd"] = json!(other);
+            assert_eq!(status(&args)["trusted"], agent != "claude-code");
+        }
+
+        // A window that did not send a target only showed the worktree.
+        let mut old = json!({"agent": "codex", "project": tree, "configDir": home.join("old")});
+        trust(old.clone()).unwrap();
+        assert_eq!(status(&old)["trusted"], true);
+        old["project"] = json!(other);
+        assert_eq!(status(&old)["trusted"], false);
+    }
+
+    #[test]
+    fn codex_worktree_trust_rechecks_both_records_before_writing() {
+        let home = crate::scratch::Scratch::new("trust-records");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.to_path_buf());
+        let root = home.join("repo");
+        let repo = crate::hook::tests::repository(&root);
+        let tree = home.join("tree");
+        repo.worktree("tree", &tree, None).unwrap();
+        let root = dunce::canonicalize(root).unwrap();
+        let tree = dunce::canonicalize(tree).unwrap();
+        let config = home.join("config.toml");
+        let mut args = json!({"agent":"codex","project":tree,"configDir":home.path()});
+        let status = |args: &Value| {
+            dispatch(&core, "integrated_trust_status", args.clone(), no_output).unwrap()
+        };
+        for path in [&root, &tree] {
+            for record in ["note = 1", "trust_level = 'untrusted'"] {
+                std::fs::write(&config, "").unwrap();
+                args["expected"] = status(&args)["target"].clone();
+                assert_eq!(args["expected"], json!(root));
+                let changed = format!("[projects.'{}']\n{record}\n", path.display());
+                std::fs::write(&config, &changed).unwrap();
+                assert!(dispatch(&core, "integrated_trust", args.clone(), no_output).is_err());
+                assert_eq!(std::fs::read_to_string(&config).unwrap(), changed);
+                args["expected"] = status(&args)["target"].clone();
+                assert_eq!(args["expected"], json!(tree));
+                std::fs::write(&config, "").unwrap();
+                assert!(dispatch(&core, "integrated_trust", args.clone(), no_output).is_err());
+                assert_eq!(std::fs::read_to_string(&config).unwrap(), "");
+                std::fs::write(&config, &changed).unwrap();
+                dispatch(&core, "integrated_trust", args.clone(), no_output).unwrap();
+                assert_eq!(status(&args)["trusted"], true);
+                assert!(!crate::codex_install::codex_trusts(&config, &root));
+            }
+        }
     }
 
     #[test]

@@ -289,6 +289,7 @@ pub struct OwnTools {
 #[derive(Debug, Clone, Copy)]
 pub struct Trust {
     pub trusted: fn(&Path, &Path) -> bool,
+    pub project: fn(&Path) -> Option<PathBuf>,
     pub trust: fn(&Path, &Path) -> Result<(), String>,
 }
 
@@ -380,6 +381,19 @@ impl Protocol for Acp {
         self.profile
             .trust
             .is_none_or(|trust| (trust.trusted)(home, folder))
+    }
+
+    fn trust_target(
+        &self,
+        _home: &Path,
+        _config_dir: Option<&Path>,
+        _env: &HashMap<String, String>,
+        folder: &Path,
+    ) -> PathBuf {
+        self.profile
+            .trust
+            .and_then(|trust| (trust.project)(folder))
+            .unwrap_or_else(|| dunce::canonicalize(folder).unwrap_or_else(|_| folder.to_owned()))
     }
 
     fn trust(

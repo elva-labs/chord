@@ -408,6 +408,39 @@ fn codex_repository_root(folder: &Path) -> Option<PathBuf> {
     (canonical(&main_git_dir)?.as_path() == common).then(|| root.to_path_buf())
 }
 
+/// The first key Codex finds for this folder, including records without
+/// a trust level. The resolved spelling takes precedence.
+fn project_key(document: &toml_edit::DocumentMut, folder: &Path) -> Option<String> {
+    let projects = document.get("projects")?.as_table_like()?;
+    codex_keys(folder)
+        .into_iter()
+        .find(|key| projects.contains_key(key))
+}
+
+fn trust_key(document: &toml_edit::DocumentMut, folder: &Path) -> String {
+    if let Some(key) = project_key(document, folder) {
+        return key;
+    }
+    // Only a linked checkout offers its main checkout for confirmation.
+    // A root with its own refusal must keep it.
+    if folder.join(".git").is_file() {
+        if let Some(root) = codex_repository_root(folder) {
+            if project_key(document, &root).is_none() {
+                return codex_keys(&root).remove(0);
+            }
+        }
+    }
+    codex_keys(folder).remove(0)
+}
+
+pub(crate) fn codex_trust_target(config: &Path, folder: &Path) -> PathBuf {
+    let document = std::fs::read_to_string(config)
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or_default();
+    trust_key(&document, folder).into()
+}
+
 /// Whether Codex holds a folder as trusted, by the records its own trust
 /// question writes in the configuration given. The folder's own record
 /// decides when there is one, whatever it says; else the record of the
@@ -421,16 +454,12 @@ pub fn codex_trusts(config: &Path, folder: &Path) -> bool {
     let Ok(document) = text.parse::<toml_edit::DocumentMut>() else {
         return false;
     };
-    let Some(projects) = document.get("projects").and_then(|p| p.as_table_like()) else {
-        return false;
-    };
     let record = |folder: &Path| {
-        codex_keys(folder)
-            .iter()
-            .find_map(|key| projects.get(key))
-            .map(|project| {
-                project.get("trust_level").and_then(|level| level.as_str()) == Some("trusted")
-            })
+        let key = project_key(&document, folder)?;
+        let level = document["projects"][&key]
+            .get("trust_level")
+            .and_then(|item| item.as_str());
+        Some(level == Some("trusted"))
     };
     if let Some(trusted) = record(folder) {
         return trusted;
@@ -453,8 +482,23 @@ pub(crate) fn codex_trust_setting(folder: &Path) -> String {
 /// [`edit_toml`] changes a file. Everything else in the file is kept as it
 /// was written; a file that cannot be read is left alone.
 pub fn codex_trust(config: &Path, folder: &Path) -> Result<(), String> {
-    let key = codex_keys(folder).remove(0);
+    record_trust(config, folder, None)
+}
+
+pub(crate) fn record_trust(
+    config: &Path,
+    folder: &Path,
+    expected: Option<&Path>,
+) -> Result<(), String> {
     edit_toml(config, |document| {
+        let key = match expected {
+            Some(expected) => {
+                let key = trust_key(document, folder);
+                crate::integrated::check_trust_target(Path::new(&key), expected)?;
+                key
+            }
+            None => codex_keys(folder).remove(0),
+        };
         let projects =
             document["projects"].or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
         let Some(projects) = projects.as_table_like_mut() else {

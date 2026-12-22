@@ -436,6 +436,31 @@ impl Protocol for CodexAppServer {
         crate::codex_install::codex_trusts(&config_file(home, config_dir, env), folder)
     }
 
+    fn trust_target(
+        &self,
+        home: &Path,
+        config_dir: Option<&Path>,
+        env: &HashMap<String, String>,
+        folder: &Path,
+    ) -> PathBuf {
+        crate::codex_install::codex_trust_target(&config_file(home, config_dir, env), folder)
+    }
+
+    fn trust_confirmed(
+        &self,
+        home: &Path,
+        config_dir: Option<&Path>,
+        env: &HashMap<String, String>,
+        folder: &Path,
+        expected: &Path,
+    ) -> Result<(), String> {
+        crate::codex_install::record_trust(
+            &config_file(home, config_dir, env),
+            folder,
+            Some(expected),
+        )
+    }
+
     fn trust(
         &self,
         home: &Path,

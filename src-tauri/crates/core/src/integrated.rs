@@ -1377,6 +1377,13 @@ pub struct RunHook {
     pub supported: CheckRunSupport,
 }
 
+pub(crate) fn check_trust_target(target: &Path, expected: &Path) -> Result<(), String> {
+    if target.as_os_str() != expected.as_os_str() {
+        return Err("The folder to trust changed. Start again to review it.".into());
+    }
+    Ok(())
+}
+
 /// How one agent is started and spoken to as an integrated session.
 pub trait Protocol: Send + Sync {
     /// The agent's name in what the window is told, "claude" for a missing
@@ -1431,6 +1438,32 @@ pub trait Protocol: Send + Sync {
     ) -> bool {
         let _ = apart;
         self.trusted(home, config_dir, env, folder)
+    }
+
+    /// The folder a yes on the card would record.
+    fn trust_target(
+        &self,
+        _home: &Path,
+        _config_dir: Option<&Path>,
+        _env: &HashMap<String, String>,
+        folder: &Path,
+    ) -> PathBuf {
+        dunce::canonicalize(folder).unwrap_or_else(|_| folder.to_owned())
+    }
+
+    /// Check the card again before recording. A choice that depends on
+    /// the file being edited must be checked against that file in the edit.
+    fn trust_confirmed(
+        &self,
+        home: &Path,
+        config_dir: Option<&Path>,
+        env: &HashMap<String, String>,
+        folder: &Path,
+        expected: &Path,
+    ) -> Result<(), String> {
+        let target = self.trust_target(home, config_dir, env, folder);
+        check_trust_target(&target, expected)?;
+        self.trust(home, config_dir, env, &target)
     }
 
     /// Records that the user trusts a folder, where the agent's own
