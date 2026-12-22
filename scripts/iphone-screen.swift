@@ -1,9 +1,12 @@
 // Wait for the text the simulator actually draws, including any line wraps.
+// Fails at once when a screen on the way there shows a text that must not be
+// seen, the arguments after the expected one.
 import Foundation
 import Vision
 
 let image = URL(fileURLWithPath: CommandLine.arguments[2])
 let expected = CommandLine.arguments[3]
+let unwanted = CommandLine.arguments.dropFirst(4)
 let deadline = Date().addingTimeInterval(60)
 while Date() < deadline {
     let capture = Process()
@@ -18,6 +21,10 @@ while Date() < deadline {
     let text = (request.results ?? []).compactMap {
         $0.topCandidates(1).first?.string
     }.joined(separator: " ")
+    if let seen = unwanted.first(where: text.contains) {
+        print("Saw \(seen) in \(image.path) while waiting for \(expected)")
+        exit(1)
+    }
     if text.contains(expected) {
         print(text)
         exit(0)
