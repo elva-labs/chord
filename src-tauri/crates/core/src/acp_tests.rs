@@ -3123,4 +3123,31 @@ mod overlap_tests {
         d.message("n", "next", &[]).unwrap();
         assert_eq!(read(&mut d).writes.len(), 1);
     }
+
+    #[test]
+    fn second_outside_request_explains_the_path() {
+        let root = crate::scratch::Scratch::new("outside");
+        for (kind, input) in [
+            ("read", json!({"filePath":"../seed"})),
+            (
+                "execute",
+                json!({"command":"touch ../seed","cwd":root.path()}),
+            ),
+        ] {
+            let mut d = permission_driver(&root, Some(Auto));
+            progress(&mut d, "x", kind, input.clone());
+            ask(
+                &mut d,
+                "x",
+                "other",
+                json!({"filepath":"../seed","parentDir":".."}),
+            );
+            d.answer(&card(&d), Choice::Allow, None).unwrap();
+            let out = ask(&mut d, "x", kind, input);
+            assert!(
+                matches!(out.events.as_slice(),[Event::PermissionAsked{review:Some(r),..}] if r.reason.contains("outside")),
+                "{out:?}"
+            );
+        }
+    }
 }

@@ -2919,7 +2919,8 @@ impl AcpDriver {
             p.fingerprints = snapshot.fingerprints();
             p.may_write = snapshot.may_write();
             let reused = p.call.is_some() && self.writers.contains_key(&p.call);
-            if reused && decision == Decision::AllowOnce {
+            let reused_only = reused && decision == Decision::AllowOnce;
+            if reused_only {
                 decision = Decision::Ask;
             }
             let (blockers, announced) = self.overlaps(&p.call, &snapshot);
@@ -3011,8 +3012,8 @@ impl AcpDriver {
                 "Chord will not be asked about what this subagent does."
             } else if options.answer(Choice::Allow).is_none() {
                 "The agent offers no one-time approval. Chord cannot grant persistent access."
-            } else if reused {
-                "Another request is still running under this tool call ID."
+            } else if reused_only {
+                "Chord already approved a possible change under this tool call ID."
             } else if snapshot.search_limited() {
                 "Chord could not check every search result. Allow covers the whole search, including any protected files."
             } else if overlap {
