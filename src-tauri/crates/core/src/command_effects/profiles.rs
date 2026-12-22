@@ -152,7 +152,22 @@ impl Scan<'_> {
                 }
                 return;
             }
-            "grep" | "rg" | "ag" => return self.search(s, name, args),
+            "grep" | "rg" | "ag" => {
+                // In a byte locale grep's '?' can consume part of a UTF-8 character.
+                if name == "grep"
+                    && args.iter().enumerate().any(|(i, a)| {
+                        let (flag, value) = a.split_once('=').map_or_else(
+                            || (a.as_str(), args.get(i + 1).map(String::as_str)),
+                            |(flag, value)| (flag, Some(value)),
+                        );
+                        matches!(flag, "--include" | "--exclude" | "--exclude-dir")
+                            && value.is_some_and(|v| v.contains('?'))
+                    })
+                {
+                    self.opaque("locale-dependent grep filter");
+                }
+                return self.search(s, name, args);
+            }
             "cat" => "nbEsuvt",
             "mkdir" => "p",
             "date" if args.is_empty() => return,

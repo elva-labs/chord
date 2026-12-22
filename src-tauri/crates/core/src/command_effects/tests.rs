@@ -4434,3 +4434,27 @@ fn git_pathspecs_are_not_literal_filenames() {
         );
     }
 }
+
+#[test]
+fn search_filters_respect_matcher_widths() {
+    let (_d, mut h) = fixture();
+    h.environment.insert("LC_ALL".into(), "C".into());
+    fs::create_dir(h.cwd.join("secrets")).unwrap();
+    fs::write(h.cwd.join("secrets/å.py"), "K").unwrap();
+    for platform in [Platform::Bsd, Platform::Gnu] {
+        h.platform = platform;
+        cases(
+            &h,
+            Mode::AllowInProject,
+            Ask,
+            &[
+                "grep -r --include='??.py' K .",
+                "grep -r --exclude '?.py' K .",
+                "grep -r --include='[^a]*' K .",
+                "rg -g '??.py' K .",
+                "rg -g '[^a]*' K .",
+                "find . -name '??.py' -exec cat {} +",
+            ],
+        );
+    }
+}
