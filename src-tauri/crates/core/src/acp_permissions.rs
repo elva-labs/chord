@@ -503,7 +503,12 @@ enum Action<'a> {
 }
 
 impl Request<'_> {
-    fn analyze(&self, host: &mut Host) -> Vec<Analysis> {
+    fn analyze(&self, host: &mut Host, roots_only: bool) -> Vec<Analysis> {
+        let analyze = if roots_only {
+            effects::analyze_search_roots
+        } else {
+            effects::analyze
+        };
         let mut reports = vec![];
         if let Some(cwd) = self.cwd {
             reports.push(effects::analyze(
@@ -526,14 +531,7 @@ impl Request<'_> {
                 // This is a direct tool. No executable is selected from the session PATH.
                 host.lookup = effects::Lookup::Supplied;
                 host.identities.insert("rg".into(), "ACP grep".into());
-                let mut report = effects::analyze(host, Input::Argv(&argv));
-                if report.search_limited() {
-                    // A partial traversal has no stable fingerprint. Recheck the search
-                    // root on approval and leave the unverified selection to the user.
-                    let mut root = effects::analyze(host, Input::File(Kind::Read, Path::new(path)));
-                    root.ambiguous.append(&mut report.ambiguous);
-                    report = root;
-                }
+                let mut report = analyze(host, Input::Argv(&argv));
                 for effect in &mut report.effects {
                     if effect.kind == Kind::Read
                         && effect
@@ -572,7 +570,7 @@ impl Request<'_> {
                 } else {
                     Shell::Posix
                 };
-                let mut report = effects::analyze(host, Input::Text(shell, s));
+                let mut report = analyze(host, Input::Text(shell, s));
                 if report.commands.is_empty() {
                     report.ambiguous.push("No identifiable command".into())
                 }
@@ -581,7 +579,7 @@ impl Request<'_> {
                 }
                 reports.push(report)
             }
-            Action::Argv(args) => reports.push(effects::analyze(host, Input::Argv(args))),
+            Action::Argv(args) => reports.push(analyze(host, Input::Argv(args))),
         }
         reports
     }
@@ -724,7 +722,18 @@ pub(super) struct Snapshot {
 }
 
 impl Evidence {
-    pub(super) fn inspect(&self, mut host: Host, foreign: bool, opencode: bool) -> Snapshot {
+    #[cfg(test)]
+    fn inspect(&self, host: Host, foreign: bool, opencode: bool) -> Snapshot {
+        self.inspect_request(host, foreign, opencode, false)
+    }
+
+    pub(super) fn inspect_request(
+        &self,
+        mut host: Host,
+        foreign: bool,
+        opencode: bool,
+        roots_only: bool,
+    ) -> Snapshot {
         let request = self.decode_at(&host.cwd).filter(|request| {
             !opencode
                 || request.cwd.is_some()
@@ -736,7 +745,7 @@ impl Evidence {
         );
         let todo = matches!(request.as_ref().map(|r| &r.action), Some(Action::Todo));
         let reports = request
-            .map(|request| request.analyze(&mut host))
+            .map(|request| request.analyze(&mut host, roots_only))
             .unwrap_or_default();
         let publishes = reports.iter().any(|a| {
             a.commands.iter().any(|s| crate::run::hands_over(s))
@@ -1032,7 +1041,7 @@ mod tests {
             let e = evidence(
                 json!({"kind":"move","rawInput":{"cwd":"src","source":"a","destination":name}}),
             );
-            let reports = e.decode().unwrap().analyze(&mut h);
+            let reports = e.decode().unwrap().analyze(&mut h, false);
             assert_eq!(reports.len(), 3);
             assert_eq!(
                 reports[2]
@@ -1050,9 +1059,9 @@ mod tests {
         let link = h.cwd.join("link");
         let e = evidence(json!({"kind":"edit","rawInput":{"filePath":"link/new/file"}}));
         let req = e.decode().unwrap();
-        let first = req.analyze(&mut h);
+        let first = req.analyze(&mut h, false);
         std::os::unix::fs::symlink(temp.path(), link).unwrap();
-        let next = req.analyze(&mut h);
+        let next = req.analyze(&mut h, false);
         assert_ne!(first[0].fingerprint, next[0].fingerprint);
         assert_eq!(
             next[0]

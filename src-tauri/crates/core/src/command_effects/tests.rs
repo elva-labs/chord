@@ -2,7 +2,7 @@ use super::*;
 use crate::scratch::Scratch;
 use Shell::*;
 use Verdict::*;
-fn fixture() -> (Scratch, Host) {
+pub(super) fn fixture() -> (Scratch, Host) {
     let dir = Scratch::new("effects");
     let root = dunce::canonicalize(dir.path()).unwrap();
     let global = root.join("empty.gitconfig");

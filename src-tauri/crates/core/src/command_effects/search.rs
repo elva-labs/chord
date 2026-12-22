@@ -4,20 +4,31 @@ use ignore::WalkBuilder;
 use std::time::{Duration, Instant};
 
 const LIMIT: &str = "recursive search limit";
-struct WalkBudget {
+pub(super) struct WalkBudget {
     remaining: usize,
     deadline: Instant,
 }
 
 impl WalkBudget {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             remaining: 100_000,
             deadline: Instant::now() + Duration::from_millis(500),
         }
     }
+    pub(super) fn roots_only() -> Self {
+        Self {
+            remaining: 0,
+            deadline: Instant::now(),
+        }
+    }
+
+    fn exhausted(&self) -> bool {
+        self.remaining == 0 || Instant::now() >= self.deadline
+    }
+
     fn take(&mut self) -> bool {
-        if self.remaining == 0 || Instant::now() >= self.deadline {
+        if self.exhausted() {
             return false;
         }
         self.remaining -= 1;
@@ -176,15 +187,11 @@ impl Scan<'_> {
         if !pattern && !operands.is_empty() {
             operands.remove(0);
         }
-        let mut budget = WalkBudget::new();
         if operands.is_empty() && rules.recursive {
-            self.search_root(s, ".", &rules, &mut budget)
+            self.search_root(s, ".", &rules)
         }
         for path in operands {
-            self.search_root(s, path, &rules, &mut budget);
-            if self.report.search_limited() {
-                break;
-            }
+            self.search_root(s, path, &rules);
         }
     }
 
@@ -198,14 +205,17 @@ impl Scan<'_> {
                 hidden,
                 ..Search::default()
             },
-            &mut WalkBudget::new(),
         )
     }
 
-    fn search_root(&mut self, s: &State, path: &str, rules: &Search, budget: &mut WalkBudget) {
+    fn search_root(&mut self, s: &State, path: &str, rules: &Search) {
         let kind = if rules.names_only { List } else { Read };
         let root = self.path(s, kind, path);
         if !rules.recursive || !root.is_dir() || !self.roots.iter().any(|r| root.starts_with(r)) {
+            return;
+        }
+        if self.walk.exhausted() {
+            self.report.ambiguous.push(LIMIT.into());
             return;
         }
         let mut walk = WalkBuilder::new(&root);
@@ -259,7 +269,7 @@ impl Scan<'_> {
             .then_some(0);
         let mut paths = Vec::new();
         for item in walk.build() {
-            if !budget.take() {
+            if !self.walk.take() {
                 self.report.ambiguous.push(LIMIT.into());
                 return;
             }
@@ -315,14 +325,14 @@ impl Scan<'_> {
         }
         paths.sort_unstable();
         for path in paths {
-            if Instant::now() >= budget.deadline {
+            if Instant::now() >= self.walk.deadline {
                 self.report.ambiguous.push(LIMIT.into());
                 return;
             }
             self.budget += 1;
             self.path(s, kind, path);
         }
-        if Instant::now() >= budget.deadline {
+        if Instant::now() >= self.walk.deadline {
             self.report.ambiguous.push(LIMIT.into());
         }
     }
@@ -331,6 +341,38 @@ impl Scan<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn searches_share_the_command_budget_and_keep_all_roots() {
+        let (_dir, h) = super::super::tests::fixture();
+        for folder in ["a", "b", "c"] {
+            fs::create_dir(h.cwd.join(folder)).unwrap();
+            fs::write(h.cwd.join(folder).join("prod.env"), "").unwrap();
+        }
+        let line = "grep -r foo a; grep -r bar b; grep -r baz c; touch out";
+        let input = Input::Text(Shell::Posix, line);
+        let full = analyze(&h, input.clone());
+        assert!(!full.search_limited());
+        assert!(full.effects.iter().any(|e| e.kind == Secret));
+        let roots = analyze_search_roots(&h, input.clone());
+        assert!(roots.search_limited());
+        assert!(roots.effects.iter().any(|e| e.kind == Write));
+        for dir in ["a", "b", "c"] {
+            assert!(roots.effects.iter().any(|e| e
+                .target
+                .as_ref()
+                .is_some_and(|t| t.resolved == h.cwd.join(dir))));
+        }
+        for remaining in [2, 3, 4, 5] {
+            let walk = WalkBudget {
+                remaining,
+                ..WalkBudget::new()
+            };
+            let a = analyze_with_budget(&h, input.clone(), walk);
+            assert!(a.search_limited());
+            assert_eq!(a.fingerprint, roots.fingerprint);
+        }
+    }
+
     #[test]
     fn search_stops_on_either_limit() {
         let mut budget = WalkBudget::new();

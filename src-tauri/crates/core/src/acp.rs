@@ -666,6 +666,7 @@ struct PendingPermission {
     call: Option<String>,
     foreign: bool,
     command: Option<String>,
+    limited_search: bool,
     fingerprints: Vec<[u8; 32]>,
 }
 
@@ -2632,10 +2633,11 @@ impl AcpDriver {
             .zip(self.run.as_ref())
             .and_then(|(cmd, (home, token))| crate::run::command_held(&registry, home, token, cmd));
         let host = self.analysis_host();
-        let snapshot = p.evidence.inspect(
+        let snapshot = p.evidence.inspect_request(
             host,
             p.foreign || p.incomplete,
             self.profile.binary == "opencode",
+            p.limited_search,
         );
         let held = held.or_else(|| {
             self.run
@@ -2913,11 +2915,11 @@ impl AcpDriver {
                 call: call_id.clone().filter(|_| !foreign),
                 foreign: foreign || call_id.is_none() || params["sessionId"].as_str().is_none(),
                 command,
+                limited_search: false,
                 fingerprints: Vec::new(),
             });
             let (mut decision, mut snapshot) = self.assess(&p);
-            p.fingerprints = snapshot.fingerprints();
-            p.may_write = snapshot.may_write();
+
             let reused = p.call.is_some() && self.writers.contains_key(&p.call);
             let reused_only = reused && decision == Decision::AllowOnce;
             if reused_only {
@@ -2979,9 +2981,9 @@ impl AcpDriver {
                 && check != Check::Refresh
             {
                 if let Some(allow) = options.answer(Choice::Allow) {
+                    let original = snapshot.fingerprints();
                     (decision, snapshot) = self.assess(&p);
-                    if decision == Decision::AllowOnce && snapshot.fingerprints() == p.fingerprints
-                    {
+                    if decision == Decision::AllowOnce && snapshot.fingerprints() == original {
                         let (rule, paths) = snapshot.summary(&self.project);
                         record(out, Outcome::Allowed, rule, paths);
                         if snapshot.may_write() {
@@ -2993,6 +2995,9 @@ impl AcpDriver {
                     }
                 }
             }
+            p.limited_search = snapshot.search_limited();
+            p.fingerprints = snapshot.fingerprints();
+            p.may_write = snapshot.may_write();
             let (rule, paths) = snapshot.summary(&self.project);
             if let Decision::Refuse(reason) = decision {
                 record(
