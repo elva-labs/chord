@@ -3649,9 +3649,13 @@ impl AppServer {
                     changes,
                 });
                 if !error && item["type"] == "mcpToolCall" {
+                    let identity = crate::mcp_apps::Source::Server(
+                        item["server"].as_str().unwrap_or_default(),
+                        item["tool"].as_str().unwrap_or_default(),
+                    );
                     if let Some(view) =
                         self.embedded
-                            .capture(id, &call.name, &item["arguments"], &item["result"])
+                            .capture(id, identity, &item["arguments"], &item["result"])
                     {
                         out.events.push(view);
                     } else {

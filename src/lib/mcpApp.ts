@@ -1,3 +1,23 @@
+import { SvelteMap } from "svelte/reactivity";
+
+export const appFrames = Symbol("MCP app frames");
+
+/** Rows with a live sandbox stay mounted. Releasing a slot never starts
+    another app, even if the old row comes back into view. */
+export class AppFrames {
+  private running = new SvelteMap<() => void, string>();
+
+  keep(row: string, close: () => void) {
+    if (this.running.size >= 3) this.running.keys().next().value?.();
+    this.running.set(close, row);
+    return () => this.running.delete(close);
+  }
+
+  rows() {
+    return new Set(this.running.values());
+  }
+}
+
 export const appSession = Symbol("MCP app session");
 export interface View {
   html: string;

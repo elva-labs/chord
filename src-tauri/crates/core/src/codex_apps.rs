@@ -158,6 +158,8 @@ impl AppServer {
                 .collect();
         }
         out.events.push(Event::McpApp {
+            tool: app.tool.clone(),
+            auto_open: false,
             call: app.call.clone(),
             server: app.server.clone(),
             token: app.token.clone(),

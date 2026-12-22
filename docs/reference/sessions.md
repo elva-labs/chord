@@ -1056,11 +1056,20 @@ its HTML is open across blocks, everything it holds counts as the last.
 <a id="mcp-apps"></a>
 
 **MCP Apps.** In a live Claude Code, Antigravity CLI or Codex conversation,
-expand the work and open a tool step. Open app loads the view inside
-the step and gives it the call's input and result. Open only views you trust.
-The usual text stays available when a view fails, expires or takes more
-than 15 seconds to start. Older calls in a resumed conversation and
-subagent calls have text alone.
+an app appears just below the folded work that produced it. Chord's
+`present_app` starts the view automatically. Other views show the tool and
+server names and wait for you to choose Open. Open only views you trust.
+The tool step keeps the original text.
+
+Up to three views can run in a conversation. Scrolling past one keeps its
+state. Close stops it and leaves an Open button. Starting a fourth closes
+the oldest. Tall views scroll inside the conversation.
+
+When a view fails, expires or takes more than 15 seconds to start, its
+line shows that it is unavailable and gives the start of the text result.
+A resumed conversation can show the same line for a past app when the
+transcript identifies it. Subagent calls have text alone. The
+[phone](phone.md#reading-parts-of-a-conversation) shows a text line.
 
 All three harnesses can show a self-contained view returned with a tool
 result or supplied through Chord's `present_app` tool. These views support

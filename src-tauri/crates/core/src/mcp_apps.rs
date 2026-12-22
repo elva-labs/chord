@@ -3,8 +3,7 @@ use crate::integrated::{Event, Sending};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 
-const PRESENT: &str = "mcp__chord__present_app";
-const READY: &str = "MCP app ready. Open the tool step to use it.";
+const READY: &str = "MCP app ready in the conversation.";
 pub(crate) const MIME: &str = "text/html;profile=mcp-app";
 
 /// Measures JSON without retaining a serialized copy. Rejects deep values first.
@@ -114,6 +113,12 @@ fn view(doc: &str, args: &Value, result: Value) -> Option<Value> {
     Some(json!({"html":doc,"input":args,"result":result,"tools":[]}))
 }
 
+pub(crate) enum Source<'a> {
+    Server(&'a str, &'a str),
+    /// Antigravity can give a combined name with no server boundary.
+    Direct(&'a str),
+}
+
 #[derive(Default, Debug)]
 pub(crate) struct Embedded(VecDeque<(String, Value)>);
 
@@ -132,22 +137,28 @@ impl Embedded {
     pub(crate) fn capture(
         &mut self,
         call: &str,
-        name: &str,
+        source: Source,
         input: &Value,
         result: &Value,
     ) -> Option<Event> {
         if !fits(input, 384 * 1024) || !fits(result, 512 * 1024) {
             return None;
         }
-        let (server, tool) = name.strip_prefix("mcp__")?.split_once("__")?;
+        let (server, tool) = match source {
+            Source::Server(server, tool) => (server, tool),
+            Source::Direct(name) => ("Unknown server", name),
+        };
         if server.is_empty() || tool.is_empty() || server.len() > 256 || result["isError"] == true {
             return None;
         }
-        let data = if name == PRESENT {
-            let acknowledged = result["content"]
-                .as_array()?
-                .iter()
-                .any(|block| block["type"] == "text" && block["text"] == READY);
+        let auto_open = server == crate::adapter::SERVER_NAME && tool == "present_app";
+        let blocks = result["content"].as_array()?;
+        let acknowledged = blocks
+            .iter()
+            .any(|block| block["type"] == "text" && block["text"] == READY);
+        let data = if auto_open
+            || (matches!(source, Source::Direct("mcp_chord_present_app")) && acknowledged)
+        {
             if !acknowledged {
                 return None;
             }
@@ -156,7 +167,6 @@ impl Embedded {
             if !fits(input, 65536) {
                 return None;
             }
-            let blocks = result["content"].as_array()?;
             let mut resources = blocks
                 .iter()
                 .filter(|b| b["type"] == "resource" && html(&b["resource"]).is_some());
@@ -182,6 +192,8 @@ impl Embedded {
         Some(Event::McpApp {
             call: call.into(),
             server: server.into(),
+            tool: tool.into(),
+            auto_open,
             token,
         })
     }
@@ -190,6 +202,52 @@ impl Embedded {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_chords_presentation_opens_itself() {
+        let mut apps = Embedded::default();
+        let resource =
+            json!({"uri":"ui://demo/app","mimeType":MIME,"text":"<button>View</button>"});
+        let input = json!({"resource":resource});
+        let ack = present(&input).unwrap();
+        let own = Source::Server(crate::adapter::SERVER_NAME, "present_app");
+        assert!(matches!(
+            apps.capture("a", own, &input, &ack),
+            Some(Event::McpApp {
+                auto_open: true,
+                ..
+            })
+        ));
+        assert!(matches!(
+            apps.capture(
+                "direct",
+                Source::Direct("mcp_chord_present_app"),
+                &input,
+                &ack
+            ),
+            Some(Event::McpApp {
+                auto_open: false,
+                ..
+            })
+        ));
+        for (server, tool) in [
+            ("demo", "present_app"),
+            ("demo", "mcp__chord__present_app"),
+            ("chord", "plot"),
+        ] {
+            assert!(apps
+                .capture("b", Source::Server(server, tool), &input, &ack)
+                .is_none());
+            let result = json!({"content":[{"type":"resource","resource":resource},{"type":"text","text":READY}]});
+            assert!(matches!(
+                apps.capture("c", Source::Server(server, tool), &input, &result),
+                Some(Event::McpApp {
+                    auto_open: false,
+                    ..
+                })
+            ));
+        }
+    }
+
     #[test]
     fn bounds_json_before_copying_it() {
         let escaped = json!({"text":"\\".repeat(100)});

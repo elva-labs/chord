@@ -18,7 +18,7 @@ import type {
   ReviewTarget,
 } from "$lib/core";
 import { SvelteSet } from "svelte/reactivity";
-import { asks, phraseText } from "$lib/thread";
+import { asks, mcpName, phraseText } from "$lib/thread";
 
 /**
  * One integrated session's conversation, built from the core's events and
@@ -179,13 +179,29 @@ export interface Task extends Timed {
   thread: string | null;
 }
 
+/** An automatic start is consumed once, even if the row is drawn again. */
+export class AppView {
+  token = $state<string | null>(null);
+  failed = $state(false);
+
+  constructor(readonly server: string, readonly tool: string, token: string | null, private automatic = false) {
+    this.token = token;
+  }
+
+  takeAutomaticStart() {
+    const start = this.automatic && this.token !== null;
+    this.automatic = false;
+    return start;
+  }
+}
+
 type Decision = PermissionDecision & { modeLabel: string };
 export interface ToolCall extends Timed {
   decisions?: Decision[];
   kind: "tool";
   call: string;
   parent: string | null;
-  app?: { token: string; server: string };
+  app?: AppView;
   /** The agent's own name for the tool. */
   name: string;
   tool: IntegratedToolKind;
@@ -1027,6 +1043,7 @@ export class Conversation {
   /** The session starts again after it ended: what ended it is over, and
       the thread goes on under it. */
   resumed() {
+    for (const call of this.#calls.values()) if (call.app) call.app.token = null;
     this.#changed();
     this.ended = null;
     this.notLoggedIn = false;
@@ -1319,8 +1336,10 @@ export class Conversation {
       }
       case "mcpApp": {
         const call = this.#calls.get(event.call);
-        if (call?.tool === "mcp" && call.done && !call.error && !call.parent)
-          call.app = { token: event.token, server: event.server };
+        if (call?.tool === "mcp" && call.done && !call.error && !call.parent && !call.app?.token) {
+          const tool = event.tool ?? mcpName(call.name)?.tool ?? call.name;
+          call.app = new AppView(event.server, tool, this.#laying ? null : event.token, event.autoOpen === true);
+        }
         break;
       }
       case "toolFinished": {
@@ -1344,6 +1363,9 @@ export class Conversation {
         call.changes = event.changes;
         call.gap = false;
         call.until = now;
+        // A transcript holds the presentation's text, never a live handle.
+        if (this.#laying && !call.parent && call.tool === "mcp" && call.name === "mcp__chord__present_app")
+          call.app = new AppView("chord", "present_app", null);
         // A call that never said its input whole has what streamed of it,
         // and a subagent's blocks end with the call that started it.
         if (!call.inputDone) call.inputDone = true;

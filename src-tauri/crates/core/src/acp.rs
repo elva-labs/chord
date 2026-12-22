@@ -2555,7 +2555,14 @@ impl AcpDriver {
         self.reconsider(&id, false, out);
         out.events.push(finished(&id, &call, error));
         if !error {
-            if let Some((name, input)) = renamed(&registry, names, &call) {
+            if let Some((_, input)) = renamed(&registry, names, &call) {
+                use crate::mcp_apps::Source;
+                let raw = call.raw_input.as_ref().unwrap_or(&Value::Null);
+                let name = call.name.as_deref().unwrap_or_default();
+                let source = match crate::antigravity_install::server_tool(&json!(name), raw) {
+                    Some((server, tool)) => Source::Server(server, tool),
+                    None => Source::Direct(name),
+                };
                 let mut result = call
                     .raw_output
                     .clone()
@@ -2576,7 +2583,7 @@ impl AcpDriver {
                     result["content"] = Value::Array(blocks);
                 }
                 out.events
-                    .extend(self.embedded.capture(&id, &name, &input, &result));
+                    .extend(self.embedded.capture(&id, source, &input, &result));
             }
         }
     }

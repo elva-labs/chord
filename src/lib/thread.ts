@@ -36,6 +36,7 @@ export type Segment =
   | { kind: "text"; part: TextPart }
   | { kind: "plan"; part: PlanPart }
   | { kind: "question"; part: QuestionPart }
+  | { kind: "app"; part: ToolCall; app: NonNullable<ToolCall["app"]> }
   | {
       kind: "work";
       parts: (ToolCall | TextPart)[];
@@ -73,6 +74,7 @@ export function segments(parts: Part[], over = false): Segment[] {
       const last = out[out.length - 1];
       if (last?.kind === "work") last.parts.push(part);
       else out.push({ kind: "work", parts: [part], key: foldKey("work", start ?? part) });
+      if (part.kind === "tool" && part.app) out.push({ kind: "app", part, app: part.app });
       start = null;
     }
   }
@@ -1629,7 +1631,7 @@ export function heldIn(
           answered ? asked.answers?.[at]?.join(", ") : null,
         ]);
         add(asked.key, around, lines(pieces));
-      } else {
+      } else if (segment.kind === "work") {
         const work = [...around, segment.key];
         for (const part of segment.parts) {
           const step = [...work, foldKey("step", part)];

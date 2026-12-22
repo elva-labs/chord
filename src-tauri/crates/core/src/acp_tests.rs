@@ -1658,9 +1658,13 @@ fn antigravity_mcp_app_reads_embedded_content_and_present_app_without_a_second_s
             .map(|b| json!({"type":"content","content":b}))
             .collect();
         let out=update(&mut driver,&json!({"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed","rawOutput":{"structuredContent":{"count":5}},"content":content}).to_string());
-        let Some(Event::McpApp { token, .. }) = out.events.last() else {
+        let Some(Event::McpApp {
+            token, auto_open, ..
+        }) = out.events.last()
+        else {
             panic!("{out:?}")
         };
+        assert_eq!(*auto_open, explicit);
         let request = |action| Control::McpApp {
             token: token.clone(),
             action,

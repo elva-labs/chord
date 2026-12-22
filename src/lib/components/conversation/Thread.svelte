@@ -1,6 +1,7 @@
 <script lang="ts">
   import InfoTip from "$lib/components/InfoTip.svelte";
-  import { tick, untrack } from "svelte";
+  import { setContext, tick, untrack } from "svelte";
+  import { AppFrames, appFrames } from "$lib/mcpApp";
   import type { Command, Conversation, Entry, Message } from "$lib/conversation.svelte";
   import { clock, commandEnd, drawnPart, lineCount, liveRun, notRead, nowDoing, replyMarkdown, speaker, startedIds, timeBreaks, tokens, toHear, turnFailure, exactTime, dayName } from "$lib/thread";
   import { ahead, agentAt, ownImages, reportsShown, spoken, wakeShown, withoutPluginLead } from "$lib/instructions";
@@ -771,9 +772,24 @@
     return to <= from ? { from: Math.max(0, count - FIRST_DRAWN), to: count } : { from, to };
   }
 
+  // Keep the same keyed DOM nodes for running apps. Outside the window
+  // their height is already included in the padding.
+  const frames = setContext(appFrames, new AppFrames());
+  let parked = $derived.by(() => {
+    const { from, to } = range();
+    const keys = frames.rows();
+    for (const key of keys) {
+      const index = rowAt.get(key);
+      if (index === undefined || (index >= from && index < to)) keys.delete(key);
+    }
+    return keys;
+  });
   let drawn = $derived.by(() => {
     const { from, to } = range();
-    return rows.slice(from, to);
+    const visible = rows.slice(from, to);
+    if (!parked.size) return visible;
+    const kept = [...parked].map(key => rows[rowAt.get(key)!]);
+    return [...visible, ...kept].sort((a, b) => rowAt.get(a.key)! - rowAt.get(b.key)!);
   });
 
   /** The row of the marked message, and the rows after it, which would
@@ -1402,7 +1418,7 @@
     {#if rows.length > 0}
     <div class="rows" bind:this={box} data-testid="thread-rows">
     {#each drawn as entry (entry.key)}
-      <div class="row" class:leaves={leaving.has(entry.key)} class:back={entry.key === markedKey} data-row={entry.key}>
+      <div class="row" class:leaves={leaving.has(entry.key)} class:back={entry.key === markedKey} data-row={parked.has(entry.key) ? undefined : entry.key} hidden={parked.has(entry.key)}>
       {#if entry.key === markedKey}
         <div class="divider here" data-testid="back-here"><span>Back to here</span></div>
       {/if}
@@ -1432,7 +1448,7 @@
               <Copy label="Copy as Markdown" text={() => replyMarkdown(entry.parts)} host="message" place="end" testid="copy-reply" />
             {/if}
           </header>
-          <Parts parts={entry.parts} {root} onrun={onRun} review={reviewOf.has(entry.turn)} over={!live} />
+          <Parts row={entry.key} parts={entry.parts} {root} onrun={onRun} review={reviewOf.has(entry.turn)} over={!live} />
           {#if lastOfTurn.has(entry.key)}{@render chatCards?.(entry.turn)}{/if}
           {#if Started !== null}<Started ids={startedIds(entry.parts)} />{/if}
           {#if goalChecks.has(entry.key)}{@render goalChecksLine(goalChecks.get(entry.key)!)}{/if}
@@ -2056,6 +2072,8 @@
     width: 100%;
     margin-top: auto;
   }
+
+  .row[hidden] { display: none; }
 
   .rows,
   .row {

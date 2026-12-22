@@ -1,20 +1,24 @@
 <script lang="ts">
-  import { getContext, onDestroy, tick } from "svelte";
+  import { getContext, onDestroy, tick, untrack } from "svelte";
   import Plain from "./Plain.svelte";
   import AskCard from "$lib/components/AskCard.svelte";
   import AskChoices from "$lib/components/AskChoices.svelte";
   import { core } from "$lib/core";
-  import { appDocument, appServerName, appSession, bridge, type Pending, type View } from "$lib/mcpApp";
+  import type { AppView } from "$lib/conversation.svelte";
+  import { appFrames, AppFrames, appDocument, appServerName, appSession, bridge, type Pending, type View } from "$lib/mcpApp";
   import { serveFrame } from "$lib/pageFrame";
 
-  let { app }: { app: { token: string; server: string } } = $props();
+  let { app, row, result }: { app: AppView; row: string; result: string } = $props();
+  const frames = getContext<AppFrames>(appFrames);
+  let unpin: (() => void) | undefined;
   const questionId = $props.id();
   const fullName = $derived(appServerName(app.server, Infinity));
   const session = getContext<(() => string | null) | undefined>(appSession);
+  const available = $derived(!!session?.() && app.token !== null);
   let frame: HTMLIFrameElement | undefined = $state();
   let src = $state("");
   let height = $state(300);
-  let status = $state<"closed" | "loading" | "ready" | "closing" | "failed">("closed");
+  let status = $state<"closed" | "loading" | "ready" | "closing">("closed");
   let pending = $state.raw<Pending | null>(null);
   let host: ReturnType<typeof bridge> | undefined;
   let release: (() => void) | undefined;
@@ -60,18 +64,30 @@
     release?.();
     release = undefined;
     src = "";
-    status = failed ? "failed" : "closed";
+    unpin?.();
+    unpin = undefined;
+    if (failed) app.failed = true;
+    status = "closed";
     if (restore) void tick().then(() => document.querySelector<HTMLElement>(`[data-app-owner="${questionId}"] [data-testid="app-open"]`)?.focus());
   }
 
   onDestroy(() => close());
   $effect(() => {
-    if (src && owner !== session?.()) close();
+    const id = session?.();
+    if (owner && (owner !== id || !available)) {
+      untrack(() => close());
+      app.token = null;
+      owner = "";
+    } else if (available && app.takeAutomaticStart()) {
+      untrack(() => void open());
+    }
   });
 
   async function open() {
     const id = session?.();
-    if (!id) return;
+    if (!id || !app.token || status !== "closed") return;
+    unpin = frames.keep(row, close);
+    app.failed = false;
     owner = id;
     refusal = "";
     const run = ++generation;
@@ -94,7 +110,7 @@
     const { name, arguments: args } = pending;
     const target = host;
     pending = null;
-    if (!allow || session?.() !== owner) return target.finish();
+    if (!allow || !app.token || session?.() !== owner) return target.finish();
     try {
       target.finish(await core().integratedMcpApp(owner, app.token, { name, arguments: args }));
     } catch (error) { refusal = String(error); target.finish(); }
@@ -102,57 +118,64 @@
 </script>
 
 <svelte:window onmessage={receive} />
-{#if session?.()}
-  <section data-testid="mcp-app" data-app-owner={questionId}>
-    <header>
-      <strong>MCP app · <Plain text={appServerName(app.server)} /></strong>
-      {#if status === "closed" || status === "failed"}
-        {#if status === "failed"}<span>App unavailable.</span>{/if}
-        <button onclick={open} data-testid="app-open">Open app</button>
-      {:else}
-        {#if status === "loading"}<span>Loading…</span>{/if}
-        <button onclick={dismiss} data-testid="app-close">Close app</button>
-      {/if}
-    </header>
-    {#if appServerName(app.server) !== fullName}
-      <details><summary>Full server name</summary><div class="server-name"><Plain text={fullName} /></div></details>
+<section data-testid="mcp-app" data-app-owner={questionId}>
+  <header>
+    <strong><Plain text={appServerName(app.tool)} /></strong>
+    <span class="server">· <Plain text={appServerName(app.server)} /></span>
+    {#if !available || app.failed}
+      <span class="fallback" role="status">App unavailable.{#if result}{" "}<Plain text={result.slice(0, 256)} />{/if}</span>
     {/if}
-    {#if status !== "closed" && status !== "failed"}
+    {#if available && status === "closed"}
+      <button onclick={open} data-thread-item data-testid="app-open">Open</button>
+    {:else if available}
+      {#if status === "loading"}<span>Loading…</span>{/if}
+      <button onclick={dismiss} data-thread-item aria-label="Close app" data-testid="app-close">Close</button>
+    {/if}
+  </header>
+  {#if appServerName(app.server) !== fullName}
+    <details><summary>Full server name</summary><div class="server-name"><Plain text={fullName} /></div></details>
+  {/if}
+  {#if available && status !== "closed"}
+    <div class="view" style:height="{height}px">
       {#if src}
         <iframe bind:this={frame} {src} title="MCP app sandbox" sandbox="allow-scripts"
-          referrerpolicy="no-referrer" hidden={status !== "ready"} style:height="{height}px" data-testid="app-frame"></iframe>
+          referrerpolicy="no-referrer" inert={status !== "ready"} hidden={status !== "ready"} data-testid="app-frame"></iframe>
       {/if}
-      {#if refusal}<p role="status">{refusal}</p>{/if}
-      {#if pending}
-        {@const question = pending}
-        <div use:focusQuestion data-testid="app-consent">
-          <AskCard whatId={questionId} role="alertdialog" aria-modal="false" aria-labelledby={questionId}
-            onkeydown={(event) => { if (event.key === "Escape") { event.preventDefault(); answer(false); } }}>
-            {#snippet what()}Run <bdi>{question.name}</bdi> on <Plain text={appServerName(app.server)} />?{/snippet}
-            {#snippet thing()}<pre>{JSON.stringify(question.arguments, null, 2)}</pre>{/snippet}
-            {#snippet actions()}
-              <AskChoices label="App call permission" choices={[
-                { id: "deny", label: "Deny", testid: "app-deny", run: () => answer(false) },
-                { id: "allow", label: "Allow once", testid: "app-allow", primary: true, run: () => answer(true) },
-              ]} />
-            {/snippet}
-          </AskCard>
-        </div>
-      {/if}
+    </div>
+    {#if refusal}<p role="status">{refusal}</p>{/if}
+    {#if pending}
+      {@const question = pending}
+      <div use:focusQuestion data-testid="app-consent">
+        <AskCard whatId={questionId} role="alertdialog" aria-modal="false" aria-labelledby={questionId}
+          onkeydown={(event) => { if (event.key === "Escape") { event.preventDefault(); answer(false); } }}>
+          {#snippet what()}Run <bdi>{question.name}</bdi> on <Plain text={appServerName(app.server)} />?{/snippet}
+          {#snippet thing()}<pre>{JSON.stringify(question.arguments, null, 2)}</pre>{/snippet}
+          {#snippet actions()}
+            <AskChoices label="App call permission" choices={[
+              { id: "deny", label: "Deny", testid: "app-deny", run: () => answer(false) },
+              { id: "allow", label: "Allow once", testid: "app-allow", primary: true, run: () => answer(true) },
+            ]} />
+          {/snippet}
+        </AskCard>
+      </div>
     {/if}
-  </section>
-{/if}
+  {/if}
+</section>
 
 <style>
-  section { border: 1px solid var(--rule); padding: 10px; border-radius: var(--radius); overflow-wrap: anywhere; background: var(--surface); color: var(--ink); font-family: var(--chrome); }
+  section { min-width: 0; max-width: var(--conv-measure); overflow-wrap: anywhere; color: var(--ink); font-family: var(--chrome); }
   header { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink-2); }
-  header strong { flex: 1; min-width: 0; color: var(--ink); }
+  header strong, .server, .fallback { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  header strong { color: var(--ink); font-weight: 500; }
+  .fallback { flex: 1; }
+  header button { margin-left: auto; }
   details { margin: 4px 0; font-size: 12px; color: var(--ink-2); }
   summary { cursor: pointer; }
   .server-name { max-height: 8em; overflow: auto; white-space: pre-wrap; }
-  strong { font-size: 12px; font-weight: 500; }
-  iframe { display: block; width: 100%; background: var(--surface-2); border: 1px solid var(--rule); border-radius: var(--radius); margin: 8px 0 0; max-height: 60vh; }
-  button { border: 0; box-shadow: inset 0 0 0 1px var(--rule-strong); border-radius: var(--radius); padding: 4px 10px; cursor: pointer; font: inherit; font-size: 12px; color: var(--ink); background: var(--surface); }
+  .view { margin-top: 5px; max-height: 60vh; background: var(--surface-2); border-radius: var(--radius); overflow: hidden; }
+  iframe { width: 100%; height: 100%; border: 0; }
+  iframe:not([hidden]) { display: block; }
+  button { border: 0; border-radius: var(--radius-sm); padding: 4px 8px; cursor: pointer; font: inherit; color: var(--ink); background: transparent; }
   [data-testid="app-consent"] { margin-top: 8px; }
   button:hover { background: var(--surface-2); }
   pre { margin: 0; max-height: 12em; overflow: auto; white-space: pre-wrap; font-family: var(--mono); }

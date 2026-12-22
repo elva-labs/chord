@@ -343,8 +343,14 @@ warns when the hook is missing and the mode can run commands unasked.
 
 Claude Code, Antigravity CLI and Codex share an inline host for
 [the MCP Apps protocol](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx).
-The window receives a handle to a view in the running session. Opening it
-starts the sandbox. After initialization the view receives the arguments
+The window receives a handle to a view in the running session. The core
+marks only a confirmed call to Chord's `present_app` for automatic
+startup. Other views wait for Open. The window keeps the rows of up to
+three running views mounted even when the thread scrolls past them.
+[The conversation reference](reference/sessions.md#mcp-apps) covers
+closing a view and what happens when the view is unavailable.
+
+After initialization the sandboxed view receives the arguments
 and result, including structured content and tool metadata where available.
 It can report its height. Close app asks it to tear down and waits up to
 half a second.
@@ -360,8 +366,10 @@ content to the view without the resource blocks.
   the label `[Resource from SERVER at URI]` only when the server matches
   the call and the URI matches the metadata of that single result.
   Claude Code omits the original MIME type from this label.
-- Antigravity CLI identifies the tool through `call_mcp_tool` or the
-  name of a Chord tool. Chord reads MCP content from the ACP call's
+- Antigravity CLI gives the server and tool separately through
+  `call_mcp_tool`. A direct name such as `mcp_chord_present_app` could
+  also mean the tool `app` on `chord_present`, so it waits for Open.
+  Chord reads MCP content from the ACP call's
   `rawOutput` or its wrapped content blocks. A plain text description of
   a resource carries no view.
 - Codex can include the resource in the completed call's result.
@@ -1113,7 +1121,8 @@ events, counted from 1:
   output**, streamed, for a harness that streams it; and **tool finished**:
   the result as text, and the files the call created, updated, deleted or
   moved, each with its content or its hunks.
-- **MCP app** gives the call, server and view handle for a tool step.
+- **MCP app** gives the call, server, tool and view handle, and says
+  whether the view starts automatically.
 - **plan**: the harness's plan, written out or as a list of steps, whole
   each time it changes; and **turn diff**: everything the turn has changed
   so far as one diff, for a harness that keeps one.

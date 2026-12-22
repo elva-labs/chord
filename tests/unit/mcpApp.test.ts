@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { appMessage, appServerName, bridge } from "$lib/mcpApp";
+import { AppFrames, appMessage, appServerName, bridge } from "$lib/mcpApp";
 
 it("delivers the call once and refuses malformed, oversized and out-of-scope requests", () => {
   const send = vi.fn();
@@ -53,4 +53,17 @@ it("bounds server labels and exposes control codes without changing routing name
   expect(appServerName(name).length).toBeLessThanOrEqual(81);
   expect(appServerName(name, Infinity)).toContain("x".repeat(400));
   expect(name).toContain("\u202e");
+});
+
+it("keeps at most three views, counting views even when they share a row", () => {
+  const frames = new AppFrames();
+  const first = vi.fn(() => release());
+  const release = frames.keep("one", first);
+  const second = frames.keep("two", vi.fn());
+  frames.keep("two", vi.fn());
+  expect(first).not.toHaveBeenCalled();
+  frames.keep("three", vi.fn());
+  expect(first).toHaveBeenCalledOnce();
+  second();
+  expect(frames.rows()).toEqual(new Set(["two", "three"]));
 });

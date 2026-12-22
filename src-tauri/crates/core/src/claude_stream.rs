@@ -2216,8 +2216,17 @@ impl Stream {
                         &Value::Null
                     };
                     let result = claude_result(&name, raw, &block["content"]);
-                    out.events
-                        .extend(self.embedded.capture(call, &name, &input, &result));
+                    if let Some((server, tool)) = name
+                        .strip_prefix(MCP_PREFIX)
+                        .and_then(|n| n.split_once("__"))
+                    {
+                        out.events.extend(self.embedded.capture(
+                            call,
+                            crate::mcp_apps::Source::Server(server, tool),
+                            &input,
+                            &result,
+                        ));
+                    }
                 }
             }
         }

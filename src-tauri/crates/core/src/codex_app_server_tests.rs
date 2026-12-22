@@ -9375,7 +9375,12 @@ fn codex_present_app_is_local_even_without_discovery() {
         ),
     );
     assert!(out.writes.is_empty());
-    let Some(Event::McpApp { token, .. }) = out.events.last() else {
+    let Some(Event::McpApp {
+        token,
+        auto_open: true,
+        ..
+    }) = out.events.last()
+    else {
         panic!("{out:?}")
     };
     let Sending::Local { reply, .. } = driver
