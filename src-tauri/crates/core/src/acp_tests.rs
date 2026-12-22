@@ -1885,7 +1885,7 @@ fn added_permissions_require_policy_and_a_real_one_shot_option() {
         panic!("missing decision")
     };
     assert_eq!(call, "a");
-    assert_eq!(decision.targets, [Path::new("new/file").to_string_lossy()]);
+    assert_eq!(Path::new(&decision.targets[0]), Path::new("new/file"));
     assert!(!serde_json::to_string(decision)
         .unwrap()
         .contains(root.to_str().unwrap()));
@@ -1897,6 +1897,39 @@ fn added_permissions_require_policy_and_a_real_one_shot_option() {
     assert!(
         matches!(&out.events[..],[Event::PermissionAsked{choices,description:Some(why),..}] if why.contains("persistent") && choices.iter().all(|o|matches!(o.choice,Choice::Deny|Choice::Cancel)))
     );
+}
+
+#[test]
+fn policy_cards_keep_the_proposal_but_decisions_exclude_private_inputs() {
+    use crate::conversation_policy::{Policy, Rule};
+    let root = crate::scratch::Scratch::new("acp-review");
+    let mut driver = permission_driver(&root, Some(Policy::Auto));
+    let params = permission_request(
+        json!({"toolCallId":"a","kind":"execute","rawInput":{"command":"git push origin main","cwd":root.path()}}),
+    );
+    let out = decide_request(&mut driver, &params);
+    let [Event::PermissionAsked {
+        review: Some(review),
+        input,
+        ..
+    }] = &out.events[..]
+    else {
+        panic!("{out:?}")
+    };
+    assert_eq!(review.mode_label, "Auto");
+    assert_eq!(input["command"], "git push origin main");
+    assert!(!serde_json::to_string(review).unwrap().contains("git push"));
+    let mut plan = permission_driver(&root, Some(Policy::Plan));
+    let params = permission_request(
+        json!({"toolCallId":"b","kind":"execute","rawInput":{"command":"echo private-input > .env"}}),
+    );
+    let out = decide_request(&mut plan, &params);
+    let Event::PermissionDecision { decision, .. } = &out.events[0] else {
+        panic!("{out:?}")
+    };
+    assert_eq!(decision.rule, Rule::ReadOnly);
+    let saved = serde_json::to_string(decision).unwrap();
+    assert!(!saved.contains("private-input") && !saved.contains(".env"));
 }
 
 #[test]

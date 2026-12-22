@@ -134,7 +134,8 @@ export interface HarnessCaps {
 /** A harness as the core describes it: every list and label naming a
     harness in the window is built from these. */
 export type Policy = "plan" | "askFirst" | "acceptEdits" | "auto" | "allowInProject";
-export type PolicyRule = "read" | "write" | "delete" | "move" | "execute" | "publish" | "network" | "sensitive" | "outside" | "unknown" | "gate" | "readOnly";
+export type PolicyRule = "read" | "write" | "delete" | "move" | "execute" | "publish" | "network" | "sensitive" | "outside" | "unknown" | "gate" | "readOnly"
+  | "push" | "tests" | "invalid" | "nativeMode" | "tooLong" | "queueFull";
 export interface PermissionDecision {
   mode: Policy;
   outcome: "allowed" | "refused";
@@ -1162,6 +1163,7 @@ export type IntegratedEventBody =
   /** Answered with `integratedAnswer` and one of `choices`. */
   | {
       type: "permissionAsked";
+      review?: { mode: Policy; modeLabel: string; rule: PolicyRule; project: string; branch: string | null; harness: string; reason: string };
       request: string;
       call: string | null;
       parent: string | null;

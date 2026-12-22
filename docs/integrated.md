@@ -464,6 +464,12 @@ start. A record still held by a terminal run when the window starts is
 let go, since the app's quit hung up on that run.
 A mode kept for a conversation is that conversation's own, and no
 conversation takes another's.
+An added harness can have [Chord permission modes](#chord-permission-modes)
+when the session host offers them. Its mode chip then stays visible even
+at the default. It shows the effective mode and explains a parent limit
+or a read-only role. The menu names the agent and explains that Chord
+can review only the requests the agent sends.
+
 Changing the mode on the composer's chip changes it at once and is kept
 the same way. The mode's menu lists the modes from the one that may do
 least to the one that may do most, each with its whole name and a line on
@@ -870,6 +876,39 @@ Declining a Codex question answers none of it, and Codex may stop waiting
 for an answer after a while, which arrives as withdrawn. Asking to go ahead
 with a plan is a permission, which allowing grants; the plan itself arrives
 as a plan event first.
+
+### Chord permission modes
+
+Chord permission modes for added ACP harnesses are disabled by default.
+A terminal or a host without the full catalogue says “Handled by the
+agent” and uses the harness's native modes. A host offering the catalogue
+keeps the agent asking first, or in its read-only mode where appropriate.
+The composer selects how Chord answers. Local allow lists and actions the
+agent takes silently can bypass these checks in every mode.
+
+| Mode | How Chord answers |
+| --- | --- |
+| Plan | Allows verified project reads. Refuses changes and actions it cannot verify as read-only. |
+| Ask first | Sends every ordinary request to the user. This is the default. |
+| Accept edits | Allows project reads and file changes. Asks for commands. |
+| Auto | Also allows commands the rules identify as low risk. Asks about publishing and uncertain effects. |
+| Allow in project | Allows project work including network access and publishing. Asks about outside paths, secrets and uncertain effects. |
+
+Chord remembers an explicit choice per harness except Plan, which lasts
+for the session. A child can choose only within its parent's limit. A
+read-only role holds the session in Plan until the role releases it.
+
+An automatic answer appears on the tool row. Open the line to see the
+effect, project-relative paths where available, time spent and whether a
+model was called. Permission to act says nothing about whether the tool
+succeeded. Chord keeps the decision with the conversation and matches it
+to the call id when the agent replays the tool.
+
+A command awaiting approval shows the entire proposal, the reason,
+project and branch when known. The card offers the agent's one-time
+answers. A team gate that holds a push or pull request takes precedence
+over every mode. Chord refuses it and shows the reason without offering
+approval.
 
 ### Across a restart
 

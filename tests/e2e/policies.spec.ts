@@ -40,6 +40,12 @@ test("shows the host's policies and the bound on a child", async ({ page }) => {
   await chip.click();
   await expect(menu.getByTestId("mode-option").last()).toBeDisabled();
   await shot(page, "child");
+  await page.keyboard.press("Escape");
+  await page.evaluate('window.__integrated.emit("int-1",{type:"conversationPolicy",policy:{selected:"auto",effective:"plan",parentStanding:3,readsOnly:true}})');
+  await expect(chip).toContainText("Plan · Read-only role");
+  await chip.click();
+  await expect(menu.getByTestId("mode-option").first()).toBeDisabled();
+  await shot(page, "locked");
 });
 
 test("keeps the agent's modes without host policy support", async ({ page }) => {
@@ -82,4 +88,68 @@ test("keeps permission separate from the failed execution", async ({ page }) => 
   await expect(detail).toContainText("Writes src/retry.ts inside the project · Rule · 2 ms · No model call");
   await expect(detail).toBeInViewport();
   await shot(page, "expanded");
+});
+
+test("shows the full proposal and only the one-shot answers", async ({ page }) => {
+  await open(page);
+  await page.getByTestId("mode-chip").click();
+  await page.getByTestId("mode-option").nth(3).click();
+  const command = "git push origin fix/retry-timer";
+  await page.evaluate((command) => {
+    const f = (window as unknown as { __integrated: import("../fakeIntegrated").FakeIntegrated }).__integrated;
+    const id = "int-1";
+    f.send(id, crypto.randomUUID(), "Push the fix to my branch.");
+    f.startTurn(id);
+    const call = f.startTool(id, "Bash", { command }, { kind: "command" });
+    f.emit(id, { type: "permissionAsked", request: "push", call, tool: "Bash", parent: null, input: { command },
+      truncated: false, description: null, path: null, readsOnly: false,
+      review: { mode: "auto", modeLabel: "Auto", rule: "push", harness: "OpenCode", project: "atlas", branch: "fix/retry-timer",
+        reason: "This publishes commits to origin. Chord always asks before a push in Auto." },
+      choices: [{ choice: "allow", remembers: null, message: false }, { choice: "deny", remembers: null, message: false }] });
+  }, command);
+  const dock = page.getByTestId("permission-dock");
+  await expect(dock).toContainText("Allow OpenCode to run this command?");
+  await expect(page.getByTestId("policy-command")).toHaveText(command);
+  await expect(page.getByTestId("policy-reason")).toContainText("publishes commits to origin");
+  await expect(page.getByTestId("policy-context")).toHaveText("atlas · fix/retry-timer · No model call");
+  await expect(dock.locator("[data-choice]")).toHaveCount(2);
+  await expect(dock).toBeInViewport({ratio: 1});
+  await shot(page, "ask");
+  await page.getByTestId("choice-deny").click();
+  await expect(dock).toHaveCount(0);
+});
+
+test("shows a held push without answers", async ({ page }) => {
+  await open(page);
+  await expect(page.getByTestId("mode-chip")).toBeVisible();
+  await page.evaluate(`(() => {
+    const f = window.__integrated, id = "int-1";
+    f.send(id, crypto.randomUUID(), "Push my changes");
+    f.startTurn(id);
+    const call = f.startTool(id, "Bash", { command: "git push origin main" }, { kind: "command" });
+    f.emit(id, { type:"permissionDecision", call, modeLabel:"Ask first", decision:{mode:"askFirst", outcome:"refused",rule:"gate",targets:[],elapsedMs:1}});
+    f.notice(id, "Handing over is held: the tests must pass.", "warning");
+  })()`);
+  await page.getByTestId("work-line").last().click();
+  await expect(page.getByTestId("tool-permission-line")).toContainText("refused");
+  await expect(page.getByText(/the tests must pass/)).toBeVisible();
+  await expect(page.getByTestId("permission-dock")).toHaveCount(0);
+  await shot(page, "held");
+});
+
+test("remembers Allow in project for OpenCode and leaves Plan in its session", async ({ page }) => {
+  await open(page);
+  const chip = page.getByTestId("mode-chip").filter({ visible: true });
+  const choices = page.getByTestId("mode-option");
+  await chip.click();
+  await choices.last().click();
+  await expect(chip).toHaveText("Allow in project");
+  await chip.click();
+  await choices.first().click();
+  await expect(chip).toHaveText("Plan");
+  await shot(page, "plan");
+  await page.getByTestId("new-session").click();
+  await startNew(page);
+  await expect(chip).toHaveText("Allow in project");
+  await shot(page, "remembered");
 });

@@ -353,7 +353,10 @@ every conversation of the harness to be in the mode marked `asks_first`:
   allows less.
 - One asked to start in a narrower mode, such as a mode that only plans,
   ends as it opens.
-- The composer's mode chip is disabled, and a change of mode is refused.
+- The native mode cannot change. The composer disables its chip unless
+  the host offers [Chord permission modes](integrated.md#chord-permission-modes),
+  which control replies to permission requests while the agent stays in
+  the same mode.
 
 `modes = false` cannot go with `reads_only_mode`, since the agent could not
 be put in that mode. Without `modes = false`, an agent that offers no modes

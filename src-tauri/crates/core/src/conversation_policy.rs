@@ -166,6 +166,8 @@ pub enum Rule {
     Delete,
     Move,
     Execute,
+    Tests,
+    Push,
     Publish,
     Network,
     Sensitive,
@@ -173,6 +175,10 @@ pub enum Rule {
     Unknown,
     Gate,
     ReadOnly,
+    Invalid,
+    NativeMode,
+    TooLong,
+    QueueFull,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -188,6 +194,8 @@ pub struct Decision {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Review {
+    pub mode_label: &'static str,
+    pub reason: &'static str,
     pub mode: Policy,
     pub rule: Rule,
     pub project: String,

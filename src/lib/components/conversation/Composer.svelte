@@ -1822,7 +1822,7 @@
   let activePolicy = $derived(catalogue?.find(m => m.id === policy?.effective));
   let limit = $derived(policy?.readsOnly ? (readsOnlyBy?.text ?? "Read-only role") :
     policy?.parentStanding != null ? "Limited by the parent session" : null);
-  let policyHelp = $derived([limit, `Chord can review only what ${descriptor?.product} asks about. Auto can run builds, tests and commits only in projects opened in Chord.`].filter(Boolean).join(". "));
+  let policyHelp = $derived(`Chord can review only what ${descriptor?.product} asks about. Auto can run builds, tests and commits only in projects opened in Chord.`);
   function selectMode(value: string) {
     const picked = catalogue?.find(m => m.id === value);
     if (!picked) return pick("mode", value);
@@ -2094,6 +2094,10 @@
         title: policyHelp, shows: true, set: true, data: { "data-policy": "" }, offered: true, disabled: !ready || !activePolicy,
         icon: limit ? "lock" : undefined, tone: "accent",
       });
+    } else if (descriptor?.added && mode === null) {
+      const text = "Handled by the agent";
+      list.push({ key: "mode", name: "Mode", value: text, text, label: text, title: text,
+        shows: true, set: false, offered: false, disabled: true });
     } else if (mode !== null) {
       const word = modeWord(conversation, mode);
       const icon = readsOnly ? "lock" : modeIcon(harness, mode);
@@ -2447,7 +2451,8 @@
   {:else if which === "mode"}
     <ChoiceMenu
       label="Mode"
-      heading={`Mode · ${harnessLabel(harness)}`}
+      heading={catalogue ? limit ?? `Chord remembers your choice for ${descriptor?.product} except Plan, which lasts for this session.` : `Mode · ${harnessLabel(harness)}`}
+      highlightSelection={!!catalogue}
       choices={modeMenu}
       foot={catalogue ? null : readsOnlyFoot}
       note={catalogue ? policyHelp : descriptor?.added ? "Handled by the agent" : null}

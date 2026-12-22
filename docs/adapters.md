@@ -144,6 +144,10 @@ go by. The window asks the core for them before it draws anything.
 
 ### Permission modes
 
+An added harness can also advertise a separate catalogue of
+[Chord permission modes](integrated.md#chord-permission-modes) for
+conversations. Its ids never go to the agent.
+
 A description also lists the harness's permission modes, in the order its
 menus offer them. Each has its id, its name, a line on what it allows where
 the harness gives one, and where it stands on one scale every harness

@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import type { Core, ManifestHarness } from "$lib/core";
-import { HARNESSES, applyDetect, harnessDescriptor, installed, installedAt, loadRemoteHarnesses, loadHarnesses, refreshHarnesses, replaceHarnesses } from "$lib/harness.svelte";
+import { HARNESSES, applyDetect, harnessAt, harnessDescriptor, installed, installedAt, loadRemoteHarnesses, loadHarnesses, refreshHarnesses, replaceHarnesses } from "$lib/harness.svelte";
 import { manifestRow } from "$lib/manifestRows";
 import { manifests, readManifests, removeManifest, turnManifest } from "$lib/manifests.svelte";
 import { create, reset as resetSessions } from "$lib/sessions.svelte";
@@ -155,4 +155,16 @@ it("keeps what was found missing on the remote machine when its list is read for
   expect(installedAt(project)).toEqual(["there"]);
   await loadRemoteHarnesses(project);
   expect(installedAt(project)).toEqual(["there"]);
+});
+
+it("does not offer local permission policies for the same harness on an older daemon", async () => {
+  const project = "chord://native-modes/work";
+  const remote = madeUp("same-agent", { integrated: true, acp: true });
+  const local = { ...remote, conversationPolicies: [{ id: "auto" as const, label: "Auto", description: "Local rules", standing: 4 }] };
+  replaceHarnesses([...baseline, local]);
+  window.__CHORD_CORE__ = { harnesses: async () => [remote] } as unknown as Core;
+  await loadRemoteHarnesses(project);
+  expect(harnessAt(project, remote.id)).toEqual(remote);
+  expect(harnessAt(project, remote.id)?.conversationPolicies).toBeUndefined();
+  expect(harnessAt("/work", remote.id)?.conversationPolicies).toEqual(local.conversationPolicies);
 });

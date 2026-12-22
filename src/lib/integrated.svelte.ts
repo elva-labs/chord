@@ -799,7 +799,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
       // may have given one other than the effort last chosen.
       keepRanOn(session, body.sessionId, link.onTeamsModel ? body.effort : (session.carried?.effort ?? null));
       link.onTeamsModel = false;
-      if (session.modeGiven !== null && session.modeNamed === session.modeGiven && body.mode !== session.modeGiven)
+      if (!harnessAt(session.project, session.agent)?.conversationPolicies && session.modeGiven !== null && session.modeNamed === session.modeGiven && body.mode !== session.modeGiven)
         void fallBack(key, link, session.agent, session.modeGiven, body.mode);
       else if (session.carried !== null) void fallBackCarried(key, link, session, session.carried);
       break;
@@ -1904,6 +1904,7 @@ function offers(link: Link, mode: string): boolean {
 /** Keeps the mode the conversation runs in now, for the next time it
     starts. */
 function keepRunMode(session: Session, link: Link) {
+  if (harnessAt(session.project, session.agent)?.conversationPolicies) return;
   const mode = link.conversation.settings.mode;
   if (session.id !== null) keepMode(session.id, mode, mode !== null && offers(link, mode));
 }
