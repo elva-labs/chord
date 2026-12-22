@@ -64,14 +64,25 @@ impl ShortLived {
         deadline: Instant,
         answered: fn(&[u8]) -> Option<i64>,
     ) -> Result<Self, String> {
-        Self::spawn(command, deadline, answered, false)
+        Self::spawn(command, deadline, answered, false, None)
     }
 
     /// As [`ShortLived::start`], with the lines of its errors read as well,
     /// among those of its output, for a process that says only there what
     /// keeps it from answering.
     pub(crate) fn start_with_errors(command: Command, deadline: Instant) -> Result<Self, String> {
-        Self::spawn(command, deadline, |_| None, true)
+        Self::spawn(command, deadline, |_| None, true, None)
+    }
+
+    /// One-shot reviews consume each stream to EOF, including an unterminated
+    /// last line. An oversized or unreadable stream invalidates the review.
+    pub(crate) fn review(
+        command: Command,
+        deadline: Instant,
+        errors: bool,
+        limit: usize,
+    ) -> Result<Self, String> {
+        Self::spawn(command, deadline, |_| None, errors, Some(limit))
     }
 
     fn spawn(
@@ -79,6 +90,7 @@ impl ShortLived {
         deadline: Instant,
         answered: fn(&[u8]) -> Option<i64>,
         errors: bool,
+        limit: Option<usize>,
     ) -> Result<Self, String> {
         command
             .stdin(Stdio::piped())
@@ -105,9 +117,9 @@ impl ShortLived {
         let (sender, lines) = mpsc::channel();
         if let Some(stderr) = child.stderr.take() {
             let sender = sender.clone();
-            std::thread::spawn(move || read_lines(stderr, &sender, answered));
+            std::thread::spawn(move || read_lines(stderr, &sender, answered, limit));
         }
-        std::thread::spawn(move || read_lines(stdout, &sender, answered));
+        std::thread::spawn(move || read_lines(stdout, &sender, answered, limit));
         Ok(Self {
             child: Some(child),
             stdin: Some(stdin),
@@ -230,7 +242,34 @@ fn ended(child: &mut Child) -> bool {
 
 /// Hands each line of the output on, past a line too long to hold, which
 /// is named by the request its start says it answers.
-fn read_lines(stdout: impl Read, lines: &Sender<Line>, answered: fn(&[u8]) -> Option<i64>) {
+fn read_lines(
+    stdout: impl Read,
+    lines: &Sender<Line>,
+    answered: fn(&[u8]) -> Option<i64>,
+    limit: Option<usize>,
+) {
+    if let Some(limit) = limit {
+        let mut output = String::new();
+        if stdout
+            .take(limit as u64 + 1)
+            .read_to_string(&mut output)
+            .is_err()
+            || output.len() > limit
+        {
+            let _ = lines.send(Line::Long(None));
+            return;
+        }
+        for line in output
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+        {
+            if lines.send(Line::Whole(line.to_owned())).is_err() {
+                break;
+            }
+        }
+        return;
+    }
     let mut reader = BufReader::new(stdout);
     let mut line: Vec<u8> = Vec::new();
     let mut head: Vec<u8> = Vec::new();

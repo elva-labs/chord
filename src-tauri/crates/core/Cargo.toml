@@ -18,6 +18,8 @@ path = "src/bin/chord-remote.rs"
 test-support = ["chord-link/test-support"]
 
 [dependencies]
+# Reviewer and ACP schemas are local. Disable default features so validation
+# cannot fetch references over HTTP or read them from the filesystem.
 jsonschema = { version = "0.64.0", default-features = false }
 tempfile = "3"
 chord-link = { path = "../link" }

@@ -1,5 +1,8 @@
-//! Codex as Chord's judge: one `codex exec` on a small model of Codex's,
-//! answering in the judge's JSON shape.
+//! Codex answers goal checks and permission reviews through one isolated
+//! `codex exec` run. Reviews use the pinned slug and a fresh catalog.
+//! An unlisted slug gets a record built from the account's model metadata.
+//! The header reports the configured model. A reroute or fallback warning
+//! invalidates the review even when the header matches.
 //!
 //! The run keeps no session and is held to the question alone. It runs
 //! under a Codex home of its own, which holds nothing but a copy of the
@@ -26,7 +29,7 @@
 //! in, its catalog and its last message, which is the answer, are files of
 //! the run's own beside each other, removed once it ended.
 //!
-//! The model is the first of the small models Codex's description names
+//! For goals the model is the first of the small models Codex's description names
 //! for the judge that the account's catalog has. The catalog is read once
 //! through `codex debug models` and kept for a while, so that a turn's end
 //! starts no read of its own each time.
@@ -335,7 +338,7 @@ fn carried(account: &Path) -> Result<(), String> {
 
 /// Codex's lock on the login of the Codex home `account`, held till it is
 /// dropped: the one Codex takes while it renews the login.
-fn locked(account: &Path, review: bool) -> Result<std::fs::File, String> {
+fn locked(account: &Path, nonblocking: bool) -> Result<std::fs::File, String> {
     let path = account.join(LOGIN_LOCK);
     let file = std::fs::OpenOptions::new()
         .read(true)
@@ -344,7 +347,7 @@ fn locked(account: &Path, review: bool) -> Result<std::fs::File, String> {
         .truncate(false)
         .open(&path)
         .map_err(|e| format!("could not open {}: {e}", path.display()))?;
-    if review {
+    if nonblocking {
         file.try_lock().map_err(|_| "the Codex login is busy")?;
     } else {
         file.lock()
@@ -398,7 +401,6 @@ fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// judge's Codex makes given back to the account, under that lock, once
 /// the run is over and dropped.
 struct Login {
-    review: bool,
     account: PathBuf,
     judge: PathBuf,
     taken: Vec<u8>,
@@ -415,7 +417,7 @@ impl Login {
         if now == self.taken || serde_json::from_slice::<Value>(&now).is_err() {
             return Ok(());
         }
-        let _lock = locked(&self.account, self.review)?;
+        let _lock = locked(&self.account, false)?;
         let file = resolved(self.account.join(LOGIN));
         if std::fs::read(&file).ok().as_deref() != Some(&self.taken[..]) {
             return Ok(());
@@ -451,7 +453,6 @@ fn judge_home(dir: &Path, account: &Path, review: bool) -> Result<(PathBuf, Logi
             account: account.to_path_buf(),
             judge: home,
             taken,
-            review,
         },
     ))
 }
@@ -479,7 +480,17 @@ pub(crate) fn answer_of(message: &str) -> Result<Value, String> {
     serde_json::from_str(message.trim()).map_err(|_| "Codex answered in no shape".to_string())
 }
 
-/// The identity and token count printed by exec with colour disabled.
+/// One byte past the limit distinguishes oversized output from a valid prefix.
+fn review_message(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut message = String::new();
+    std::fs::File::open(path)?
+        .take(crate::reviewer::REPLY_BYTES as u64 + 1)
+        .read_to_string(&mut message)?;
+    Ok(message)
+}
+
+/// The configured model and token count printed by exec with colour disabled.
 /// The answer itself comes only from the last-message file.
 #[derive(Default)]
 struct Report {
@@ -488,6 +499,13 @@ struct Report {
 }
 impl Report {
     fn line(&mut self, previous: Option<&str>, text: &str, requested: &str) -> Result<(), String> {
+        let lower = text.to_ascii_lowercase();
+        if lower.contains("rerout")
+            || lower.contains("request was routed")
+            || lower.contains("as a fallback")
+        {
+            return Err("Codex rerouted the review".into());
+        }
         if let Some(id) = text.strip_prefix("model: ") {
             if id.trim() != requested {
                 return Err("Codex reported another model".into());
@@ -569,25 +587,38 @@ impl Runner for CodexJudge {
             return Err("Codex review timed out".into());
         }
         command.env(CODEX_HOME_VAR, home);
-        let mut run = ShortLived::start_with_errors(command, ctx.deadline)?;
+        // Exec echoes the prompt and diagnostics in addition to the answer.
+        let mut run = if ctx.exact {
+            ShortLived::review(command, ctx.deadline, true, 64 * 1024)?
+        } else {
+            ShortLived::start_with_errors(command, ctx.deadline)?
+        };
         if run.send_input(prompt) == Err(Gone::Late) {
             return Err("Codex did not take the question in time".into());
         }
         let mut report = Report::default();
+        let mut status = Ok(());
         let mut said = None;
         loop {
             match run.next() {
                 Ok(Line::Whole(text)) => {
                     if ctx.exact {
-                        report.line(said.as_deref(), &text, &model)?;
+                        // Drain both streams before returning the login, even on a reroute.
+                        if status.is_ok() {
+                            status = report.line(said.as_deref(), &text, &model);
+                        }
                     }
                     said = Some(text)
+                }
+                Ok(Line::Long(_)) if ctx.exact => {
+                    status = Err("Codex review output too long".into())
                 }
                 Ok(Line::Long(_)) => {}
                 Err(Gone::Late) => return Err("Codex did not answer in time".into()),
                 Err(Gone::Ended) => break,
             }
         }
+        status?;
         let named = if ctx.exact {
             report
                 .model
@@ -595,7 +626,12 @@ impl Runner for CodexJudge {
         } else {
             named
         };
-        match std::fs::read_to_string(&answer_file) {
+        let message = if ctx.exact {
+            review_message(&answer_file)
+        } else {
+            std::fs::read_to_string(&answer_file)
+        };
+        match message {
             Ok(message) if !message.trim().is_empty() => (if ctx.exact {
                 crate::reviewer::text_reply(&message)
             } else {
@@ -627,6 +663,102 @@ impl Runner for CodexJudge {
 mod tests {
     use super::*;
     use std::borrow::Cow;
+
+    #[test]
+    fn reviewer_rejects_reroute_events_even_with_a_matching_header() {
+        for warning in [
+            "model rerouted: pinned -> other",
+            "WARNING: This request was routed to other as a fallback",
+            r#"{"type":"ModelReroute"}"#,
+        ] {
+            let mut report = Report::default();
+            report.line(None, "model: pinned", "pinned").unwrap();
+            assert!(report.line(None, warning, "pinned").is_err());
+        }
+    }
+
+    #[test]
+    fn reviewer_never_accepts_a_valid_prefix_of_an_oversized_file() {
+        let dir = crate::scratch::Scratch::new("review-output");
+        let file = dir.join("answer.json");
+        let limit = crate::reviewer::REPLY_BYTES;
+        std::fs::write(&file, format!("{{}}{}", " ".repeat(limit * 2))).unwrap();
+        let message = review_message(&file).unwrap();
+        assert_eq!(message.len(), limit + 1);
+        assert!(crate::reviewer::text_reply(&message).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exact_codex_run_synthesizes_the_pinned_record_and_refuses_reroutes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::scratch::Scratch::new("codex-review");
+        let account = account_with(&dir, "{}");
+        let folder = dir.join("work");
+        std::fs::create_dir(&folder).unwrap();
+        let script = dir.join("codex");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+set -eu
+cat > input
+while [ "$1" != "--model" ]; do shift; done
+echo "model: $2"
+while [ "$1" != "--output-last-message" ]; do shift; done
+cp "$(dirname "$2")/catalog.json" seen
+echo '{"choice":"yes"}' > "$2"
+printf '%s' "$NOTICE" >&2
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let judge = CodexJudge {
+            catalog: |_| {
+                Ok(vec![
+                    json!({"slug":"other","context_window":1234,"upgrade":"new","tool_mode":"code"}),
+                ])
+            },
+        };
+        let run = |notice: &str| {
+            let vars = HashMap::from([
+                ("PATH".into(), format!("{}:/usr/bin:/bin", dir.display())),
+                ("NOTICE".into(), notice.into()),
+            ]);
+            judge.answer(
+                &RunCtx {
+                    exact: true,
+                    vars: &vars,
+                    home: dir.path(),
+                    config_dir: Some(&account),
+                    folder: &folder,
+                    deadline: Instant::now() + Duration::from_secs(30),
+                    models: &[Cow::Borrowed("manual-v2")],
+                },
+                "policy",
+                "{}",
+                "{}",
+            )
+        };
+        let ran = run("").unwrap();
+        assert_eq!(ran.model, "manual-v2");
+        assert_eq!(ran.answer, json!({"choice":"yes"}));
+        let catalog: Value =
+            serde_json::from_slice(&std::fs::read(folder.join("seen")).unwrap()).unwrap();
+        let record = &catalog["models"][0];
+        assert_eq!(record["slug"], "manual-v2");
+        assert_eq!(record["display_name"], "manual-v2");
+        assert_eq!(record["base_instructions"], "policy");
+        assert_eq!(record["context_window"], 1234);
+        assert!(record["upgrade"].is_null());
+        assert!(record.get("tool_mode").is_none());
+        for warning in [
+            "model rerouted: manual-v2 -> other",
+            "Warning: this request was routed to other as a fallback",
+            r#"{"type":"ModelReroute"}"#,
+        ] {
+            assert!(run(warning).unwrap_err().contains("rerouted"));
+        }
+    }
 
     #[test]
     fn reviewer_checks_the_reported_slug_and_keeps_usage() {
@@ -896,14 +1028,27 @@ mod tests {
     /// login is not held, as it is while Codex renews it.
     #[test]
     fn a_renewal_waits_for_codex_s_lock_on_the_login() {
+        renewal_waits(false);
+    }
+
+    #[test]
+    fn a_review_renewal_waits_for_codex_s_lock_on_the_login() {
+        renewal_waits(true);
+    }
+
+    fn renewal_waits(review: bool) {
         let dir = crate::scratch::Scratch::new("codex-judge-lock");
         let account = account_with(&dir, "{\"tokens\":1}");
-        let (home, login) = judge_home(&dir.path().join("run"), &account, false).unwrap();
+        let (home, login) = judge_home(&dir.path().join("run"), &account, review).unwrap();
         std::fs::write(home.join(LOGIN), "{\"tokens\":2}").unwrap();
         let held = locked(&account, false).unwrap();
         assert!(locked(&account, true).is_err());
-        let giving = std::thread::spawn(move || drop(login));
-        std::thread::sleep(Duration::from_millis(200));
+        let (ready, started) = std::sync::mpsc::sync_channel(0);
+        let giving = std::thread::spawn(move || {
+            ready.send(()).unwrap();
+            drop(login);
+        });
+        started.recv().unwrap();
         assert_eq!(
             std::fs::read_to_string(account.join(LOGIN)).unwrap(),
             "{\"tokens\":1}"

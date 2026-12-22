@@ -1,5 +1,7 @@
-//! Claude Code as Chord's judge: one print-mode run on the first of its
-//! small models, answering in the judge's JSON shape.
+//! Claude Code answers goal checks and permission reviews in print mode.
+//! Goals use the first small model. Reviews use the pinned id and require
+//! a single matching model in the result. A control-only initialization
+//! lists resolved model ids without sending a question.
 //!
 //! The run keeps no session and is given no tool. Safe mode starts it with
 //! the user's customizations off: CLAUDE.md, skills, plugins, hooks, MCP
@@ -98,6 +100,7 @@ pub(crate) fn catalogue(ctx: &crate::models::ModelsCtx) -> Result<Vec<String>, S
 }
 
 fn model_ids(body: &Value) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
     body["models"]
         .as_array()
         .into_iter()
@@ -107,8 +110,9 @@ fn model_ids(body: &Value) -> Vec<String> {
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .or_else(|| m["value"].as_str())
-                .map(str::to_owned)
         })
+        .filter(|id| seen.insert(*id))
+        .map(str::to_owned)
         .collect()
 }
 
@@ -197,7 +201,11 @@ impl Runner for ClaudeCodeJudge {
         if let Some(dir) = ctx.config_dir {
             command.env(CLAUDE_CONFIG_VAR, dir);
         }
-        let mut run = ShortLived::start(command, ctx.deadline, |_| None)?;
+        let mut run = if ctx.exact {
+            ShortLived::review(command, ctx.deadline, false, crate::reviewer::REPLY_BYTES)?
+        } else {
+            ShortLived::start(command, ctx.deadline, |_| None)?
+        };
         match run.send_input(prompt) {
             Err(Gone::Late) => return Err("Claude Code did not take the question in time".into()),
             Err(Gone::Ended) | Ok(()) => {}
@@ -245,7 +253,7 @@ mod tests {
     fn reviewer_uses_the_resolved_id_and_checks_the_result() {
         assert_eq!(
             model_ids(
-                &json!({"models":[{"value":"alias","resolvedModel":"exact"},{"value":"custom"}]})
+                &json!({"models":[{"value":"default","resolvedModel":"exact"},{"value":"opus","resolvedModel":"exact"},{"value":"custom"}]})
             ),
             ["exact", "custom"]
         );
@@ -334,6 +342,33 @@ mod tests {
             deadline: std::time::Instant::now() + wait,
             models: &CLAUDE_CODE_HARNESS.judge_models,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exact_claude_run_uses_the_pin_and_returns_structured_usage() {
+        let dir = crate::scratch::Scratch::new("claude-review");
+        let vars = stand_in(
+            &dir,
+            r#"set -eu
+[ "$CLAUDE_CODE_SAFE_MODE" = 1 ]
+[ "$(cat)" = '{}' ]
+[ "$2" = "--model" ]
+[ "$3" = "claude-opus-5-5" ]
+echo '{"type":"result","subtype":"success","structured_output":{"choice":"yes"},"modelUsage":{"claude-opus-5-5":{}},"usage":{"output_tokens":5}}'
+"#,
+        );
+        let run = RunCtx {
+            exact: true,
+            models: &[std::borrow::Cow::Borrowed("claude-opus-5-5")],
+            ..ctx(&vars, dir.path(), std::time::Duration::from_secs(30))
+        };
+        let ran = CLAUDE_CODE_JUDGE
+            .answer(&run, "policy", "{}", "{}")
+            .unwrap();
+        assert_eq!(ran.model, "claude-opus-5-5");
+        assert_eq!(ran.answer, json!({"choice":"yes"}));
+        assert_eq!(ran.usage, Some(json!({"output_tokens":5})));
     }
 
     /// A stand-in `claude` that prints a result line answers through the

@@ -70,8 +70,14 @@ pub trait Transport {
     fn send(&self, pin: &Pin, request: &Request) -> Result<Response, String>;
 }
 
+/// Maximum encoded size of a review reply, including any result envelope.
+pub(crate) const REPLY_BYTES: usize = 8192;
+
 /// A text transport must consume its entire reply as one JSON document.
 pub fn text_reply(text: &str) -> Result<Value, String> {
+    if text.len() > REPLY_BYTES {
+        return Err("review reply too large".into());
+    }
     // Value alone keeps the last occurrence of a repeated key. Check
     // the original document before a conflicting verdict can be lost.
     struct Unique;
@@ -429,6 +435,14 @@ mod tests {
             pin.account = account;
             assert!(review(&transport, &pin, &request).is_err());
         }
+    }
+
+    #[test]
+    fn reviewer_reply_limit_counts_bytes_before_parsing() {
+        let mut reply = json!("é".repeat((REPLY_BYTES - 2) / 2)).to_string();
+        assert!(text_reply(&reply).is_ok());
+        reply.push(' ');
+        assert!(text_reply(&reply).is_err());
     }
 
     struct Fake(&'static str, &'static str);
