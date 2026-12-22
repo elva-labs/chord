@@ -2031,8 +2031,10 @@ impl AcpDriver {
             }
         }
         // An interrupt alone does not establish that the agent stopped its tools.
-        // A cancellation acknowledgement covers only calls from this turn.
-        if self.policy.is_some() && matches!(outcome, Outcome::Interrupted) {
+        // An error or cancellation acknowledgement covers only this turn.
+        if self.policy.is_some()
+            && (matches!(outcome, Outcome::Interrupted) || turn.error.is_some())
+        {
             for (id, call) in self.calls.drain() {
                 out.events.push(finished(&id, &call, true));
             }

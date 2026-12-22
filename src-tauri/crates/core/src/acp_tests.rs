@@ -3112,4 +3112,15 @@ mod overlap_tests {
         assert!(advance_acp(&mut d, 110).writes.is_empty());
         assert_eq!(end(&mut d, "x").writes.len(), 1);
     }
+
+    #[test]
+    fn error_ends_writers_from_that_turn() {
+        let root = crate::scratch::Scratch::new("error");
+        let mut d = permission_driver(&root, Some(Auto));
+        progress(&mut d, "w", "edit", json!({"path":"notes"}));
+        ask(&mut d, "w", "edit", json!({"path":"notes"}));
+        d.read(r#"{"jsonrpc":"2.0","error":{"code":1,"message":"failed"},"id":3}"#);
+        d.message("n", "next", &[]).unwrap();
+        assert_eq!(read(&mut d).writes.len(), 1);
+    }
 }
