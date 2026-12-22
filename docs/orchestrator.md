@@ -222,8 +222,10 @@ answer use it whenever the harness's own title for the session names nothing,
 as when a session resumed in a terminal has not titled itself yet, and a
 resumed conversation is not renamed by its next message. A title of the
 harness's own takes its place while there is one.
-A worktree it starts in is trusted where its project is, with any harness,
-so nothing asks on the way in. It has the project's hooks when the project
+
+A new worktree takes its project's [trust](integrated.md#trust) unless
+the harness has a separate decision for that worktree.
+It has the project's hooks when the project
 has them on, so `sessions` and `wait` follow the harness's own word for what
 it is doing there as they do in the project, except for a project that is
 a folder inside its repository; see [hooks](hooks.md). A start that never
@@ -1006,10 +1008,13 @@ When the harness does not yet trust the folder, Chord asks separately
 whether to trust it. The caller and the new session show the question on
 their rows, including while it waits behind another question. Before
 showing the card Chord checks again and continues without asking when
-the harness already trusts the folder. The card names the project, folder
-and harness, shows a different resolved path and names the login when
-there is a choice. It says how far [trust](integrated.md#trust) reaches. Trust records the answer with
-that harness on the project's machine and continues the same start.
+the harness already trusts the folder. The card names the project,
+the folder the harness will record and the harness itself. For a grant
+that covers the repository it also names the session's working folder
+and explains which other worktrees the answer covers. It names the
+login when there is a choice and says how far [trust](integrated.md#trust)
+reaches. Trust records the answer with that harness on the project's
+machine and continues the same start.
 Don't trust or closing the new row stops it. The caller hears the outcome
 through `wait`. This also applies to a terminal start where the harness
 provides a trust check. An added ACP harness has no trust record in Chord.

@@ -166,7 +166,7 @@ impl Bench {
                 // start. Only an explicit answer lets the same request run.
                 assert_eq!(launch().err().as_deref(), Some(error.as_str()));
                 self.core
-                    .integrated_trust(agent, &self.folder, None, config_dir)?;
+                    .integrated_trust(agent, &self.folder, config_dir, None)?;
                 launch()?
             }
             result => result?,

@@ -328,8 +328,10 @@ A phone can report only the conversation it follows on that machine.
   answer null.
 * `sessions_held_seen` carries `token`, optionally `turn` and a list of
   `requests`. The turn is the host's `eventTurn` in milliseconds. It covers
-  that turn and earlier ones. Each request id covers only that request in
-  the conversation where the person answers it.
+  that turn and earlier ones. The host accepts a request id from the
+  asking session or its starter. When the same id belongs to more than
+  one request in the reported conversation, the host marks none of them
+  seen.
 
 A held row can include `requests`, the ids waiting there, `seenRequests`,
 those of them the person has seen, and `seenEventTurn`, the latest event turn

@@ -142,6 +142,7 @@ export interface FakeIntegrated {
   events: IntegratedEvent[];
   /** Folders a start refuses until they are trusted. */
   untrusted: Set<string>;
+  trustTargets: Map<string, string>;
   /** Folders a start refuses unless a trust let that one start go, as the
       core does the chats folder while it holds files Chord did not write. */
   everyStart: Set<string>;
@@ -1131,6 +1132,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     calls: [],
     events: [],
     untrusted: new Set(),
+    trustTargets: new Map(),
     everyStart: new Set(),
     handed: [],
     holdReady: false,

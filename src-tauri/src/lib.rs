@@ -546,6 +546,14 @@ async fn integrated_start(
     .await
 }
 
+fn name_trust_paths(host: &str, status: &mut Value) {
+    for key in ["resolved", "target"] {
+        if let Some(path) = status[key].as_str() {
+            status[key] = json!(with_host(host, path));
+        }
+    }
+}
+
 /// Reads the folder trust record on the machine that would start the session.
 #[tauri::command]
 async fn integrated_trust_status(
@@ -573,17 +581,14 @@ async fn integrated_trust_status(
                 "integrated_trust_status",
                 json!({ "agent": agent, "project": rest, "cwd": cwd, "configDir": config_dir }),
             )?;
-            if let Some(path) = status["resolved"].as_str() {
-                status["resolved"] = json!(with_host(&host, path));
-            }
+            name_trust_paths(&host, &mut status);
             Ok(status)
         }
     })
     .await
 }
 
-/// Records that the user trusts the folder an integrated session would
-/// run in, on the machine the project is on.
+/// Confirms the folder shown on the card on the project's machine.
 #[tauri::command]
 async fn integrated_trust(
     core: State<'_, Arc<Core>>,
@@ -592,6 +597,7 @@ async fn integrated_trust(
     project: String,
     cwd: Option<String>,
     config_dir: Option<String>,
+    expected: Option<String>,
 ) -> Result<Value, String> {
     let core = Arc::clone(&core);
     let remotes = Arc::clone(&remotes);
@@ -603,16 +609,23 @@ async fn integrated_trust(
         Route::Local(project) => {
             core.integrated_trust(
                 &agent,
-                Path::new(&project),
-                cwd.as_deref().map(Path::new),
+                Path::new(cwd.as_deref().unwrap_or(&project)),
                 config_dir.as_deref(),
+                expected.as_deref().map(Path::new),
             )?;
             Ok(Value::Null)
         }
-        Route::Remote { host, rest } => remotes.connection(&host)?.call(
-            "integrated_trust",
-            json!({ "agent": agent, "project": rest, "cwd": cwd, "configDir": config_dir }),
-        ),
+        Route::Remote { host, rest } => {
+            let expected = match expected.as_deref().map(route) {
+                None => None,
+                Some(Route::Remote { host: shown, rest }) if shown == host => Some(rest),
+                _ => return Err("The folder to trust is on a different machine.".into()),
+            };
+            remotes.connection(&host)?.call(
+                "integrated_trust",
+                json!({ "agent": agent, "project": rest, "cwd": cwd, "configDir": config_dir, "expected": expected }),
+            )
+        }
     })
     .await
 }
@@ -5800,6 +5813,17 @@ mod tests {
         ] {
             assert!(one_machine(&text(&mixed)).is_err(), "{mixed:?}");
         }
+    }
+
+    #[test]
+    fn remote_trust_names_both_folders_and_accepts_an_older_host() {
+        let mut status = json!({"resolved": "/tree", "target": "/repo"});
+        name_trust_paths("chord://h", &mut status);
+        assert_eq!(status["resolved"], "chord://h/tree");
+        assert_eq!(status["target"], "chord://h/repo");
+        let mut old = json!({"resolved": "/tree"});
+        name_trust_paths("chord://h", &mut old);
+        assert_eq!(old, json!({"resolved": "chord://h/tree"}));
     }
 
     #[test]

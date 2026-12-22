@@ -278,9 +278,8 @@ Chord's tools and says so.
 `agy` does not ask whether a folder is trusted when it runs over ACP, and it
 runs the folder's own hooks and servers all the same. So a session starts
 only in a folder the user's own `agy` settings already trust, or whose
-project they do. [Trust](#trust) says how the user is asked, and trusting a
-folder from Chord adds it to that list, as `agy`'s own question does in a
-terminal.
+project they do. [Trust](#trust) says which folder the card names and adds
+to that list.
 
 ### What Chord does in `~/.gemini`
 
@@ -686,20 +685,33 @@ effort picked in it is not kept.
 
 ## Trust
 
-Print mode skips the harness's own question of whether a folder's files are
-to be trusted, and a trusted folder's hooks and MCP servers run. So before
-it starts a session, the core reads the record that question writes: the
-`hasTrustDialogAccepted` entry for the folder, or for a folder above it,
-in the state file of the account the session runs under. For a session
-under no account that is the state file in the `CLAUDE_CONFIG_DIR` of the
-environment the Claude Code process starts with, else `.claude.json` in
-the user's home; the tool server's entry and the hooks' check of it use
-the same file. A start in a folder with no such entry fails with an error of its own kind, which the
-window can tell from other failures. The window asks the user, and on a
-yes the trust command writes the entry for the folder, where the harness's
-own question would have, and the session can start. A worktree Chord makes gets the entry when its project has one. Nothing is made
-for the session, not even the account's folder, before the folder is
-trusted.
+In a linked worktree, including a folder inside one, Chord asks to trust
+the main checkout of the repository. The card names both the session's
+folder and the folder the harness will record. It shows where a link leads
+and explains how the answer applies to other worktrees, including later
+ones. The core checks the choice again before writing. A different folder
+needs a fresh answer. A window or host without this check can record only
+the session's own folder.
+
+Chord checks that the worktree and repository name one another in Git's
+records, as described below. A `core.worktree` setting cannot establish
+that link. Chord asks about the session's folder alone when it cannot
+verify the link or the main checkout is Chord's own folder, a folder
+inside it or a folder above it.
+
+Claude Code's print mode skips its own trust question. A trusted folder's
+hooks and MCP servers can run. Before starting a session, Chord reads the
+`hasTrustDialogAccepted` entry in the account's state file. Only `true`
+records trust. Claude Code can write `false` before asking, so it counts
+the same as a missing entry. Trust can come from the folder itself, a
+folder above it or the main checkout of a linked worktree. Claude Code
+uses the main checkout's record when loading project permissions in a
+linked worktree. Without an account, Chord uses the
+state file in the `CLAUDE_CONFIG_DIR` the process starts with, or
+`.claude.json` in the user's home when that variable is unset. The tool
+server's entry and the hooks' check of it use the same file. The window
+asks before starting in an untrusted folder. Chord creates nothing for
+the session, including the account's folder, before the user agrees.
 
 Codex keeps the same answer in its configuration, as a `trust_level` for
 a folder in the `config.toml` of its home. That is the account's home, or
@@ -708,11 +720,13 @@ absolute `CODEX_HOME` of the environment the Codex process starts with,
 else `.codex` in the user's home. That one home is also where the history
 list, a past session's title, the watching of a terminal Codex session and
 the trust copied to a new worktree are read and written, so they agree with
-the home the harness runs with when the app was launched from the Dock. A
-Codex start reads the answer the way Codex
-does. The folder's own record decides when there is one, and only
+the home the harness runs with when the app was launched from the Dock.
+
+The folder's own Codex record decides when there is one, and only
 `trusted` is a yes. A folder with no record of its own takes the record of
 its repository's root, and a folder between the two counts for nothing.
+An existing Codex record for the folder or worktree, or a root record
+without `trusted`, keeps the question local to the session's folder.
 The root is found from the nearest folder at or above it with a `.git`,
 passing over a `.git` folder that holds no repository. When that `.git` is
 a folder, its folder is the root. When it is a file, the folder is a root
@@ -721,16 +735,18 @@ only through being a linked worktree: its git directory sits in the
 folder back, and the folder holding that common directory has a `.git` of
 its own that leads to it. That folder is the root. Any other checkout with
 a `.git` file, a submodule or one whose git directory is kept elsewhere,
-has no root, and only its own record counts. The trust command writes the
-folder's own record, leaving the rest of the file as the user wrote it.
+has no root, and only its own record counts.
 
-Antigravity CLI keeps it in `trustedWorkspaces` in its own settings file
-under its folder in the home, a list of folders by their resolved paths. A
-start in a conversation is a yes where the list names the folder or the
-project the folder is a worktree of, and otherwise fails as for Claude Code,
-asking the user, whose yes adds the folder to the list. The file is read
-without being changed otherwise, and the trust command leaves the rest of it
-as the user wrote it.
+Codex looks up the resolved path first, then the path as given. On
+Windows it ignores differences in ASCII letter case, preferring a key
+in lowercase. Copying trust to a new worktree leaves existing decisions
+under either spelling alone.
+
+Antigravity CLI lists resolved paths in `trustedWorkspaces` in the user's
+settings. Chord starts a conversation without asking when that list names
+the session's folder or the project whose linked worktree contains it.
+Chord checks the link in the same way when reading and granting trust.
+A yes adds the exact path checked against the card.
 
 The chats folder is the one folder Chord answers for itself, for each of
 the three harnesses. The core checks it at every start, whatever the
@@ -765,7 +781,7 @@ the same way.
 | Command | What it does |
 | --- | --- |
 | Start | Starts or resumes a session in a project, with a model, a mode, an effort, an account and, for a session that follows a workflow, its instructions, or forks a running session's conversation as described under [forking](#forking). Answers with the session's id and the conversation's id where Chord knows it then, or fails because the folder is not trusted or no tool server can reach a session under a workflow. |
-| Trust | Records that the user trusts the folder a session would run in. |
+| Trust | Records trust for the folder named on the card or grants one start in the chats folder. |
 | Send | Sends the user's message, with any images, under an id the window chose: a UUID it has not used in the session. It may name questions the harness waits on that the message answers instead. Each one still open is settled with no answer in the same step as the message is written, and the harness reads the message as the user's reply in the same turn. Claude Code takes a message so. Codex takes it while its running turn waits on those questions and nothing else: the waiting messages are steered into the turn, and once Codex says it took the message, each question is declined with no answers, so the turn goes on and reads the message at its next step. A steer Codex refuses leaves the questions open and the message waiting for the turn to end. Otherwise the questions stay open, as they do when the message is held to go later, behind a command of the user's or its record. A question already answered or withdrawn is left as it is, and the message goes as any other. |
 | Interrupt | Stops the running turn. Messages already queued stay queued, and so does the record of a command the agent offered, which starts its turn after. |
 | Send now | Sends every message that waits for a turn now, in the order sent, as described under [sending now](#sending-now), and answers whether the turn was stopped for them, takes them in, or found none waiting. Fails saying why while a request waits for an answer, while the conversation is being compacted, when no turn runs, or when nothing waits. |
@@ -898,6 +914,13 @@ agent takes silently can bypass these checks in every mode.
 Chord remembers an explicit choice per harness except Plan, which lasts
 for the session. A child can choose only within its parent's limit. A
 read-only role holds the session in Plan until the role releases it.
+
+For a recursive search, Chord checks the selected names again when you
+choose Allow. Ordinary files under the search root can change or appear
+without invalidating the approval. A newly selected protected file or
+a change to a followed link invalidates it. When Chord reaches its scan
+limit, it cannot verify every name. Approving an incomplete scan covers
+the whole requested search, including any protected files it may reach.
 
 An automatic answer follows the tool title. Open the row to see the
 effect, project-relative paths where available, time spent and whether a
