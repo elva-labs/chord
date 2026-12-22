@@ -2297,7 +2297,7 @@ pub(crate) fn landing(
                 return Some(Landing::Open);
             }
             let work = head.tree().ok()?;
-            return landed_since(&repo, start, &work, tip.id(), floor);
+            return landed_since(&repo, start, &work, tip.id(), Boundary::Squash(floor));
         }
         if tip.tree_id() == head.tree_id() || from_start(&repo, tip.id(), head.id()) {
             return Some(Landing::Merged);
@@ -2306,7 +2306,7 @@ pub(crate) fn landing(
         if newest_shared(&repo, head.id(), tip.id())? != start {
             return Some(Landing::Open);
         }
-        landed_since(&repo, start, &work, tip.id(), start)
+        landed_since(&repo, start, &work, tip.id(), Boundary::Squash(start))
     })()
     .unwrap_or(Landing::Open)
 }
@@ -2316,18 +2316,18 @@ pub(crate) fn landing(
 pub(crate) fn still_on_branch(dir: &Path, base: &str, tree: &str, tip: &str) -> bool {
     let check = || -> Option<Landing> {
         let repo = open(dir).ok()?;
-        let before = repo
-            .find_commit(git2::Oid::from_str(base).ok()?)
-            .ok()?
-            .tree()
-            .ok()?;
-        let work = repo.find_tree(git2::Oid::from_str(tree).ok()?).ok()?;
-        let current = repo
-            .find_commit(git2::Oid::from_str(tip).ok()?)
-            .ok()?
-            .tree()
-            .ok()?;
-        still_landed(&repo, &before, &work, &current)
+        let base = git2::Oid::from_str(base).ok()?;
+        let tip = git2::Oid::from_str(tip).ok()?;
+        let head = repo.head().ok()?.peel_to_commit().ok()?;
+        if head.tree_id().to_string() != tree {
+            return None;
+        }
+        // A squash has already passed the history check in landing.
+        if !from_start(&repo, tip, head.id()) || head.id() == tip {
+            return Some(Landing::Merged);
+        }
+        let work = head.tree().ok()?;
+        landed_since(&repo, base, &work, tip, Boundary::Reachable(head.id()))
     };
     check() == Some(Landing::Merged)
 }
@@ -2458,6 +2458,19 @@ struct ChangedPath {
     path: PathBuf,
     base: Entry,
     work: Entry,
+    versions: Vec<Version>,
+}
+
+struct Version {
+    file: Entry,
+    parent: git2::Oid,
+    tree: git2::Oid,
+}
+
+#[derive(Clone, Copy)]
+enum Boundary {
+    Squash(git2::Oid),
+    Reachable(git2::Oid),
 }
 
 // A single squash must change every path. Read tree entries first, so
@@ -2467,10 +2480,10 @@ fn landed_since(
     base: git2::Oid,
     work: &git2::Tree,
     tip: git2::Oid,
-    floor: git2::Oid,
+    boundary: Boundary,
 ) -> Option<Landing> {
     let began = std::time::Instant::now();
-    cached_search(repo, base, work, tip, floor, || {
+    cached_search(repo, base, work, tip, boundary, || {
         began.elapsed() >= std::time::Duration::from_millis(750)
     })
 }
@@ -2480,15 +2493,19 @@ fn cached_search(
     base: git2::Oid,
     work: &git2::Tree,
     tip: git2::Oid,
-    floor: git2::Oid,
+    boundary: Boundary,
     expired: impl Fn() -> bool,
 ) -> Option<Landing> {
-    static CACHE: HistoryCache<4, Landing> = std::sync::LazyLock::new(history_cache);
-    let key = [base, work.id(), tip, floor];
+    static CACHE: HistoryCache<5, Landing> = std::sync::LazyLock::new(history_cache);
+    let (floor, head) = match boundary {
+        Boundary::Squash(floor) => (floor, git2::Oid::ZERO_SHA1),
+        Boundary::Reachable(head) => (git2::Oid::ZERO_SHA1, head),
+    };
+    let key = [base, work.id(), tip, floor, head];
     if let Some(result) = CACHE.lock().ok()?.get(&key) {
         return Some(*result);
     }
-    let result = scan_history(repo, base, work, tip, floor, &expired);
+    let result = scan_history(repo, base, work, tip, boundary, &expired);
     // A timeout describes this reading alone. A later one can finish.
     if expired() {
         return Some(Landing::Limited);
@@ -2498,43 +2515,54 @@ fn cached_search(
     Some(result)
 }
 
-// A later edit can conflict with the original patch. A reversal instead
-// leaves the old side of the patch in place, even among unrelated edits.
+// Versions are newest first. The first definite match or undo decides
+// each path. A later edit alone cannot cancel an earlier undo.
 fn still_landed(
     repo: &Repository,
-    before: &git2::Tree,
-    work: &git2::Tree,
-    tip: &git2::Tree,
+    paths: &[ChangedPath],
+    expired: &impl Fn() -> bool,
 ) -> Option<Landing> {
-    for delta in repo
-        .diff_tree_to_tree(Some(before), Some(work), None)
-        .ok()?
-        .deltas()
-    {
-        let path = delta.new_file().path()?;
-        let old = entry(before, path).ok()?;
-        let new = entry(work, path).ok()?;
-        let now = entry(tip, path).ok()?;
-        if new == now {
-            continue;
-        }
-        // Absence restores the original state only for a file the work
-        // added. Removing or renaming an existing file is a later edit.
-        if old == now {
-            return Some(Landing::Open);
-        }
-        if old.is_none() || new.is_none() || now.is_none() {
-            continue;
-        }
-        match compare_file(repo, old, new, now).ok()? {
-            FileMatch::Present => (),
-            FileMatch::Missing => return Some(Landing::Open),
-            FileMatch::Conflict => match compare_file(repo, new, old, now).ok()? {
-                FileMatch::Conflict => (),
+    for change in paths {
+        let (old, new) = (change.base, change.work);
+        for version in &change.versions {
+            if expired() {
+                return Some(Landing::Limited);
+            }
+            let now = version.file;
+            if now == new {
+                break;
+            }
+            if now == old {
+                return Some(Landing::Open);
+            }
+            if now.is_none() {
+                // A move can restore the original blob under a new name.
+                let parent = repo.find_tree(version.parent).ok()?;
+                let tree = repo.find_tree(version.tree).ok()?;
+                let diff = repo
+                    .diff_tree_to_tree(Some(&parent), Some(&tree), None)
+                    .ok()?;
+                if diff.deltas().any(|delta| {
+                    !delta.old_file().exists()
+                        && old == Some((delta.new_file().id(), i32::from(delta.new_file().mode())))
+                }) {
+                    return Some(Landing::Open);
+                }
+                continue;
+            }
+            if old.is_none() || new.is_none() {
+                continue;
+            }
+            match compare_file(repo, old, new, now).ok()? {
+                FileMatch::Present => break,
+                FileMatch::Missing => return Some(Landing::Open),
                 FileMatch::TooLarge => return Some(Landing::Limited),
-                _ => return Some(Landing::Open),
-            },
-            FileMatch::TooLarge => return Some(Landing::Limited),
+                FileMatch::Conflict => match compare_file(repo, new, old, now).ok()? {
+                    FileMatch::Conflict => (),
+                    FileMatch::TooLarge => return Some(Landing::Limited),
+                    _ => return Some(Landing::Open),
+                },
+            }
         }
     }
     Some(Landing::Merged)
@@ -2545,7 +2573,7 @@ fn scan_history(
     base: git2::Oid,
     work: &git2::Tree,
     tip: git2::Oid,
-    floor: git2::Oid,
+    boundary: Boundary,
     expired: &impl Fn() -> bool,
 ) -> Option<Landing> {
     let before = repo.find_commit(base).ok()?.tree().ok()?;
@@ -2562,10 +2590,14 @@ fn scan_history(
             base: entry(&before, &path).ok()?,
             work: entry(work, &path).ok()?,
             path,
+            versions: Vec::new(),
         });
     }
     if paths.is_empty() {
-        return Some(Landing::Open);
+        return Some(match boundary {
+            Boundary::Reachable(_) => Landing::Merged,
+            Boundary::Squash(_) => Landing::Open,
+        });
     }
     let odb = repo.odb().ok()?;
     let mut id = tip;
@@ -2573,28 +2605,41 @@ fn scan_history(
     let mut candidates = 0;
     let mut entries = Vec::new();
     for _ in 0..8192 {
-        if id == floor {
-            return Some(Landing::Open);
-        }
         if expired() {
             return Some(Landing::Limited);
         }
-        let parent = *date_and_parents(&odb, id)?.1.first()?;
+        match boundary {
+            Boundary::Squash(floor) if id == floor => return Some(Landing::Open),
+            Boundary::Reachable(head) if id == head => return still_landed(repo, &paths, expired),
+            _ => (),
+        }
+        let (_, parents) = date_and_parents(&odb, id)?;
+        let parent = *parents.first()?;
+        let floor = match boundary {
+            Boundary::Squash(floor) => Some(floor),
+            Boundary::Reachable(head) => {
+                if parents.len() > 1 && !from_start(repo, parent, head) {
+                    return still_landed(repo, &paths, expired);
+                }
+                None
+            }
+        };
         let previous = repo.find_commit(parent).ok()?.tree().ok()?;
         entries.clear();
+        let mut touched = false;
         for change in &paths {
             let from = entry(&previous, &change.path).ok()?;
             let to = entry(&current, &change.path).ok()?;
-            if from == to {
-                break;
-            }
+            touched |= from != to;
             entries.push((from, to));
         }
-        if entries.len() == paths.len() {
+        if touched {
             candidates += 1;
             if candidates > 128 {
                 return Some(Landing::Limited);
             }
+        }
+        if let Some(floor) = floor.filter(|_| entries.iter().all(|(from, to)| from != to)) {
             let mut matches = true;
             'paths: for (change, &(from, to)) in paths.iter().zip(&entries) {
                 if expired() {
@@ -2632,12 +2677,16 @@ fn scan_history(
                         return Some(Landing::Open);
                     }
                 }
-                return still_landed(
-                    repo,
-                    &before,
-                    work,
-                    &repo.find_commit(tip).ok()?.tree().ok()?,
-                );
+                return still_landed(repo, &paths, expired);
+            }
+        }
+        for (change, &(from, to)) in paths.iter_mut().zip(&entries) {
+            if from != to {
+                change.versions.push(Version {
+                    file: to,
+                    parent: previous.id(),
+                    tree: current.id(),
+                });
             }
         }
         id = parent;
@@ -5158,7 +5207,8 @@ pub(crate) mod tests {
         let repo = open(&dir).unwrap();
         let [base, tip, work] = [start, tip, work].map(|id| git2::Oid::from_str(&id).unwrap());
         let tree = repo.find_commit(work).unwrap().tree().unwrap();
-        let read = |expired| cached_search(&repo, base, &tree, tip, base, || expired);
+        let read =
+            |expired| cached_search(&repo, base, &tree, tip, Boundary::Squash(base), || expired);
         assert_eq!(read(true), Some(Landing::Limited));
         assert_eq!(read(false), Some(Landing::Merged));
         assert_eq!(read(true), Some(Landing::Merged));
