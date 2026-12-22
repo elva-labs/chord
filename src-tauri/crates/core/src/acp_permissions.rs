@@ -11,6 +11,7 @@ pub(super) struct Evidence {
     kind: Option<Value>,
     raw: Option<Value>,
     locations: Option<Value>,
+    other_locations: Option<Value>,
     diffs: Option<Value>,
     conflict: bool,
 }
@@ -46,7 +47,9 @@ impl Evidence {
             }
         }
         if !call["locations"].as_array().is_some_and(Vec::is_empty) {
-            self.conflict |= merge(&mut self.locations, &call["locations"]);
+            if merge(&mut self.locations, &call["locations"]) {
+                self.conflict |= merge(&mut self.other_locations, &call["locations"]);
+            }
         }
         if let Some(content) = call.get("content").filter(|v| !v.is_null()) {
             if let Some(items) = content.as_array() {
@@ -83,7 +86,11 @@ impl Evidence {
         });
     }
 
+    #[cfg(test)]
     fn decode(&self) -> Option<Request<'_>> {
+        self.decode_at(Path::new("."))
+    }
+    fn decode_at(&self, base: &Path) -> Option<Request<'_>> {
         if self.conflict {
             return None;
         }
@@ -94,6 +101,16 @@ impl Evidence {
             None => None,
         };
         let mut cwd = None;
+        for (key, value) in fields.into_iter().flatten() {
+            if matches!(
+                key.as_str(),
+                "cwd" | "workdir" | "workingDirectory" | "Cwd" | "WorkingDirectory"
+            ) {
+                assign(&mut cwd, literal(value)?)?;
+            }
+        }
+        let directory = base.join(cwd.unwrap_or("."));
+        let same = |a: &str, b: &str| directory.join(a) == directory.join(b);
         let mut command = None;
         let mut source = None;
         let mut destination = None;
@@ -102,14 +119,16 @@ impl Evidence {
         let mut locations = self.locations.as_ref();
         for (key, value) in fields.into_iter().flatten() {
             match key.as_str() {
-                "cwd" | "workdir" | "workingDirectory" | "Cwd" | "WorkingDirectory" => {
-                    assign(&mut cwd, literal(value)?)?
-                }
+                "cwd" | "workdir" | "workingDirectory" | "Cwd" | "WorkingDirectory" => (),
                 "command" | "CommandLine" | "commandLine" | "cmd" if kind == "execute" => {
                     assign(&mut command, value)?
                 }
                 "filePath" | "filepath" | "file_path" | "path" | "Path" => {
-                    assign(&mut path, literal(value)?)?
+                    let next = literal(value)?;
+                    if path.is_some_and(|p| !same(p, next)) {
+                        return None;
+                    }
+                    path = Some(next);
                 }
                 "source" | "from" | "sourcePath" => assign(&mut source, literal(value)?)?,
                 "destination" | "to" | "destinationPath" => {
@@ -129,6 +148,16 @@ impl Evidence {
         }
         let locations = paths(locations, false)?;
         let diffs = paths(diffs, true)?;
+        if let Some(other) = &self.other_locations {
+            let other = paths(Some(other), false)?;
+            if kind != "edit"
+                || locations.len() != 1
+                || other.len() != 1
+                || !same(locations[0], other[0])
+            {
+                return None;
+            }
+        }
         let mut files = vec![];
         if kind == "execute"
             && path.is_none()
@@ -159,7 +188,7 @@ impl Evidence {
                 _ => return None,
             };
             if let Some(p) = path {
-                if !diffs.is_empty() && diffs != [p] {
+                if !diffs.is_empty() && (diffs.len() != 1 || !same(diffs[0], p)) {
                     return None;
                 }
                 files.push((op, p));
@@ -176,7 +205,9 @@ impl Evidence {
         if files.is_empty()
             || (!locations.is_empty()
                 && (locations.len() != files.len()
-                    || files.iter().any(|(_, p)| !locations.contains(p))))
+                    || files
+                        .iter()
+                        .any(|(_, p)| !locations.iter().any(|q| same(p, q)))))
         {
             return None;
         }
@@ -416,7 +447,7 @@ pub(super) struct Snapshot {
 impl Evidence {
     pub(super) fn inspect(&self, mut host: Host, foreign: bool, opencode: bool) -> Snapshot {
         let reports = self
-            .decode()
+            .decode_at(&host.cwd)
             .filter(|request| {
                 !opencode || request.cwd.is_some() || matches!(request.action, Action::Files(_))
             })

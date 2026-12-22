@@ -2332,3 +2332,23 @@ fn captured(root: &Path, name: &str) -> Vec<Value> {
     .unwrap();
     data[name].as_array().unwrap().clone()
 }
+
+#[test]
+fn live_relative_edit() {
+    let temp = crate::scratch::Scratch::new("relative");
+    let root = dunce::canonicalize(temp.path()).unwrap();
+    let mut a = captured(&root, "relative");
+    for same in [true, false] {
+        let mut d = permission_driver(&root, Some(crate::conversation_policy::Policy::AcceptEdits));
+        if !same {
+            a[1]["update"]["rawInput"]["filePath"] = json!("src/b.txt");
+        }
+        for p in &a[..2] {
+            update(&mut d, &p["update"].to_string());
+        }
+        assert_eq!(
+            decide_request(&mut d, &a[2]).writes.len(),
+            usize::from(same)
+        );
+    }
+}
