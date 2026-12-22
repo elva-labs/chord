@@ -3277,6 +3277,7 @@ fn merge_mirrored(
                     .get("starter")
                     .is_some_and(|entry| !entry.value.is_null())
                     || body.fields.contains_key("moved")
+                    || body.fields.contains_key("detached")
             }
             _ => true,
         }

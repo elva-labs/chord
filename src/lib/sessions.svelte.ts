@@ -1811,6 +1811,13 @@ export function onStartedHistory(check: typeof startedHistory) {
   startedHistory = check;
 }
 
+/** Opening a child's earlier conversation as its own row keeps the
+    token for its notes and media. Only the history link remains. */
+export function detachedFromStarter(session: Session): boolean {
+  const id = session.id ?? session.resumedFrom;
+  return id !== null && starterOf(session.key) === null && startedHistory(session.project, id);
+}
+
 /** List recent project transcripts except those of a session another
     started, including earlier conversations it went on from and starts
     whose end went unrecorded at a restart. */

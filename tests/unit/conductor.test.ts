@@ -594,6 +594,28 @@ it("keeps a child's starter when the starter goes on from notes or resumes with 
   expect(desktopStarters()).toEqual({ child: token });
 });
 
+it("detaches a manually reopened earlier conversation without losing its session data", async () => {
+  const { heldRowOf } = await import("$lib/sessionsHeld.svelte");
+  const { goOnAtFigure, resetGoingOn } = await import("$lib/goingOn.svelte");
+  resetGoingOn();
+  onTestFinished(() => {
+    resetGoingOn();
+    localStorage.removeItem("chord.wentOn");
+    localStorage.removeItem("chord.tookOver");
+  });
+  const child = live(A, "pty-child", "first");
+  const token = child.token;
+  goOnAtFigure(child, "first", { context: 200_000, idle: 0, goesOn: true, briefing: null });
+  started(child.key, "pty-fresh", "fresh");
+  conductor.started.lead = [
+    { id: "fresh", project: A, worktree: null, agent: "claude-code", name: null, left: "done" },
+  ];
+  expect(heldRowOf(child).starter).toBe("lead");
+  close(child.key);
+  const reopened = create(A, "first", "claude-code");
+  expect(heldRowOf(reopened)).toMatchObject({ token, starter: null, detached: true });
+});
+
 it("folds a host's started history by lineage and token without taking control of its sessions", async () => {
   const { emptySessionStore } = await import("$lib/sessionStore");
   const { takeStoredContinuations } = await import("$lib/goingOn.svelte");

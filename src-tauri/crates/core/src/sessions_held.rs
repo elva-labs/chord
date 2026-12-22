@@ -86,6 +86,9 @@ pub struct HeldRow {
     /// started.
     #[serde(default)]
     pub starter: Option<String>,
+    /// An earlier conversation opened as a main row with the child's token.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub detached: bool,
     /// The id of its run, while one is up: the pty's, or the integrated
     /// session's.
     #[serde(default)]
@@ -218,6 +221,7 @@ pub fn headless(
                 running: (!run.terminal).then_some(run.working),
                 cwd: run.cwd,
                 starter: None,
+                detached: false,
                 run: Some(run.id),
                 model: run.model,
                 mode: run.mode,
@@ -262,6 +266,7 @@ pub fn headless(
                 running: Some(false),
                 cwd: conversation.cwd.clone(),
                 starter: None,
+                detached: false,
                 run: None,
                 model: None,
                 mode: None,
@@ -569,6 +574,7 @@ mod tests {
             running: Some(false),
             cwd: None,
             starter: None,
+            detached: false,
             run: None,
             model: None,
             mode: None,

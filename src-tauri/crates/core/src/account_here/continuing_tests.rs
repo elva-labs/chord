@@ -669,6 +669,7 @@ impl Two {
                     running: false,
                     work: Some(work_id.clone()),
                     starter: None,
+                    detached: false,
                 }],
                 &[],
                 &[WorkHere {
@@ -1037,6 +1038,7 @@ fn a_session_with_no_conversation_in_the_account_cannot_continue() {
                 running: false,
                 work: Some(two.a.work_id(&a_repo.to_string_lossy()).unwrap()),
                 starter: None,
+                detached: false,
             }],
             &[],
             &[],

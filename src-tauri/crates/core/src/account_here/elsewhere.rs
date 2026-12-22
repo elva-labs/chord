@@ -85,6 +85,9 @@ pub struct SessionRow {
     /// started.
     #[serde(default)]
     pub starter: Option<String>,
+    /// An earlier conversation opened as a main row with the child's token.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub detached: bool,
 }
 
 impl From<&crate::sessions_held::HeldRow> for SessionRow {
@@ -102,6 +105,7 @@ impl From<&crate::sessions_held::HeldRow> for SessionRow {
             running: row.running.unwrap_or(false),
             cwd: row.cwd.clone(),
             starter: row.starter.clone(),
+            detached: row.detached,
         }
     }
 }
@@ -697,6 +701,7 @@ fn gather(
             running: row.running,
             work,
             starter: row.starter.clone(),
+            detached: row.detached,
         });
         if let Some(listed) = store
             .as_ref()

@@ -38,6 +38,7 @@ fn session(project: &str, work: &str, running: bool) -> SessionHere {
         running,
         work: Some(work.into()),
         starter: None,
+        detached: false,
     }
 }
 
@@ -1347,4 +1348,39 @@ fn an_unreadable_batch_does_not_starve_later_records() {
             .count(),
         1
     );
+}
+
+#[test]
+fn manually_reopening_an_earlier_conversation_clears_and_blocks_the_starter() {
+    let world = World::new();
+    let (a, b, project, _) = written(&world);
+    let mut row = session(&project, "", false);
+    row.starter = Some(STARTED.into());
+    a.engine
+        .sessions_here(&[row.clone()], &[], &[], T0 + 7000)
+        .unwrap();
+    a.engine.flush(T0 + 10000, false).unwrap();
+    b.engine.pull(T0 + 11000).unwrap();
+    assert!(listed(&b).is_empty());
+    logged(&a, TOKEN);
+    let mut earlier = serde_json::to_value(&row).unwrap();
+    earlier["conversation"] = json!("earlier");
+    earlier["starter"] = json!(null);
+    earlier["detached"] = json!(true);
+    a.engine
+        .sessions_here(
+            &[serde_json::from_value(earlier).unwrap()],
+            &[],
+            &[],
+            T0 + 12000,
+        )
+        .unwrap();
+    let a = a.restarted(&world);
+    a.engine.repair_starters(T0 + 13000).unwrap();
+    a.engine
+        .sessions_here(&[row], &[], &[], T0 + 14000)
+        .unwrap();
+    a.engine.flush(T0 + 17000, false).unwrap();
+    b.engine.pull(T0 + 18000).unwrap();
+    assert_eq!(listed(&b), [TOKEN]);
 }

@@ -106,6 +106,9 @@ pub struct SessionHere {
     /// The token of the session that started it, for one another session
     /// started.
     pub starter: Option<String>,
+    /// An earlier conversation opened as a main row with the child's token.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub detached: bool,
 }
 
 /// One checkout of this machine and how its work stands.
@@ -529,13 +532,15 @@ impl Engine {
             fields.insert("last_turn".into(), opt_u64(session.last_turn));
             fields.insert("home".into(), home.clone());
             fields.insert("work".into(), opt_str(&session.work));
-            // Losing the window's link does not detach a child. Only a
-            // claim clears the field, and a moved session stays detached.
-            let moved = locked
-                .state
-                .mirror(kinds::SESSION.kind, &id)
-                .is_some_and(|m| m.body.fields.contains_key("moved"));
-            if let Some(starter) = session.starter.as_ref().filter(|_| !moved) {
+            // A missing window link alone cannot detach a child. A
+            // manual reopen or a claim keeps it detached across restarts.
+            let held = locked.state.mirror(kinds::SESSION.kind, &id);
+            let detached = held.is_some_and(|m| m.body.fields.contains_key("detached"));
+            let moved = held.is_some_and(|m| m.body.fields.contains_key("moved"));
+            if session.detached || detached {
+                fields.insert("detached".into(), Value::Bool(true));
+                fields.insert("starter".into(), Value::Null);
+            } else if let Some(starter) = session.starter.as_ref().filter(|_| !moved) {
                 fields.insert("starter".into(), Value::String(starter.clone()));
             }
             let state_now = if session.running { "running" } else { "idle" };
@@ -656,6 +661,8 @@ impl Engine {
                     .get("starter")
                     .is_none_or(|entry| entry.value.is_null())
                 && !mirror.body.unread.contains_key("starter")
+                && !mirror.body.fields.contains_key("detached")
+                && !mirror.body.unread.contains_key("detached")
                 && !mirror.body.fields.contains_key("moved")
                 && !mirror.body.unread.contains_key("moved")
                 && match mirror.rest.get("starterChecked") {
@@ -968,7 +975,9 @@ fn session_of(item: &Fields, id: &str, ids: &Ids) -> Option<(Elsewhere, Option<S
         started: read.started,
         last_turn: read.last_turn,
         home: read.home,
-        starter: read.starter,
+        starter: read
+            .starter
+            .filter(|_| item.get("detached") != Some(&Value::Bool(true))),
         running: read.running,
         state_at: read.state_at,
         work: None,
