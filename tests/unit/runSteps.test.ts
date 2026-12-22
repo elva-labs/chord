@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RunGateState, RunState } from "$lib/core";
-import { allowedRound, approvals, forYou, inAllowedRound, memberWords, ordinal, roundLine, roundOf, rowStep, saying, stepOf, type Working } from "$lib/runSteps";
+import { shortLinks, allowedRound, approvals, forYou, inAllowedRound, memberWords, ordinal, roundLine, roundOf, rowStep, saying, stepOf, type Working } from "$lib/runSteps";
 import reasons from "../../src-tauri/crates/core/fixtures/gate-reasons.json";
 
 const gate = (id: number, who: string, when: "plan" | "change", over: Partial<RunGateState> = {}): RunGateState => ({
@@ -283,4 +283,10 @@ describe("a round the user allowed", () => {
     });
     expect(saying(waits, "changeGates", at())).toEqual({ who: "Reviewer", what: "asked for changes 4 times" });
   });
+});
+
+it("shortens links only for the closed strip", () => {
+  expect(shortLinks("See https://github.com/a/chord/issues/42?x=1 and https://github.com/a/chord/pull/991."))
+    .toBe("See chord #42 and chord #991.");
+  expect(shortLinks("See https://example.org/a/long/path/to/a/report?x=1")).toBe("See example.org/a/…");
 });

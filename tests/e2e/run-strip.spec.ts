@@ -195,6 +195,7 @@ test("a lead's hand-over makes the run done before its work is merged, with its 
   await expect(page.getByTestId("gate-line-why")).toHaveText("Done · handed over");
   await expect(page.getByTestId("gate-line-why")).toHaveAttribute("title", `Done · handed over: ${line}`);
   await expect(row).toHaveText("Done · handed over");
+  await expect(strip).toHaveCSS("height", "32px");
   await expect(page.getByTestId("run-track").getByText("Hand over")).toBeVisible();
 
   await page.getByTestId("gate-line-toggle").click();
@@ -213,26 +214,26 @@ test("a lead's hand-over makes the run done before its work is merged, with its 
   await expect(row).toHaveText("Build · 0 of 1");
 });
 
-test("a narrow column keeps the sentence whole, and Hand over when done", async ({ page }) => {
+test("a narrow column keeps the current step and folds every completed step to a check", async ({ page }) => {
   const own = await lead(page);
-  const why = page.getByTestId("gate-line-why");
-  const whole = () => why.evaluate((node) => node.scrollWidth <= node.clientWidth);
+  const strip = page.getByTestId("gate-line");
+  const track = page.getByTestId("run-track");
   const gates = [{ ...plan, standing: "approved" }, { ...change, atLimit: true, asks: 3 }];
-
-  for (const width of [1280, 900]) {
-    await page.setViewportSize({ width, height: 760 });
-    await tell(page, own, { plan: true, changed: true, gates });
-    await expect(why).toHaveText("Reviewer asked for changes 3 times");
-    // The closed strip cuts a line it has no room for, so this short one is
-    // measured once the strip has been laid out at the new width.
-    await expect.poll(whole).toBe(true);
-  }
+  await tell(page, own, { plan: true, changed: true, gates });
+  await expect(page.getByTestId("run-waive")).toBeVisible();
+  await strip.evaluate(node => node.style.width = "520px");
+  await expect(track.locator('[data-state="done"]:visible')).toHaveCount(3);
+  await expect(track.getByText("Build")).toBeHidden();
+  await expect(track.getByText("Hand over")).toBeVisible();
+  await strip.evaluate(node => node.style.width = "340px");
+  await expect(track.locator("[data-state]:visible")).toHaveCount(1);
+  await expect(track.getByText("0 of 1")).toBeVisible();
+  await expect(page.getByTestId("gate-line-toggle")).toHaveAccessibleName(/Plan.*Build.*Hand over/);
 
   await tell(page, own, { plan: true, changed: true, merged: true, gates: [gates[0], { ...change, standing: "approved" }] });
-  await expect(page.getByTestId("gate-line")).toHaveAttribute("data-step", "done");
-  await page.getByTestId("gate-line").evaluate((node) => ((node as HTMLElement).style.maxWidth = "420px"));
-  await expect(page.getByTestId("run-track").getByText("Hand over")).toBeVisible();
-  await expect(page.getByTestId("run-track").getByText("Build")).toBeHidden();
+  await expect(strip).toHaveAttribute("data-step", "done");
+  await expect(track.locator('[data-state="done"]:visible svg')).toHaveCount(5);
+  await expect(strip).toHaveCSS("height", "32px");
 });
 
 test("a lead that is not running leaves the steps without a state", async ({ page }) => {

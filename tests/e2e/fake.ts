@@ -2883,11 +2883,13 @@ export async function installFakeCore(
             __runReads?: Record<string, number>;
             __runStateFails?: string;
             __runStateTakes?: number;
+            __runReply?: Promise<void>;
           };
           (w.__runReads ??= {})[token] = (w.__runReads[token] ?? 0) + 1;
           if (w.__runStateFails !== undefined) throw new Error(w.__runStateFails);
           const run = w.__runs?.[token] as { run?: { team?: { name: string; members?: unknown } } } | undefined;
           if (run === undefined) return null;
+          if (w.__runReply) await w.__runReply;
           // A read takes `__runStateTakes` milliseconds, and answers what
           // the run was when it began, as a long read of a large run does.
           if (w.__runStateTakes !== undefined) {
@@ -2922,7 +2924,9 @@ export async function installFakeCore(
             __runs?: Record<string, unknown>;
             __waivers?: { token: string; gate: number; reason: string }[];
             __waiveTakes?: number;
+            __runReply?: Promise<void>;
           };
+          if (w.__runReply) await w.__runReply;
           if (w.__waiveTakes !== undefined) await new Promise((done) => setTimeout(done, w.__waiveTakes));
           if (w.__runs?.[token] === undefined) throw new Error("That session is in no run.");
           if (reason.trim() === "") throw new Error("A waiver says why.");
@@ -2966,7 +2970,9 @@ export async function installFakeCore(
             __allowed?: { token: string; gate: number }[];
             __allowRoundFails?: string;
             __allowRoundTakes?: number;
+            __runReply?: Promise<void>;
           };
+          if (w.__runReply) await w.__runReply;
           if (w.__allowRoundTakes !== undefined) await new Promise((done) => setTimeout(done, w.__allowRoundTakes));
           if (w.__runs?.[token] === undefined) throw new Error("That session is in no run.");
           if (w.__allowRoundFails !== undefined) throw new Error(w.__allowRoundFails);

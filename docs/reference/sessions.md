@@ -2870,7 +2870,8 @@ the budget both as they were, Set changes nothing and closes the form as
 Cancel does. With another objective written, the form sets a new goal.
 
 Set, the goal is one line above the composer. A conversation that leads
-a team's run shows the run strip and the goal in one box, the run on top
+a team's run shows the [run strip](../teams.md#in-the-window) and the goal
+in one box, the run on top
 and the goal as its second line, each opening on its own; the box takes
 the accent while the run waits on the user, a softer accent while the
 goal's form is open, and the warm colour where the goal stopped short. Closed, the goal's line

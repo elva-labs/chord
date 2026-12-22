@@ -158,6 +158,7 @@ test("a lead read to be in no run says nothing is held, and that its run ended o
   await expect(page.locator("[data-testid='agent-chip']:visible")).toHaveText("Ship with checks");
   const ended = page.getByTestId("gate-line-ended");
   const why = page.getByTestId("gate-line-ended-why");
+  await oneRow(page.getByTestId("team-track"));
   // A new lead nothing was said to has no run to speak of yet.
   await expect(ended).toHaveCount(0);
 
@@ -191,14 +192,14 @@ test("a lead read to be in no run says nothing is held, and that its run ended o
     "The run of Ship with checks has ended, so nothing is held. It holds again from this session's next start.",
   );
   await expect(page.getByTestId("gate-line")).toHaveCount(0);
-  // A narrow pane shows the words whole, beside the name on its line.
-  await page.setViewportSize({ width: 760, height: 900 });
-  await expect.poll(() => why.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-  const name = (await ended.locator("b").boundingBox())!;
-  const words = (await why.boundingBox())!;
-  expect(words.height).toBeGreaterThan(name.height * 1.5);
-  expect(words.x).toBeGreaterThan(name.x + name.width);
-  expect(Math.abs(words.y - name.y)).toBeLessThan(4);
+  await oneRow(ended);
+  const toggle = ended.getByRole("button");
+  const full = await why.innerText();
+  await expect(toggle).toHaveAttribute("title", full);
+  await expect(toggle).toHaveAccessibleName(/has ended.*next start/);
+  await toggle.press("Enter");
+  await expect(ended.getByTestId("ended-detail")).toHaveText(full);
+  await toggle.press("Enter");
   const box = await ended.boundingBox();
   const composer = await page.getByTestId("composer-input").boundingBox();
   expect(box!.y + box!.height).toBeLessThanOrEqual(composer!.y);
@@ -239,6 +240,7 @@ test("a run the core cannot read says so in a box that opens to why, and one rea
   await expect(page.getByTestId("gate-line-unread-why")).toHaveText("The team's run can't be read");
   await expect(page.getByTestId("gate-line")).toHaveCount(0);
   await expect(page.getByTestId("gate-line-ended")).toHaveCount(0);
+  await oneRow(unread);
   const box = await unread.boundingBox();
   const composer = await page.getByTestId("composer-input").boundingBox();
   expect(box!.y + box!.height).toBeLessThanOrEqual(composer!.y);
@@ -734,6 +736,7 @@ test("offers to end the run from a member when its lead has no row", async ({ pa
   const own = await open(page, "gone-lead-token");
   const end = page.getByTestId("gate-line-end");
   await expect(end).toBeVisible();
+  await oneRow(page.getByTestId("gate-line"));
   // The fake keeps the run under the member's token, so ending it by the
   // lead's token is what the test reads.
   await end.click();
@@ -973,4 +976,114 @@ test("a double click on Another round allows one round, and says nothing was ref
   const allowed = await page.evaluate(() => (window as unknown as { __allowed?: unknown[] }).__allowed);
   expect(allowed).toEqual([{ token: own, gate: 2 }]);
   await expect(page.getByTestId("gate-round-problem")).toHaveCount(0);
+});
+
+const reason = "The work on https://github.com/elva-labs/chord/pull/991 changed after the approval";
+
+async function holdReply(page: Page) {
+  const reply = await page.evaluateHandle(() => {
+    const w = window as unknown as { __runReply: Promise<void> };
+    let finish!: () => void;
+    w.__runReply = new Promise<void>(resolve => finish = resolve);
+    return finish;
+  });
+  return () => reply.evaluate(finish => finish());
+}
+
+async function oneRow(strip: Locator) {
+  await expect(strip).toBeVisible();
+  const failures = await strip.evaluate(el => {
+    const failures: number[] = [];
+    for (const width of [740, 621, 620, 520, 501, 500, 431, 430, 340, 320]) {
+      el.style.width = width + "px";
+      const box = el.getBoundingClientRect();
+      // The waiver form floats above the bar while the core answers.
+      const bar = el.firstElementChild!;
+      const overflow = Array.from(bar.querySelectorAll("button, [data-state]")).some(child => {
+        const rect = child.getBoundingClientRect();
+        if (!rect.width) return false;
+        return rect.left < box.left || rect.right > box.right || rect.top < box.top ||
+          rect.bottom > box.bottom || child.scrollWidth > child.clientWidth;
+      });
+      if (box.width !== width || box.height !== 32 || bar.scrollWidth > width || bar.scrollHeight > 32 || overflow)
+        failures.push(width);
+    }
+    return failures;
+  });
+  expect(failures).toEqual([]);
+}
+
+test("one row keeps the full gate reason for hover, speech and the opened steps", async ({ page }) => {
+  const own = await open(page);
+  await tellGate(page, own, { reason }, false);
+  const why = page.getByTestId("gate-line-why");
+  await expect(why).toHaveAttribute("title", reason);
+  await oneRow(page.getByTestId("gate-line"));
+  await expect(why).toHaveText("The work on chord #991 changed after the approval");
+  const toggle = page.getByTestId("gate-line-toggle");
+  await expect(toggle).toHaveAccessibleName(/https:\/\/github.com\/elva-labs\/chord\/pull\/991/);
+  await toggle.click();
+  const detail = page.getByTestId("gate-rows").getByText(reason);
+  await expect(detail).toBeVisible();
+  expect(await detail.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)).toBe(true);
+});
+
+test("one row leaves room for both answers with large type and tracked capitals", async ({ page }) => {
+  const own = await open(page);
+  const strip = page.getByTestId("gate-line");
+  await oneRow(strip);
+  await strip.evaluate(el => {
+    el.style.setProperty("--conv-meta", "18px");
+    el.style.setProperty("--label-case", "uppercase");
+    el.style.setProperty("--label-track-fine", "0.12em");
+  });
+  await tellGate(page, own, AT_LIMIT);
+  const waive = page.getByTestId("run-waive");
+  await expect(waive).toBeVisible();
+  await oneRow(strip);
+  const releaseWaiver = await holdReply(page);
+  await waive.click();
+  await page.getByTestId("gate-waive-why").fill("Docs only");
+  await page.getByTestId("gate-waive-confirm").click();
+  await expect(waive).toHaveText("Waiving…");
+  await oneRow(strip);
+  await releaseWaiver();
+  await expect(waive).toHaveCount(0);
+  await expect(page.getByTestId("run-rereading")).toHaveCount(0);
+
+  await tellGate(page, own, AT_LIMIT);
+  const another = page.getByTestId("run-another-round");
+  await expect(another).toBeVisible();
+  const releaseRound = await holdReply(page);
+  await another.click();
+  await expect(another).toHaveText("Allowing…");
+  await oneRow(strip);
+  await releaseRound();
+  await expect(another).toHaveCount(0);
+});
+
+test("one row reserves the ring through short and long reads", async ({ page }) => {
+  const own = await open(page);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.addStyleTag({ content: '[data-testid="run-rereading"] { animation-play-state: paused !important }' });
+  const strip = page.getByTestId("gate-line");
+  await strip.evaluate(el => el.style.width = "340px");
+  const ring = page.getByTestId("run-rereading");
+  const geometry = () => Promise.all([strip, page.getByTestId("gate-line-why")].map(el => el.boundingBox()));
+  const before = await geometry();
+  expect(before[0]?.height).toBe(32);
+  for (const long of [false, true]) {
+    const release = await holdReply(page);
+    await tellGate(page, own, {}, false);
+    await expect(ring).toHaveCSS("opacity", "0");
+    expect(await geometry()).toEqual(before);
+    await ring.evaluate((el, time) => { el.getAnimations()[0].currentTime = time; }, long ? 1100 : 700);
+    await expect(ring).toHaveCSS("opacity", long ? "1" : "0");
+    await expect(ring).toHaveAccessibleName("Reading the run…");
+    await expect(ring).toHaveCSS("transform", "none");
+    expect(await geometry()).toEqual(before);
+    await release();
+    await expect(ring).toHaveCount(0);
+    expect(await geometry()).toEqual(before);
+  }
 });
