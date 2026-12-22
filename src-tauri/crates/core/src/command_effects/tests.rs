@@ -3367,3 +3367,15 @@ fn multi_source_transfers_and_package_runners() {
         ],
     );
 }
+
+#[test]
+fn redirects_require_a_complete_descriptor() {
+    let (_d, h) = fixture();
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Ask,
+        &["cat file >&2x", "echo hi >&1/../../out/redir"],
+    );
+    cases(&h, Mode::Plan, Allow, &["cat file 2>&1"]);
+}

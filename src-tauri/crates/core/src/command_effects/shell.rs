@@ -464,8 +464,20 @@ impl Scan<'_> {
                     }
                     if iter.peek() == Some(&'&') {
                         iter.next();
-                        if !matches!(iter.next(), Some('0' | '1' | '2')) {
-                            self.opaque("dynamic descriptor")
+                        let descriptor: String = iter
+                            .clone()
+                            .take_while(|c| !c.is_whitespace() && !"|;&<>".contains(*c))
+                            .collect();
+                        if descriptor == "-"
+                            || !descriptor.is_empty()
+                                && descriptor.bytes().all(|b| b.is_ascii_digit())
+                        {
+                            for _ in descriptor.chars() {
+                                iter.next();
+                            }
+                        } else {
+                            self.opaque("ambiguous descriptor or file redirect");
+                            redirect = Some(if c == '>' { Write } else { Read });
                         }
                         continue;
                     }
