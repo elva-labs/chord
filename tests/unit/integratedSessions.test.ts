@@ -3583,6 +3583,14 @@ describe("conversations taken up after their machine restarted", () => {
     expect(link.owed).toEqual([]);
   });
 
+  it("keeps a vanished run id out of a refused start's error", async () => {
+    const seam = (window as unknown as { __CHORD_CORE__: { integratedStart: () => Promise<never> } }).__CHORD_CORE__;
+    seam.integratedStart = async () => { throw "session already running: int-777"; };
+    const { session } = await started();
+    expect(session.status).toBe("failed");
+    expect(session.error).not.toMatch(/session already running:|int-777/);
+  });
+
   it("attaches to the live run named by a refused start", async () => {
     const { session, key, handle } = await started();
     fake.end(handle, true);

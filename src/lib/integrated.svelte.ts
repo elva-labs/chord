@@ -137,6 +137,7 @@ import {
   carriedFor,
   failed,
   followsAgain,
+  followTerminal,
   keepRanOn,
   keepToken,
   renewToken,
@@ -181,7 +182,7 @@ import {
 import { orchestratorPrompt, startsOnly } from "$lib/workflowInstructions";
 import { workflowNamed } from "$lib/workflows.svelte";
 import { trustPlace, type TrustPlace } from "$lib/trust";
-import { launchWithTrust } from "$lib/delegatedStart";
+import { launchWithTrust, LiveRun } from "$lib/delegatedStart";
 import type { AgentSetting, AgentValues, HarnessId } from "$lib/core";
 import { onAgentsSwitched, switches } from "$lib/switches.svelte";
 import { figureChanged, heardRanWith, type RanWith } from "$lib/compactAt.svelte";
@@ -1366,14 +1367,14 @@ const STARTED_ELSEWHERE = "being started again on another device";
 
 async function startFailed(key: string, link: Link, error: unknown) {
   link.busy = false;
-  // A window can win the start without sending a started event. Its
-  // core names the run in its own namespace.
-  const live = /^session already running: (int-\d+)$/.exec(message(error));
+  // A window can win the start without sending a started event.
   const row = byKey(key);
-  if (live && row) {
-    const host = hostOf(row.project);
-    const handle = host === null ? live[1] : `${host}#${live[1]}`;
-    if (await reattach(key, handle, true, { following: true }) === "up") {
+  if (error instanceof LiveRun && row) {
+    if (error.terminal) {
+      followTerminal(row, error.handle);
+      return;
+    }
+    if (await reattach(key, error.handle, true, { following: true }) === "up") {
       sendWaiting(row, link);
       return;
     }

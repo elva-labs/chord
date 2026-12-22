@@ -486,6 +486,11 @@ export async function installFakeCore(
         localStorage.setItem("fake.remotePtys", JSON.stringify([...kept, id]));
       };
       const heldRows = () => (window as unknown as { __heldRows?: SessionHereRow[] }).__heldRows;
+      const guardTerminal = (token?: string) => {
+        if (!token) return;
+        const held = heldRows()?.find(row => row.terminal && row.token === token);
+        if (held?.run) throw new Error("session already running: " + held.run.split("#").at(-1));
+      };
       const remoteCalls = () =>
         ((window as unknown as { __remoteCalls?: string[] }).__remoteCalls ??= []);
       const relayOfOpen = () => {
@@ -1837,6 +1842,7 @@ export async function installFakeCore(
             __startGate?: Promise<void>;
             __resumingElsewhere?: string[];
           };
+          guardTerminal(options.token);
           if (w.__startHeld) return new Promise<never>(() => {});
           if (w.__startGate !== undefined) await w.__startGate;
           if (options.token !== undefined && w.__resumingElsewhere?.includes(options.token))
@@ -2048,6 +2054,7 @@ export async function installFakeCore(
           spawnOptions: { delegated?: boolean; cwd?: string; agent?: string; project?: string; session?: string; token?: string; bringBack?: boolean },
           onOutput: (bytes: Uint8Array) => void,
         ) => {
+          guardTerminal(spawnOptions.token);
           const folder = spawnOptions.cwd ?? spawnOptions.project;
           if (spawnOptions.delegated && folder && integrated().untrusted.has(folder))
             throw new Error(`untrusted: ${folder} has not been trusted yet`);

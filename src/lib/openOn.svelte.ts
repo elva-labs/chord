@@ -5,13 +5,14 @@
  * Only the host knows which conversation and run belong to the token.
  * The same host guards a resume against a simultaneous start.
  */
+import { tick } from "svelte";
 import { continuing } from "$lib/continuing.svelte";
 import { core, type ElsewhereSession, type RelayMachine, type RelayStanding, type SessionHereRow } from "$lib/core";
 import { closeElsewhereIfMoved, elsewhere, showElsewhere } from "$lib/elsewhere.svelte";
 import { dropKept, followHeldRun, handleOf } from "$lib/integrated.svelte";
 import { apart, atStart, lastSeenLine, readRelay, relay } from "$lib/relay.svelte";
 import { hostOf } from "$lib/remotePath";
-import { byKey, close, reopened, sessions, takeUpTerminal, takingUpPty, type Session } from "$lib/sessions.svelte";
+import { byKey, close, followTerminal, reopened, sessions, type Session } from "$lib/sessions.svelte";
 import { waitForHeldRun } from "$lib/sessionsHeld.svelte";
 import { goTo, isOpen, openProject, workspace } from "$lib/workspace.svelte";
 
@@ -115,7 +116,15 @@ export function actionFor(one: ElsewhereSession): "wait" | "open" | "card" {
 /** The terminal view supplies the grid and attaches to the pty while the
     opening line stays in front. A missing pty must not wake a new run. */
 async function terminalReady(row: Session, run: string): Promise<boolean> {
-  if (row.status === "dormant") takeUpTerminal(row.key, run);
+  if (row.status !== "running" && row.status !== "starting") {
+    if (row.status !== "dormant") {
+      // Unmount the view of a terminal that ended before attaching again.
+      row.status = "dormant";
+      await tick();
+      if (byKey(row.key) !== row) return false;
+    }
+    followTerminal(row, run);
+  }
   if (row.status === "starting") {
     await new Promise<void>((resolve) => {
       const stop = $effect.root(() => {
@@ -135,8 +144,7 @@ async function terminalReady(row: Session, run: string): Promise<boolean> {
 async function followHeld(path: string, held: SessionHereRow, run: string): Promise<Session> {
   const terminal = held.terminal;
   const existing = sessions.all.find((row) =>
-    row.project === path && row.token === held.token && row.kind === (terminal ? "terminal" : "integrated") &&
-    (!terminal || (row.ptyId ?? takingUpPty(row.key)) === run),
+    row.project === path && row.token === held.token && (terminal || row.kind === "integrated"),
   );
   const row = existing ?? reopened(
     path, held.conversation, held.harness, held.cwd, held.model, held.harnessAccount,
@@ -148,7 +156,6 @@ async function followHeld(path: string, held: SessionHereRow, run: string): Prom
     row.unread = held.unread;
   }
   if (terminal) {
-    if (!existing || row.ptyId !== run) row.following = true;
     if (!await terminalReady(row, run)) {
       if (!existing && row.ptyId === null) close(row.key, true);
       throw new Error("the terminal could not be opened");

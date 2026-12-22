@@ -328,6 +328,33 @@ test("a missing terminal falls back to the card and retry attaches to the origin
   expect(await remoteCalls(page)).not.toContain("sessions_held_resume t-relay");
 });
 
+test("Close here leaves a live terminal available in Earlier even with an integrated default", async ({ page }) => {
+  const row = await setup(page, studio("online", true));
+  const run = STUDIO + "#pty-7";
+  await page.evaluate((run) => {
+    const held = (window as unknown as StudioWindow).__heldRows![0];
+    held.terminal = true;
+    held.run = run;
+    localStorage.setItem("fake.remotePtys", JSON.stringify([run]));
+    localStorage.setItem("fake.past", JSON.stringify({
+      [held.project]: [{ id: held.conversation, title: held.title, modified: Date.now(), size: 900 }],
+    }));
+  }, run);
+  await row.click();
+  const screen = page.getByTestId("terminal").locator(".xterm-rows");
+  await expect(screen).toContainText(run);
+  await page.getByTestId("session-row").click({ button: "right" });
+  await page.getByTestId("session-menu-close-here").click();
+  await expect(screen).toHaveCount(0);
+  await page.getByTestId("earlier-fold").click();
+  await page.getByTestId("resume-row").or(page.getByTestId("past-session")).first().click();
+  await expect(screen).toContainText(run);
+  await expect(page.getByTestId("session-row")).toHaveCount(1);
+  await page.getByTestId("session-row").click({ button: "right" });
+  await expect(page.getByTestId("session-menu-close-here")).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as StudioWindow).__integrated.calls.some(c => c.method === "start"))).toBe(false);
+});
+
 async function studioTurn(page: Page, permission = false) {
   const row = await setup(page, studio("online", true));
   const run = await page.evaluate(({ host, permission }) => {

@@ -95,11 +95,17 @@ first, at the top of the pane; see
 while a shell that goes with it has something running, naming what runs.
 
 Stopping a terminal ends its process and clears the id. Close here
-disconnects this window from its output. The terminal view itself sends
-no signal on teardown. On shutdown the pty master closes
-with the process and the harness sees SIGHUP. Picking a session that belongs
-to another project brings that project forward. A session that hangs under
-the session that started it, in another project, is drawn there: picking it
+disconnects this window from its output. Picking that session from
+Earlier opens the same terminal, even when new sessions use the
+conversation view. Resuming just after Stop gives the old process up
+to two seconds to exit before Chord tries again.
+
+The terminal view itself sends no signal on teardown. On shutdown the
+pty master closes with the process and the harness sees SIGHUP.
+
+Picking a session in another project brings that project forward. A
+session that hangs under the session that started it, in another project,
+is drawn there. Picking it
 uses the starter's project, and while it is on screen the starter's project
 is the one on screen, for the pane and the [palette](../focus-model.md#the-palettes)
 alike. The project it runs in stays where it was in the list, and the

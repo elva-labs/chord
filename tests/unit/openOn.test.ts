@@ -48,6 +48,8 @@ vi.mock("$lib/core", async (actual) => ({
       if (fake.resumeError) throw new Error(fake.resumeError);
       return fake.agent.start({ project, agent: "claude-code", token, session: "conv-relay" }, STUDIO);
     },
+    ptyReattach: async (id: string) => { fake.calls.push("attached " + id); return null; },
+    resize: async () => {},
     integratedStop: async (id: string) => fake.agent.stop(id),
     runEnd: async () => { fake.calls.push("end run"); },
     integratedSnapshot: async (id: string) => {
@@ -71,7 +73,7 @@ import { closeElsewhere, elsewhere, elsewhereFor, showElsewhere } from "$lib/els
 import { continuing } from "$lib/continuing.svelte";
 import { actionFor, openOn, openOnFor, openOnMachine, openOnOf, resetOpenOn } from "$lib/openOn.svelte";
 import { relay, resetRelay } from "$lib/relay.svelte";
-import { close, closeProject, reopened, reset as resetSessions, sessions } from "$lib/sessions.svelte";
+import { close, closeProject, launch, takingUpPty, reopened, reset as resetSessions, sessions } from "$lib/sessions.svelte";
 import { reset as resetWorkflows } from "$lib/workflows.svelte";
 import { openProject, reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
 
@@ -385,6 +387,20 @@ describe("opening a session on its machine", () => {
     expect(row?.id).toBe("conv-relay");
     expect(handleOf(before.key)).toBe(run);
     expect(sessions.all).toHaveLength(1);
+  });
+
+  it.each(["dormant", "exited", "failed"] as const)("takes up a held terminal on its %s row by project and token", async (status) => {
+    const run = STUDIO + "#pty-8";
+    const row = reopened(THERE, "conv-relay", "claude-code", null, null, null, "terminal", null, true, "t-relay");
+    row.status = status;
+    fake.rows = [held({ terminal: true, run })];
+    const opening = openOnMachine(one());
+    await vi.waitFor(() => expect(sessions.all.some(s => takingUpPty(s.key) === run)).toBe(true));
+    const pending = sessions.all.find(s => takingUpPty(s.key) === run)!;
+    await launch(pending.key, 80, 24, () => {});
+    expect((await opening)?.key).toBe(row.key);
+    expect(sessions.all).toHaveLength(1);
+    expect(row.ptyId).toBe(run);
   });
 
   it("never resumes a stopped terminal as an integrated conversation", async () => {

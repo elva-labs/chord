@@ -73,6 +73,7 @@ const spawned: SpawnOptions[] = [];
 /** The ptys on other machines taken up again, and the ones a machine no
     longer runs. */
 const takenUp = vi.hoisted(() => ({
+  conflict: null as string | null,
   ids: [] as string[],
   killed: [] as string[],
   detached: [] as string[],
@@ -81,12 +82,14 @@ const takenUp = vi.hoisted(() => ({
   ended: new Map<string, { code: number | null; clean: boolean }>(),
 }));
 
-vi.mock("$lib/core", () => ({
+vi.mock("$lib/core", async (actual) => ({
+  ...(await actual<typeof import("$lib/core")>()),
   core: () => withLoginCore({
     sessionStoreGet: installed.read,
     sessionStoreUpdate: installed.write,
     spawn: async (options: SpawnOptions) => {
       spawned.push(options);
+      if (takenUp.conflict) throw new Error("session already running: " + takenUp.conflict);
       return { ptyId: `pty-${spawned.length + 10}`, sessionId: options.session ?? null };
     },
     ptyDetach: async (id: string) => { takenUp.detached.push(id); },
@@ -138,6 +141,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  takenUp.conflict = null;
   stop();
   resetSwitches();
 });
@@ -396,6 +400,7 @@ describe("terminals on another machine", () => {
 
   beforeEach(() => {
     takenUp.ids.length = 0;
+    takenUp.detached.length = 0;
     takenUp.gone.clear();
     takenUp.away.clear();
     takenUp.ended.clear();
@@ -403,9 +408,60 @@ describe("terminals on another machine", () => {
     workspace.open.push(repo(R));
   });
 
+  it("waits for the stopped terminal to exit before resuming the same token", async () => {
+    const row = create(R, "conv-7", "claude-code", null, null, null, null, undefined, "terminal");
+    started(row.key, PTY, "conv-7");
+    close(row.key);
+    takenUp.conflict = "pty-7";
+    const next = create(R, "conv-7", "claude-code", null, null, null, null, undefined, "terminal");
+    expect(next.token).toBe(row.token);
+    const resumed = launch(next.key, 80, 24, () => {});
+    await vi.waitFor(() => expect(spawned.some(s => s.token === row.token)).toBe(true));
+    takenUp.conflict = null;
+    ended({ id: PTY, code: null, clean: false });
+    expect(await resumed).toBe(true);
+    expect(next.ptyId).not.toBe(PTY);
+    expect(takenUp.ids).toEqual([]);
+  });
+
+  it("reports a terminal still stopping without attaching to it or showing its id", async () => {
+    vi.useFakeTimers();
+    try {
+      const row = create(R, "conv-7", "claude-code", null, null, null, null, undefined, "terminal");
+      started(row.key, PTY, "conv-7");
+      close(row.key);
+      takenUp.conflict = "pty-7";
+      const next = create(R, "conv-7", "claude-code", null, null, null, null, undefined, "terminal");
+      const resumed = launch(next.key, 80, 24, () => {});
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(await resumed).toBe(false);
+      expect(next.error).toBe("The terminal is still stopping. Try again in a moment.");
+      expect(takenUp.ids).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejoins the named terminal on a resume from Earlier", async () => {
+    takenUp.conflict = "pty-7";
+    const row = create(R, "conv-7", "claude-code", null, null, null, null, undefined, "terminal");
+    expect(await launch(row.key, 80, 24, () => {})).toBe(true);
+    expect(row.ptyId).toBe(PTY);
+    expect(row.following).toBe(true);
+    close(row.key);
+    expect(takenUp.detached).toContain(PTY);
+  });
+
+  it("keeps a run id out of a terminal error when the live run is integrated", async () => {
+    takenUp.conflict = "int-7";
+    const row = create(R, "conv-7", "claude-code", null, null, null, null, undefined, "terminal");
+    expect(await launch(row.key, 80, 24, () => {})).toBe(false);
+    expect(row.error).toContain("conversation");
+    expect(row.error).not.toContain("int-7");
+  });
+
   it("detaches a followed terminal on close even after the app restarts", async () => {
     takenUp.killed.length = 0;
-    takenUp.detached.length = 0;
     localStorage.setItem(KEY, JSON.stringify({
       open: [{ project: R, id: "conv-7", agent: "claude-code", startIn: null, model: null, pty: PTY, following: true, token: "t-7" }],
       active: null,

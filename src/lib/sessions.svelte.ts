@@ -75,7 +75,7 @@ import { keepRun, ranOn, pruneModels, recordedHarness, choseDefault } from "$lib
 import { holdMode, modeOf, terminalEnded } from "$lib/sessionModes";
 import { chosenFor, modelOffered, modelToStart, narrowTo } from "$lib/lastChosen.svelte";
 import { carriedOver } from "$lib/modeFit";
-import { delegated, launchWithTrust } from "$lib/delegatedStart";
+import { delegated, launchWithTrust, LiveRun, stoppedTerminal, stoppingTerminal } from "$lib/delegatedStart";
 import { starterOf } from "$lib/senders.svelte";
 import { forgetPluginStart, pluginStarted, pluginStartOf } from "$lib/pluginStarts.svelte";
 import { logUsage } from "$lib/usageLog";
@@ -3054,6 +3054,15 @@ export function takeUpTerminal(key: string, ptyId: string) {
   session.status = "starting";
 }
 
+/** Earlier can pick a conversation whose live run is a terminal even
+    when the local harness defaults to the conversation view. */
+export function followTerminal(row: Session, ptyId: string) {
+  row.status = "dormant";
+  if (row.kind !== "terminal") swap(row, "terminal", false);
+  row.following = hostOf(row.project) !== null;
+  takeUpTerminal(row.key, ptyId);
+}
+
 /** Shows again each terminal row on `host` that waited for it to be
     reached. */
 export function retakeTerminals(host: string) {
@@ -3114,7 +3123,11 @@ async function tookUp(
   core()
     .resize(ptyId, cols, rows)
     .catch(() => {});
-  if (started(key, ptyId, null)) return true;
+  if (started(key, ptyId, null)) {
+    const row = byKey(key);
+    if (row && following) keepToken(row);
+    return true;
+  }
   if (following) {
     await core().ptyDetach(ptyId).catch(() => {});
     return false;
@@ -3584,13 +3597,22 @@ export async function launch(
     return false;
   } catch (error) {
     if (briefing !== null) briefingBack(key, briefing);
+    if (error instanceof LiveRun) {
+      if (!error.terminal) {
+        failed(key, error.message);
+        return false;
+      }
+      if (byKey(key) !== session) return false;
+      session.following = hostOf(session.project) !== null;
+      return (await tookUp(key, error.handle, false, cols, rows, onOutput)) === true;
+    }
     // A conversation held where it went back is not resumed in a terminal
     // without the user's say: the row says so, and offers to open it as a
     // conversation, which goes on from that point.
     if (isHeld(error)) {
       heldAtStart.add(key);
       failed(key, String(error instanceof Error ? error.message : error).replace(/^held:\s*/, ""));
-    } else failed(key, String(error));
+    } else failed(key, error instanceof Error ? error.message : String(error));
     return false;
   }
 }
@@ -3691,6 +3713,7 @@ function shutDown(event: SessionEnded): boolean {
  * or the spawn result has not landed yet.
  */
 export function ended(event: SessionEnded): boolean {
+  stoppedTerminal(event.id);
   const session = sessions.all.find(
     (candidate) => candidate.ptyId === event.id,
   );
@@ -4111,9 +4134,13 @@ export function close(key: string, keepShells = false, pruned = false) {
     // wrote down the mode it ran in.
     if (session.id !== null) closedRuns.set(ptyId, session.id);
     // A kill that fails is a process that is already gone.
+    stoppingTerminal(ptyId, session.token);
     core()
       .kill(ptyId)
-      .catch(() => closedRuns.delete(ptyId));
+      .catch(() => {
+        stoppedTerminal(ptyId);
+        closedRuns.delete(ptyId);
+      });
     // Cleared before the row goes, so the terminal's own teardown does not
     // kill the same pty a second time on its way out. That teardown still
     // matters for the case it is there for: the whole pane going away with
