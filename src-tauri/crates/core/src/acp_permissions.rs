@@ -15,6 +15,7 @@ pub(super) struct Evidence {
     diffs: Option<Value>,
     conflict: bool,
     confirmed: bool,
+    pub(super) subagent: bool,
 }
 
 fn merge(slot: &mut Option<Value>, value: &Value) -> bool {
@@ -62,6 +63,10 @@ impl Evidence {
     }
 
     pub(super) fn observe(&mut self, call: &Value) {
+        self.subagent |= call["rawInput"].get("subagent_type").is_some()
+            || call["args"].get("subagent_type").is_some()
+            || call["name"] == "task"
+            || call["title"] == "task";
         self.conflict |= merge(&mut self.kind, &call["kind"]);
         // An announcement can carry the session directory before the tool has its input.
         if call["sessionUpdate"] == "tool_call"
@@ -134,7 +139,7 @@ impl Evidence {
         self.decode_at(Path::new("."))
     }
     fn decode_at(&self, base: &Path) -> Option<Request<'_>> {
-        if self.conflict {
+        if self.conflict || self.subagent {
             return None;
         }
         let kind = self.kind.as_ref()?.as_str()?;

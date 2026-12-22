@@ -362,6 +362,21 @@ every conversation of the harness to be in the mode marked `asks_first`:
 be put in that mode. Without `modes = false`, an agent that offers no modes
 ends every conversation that is to be in a named mode.
 
+### Subagents and permissions
+
+Chord can judge only requests the agent sends over ACP. An agent can
+start a subagent without asking, even in Plan. OpenCode's `task` tool can
+ask before starting a subagent, but its commands do not reach Chord for
+approval. A subagent waiting for permission can stall the turn. Use Stop
+to interrupt it.
+
+To block delegation in OpenCode, set [`permission.task`](https://github.com/anomalyco/opencode/blob/v1.19.6/packages/web/src/content/docs/agents.mdx)
+to `"deny"` in the active configuration. Check agent overrides too.
+
+```json
+{ "permission": { "task": "deny" } }
+```
+
 ### Modes
 
 Each `[[modes]]` table is one permission mode, in the order menus offer

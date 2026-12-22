@@ -1651,6 +1651,11 @@ pub trait Driver: Send {
     /// error refuses the message: at once, or as dropped for one held.
     fn message(&mut self, message: &str, text: &str, images: &[Image]) -> Result<String, String>;
 
+    /// Wake the driver when a pending interrupt needs a response.
+    fn interrupt_timeout(&self) -> Option<Duration> {
+        None
+    }
+
     /// What the driver makes of looking again, as a reading asked by
     /// [`Reading::again`]. Nothing by default.
     fn later(&mut self) -> Reading {
@@ -6136,6 +6141,11 @@ fn asked(
         };
         let mut out = Vec::new();
         if *control == Control::Interrupt {
+            if let (Some(delay), Some(laters)) =
+                (machine.driver.interrupt_timeout(), &machine.laters)
+            {
+                let _ = laters.send(Instant::now() + delay);
+            }
             machine.tracker.interrupted(&mut out);
             if machine.end_stale_turn(Outcome::Interrupted, &mut out) {
                 live.release(&mut machine, &mut out);

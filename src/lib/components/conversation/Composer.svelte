@@ -1823,7 +1823,7 @@
   let activePolicy = $derived(catalogue?.find(m => m.id === policy?.effective));
   let limit = $derived(policy?.readsOnly ? (readsOnlyBy?.text ?? "Read-only role") :
     policy?.parentStanding != null ? "Limited by the parent session" : null);
-  let policyHelp = $derived(`Chord can review only what ${descriptor?.product} asks about. Auto can run builds, tests and commits only in projects opened in Chord.`);
+  let policyHelp = $derived(`Chord can review only what ${descriptor?.product} asks about. Subagents can act without asking Chord, even in Plan. In OpenCode, set permission.task to "deny" to block them. Auto can run builds, tests and commits only in projects opened in Chord.`);
   function selectMode(value: string) {
     const picked = catalogue?.find(m => m.id === value);
     if (!picked) return pick("mode", value);

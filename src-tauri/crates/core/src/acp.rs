@@ -557,6 +557,7 @@ struct Block {
 /// A tool call that has not finished.
 #[derive(Debug, Default)]
 pub(crate) struct Call {
+    warned_subagent: bool,
     evidence: Option<Box<permissions::Evidence>>,
     kind: Option<String>,
     /// The agent's own name for the tool and its title for the call.
@@ -660,6 +661,7 @@ struct WaitingInput {
 struct AcpDriver {
     policy: Option<crate::conversation_policy::Selection>,
     now: Box<dyn Fn() -> std::time::Instant + Send>,
+    cancel_by: Option<std::time::Instant>,
     waiting: Vec<WaitingInput>,
     reassert_by: Option<std::time::Instant>,
     /// Validated cards in arrival order. Their requests count against ASKED_KEEP.
@@ -806,6 +808,7 @@ impl AcpDriver {
         Self {
             policy: launch.policy,
             now: Box::new(std::time::Instant::now),
+            cancel_by: None,
             waiting: Vec::new(),
             reassert_by: None,
             paused: Vec::new(),
@@ -1991,6 +1994,7 @@ impl AcpDriver {
             }
         }
         self.left.extend(self.calls.drain());
+        self.cancel_by = None;
         self.writers.clear();
         self.finished.clear();
         if turn.compacting {
@@ -2375,6 +2379,19 @@ impl AcpDriver {
             }
         }
         let error = call.update(&registry, &id, update, names, &mut out.events);
+        if call.evidence.as_ref().is_some_and(|e| e.subagent)
+            && !call.warned_subagent
+            && !self.writers.contains(&Some(id.clone()))
+            && (update["status"] == "in_progress" || error == Some(false))
+        {
+            call.warned_subagent = true;
+            out.events.push(Event::Notice {
+                level: NoticeLevel::Warning,
+                message:
+                    "Chord did not approve this subagent. Its actions can run without asking Chord."
+                        .into(),
+            });
+        }
         if self.policy.is_some() && permissions::complete_input(update) {
             self.input_arrived(&id, out);
         }
@@ -2762,7 +2779,9 @@ impl AcpDriver {
                 self.turn_down(acp_rpc::answer(&id, options.refusal()), reason, out);
                 return;
             }
-            let reason = if options.answer(Choice::Allow).is_none() {
+            let reason = if p.evidence.subagent {
+                "Chord will not be asked about what this subagent does."
+            } else if options.answer(Choice::Allow).is_none() {
                 "The agent offers no one-time approval. Chord cannot grant persistent access."
             } else if overlap {
                 "Another tool may still be changing the files this request depends on."
@@ -2982,6 +3001,14 @@ impl AcpDriver {
         let Some(turn) = self.turn.as_mut() else {
             return vec![];
         };
+        if !turn.cancelling
+            && self
+                .calls
+                .values()
+                .any(|c| c.evidence.as_ref().is_some_and(|e| e.subagent))
+        {
+            self.cancel_by = Some((self.now)() + std::time::Duration::from_secs(5));
+        }
         turn.cancelling = true;
         let mut lines = vec![acp_rpc::notification(
             "session/cancel",
@@ -3468,6 +3495,11 @@ impl Driver for AcpDriver {
                 || self.current_mode() != self.mode_for_agent())
     }
 
+    fn interrupt_timeout(&self) -> Option<std::time::Duration> {
+        self.cancel_by
+            .map(|due| due.saturating_duration_since((self.now)()))
+    }
+
     fn later(&mut self) -> Reading {
         let mut out = Reading::default();
         if let Some(deadline) = self.reassert_by {
@@ -3485,6 +3517,9 @@ impl Driver for AcpDriver {
             }
         }
         let now = (self.now)();
+        if self.cancel_by.is_some_and(|deadline| now >= deadline) {
+            out.fatal=Some((ErrorKind::Agent,"The agent did not stop its subagent after cancellation. Chord stopped the session.".into()));
+        }
         while out.fatal.is_none() && self.waiting.first().is_some_and(|w| w.deadline <= now) {
             let w = self.waiting.remove(0);
             self.judge_permission(w.id, &w.params, &mut out, false);

@@ -2454,3 +2454,33 @@ fn live_parallel_writer() {
     );
     assert_eq!(decide_request(&mut d, &read).writes.len(), 1);
 }
+
+#[test]
+fn live_subagent() {
+    use crate::conversation_policy::Policy::*;
+    let temp = crate::scratch::Scratch::new("task");
+    let a = captured(&temp, "task");
+    for mode in [Plan, AskFirst, AcceptEdits, Auto, AllowInProject] {
+        let mut d = permission_driver(&temp, Some(mode));
+        update(&mut d, &a[0]["update"].to_string());
+        let out = decide_request(&mut d, &a[1]);
+        if mode == Plan {
+            assert!(out.writes[0].contains("reject"))
+        } else {
+            assert!(
+                matches!(out.events.as_slice(),[Event::PermissionAsked{review:Some(r),..}] if r.reason.contains("subagent"))
+            );
+        }
+    }
+    let mut d = permission_driver(&temp, Some(Auto));
+    update(&mut d, &a[0]["update"].to_string());
+    let out = update(&mut d, &a[2]["update"].to_string());
+    assert!(out
+        .events
+        .iter()
+        .any(|e| matches!(e,Event::Notice{message,..} if message.contains("did not approve"))));
+    assert!(d.interrupt()[0].contains("session/cancel"));
+    let now = (d.now)() + std::time::Duration::from_secs(30);
+    d.now = Box::new(move || now);
+    assert!(d.later().fatal.is_some());
+}
