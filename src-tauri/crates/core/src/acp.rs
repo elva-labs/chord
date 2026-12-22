@@ -2210,6 +2210,7 @@ impl AcpDriver {
         // asked for, where one is.
         let ours = self.session.as_deref().or(self.resume.as_deref());
         if ours.is_some() && params["sessionId"].as_str() != ours {
+            self.check_child_cards(params, out);
             return;
         }
         let update = &params["update"];
@@ -2398,8 +2399,48 @@ impl AcpDriver {
         });
     }
 
-    /// Takes an update of a call its turn left open when it ended, and
-    /// says whether it was one: the call's end is told, and nothing before.
+    // Child calls have no local transcript entry. Only the matching session's
+    // pending request can vouch for the input on its card.
+    fn check_child_cards(&mut self, params: &Value, out: &mut Reading) {
+        let update = &params["update"];
+        if !matches!(
+            update["sessionUpdate"].as_str(),
+            Some("tool_call" | "tool_call_update")
+        ) {
+            return;
+        }
+        let changed: Vec<_> = self
+            .asked
+            .values()
+            .filter_map(|asked| {
+                let Asking::Permission {
+                    pending: Some(p), ..
+                } = &asked.asking
+                else {
+                    return None;
+                };
+                if p.params["sessionId"] != params["sessionId"]
+                    || p.params["toolCall"]["toolCallId"] != update["toolCallId"]
+                {
+                    return None;
+                }
+                let mut evidence = p.evidence.clone();
+                evidence.observe(update);
+                (evidence.input_changed || evidence.input() != p.evidence.input())
+                    .then(|| asked.id.clone())
+            })
+            .collect();
+        for id in changed {
+            self.withdrawn(&json!({"requestId":id}), out);
+        }
+    }
+
+    fn open_call(&self, id: &str) -> Option<&Call> {
+        self.calls.get(id).or_else(|| self.left.get(id))
+    }
+
+    /// Updates permission evidence for a call from an earlier turn. Only its
+    /// final status belongs in the conversation.
     fn late_tool(&mut self, update: &Value, out: &mut Reading) -> bool {
         let Some(id) = update["toolCallId"].as_str() else {
             return false;
@@ -2407,11 +2448,20 @@ impl AcpDriver {
         let Some(call) = self.left.get_mut(id) else {
             return false;
         };
+        if self.policy.is_some() {
+            let evidence = call.evidence.get_or_insert_with(Default::default);
+            evidence.observe(update);
+            call.read_only_tool = evidence.read_only_tool(&self.project);
+        }
         call.observe_progress(update, (self.now)());
         if let Some(error) = call.took(update) {
             let call = self.left.remove(id).expect("the call");
+            self.finished.insert(id.to_owned());
+            self.writers.remove(&Some(id.to_owned()));
             out.events.push(finished(id, &call, error));
             self.reconsider(id, false, out);
+        } else if self.policy.is_some() {
+            self.reconsider(id, true, out);
         }
         true
     }
@@ -2685,7 +2735,7 @@ impl AcpDriver {
                     if p.call.as_deref() != Some(id) {
                         return None;
                     }
-                    let mut evidence = self.calls.get(id)?.evidence.as_deref()?.clone();
+                    let mut evidence = self.open_call(id)?.evidence.as_deref()?.clone();
                     evidence.observe(&p.params["toolCall"]);
                     if evidence.matches_card(&p.evidence) {
                         return None;
@@ -2713,8 +2763,7 @@ impl AcpDriver {
                     input
                         && w.params["toolCall"]["toolCallId"] == id
                         && self
-                            .calls
-                            .get(id)
+                            .open_call(id)
                             .and_then(|c| c.evidence.as_deref())
                             .is_some_and(|e| {
                                 let mut evidence = e.clone();
@@ -2767,7 +2816,7 @@ impl AcpDriver {
         let open = call_id
             .as_ref()
             .filter(|_| !foreign)
-            .and_then(|id| self.calls.get(id));
+            .and_then(|id| self.open_call(id));
         let kind = text(&call["kind"]).or_else(|| open.and_then(|open| open.kind.clone()));
         let title = text(&call["title"]).map(|title| crate::transcripts::tidy(&title));
         let named = text(&call["name"]).or_else(|| open.and_then(|open| open.name.clone()));
@@ -3017,7 +3066,9 @@ impl AcpDriver {
                 self.turn_down(acp_rpc::answer(&id, options.refusal()), reason, out);
                 return;
             }
-            let reason = if p.evidence.subagent {
+            let reason = if p.evidence.input_changed {
+                "The tool input changed. Chord cannot approve this request."
+            } else if p.evidence.subagent {
                 "Chord will not be asked about what this subagent does."
             } else if options.answer(Choice::Allow).is_none() {
                 "The agent offers no one-time approval. Chord cannot grant persistent access."

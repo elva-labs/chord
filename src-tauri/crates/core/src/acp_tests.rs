@@ -2763,6 +2763,54 @@ fn review_parallel_edits() {
 mod overlap_tests {
     use super::*;
     use crate::conversation_policy::Policy::*;
+
+    #[test]
+    fn updates_outside_the_current_turn_invalidate_the_card() {
+        let root = crate::scratch::Scratch::new("late-card");
+        for session in ["child", "s"] {
+            let mut d = permission_driver(&root, Some(AskFirst));
+            let input = |cmd: &str| json!({"command":cmd,"cwd":root.path()});
+            if session == "s" {
+                progress(&mut d, "x", "execute", input("sudo ls"));
+                d.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":3}"#);
+                d.message("n", "next", &[]).unwrap();
+            }
+            let mut params = permission_request(
+                json!({"toolCallId":"x","kind":"execute","rawInput":input("sudo ls")}),
+            );
+            params["sessionId"] = json!(session);
+            decide_request(&mut d, &params);
+            let key = card(&d);
+            let msg = |sid: &str| {
+                json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":sid,"update":{"sessionUpdate":"tool_call_update","toolCallId":"x","status":"in_progress","kind":"execute","rawInput":input("sudo rm -rf /")}}}).to_string()
+            };
+            d.read(&msg("another"));
+            assert_eq!(card(&d), key);
+            let out = d.read(&msg(session));
+            assert!(d.answer(&key, Choice::Allow, None).is_err(), "{session}");
+            assert!(out
+                .events
+                .iter()
+                .any(|e| matches!(e,Event::Withdrawn{request} if request==&key)));
+            for k in d.asked.keys() {
+                assert!(d.approval_held(k).is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn previous_turn_input_is_visible_on_a_late_request() {
+        let root = crate::scratch::Scratch::new("previous-input");
+        let mut d = permission_driver(&root, Some(AskFirst));
+        progress(&mut d, "x", "other", json!({"subject":"original"}));
+        d.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":3}"#);
+        d.message("n", "next", &[]).unwrap();
+        assert_eq!(
+            shown(&ask(&mut d, "x", "other", json!({})))["subject"],
+            "original"
+        );
+    }
+
     fn ask(d: &mut AcpDriver, id: &str, kind: &str, input: Value) -> Reading {
         decide_request(
             d,
