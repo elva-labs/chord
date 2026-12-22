@@ -2668,6 +2668,16 @@ fn scan_history(
             Boundary::Squash(floor) => Some(floor),
             Boundary::Reachable(head) => {
                 if parents.len() > 1 && !from_start(repo, parent, head) {
+                    // A merge can omit work from its second parent even
+                    // where the first parent's file stayed unchanged.
+                    let previous = repo.find_commit(parent).ok()?.tree_id();
+                    for change in &mut paths {
+                        change.versions.push(Version {
+                            file: entry(&current, &change.path).ok()?,
+                            parent: previous,
+                            tree: current.id(),
+                        });
+                    }
                     return still_landed(repo, &paths, expired);
                 }
                 None

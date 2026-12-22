@@ -8779,12 +8779,7 @@ fn a_reachable_member_head_stays_merged_after_main_undoes_the_work() {
 
 #[test]
 fn a_reachable_lead_head_cannot_extend_approval_to_undone_work() {
-    let (home, dir) = on_a_branch("reachable-lead", &[("a", "old"), ("b", "old")]);
-    write(&dir, "a", "mine");
-    commit(&dir);
-    approved_now(home.path());
-    write(&dir, "b", "unseen");
-    commit(&dir);
+    let (home, dir) = lead_with_unreviewed_b("reachable-lead");
     fetched(&dir, "work");
     main_moves(&dir, &[("a", "old"), ("b", "old")]);
     assert!(now_in(home.path(), &dir).merged);
@@ -8960,4 +8955,37 @@ fn an_original_line_beside_an_edit_in_one_step_still_needs_review() {
     let (home, dir) = landed_with_extra_work("undo-next", Some(&mine));
     main_moves(&dir, &[("x", &SQUASH_LINES.replace("d\n", "D\n"))]);
     assert_undo_held(home.path(), &dir);
+}
+
+fn lead_with_unreviewed_b(label: &str) -> (Scratch, Scratch) {
+    let (home, dir) = on_a_branch(label, &[("a", "old"), ("b", "old")]);
+    write(&dir, "a", "mine");
+    commit(&dir);
+    approved_now(home.path());
+    write(&dir, "b", "unseen");
+    commit(&dir);
+    (home, dir)
+}
+
+#[test]
+fn a_merge_that_drops_the_work_cannot_extend_an_approval() {
+    let (home, dir) = lead_with_unreviewed_b("merge-drops");
+    change_main(&dir, || {
+        git(&dir, &["merge", "--no-ff", "--no-commit", "work"]);
+        write(&dir, "b", "old");
+    });
+    assert_eq!(change_standing(home.path()), Standing::OutOfDate);
+}
+
+#[test]
+fn an_undo_on_an_integration_branch_cannot_extend_an_approval() {
+    let (home, dir) = lead_with_unreviewed_b("integration-undo");
+    git(&dir, &["checkout", "-qb", "integration", "main"]);
+    git(&dir, &["merge", "--no-ff", "-qm", "integrate", "work"]);
+    write(&dir, "b", "old");
+    commit(&dir);
+    change_main(&dir, || {
+        git(&dir, &["merge", "--no-ff", "--no-commit", "integration"]);
+    });
+    assert_eq!(change_standing(home.path()), Standing::OutOfDate);
 }
