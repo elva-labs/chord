@@ -234,16 +234,62 @@ export async function appDocument(html: string, name = "MCP app"): Promise<strin
       "RTCRtpTransport", "RTCQuicTransport", "RTCTransport"]) {
       Object.defineProperty(window, key, {value: undefined, writable: false, configurable: false});
     }
-    window.focus = () => {};
-    const focus = HTMLElement.prototype.focus;
-    HTMLElement.prototype.focus = function(options) {
-      if (document.hasFocus()) focus.call(this, {...options, preventScroll: true});
+    // Only this first script holds the sending port. Bind the native methods
+    // before page code can change them. Events never bubble across frames.
+    const {port1, port2} = new MessageChannel();
+    const send = port1.postMessage.bind(port1);
+    const stamp = Object.getOwnPropertyDescriptor(Event.prototype, "timeStamp").get;
+    const time = Function.prototype.call.bind(stamp);
+    const origin = performance.timeOrigin;
+    let pressed = 0;
+    const press = event => {
+      if (event.isTrusted) pressed = origin + time(event);
     };
+    let check = 0;
+    port1.onmessage = () => send({check: ++check, pressed});
+    addEventListener("pointerdown", press, true);
+    addEventListener("mousedown", press, true);
+    parent.postMessage("app-input", "*", [port2]);
+    // The app communicates with the relay only through postMessage.
+    // Keep source === parent for bridge clients, without giving focus
+    // to the relay even for the duration of a round trip.
+    const relay = parent;
+    const host = Object.freeze({postMessage: relay.postMessage.bind(relay), focus() {}});
+    const define = Object.defineProperty;
+    addEventListener("message", event => {
+      if (event.source === relay) define(event, "source", {value: host});
+    }, true);
+    define(window, "parent", {value: host, configurable: false, writable: false});
+    window.focus = () => {};
+    const focused = document.hasFocus.bind(document);
+    for (const type of [HTMLElement, SVGElement, window.MathMLElement]) {
+      const focus = type?.prototype.focus;
+      if (focus) type.prototype.focus = function(options) {
+        if (focused()) focus.call(this, {...options, preventScroll: true});
+      };
+    }
+    // A native focusing step can receive keys before the window can
+    // restore focus across processes. Show dialogs without that step.
+    for (const method of ["show", "showModal"]) {
+      const show = HTMLDialogElement.prototype[method];
+      HTMLDialogElement.prototype[method] = function() {
+        if (focused() || this.inert) return show.call(this);
+        this.inert = true;
+        try { return show.call(this); }
+        finally { this.inert = false; }
+      };
+    }
+    const cancel = Function.prototype.call.bind(Event.prototype.preventDefault);
+    const closest = Function.prototype.call.bind(Element.prototype.closest);
+    addEventListener("click", event => {
+      if (!event.isTrusted && !focused() && event.target instanceof Element && closest(event.target, "label"))
+        cancel(event);
+    }, true);
     // Native select() can take focus without calling HTMLElement.focus.
     for (const prototype of [HTMLInputElement.prototype, HTMLTextAreaElement.prototype]) {
       const select = prototype.select;
       prototype.select = function() {
-        if (document.hasFocus()) select.call(this);
+        if (focused()) select.call(this);
       };
     }
     const scroll = Element.prototype.scrollIntoView;
@@ -266,11 +312,17 @@ export async function appDocument(html: string, name = "MCP app"): Promise<strin
   addEventListener("securitypolicyviolation", e=>{
     if(e.effectiveDirective==="frame-src")parent.postMessage("navigation-blocked","*");
   });
+  let connected = false;
   addEventListener("message",e=>{
     const child=document.querySelector("iframe")?.contentWindow;
     if(!child)return;
     if(e.source===parent)child.postMessage(e.data,"*");
-    else if(e.source===child && e.origin==="null" && valid(e.data))parent.postMessage(e.data,"*");
+    else if(e.source===child && e.origin==="null"){
+      if(!connected && e.data==="app-input" && e.ports.length===1){
+        connected=true;
+        parent.postMessage("app-input","*",[e.ports[0]]);
+      } else if(valid(e.data))parent.postMessage(e.data,"*");
+    }
   });`;
-  return `<!doctype html>${head}<style>body{margin:0}iframe{display:block;width:100%;height:100vh;border:0}</style><script>${relay}</script><iframe sandbox="allow-scripts" title="${attribute(name)}" srcdoc="${attribute("<!doctype html>"+head+content)}"></iframe>`;
+  return `<!doctype html>${head}<style>body{margin:0}iframe{display:block;width:100%;height:100vh;border:0}</style><script>${relay}</script><iframe sandbox="allow-scripts" allow="focus-without-user-activation 'none'" title="${attribute(name)}" srcdoc="${attribute("<!doctype html>"+head+content)}"></iframe>`;
 }

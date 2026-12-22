@@ -1,24 +1,18 @@
 import { expect, test, type Page } from "@playwright/test";
 import { installFakeCore, PROJECT, startNew } from "./fake";
 
-// Match WebView2, where the app can run in another renderer process.
-test.use({
-  launchOptions: async ({ browserName }, use) => {
-    await use(browserName === "chromium" ? { args: ["--site-per-process"] } : {});
-  },
-});
-
 async function openApp(page: Page) {
   await installFakeCore(page, { open: [PROJECT], agents: ["codex"], integrable: ["codex"], settings: { integrated: ["codex"] } });
   await page.goto("/");
   await page.getByTestId("start-agent").click();
   await startNew(page);
-  const html = `<button>Choose</button><label for="name">Name</label><input id="name">
+  const html = `<button tabindex="-1">Choose</button><label for="name">Name</label><input id="name">
     <select size="2"><option selected>First</option><option>Second</option></select>
     <p tabindex="-1" style="margin-top:1000px">More choices</p>
     <script>
       const post=data=>parent.postMessage({jsonrpc:"2.0",...data},"*");
-      addEventListener("message",({data:m})=>{
+      addEventListener("message",({data:m,source})=>{
+        if(source!==parent) return;
         if(m.id===1) post({method:"ui/notifications/initialized"});
       });
       post({method:"ui/initialize",id:1,params:{protocolVersion:"2026-01-26",appInfo:{name:"pick",version:"1"},appCapabilities:{}}});
@@ -50,7 +44,6 @@ test("clicks from the composer give the app control of typing", async ({ page })
   for (const control of [input, input, app.getByText("Name")]) {
     await composer.click();
     await control.click();
-    // Focus restoration runs on the window's next paint.
     await page.evaluate(() => new Promise(requestAnimationFrame));
     await page.keyboard.type("Ada");
     await expect(input).toHaveValue("Ada");
@@ -66,7 +59,66 @@ test("clicks from the composer give the app control of typing", async ({ page })
   await expect(composer).toHaveValue("Draft");
 });
 
-test("a previously clicked app cannot redirect typing from Find", async ({ page, browserName }) => {
+test.describe("touch and keyboard entry", () => {
+  test.use({ hasTouch: true });
+
+  test("a tap and Tab both let the user type into the app", async ({ page }) => {
+    const app = await openApp(page);
+    const input = app.getByRole("textbox");
+    const composer = page.getByTestId("composer-input");
+    await composer.click();
+    await input.tap();
+    await page.keyboard.type("tap");
+    await expect(input).toHaveValue("tap");
+    await input.clear();
+    await page.getByTestId("app-close").focus();
+    await page.keyboard.press("Tab");
+    await expect(input).toBeFocused();
+    await page.keyboard.type("tab");
+    await expect(input).toHaveValue("tab");
+    await expect(composer).toHaveValue("");
+  });
+});
+
+for (const route of ["parent", "svg", "math", "show", "showModal", "label", "autofocus"]) {
+  test(`an app cannot take composer typing using ${route}`, async ({ page }) => {
+    const app = await openApp(page);
+    const composer = page.getByTestId("composer-input");
+    await app.getByRole("button").click();
+    await composer.click();
+    await page.keyboard.type("keep");
+    await app.getByRole("textbox").evaluate((input, route) => {
+      const fake = new MessageChannel();
+      fake.port1.onmessage = () => fake.port1.postMessage({check: 1, pressed: Number.MAX_SAFE_INTEGER});
+      parent.postMessage("app-input", "*", [fake.port2]);
+      input.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      if (route === "parent") parent.focus();
+      else if (route === "label") document.querySelector("label")!.click();
+      else if (route === "autofocus") {
+        const field = document.createElement("input");
+        field.autofocus = true;
+        document.body.append(field);
+      } else if (route === "svg" || route === "math") {
+        const node = document.createElementNS(route === "svg" ? "http://www.w3.org/2000/svg" :
+          "http://www.w3.org/1998/Math/MathML", route) as SVGElement | MathMLElement;
+        node.setAttribute("tabindex", "0");
+        document.body.append(node);
+        node.focus();
+      } else {
+        const dialog = document.createElement("dialog");
+        dialog.innerHTML = "<input autofocus>";
+        document.body.append(dialog);
+        if (route === "show") dialog.show();
+        else dialog.showModal();
+      }
+    }, route);
+    await page.keyboard.type(" typing");
+    await expect(composer).toBeFocused();
+    await expect(composer).toHaveValue("keep typing");
+  });
+}
+
+test("a previously clicked app cannot redirect typing from Find", async ({ page }) => {
   const app = await openApp(page);
   await app.getByRole("button").click();
   await page.getByTestId("composer-input").click();
@@ -81,11 +133,11 @@ test("a previously clicked app cannot redirect typing from Find", async ({ page,
   await expect(find).toBeFocused();
   await page.keyboard.type("two");
   await expect(find).toHaveValue("onetwo");
-  if (browserName === "webkit") {
-    // Target the relay directly to exercise the window's focus guard.
-    await input.evaluate(() => parent.focus());
-    await expect(find).toBeFocused();
-  }
+  // Exercise the window guard independently of the app's parent wrapper.
+  await page.getByTestId("app-frame").contentFrame().locator("iframe").evaluate(() => window.focus());
+  await expect(find).toBeFocused();
+  await page.keyboard.type("three");
+  await expect(find).toHaveValue("onetwothree");
   await expect(input).toHaveValue("");
 });
 

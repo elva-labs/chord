@@ -31,29 +31,58 @@
   let owner = $state("");
   let refusal = $state("");
 
-  // WebKit lets a previously clicked app pull focus from a text field.
-  // Its frame is :active during a press. Chromium's separate renderer
-  // does not expose that state to the window.
+  // Chromium cannot see :active across renderer processes. Only a
+  // trusted press since the field gained focus, or Tab, admits a move.
+  let input: MessagePort | undefined;
+  let checks = 0;
   $effect(() => {
     const target = frame;
-    if (!target || !isWebKit()) return;
+    if (!target) return;
+    const localPress = isWebKit();
+    let entered = performance.timeOrigin + performance.now();
     let tabbing = false;
+    function enter(event: FocusEvent) {
+      entered = performance.timeOrigin + event.timeStamp;
+    }
     function key(event: KeyboardEvent) {
-      if (event.key !== "Tab") return;
+      if (!event.isTrusted || event.key !== "Tab") return;
       tabbing = true;
       requestAnimationFrame(() => tabbing = false);
     }
     function guard(event: FocusEvent) {
       const field = event.target;
-      if (tabbing || target?.matches(":active") || !(field instanceof HTMLElement)) return;
+      if (tabbing || (localPress && target?.matches(":active")) || !(field instanceof HTMLElement)) return;
       if (!field.matches("input, textarea") && !field.isContentEditable) return;
-      requestAnimationFrame(() => {
-        if (document.activeElement === target && field.isConnected) field.focus({ preventScroll: true });
-      });
+      const since = entered;
+      const restore = () => {
+        if (document.activeElement === target && entered === since && field.isConnected)
+          field.focus({ preventScroll: true });
+      };
+      const port = input;
+      if (!port) {
+        requestAnimationFrame(restore);
+        return;
+      }
+      // Ask after the press has reached the renderer. A message sent on
+      // pointerdown alone can reach the window after its next paint.
+      const check = ++checks;
+      const timeout = setTimeout(restore, 100);
+      port.onmessage = ({ data }) => {
+        if (data.check !== check) return;
+        clearTimeout(timeout);
+        port.onmessage = null;
+        if (!(data.pressed >= since)) restore();
+      };
+      port.postMessage(null);
     }
+    document.addEventListener("focusin", enter, true);
     document.addEventListener("keydown", key, true);
     document.addEventListener("focusout", guard, true);
     return () => {
+      input?.close();
+      input = undefined;
+      checks = 0;
+      document.removeEventListener("focusin", enter, true);
       document.removeEventListener("keydown", key, true);
       document.removeEventListener("focusout", guard, true);
     };
@@ -72,6 +101,10 @@
 
   function receive(event: MessageEvent) {
     if (!frame || event.source !== frame.contentWindow || event.origin !== "null") return;
+    if (event.data === "app-input" && !input && event.ports.length === 1) {
+      input = event.ports[0];
+      return;
+    }
     if (event.data === "navigation-blocked") return close(true);
     if (status === "closing") {
       if (event.data?.jsonrpc === "2.0" && event.data.id === "close") close();
@@ -178,7 +211,7 @@
     {#if status !== "closed"}
       <div class="view" style:height="{height}px">
         {#if src}
-          <iframe bind:this={frame} {src} title={name} aria-label={name} sandbox="allow-scripts"
+          <iframe bind:this={frame} {src} title={name} aria-label={name} sandbox="allow-scripts" allow="focus-without-user-activation 'none'"
             referrerpolicy="no-referrer" inert={status !== "ready"} hidden={status !== "ready"} data-testid="app-frame"></iframe>
         {/if}
       </div>

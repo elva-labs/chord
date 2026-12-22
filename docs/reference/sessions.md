@@ -1107,7 +1107,10 @@ transport constructors before app scripts run. The script policy follows
 nested frames and prevents them from running fresh scripts.
 
 Put JavaScript in inline script blocks and attach event listeners there.
-HTML event attributes and scripts generated at runtime cannot run.
+The browser checks each script against the supplied blocks. HTML event
+attributes cannot run. Use `parent.postMessage` for the handshake and
+protocol messages. Calling `parent.focus()` does nothing. Click, tap or
+Tab into the view to type there.
 Chord grants no file access, external links, forms, storage, popups or
 access to the conversation. A view cannot ask Chord
 to send a message or switch to full screen.
