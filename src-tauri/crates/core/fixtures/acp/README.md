@@ -37,9 +37,6 @@ beside it so the contract tests hold the driver to both ends of the supported
 range; the oldest version Chord's conversations need, which the sessions doc
 says, moves only when Chord begins depending on something older versions lack.
 
-`opencode-1.19.6-derived.json` contains examples derived from the bundled
-source of OpenCode 1.19.6. Each pairs a tool update with the parameters of
-a permission request. The shell, edit and read tools supply the permission
-metadata. The ACP adapter builds the request from that metadata and the
-update from the tool input. The ids, paths, command and file contents are
-illustrative. No live session was recorded.
+`opencode-1.19.6.json` contains parameters from live OpenCode 1.19.6
+sessions. Each array preserves the order of the initial call, permission
+request and first input update. Paths and identifiers are fictitious.

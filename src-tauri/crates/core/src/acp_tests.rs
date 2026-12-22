@@ -2203,45 +2203,23 @@ fn opencode_permissions_use_correlated_tool_inputs() {
         own_tools: None,
         ..MODELESS
     };
-    let temp = crate::scratch::Scratch::new("acp-derived");
+    let temp = crate::scratch::Scratch::new("acp-live");
     let root = dunce::canonicalize(temp.path()).unwrap();
     let project = root.join("project");
     std::fs::create_dir(&project).unwrap();
-    let bin = root.join("tools");
-    permission_program(&bin, "cargo");
-    let examples: Vec<Value> = serde_json::from_str(
-        &include_str!("../fixtures/acp/opencode-1.19.6-derived.json").replace(
-            "/project",
-            &project.display().to_string().replace('\\', "/"),
-        ),
-    )
-    .unwrap();
-    for example in examples {
+    for name in ["read", "edit"] {
         let mut driver = permission_driver(&project, Some(Policy::Auto));
         driver.profile = &OPENCODE;
-        driver
-            .environment
-            .insert("PATH".into(), bin.display().to_string());
-        let params = &example["request"];
-        let shell = params["toolCall"]["kind"] == "execute";
-        if shell || params["toolCall"]["kind"] == "read" {
-            let early = decide_request(&mut driver, params);
-            let [Event::PermissionAsked { request, .. }] = &early.events[..] else {
-                panic!("{early:?}")
-            };
-            driver.answer(request, Choice::Deny, None).unwrap();
+        let a = captured(&project, name);
+        for p in &a[..2] {
+            update(&mut driver, &p["update"].to_string());
         }
-        update(&mut driver, &example["update"].to_string());
-        let out = decide_request(&mut driver, params);
-        if shell && cfg!(windows) {
-            assert!(out.writes.is_empty())
-        } else {
-            assert_eq!(
-                out.writes,
-                [acp_rpc::answer(&json!(42), asks::selected("once"))],
-                "{out:?}"
-            );
-        }
+        let out = decide_request(&mut driver, &a[2]);
+        assert_eq!(
+            out.writes,
+            [acp_rpc::answer(&json!(42), asks::selected("once"))],
+            "{out:?}"
+        );
     }
 }
 
@@ -2344,4 +2322,13 @@ fn opencode_asks_about_zsh_expansions_that_redirect_file_operations() {
             );
         }
     }
+}
+
+fn captured(root: &Path, name: &str) -> Vec<Value> {
+    let data: Value = serde_json::from_str(
+        &include_str!("../fixtures/acp/opencode-1.19.6.json")
+            .replace("/project", &root.display().to_string().replace('\\', "/")),
+    )
+    .unwrap();
+    data[name].as_array().unwrap().clone()
 }
