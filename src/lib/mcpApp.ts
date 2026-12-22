@@ -1,4 +1,3 @@
-import { Parser } from "htmlparser2";
 import { SvelteMap } from "svelte/reactivity";
 
 export const appFrames = Symbol("MCP app frames");
@@ -183,57 +182,44 @@ export function bridge(view: View, send: (message: object) => void, ready: () =>
   };
 }
 
-// frame-src does not prevent scripts running in nested srcdoc documents.
-// The inherited policy admits only the bootstrap and exact script bodies
-// that check it ran in this realm. A nonce in the app DOM could be copied.
-async function guardedScripts(html: string, bootstrap: string) {
-  const sources = [bootstrap];
-  const parts: string[] = [];
-  let from = 0;
-  let start = -1;
-  const parser = new Parser({
-    onopentag(tag, attrs) {
-      if (tag === "script" && !("src" in attrs) &&
-        (!attrs.type || /^(module|(?:text|application)\/(?:java|ecma)script)$/i.test(attrs.type.trim())))
-        start = parser.endIndex + 1;
-    },
-    onclosetag(tag) {
-      if (tag !== "script" || start < 0) return;
-      const script = "if(window.__chordSandbox!==true)throw 0;\n" + html.slice(start, parser.startIndex);
-      parts.push(html.slice(from, start), script);
-      sources.push(script);
-      from = parser.startIndex;
-      start = -1;
-    },
-  });
-  parser.end(html);
-  parts.push(html.slice(from));
-  const hashes = await Promise.all(sources.map(async source => {
-    const bytes = new TextEncoder().encode(source.replace(/\r\n?/g, "\n"));
-    const hash = await crypto.subtle.digest("SHA-256", bytes);
-    return `'sha256-${btoa(String.fromCharCode(...new Uint8Array(hash)))}'`;
-  }));
-  return `<meta http-equiv="Content-Security-Policy" content="script-src ${hashes.join(" ")}">` +
-    `<script>${bootstrap}</script>` + parts.join("");
-}
-
 /** Only the trusted outer document forwards messages from its own app.
     Both layers enforce the same policy, even for a complete HTML document. */
-export async function appDocument(html: string, name = "MCP app"): Promise<string> {
+export function appDocument(html: string, name = "MCP app"): string {
   const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
     "img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; " +
     "webrtc 'block'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'";
   const attribute = (text: string) => text.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
   const head = `<meta http-equiv="x-dns-prefetch-control" content="off"><meta name="color-scheme" content="light dark"><meta http-equiv="Content-Security-Policy" content="${attribute(policy)}"><meta name="referrer" content="no-referrer">`;
-  // Keep scripted focus inside an already focused app. Chromium also
-  // scrolls every ancestor by default, including the thread.
-  const controls = `(()=>{
-    if (window.parent.parent !== window.top) return;
+  const controls = `<script>(()=>{
     for (const key of ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel",
       "RTCDataChannelEvent", "RTCDtlsTransport", "RTCIceTransport", "RTCSctpTransport",
       "RTCRtpTransport", "RTCQuicTransport", "RTCTransport"]) {
       Object.defineProperty(window, key, {value: undefined, writable: false, configurable: false});
     }
+    // frame-src does not stop srcdoc. Watch each tree separately,
+    // including closed roots, before handing it to the app.
+    const nested = "iframe,frame,object,embed";
+    const matches = Function.prototype.call.bind(Element.prototype.matches);
+    const find = Function.prototype.call.bind(Element.prototype.querySelectorAll);
+    const remove = Function.prototype.call.bind(Element.prototype.remove);
+    const observer = new MutationObserver(records => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node.nodeType !== 1) continue;
+          if (matches(node, nested)) remove(node);
+          else for (const child of find(node, nested)) remove(child);
+        }
+      }
+    });
+    const observe = observer.observe.bind(observer);
+    const options = {childList: true, subtree: true};
+    observe(document, options);
+    const attach = Function.prototype.call.bind(Element.prototype.attachShadow);
+    Element.prototype.attachShadow = function(init) {
+      const root = attach(this, init);
+      observe(root, options);
+      return root;
+    };
     // Only this first script holds the sending port. Bind the native methods
     // before page code can change them. Events never bubble across frames.
     const {port1, port2} = new MessageChannel();
@@ -305,9 +291,7 @@ export async function appDocument(html: string, name = "MCP app"): Promise<strin
         scroll.call(this, {block, inline, container: "nearest"});
       };
     }
-    Object.defineProperty(window, "__chordSandbox", {value: true});
-  })();`;
-  const content = await guardedScripts(html, controls);
+  })();</script>`;
   const relay = `const valid = ${appMessage.toString()};
   addEventListener("securitypolicyviolation", e=>{
     if(e.effectiveDirective==="frame-src")parent.postMessage("navigation-blocked","*");
@@ -324,5 +308,5 @@ export async function appDocument(html: string, name = "MCP app"): Promise<strin
       } else if(valid(e.data))parent.postMessage(e.data,"*");
     }
   });`;
-  return `<!doctype html>${head}<style>body{margin:0}iframe{display:block;width:100%;height:100vh;border:0}</style><script>${relay}</script><iframe sandbox="allow-scripts" allow="focus-without-user-activation 'none'" title="${attribute(name)}" srcdoc="${attribute("<!doctype html>"+head+content)}"></iframe>`;
+  return `<!doctype html>${head}<style>body{margin:0}iframe{display:block;width:100%;height:100vh;border:0}</style><script>${relay}</script><iframe sandbox="allow-scripts" allow="focus-without-user-activation 'none'" title="${attribute(name)}" srcdoc="${attribute("<!doctype html>"+head+controls+html)}"></iframe>`;
 }

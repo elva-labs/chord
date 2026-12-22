@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { installFakeCore, PROJECT, startNew } from "./fake";
 
-async function openApp(page: Page) {
+async function openApp(page: Page, extra = "") {
   await installFakeCore(page, { open: [PROJECT], agents: ["codex"], integrable: ["codex"], settings: { integrated: ["codex"] } });
   await page.goto("/");
   await page.getByTestId("start-agent").click();
@@ -9,6 +9,7 @@ async function openApp(page: Page) {
   const html = `<button tabindex="-1">Choose</button><label for="name">Name</label><input id="name">
     <select size="2"><option selected>First</option><option>Second</option></select>
     <p tabindex="-1" style="margin-top:1000px">More choices</p>
+    ${extra}
     <script>
       const post=data=>parent.postMessage({jsonrpc:"2.0",...data},"*");
       addEventListener("message",({data:m,source})=>{
@@ -35,6 +36,25 @@ async function openApp(page: Page) {
   await expect(frame).toBeInViewport();
   return frame.contentFrame().frameLocator("iframe");
 }
+
+test("inline handlers, inserted markup and runtime scripts keep their semantics", async ({ page }) => {
+  const app = await openApp(page, `
+    <button onclick="this.textContent='Supplied works'">Supplied</button>
+    <div id="slot"></div><output></output>
+    <script>
+      "use strict";
+      document.querySelector("output").textContent = (function() { return this === undefined; })() ? "strict" : "loose";
+      document.querySelector("#slot").innerHTML = '<button title="Inserted works" onclick="this.textContent=this.title">Inserted</button>';
+      const script = document.createElement("script");
+      script.textContent = 'document.querySelector("output").textContent += " runtime"';
+      document.body.append(script);
+    </script>`);
+  await app.getByRole("button", { name: "Supplied" }).click();
+  await app.getByRole("button", { name: "Inserted" }).click();
+  await expect(app.getByRole("button", { name: "Supplied works" })).toBeVisible();
+  await expect(app.getByRole("button", { name: "Inserted works" })).toBeVisible();
+  await expect(app.locator("output")).toHaveText("strict runtime");
+});
 
 test("clicks from the composer give the app control of typing", async ({ page }) => {
   const app = await openApp(page);
@@ -185,7 +205,7 @@ test("after a click the app cannot focus its input while the user types", async 
   await expect(input).toHaveValue("inside");
 });
 
-test("the app cannot create a peer connection directly or in a nested document", async ({ page, browserName }) => {
+test("the app cannot create a peer connection", async ({ page }) => {
   const app = await openApp(page);
   const button = app.getByRole("button");
   const direct = await button.evaluate(() => {
@@ -202,35 +222,84 @@ test("the app cannot create a peer connection directly or in a nested document",
   });
   expect(direct).toBe(true);
 
-  for (const kind of ["about:blank", "srcdoc", "javascript:"]) {
-    // Chromium rejects the javascript: navigation without firing load.
-    const rejected = browserName === "chromium" && kind === "javascript:"
-      ? page.waitForEvent("console", message => /JavaScript URL.*Content Security Policy/i.test(message.text()))
-      : null;
-    const access = await button.evaluate(async (_, { kind, loads }) => {
+  // The initial document exists until the observer gets its first turn.
+  const immediate = await button.evaluate(() => {
+    const child = document.createElement("iframe");
+    document.body.append(child);
+    try {
+      const win = child.contentWindow as Window & typeof globalThis;
+      new win.RTCPeerConnection().close();
+      return "connected";
+    } catch (error) {
+      return (error as Error).name;
+    }
+  });
+  expect(immediate).toBe("SecurityError");
+});
+
+// Log in the child itself so even a script that runs before removal is visible.
+function peerScript(route: string) {
+  return `console.log('nested script: ${route}'); new RTCPeerConnection().close(); console.log('nested peer: ${route}')`;
+}
+
+function nestedFrame(route: string) {
+  return `<iframe srcdoc="&lt;script&gt;${peerScript(route)}&lt;/script&gt;"></iframe>`;
+}
+
+test("nested documents in markup, added subtrees and shadow roots cannot run scripts", async ({ page }) => {
+  const ran: string[] = [];
+  page.on("console", message => {
+    if (message.text().startsWith("nested ")) ran.push(message.text());
+  });
+  const app = await openApp(page, `
+    <output></output>
+    ${nestedFrame("parsed")}
+    <script>
+      const block = document.createElement("section");
+      block.innerHTML = ${JSON.stringify(nestedFrame("innerHTML"))};
+      document.body.append(block);
       const child = document.createElement("iframe");
-      child.name = kind;
-      const code = `window.name = "ran"; new RTCPeerConnection().close(); window.name = "connected";`;
-      if (kind === "srcdoc") child.srcdoc = "<script>" + code + "</script>";
-      else child.src = kind === "javascript:" ? kind + code : kind;
-      const loaded = new Promise<void>(resolve => child.onload = () => resolve());
+      child.srcdoc = "<script>${peerScript("created")}<\\/script>";
       document.body.append(child);
-      function attempt() {
-        try {
-          const win = child.contentWindow as Window & typeof globalThis;
-          new win.RTCPeerConnection().close();
-          return "connected";
-        } catch (error) {
-          return (error as Error).name;
-        }
-      }
-      const initial = attempt();
-      if (loads) await loaded;
-      return [initial, attempt()];
-    }, { kind, loads: !rejected });
-    await rejected;
-    expect(access).toEqual(["SecurityError", "SecurityError"]);
-    const nested = app.locator(`iframe[name="${kind}"]`).contentFrame();
-    expect(await nested.locator("html").evaluate(() => window.name)).toBe(kind);
-  }
+      const roots = ["open", "closed"].map(mode => {
+        const host = document.createElement("div");
+        document.body.append(host);
+        const root = host.attachShadow({mode});
+        root.innerHTML = mode === "open" ? ${JSON.stringify(nestedFrame("open"))} : ${JSON.stringify(nestedFrame("closed"))};
+        return root;
+      });
+      const blank = document.createElement("iframe");
+      blank.src = "about:blank";
+      document.body.append(blank);
+      const js = document.createElement("iframe");
+      js.src = "javascript:${peerScript("javascript")}";
+      document.body.append(js);
+      for (const tag of ["frame", "object", "embed"]) document.body.append(document.createElement(tag));
+      addEventListener("load", () => {
+        const count = [document, ...roots].reduce((n, tree) =>
+          n + tree.querySelectorAll("iframe,frame,object,embed").length, 0);
+        document.querySelector("output").textContent = count + " embedded elements";
+      });
+    </script>`);
+  await expect(app.locator("output")).toHaveText("0 embedded elements");
+  expect(ran).toEqual([]);
+});
+
+test("focus stays with the composer when a nested window or the top window requests it", async ({ page }) => {
+  const app = await openApp(page);
+  const composer = page.getByTestId("composer-input");
+  await app.getByRole("button").click();
+  await composer.click();
+  await page.keyboard.type("keep");
+  await app.getByRole("textbox").evaluate(() => {
+    const child = document.createElement("iframe");
+    document.body.append(child);
+    child.contentWindow!.focus();
+  });
+  await expect(composer).toBeFocused();
+  await page.keyboard.type(" my");
+  await app.getByRole("textbox").evaluate(() => top!.focus());
+  await expect(composer).toBeFocused();
+  await page.keyboard.type(" draft");
+  await expect(composer).toHaveValue("keep my draft");
 });

@@ -1103,14 +1103,19 @@ Views must work inline with the scripts and styles they carry. They run
 in two sandboxed frames. Chord asks the browser to disable DNS prefetching
 and block WebRTC. Browsers can ignore these directives, so network hints
 may still reach a host. Chord also removes the WebRTC connection and
-transport constructors before app scripts run. The script policy follows
-nested frames and prevents them from running fresh scripts.
+transport constructors before app scripts run.
 
-Put JavaScript in inline script blocks and attach event listeners there.
-The browser checks each script against the supplied blocks. HTML event
-attributes cannot run. Use `parent.postMessage` for the handshake and
+Chord removes embedded documents from the page and from shadow roots
+created with `attachShadow`. In Chromium and WebKit, an iframe inside a
+declarative shadow root (`<template shadowrootmode="…">`) can still run
+scripts and create an `RTCPeerConnection` without a click.
+
+Apps can use inline scripts and add script elements at runtime. Event
+attributes such as `onclick` work in the supplied HTML and in markup
+added with `innerHTML`. Use `parent.postMessage` for the handshake and
 protocol messages. Calling `parent.focus()` does nothing. Click, tap or
 Tab into the view to type there.
+
 Chord grants no file access, external links, forms, storage, popups or
 access to the conversation. A view cannot ask Chord
 to send a message or switch to full screen.

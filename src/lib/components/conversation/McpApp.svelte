@@ -41,6 +41,10 @@
     const localPress = isWebKit();
     let entered = performance.timeOrigin + performance.now();
     let tabbing = false;
+    let leftForFrame = false;
+    function windowBlur() {
+      leftForFrame = document.activeElement === target;
+    }
     function enter(event: FocusEvent) {
       entered = performance.timeOrigin + event.timeStamp;
     }
@@ -50,12 +54,17 @@
       requestAnimationFrame(() => tabbing = false);
     }
     function guard(event: FocusEvent) {
+      leftForFrame = false;
       const field = event.target;
       if (tabbing || (localPress && target?.matches(":active")) || !(field instanceof HTMLElement)) return;
       if (!field.matches("input, textarea") && !field.isContentEditable) return;
       const since = entered;
       const restore = () => {
-        if (document.activeElement === target && entered === since && field.isConnected)
+        // Removing a focused nested frame can leave Chromium on the body
+        // before the reply arrives. Only restore after a move into this app.
+        const active = document.activeElement;
+        if ((active === target || (leftForFrame && active === document.body)) &&
+          entered === since && field.isConnected)
           field.focus({ preventScroll: true });
       };
       const port = input;
@@ -75,6 +84,7 @@
       };
       port.postMessage(null);
     }
+    window.addEventListener("blur", windowBlur);
     document.addEventListener("focusin", enter, true);
     document.addEventListener("keydown", key, true);
     document.addEventListener("focusout", guard, true);
@@ -82,6 +92,7 @@
       input?.close();
       input = undefined;
       checks = 0;
+      window.removeEventListener("blur", windowBlur);
       document.removeEventListener("focusin", enter, true);
       document.removeEventListener("keydown", key, true);
       document.removeEventListener("focusout", guard, true);
@@ -166,9 +177,7 @@
       host = bridge(view, message => frame?.contentWindow?.postMessage(message, "*"),
         () => { clearTimeout(timer); status = "ready"; },
         size => { if (!pending) height = size; }, request => pending = request);
-      const document = await appDocument(view.html, name);
-      if (run !== generation) return;
-      release = serveFrame(document, address => src = address, () => close(true));
+      release = serveFrame(appDocument(view.html, name), address => src = address, () => close(true));
     } catch {
       if (run === generation) close(true);
     }
