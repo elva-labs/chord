@@ -25,10 +25,10 @@ pub struct Description {
 use Policy::*;
 
 pub const MODES: &[Description] = &[
-    Description { id: Plan, standing: 0, label: "Plan", description: "Read the project without making changes." },
-    Description { id: AskFirst, standing: 1, label: "Ask first", description: "Send every permission request to me." },
-    Description { id: AcceptEdits, standing: 2, label: "Accept edits", description: "Allow project reads and edits. Ask before running commands." },
-    Description { id: Auto, standing: 4, label: "Auto", description: "Allow routine project work. Ask about risk or uncertainty." },
+    Description { id: Plan, standing: 0, label: "Plan", description: "Read only. Changes are blocked." },
+    Description { id: AskFirst, standing: 1, label: "Ask first", description: "Default · Send every permission request to me." },
+    Description { id: AcceptEdits, standing: 2, label: "Accept edits", description: "Read and change project files. Ask for commands." },
+    Description { id: Auto, standing: 4, label: "Auto", description: "Also allow low-risk commands. Ask when unsure." },
     Description { id: AllowInProject, standing: 5, label: "Allow in project", description: "Allow project work including network and publishing. Ask about secrets and outside paths." },
 ];
 

@@ -314,6 +314,7 @@ const tauriCore: Core = {
       id,
       model: settings.model ?? null,
       mode: settings.mode ?? null,
+      ...(settings.policy ? { policy: settings.policy } : {}),
       effort: settings.effort ?? null,
       readsOnly: settings.readsOnly ?? null,
       ...(settings.agent === undefined ? {} : { agent: settings.agent }),

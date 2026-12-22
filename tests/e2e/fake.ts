@@ -375,6 +375,7 @@ export async function installFakeCore(
     keepIntegrated?: boolean;
     /** The mode the user's own agent settings start an integrated session
         in when the start names none. */
+    policies?: import("../fakeIntegrated").FakeIntegratedOptions["policies"];
     defaultMode?: string;
     /** Past sessions the core reports for the first project, each Claude
         Code's unless it names another agent, and from the agent's own
@@ -1534,6 +1535,7 @@ export async function installFakeCore(
                   version: null,
                   signedIn: null,
                 },
+                ...integrated().harnesses().filter(h => h.added).map(h => found(h.id, h.name, h.binary, true, "1.0")),
                 found("git", "git", "git", false, "2.51.0"),
               ],
               fromLoginShell: true,
@@ -5196,6 +5198,7 @@ export async function installFakeCore(
   // to drive with `page.evaluate`. It comes after `__teamOf`, which the
   // kept calls it replays read a team's builder through.
   const integratedOptions = {
+    policies: options.policies,
     ...(options.keepIntegrated ? { keep: "fake.integrated" } : {}),
     ...(options.defaultMode === undefined ? {} : { defaultMode: options.defaultMode }),
   };

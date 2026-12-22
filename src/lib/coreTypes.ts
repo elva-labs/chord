@@ -133,7 +133,16 @@ export interface HarnessCaps {
 
 /** A harness as the core describes it: every list and label naming a
     harness in the window is built from these. */
+export type Policy = "plan" | "askFirst" | "acceptEdits" | "auto" | "allowInProject";
+export interface PolicyState {
+  selected: Policy;
+  effective: Policy;
+  parentStanding: number | null;
+  readsOnly: boolean;
+}
 export interface HarnessDescriptor {
+  added?: boolean;
+  conversationPolicies?: { id: Policy; label: string; description: string; standing: number }[];
   id: HarnessId;
   /** Its name as a product, such as Claude Code. */
   product: string;
@@ -577,6 +586,7 @@ export interface Spawned {
     the events of an id it does not know yet and plays them once it does.
     A message's id is the caller's own, chosen before it sends. */
 export interface IntegratedStartOptions {
+  policy?: { selected: Policy | null; parentStanding: number | null };
   /** What another computer's window needs to show it. */
   about?: About;
   agent: HarnessId;
@@ -823,6 +833,7 @@ export interface IntegratedSentNow {
 
 /** What the session runs on, as `integratedConfigure` answers it. */
 export interface IntegratedSettings {
+  policy?: PolicyState;
   model: string | null;
   mode: string | null;
   effort: string | null;
@@ -977,6 +988,7 @@ export type MessageSender =
     requests carry `parent`: the tool call that started the subagent they
     belong to, or null in the main conversation. */
 export type IntegratedEventBody =
+  | { type: "conversationPolicy"; policy: PolicyState }
   /** Sent once, before anything else. `sessionId` is the agent's id for
       the conversation, the one resuming takes, whatever the start said.
       `efforts` are those of the model it runs on; each model lists its
@@ -4465,7 +4477,7 @@ export interface Core {
       off, each that is given. Resolves to what the session now runs on. */
   integratedConfigure(
     id: string,
-    settings: { model?: string; mode?: string; effort?: string; readsOnly?: boolean; agent?: AgentValues },
+    settings: { policy?: Policy; model?: string; mode?: string; effort?: string; readsOnly?: boolean; agent?: AgentValues },
   ): Promise<IntegratedRunsOn>;
   /** What a window that comes to the session late reads to catch up.
       Resolves once every event that went out before it has arrived. */

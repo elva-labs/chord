@@ -59,7 +59,7 @@ import { asksUserInSandbox, modeName as nameOfMode, nextNarrower } from "$lib/mo
 import { chosenFor, heardOffers, modelToStart } from "$lib/lastChosen.svelte";
 import { autoResume, limitEnded, runOver, setHands, settle as settleAutoResume, turnMoved } from "$lib/autoResume.svelte";
 import { modelLabel } from "$lib/models";
-import { capsOf, harnessDescriptor, harnessLabel } from "$lib/harness.svelte";
+import { capsOf, harnessAt, harnessDescriptor, harnessLabel } from "$lib/harness.svelte";
 import { heardCatalog } from "$lib/modelCatalog.svelte";
 import { goesAsCommand, readsAsCommand } from "$lib/slash";
 import { aroundSnapshot, seqOf } from "$lib/snapshotPlace";
@@ -1139,7 +1139,9 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
   };
   link.granted = [];
   settleAutoResume(key);
-  const mode = startMode(starting, link);
+  const policies = harnessAt(starting.project, starting.agent)?.conversationPolicies;
+  const mode = policies ? undefined : startMode(starting, link);
+  const previous = link.conversation.settings.policy;
   starting.modeNamed = mode ?? null;
   const run = runOfStart(key, link, starting);
   // A new session the user started, leading a team from its first start,
@@ -1188,7 +1190,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     session: from,
     token: starting.token,
     model: starting.model ?? undefined,
-    mode,
+    ...(policies ? { policy: { selected: previous?.selected ?? null, parentStanding: previous?.parentStanding ?? null } } : { mode }),
     effort,
     configDir: sessionDir(starting),
     account: dirsFor(starting.account),
@@ -1369,7 +1371,7 @@ function startFailed(key: string, link: Link, error: unknown) {
 
 /** A change of the settings a run is on, of whether it reads only, and of
     the agent's own settings by key. */
-type Change = { model?: string; mode?: string; effort?: string; readsOnly?: boolean; agent?: AgentValues };
+type Change = { policy?: import("./coreTypes").Policy; model?: string; mode?: string; effort?: string; readsOnly?: boolean; agent?: AgentValues };
 
 /** The values of the agent's own settings chosen for the session, one
     chosen at its default among them, and none its configuration sets. */

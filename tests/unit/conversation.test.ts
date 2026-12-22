@@ -1672,3 +1672,12 @@ it("keeps the author and computer through live events and snapshot restore", () 
   expect(restored.messages[M1].sender).toEqual(event.sender);
   expect(restored.messages[M1].by).toEqual(event.by);
 });
+
+it("keeps the host's effective policy separate from the native mode across configuration", () => {
+  const conversation = new Conversation();
+  const policy = { selected: "auto", effective: "acceptEdits", readsOnly: false, parentStanding: 3 } as const;
+  conversation.apply({ type: "conversationPolicy", policy });
+  conversation.apply({ type: "configured", mode: "native", model: null, effort: null, efforts: [] });
+  expect(conversation.settings.policy).toEqual(policy);
+  expect(conversation.settings.mode).toBe("native");
+});

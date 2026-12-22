@@ -313,11 +313,30 @@ async fn agent_harnesses(
 ) -> Result<Value, String> {
     let core = Arc::clone(&core);
     let remotes = Arc::clone(&remotes);
-    blocking(move || match path.as_deref().map(route) {
-        None | Some(Route::Local(_)) => value(core.harnesses()),
-        Some(Route::Remote { host, .. }) => remotes
-            .connection(&host)?
-            .call("agent_harnesses", Value::Null),
+    blocking(move || {
+        let mut list = match path.as_deref().map(route) {
+            None | Some(Route::Local(_)) => value(core.harnesses()),
+            Some(Route::Remote { host, .. }) => remotes
+                .connection(&host)?
+                .call("agent_harnesses", Value::Null),
+        }?;
+        let builtins = chord_core::adapter::Registry::default();
+        for i in 0..list.as_array().map_or(0, Vec::len) {
+            let Some(id) = list[i]["id"].as_str() else {
+                continue;
+            };
+            let added = builtins.adapter_for(id).is_none();
+            let offered = chord_core::conversation_policy::offered(&list, id);
+            if added {
+                list[i]["added"] = json!(true);
+            }
+            if !offered {
+                if let Some(row) = list[i].as_object_mut() {
+                    row.remove("conversationPolicies");
+                }
+            }
+        }
+        Ok(list)
     })
     .await
 }

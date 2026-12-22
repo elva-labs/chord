@@ -27,6 +27,7 @@
     applyDetect,
     detectFailed,
     unavailableReason,
+    harnessAt,
   } from "$lib/harness.svelte";
   import { agentVisible, layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
   import {
@@ -203,7 +204,9 @@
         ? `${harnessLabel(current.agent)} · Reviewing`
       : current === null || integrated || chat
         ? null
-        : sessionModelName(current),
+        : harnessAt(current.project, current.agent)?.added
+          ? [sessionModelName(current), "Handled by the agent"].filter(Boolean).join(" · ")
+          : sessionModelName(current),
   );
 
   /** The workflow the session on screen is part of, and its place in it. */

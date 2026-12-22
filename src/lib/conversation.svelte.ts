@@ -1196,17 +1196,20 @@ export class Conversation {
       case "ready":
         this.sessionId = event.sessionId;
         this.ready = event;
-        this.settings = { model: event.model, mode: event.mode, effort: event.effort };
+        this.settings = { ...this.settings, model: event.model, mode: event.mode, effort: event.effort };
         this.readsOnly = false;
         this.efforts = [...event.efforts];
         break;
       case "commands":
         if (this.ready !== null) this.ready = { ...this.ready, commands: event.commands };
         break;
+      case "conversationPolicy":
+        this.settings = { ...this.settings, policy: event.policy };
+        break;
       case "configured":
         if (this.current !== null && event.model !== this.settings.model)
           this.nextModel = { model: event.model, turn: this.current };
-        this.settings = { model: event.model, mode: event.mode, effort: event.effort };
+        this.settings = { ...this.settings, model: event.model, mode: event.mode, effort: event.effort };
         this.efforts = [...event.efforts];
         break;
       case "readsOnly":
@@ -1562,7 +1565,7 @@ export class Conversation {
       this.ready = snapshot.ready;
     }
     const { model, mode, effort, readsOnly } = snapshot.settings;
-    this.settings = { model, mode, effort };
+    this.settings = { model, mode, effort, policy: snapshot.settings.policy };
     this.readsOnly = readsOnly ?? false;
     this.efforts = [...snapshot.efforts];
     this.agentSettings = snapshot.agentSettings ?? [];
