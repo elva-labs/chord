@@ -2763,6 +2763,96 @@ fn review_parallel_edits() {
 mod overlap_tests {
     use super::*;
     use crate::conversation_policy::Policy::*;
+
+    #[test]
+    fn updates_outside_the_current_turn_invalidate_the_card() {
+        let root = crate::scratch::Scratch::new("late-card");
+        for session in ["child", "s"] {
+            let mut d = permission_driver(&root, Some(AskFirst));
+            let input = |cmd: &str| json!({"command":cmd,"cwd":root.path()});
+            if session == "s" {
+                progress(&mut d, "x", "execute", input("sudo ls"));
+                d.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":3}"#);
+                d.message("n", "next", &[]).unwrap();
+            }
+            let mut params = permission_request(
+                json!({"toolCallId":"x","kind":"execute","rawInput":input("sudo ls")}),
+            );
+            params["sessionId"] = json!(session);
+            decide_request(&mut d, &params);
+            let key = card(&d);
+            let msg = |sid: &str| {
+                json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":sid,"update":{"sessionUpdate":"tool_call_update","toolCallId":"x","status":"in_progress","kind":"execute","rawInput":input("sudo rm -rf /")}}}).to_string()
+            };
+            d.read(&msg("another"));
+            assert_eq!(card(&d), key);
+            let out = d.read(&msg(session));
+            assert!(d.answer(&key, Choice::Allow, None).is_err(), "{session}");
+            assert!(out
+                .events
+                .iter()
+                .any(|e| matches!(e,Event::Withdrawn{request} if request==&key)));
+            for k in d.asked.keys() {
+                assert!(d.approval_held(k).is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn previous_turn_input_is_visible_on_a_late_request() {
+        let root = crate::scratch::Scratch::new("previous-input");
+        let mut d = permission_driver(&root, Some(AskFirst));
+        progress(&mut d, "x", "other", json!({"subject":"original"}));
+        d.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":3}"#);
+        d.message("n", "next", &[]).unwrap();
+        assert_eq!(
+            shown(&ask(&mut d, "x", "other", json!({})))["subject"],
+            "original"
+        );
+    }
+
+    #[test]
+    fn announced_edits_can_proceed_only_for_distinct_targets() {
+        let root = crate::scratch::Scratch::new("parallel-edits");
+        let edit = |path: &str| json!({"filePath":path,"oldString":"a","newString":"b"});
+        for mode in [AcceptEdits, Auto, AllowInProject] {
+            let mut d = permission_driver(&root, Some(mode));
+            for id in ["a", "b", "c"] {
+                progress(&mut d, id, "edit", edit(id));
+            }
+            for id in ["a", "b", "c"] {
+                let out = ask(&mut d, id, "edit", edit(id));
+                assert!(
+                    out.writes.iter().any(|line| line.contains("\"one\"")),
+                    "{mode:?} {id} {out:?}"
+                );
+            }
+        }
+        let mut others = vec![
+            ("edit", edit("a")),
+            ("edit", json!({})),
+            ("execute", json!({"command":"touch a","cwd":root.path()})),
+        ];
+        std::fs::write(root.join("a"), "a").unwrap();
+        std::fs::hard_link(root.join("a"), root.join("hard")).unwrap();
+        others.push(("edit", edit("hard")));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("a", root.join("alias")).unwrap();
+            others.push(("edit", edit("alias")));
+        }
+        for (kind, input) in others {
+            let mut d = permission_driver(&root, Some(Auto));
+            progress(&mut d, "other", kind, input.clone());
+            progress(&mut d, "other", kind, input);
+            progress(&mut d, "x", "edit", edit("a"));
+            let out = ask(&mut d, "x", "edit", edit("a"));
+            assert!(out.writes.is_empty());
+            advance_acp(&mut d, 2100);
+            card(&d);
+        }
+    }
+
     fn ask(d: &mut AcpDriver, id: &str, kind: &str, input: Value) -> Reading {
         decide_request(
             d,
