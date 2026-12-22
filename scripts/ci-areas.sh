@@ -16,6 +16,7 @@
 #             chord-link it builds on
 #   emulator  the phone app's device check on an emulator: the Android build,
 #             which the check installs, and the check itself
+#   simulator the iPhone app and the page and Rust it builds on
 #   docs_only neither rust, frontend nor phone applies; only the naming check runs
 #
 # A path the script does not recognise sets every flag, so a new kind of file
@@ -28,6 +29,7 @@ frontend=false
 words=false
 phone=false
 apk=false
+simulator=false
 device=false
 
 everything() {
@@ -36,6 +38,7 @@ everything() {
   words=true
   phone=true
   apk=true
+  simulator=true
 }
 
 # Paths that change nothing a test can see.
@@ -97,19 +100,20 @@ classify() {
   # The phone app takes the desktop's style sheets and components, and
   # builds on chord-link and the workspace's lock file.
   case "$path" in
-    src/lib/*) phone=true ;;
-    src-tauri/crates/link/* | src-tauri/Cargo.toml | src-tauri/Cargo.lock) apk=true ;;
-    package.json | package-lock.json | dev-port.js) phone=true apk=true ;;
+    src/lib/*) phone=true simulator=true ;;
+    src-tauri/crates/link/* | src-tauri/Cargo.toml | src-tauri/Cargo.lock) apk=true simulator=true ;;
+    package.json | package-lock.json | dev-port.js) phone=true apk=true simulator=true ;;
   esac
   if inert "$path"; then
     return
   fi
   case "$path" in
-    phone/src-tauri/gen/*) apk=true ;;
-    phone/src-tauri/*) rust=true apk=true ;;
+    phone/src-tauri/gen/android/*) apk=true ;;
+    phone/src-tauri/gen/apple/* | phone/src-tauri/Info.ios.plist | phone/src-tauri/tauri.ios*.json) simulator=true ;;
+    phone/src-tauri/*) rust=true apk=true simulator=true ;;
     phone/tests/device/*) phone=true device=true ;;
     phone/tests/* | phone/playwright.config.ts) phone=true ;;
-    phone/*) phone=true apk=true ;;
+    phone/*) phone=true apk=true simulator=true ;;
     src-tauri/*) rust=true ;;
     Cargo.toml | Cargo.lock | rust-toolchain | rust-toolchain.toml) rust=true ;;
     src/* | tests/* | static/*) frontend=true ;;
@@ -139,7 +143,7 @@ if $apk || $device; then
 fi
 
 docs_only=false
-if ! $rust && ! $frontend && ! $phone && ! $apk; then
+if ! $rust && ! $frontend && ! $phone && ! $apk && ! $simulator; then
   docs_only=true
 fi
 
@@ -153,6 +157,7 @@ if [ "$mode" = "jobs" ]; then
   $phone && echo "Phone"
   $apk && echo "Phone APK (arm64)"
   $emulator && echo "Phone on an emulator"
+  $simulator && echo "Phone on an iPhone simulator (merge queue)"
   if $rust || $frontend; then echo "Real app (Linux)"; fi
   echo "CI passed"
 else
@@ -162,5 +167,6 @@ else
   echo "phone=$phone"
   echo "apk=$apk"
   echo "emulator=$emulator"
+  echo "simulator=$simulator"
   echo "docs_only=$docs_only"
 fi
