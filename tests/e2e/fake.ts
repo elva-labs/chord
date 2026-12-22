@@ -1860,7 +1860,7 @@ export async function installFakeCore(
             ? "covers the whole repository and all its worktrees, including later ones. Folders and worktrees with their own records keep them."
             : agent === "antigravity"
               ? "covers the project and all its worktrees, including later ones."
-              : "covers the whole repository and all its worktrees, including later ones.";
+              : "covers the repository, its current and future worktrees, and the folders inside them.";
           const worktree = target === resolved ? null : { inside: false, scope };
           return { resolved, target, worktree, foreign, trusted: !foreign && !integrated().untrusted.has(resolved) };
         },

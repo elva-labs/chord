@@ -507,13 +507,13 @@ test.describe("an integrated session", () => {
     await page.goto("/");
     await agent(page, `f.untrusted.add("${PROJECT}"); window.__CHORD_CORE__.integratedTrustStatus = async () => ({
       resolved: "/tree/pkg", target: "/repo", trusted: false, foreign: null,
-      worktree: { inside: true, scope: "covers the whole repository and all its worktrees, including later ones." },
+      worktree: { inside: true, scope: "covers the repository, its current and future worktrees, and the folders inside them." },
     });`);
     await page.getByTestId("start-agent").click();
     await startNew(page);
     const gate = page.getByTestId("trust-gate");
     await expect(gate.getByTestId("trust-scope")).toHaveText(
-      `This session runs in ${PROJECT}. This resolves to /tree/pkg, inside a worktree of /repo. Trusting /repo covers the whole repository and all its worktrees, including later ones.`,
+      `This session runs in ${PROJECT}. This resolves to /tree/pkg, inside a worktree of /repo. Trusting /repo covers the repository, its current and future worktrees, and the folders inside them.`,
       { useInnerText: true },
     );
   });

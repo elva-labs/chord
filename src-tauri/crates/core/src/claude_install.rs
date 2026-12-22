@@ -371,7 +371,7 @@ fn trust_claude(claude: &Path, from: &str, to: &str) -> Result<(), String> {
         let Some(projects) = state.get("projects").and_then(Value::as_object) else {
             return Ok(false);
         };
-        if decision(projects, from) == Some(true) && decision(projects, to).is_none() {
+        if accepted(projects, from) {
             accept_trust(state, to)
         } else {
             Ok(false)
@@ -414,25 +414,26 @@ fn claude_keys(folder: &Path) -> Vec<String> {
     keys
 }
 
-fn decision(projects: &Map<String, Value>, key: &str) -> Option<bool> {
-    projects.get(key)?.get("hasTrustDialogAccepted")?.as_bool()
+/// Claude Code can create a project with a default false before asking.
+/// Only true records an answer.
+fn accepted(projects: &Map<String, Value>, key: &str) -> bool {
+    projects
+        .get(key)
+        .and_then(|p| p.get("hasTrustDialogAccepted"))
+        == Some(&Value::Bool(true))
 }
 
 fn trust_target(home: &Path, state: &Map<String, Value>, folder: &Path) -> PathBuf {
     let projects = state.get("projects").and_then(Value::as_object);
-    let decided = |path| {
-        projects.is_some_and(|projects| {
-            claude_keys(path)
-                .iter()
-                .any(|key| decision(projects, key).is_some())
-        })
+    let trusted = |path| {
+        projects.is_some_and(|projects| claude_keys(path).iter().any(|key| accepted(projects, key)))
     };
     let given = folder.to_string_lossy().replace('\\', "/");
-    if projects.is_some_and(|projects| decision(projects, &given).is_some()) {
+    if projects.is_some_and(|projects| accepted(projects, &given)) {
         return folder.to_owned();
     }
     if let Some(repo) = crate::trust::offer(home, folder) {
-        if !decided(folder) && !decided(repo.path) && !decided(&repo.root) {
+        if !trusted(folder) && !trusted(repo.path) && !trusted(&repo.root) {
             return repo.root;
         }
     }
@@ -471,18 +472,9 @@ pub fn claude_trusts_apart_from(state: &Path, folder: &Path, apart: Option<&Path
     let Some(projects) = read.get("projects").and_then(Value::as_object) else {
         return false;
     };
-    let says_yes =
-        |key: &str| !skipped.iter().any(|s| s == key) && decision(projects, key) == Some(true);
-    let refused = |path| {
-        claude_keys(path)
-            .iter()
-            .any(|key| decision(projects, key) == Some(false))
-    };
-    if refused(folder) {
-        return false;
-    }
+    let says_yes = |key: &str| !skipped.iter().any(|s| s == key) && accepted(projects, key);
     if let Some(repo) = crate::trust::linked(folder) {
-        if !refused(repo.path) && claude_keys(&repo.root).iter().any(|key| says_yes(key)) {
+        if claude_keys(&repo.root).iter().any(|key| says_yes(key)) {
             return true;
         }
     }

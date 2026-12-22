@@ -227,6 +227,20 @@ test.describe("the conductor", () => {
     await expect.poll(async () => (await answerTo(page, "refusal"))?.content).toContain("Don't trust");
   });
 
+  test("explains which folders Claude Code trusts in a repository", async ({ page }) => {
+    await page.evaluate((folder) => {
+      const fake = (window as unknown as { __integrated: { untrusted: Set<string>; trustTargets: Map<string, string> } }).__integrated;
+      fake.untrusted.add(folder);
+      fake.trustTargets.set(folder, "/repo");
+    }, OTHER);
+    await push(page, { id: "repo", tool: "start", arguments: { project: OTHER, prompt: "Check it" }, session: "session-1" });
+    await page.getByTestId("conduct-once").click();
+    await expect(page.locator("#conduct-ask-fact")).toHaveText(
+      `Trust /repo in Claude Code? This session runs in ${OTHER}, a worktree of /repo. Trusting /repo covers the repository, its current and future worktrees, and the folders inside them.`,
+      { useInnerText: true },
+    );
+  });
+
   test("shows the resolved folder for a delegated trust record under an alias", async ({ page }) => {
     await page.evaluate((folder) => {
       const w = window as unknown as { __integrated: { untrusted: Set<string> }; __CHORD_CORE__: Record<string, unknown> };

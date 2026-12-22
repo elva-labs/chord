@@ -408,6 +408,10 @@ impl Protocol for ClaudeStream {
         )
     }
 
+    fn worktree_trust_scope(&self) -> &'static str {
+        "covers the repository, its current and future worktrees, and the folders inside them."
+    }
+
     fn trust_target(
         &self,
         home: &Path,

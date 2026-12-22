@@ -3328,7 +3328,7 @@ mod tests {
             let scope = match agent {
                 "codex" => "covers the whole repository and all its worktrees, including later ones. Folders and worktrees with their own records keep them.",
                 "antigravity" => "covers the project and all its worktrees, including later ones.",
-                _ => "covers the whole repository and all its worktrees, including later ones.",
+                _ => "covers the repository, its current and future worktrees, and the folders inside them.",
             };
             assert_eq!(shown["worktree"], json!({"inside": false, "scope": scope}));
             args["expected"] = json!(other);
@@ -3505,34 +3505,87 @@ mod tests {
     }
 
     #[test]
-    fn claude_worktree_trust_preserves_an_explicit_decision() {
+    fn claude_worktree_trust_ignores_default_false_on_the_root_and_worktrees() {
         let home = crate::scratch::Scratch::new("trust-claude");
         let core = Core::in_home(Arc::new(Recorder::default()), home.to_path_buf());
         let root = home.join("repo");
         let repo = crate::hook::tests::repository(&root);
         let tree = home.join("tree");
+        let other = home.join("other");
         repo.worktree("tree", &tree, None).unwrap();
+        repo.worktree("other", &other, None).unwrap();
         let root = dunce::canonicalize(root).unwrap();
         let tree = dunce::canonicalize(tree).unwrap();
+        let other = dunce::canonicalize(other).unwrap();
+        let key = |p: &std::path::Path| p.to_str().unwrap().replace('\\', "/");
         let file = home.join(".claude.json");
-        let mut args =
-            json!({"agent":"claude-code","project":tree,"configDir":home.path(),"expected":root});
-        for refused in [&root, &tree] {
-            let key = refused.to_str().unwrap().replace('\\', "/");
-            let state = json!({"projects":{key:{"hasTrustDialogAccepted":false}}}).to_string();
-            std::fs::write(&file, &state).unwrap();
-            let status =
-                dispatch(&core, "integrated_trust_status", args.clone(), no_output).unwrap();
-            assert_eq!(status["target"], json!(tree));
-            assert!(dispatch(&core, "integrated_trust", args.clone(), no_output).is_err());
-            assert_eq!(std::fs::read_to_string(&file).unwrap(), state);
+        let status = |args: &Value| {
+            dispatch(&core, "integrated_trust_status", args.clone(), no_output).unwrap()
+        };
+        for entry in [&root, &tree] {
+            let state = json!({"projects":{
+                key(entry):{"hasTrustDialogAccepted":false},
+                key(&other):{"hasTrustDialogAccepted":false}
+            }});
+            std::fs::write(&file, state.to_string()).unwrap();
+            let mut args = json!({"agent":"claude-code","project":tree,"configDir":home.path()});
+            let shown = status(&args);
+            assert_eq!(shown["trusted"], false);
+            assert_eq!(shown["target"], json!(root));
+            args["expected"] = shown["target"].clone();
+            dispatch(&core, "integrated_trust", args.clone(), no_output).unwrap();
+            assert_eq!(status(&args)["trusted"], true);
+            args["project"] = json!(other);
+            assert_eq!(status(&args)["trusted"], true);
         }
-        args["expected"] = json!(tree);
-        dispatch(&core, "integrated_trust", args.clone(), no_output).unwrap();
-        assert_eq!(
-            dispatch(&core, "integrated_trust_status", args, no_output).unwrap()["trusted"],
-            true
-        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_trust_through_a_link_counts_either_spelling_with_old_and_new_windows() {
+        let home = crate::scratch::Scratch::new("trust-claude-link");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.to_path_buf());
+        let real = home.join("real");
+        std::fs::create_dir(&real).unwrap();
+        let real = dunce::canonicalize(real).unwrap();
+        let alias = home.join("alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let file = home.join(".claude.json");
+        let status = |args: &Value| {
+            dispatch(&core, "integrated_trust_status", args.clone(), no_output).unwrap()
+        };
+        let values = [None, Some(false), Some(true)];
+        for given in values {
+            for resolved in values {
+                let mut projects = serde_json::Map::new();
+                for (path, value) in [(&alias, given), (&real, resolved)] {
+                    if let Some(value) = value {
+                        projects.insert(
+                            path.to_str().unwrap().to_owned(),
+                            json!({"hasTrustDialogAccepted":value}),
+                        );
+                    }
+                }
+                let state = json!({"projects": projects}).to_string();
+                for old in [false, true] {
+                    std::fs::write(&file, &state).unwrap();
+                    let mut args =
+                        json!({"agent":"claude-code","project":alias,"configDir":home.path()});
+                    let shown = status(&args);
+                    let case = format!("given={given:?}, resolved={resolved:?}, old={old}");
+                    assert_eq!(
+                        shown["trusted"],
+                        given == Some(true) || resolved == Some(true),
+                        "{case}"
+                    );
+                    if !old {
+                        args["expected"] = shown["target"].clone();
+                    }
+                    dispatch(&core, "integrated_trust", args.clone(), no_output).unwrap();
+                    assert_eq!(status(&args)["trusted"], true, "{case}");
+                }
+            }
+        }
     }
 
     #[test]

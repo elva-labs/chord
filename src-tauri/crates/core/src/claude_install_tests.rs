@@ -74,7 +74,23 @@ fn a_folder_is_trusted_by_its_own_record_or_one_above_it() {
         .replace('\\', "/");
     assert_eq!(written["projects"][&key]["hasTrustDialogAccepted"], true);
 
-    // A record that says no is no.
+    // Claude Code creates entries with false before the user answers.
+    let child = dunce::canonicalize(&inner)
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/");
+    std::fs::write(
+        &state,
+        json!({"projects": {
+            &key: {"hasTrustDialogAccepted": true},
+            child: {"hasTrustDialogAccepted": false}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    assert!(claude_trusts(&state, &inner));
+    assert!(!claude_trusts_apart_from(&state, &inner, Some(&project)));
+
     std::fs::write(
         &state,
         json!({"projects": {key: {"hasTrustDialogAccepted": false}}}).to_string(),
@@ -83,33 +99,23 @@ fn a_folder_is_trusted_by_its_own_record_or_one_above_it() {
     assert!(!claude_trusts(&state, &inner));
 }
 
-#[cfg(unix)]
 #[test]
-fn a_claude_worktree_trust_decision_under_an_alias_is_updated_in_place() {
-    let (home, project) = fixture("claude-alias");
-    let repo = crate::hook::tests::repository(&project);
-    let tree = home.join("tree");
-    repo.worktree("tree", &tree, None).unwrap();
-    let alias = home.join("alias");
-    std::os::unix::fs::symlink(&tree, &alias).unwrap();
+fn copying_claude_trust_replaces_the_default_false_and_keeps_other_settings() {
+    let (home, project) = fixture("claude-trust-copy");
     let state = home.join(".claude.json");
-    let key = alias.to_str().unwrap();
+    let tree = home.join("tree");
+    let key = tree.to_str().unwrap();
     let from = project.to_str().unwrap();
     let initial = json!({"projects":{
         from:{"hasTrustDialogAccepted":true},
-        key:{"hasTrustDialogAccepted":false}
+        key:{"hasTrustDialogAccepted":false,"allowedTools":["Read"]}
     }})
     .to_string();
     std::fs::write(&state, &initial).unwrap();
     trust_claude(&state, from, key).unwrap();
-    assert_eq!(std::fs::read_to_string(&state).unwrap(), initial);
-    assert!(!claude_trusts(&state, &alias));
-    assert_eq!(claude_trust_target(&home, &state, &alias), alias);
-    confirm_trust(&home, &state, &alias, &alias).unwrap();
-    assert!(claude_trusts(&state, &alias));
     assert_eq!(
-        read_settings(&state)["projects"][key]["hasTrustDialogAccepted"],
-        true
+        read_settings(&state)["projects"][key],
+        json!({"hasTrustDialogAccepted":true,"allowedTools":["Read"]})
     );
 }
 

@@ -697,15 +697,16 @@ Chord checks that the worktree and repository name one another in Git's
 records, as described below. A `core.worktree` setting cannot establish
 that link. Chord asks about the session's folder alone when it cannot
 verify the link or the main checkout is Chord's own folder, a folder
-inside it or a folder above it. An existing decision for the folder or worktree
-also keeps the question local, as does a refusal at the repository root.
+inside it or a folder above it.
 
 Claude Code's print mode skips its own trust question. A trusted folder's
 hooks and MCP servers can run. Before starting a session, Chord reads the
-`hasTrustDialogAccepted` entry in the account's state file. Trust can come
-from the folder itself, a folder above it or the main checkout of a linked
-worktree. Claude Code uses the main checkout's record when loading project
-permissions in a linked worktree. Without an account, Chord uses the
+`hasTrustDialogAccepted` entry in the account's state file. Only `true`
+records trust. Claude Code can write `false` before asking, so it counts
+the same as a missing entry. Trust can come from the folder itself, a
+folder above it or the main checkout of a linked worktree. Claude Code
+uses the main checkout's record when loading project permissions in a
+linked worktree. Without an account, Chord uses the
 state file in the `CLAUDE_CONFIG_DIR` the process starts with, or
 `.claude.json` in the user's home when that variable is unset. The tool
 server's entry and the hooks' check of it use the same file. The window
@@ -719,11 +720,13 @@ absolute `CODEX_HOME` of the environment the Codex process starts with,
 else `.codex` in the user's home. That one home is also where the history
 list, a past session's title, the watching of a terminal Codex session and
 the trust copied to a new worktree are read and written, so they agree with
-the home the harness runs with when the app was launched from the Dock. A
-Codex start reads the answer the way Codex
-does. The folder's own record decides when there is one, and only
+the home the harness runs with when the app was launched from the Dock.
+
+The folder's own Codex record decides when there is one, and only
 `trusted` is a yes. A folder with no record of its own takes the record of
 its repository's root, and a folder between the two counts for nothing.
+An existing Codex record for the folder or worktree, or a root record
+without `trusted`, keeps the question local to the session's folder.
 The root is found from the nearest folder at or above it with a `.git`,
 passing over a `.git` folder that holds no repository. When that `.git` is
 a folder, its folder is the root. When it is a file, the folder is a root
