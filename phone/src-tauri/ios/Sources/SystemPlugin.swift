@@ -144,8 +144,11 @@ class SystemPlugin: Plugin {
     send(["kind": "lock", "locked": false])
   }
 
+  /// An iPhone that does not say whether it has a passcode counts as locked. Reported unlocked after that, the app asks
+  /// for the prompt, which it does not show before the iPhone says it has one.
   private func reportSecured() {
-    guard let now = Self.passcodeSet(), now != secured else { return }
+    guard let now = Self.passcodeSet() else { return reportLocked() }
+    guard now != secured else { return }
     secured = now
     send(["kind": "secured", "secured": now])
   }

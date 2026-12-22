@@ -625,13 +625,15 @@ page where a passcode is set.
 locks or another app comes to the front, and asks again on the way back. The
 app switcher alone, opened and closed over the app, does not lock it. A prompt
 that is cancelled, fails or cannot be shown leaves it locked, and so does an
-iPhone that does not say whether it is locked or has a passcode. An app that
-iOS starts while the iPhone is locked opens its secure storage once the iPhone
-is unlocked.
+iPhone that does not say whether it is locked or has a passcode. An open app
+locks when the iPhone does not say so on the way back, even from the app
+switcher or Control Center. An app that iOS starts while the iPhone is locked
+opens its secure storage once the iPhone is unlocked.
 
 **What others can see.** The page is covered in the app switcher, and
-the keyboard is put away. iOS lets any app be photographed, so screenshots,
-screen recordings and mirroring show the app while it is open.
+the keyboard is put away. On the way back the cover stays until the page has
+been drawn again. iOS lets any app be photographed, so screenshots, screen
+recordings and mirroring show the app while it is open.
 
 **In the background.** iOS suspends the app soon after it leaves the screen,
 so its connections do not last there. It connects again on return.
