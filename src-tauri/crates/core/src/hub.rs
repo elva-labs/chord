@@ -1090,7 +1090,14 @@ impl Hub {
                     true
                 })
             };
-            let who = if request.method == "hello" {
+            // Open reports belong to this connection. A hello may omit
+            // the client name or supply the same one as another device.
+            let who = if request.method == "sessions_held_open" {
+                By {
+                    client: format!("connection-{client}"),
+                    ..By::default()
+                }
+            } else if request.method == "hello" {
                 By::from_hello(&request.params)
             } else {
                 self.who(client)
