@@ -2270,21 +2270,34 @@ pub(crate) fn newest_shared(
 /// in a first-parent step since the shared base.
 /// False where there is no such branch, no start, or either cannot be read.
 pub fn merged(dir: &Path, tree: &str, start: Option<&str>, tip: Option<&str>) -> bool {
-    landing(dir, tree, start, tip) == Landing::Merged
+    landing(dir, tree, start, tip, None) == Landing::Merged
 }
 
-pub(crate) fn landing(dir: &Path, tree: &str, start: Option<&str>, tip: Option<&str>) -> Landing {
+pub(crate) fn landing(
+    dir: &Path,
+    tree: &str,
+    start: Option<&str>,
+    tip: Option<&str>,
+    recorded: Option<&str>,
+) -> Landing {
     (|| -> Option<Landing> {
         let repo = open(dir).ok()?;
         let start = git2::Oid::from_str(start?).ok()?;
         let tip = git2::Oid::from_str(tip?).ok()?;
-        if !from_start(&repo, tip, start) {
-            return Some(Landing::Open);
-        }
         let tip = repo.find_commit(tip).ok()?;
         let head = repo.head().ok()?.peel_to_commit().ok()?;
         if head.tree_id().to_string() != tree {
             return Some(Landing::Open);
+        }
+        if !from_start(&repo, tip.id(), start) {
+            // A member can build on the lead before either squash. The
+            // recorded tip bounds the search even when the start cannot.
+            let floor = git2::Oid::from_str(recorded?).ok()?;
+            if !from_start(&repo, head.id(), start) || !from_start(&repo, tip.id(), floor) {
+                return Some(Landing::Open);
+            }
+            let work = head.tree().ok()?;
+            return landed_since(&repo, start, &work, tip.id(), floor);
         }
         if tip.tree_id() == head.tree_id() || start == head.id() {
             return Some(Landing::Merged);
@@ -2300,7 +2313,7 @@ pub(crate) fn landing(dir: &Path, tree: &str, start: Option<&str>, tip: Option<&
         if newest_shared(&repo, head.id(), tip.id())? != start {
             return Some(Landing::Open);
         }
-        landed_since(&repo, start, &work, tip.id())
+        landed_since(&repo, start, &work, tip.id(), start)
     })()
     .unwrap_or(Landing::Open)
 }
@@ -2427,13 +2440,14 @@ fn landed_since(
     base: git2::Oid,
     work: &git2::Tree,
     tip: git2::Oid,
+    floor: git2::Oid,
 ) -> Option<Landing> {
-    static CACHE: HistoryCache<3, Landing> = std::sync::LazyLock::new(history_cache);
-    let key = [base, work.id(), tip];
+    static CACHE: HistoryCache<4, Landing> = std::sync::LazyLock::new(history_cache);
+    let key = [base, work.id(), tip, floor];
     if let Some(result) = CACHE.lock().ok()?.get(&key) {
         return Some(*result);
     }
-    let result = scan_history(repo, base, work, tip)?;
+    let result = scan_history(repo, base, work, tip, floor)?;
     remember(&CACHE, key, result);
     Some(result)
 }
@@ -2475,6 +2489,7 @@ fn scan_history(
     base: git2::Oid,
     work: &git2::Tree,
     tip: git2::Oid,
+    floor: git2::Oid,
 ) -> Option<Landing> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(750);
     let before = repo.find_commit(base).ok()?.tree().ok()?;
@@ -2502,7 +2517,7 @@ fn scan_history(
     let mut candidates = 0;
     let mut entries = Vec::new();
     for _ in 0..8192 {
-        if id == base {
+        if id == floor {
             return Some(Landing::Open);
         }
         if std::time::Instant::now() >= deadline {
@@ -2544,7 +2559,24 @@ fn scan_history(
                     break;
                 }
             }
-            if matches && from_start(repo, parent, base) {
+            if matches && from_start(repo, parent, floor) {
+                if floor != base {
+                    let common = repo
+                        .find_commit(newest_shared(repo, base, floor)?)
+                        .ok()?
+                        .tree()
+                        .ok()?;
+                    let recorded = repo.find_commit(floor).ok()?.tree().ok()?;
+                    // The lead's change must be absent at run start and
+                    // present before the member's squash.
+                    if common.id() == before.id()
+                        || parent == floor
+                        || !unchanged(repo, &before, &common, &recorded).ok()?
+                        || !unchanged(repo, &common, &before, &previous).ok()?
+                    {
+                        return Some(Landing::Open);
+                    }
+                }
                 let result = still_landed(
                     repo,
                     &before,
@@ -5055,7 +5087,10 @@ pub(crate) mod tests {
         let tree = tree_hash(&dir).unwrap();
         let objects = || git(&dir, &["count-objects", "-v"]);
         let before = objects();
-        assert_eq!(landing(&dir, &tree, Some(&base), Some(&tip)), Landing::Open);
+        assert_eq!(
+            landing(&dir, &tree, Some(&base), Some(&tip), None),
+            Landing::Open
+        );
         assert_eq!(objects(), before);
     }
 

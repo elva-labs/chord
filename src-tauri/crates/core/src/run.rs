@@ -699,13 +699,19 @@ impl Place {
     /// run's folder is in the repository. When the branch contains `start`
     /// and all of the work, the change still counts from `start` so it
     /// keeps the approval given there.
-    fn read(folder: &Path, from: &str, start: Option<&str>, tip: Option<&str>) -> Place {
+    fn read(
+        folder: &Path,
+        from: &str,
+        start: Option<&str>,
+        tip: Option<&str>,
+        recorded: Option<&str>,
+    ) -> Place {
         let mut place = Place::of_tree(folder, from, start, tip, git::tree_hash(folder));
         // A squash can leave the start off the branch. The moved base
         // is on it even when the change from there is empty.
         if !place.merged && (place.changed_any() || place.base.as_deref() != start) {
             if let Ok(tree) = &place.tree {
-                match git::landing(folder, tree, place.base.as_deref(), tip) {
+                match git::landing(folder, tree, place.base.as_deref(), tip, recorded) {
                     git::Landing::Merged => place.merged = true,
                     git::Landing::Open => (),
                     git::Landing::Limited => {
@@ -3750,12 +3756,12 @@ fn state_in(runs: &Runs, lead: &str, known: Known) -> Result<Option<State>, Stri
         .map(|(folder, member)| {
             let Some(member) = member else {
                 let tip = known.lead.tip.as_deref();
-                return Place::read(folder, &from, run.base.as_deref(), tip);
+                return Place::read(folder, &from, run.base.as_deref(), tip, None);
             };
             let mut place = match known.apart.get(&member.token) {
                 Some((base, landed)) => {
                     let tip = landed.tip.as_deref();
-                    let mut place = Place::read(folder, &from, base.as_deref(), tip);
+                    let mut place = Place::read(folder, &from, base.as_deref(), tip, None);
                     place.unsure = landed.unsure.clone().or(place.unsure);
                     place
                 }
@@ -3766,7 +3772,13 @@ fn state_in(runs: &Runs, lead: &str, known: Known) -> Result<Option<State>, Stri
                         .as_ref()
                         .is_none_or(|apart| apart.repository.is_empty());
                     let tip = known.lead.tip.as_deref().filter(|_| with_lead);
-                    let mut place = Place::read(folder, &from, member.base.as_deref(), tip);
+                    let recorded = run
+                        .followed
+                        .as_ref()
+                        .filter(|_| member.base == run.base)
+                        .map(|branch| branch.tip.as_str());
+                    let mut place =
+                        Place::read(folder, &from, member.base.as_deref(), tip, recorded);
                     if with_lead && place.changed_any() {
                         let base = place.base.as_deref();
                         place.unsure =

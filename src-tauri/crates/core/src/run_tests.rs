@@ -8598,7 +8598,7 @@ fn member_squashes_survive_later_main_edits() {
     let now = state(home.path(), "lead").unwrap().unwrap();
     for folder in &folders {
         let p = place_in(&now, folder);
-        let early = Place::read(folder, "", Some(&start), p.tip.as_deref());
+        let early = Place::read(folder, "", Some(&start), p.tip.as_deref(), None);
         assert!(p.merged && early.merged, "{}", folder.display());
         assert_eq!(p.base, early.base);
     }
@@ -8723,4 +8723,26 @@ fn a_reverted_squash_cannot_extend_a_leads_approval() {
     assert!(!now_in(home.path(), &dir).merged);
     assert_eq!(change_standing(home.path()), Standing::OutOfDate);
     assert!(holds(home.path()));
+}
+
+#[test]
+fn a_member_on_the_leads_branch_needs_both_squashes_in_order() {
+    for ordered in [false, true] {
+        let (home, dir, _) = local_start(&format!("stacked-{ordered}"));
+        let dev = worktree(&dir, "dev");
+        builds_in(home.path(), &dev);
+        write(&dev, "mine", "mine");
+        commit(&dev);
+        let mut files = [("local", "local"), ("mine", "mine")];
+        if !ordered {
+            files.reverse();
+        }
+        for file in files {
+            main_moves(&dir, &[file]);
+        }
+        assert_eq!(now_in(home.path(), &dev).merged, ordered);
+        main_moves(&dir, &[("mine", "later")]);
+        assert_eq!(now_in(home.path(), &dev).merged, ordered);
+        let _ = std::fs::remove_dir_all(dev);
+    }
 }

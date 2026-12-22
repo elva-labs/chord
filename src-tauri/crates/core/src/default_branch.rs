@@ -349,7 +349,14 @@ pub(crate) fn read(run: &Run, members: &[Member], others: &[&Path], patience: Pa
             };
             here.head()
                 .and_then(|head| head.peel_to_commit())
-                .is_ok_and(|head| git::shared_change(&here, head.id(), tip, *start).is_some())
+                .is_ok_and(|head| {
+                    git::shared_change(&here, head.id(), tip, *start).is_some()
+                        || (head.id() != *start
+                            && git::from_start(&here, head.id(), *start)
+                            && recorded
+                                .and_then(|id| Oid::from_str(id).ok())
+                                .is_some_and(|floor| git::from_start(&repo, tip, floor)))
+                })
         })
     };
     let known = known.and_then(|known| Oid::from_str(known).ok());
