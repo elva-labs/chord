@@ -3351,3 +3351,19 @@ fn npm_commands_are_not_manifest_shortcuts() {
     );
     cases(&h, Mode::AllowInProject, Allow, &["npm run link"]);
 }
+
+#[test]
+fn multi_source_transfers_and_package_runners() {
+    let (_d, mut h) = fixture();
+    h.identities.insert("npx".into(), "fixture".into());
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Ask,
+        &[
+            "mv dir pkg/dir/l/f pkg",
+            "cp dir pkg/dir/l/f pkg",
+            "npx rimraf /outside",
+        ],
+    );
+}

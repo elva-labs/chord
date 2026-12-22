@@ -173,6 +173,7 @@ impl Scan<'_> {
                 return;
             }
             "npx" | "bunx" => {
+                self.opaque("unverified package runner");
                 self.effect(Network);
                 self.effect(Downloaded);
                 return;
@@ -329,6 +330,9 @@ impl Scan<'_> {
         match name {
             "echo" | "printf" => {}
             "mv" | "cp" => {
+                if paths.len() > 2 {
+                    self.opaque("multiple sources may change subsequent operands");
+                }
                 if paths.len() < 2 {
                     self.opaque("missing destination");
                     return;
