@@ -92,6 +92,7 @@ import {
   byKey,
   byToken,
   close,
+  stopAndClose,
   accountSettled,
   create,
   disown,
@@ -344,7 +345,7 @@ export function stopStarted(key: string): void {
   const owner = startedFor(key);
   // What the caller's reports said of it keeps its name.
   keepName(session);
-  close(key);
+  stopAndClose(key);
   // Stopped for good, it does not go on from its notes.
   forgetNotes([{ project, token: session.token }]);
   if (id === null) return;

@@ -1,3 +1,4 @@
+import { closeElsewhere } from "$lib/elsewhere.svelte";
 import { quickChats } from "$lib/quickChats.svelte";
 import type { SessionKind } from "$lib/sessionKind.svelte";
 import { untrack } from "svelte";
@@ -239,15 +240,16 @@ export async function openPath(path: string): Promise<boolean> {
 
 /** Opens a folder as `openPath` does, and answers the path it is open
     under, which the core may have written otherwise, or null when it
-    could not be opened, with why in `workspace.error`. */
-export async function openProject(path: string): Promise<string | null> {
+    could not be opened, with why in `workspace.error`. A project opened in
+    the background leaves the session in front until its user picks one. */
+export async function openProject(path: string, where: "front" | "background" = "front"): Promise<string | null> {
   workspace.error = null;
   if (isOrchestratorFolder(path)) return showFolder(path) ? path : null;
   if (isChatsFolder(path)) return showChats(path) ? path : null;
 
   const already = workspace.open.find((project) => project.path === path);
   if (already !== undefined && !workspace.offline.includes(path)) {
-    bringForward(already.path);
+    if (where === "front") bringForward(already.path);
     return already.path;
   }
 
@@ -259,7 +261,8 @@ export async function openProject(path: string): Promise<string | null> {
     const accept = openedProjects.get(path);
     if (accept !== undefined) await accept(info);
     else if (!isOpen(info.path)) workspace.open.push(info);
-    bringForward(info.path);
+    if (where === "front") bringForward(info.path);
+    else save();
     return info.path;
   } catch (error) {
     workspace.error = String(error);
@@ -386,6 +389,7 @@ export function hookedProjects(): string[] {
 export function goTo(key: string): boolean {
   const session = byKey(key);
   if (session === null) return false;
+  closeElsewhere();
   if (isChatsFolder(session.project) && !isChatsFolder(workspace.active)) {
     quickChats.returnTo = sessions.active;
     quickChats.returnProject = workspace.active;
@@ -499,7 +503,7 @@ async function openRequested() {
   for (const path of await core().takeOpened()) await openPath(path);
 }
 
-/** Removes a project from the window, stopping everything running in it. */
+/** Removes a project from the window, detaching from runs started elsewhere. */
 export function close(path: string) {
   // The orchestrator folder is closed for good: it leaves the pane.
   if (isOrchestratorFolder(path)) closeFolder();

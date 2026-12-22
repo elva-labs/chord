@@ -174,7 +174,7 @@ export interface FakeIntegrated {
       transcript. The fork's transcript is the original's as far as the
       message, or whole; the original is left as it was. With `forked` it
       starts a fork nothing was said in again, under the id it names. */
-  start(options: IntegratedStartOptions): IntegratedStarted;
+  start(options: IntegratedStartOptions, host?: string): IntegratedStarted;
   trust(options: IntegratedTrustOptions): void;
   /** A sign-in runs until the test ends it through `signedIn`, or the
       window cancels it, as one waits on the browser. */
@@ -1145,7 +1145,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     holdSteers: false,
     withdrawAnswer: null,
 
-    start(startOptions) {
+    start(startOptions, host) {
       const folder = startOptions.cwd ?? startOptions.project;
       if (fake.untrusted.has(folder))
         throw new Error(`untrusted: ${folder} has not been trusted in claude yet`);
@@ -1153,7 +1153,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         throw new Error(`untrusted: ${folder} holds files Chord did not write, which every chat reads`);
       if (startOptions.fork !== undefined) return forkOf(startOptions);
       if (startOptions.forked !== undefined && startOptions.session !== undefined) return forkedAgain(startOptions);
-      const started = open(startOptions);
+      const started = open(startOptions, host);
       fake.calls.push({ method: "start", options: startOptions, id: started.id });
       announce(started.id);
       return started;
@@ -2190,8 +2190,8 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
 
   /** Makes a session as a start asks, its ready event held for
       `announce`. */
-  function open(startOptions: IntegratedStartOptions): IntegratedStarted {
-    const id = `int-${++count}`;
+  function open(startOptions: IntegratedStartOptions, host?: string): IntegratedStarted {
+    const id = `${host ? host + "#" : ""}int-${++count}`;
     const harness = harnessOf(startOptions.agent);
     const codex = harness.id === "codex";
     const antigravity = (harness.id as string) === "antigravity";

@@ -4303,6 +4303,10 @@ mod tests {
         core.sessions_held_here(vec![
             row("t-runs", Some("int-1"), Some("c-1")),
             row("t-fresh", None, None),
+            crate::sessions_held::HeldRow {
+                terminal: true,
+                ..row("t-terminal", None, Some("c-terminal"))
+            },
         ]);
         let resume = |token: &str| {
             dispatch(
@@ -4315,6 +4319,7 @@ mod tests {
         };
         assert!(resume("t-runs").contains("runs already"));
         assert!(resume("t-fresh").contains("no conversation"));
+        assert!(resume("t-terminal").contains("terminal session"));
         assert!(resume("t-gone").contains("no session held"));
     }
 

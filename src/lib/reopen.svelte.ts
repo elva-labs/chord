@@ -122,6 +122,8 @@ interface Open {
   /** The core's id for an integrated session while it ran, which a window
       reloaded while the core still runs it takes it up by. */
   handle?: string | null;
+  /** A run started elsewhere stays there when the row closes. */
+  following?: boolean;
   /** The token that run was started with, which its tools name it by
       until it stops. A record from before has none: that run's token is
       the one kept for the session, or for a session from before there
@@ -297,6 +299,7 @@ function isOpenEntry(entry: unknown): entry is Open {
     named,
     kind,
     handle,
+    following,
     spoken,
     token,
     own,
@@ -322,6 +325,7 @@ function isOpenEntry(entry: unknown): entry is Open {
     (named === undefined || typeof named === "boolean") &&
     (kind === undefined || kind === "terminal" || kind === "integrated") &&
     (handle === undefined || handle === null || typeof handle === "string") &&
+    (following === undefined || typeof following === "boolean") &&
     (spoken === undefined || typeof spoken === "boolean") &&
     (token === undefined || (typeof token === "string" && token !== "")) &&
     (own === undefined || typeof own === "boolean") &&
@@ -680,6 +684,7 @@ export function reopen(
     // was started with; anything else starts afresh, under a token the
     // row is given now.
     const running =
+      entry.following && entry.token ? entry.token :
       entry.kind === "integrated" && entry.handle && entry.id !== null
         ? (entry.token ?? sessions.tokens[entry.id]?.token ?? entry.id)
         : null;
@@ -708,6 +713,7 @@ export function reopen(
     ) {
       row.detached = true;
     }
+    row.following = entry.following === true && hostOf(row.project) !== null;
     row.madeTree = entry.made === true;
     row.runsOn = entry.runsOn ?? null;
     row.activeAt = entry.active ?? null;
@@ -833,6 +839,7 @@ export function reopen(
             ...movesOf(session),
             ...pluginOf(session),
             ...ptyOf(session),
+            ...(session.following ? { following: true, token: session.token } : {}),
             ...forkOf(session),
             ...ranHere(session),
             ...(session.kind === "integrated"

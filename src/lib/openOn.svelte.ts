@@ -1,28 +1,23 @@
 /**
- * Opening another machine's session live from its card. Where the
- * session's machine lets other machines open it and the relay reaches it,
- * its card offers Open on that machine: the machine's copy of the project
- * opens here as any project on another machine does, and the session is
- * selected in it, as a live row.
+ * Picking a session on another machine and choosing Open on from its
+ * card both open the machine's project and select the session in it.
  *
- * The account says which machine a session is on, by its machine id; the
- * relay's list of machines says whether that machine may be opened and
- * whether it is there now. The folder the session runs in on that
- * machine is read from the machine's own session store once it is
- * connected, which keeps each session's token with the project it is
- * listed under.
+ * Only the host knows which conversation and run belong to the token.
+ * The same host guards a resume against a simultaneous start.
  */
-import { adoptFrom } from "$lib/clients.svelte";
-import { core, type ElsewhereSession, type RelayMachine, type RelayStanding } from "$lib/core";
-import { closeElsewhere, showElsewhere } from "$lib/elsewhere.svelte";
+import { tick } from "svelte";
+import { continuing } from "$lib/continuing.svelte";
+import { core, type ElsewhereSession, type RelayMachine, type RelayStanding, type SessionHereRow } from "$lib/core";
+import { closeElsewhereIfMoved, elsewhere, showElsewhere } from "$lib/elsewhere.svelte";
+import { dropKept, followHeldRun, handleOf } from "$lib/integrated.svelte";
 import { apart, atStart, lastSeenLine, readRelay, relay } from "$lib/relay.svelte";
 import { hostOf } from "$lib/remotePath";
-import { ensureSessionStore } from "$lib/sessionStore";
-import { resumePast } from "$lib/palette.svelte";
-import { loadHistory, select, sessions, type HistoryEntry, type Session } from "$lib/sessions.svelte";
-import { openProject, workspace } from "$lib/workspace.svelte";
+import { byKey, close, followTerminal, reopened, sessions, type Session } from "$lib/sessions.svelte";
+import { waitForHeldRun } from "$lib/sessionsHeld.svelte";
+import { goTo, isOpen, openProject, workspace } from "$lib/workspace.svelte";
 
 /** What the card offers of opening the session on its machine:
+    - `looking`: the relay is still finding out whether it can open;
     - `open`: the machine may be opened and is there, so Open on is the
       card's first way on;
     - `off`: it may be opened but cannot be now, so Open on stays off
@@ -31,13 +26,12 @@ import { openProject, workspace } from "$lib/workspace.svelte";
       Open on, only `line`;
     - null while nothing is known of the machine: no Open on and no line. */
 export type OpenOn =
+  | { kind: "looking"; name: string }
   | { kind: "open"; name: string; device: string }
   | { kind: "off"; name: string; line: string }
   | { kind: "closed"; name: string; line: string };
 
 export const openOn = $state({
-  /** The token whose machine is being opened. */
-  opening: null as string | null,
   /** Why opening failed, by token. */
   failed: {} as Record<string, string>,
 });
@@ -62,6 +56,9 @@ export function openOnFor(
   const name = named === null ? "another machine" : apart(named);
   const off = (line: string): OpenOn => ({ kind: "off", name, line });
   switch (standing.state) {
+    case "starting":
+    case "connecting":
+      return { kind: "looking", name };
     case "connected":
       break;
     case "off":
@@ -73,6 +70,10 @@ export function openOnFor(
     default:
       return null;
   }
+  // A device can still be waiting to identify its machine.
+  const looking = (row: RelayMachine) => row.looking || row.state === "looking";
+  if (machine ? looking(machine) : machines.some((row) => row.machine === null && looking(row)))
+    return { kind: "looking", name };
   if (machine === null) return null;
   switch (machine.state) {
     case "online":
@@ -102,47 +103,76 @@ export function openOnOf(one: ElsewhereSession, now = Date.now()): OpenOn | null
   return openOnFor(one, relay.standing, relay.machines, now);
 }
 
-/** The project on `host` its session store lists the session `token`
-    under, with every conversation the store keeps for that token: one
-    session holds several after a /clear or a resume. From what the window
-    holds of that store. */
-export function folderOn(host: string, token: string): { project: string; conversations: string[] } | null {
-  let project: string | null = null;
-  const conversations: string[] = [];
-  for (const [conversation, kept] of Object.entries(sessions.tokens)) {
-    if (kept.token !== token || hostOf(kept.project) !== host) continue;
-    project ??= kept.project;
-    if (kept.project === project) conversations.push(conversation);
+/** A pick waits for discovery. A run that needs the user's attention
+    always takes precedence over opening the machine. */
+export function actionFor(one: ElsewhereSession): "wait" | "open" | "card" {
+  const phase = continuing.runs[one.token]?.phase;
+  if (phase === "running" || phase === "unsure") return "card";
+  const kind = openOnOf(one)?.kind;
+  if (kind === "looking") return "wait";
+  return kind === "open" ? "open" : "card";
+}
+
+/** The terminal view supplies the grid and attaches to the pty while the
+    opening line stays in front. A missing pty must not wake a new run. */
+async function terminalReady(row: Session, run: string): Promise<boolean> {
+  if (row.status !== "running" && row.status !== "starting") {
+    if (row.status !== "dormant") {
+      // Unmount the view of a terminal that ended before attaching again.
+      row.status = "dormant";
+      await tick();
+      if (byKey(row.key) !== row) return false;
+    }
+    followTerminal(row, run);
   }
-  return project === null ? null : { project, conversations };
+  if (row.status === "starting") {
+    await new Promise<void>((resolve) => {
+      const stop = $effect.root(() => {
+        $effect(() => {
+          if (byKey(row.key)?.status === "starting") return;
+          queueMicrotask(stop);
+          resolve();
+        });
+      });
+    });
+  }
+  return byKey(row.key)?.ptyId === run && row.status === "running";
 }
 
-/** Resumes the newest of `ids` the history of the project at `path`
-    lists, as picking it under Earlier does. */
-async function resumeThere(path: string, ids: string[]): Promise<Session | null> {
-  await loadHistory(path);
-  const newest = (sessions.history[path] ?? [])
-    .filter((entry) => ids.includes(entry.id))
-    .reduce<HistoryEntry | null>((best, entry) => (best === null || entry.modified > best.modified ? entry : best), null);
-  return newest === null ? null : resumePast(path, newest);
-}
-
-/** Whether `host` runs one of `ids` as a session no other computer
-    started, which its own window does: such a run is listed with nothing
-    said of its start. */
-async function ownWindowRuns(host: string, ids: string[]): Promise<boolean> {
-  const running = await core()
-    .remoteRunning(host)
-    .catch(() => []);
-  return running.some(
-    (entry) => entry.kind === "integrated" && entry.about === null && entry.sessionId != null && ids.includes(entry.sessionId),
+/** A project opening here can also bring in a row through the host's
+    list of runs. Both paths use the same row and the same snapshot. */
+async function followHeld(path: string, held: SessionHereRow, run: string): Promise<Session> {
+  const terminal = held.terminal;
+  const existing = sessions.all.find((row) =>
+    row.project === path && row.token === held.token && (terminal || row.kind === "integrated"),
   );
-}
-
-/** The row of the session `token` under the project at `path`, if the
-    window draws one. */
-function rowOf(token: string, path: string): Session | null {
-  return sessions.all.find((session) => session.token === token && session.project === path) ?? null;
+  const row = existing ?? reopened(
+    path, held.conversation, held.harness, held.cwd, held.model, held.harnessAccount,
+    terminal ? "terminal" : "integrated", null, true, held.token,
+  );
+  if (!existing) {
+    row.title = held.title ?? row.title;
+    row.profile = held.profile;
+    row.unread = held.unread;
+  }
+  if (terminal) {
+    if (!await terminalReady(row, run)) {
+      if (!existing && row.ptyId === null) close(row.key, true);
+      throw new Error("the terminal could not be opened");
+    }
+    return row;
+  }
+  const how = await followHeldRun(row, run, held.conversation, held.run !== null);
+  if (how !== "up" || handleOf(row.key) !== run) {
+    // A row made only for a failed attachment must never wake as a
+    // separate run. Closing it must leave the host's run alone.
+    if (!existing && handleOf(row.key) === null) {
+      dropKept(row.key);
+      close(row.key, true);
+    }
+    throw new Error(how === "gone" ? "the session ended while opening" : "the live conversation could not be read");
+  }
+  return row;
 }
 
 /** Opens the machine of the other machine's session `one` through the
@@ -150,52 +180,63 @@ function rowOf(token: string, path: string): Session | null {
     the row selected, or null with why in `openOn.failed`. */
 export async function openOnMachine(one: ElsewhereSession): Promise<Session | null> {
   const offered = openOnOf(one);
-  if (offered === null || offered.kind !== "open" || openOn.opening !== null) return null;
+  if (offered?.kind !== "open") return null;
   const token = one.token;
   const name = offered.name;
-  openOn.opening = token;
+  showElsewhere(token, "opening");
+  // Each pick has its own identity, even when the same row is picked again.
+  const at = elsewhere.at;
+  const current = () => {
+    closeElsewhereIfMoved();
+    return elsewhere.at === at;
+  };
   delete openOn.failed[token];
   try {
     const opened = await core().relayOpen(offered.device);
+    if (!current()) return null;
     void readRelay();
-    await ensureSessionStore(`${opened.host}/`);
-    const folder = folderOn(opened.host, token);
-    if (folder === null) throw new Error(`${atStart(name)} doesn't list this session in any of its projects`);
-    const path = await openProject(folder.project);
+    const { rows } = await core().sessionsHeld(opened.host);
+    if (!current()) return null;
+    let held = rows.find((row) => row.token === token);
+    if (!held) throw new Error(`${atStart(name)} no longer lists this session`);
+    if (hostOf(held.project) !== opened.host) throw new Error("the project is on another machine");
+    if (held.terminal && held.run === null)
+      throw new Error(`this terminal session needs to be started on ${name}`);
+    const path = await openProject(held.project, "background");
+    if (!current()) return null;
     if (path === null) throw new Error(workspace.error ?? `${atStart(name)} couldn't open its project`);
-    await adoptFrom(opened.host);
-    // A session another computer runs there is its row by now. One that
-    // machine's own window holds open is not taken up, so as not to run it
-    // twice; any other is taken up from the machine's history.
-    let row = rowOf(token, path);
-    let why = `${atStart(name)}'s project is open here, but this session is not among its sessions.`;
-    if (row === null) {
-      if (await ownWindowRuns(opened.host, folder.conversations)) {
-        why = `${atStart(name)}'s project is open here, but this session is open in ${name}'s own window, which can't be joined from here. Close it there and open it again, or continue here.`;
-      } else {
-        row = await resumeThere(path, folder.conversations);
+    let run = held.run;
+    if (run === null) {
+      if (!held.conversation) throw new Error("the session has no conversation to resume");
+      try {
+        run = (await core().sessionsHeldResume(path, token)).id;
+      } catch (error) {
+        if (!current()) return null;
+        if (!/runs already|being started again|session already running:/.test(String(error))) throw error;
+        const started = await waitForHeldRun(opened.host, held.project, token);
+        if (!started) throw new Error("the session is still starting");
+        held = started;
+        run = held.run;
       }
+      if (!current()) return null;
     }
-    if (row === null) {
-      // The project stays open; the card comes back to say so.
-      openOn.failed[token] = why;
-      showElsewhere(token);
-      return null;
-    }
-    select(row.key);
-    closeElsewhere();
+    if (!isOpen(path) || !run?.startsWith(`${opened.host}#`)) throw new Error("the session is no longer available");
+    const row = await followHeld(path, held, run);
+    if (!current()) return null;
+    goTo(row.key);
     return row;
   } catch (error) {
+    if (!current()) return null;
     const why = String(error).replace(/^Error: /, "");
-    openOn.failed[token] = `Couldn't open ${name}: ${why}. Try again, or continue here.`;
+    openOn.failed[token] = why.startsWith("no such method")
+      ? `${atStart(name)} needs Chord updated before its sessions can be opened from here.`
+      : `Couldn't open ${name}: ${why}. Try again, or continue here.`;
+    showElsewhere(token, "card");
     return null;
-  } finally {
-    openOn.opening = null;
   }
 }
 
 /** Test seam. */
 export function resetOpenOn() {
-  openOn.opening = null;
   openOn.failed = {};
 }

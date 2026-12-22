@@ -48,7 +48,8 @@ tag when that is not the harnesses' own, and a button that starts a session in
 it. Beside that button, while the pointer is on the header, a ⋯ opens the
 project's own menu, New session and, set apart below a separator and in the
 colour of a removal, Close project; a right click on the header opens it
-too. Closing a project stops everything running in it. The header stays in
+too. Closing a project stops its local sessions and the remote sessions
+this window started. The header stays in
 view while the project's rows scroll under it, until the next project's
 pushes it out, and the list's scroll bar is drawn over the headers as it is
 over the rows. A hairline separates one project from the next. A new
@@ -72,6 +73,13 @@ Delete does the same for the row under the cursor. Stop, or Close on a row
 with nothing running, in the row's menu stops the session and leaves it
 under the project's own past.
 
+When another window or device starts a run on a remote machine, Close
+here in the row's menu and closing the project both leave the run going.
+Stop on the named machine stops it for everyone. This also applies to a
+terminal and after this app restarts. On the machine running the session,
+closing its row or project stops it even when a phone resumed it. An
+agent stopping a session it started always ends the run.
+
 Closing the session on screen leaves none selected, and the agent pane shows
 its empty state with the New session button. No other row takes its place,
 since a row left from the last quit would start as soon as it was on screen.
@@ -86,12 +94,18 @@ first, at the top of the pane; see
 [the editor](../editor.md#nothing-unsaved-goes-unasked). So does closing one
 while a shell that goes with it has something running, naming what runs.
 
-The kill lives in one place: closing a session stops its pty and clears the
-id, and the terminal's own teardown does not, so a second signal never lands
-on an id that may since have been reused. On shutdown the pty master closes
-with the process and the harness sees SIGHUP. Picking a session that belongs
-to another project brings that project forward. A session that hangs under
-the session that started it, in another project, is drawn there: picking it
+Stopping a terminal ends its process and clears the id. Close here
+disconnects this window from its output. Picking that session from
+Earlier opens the same terminal, even when new sessions use the
+conversation view. Resuming just after Stop gives the old process up
+to two seconds to exit before Chord tries again.
+
+The terminal view itself sends no signal on teardown. On shutdown the
+pty master closes with the process and the harness sees SIGHUP.
+
+Picking a session in another project brings that project forward. A
+session that hangs under the session that started it, in another project,
+is drawn there. Picking it
 uses the starter's project, and while it is on screen the starter's project
 is the one on screen, for the pane and the [palette](../focus-model.md#the-palettes)
 alike. The project it runs in stays where it was in the list, and the
@@ -3311,9 +3325,14 @@ through the relay leaves that list in place. The fold
 stands open by itself while one of those sessions runs on its machine or
 has work not pushed, or while its card shows the run of continuing it
 here. Once you open or close it, that project's fold stays as you left
-it, after a restart too. Selecting a session shows its card: the
-machine, the agent and its account, when it last ran, its notes and how
-its work stands there. Sessions of Claude Code, Codex and Antigravity
+it, after a restart too.
+
+Selecting a session [opens it on its machine](#opening-a-session-on-its-machine).
+To continue it here, choose Take over here… in the row's menu.
+This opens its card, which shows the machine, the agent and its account,
+when it last ran, its notes and how its work stands there. Selecting a
+session already being continued here or waiting on an answer opens that
+card directly. Sessions of Claude Code, Codex and Antigravity
 CLI can be continued. For any other the card says it cannot carry the
 conversation and offers to go on from its notes instead. It stays
 listed while that machine's project is open here through the relay,
@@ -3427,7 +3446,7 @@ fold is pinned at the foot of the sessions pane, below the projects and
 Inactive and above the chat bubble, and is there whether or not any project
 is open. It stands open until you close it, opens again once it has
 emptied, and is not there while no run waits in it. Selecting a row in it
-shows the run's card in the conversation's place, as from any other row.
+shows the run's card in the conversation's place.
 A run that is let go or undone loses its row at once, and the fold goes
 with its last row; its card says how it ended until you leave it. A run
 whose project is opened moves to that project. Claiming a run of a
@@ -3437,12 +3456,22 @@ and the card says why.
 
 ### Opening a session on its machine
 
-The card of a session on another machine offers Open on that machine when
-the account's relay lists the machine as letting other machines open it,
-as [letting other machines open the
-desktop](../remote.md#letting-other-machines-open-the-desktop) describes.
-The relay's list says, by the machine's id, whether it may be opened and
-whether it is there now:
+A click or Enter on a session under On other machines opens its live
+conversation on the machine that holds it. After 300 milliseconds the
+conversation's place shows a line such as “Opening on Studio…” with
+Cancel. Chord runs no checks for continuing here. Finding the machine,
+connecting and opening the conversation share a 20-second limit. When
+time runs out, the card says so.
+
+Cancel, Escape, choosing another session or switching panes stops the
+switch. A project can finish opening in the background. Once Chord has
+asked the other machine to resume a session, that session still starts
+there even if you cancel here.
+
+When the machine cannot be opened, the session's card appears. What it offers
+depends on whether the machine [lets other machines open
+it](../remote.md#letting-other-machines-open-the-desktop) and whether
+the relay can reach it.
 
 - open to others and there: Open on leads the card's ways, filled,
   Continue here comes second, and Tell me when it stops is left out;
@@ -3453,19 +3482,27 @@ whether it is there now:
 - not open to others: there is no Open on, only a line saying how to turn
   it on there.
 
-Open on opens the machine through the relay, as Open a project on another
-machine does, and reads its session store, which keeps each session's
-token with the project it is listed under there. That project opens here
-as any project on another machine does, and its session is selected with
-the focus in its composer: the row another computer runs there, or else
-the conversation taken up from the machine's history, as picking it under
-Earlier would. Of the conversations the store keeps for the
-session's token, one each after a /clear or a resume, the newest in that
-history is taken up. A session that machine's own window holds open, idle
-or running, is not taken up, so as not to run it twice: its running list
-names it without a start from another computer. The card says so and the
-project stays open. While it opens the button says Opening and the other ways are
-off; a failure keeps the card and says why under the buttons.
+Selecting the row and choosing Open on from the card both connect through
+the relay. Chord finds the session by its token among [the sessions the
+machine holds](../remote.md#the-sessions-a-machine-holds) and opens the
+project it names. An integrated session opens with focus in its composer.
+A session running in a terminal opens that same terminal here.
+
+Even in the middle of a turn, both windows follow the same run. Chord
+reads the conversation and the run's current state, then follows its
+events. You can send a message, answer a question or interrupt from either
+window. Both show the result and see the run end. A message sent during
+a turn waits for its turn. A pending question or permission can be
+answered here even after this app restarts. Sessions the other window
+started under this session do not appear under its row here.
+
+When an integrated session has no run, its machine resumes the
+conversation. Only one start can claim the session. When another window
+is already starting it, Chord waits briefly for the run and joins it.
+A stopped terminal session must be started on its machine first.
+When opening fails, the card says why under the buttons. A machine too
+old to list the sessions it holds needs an update before Chord can open
+one here.
 
 Once open, the session leaves the fold while its row is live, as
 [continuing a session here](#continuing-a-session-here) says.

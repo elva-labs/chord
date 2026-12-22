@@ -546,16 +546,15 @@ struct Leading<'a> {
 impl<'a> Leading<'a> {
     #[cfg(test)]
     fn new(leading: &'a std::sync::Mutex<Vec<String>>, token: Option<&str>) -> Self {
-        Self::claim(leading, token, |_| false).unwrap_or_else(|_| unreachable!())
+        Self::claim(leading, token, |_| Ok(())).unwrap_or_else(|_| unreachable!())
     }
 
-    /// Holds `token` as being started, or refuses with the token where
-    /// `held_elsewhere` says another start holds it, both under the lock
-    /// that a device's start again of a session checks this one under.
+    /// Check the live run and reserve its token under the same lock
+    /// as every other window and device that can start it.
     fn claim(
         leading: &'a std::sync::Mutex<Vec<String>>,
         token: Option<&str>,
-        held_elsewhere: impl FnOnce(&str) -> bool,
+        available: impl FnOnce(&str) -> Result<(), String>,
     ) -> Result<Self, String> {
         let token = token
             .map(str::trim)
@@ -565,9 +564,12 @@ impl<'a> Leading<'a> {
             let mut leading = leading
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if held_elsewhere(token) {
-                return Err(token.clone());
+            if leading.contains(token) {
+                return Err(format!(
+                    "the session {token} is being started again on another device"
+                ));
             }
+            available(token)?;
             leading.push(token.clone());
         }
         Ok(Self { leading, token })
@@ -2363,6 +2365,7 @@ impl Core {
         rows: u16,
         output: impl FnOnce(&str) -> Output,
     ) -> Result<Spawned, String> {
+        let _leading = self.claim_start(token)?;
         let _ = self.reload_harnesses();
         let (_reservation, registry) = self.reserve_harness(agent);
         let login = if token.is_some() && self.home().is_some() {
@@ -2499,6 +2502,9 @@ impl Core {
             output,
             files,
         )?;
+        if let Some(token) = token {
+            self.sessions.bind_token(&pty_id, token.trim());
+        }
         if let (Some(secrets), Some(token)) = (&self.secrets, token) {
             secrets.bind(&pty_id, token);
         }
@@ -2841,10 +2847,7 @@ impl Core {
         };
         // Never alongside another device's start of the same session: that
         // start is the session's run, which the window then follows.
-        let _leading = Leading::claim(&self.leading, run.token.as_deref(), |token| {
-            self.sessions_held.resumed_elsewhere(token)
-        })
-        .map_err(|token| format!("the session {token} is being started again on another device"))?;
+        let _leading = self.claim_start(run.token.as_deref())?;
         match fork {
             Some(Forking::From(from)) => return self.start_fork(run, &from),
             Some(Forking::Again(unsaid)) => return self.start_fork_again(run, unsaid),
@@ -2887,9 +2890,27 @@ impl Core {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .iter()
             .any(|lead| lead == token);
-        if starting {
-            return true;
-        }
+        starting || self.live_run(token).is_some()
+    }
+
+    fn claim_start(&self, token: Option<&str>) -> Result<Leading<'_>, String> {
+        Leading::claim(&self.leading, token, |token| {
+            if let Some(id) = self
+                .live_run(token)
+                .or_else(|| self.sessions.holding(token))
+            {
+                return Err(format!("session already running: {id}"));
+            }
+            if self.sessions_held.resumed_elsewhere(token) {
+                return Err(format!(
+                    "the session {token} is being started again on another device"
+                ));
+            }
+            Ok(())
+        })
+    }
+
+    fn live_run(&self, token: &str) -> Option<String> {
         let ids: Vec<String> = self
             .runs
             .lock()
@@ -2898,7 +2919,7 @@ impl Core {
             .filter(|(_, run)| run.token.as_deref().map(str::trim) == Some(token))
             .map(|(id, _)| id.clone())
             .collect();
-        ids.iter().any(|id| self.integrated.running(id))
+        ids.into_iter().find(|id| self.integrated.running(id))
     }
 
     /// The machine the session `token` went on on, where it went on on
@@ -2921,12 +2942,7 @@ impl Core {
     /// this core knows it: an integrated session, running or on its way up,
     /// or a terminal its start named the token of.
     fn token_live(&self, token: &str) -> bool {
-        self.lead_live(token)
-            || self.pty_standings().iter().any(|pty| {
-                self.running.get(&pty.id).is_some_and(|entry| {
-                    entry.about.get("token").and_then(serde_json::Value::as_str) == Some(token)
-                })
-            })
+        self.lead_live(token) || self.sessions.holding(token).is_some()
     }
 
     /// The name the harness takes for its own agent `name`, for a session
@@ -5480,6 +5496,9 @@ impl Core {
         };
         if row.run.is_some() || self.token_live(token) {
             return Err(runs_already());
+        }
+        if row.terminal {
+            return Err("this terminal session must be started on its machine".into());
         }
         if let Some(machine) = self.continues_on(token) {
             return Err(format!(
@@ -11969,6 +11988,50 @@ pub(crate) mod tests {
             client: "c-phone".into(),
             label: "Pixel".into(),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_second_window_finds_the_live_run_and_a_stopped_run_can_restart() {
+        let (core, _recorder, _home, project) = held_by_a_window("api-held-second-window");
+        {
+            let _starting = Leading::new(&core.leading, Some("t-held"));
+            assert!(window_starts_it(&core, &project).is_err());
+        }
+        let first = window_starts_it(&core, &project).unwrap();
+        let refused = window_starts_it(&core, &project).unwrap_err();
+        assert_eq!(refused, format!("session already running: {}", first.id));
+        assert_eq!(runs_of_held(&core), [first.id.clone()]);
+        core.integrated_stop(&first.id).unwrap();
+        let next = window_starts_it(&core, &project).unwrap();
+        assert_ne!(first.id, next.id);
+        assert_eq!(runs_of_held(&core), [next.id.clone()]);
+        core.integrated_stop(&next.id).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_holds_its_token_against_an_integrated_start() {
+        let (core, _recorder, _home, project) = held_by_a_window("api-held-terminal");
+        let mut command = portable_pty::CommandBuilder::new("/bin/sh");
+        command.args(["-c", "read answer"]);
+        command.cwd(&project);
+        let id = pty::spawn(
+            Arc::clone(&core.sink),
+            Arc::clone(&core.sessions),
+            command,
+            size(80, 24),
+            |_| Box::new(|_| true),
+            (),
+        )
+        .unwrap();
+        core.sessions.bind_token(&id, "t-held");
+        let attempt = window_starts_it(&core, &project);
+        core.pty_kill(&id).unwrap();
+        assert_eq!(
+            attempt.unwrap_err(),
+            format!("session already running: {id}")
+        );
     }
 
     /// A phone starts a session the window holds again: every client is
