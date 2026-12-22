@@ -3492,6 +3492,16 @@ impl Core {
             }),
             _ => sink,
         };
+        let sink: Arc<dyn Sink> = if run.policy.is_some() {
+            Arc::new(crate::conversation_policy::DecisionSink {
+                sink,
+                store: Arc::clone(self.session_store()?),
+                agent: agent.into(),
+                session: std::sync::Mutex::new(session.clone()),
+            })
+        } else {
+            sink
+        };
         // A run started again goes on with the fork's own conversation.
         let kept = Run {
             session: session.clone(),
@@ -4552,6 +4562,51 @@ impl Core {
         }
     }
 
+    fn history_decisions(
+        &self,
+        agent: &str,
+        session: &str,
+        history: &mut crate::integrated::History,
+    ) {
+        use crate::integrated::{Event, Said};
+        if !history
+            .items
+            .iter()
+            .any(|s| matches!(s.event, Event::ToolStarted { .. }))
+        {
+            return;
+        }
+        let Ok(store) = self.session_store() else {
+            return;
+        };
+        let mut rows = store.decisions(agent, session);
+        if rows.is_empty() {
+            return;
+        }
+        for said in std::mem::take(&mut history.items) {
+            let at = said.at;
+            let call = match &said.event {
+                Event::ToolStarted { call, .. } => Some(call.clone()),
+                _ => None,
+            };
+            history.items.push(said);
+            if let Some(call) = call {
+                if let Some(decisions) = rows.remove(&call) {
+                    for decision in decisions {
+                        history.items.push(Said {
+                            at,
+                            model: None,
+                            event: Event::PermissionDecision {
+                                mode_label: decision.mode.label(),
+                                call: call.clone(),
+                                decision,
+                            },
+                        })
+                    }
+                }
+            }
+        }
+    }
     /// Adds the authors kept by this machine to the harness's history.
     fn history_senders(&self, history: &mut crate::integrated::History) {
         for said in &mut history.items {
@@ -4579,6 +4634,9 @@ impl Core {
         };
         let mut history = records.history(&ctx, project, cwd, session)?;
         self.history_senders(&mut history);
+        if crate::conversation_policy::ENABLED && registry.manifest_hash(agent).is_some() {
+            self.history_decisions(agent, session, &mut history);
+        }
         Ok(Some(history))
     }
 
@@ -4600,6 +4658,9 @@ impl Core {
         ctx.images_apart = true;
         let mut history = records.history(&ctx, project, cwd, session)?;
         self.history_senders(&mut history);
+        if crate::conversation_policy::ENABLED && registry.manifest_hash(agent).is_some() {
+            self.history_decisions(agent, session, &mut history);
+        }
         history.images_apart();
         Ok(Some(history))
     }
@@ -5780,11 +5841,14 @@ impl Core {
         projects: &[PathBuf],
         agent: &str,
         config_dir: Option<&str>,
-    ) -> Vec<Vec<transcripts::Transcript>> {
+    ) -> Vec<crate::records::Listing> {
         let registry = self.registry.snapshot();
         match self.records(&registry, agent, config_dir) {
-            Some((records, ctx)) => records.list_many(&ctx, projects),
-            None => vec![Vec::new(); projects.len()],
+            Some((records, ctx)) => records.listings(&ctx, projects),
+            None => projects
+                .iter()
+                .map(|_| crate::records::Listing::Listed(vec![]))
+                .collect(),
         }
     }
 
@@ -6784,6 +6848,47 @@ pub(crate) mod tests {
         assert_eq!(answer.unwrap_err(), "that message was sent already");
         assert_eq!(core.authors.get("m"), Some(author));
         core.authors.flush();
+    }
+
+    #[test]
+    fn permission_decisions_join_replayed_manifest_calls_after_a_restart() {
+        use crate::conversation_policy::{Decision, Outcome, Policy, Rule};
+        use crate::integrated::Event;
+        let home = Scratch::new("policy-history");
+        core_at(&home)
+            .session_store()
+            .unwrap()
+            .keep_decision(
+                "added",
+                "s",
+                "a",
+                Decision {
+                    mode: Policy::Auto,
+                    outcome: Outcome::Allowed,
+                    rule: Rule::Write,
+                    targets: vec!["retry.ts".into()],
+                    elapsed_ms: 2,
+                },
+            )
+            .unwrap();
+        let updates = [
+            serde_json::json!({"sessionUpdate":"tool_call","toolCallId":"a","kind":"edit","rawInput":{"path":"retry.ts"}}),
+            serde_json::json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"failed"}),
+        ];
+        let registry = crate::adapter::Registry::default();
+        assert!(
+            crate::manifest_records::replayed(&registry, &updates, false)
+                .items
+                .is_empty()
+        );
+        let mut history = crate::manifest_records::replayed(&registry, &updates, true);
+        let restarted = core_at(&home);
+        restarted.history_decisions("added", "other", &mut history);
+        restarted.history_decisions("added", "s", &mut history);
+        let events: Vec<_> = history.items.iter().map(|s| &s.event).collect();
+        assert!(
+            matches!(&events[..],[Event::TurnStarted{..},Event::ToolStarted{..},Event::PermissionDecision{call,mode_label:"Auto",..},Event::ToolInput{..},Event::ToolFinished{error:true,..},Event::TurnEnded{..}] if call=="a")
+        );
     }
 
     #[test]
@@ -11129,7 +11234,8 @@ pub(crate) mod tests {
 
         let many = core.sessions_list_many(&projects, "fixed", Some("~/elsewhere"));
         let titles: Vec<_> = many
-            .iter()
+            .into_iter()
+            .map(crate::records::Listing::rows)
             .map(|list| list[0].title.clone().unwrap())
             .collect();
         let elsewhere = home.join("elsewhere");
@@ -11171,7 +11277,7 @@ pub(crate) mod tests {
             assert!(core.sessions_list(&projects[0], agent, None).is_empty());
             let many = core.sessions_list_many(&projects, agent, None);
             assert_eq!(many.len(), 2);
-            assert!(many.iter().all(Vec::is_empty));
+            assert!(many.into_iter().all(|list| list.rows().is_empty()));
             assert_eq!(core.session_title(agent, "s-1", None), None);
             assert!(core
                 .integrated_history(agent, &projects[0], None, "s-1", None)
@@ -16809,6 +16915,7 @@ pub(crate) mod tests {
             reads_only: false,
             choices: vec![offer(Choice::Allow), offer(Choice::Deny)],
             page: None,
+            review: None,
             before_restart: false,
         }
     }

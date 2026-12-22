@@ -375,6 +375,7 @@ export async function installFakeCore(
     keepIntegrated?: boolean;
     /** The mode the user's own agent settings start an integrated session
         in when the start names none. */
+    policies?: import("../fakeIntegrated").FakeIntegratedOptions["policies"];
     defaultMode?: string;
     /** Past sessions the core reports for the first project, each Claude
         Code's unless it names another agent, and from the agent's own
@@ -1534,6 +1535,7 @@ export async function installFakeCore(
                   version: null,
                   signedIn: null,
                 },
+                ...integrated().harnesses().filter(h => h.added !== undefined).map(h => found(h.id, h.name, h.binary, true, "1.0")),
                 found("git", "git", "git", false, "2.51.0"),
               ],
               fromLoginShell: true,
@@ -3608,14 +3610,17 @@ export async function installFakeCore(
         ) => {
           // A test holds the answer back with a promise in `__historyHeld`,
           // as a core slow to list a folder's transcripts does.
-          const w = window as unknown as { __historyReads?: string[][]; __historyHeld?: Promise<void> };
+          const w = window as unknown as { __historyReads?: string[][]; __historyHeld?: Promise<void>; __historyUnread?: string[] };
           (w.__historyReads ??= []).push(projects);
           await w.__historyHeld;
-          return projects.map((project) =>
-            pastIn(project).filter(
+          const manifest = integrated().harnesses().some(h => h.id === agent && h.added !== undefined);
+          return projects.map((project) => {
+            const rows = pastIn(project).filter(
               (transcript) => normalizedDirectory(agent, transcript.configDir) === normalizedDirectory(agent, configDir) && (transcript.agent ?? "claude-code") === agent,
-            ),
-          );
+            );
+            if (w.__historyUnread?.includes(agent)) return { unread: rows };
+            return manifest ? { complete: rows } : rows;
+          });
         },
         sessionTitle: async () => null,
         // What is on disk, as a test sets it in `__hookStatus`; none by
@@ -5196,6 +5201,7 @@ export async function installFakeCore(
   // to drive with `page.evaluate`. It comes after `__teamOf`, which the
   // kept calls it replays read a team's builder through.
   const integratedOptions = {
+    policies: options.policies,
     ...(options.keepIntegrated ? { keep: "fake.integrated" } : {}),
     ...(options.defaultMode === undefined ? {} : { defaultMode: options.defaultMode }),
   };

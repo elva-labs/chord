@@ -83,18 +83,31 @@ impl Core {
             .map(|kept| kept.token.as_str());
         let token_key = token.or(kept_token).map(|token| format!("token:{token}"));
         let logins = data.data.extra.get("sessionLogins");
-        let kept = id_key
-            .as_ref()
-            .and_then(|key| logins.and_then(|v| v.get(key)))
-            .or_else(|| {
-                token_key
+        let named = id_key.as_ref().and_then(|key| logins?.get(key));
+        let bound = token_key.as_ref().and_then(|key| logins?.get(key));
+        let kept = named
+            .into_iter()
+            .chain(bound)
+            .find(|value| value["harness"] == harness);
+        let decode = |value: &serde_json::Value| {
+            serde_json::from_value::<Login>(value.clone())
+                .map_err(|e| format!("The saved login cannot be read: {e}"))
+        };
+        let login = match kept {
+            Some(value) => decode(value)?,
+            None => {
+                // A switched chat with no named login can have the other
+                // harness's token login. Its launch override, including
+                // Default, is the one the conversation actually ran with.
+                let legacy = bound
+                    .filter(|_| id.is_some() && named.is_none())
+                    .map(decode)
+                    .transpose()?;
+                let directory = legacy
                     .as_ref()
-                    .and_then(|key| logins.and_then(|v| v.get(key)))
-            });
-        let login: Login = match kept {
-            Some(value) => serde_json::from_value(value.clone())
-                .map_err(|e| format!("The saved login cannot be read: {e}"))?,
-            None => self.resolve_login(harness, directory, account)?,
+                    .map_or(directory, |saved| saved.directory.as_deref());
+                self.resolve_login(harness, directory, account)?
+            }
         };
         if resume && kept.is_some() && login.existed && !Path::new(&login.folder).is_dir() {
             return Err(format!("The saved {} login folder {} is missing. Restore that folder to resume this conversation.", login.harness, login.folder));
@@ -253,7 +266,8 @@ pub(crate) fn capture_at(
                                 .get("sessionLogins")
                                 .and_then(|logins| logins.get(token))
                         })
-                        .and_then(|value| serde_json::from_value::<Login>(value.clone()).ok());
+                        .and_then(|value| serde_json::from_value::<Login>(value.clone()).ok())
+                        .filter(|saved| saved.harness == login.harness);
                     proposed
                         .entry(key)
                         .or_insert_with(|| kept.unwrap_or_else(|| login.clone()));
@@ -302,6 +316,59 @@ mod tests {
     use super::*;
     use crate::{events::testing::Recorder, scratch::Scratch, session_store::SessionStore};
     use std::sync::Arc;
+
+    #[test]
+    fn switching_a_chat_before_its_first_message_rebinds_the_token_login() {
+        let home = Scratch::new("login-switch");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.to_path_buf());
+        let start = |agent, id, directory| {
+            core.session_login(agent, id, Some("chat"), directory, None, false)
+                .unwrap()
+        };
+        let first = start("claude-code", None, Some("~/first"));
+        let second = start("codex", None, Some("~/second"));
+        assert_eq!(second.harness, "codex");
+        assert_ne!(second.folder, first.folder);
+        assert_eq!(second.directory.as_deref(), Some("~/second"));
+        assert_eq!(start("codex", Some("x"), None), second);
+        let data = core.session_store().unwrap().get().unwrap().data;
+        for key in ["token:chat", "codex:x"] {
+            assert_eq!(data.extra["sessionLogins"][key], serde_json::json!(second));
+        }
+    }
+
+    #[test]
+    fn a_switched_chat_resumes_with_the_token_launch_directory_under_its_own_harness() {
+        for directory in [None, Some("~/original")] {
+            let home = Scratch::new("login-switched-resume");
+            let core = Core::in_home(Arc::new(Recorder::default()), home.to_path_buf());
+            core.session_login("claude-code", None, Some("chat"), directory, None, false)
+                .unwrap();
+            let expected = core
+                .resolve_login("codex", directory, Some("Work"))
+                .unwrap();
+            let resume = |sent| {
+                core.session_login(
+                    "codex",
+                    Some("x"),
+                    Some("chat"),
+                    Some(sent),
+                    Some("Work"),
+                    true,
+                )
+                .unwrap()
+            };
+            assert_eq!(resume("~/codex-work"), expected);
+            let data = core.session_store().unwrap().get().unwrap().data;
+            for key in ["token:chat", "codex:x"] {
+                assert_eq!(
+                    data.extra["sessionLogins"][key],
+                    serde_json::json!(expected)
+                );
+            }
+            assert_eq!(resume("~/elsewhere"), expected);
+        }
+    }
 
     #[test]
     fn resume_uses_the_captured_folder_after_an_account_changes_or_leaves() {

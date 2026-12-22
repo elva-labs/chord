@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { effect, explanation } from "$lib/permissionRules";
   import type { TextPart, ToolCall } from "$lib/conversation.svelte";
   import { openFolds, toggle } from "$lib/folds";
   import {
@@ -173,13 +174,20 @@
       <span class="glyph"
         ><Icon name={title.secrets !== undefined ? "lock" : glyph(part.kind === "tool" ? part.tool : "thinking")} size={13} /></span
       >
-      <span class="title">
+      <span class="title" data-testid="step-title">
         <span class="verb"
           >{#each title.lead as piece, at (at)}{#if typeof piece === "string"}{piece}{:else}<Plain text={piece.name} />{/if}{/each}</span
         >
         {#if title.object !== null && title.quoted}<span class="named" data-find={part.kind === "tool" ? part.call : null}>“<Plain text={title.object} />”</span>{:else if title.object !== null}<code class="object" data-find={part.kind === "tool" ? part.call : null}><Plain text={title.object} /></code>{/if}{#each title.secrets ?? [] as use, at (at)}{#if use.before !== ""}<span class="verb">{use.before}</span>{/if}{#each use.names as name, n (name)}{#if n > 0}<span class="verb">{n === use.names.length - 1 ? "and" : ","}</span>{/if}<SecretPill {name} testid="step-secret" />{/each}{#if use.after !== ""}<span class="verb">{use.after}</span>{/if}{/each}{#if title.tail}<span class="tail">{title.tail}</span>{/if}
         {#if part.kind === "tool" && part.inputTruncated}<span class="cut-mark" data-testid="step-cut">cut short</span>{/if}
       </span>
+      {#if part.kind === "tool" && part.decisions?.length}
+        <span class="permissions">
+          {#each part.decisions as decision, index (index)}
+            <span class:refused={decision.outcome === "refused"} data-testid="tool-permission-line">{decision.modeLabel} {decision.outcome} · {effect[decision.rule]}</span>
+          {/each}
+        </span>
+      {/if}
     </button>
     {#if command !== null || status !== null || thread !== null}
       <!-- The status at the row's end, and the Copy drawn over the end of
@@ -207,6 +215,11 @@
   </div>
 
   {#if open}
+    {#if part.kind === "tool"}
+      {#each part.decisions ?? [] as decision, index (index)}
+        <div class="permission-detail" data-testid="tool-permission-detail">{explanation(decision)} · Rule · {decision.elapsedMs} ms · No model call</div>
+      {/each}
+    {/if}
     <div class="detail" data-testid="step-detail" data-find={part.kind === "tool" ? `${part.call}:shows` : part.block}>
       {#if part.kind !== "tool"}
         <div class="thinking"><Markdown text={part.text} /></div>
@@ -302,6 +315,28 @@
 </div>
 
 <style>
+  .row:has(.permissions) .title { flex: 0 1 auto; }
+  .permissions {
+    min-width: 0;
+    max-width: 60%;
+    flex: 0 0 auto;
+    font-size: var(--conv-fine);
+    color: var(--accent);
+  }
+  .permissions span {
+    display: block;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .permissions .refused { color: var(--del); }
+  .permission-detail {
+    margin: 0 0 4px 38px;
+    color: var(--ink-2);
+    font-size: var(--conv-meta);
+    overflow-wrap: anywhere;
+  }
+
   .step {
     min-width: 0;
   }

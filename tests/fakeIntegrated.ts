@@ -69,7 +69,7 @@ export type IntegratedCall =
   | {
       method: "configure";
       id: string;
-      settings: { model?: string; mode?: string; effort?: string; readsOnly?: boolean; agent?: AgentValues };
+      settings: { policy?: import("../src/lib/coreTypes").Policy; model?: string; mode?: string; effort?: string; readsOnly?: boolean; agent?: AgentValues };
     }
   | { method: "snapshot"; id: string }
   | { method: "history"; options: IntegratedHistoryOptions }
@@ -90,6 +90,7 @@ export interface FakeIntegratedOptions {
   /** Harnesses the core describes beside Claude Code and Codex. A session
       of one behaves by what its description says it can do, and otherwise
       speaks as Claude Code does. */
+  policies?: HarnessDescriptor["conversationPolicies"] | null;
   harnesses?: HarnessDescriptor[];
   holding?: boolean;
   /** The core neither numbers its events nor marks the snapshot's place
@@ -253,7 +254,7 @@ export interface FakeIntegrated {
   reply(id: string, request: string, answers: string[][] | null): void;
   configure(
     id: string,
-    settings: { model?: string; mode?: string; effort?: string; readsOnly?: boolean; agent?: AgentValues },
+    settings: { policy?: import("../src/lib/coreTypes").Policy; model?: string; mode?: string; effort?: string; readsOnly?: boolean; agent?: AgentValues },
   ): IntegratedRunsOn;
   snapshot(id: string): IntegratedSnapshot;
   /** Whether a session is here, as the core's integrated sessions hold it. */
@@ -379,6 +380,7 @@ export interface FakeIntegrated {
     tool: string,
     input: unknown,
     options?: {
+      held?: string;
       session?: string | null;
       always?: string | null;
       path?: string | null;
@@ -875,6 +877,13 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     },
   ];
   /** A harness's menu of modes, as its sessions offer it when ready. */
+  if (options.policies !== undefined) HARNESSES.push({
+    ...HARNESSES[0], id: "opencode", name: "OpenCode", product: "OpenCode", binary: "opencode",
+    requiresCompleteHistory: true,
+    added: options.policies !== null, conversationPolicies: options.policies?.length ? options.policies : undefined,
+    caps: { ...HARNESSES[0].caps, acp: true },
+  });
+  const preferences = new Map<string, import("../src/lib/coreTypes").Policy>();
   const menu = (harness: HarnessDescriptor) =>
     harness.modes
       .filter((mode) => mode.startable)
@@ -1475,6 +1484,13 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     configure(id, settings) {
       const session = live(id);
       fake.calls.push({ method: "configure", id, settings });
+      if (settings.policy && session.settings.policy) {
+        const previous = session.settings.policy;
+        const selected = settings.policy;
+        const effective = previous.readsOnly ? "plan" : selected;
+        if (previous.parentStanding === null && effective !== "plan") preferences.set(session.agent, effective);
+        fake.emit(id, { type: "conversationPolicy", policy: { ...previous, selected, effective } });
+      }
       const before = session.settings;
       const next = {
         model: settings.model ?? session.settings.model,
@@ -1736,9 +1752,12 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       switch (body.type) {
         case "ready":
         case "configured":
-          session.settings = { model: body.model, mode: body.mode, effort: body.effort };
+          session.settings = { ...session.settings, model: body.model, mode: body.mode, effort: body.effort };
           session.efforts = body.efforts;
           if (body.type === "ready") session.ready = body;
+          break;
+        case "conversationPolicy":
+          session.settings.policy = body.policy;
           break;
         case "readsOnly":
           session.readsOnly = body.on;
@@ -1947,6 +1966,15 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     },
 
     ask(id, tool, input, askOptions = {}) {
+      const session = live(id);
+      const mode = session.settings.policy?.effective;
+      if (mode && askOptions.held && askOptions.call) {
+        const modeLabel = harnessOf(session.agent).conversationPolicies!.find(m => m.id === mode)!.label;
+        fake.emit(id, { type: "permissionDecision", call: askOptions.call, modeLabel,
+          decision: { mode, outcome: "refused", rule: "gate", targets: [], elapsedMs: 1 } });
+        fake.notice(id, "Handing over is held: " + askOptions.held, "warning");
+        return "";
+      }
       // A request put back after a restart goes by an id of its own.
       const request = `${askOptions.beforeRestart ? "restored:" : ""}request-${++requests}`;
       const choices: PermissionOffer[] = [{ choice: "allow", remembers: null, message: false }];
@@ -2167,7 +2195,10 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     const antigravity = (harness.id as string) === "antigravity";
     const sessionId =
       startOptions.session ?? (options.mints || harness.caps.mintsOwnId ? null : `integrated-session-${count}`);
-    const settings = {
+    const selected = startOptions.policy?.selected ?? preferences.get(harness.id) ?? "askFirst";
+    const settings: IntegratedSettings = {
+      ...(startOptions.policy ? { policy: { selected, effective: startOptions.readsOnly ? "plan" : selected,
+        parentStanding: startOptions.policy.parentStanding, readsOnly: !!startOptions.readsOnly } } : {}),
       model:
         teamsModel(startOptions, harness.id) ??
         startOptions.model ??
@@ -2321,6 +2352,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     const ready = session.heldReady;
     session.heldReady = null;
     if (ready !== null) fake.emit(id, ready);
+    if (session.settings.policy) fake.emit(id, { type: "conversationPolicy", policy: session.settings.policy });
     if (ready !== null && session.agent === "codex")
       fake.emit(id, { type: "agentSettings", settings: ownSettings(session) });
   }
@@ -2460,6 +2492,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       case "plan":
         if (session.agent !== "codex" || body.text !== null) write(body);
         break;
+      case "permissionDecision":
       case "toolStarted":
       case "toolFinished":
       case "turnEnded":

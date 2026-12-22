@@ -1672,3 +1672,23 @@ it("keeps the author and computer through live events and snapshot restore", () 
   expect(restored.messages[M1].sender).toEqual(event.sender);
   expect(restored.messages[M1].by).toEqual(event.by);
 });
+
+it("keeps the host's effective policy separate from the native mode across configuration", () => {
+  const conversation = new Conversation();
+  const policy = { selected: "auto", effective: "acceptEdits", readsOnly: false, parentStanding: 3 } as const;
+  conversation.apply({ type: "conversationPolicy", policy });
+  conversation.apply({ type: "configured", mode: "native", model: null, effort: null, efforts: [] });
+  expect(conversation.settings.policy).toEqual(policy);
+  expect(conversation.settings.mode).toBe("native");
+});
+
+it("joins decisions on either side of the tool start without marking it finished", () => {
+  const conversation = new Conversation();
+  const decision = { mode: "auto", outcome: "allowed", rule: "write", targets: ["retry.ts"], elapsedMs: 2 } as const;
+  const event = { type: "permissionDecision" as const, call: "edit", modeLabel: "Auto", decision: { ...decision, targets: [...decision.targets] } };
+  conversation.apply(event);
+  conversation.apply({ type: "toolStarted", call: "edit", name: "Edit", kind: "edit", parent: null });
+  conversation.apply(event);
+  expect(conversation.call("edit")?.decisions).toHaveLength(2);
+  expect(conversation.call("edit")?.done).toBe(false);
+});

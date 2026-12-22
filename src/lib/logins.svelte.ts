@@ -21,8 +21,11 @@ const choiceKey = (project: string, agent: HarnessId, account: string | null) =>
 
 export function savedLogin(row: Row): SessionLogin | undefined {
   const table = kept[machine(row.project)] ?? {};
-  return row.login ?? (row.id ? table[`${row.agent}:${row.id}`] : undefined) ??
-    (row.token ? table[`token:${row.token}`] : undefined);
+  return [
+    row.login,
+    row.id ? table[`${row.agent}:${row.id}`] : undefined,
+    row.token ? table[`token:${row.token}`] : undefined,
+  ].find(login => login?.harness === row.agent);
 }
 
 export function sessionDir(row: Row): string | undefined {
@@ -71,13 +74,35 @@ export async function captureLogin(row: Row, resume = false): Promise<SessionLog
   return login;
 }
 
-export async function readLoginStore(project: string): Promise<void> {
+export async function readLoginStore(project: string) {
   try {
     const stored = await requestLogin(project, () => core().sessionStoreGet(project));
     kept[machine(project)] = stored.unreadable ? {} : stored.data.sessionLogins ?? {};
   } catch {
     kept[machine(project)] = {};
   }
+  // The host stores a login by token before a fresh conversation has an
+  // id. Resumed conversations can also have a harness-qualified id key.
+  const table = kept[machine(project)];
+  const byId = new Map<string, SessionLogin | null>();
+  for (const [key, login] of Object.entries(table)) {
+    const separator = key.indexOf(":");
+    if (separator < 0 || key.startsWith("token:")) continue;
+    const id = key.slice(separator + 1);
+    const matches = key.slice(0, separator) === login.harness;
+    byId.set(id, matches && !byId.has(id) ? login : null);
+  }
+  return (id: string, token?: string, recorded?: HarnessId) => {
+    const named = byId.get(id);
+    const bound = token ? table[`token:${token}`] : undefined;
+    if (named === null) return null;
+    // A token survives a change of harness before a chat's first message.
+    // Without a qualified id, its login needs independent confirmation.
+    if (!named) return bound && bound.harness !== recorded ? null : bound;
+    if (recorded && named.harness !== recorded) return null;
+    if (bound && (named.harness !== bound.harness || named.folder !== bound.folder)) return null;
+    return named;
+  };
 }
 
 export async function captureMachineLogins(project: string, bundles: Record<string, import("$lib/core").AccountDirs>): Promise<void> {
@@ -92,13 +117,14 @@ export function retainedLoginSources(project: string): SessionLogin[] {
   return [...new Map(Object.values(kept[machine(project)] ?? {}).map(login => [`${login.harness}:${login.folder}`, login])).values()];
 }
 
-export async function resolveChoices(project: string, agent: HarnessId): Promise<void> {
+export async function resolveChoices(project: string, agent: HarnessId, refresh = false): Promise<void> {
   await Promise.all([null, ...names()].map(async account => {
     const key = choiceKey(project, agent, account);
-    if (resolved[key]) return;
+    if (!refresh && resolved[key]) return;
     try {
       resolved[key] = await requestLogin(project, () => core().sessionLogin(project, { harness: agent, directory: dirFor(account, agent), account }));
     } catch (error) {
+      delete resolved[key];
       // Another machine is asked again the next time, once it answers.
       if (hostOf(project) === null) throw error;
     }
@@ -163,12 +189,13 @@ export function loginForDirectory(project: string, agent: HarnessId, directory: 
   return resolved[JSON.stringify([machine(project), agent, directory])];
 }
 
-export async function resolveDirectory(project: string, agent: HarnessId, directory: string): Promise<void> {
+export async function resolveDirectory(project: string, agent: HarnessId, directory: string, refresh = false): Promise<void> {
   const key = JSON.stringify([machine(project), agent, directory]);
-  if (!resolved[key]) {
+  if (refresh || !resolved[key]) {
     try {
       resolved[key] = await requestLogin(project, () => core().sessionLogin(project, { harness: agent, directory: directory || undefined }));
     } catch (error) {
+      delete resolved[key];
       if (hostOf(project) === null) throw error;
     }
   }

@@ -62,7 +62,7 @@
   import type { Choice } from "$lib/settingChoices";
   import type { AgentSetting, HarnessId, IntegratedCommand, Workflow } from "$lib/core";
   import { clock, modelName, offeredModel, tokens } from "$lib/thread";
-  import { capsOf, harnessLabel, profileFile } from "$lib/harness.svelte";
+  import { capsOf, harnessAt, harnessLabel, profileFile } from "$lib/harness.svelte";
   import {
     allNamed,
     backCostOf,
@@ -1816,9 +1816,27 @@
       },
     };
   });
+  let descriptor = $derived(row && harnessAt(row.project, harness));
+  let catalogue = $derived(descriptor?.conversationPolicies);
+  let policy = $derived(conversation.settings.policy);
+  let activePolicy = $derived(catalogue?.find(m => m.id === policy?.effective));
+  let limit = $derived(policy?.readsOnly ? (readsOnlyBy?.text ?? "Read-only role") :
+    policy?.parentStanding != null ? "Limited by the parent session" : null);
+  let policyHelp = $derived(`Chord can review only what ${descriptor?.product} asks about. Auto can run builds, tests and commits only in projects opened in Chord.`);
+  function selectMode(value: string) {
+    const picked = catalogue?.find(m => m.id === value);
+    if (!picked) return pick("mode", value);
+    menu = null;
+    void configure(sessionKey, { policy: picked.id });
+    field?.focus();
+  }
   /** The mode menu's choices: where the harness reads only by a mode of
       its own, that one says it is what runs now. */
   let modeMenu = $derived.by(() => {
+    if (catalogue) return catalogue.map(m => ({
+      value: m.id, name: m.label, about: m.description, on: m.id === policy?.effective,
+      off: policy?.readsOnly || m.standing > (policy?.parentStanding ?? Infinity),
+    }));
     const runsNow = readsOnly ? readsOnlyMode(harness) : null;
     return modeChoices(conversation, harness).map((choice) =>
       choice.value === runsNow && choice.value !== mode ? { ...choice, end: "runs now" } : choice,
@@ -2069,7 +2087,18 @@
         offered: false,
         disabled: conversation.efforts.length === 0 || !ready,
       });
-    if (mode !== null) {
+    if (catalogue) {
+      const label = activePolicy?.label ?? "Mode";
+      const text = limit ? `${label} · ${limit}` : label;
+      list.push({ key: "mode", name: "Mode", value: label, text, label: `Mode: ${text}`,
+        title: policyHelp, shows: true, set: true, data: { "data-policy": "" }, offered: true, disabled: !ready || !activePolicy,
+        icon: limit ? "lock" : undefined, tone: "accent",
+      });
+    } else if (descriptor?.added && mode === null) {
+      const text = "Native mode";
+      list.push({ key: "mode", name: "Mode", value: text, text, label: text, title: text,
+        shows: true, set: false, offered: false, disabled: true });
+    } else if (mode !== null) {
       const word = modeWord(conversation, mode);
       const icon = readsOnly ? "lock" : modeIcon(harness, mode);
       const both = besideWord === null ? "Reads only" : `Reads only · ${besideWord}`;
@@ -2077,7 +2106,7 @@
         key: "mode",
         name: "Mode",
         value: readsOnly ? both : modeLabel,
-        text: readsOnly ? both : word,
+        text: readsOnly ? both : descriptor?.added ? `${word} · Native mode` : word,
         brief: readsOnly ? (besideWord ?? both) : undefined,
         icon,
         tone: icon === "warn" ? "warn" : "accent",
@@ -2085,7 +2114,7 @@
         title: readsOnly
           ? `${readsOnlyBy === null ? "" : `${readsOnlyBy.text}. `}Reads only, in ${modeLabel}. ${readsOnlySwitch(conversation, harness, mode, true).about}`
           : `${modeLabel}. ${modeAbout(harness, mode) ?? "What the session may do without asking"}`,
-        shows: away.mode || kept.mode,
+        shows: !!descriptor?.added || away.mode || kept.mode,
         set: away.mode,
         offered: modes.length > 0,
         disabled: modes.length === 0 || !ready,
@@ -2422,10 +2451,12 @@
   {:else if which === "mode"}
     <ChoiceMenu
       label="Mode"
-      heading={`Mode · ${harnessLabel(harness)}`}
+      heading={catalogue ? limit ?? `Chord remembers your choice for ${descriptor?.product} except Plan, which lasts for this session.` : `Mode · ${harnessLabel(harness)}`}
+      highlightSelection={!!catalogue}
       choices={modeMenu}
-      foot={readsOnlyFoot}
-      onpick={(value) => pick("mode", value)}
+      foot={catalogue ? null : readsOnlyFoot}
+      note={catalogue ? policyHelp : descriptor?.added ? "Native mode" : null}
+      onpick={selectMode}
       onclose={closeMenu}
       pointer={byPointer}
       {end}
@@ -3531,6 +3562,13 @@
   .chip:hover:not(:disabled, [aria-disabled="true"]), :global(.chat-start .chip:hover) {
     color: var(--ink);
     background: var(--paint-surface);
+  }
+
+  .chip[data-policy] {
+    background: var(--accent-soft);
+    color: var(--accent);
+    box-shadow: none;
+    border-radius: var(--radius);
   }
 
   .chip:disabled,

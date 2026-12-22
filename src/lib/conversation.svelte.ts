@@ -14,6 +14,7 @@ import type {
   IntegratedToolKind,
   IntegratedUsage,
   PermissionChoice,
+  PermissionDecision,
   ReviewTarget,
 } from "$lib/core";
 import { SvelteSet } from "svelte/reactivity";
@@ -178,7 +179,9 @@ export interface Task extends Timed {
   thread: string | null;
 }
 
+type Decision = PermissionDecision & { modeLabel: string };
 export interface ToolCall extends Timed {
+  decisions?: Decision[];
   kind: "tool";
   call: string;
   parent: string | null;
@@ -461,6 +464,8 @@ export class Conversation {
   #clock: () => number;
   #blocks = new Map<string, TextPart>();
   #calls = new Map<string, ToolCall>();
+  // ACP can ask before announcing the tool.
+  #earlyDecisions = new Map<string, Decision[]>();
   #taskIndex = new Map<string, Task>();
   #turnCount = 0;
   /** The usage limit the agent last said refused the running turn. */
@@ -852,6 +857,7 @@ export class Conversation {
     this.opened.clear();
     this.#blocks.clear();
     this.#calls.clear();
+    this.#earlyDecisions.clear();
     this.#taskIndex.clear();
     this.#loose.clear();
   }
@@ -1196,17 +1202,20 @@ export class Conversation {
       case "ready":
         this.sessionId = event.sessionId;
         this.ready = event;
-        this.settings = { model: event.model, mode: event.mode, effort: event.effort };
+        this.settings = { ...this.settings, model: event.model, mode: event.mode, effort: event.effort };
         this.readsOnly = false;
         this.efforts = [...event.efforts];
         break;
       case "commands":
         if (this.ready !== null) this.ready = { ...this.ready, commands: event.commands };
         break;
+      case "conversationPolicy":
+        this.settings = { ...this.settings, policy: event.policy };
+        break;
       case "configured":
         if (this.current !== null && event.model !== this.settings.model)
           this.nextModel = { model: event.model, turn: this.current };
-        this.settings = { model: event.model, mode: event.mode, effort: event.effort };
+        this.settings = { ...this.settings, model: event.model, mode: event.mode, effort: event.effort };
         this.efforts = [...event.efforts];
         break;
       case "readsOnly":
@@ -1243,6 +1252,13 @@ export class Conversation {
       case "thinking":
         this.#streamed(event.type, event.block, event.parent, event.text, event.done, now);
         break;
+      case "permissionDecision": {
+        const call = this.#calls.get(event.call);
+        const decision = { ...event.decision, modeLabel: event.modeLabel };
+        if (call) call.decisions = [...(call.decisions ?? []), decision];
+        else this.#earlyDecisions.set(event.call, [...(this.#earlyDecisions.get(event.call) ?? []), decision]);
+        break;
+      }
       case "toolStarted": {
         if (this.#calls.has(event.call)) break;
         this.#settleRetry();
@@ -1274,6 +1290,10 @@ export class Conversation {
         });
         const made = parts[parts.length - 1] as ToolCall;
         this.#calls.set(event.call, made);
+        if (this.#earlyDecisions.has(event.call)) {
+          made.decisions = this.#earlyDecisions.get(event.call);
+          this.#earlyDecisions.delete(event.call);
+        }
         // A task heard of before its call, from a snapshot, is the call's.
         for (const task of this.tasks) if (task.call === event.call) made.tasks.push(task);
         break;
@@ -1562,7 +1582,7 @@ export class Conversation {
       this.ready = snapshot.ready;
     }
     const { model, mode, effort, readsOnly } = snapshot.settings;
-    this.settings = { model, mode, effort };
+    this.settings = { model, mode, effort, policy: snapshot.settings.policy };
     this.readsOnly = readsOnly ?? false;
     this.efforts = [...snapshot.efforts];
     this.agentSettings = snapshot.agentSettings ?? [];

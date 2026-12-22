@@ -306,6 +306,11 @@ pub enum Event {
         text: String,
         done: bool,
     },
+    PermissionDecision {
+        mode_label: &'static str,
+        call: String,
+        decision: crate::conversation_policy::Decision,
+    },
     /// The agent began a tool call. `name` is the agent's own name for the
     /// tool; `kind` what sort of tool it is, for a window that draws each
     /// sort its own way.
@@ -374,6 +379,8 @@ pub enum Event {
     /// goes to the agent as the user's message, and an allow lets the
     /// agent make the same call again without asking.
     PermissionAsked {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        review: Option<Box<crate::conversation_policy::Review>>,
         request: String,
         call: Option<String>,
         parent: Option<String>,
@@ -3894,6 +3901,7 @@ impl Live {
             input,
             choices,
             page: None,
+            review: None,
             before_restart: false,
             ..
         } = event
@@ -6831,6 +6839,7 @@ pub(crate) mod tests {
             reads_only: false,
             choices: vec![],
             page: None,
+            review: None,
             before_restart: false,
         }
     }
@@ -7447,6 +7456,7 @@ pub(crate) mod tests {
                     reads_only: false,
                     choices: vec![],
                     page: None,
+                    review: None,
                     before_restart: false,
                 }],
                 (Some("question"), Some(request)) => vec![Event::QuestionAsked {

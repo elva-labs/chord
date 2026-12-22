@@ -1,5 +1,5 @@
 import { readSessionValue, writeSessionValue, sameValue, mergeTokenDomains } from "$lib/sessionStorage";
-import { captureLogin, sessionDir, readLoginStore, retainedLoginSources, resolveChoices, loginForChoice, resetLogins } from "$lib/logins.svelte";
+import { captureLogin, sessionDir, readLoginStore, retainedLoginSources, resolveChoices, loginForChoice, resolveDirectory, loginForDirectory, resetLogins } from "$lib/logins.svelte";
 import { SvelteMap } from "svelte/reactivity";
 import { accountThere, asksThere } from "$lib/accountThere";
 import { heldHere } from "$lib/movedAway.svelte";
@@ -53,6 +53,7 @@ import { earlierIdChanged, earlierRowGone } from "$lib/earlier.svelte";
 import {
   HARNESSES,
   capsOf,
+  harnessDescriptor,
   harnessLabel,
   harnessProfile,
   idComesWithPrompt,
@@ -70,7 +71,7 @@ import { isReady } from "$lib/harness.svelte";
 import { claim, resetExits } from "$lib/exits";
 import { canIntegrate, kindFor, type SessionKind } from "$lib/sessionKind.svelte";
 import { hearsTurns } from "$lib/hook.svelte";
-import { keepRun, ranOn, pruneModels, choseDefault } from "$lib/sessionModels";
+import { keepRun, ranOn, pruneModels, recordedHarness, choseDefault } from "$lib/sessionModels";
 import { holdMode, modeOf, terminalEnded } from "$lib/sessionModes";
 import { chosenFor, modelOffered, modelToStart, narrowTo } from "$lib/lastChosen.svelte";
 import { carriedOver } from "$lib/modeFit";
@@ -730,23 +731,35 @@ export async function loadHistories(projects: string[]) {
   for (const project of projects) readings.set(project, ticket);
   await Promise.all(
     [...groupByHost(projects).values()].map(async (group) => {
-      await readLoginStore(group[0]);
-      await Promise.all(HARNESSES.map(agent => resolveChoices(group[0], agent)));
+      const owner = await readLoginStore(group[0]);
+      const unresolved = new Set<HarnessId>();
+      await Promise.all(HARNESSES.map(async agent => {
+        try {
+          await resolveChoices(group[0], agent, true);
+        } catch {
+          unresolved.add(agent);
+        }
+      }));
+      // Each batch belongs to one host. Account aliases on that host
+      // share a source only when they resolve to the same folder.
+      const sourceKey = (agent: string, folder: string) => JSON.stringify([agent, folder]);
       const distinct = new Map<string, typeof initialSources[number]>();
       for (const source of initialSources) {
+        if (unresolved.has(source.agent)) continue;
         const folder = loginForChoice(group[0], source.agent, source.account)?.folder ?? source.dir ?? "";
-        const key = `${source.agent}:${folder}`;
+        const key = sourceKey(source.agent, folder);
         if (!distinct.has(key)) distinct.set(key, source);
       }
       const sources: (typeof initialSources[number] & { login?: import("$lib/core").SessionLogin })[] = [...distinct.values()];
       for (const login of retainedLoginSources(group[0])) {
-        if (!distinct.has(`${login.harness}:${login.folder}`))
+        if (unresolved.has(login.harness)) continue;
+        if (hostOf(group[0]) === null && !HARNESSES.includes(login.harness)) continue;
+        if (!distinct.has(sourceKey(login.harness, login.folder)))
           sources.push({ agent: login.harness, account: login.account !== null && names().includes(login.account) ? login.account : null, dir: login.directory ?? undefined, login });
       }
       const before = group.map((project) => sessions.history[project] ?? []);
-      /** Each source's answer by project, or null where it could not be
-          read, in source order; undefined while it is awaited. */
-      const lists: (HistoryEntry[][] | null | undefined)[] = sources.map(() => undefined);
+      const lists: (HistoryEntry[][] | undefined)[] = sources.map(() => undefined);
+      const readingsBySource = group.map(() => new Map<string, "plain" | "complete" | "unread">());
       let storeAsked = false;
       const putIn = (all: boolean) => {
         const awaited = new Set(
@@ -770,33 +783,63 @@ export async function loadHistories(projects: string[]) {
           // nothing that shows it is drawn again.
           if (!sameHistory(sessions.history[project], next))
             sessions.history[project] = next;
-          pruneDormant(project);
           if (!all) return;
           readFrom.set(project, signature);
-          // A source that could not be read may hold sessions the others
-          // do not list, so nothing kept is let go of on this reading.
-          if (lists.every((source) => source !== null)) pruneKept(project);
+          const statuses = readingsBySource[at];
+          const unread = unresolved.size > 0 || [...statuses.values()].includes("unread");
+          if (!unread) pruneDormant(project);
+          pruneKept(project, (id) => {
+            const login = owner(id, sessions.tokens[id]?.token, recordedHarness(id, project));
+            if (login === null) return "keep";
+            if (!login) return unread ? "keep" : "plain";
+            const status = statuses.get(sourceKey(login.harness, login.folder));
+            if (status === "complete") return "complete";
+            const harness = harnessDescriptor(login.harness);
+            return status === "plain" && harness && !harness.requiresCompleteHistory ? "plain" : "keep";
+          });
         });
       };
       await Promise.all(
         sources.map(async ({ agent, account, dir }, index) => {
+          const retained = sources[index].login;
+          const login = retained ?? loginForChoice(group[0], agent, account);
+          const key = login ? sourceKey(agent, login.folder) : `unresolved:${index}`;
           try {
+            // A retained directory may now point at another login.
+            if (retained) await resolveDirectory(group[0], agent, dir ?? "", true);
+            const resolved = !retained || loginForDirectory(group[0], agent, dir ?? "")?.folder === retained.folder;
             const answer = await core().transcriptsMany(group, agent, dir);
-            lists[index] = group.map((_, at) =>
-              (answer[at] ?? []).map((transcript) => ({
+            lists[index] = group.map((_, at) => {
+              const listing = answer[at] ?? { unread: [] };
+              let rows;
+              let status: "plain" | "complete" | "unread";
+              if (Array.isArray(listing)) {
+                status = "plain";
+                rows = listing;
+              } else if ("complete" in listing) {
+                status = "complete";
+                rows = listing.complete;
+              } else {
+                status = "unread";
+                rows = listing.unread;
+              }
+              readingsBySource[at].set(key, resolved ? status : "unread");
+              return rows.map((transcript) => ({
                 ...transcript,
                 agent,
                 account,
-                login: sources[index].login ?? loginForChoice(group[0], agent, account),
-              })),
-            );
+                login,
+              }));
+            });
             if (!storeAsked && group.length > 0 && hostOf(group[0]) !== null) {
               storeAsked = true;
               void ensureSessionStoreIfNeeded(group[0]);
             }
           } catch {
-            // No history is a shorter list, never an error.
-            lists[index] = null;
+            lists[index] = group.map((_, at) => {
+              readingsBySource[at].set(key, "unread");
+              return [];
+            });
           }
           putIn(false);
         }),
@@ -1212,13 +1255,16 @@ function toldAfresh(id: string, workflow: Workflow | null): boolean {
 
 /** Lets go of what is kept for the sessions of a project that are gone
     from its history, their workflows and their tokens: no row has them,
-    and the agent lists them no more. A history that came back empty may be
-    one that could not be read, and takes nothing away. */
-function pruneKept(project: string) {
+    and the agent lists them no more. Plain listings retain the legacy
+    nonempty-history guard. Only the owning login can expire a log. */
+function pruneKept(project: string, reading: (id: string) => "keep" | "plain" | "complete") {
   const listed = new Set((sessions.history[project] ?? []).map((entry) => entry.id));
-  if (listed.size === 0) return;
   const rows = new Set(sessions.all.map((session) => session.id));
-  const gone = (id: string, of: string | null) => of === project && !listed.has(id) && !rows.has(id);
+  const gone = (id: string, of: string | null) => {
+    if (of !== project || listed.has(id) || rows.has(id)) return false;
+    const status = reading(id);
+    return status === "complete" || (status === "plain" && listed.size > 0);
+  };
   const protectedIds = new Set([
     ...Object.values(sessions.history).flatMap(history => history.map(entry => entry.id)),
     ...sessions.all.map(row => row.resumedFrom),
@@ -1226,7 +1272,6 @@ function pruneKept(project: string) {
   ]);
   const expired = (id: string, owner?: string) =>
     !protectedIds.has(id) && gone(id, owner ?? sessions.tokens[id]?.project ?? sessions.workflows[id]?.project ?? null);
-  pruneModels(expired);
   for (const [id, mark] of waitingBack) {
     if (expired(id, mark.project)) {
       waitingBack.delete(id);
@@ -1239,6 +1284,9 @@ function pruneKept(project: string) {
   const tokens = Object.entries(sessions.tokens)
     .filter(([id, kept]) => gone(id, kept.project))
     .map(([id]) => id);
+  // Check ownership before pruning the run that identifies a bare token.
+  const confirmed = new Set(tokens.filter(id => !protectedIds.has(id) && reading(id) === "complete"));
+  pruneModels(expired);
   if (workflows.length === 0 && tokens.length === 0) return;
   // What else is kept for them is kept under their tokens, and for a
   // session from before there were tokens under its id as well. A token a
@@ -1269,7 +1317,7 @@ function pruneKept(project: string) {
   if (tokens.length > 0) {
     saveTokens();
     for (const id of tokens) {
-      persistSessionStoreChange(project, { op: "removeTokens", ids: [id] });
+      persistSessionStoreChange(project, { op: "removeTokens", ids: [id], expired: confirmed.has(id) });
     }
   }
   if (callers.length > 0) forgotten(callers, project);

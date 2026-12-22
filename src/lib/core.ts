@@ -149,6 +149,7 @@ import {
   type TeamProblem,
   type TerminalRequest,
   type Transcript,
+  type TranscriptListing,
   type TreeRead,
   type UserStyles,
   type Worktree,
@@ -314,6 +315,7 @@ const tauriCore: Core = {
       id,
       model: settings.model ?? null,
       mode: settings.mode ?? null,
+      ...(settings.policy ? { policy: settings.policy } : {}),
       effort: settings.effort ?? null,
       readsOnly: settings.readsOnly ?? null,
       ...(settings.agent === undefined ? {} : { agent: settings.agent }),
@@ -801,7 +803,7 @@ const tauriCore: Core = {
   transcripts: (project, agent, configDir) =>
     invoke<Transcript[]>("sessions_list", { project, agent, configDir }),
   transcriptsMany: (projects, agent, configDir) =>
-    invoke<Transcript[][]>("sessions_list_many", {
+    invoke<TranscriptListing[]>("sessions_list_many", {
       projects,
       agent,
       configDir,

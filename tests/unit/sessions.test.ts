@@ -167,6 +167,8 @@ let cwdAsks = 0;
 let givenNames: Record<string, string> = {};
 /** The agent whose history directory cannot be read, if any. */
 let unreadable: string | null = null;
+let listings: import("$lib/coreTypes").TranscriptListing[] | undefined;
+let sessionLogins: Record<string, import("$lib/core").SessionLogin> = {};
 const spawned: SpawnOptions[] = [];
 /** What each spawn gives the terminal's output to, in the order spawned. */
 const sinks: ((bytes: Uint8Array) => void)[] = [];
@@ -178,6 +180,10 @@ const takenUp: Record<string, unknown> = {};
 vi.mock("$lib/core", () => ({
   isHeld: () => false,
   core: () => withLoginCore({
+    sessionStoreGet: async () => ({
+      stored: true,
+      data: { mine: {}, names: {}, ownNames: [], placeholderNames: [], tokens: {}, sessionLogins },
+    }),
     // Continuing another machine's session: nothing waits, nothing is elsewhere.
     accountContinueChecks: async () => {
       throw new Error("That session is not on another machine");
@@ -245,6 +251,8 @@ vi.mock("$lib/core", () => ({
     // made, whenever the answer arrives.
     transcriptsMany: async (projects: string[], agent: string, dir?: string) => {
       manyCalls.push(projects);
+      if (agent === "kestrel" && dir === undefined && listings)
+        return hostOf(projects[0]) === null ? listings : projects.map(() => []);
       if (agent === unreadable) throw new Error("could not read");
       const answer =
         agent !== "claude-code"
@@ -281,6 +289,9 @@ beforeEach(() => {
   holds = {};
   agentHolds = {};
   agentAnswers = {};
+  listings = undefined;
+  unreadable = null;
+  sessionLogins = {};
   historyAnswer = [];
   historyByDir = {};
   cwdAnswer = null;
@@ -3688,7 +3699,9 @@ describe("following a workflow", () => {
   });
 
   it("drops records only for missing conversations after complete history", async () => {
+    const changes = vi.spyOn(await import("$lib/sessionStore"), "sendSessionStoreChange");
     const ids = ["gone", "here", "open", "restoring"];
+    for (const id of ids) sessions.tokens[id] = { project: P, token: id };
     create(P, "open");
     for (const id of ids) keepRun(id, "claude-code", "opus", null, P);
     loadWaiting({ rows: { waiting: true, open: [{ id: "restoring" }] }, waiting: Object.fromEntries(ids.map(id =>
@@ -3697,6 +3710,9 @@ describe("following a workflow", () => {
     await loadHistory(P);
     expect(ids.map(id => ranOn(id, "claude-code")?.model)).toEqual([undefined, "opus", "opus", "opus"]);
     expect(waitingRecord().restoring).toBeDefined();
+    const calls = changes.mock.calls;
+    changes.mockRestore();
+    expect(calls.filter(([, c]) => c.op === "removeTokens" && c.expired)).toEqual([]);
     expect(waitingRecord().gone).toBeUndefined();
     expect(waitingRecord().here).toBeDefined();
   });
@@ -3727,6 +3743,168 @@ describe("following a workflow", () => {
     expect(Object.keys(JSON.parse(localStorage.getItem("chord.tokens")!)).sort()).toEqual(["elsewhere", "here"]);
     // Off the list for good, their sessions leave the account.
     expect([...gone].sort()).toEqual(["token-gone", "token-plain"]);
+  });
+
+  describe("expiring permission records", () => {
+    const login = (harness: string, directory: string | null = null) => ({
+      harness, folder: directory ?? "", defaultFolder: "", directory, account: directory ? "work" : null,
+    });
+    const keep = (id: string, harness: string, directory: string | null = null, project = P) => {
+      sessions.tokens[id] = { token: `token-${id}`, project };
+      sessionLogins[`token:token-${id}`] = login(harness, directory);
+      keepRun(id, harness, "model", null, project);
+    };
+    beforeEach(() => {
+      describeHarnesses([madeUp("kestrel", {}, { requiresCompleteHistory: true })]);
+      historyAnswer = [{ id: "another", title: "Listed", modified: 1, size: 1, cwd: null }];
+    });
+    afterEach(() => {
+      forgetHarnesses();
+      describeHarnesses(fakeIntegrated().harnesses());
+    });
+
+    it.each(["another-added", "codex"])("keeps conflicting ownership when the chat switched to %s", async (agent) => {
+      if (agent === "codex") unreadable = agent;
+      else describeHarnesses([madeUp(agent, {}, { requiresCompleteHistory: true })]);
+      listings = [{ complete: [] }];
+      const ids = ["wrong-key", "wrong-token", "unconfirmed"];
+      for (const id of ids) {
+        sessions.tokens[id] = { token: id, project: P };
+        sessions.workflows[id] = { workflow: defaultWorkflow(), told: null, project: P };
+        sessionLogins[`token:${id}`] = login("kestrel");
+      }
+      sessionLogins[`${agent}:wrong-key`] = login("kestrel");
+      keepRun("wrong-token", agent, "model", null, P);
+      const changes = vi.spyOn(await import("$lib/sessionStore"), "sendSessionStoreChange");
+      await loadHistory(P);
+      const calls = changes.mock.calls;
+      changes.mockRestore();
+      expect(calls.filter(([, c]) => c.op === "removeTokens")).toEqual([]);
+      expect(Object.keys(sessions.tokens)).toEqual(ids);
+      expect(Object.keys(sessions.workflows)).toEqual(ids);
+      expect(ranOn("wrong-token", agent)?.model).toBe("model");
+    });
+
+    it("treats a mismatched id key as uncertain even beside a matching run and token", async () => {
+      keep("conflict", "kestrel");
+      sessionLogins["codex:conflict"] = login("kestrel");
+      listings = [{ complete: [] }];
+      await loadHistory(P);
+      expect(sessions.tokens.conflict).toBeDefined();
+    });
+
+    it("accepts a matching qualified login without a saved model", async () => {
+      sessions.tokens.named = { token: "named", project: P };
+      sessionLogins["kestrel:named"] = login("kestrel");
+      listings = [{ complete: [] }];
+      await loadHistory(P);
+      expect(sessions.tokens.named).toBeUndefined();
+    });
+
+    it("keeps a plain empty harness beside a conversation from another harness", async () => {
+      keep("silent", "kestrel");
+      keep("builtin", "codex");
+      listings = [[]];
+      await loadHistory(P);
+      expect(Object.keys(sessions.tokens)).toEqual(["silent"]);
+    });
+
+    it("keeps a switched-off harness even when another harness confirms an empty list", async () => {
+      keep("off", "switched-off");
+      listings = [{ complete: [] }];
+      await loadHistory(P);
+      expect(sessions.tokens.off).toBeDefined();
+    });
+
+    it("does not use a local confirmation for the same login on a remote host", async () => {
+      keep("local", "kestrel");
+      keep("remote", "kestrel", null, LAB);
+      listings = [{ complete: [] }];
+      await loadHistories([P, LAB]);
+      expect(Object.keys(sessions.tokens)).toEqual(["remote"]);
+    });
+
+    it("keeps a retained login when its directory now resolves elsewhere", async () => {
+      keep("moved", "kestrel");
+      sessionLogins["token:token-moved"].folder = "/former/default";
+      listings = [{ complete: [] }];
+      await loadHistory(P);
+      expect(sessions.tokens.moved).toBeDefined();
+    });
+
+    it("does not lift the built-in or unknown empty-history guard", async () => {
+      keep("builtin", "claude-code");
+      sessions.workflows.builtin = { workflow: defaultWorkflow(), told: null, project: P };
+      sessions.tokens.unknown = { token: "unknown", project: P };
+      historyAnswer = [];
+      listings = [{ complete: [] }];
+      await loadHistory(P);
+      expect(Object.keys(sessions.tokens).sort()).toEqual(["builtin", "unknown"]);
+      expect(sessions.workflows.builtin).toBeDefined();
+    });
+
+    it("expires only the missing conversation of the login that reached the last page", async () => {
+      const changes = vi.spyOn(await import("$lib/sessionStore"), "sendSessionStoreChange");
+      keep("gone", "kestrel");
+      keep("other", "kestrel", "/work");
+      keep("here", "kestrel");
+      keep("ambiguous", "kestrel");
+      sessionLogins["codex:ambiguous"] = login("codex");
+      sessions.tokens.legacy = { token: "legacy", project: P };
+      listings = [{ complete: [{ ...historyAnswer[0], id: "here" }] }];
+      await loadHistory(P);
+      const calls = changes.mock.calls;
+      changes.mockRestore();
+      expect(calls.filter(([, c]) => c.op === "removeTokens" && c.expired)).toEqual([
+        [P, { op: "removeTokens", ids: ["gone"], expired: true }],
+      ]);
+      expect(Object.keys(sessions.tokens).sort()).toEqual(["ambiguous", "here", "other"]);
+    });
+
+    it("isolates a failed local login lookup to its harness for this reading", async () => {
+      keep("kept", "kestrel");
+      keep("retained", "kestrel", "/work");
+      keep("gone", "claude-code");
+      sessions.tokens.unknown = { token: "unknown", project: P };
+      listings = [{ complete: [] }];
+      const logins = await import("$lib/logins.svelte");
+      const resolve = logins.resolveChoices;
+      const lookup = vi.spyOn(logins, "resolveChoices").mockImplementation(async (project, agent, refresh) => {
+        if (agent === "kestrel") throw new Error("login unavailable");
+        await resolve(project, agent, refresh);
+      });
+      try {
+        await loadHistory(P);
+        expect(sessions.history[P].map(entry => entry.id)).toEqual(["another"]);
+        expect(Object.keys(sessions.tokens).sort()).toEqual(["kept", "retained", "unknown"]);
+      } finally {
+        lookup.mockRestore();
+      }
+      await loadHistory(P);
+      expect(sessions.tokens.kept).toBeUndefined();
+    });
+
+    it("blocks an unread login and unknown owners but allows other known logins to prune", async () => {
+      keep("kept", "kestrel");
+      keep("gone", "claude-code");
+      sessions.tokens.unknown = { token: "unknown", project: P };
+      listings = [{ unread: [] }];
+      await loadHistory(P);
+      expect(Object.keys(sessions.tokens).sort()).toEqual(["kept", "unknown"]);
+    });
+
+    it("distinguishes an unread project from a confirmed empty one in the same batch", async () => {
+      const other = "/other";
+      keep("kept", "kestrel");
+      keep("gone", "kestrel", null, other);
+      historyAnswer = [];
+      listings = [{ unread: [] }, { complete: [] }];
+      await loadHistories([P, other]);
+      expect(Object.keys(sessions.tokens)).toEqual(["kept"]);
+      listings = [{ complete: [] }];
+      await loadHistory(P);
+      expect(sessions.tokens).toEqual({});
+    });
   });
 
   it("lets go of nothing kept while one source of history cannot be read", async () => {

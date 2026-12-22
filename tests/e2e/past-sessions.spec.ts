@@ -36,6 +36,21 @@ async function withTwo(page: Page, settings: Record<string, unknown> = {}) {
   await expect(page.locator(AGENT)).toBeVisible();
 }
 
+test("shows the received page when an added harness cannot finish listing", async ({ page }) => {
+  await installFakeCore(page, {
+    open: [PROJECT], agents: ["opencode"], policies: null,
+    transcripts: [{ id: "partial", agent: "opencode", title: "Work already listed", modified: Math.floor(Date.now() / 1000), size: 100 }],
+  });
+  await page.addInitScript(project => {
+    Object.assign(window, { __historyUnread: ["opencode"] });
+    localStorage.setItem("chord.mine", JSON.stringify({ [project]: ["partial"] }));
+  }, PROJECT);
+  await page.goto("/");
+  const row = page.getByTestId("past-session");
+  await expect(row).toContainText("Work already listed");
+  await expect(row).toBeInViewport();
+});
+
 test("archiving from a long history brings the next folded session into view", async ({ page }) => {
   const now = Math.floor(Date.now() / 1000);
   const transcripts = Array.from({ length: 350 }, (_, i) => ({

@@ -156,6 +156,7 @@ impl Asked {
                 reads_only,
                 choices,
             } => Event::PermissionAsked {
+                review: None,
                 request,
                 call,
                 parent,
@@ -521,6 +522,7 @@ mod tests {
 
     fn permission(request: &str, page: Option<&str>) -> Event {
         Event::PermissionAsked {
+            review: None,
             request: request.into(),
             call: Some("toolu_2".into()),
             parent: None,

@@ -1,7 +1,7 @@
 import { withLoginCore } from "../fakeLogins";
 import { beforeEach, expect, it, vi } from "vitest";
 import { accounts, adoptAccounts, reset as resetAccounts } from "$lib/accounts.svelte";
-import { captureLogin, loginLabel, resetLogins, resolveChoices, savedLogin, sessionDir } from "$lib/logins.svelte";
+import { captureLogin, loginForChoice, loginLabel, resetLogins, resolveChoices, savedLogin, sessionDir } from "$lib/logins.svelte";
 import { heardLimits, limitsOf, resetLimits } from "$lib/limits.svelte";
 import type { HarnessId, SessionLogin, SessionLoginRequest } from "$lib/core";
 
@@ -9,6 +9,7 @@ const held = vi.hoisted(() => new Map<string, SessionLogin>());
 vi.mock("$lib/core", () => ({ core: () => withLoginCore({
   sessionLogin: async (_project: string, request: SessionLoginRequest) => {
     const directory = request.directory ?? null;
+    if (!request.id && !request.token && held.has("resolved")) return held.get("resolved")!;
     const login = { harness: request.harness, directory, folder: directory ?? "/scratch/default", defaultFolder: "/scratch/default", account: request.account ?? null };
     const key = request.id ?? request.token;
     if (!key) return login;
@@ -63,4 +64,23 @@ it("keeps Default as no launch override after its account changes", async () => 
   expect(sessionDir(row)).toBeUndefined();
   await captureLogin(row, true);
   expect(sessionDir(row)).toBeUndefined();
+});
+
+it("uses the new harness directory when a chat changes harness under the same token", async () => {
+  adoptAccounts({ list: { Work: { directories: { codex: "/scratch/b", "claude-code": "/scratch/a" } } }, everywhere: null, overrides: {} });
+  const row = { project: "/scratch/project", agent: "claude-code", account: "Work", token: "chat" };
+  await captureLogin(row);
+  expect(sessionDir(row)).toBe("/scratch/a");
+  row.agent = "codex";
+  expect(savedLogin(row)).toBeUndefined();
+  expect(sessionDir(row)).toBe("/scratch/b");
+});
+
+it("refreshes the resolved folder when the same directory points elsewhere", async () => {
+  const project = "/scratch/project";
+  await resolveChoices(project, "codex", true);
+  const original = loginForChoice(project, "codex", null)!;
+  held.set("resolved", { ...original, folder: "/scratch/new" });
+  await resolveChoices(project, "codex", true);
+  expect(loginForChoice(project, "codex", null)?.folder).toBe("/scratch/new");
 });

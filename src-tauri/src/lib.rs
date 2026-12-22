@@ -313,11 +313,15 @@ async fn agent_harnesses(
 ) -> Result<Value, String> {
     let core = Arc::clone(&core);
     let remotes = Arc::clone(&remotes);
-    blocking(move || match path.as_deref().map(route) {
-        None | Some(Route::Local(_)) => value(core.harnesses()),
-        Some(Route::Remote { host, .. }) => remotes
-            .connection(&host)?
-            .call("agent_harnesses", Value::Null),
+    blocking(move || {
+        let mut list = match path.as_deref().map(route) {
+            None | Some(Route::Local(_)) => value(core.harnesses()),
+            Some(Route::Remote { host, .. }) => remotes
+                .connection(&host)?
+                .call("agent_harnesses", Value::Null),
+        }?;
+        chord_core::conversation_policy::prepare_catalogue(&mut list);
+        Ok(list)
     })
     .await
 }
@@ -1866,8 +1870,7 @@ fn put_back<T>(lists: &mut [Value], group: &[(usize, T)], answers: Vec<Value>) {
 
 /// The past sessions of several projects at once, in the order given. The
 /// projects on this machine are listed together, and those on each host go
-/// to it as one request. A host that cannot be reached has no history, as a
-/// project with none does.
+/// to it as one request. An unreachable host leaves its projects unread.
 #[tauri::command]
 async fn sessions_list_many(
     core: State<'_, Arc<Core>>,
@@ -1883,7 +1886,7 @@ async fn sessions_list_many(
         let here_config = config_dir.clone();
         batched(
             &projects,
-            Value::Array(Vec::new()),
+            json!({"unread": []}),
             move |paths| {
                 core.sessions_list_many(paths, &here_agent, here_config.as_deref())
                     .into_iter()
@@ -1891,14 +1894,11 @@ async fn sessions_list_many(
                     .collect()
             },
             move |host, rests| {
-                let mut lists = remotes.connection(host)?.call(
+                let answer = remotes.connection(host)?.call(
                     "sessions_list_many",
-                    json!({ "projects": rests, "agent": agent, "configDir": config_dir }),
+                    json!({ "projects": rests, "agent": agent, "configDir": config_dir, "checked": true }),
                 )?;
-                for list in lists.as_array_mut().into_iter().flatten() {
-                    *list = remote::transcripts_homeward(host, list.take());
-                }
-                Ok(lists)
+                Ok(remote::listings_homeward(host, &agent, answer))
             },
         )
     })

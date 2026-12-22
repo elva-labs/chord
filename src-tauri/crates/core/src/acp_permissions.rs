@@ -492,6 +492,96 @@ impl Snapshot {
     }
 }
 
+impl Snapshot {
+    pub(super) fn summary(
+        &self,
+        project: &Path,
+    ) -> (crate::conversation_policy::Rule, Vec<String>) {
+        use crate::conversation_policy::Rule;
+        let effects = || self.reports.iter().flat_map(|a| &a.effects);
+        let has = |kind| effects().any(|e| e.kind == kind);
+        let commands = || self.reports.iter().flat_map(|a| &a.commands);
+        let rule = if self.publishes {
+            if commands().any(|cmd| cmd == "git push" || cmd.starts_with("git push ")) {
+                Rule::Push
+            } else {
+                Rule::Publish
+            }
+        } else if has(Kind::Secret) || has(Kind::Security) || has(Kind::Privilege) {
+            Rule::Sensitive
+        } else if effects().any(|e| e.target.as_ref().is_some_and(|t| t.project.is_none())) {
+            Rule::Outside
+        } else if self.foreign
+            || self.reports.is_empty()
+            || self
+                .reports
+                .iter()
+                .any(|a| !a.unresolved.is_empty() || !a.ambiguous.is_empty())
+        {
+            Rule::Unknown
+        } else if has(Kind::Network) {
+            Rule::Network
+        } else if has(Kind::MoveFrom) || has(Kind::MoveTo) {
+            Rule::Move
+        } else if has(Kind::Delete) {
+            Rule::Delete
+        } else if has(Kind::Execute) {
+            if commands().any(|cmd| {
+                let mut words = cmd.split_whitespace();
+                match (words.next(), words.next()) {
+                    (Some("npm" | "yarn" | "pnpm" | "cargo"), Some("test")) => true,
+                    (Some("npm" | "pnpm"), Some("run")) => words
+                        .next()
+                        .is_some_and(|s| s == "test" || s.starts_with("test:")),
+                    _ => false,
+                }
+            }) {
+                Rule::Tests
+            } else {
+                Rule::Execute
+            }
+        } else if has(Kind::Write) {
+            Rule::Write
+        } else {
+            Rule::Read
+        };
+        let mut targets = Vec::new();
+        if !self.foreign {
+            for e in effects().filter(|e| {
+                matches!(
+                    (rule, e.kind),
+                    (Rule::Write, Kind::Write)
+                        | (Rule::Read, Kind::Read | Kind::List)
+                        | (Rule::Move, Kind::MoveFrom | Kind::MoveTo)
+                        | (Rule::Delete, Kind::Delete)
+                        | (Rule::Execute | Rule::Tests, Kind::Execute)
+                )
+            }) {
+                let Some(path) = e
+                    .target
+                    .as_ref()
+                    .filter(|t| t.project.is_some())
+                    .and_then(|t| t.resolved.strip_prefix(project).ok())
+                    .and_then(Path::to_str)
+                else {
+                    continue;
+                };
+                if !path.is_empty()
+                    && path.len() <= 256
+                    && !path.chars().any(char::is_control)
+                    && !targets.iter().any(|v| v == path)
+                {
+                    targets.push(path.to_owned())
+                }
+                if targets.len() == 8 {
+                    break;
+                }
+            }
+        }
+        (rule, targets)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

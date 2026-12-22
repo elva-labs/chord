@@ -3,6 +3,7 @@
   import type { Conversation, Request } from "$lib/conversation.svelte";
   import type { IntegratedEventBody, PermissionOffer } from "$lib/core";
   import { cut, leftOut, long, type Asker, type RequestAnswers } from "$lib/requestAsk";
+  import { effect } from "$lib/permissionRules";
   import { aboutOf } from "$lib/subagents";
   import {
     address,
@@ -212,6 +213,19 @@
   /** The answers that stand from now on, or stop the turn: behind More,
       so the first row holds only what answers this one call. */
   const BEHIND = new Set<string>(["allowAlways", "cancel"]);
+
+  function proposedCommand(asked: Permission): string | null {
+    if (!asked.review || !asked.input || typeof asked.input !== "object") return null;
+    const fields = asked.input as Record<string, unknown>;
+    for (const key of ["command", "CommandLine", "commandLine", "cmd"]) {
+      const value = fields[key];
+      if (typeof value === "string") return value;
+      if (Array.isArray(value) && value.every(arg => typeof arg === "string")) {
+        return value.map(arg => /^[a-zA-Z0-9_@%+=:,./-]+$/.test(arg) ? arg : "'" + arg.replaceAll("'", "'\\''") + "'").join(" ");
+      }
+    }
+    return null;
+  }
 
   /** A permission's answers as the card shows them: those of this call
       first, keyed in the order shown, and the rest behind More, keyed on
@@ -598,7 +612,8 @@
 {:else if request.asked.type === "permissionAsked"}
   {@const asked = request.asked}
   {@const what = asks(asked, asked.call === null ? null : conversation.call(asked.call))}
-  {@const command = wholeCommand(asked, what.shape)}
+  {@const proposal = proposedCommand(asked)}
+  {@const command = proposal === null ? wholeCommand(asked, what.shape) : null}
   {@const lines_ = change(asked)}
   {@const full = whole(asked, what)}
   {@const away = outside(asked)}
@@ -606,6 +621,11 @@
   {@const cutHead = what.object !== null && what.shape !== "command" && !touch && long(what.object)}
   {@const choices = offered(asked)}
   {@const pointedOffer = asked.choices.find((offer) => offer.choice === pointed) ?? asked.choices[0]}
+  {#snippet policyLine()}{#if asked.review}
+    <span class="policy-label" data-testid="policy-label">{asked.review.modeLabel}{asked.review.mode === "askFirst" ? "" : " asks"} · {effect[asked.review.rule]}</span>
+    {#if proposal !== null}Allow {asked.review.harness} to run this command?{:else}{@render permissionLine()}{/if}
+  {/if}{/snippet}
+  {#snippet proposed()}<span class="exact" data-testid="policy-command"><Plain text={proposal ?? ""} /></span>{/snippet}
   {#snippet permissionLine()}{@render asking(asked.parent)} wants to {@render pieces(what.lead)}{#if what.object === null}{#if what.tail}{" "}{what.tail}{/if}{@render awayCount(away, headAway)}{@render truncated()}{/if}{/snippet}
   {#snippet permissionObject()}{#if what.object !== null && touch}{#if headAway}<span class="warn" data-testid="permission-outside"
             >{AWAY[where(asked, what.object).where as "outside" | "unknown"]}</span
@@ -659,11 +679,11 @@
     data-testid="permission-dock"
     data-asker={who === null ? "own" : "started"}
     data-restarted={asked.beforeRestart === true ? "" : undefined}
-    what={permissionLine}
+    what={asked.review ? policyLine : permissionLine}
     {aside}
     fact={asked.beforeRestart === true ? restartedLine : undefined}
-    thing={what.object !== null ? permissionObject : undefined}
-    code={!what.quoted}
+    thing={proposal !== null ? proposed : what.object !== null ? permissionObject : undefined}
+    code={proposal !== null || !what.quoted}
     thingTestid="permission-object"
     actions={permissionAnswers}
     means={denying === null && (!touch || kept(asked).length > 0) ? permissionSaid : undefined}
@@ -673,9 +693,12 @@
     <!-- What the request holds scrolls under the thing asked; who asks and
          the choices stay in sight whatever it holds. The agent's own words
          stand after the paths outside the project, never before them. -->
-    {#if asked.readsOnly || away.some((each) => !(headAway && each.path === what.object)) || runsIn || asked.description || command !== null || cutHead || lines_ !== null || full !== null}
+    {#if asked.review || asked.readsOnly || away.some((each) => !(headAway && each.path === what.object)) || runsIn || asked.description || command !== null || cutHead || lines_ !== null || full !== null}
     <div class="body">
-    {#if asked.readsOnly}
+    {#if asked.review}
+      <p class="policy-reason" data-testid="policy-reason">{asked.review.reason}</p>
+      <p class="policy-context" data-testid="policy-context">{[asked.review.project, asked.review.branch, "No model call"].filter(Boolean).join(" · ")}</p>
+    {:else if asked.readsOnly}
       <p class="reads-only" data-testid="permission-reads-only">
         <span class="lock"><Icon name="lock" size={12} /></span>This session reads only. Allowing this lets it change files.
       </p>
@@ -690,7 +713,7 @@
         </p>
       {/if}
     {/each}
-    {#if runsIn || asked.description}
+    {#if runsIn || (asked.description && (!asked.review || proposal === null))}
       <p class="description">{#if runsIn}<Plain text={runsIn} />{/if}{#if runsIn && asked.description}{" "}{/if}{#if asked.description}<Plain
             text={cut(asked.description)}
           />{@render cutOff(asked.description)}{/if}</p>
@@ -906,6 +929,10 @@
       >{/if}{/each}{/snippet}
 
 <style>
+  .policy-label { display: block; color: var(--accent); font-size: var(--conv-meta); margin-bottom: 4px; }
+  .policy-reason, .policy-context { margin: 0 0 0 var(--indent); color: var(--ink-2); }
+  .policy-context { font-size: var(--conv-meta); }
+
   /* The page's address, whole, in a block as the thing asked is, with
      the host it goes to said under it. */
   .page-at {

@@ -556,7 +556,7 @@ struct Block {
 
 /// A tool call that has not finished.
 #[derive(Debug, Default)]
-struct Call {
+pub(crate) struct Call {
     evidence: Option<Box<permissions::Evidence>>,
     kind: Option<String>,
     /// The agent's own name for the tool and its title for the call.
@@ -575,6 +575,51 @@ struct Call {
 }
 
 impl Call {
+    pub(crate) fn update(
+        &mut self,
+        registry: &crate::adapter::Registry,
+        id: &str,
+        update: &Value,
+        names: Option<NamesCall>,
+        events: &mut Vec<Event>,
+    ) -> Option<bool> {
+        if let Some(kind) = text(&update["kind"]) {
+            self.kind = Some(kind);
+        }
+        if let Some(name) = text(&update["name"]) {
+            self.name.get_or_insert(name);
+        }
+        if let Some(title) = text(&update["title"]) {
+            self.title.get_or_insert(title);
+        }
+        let mut input_changed = false;
+        if let Some(raw) = given_input(update) {
+            self.raw_input = Some(raw.clone());
+            input_changed = true;
+        }
+        if let Some(locations) = update["locations"].as_array().filter(|l| !l.is_empty()) {
+            self.locations = Some(Value::Array(locations.clone()));
+            input_changed = true;
+        }
+        let error = self.took(update);
+        let waits = names.is_some() && self.name.is_some() && self.raw_input.is_none();
+        let starts = !self.started && (!waits || error.is_some());
+        if starts {
+            events.push(started(registry, id, self, names));
+        }
+        let has_input = self.raw_input.is_some() || self.locations.is_some();
+        if self.started && (input_changed || starts && has_input) {
+            events.push(Event::ToolInput {
+                call: id.to_string(),
+                parent: None,
+                delta: None,
+                input: Some(tool_input(registry, self, update, names)),
+                truncated: false,
+            });
+        }
+        error
+    }
+
     /// Takes what an update says of the call's output, and whether the call
     /// failed, where the update ends it.
     fn took(&mut self, update: &Value) -> Option<bool> {
@@ -2317,40 +2362,7 @@ impl AcpDriver {
                 }
             }
         }
-        if let Some(kind) = text(&update["kind"]) {
-            call.kind = Some(kind);
-        }
-        if let Some(name) = text(&update["name"]) {
-            call.name.get_or_insert(name);
-        }
-        if let Some(title) = text(&update["title"]) {
-            call.title.get_or_insert(title);
-        }
-        let mut input_changed = false;
-        if let Some(raw) = given_input(update) {
-            call.raw_input = Some(raw.clone());
-            input_changed = true;
-        }
-        if let Some(locations) = update["locations"].as_array().filter(|l| !l.is_empty()) {
-            call.locations = Some(Value::Array(locations.clone()));
-            input_changed = true;
-        }
-        let error = call.took(update);
-        let waits = names.is_some() && call.name.is_some() && call.raw_input.is_none();
-        let starts = !call.started && (!waits || error.is_some());
-        if starts {
-            out.events.push(started(&registry, &id, call, names));
-        }
-        let has_input = call.raw_input.is_some() || call.locations.is_some();
-        if call.started && (input_changed || starts && has_input) {
-            out.events.push(Event::ToolInput {
-                call: id.clone(),
-                parent: None,
-                delta: None,
-                input: Some(tool_input(&registry, call, update, names)),
-                truncated: false,
-            });
-        }
+        let error = call.update(&registry, &id, update, names, &mut out.events);
         let Some(error) = error else {
             return;
         };
@@ -2449,7 +2461,7 @@ impl AcpDriver {
         self.refusals += 1;
     }
 
-    fn assess(&self, p: &PendingPermission) -> (permissions::Decision, Vec<[u8; 32]>) {
+    fn assess(&self, p: &PendingPermission) -> (permissions::Decision, permissions::Snapshot) {
         let state = self.policy_state().expect("permission policy");
         let registry = self.registry.current();
         let held = p
@@ -2491,15 +2503,34 @@ impl AcpDriver {
                 crate::run::lead_of(home, token).map_or(true, |lead| lead.is_some())
             });
         let decision = snapshot.decide(state.effective, state.reads_only, held, team);
-        (decision, snapshot.fingerprints())
+        (decision, snapshot)
     }
 
     fn permission(&mut self, id: Value, params: &Value, out: &mut Reading) {
         let registry = self.registry.current();
         let label = self.profile.label;
+        use crate::conversation_policy::{Decision as Record, Outcome, Review, Rule};
+        let started = std::time::Instant::now();
         let call = &params["toolCall"];
         let call_id = text(&call["toolCallId"]);
         let foreign = self.foreign(params);
+        let record = |out: &mut Reading, outcome, rule, targets| {
+            if let (Some(state), Some(call)) =
+                (self.policy_state(), call_id.as_ref().filter(|_| !foreign))
+            {
+                out.events.push(Event::PermissionDecision {
+                    mode_label: state.effective.label(),
+                    call: call.clone(),
+                    decision: Record {
+                        mode: state.effective,
+                        outcome,
+                        rule,
+                        targets,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                    },
+                });
+            }
+        };
         let open = call_id
             .as_ref()
             .filter(|_| !foreign)
@@ -2539,6 +2570,7 @@ impl AcpDriver {
             Ok(options) => options,
             Err(why) => {
                 let why = format!("{label} asked to use {tool}, which Chord turned down: {why}.");
+                record(out, Outcome::Refused, Rule::Invalid, vec![]);
                 self.turn_down(acp_rpc::answer(&id, asks::cancelled()), why, out);
                 return;
             }
@@ -2556,6 +2588,7 @@ impl AcpDriver {
             if kind.as_deref() == Some("switch_mode")
                 || open.is_some_and(|o| o.kind.as_deref() == Some("switch_mode"))
             {
+                record(out, Outcome::Refused, Rule::NativeMode, vec![]);
                 self.turn_down(
                     acp_rpc::answer(&id, options.refusal()),
                     refuse("Chord must hold the required native mode"),
@@ -2572,6 +2605,7 @@ impl AcpDriver {
         let input = match input {
             Ok(input) => input,
             Err(why) => {
+                record(out, Outcome::Refused, Rule::Invalid, vec![]);
                 let why = refuse(why);
                 self.turn_down(acp_rpc::answer(&id, options.refusal()), why, out);
                 return;
@@ -2588,6 +2622,7 @@ impl AcpDriver {
             if let Some((home, token)) = &self.run {
                 crate::run::refused(home, token);
             }
+            record(out, Outcome::Refused, Rule::Gate, vec![]);
             self.turn_down(acp_rpc::answer(&id, options.refusal()), held, out);
             return;
         }
@@ -2595,6 +2630,7 @@ impl AcpDriver {
             .as_ref()
             .is_some_and(|command| command.len() > SHOWN_KEEP)
         {
+            record(out, Outcome::Refused, Rule::TooLong, vec![]);
             let why = refuse(&format!(
                 "the command is longer than the {} KB Chord can show whole, and a part not shown could do anything",
                 SHOWN_KEEP / 1024
@@ -2603,7 +2639,8 @@ impl AcpDriver {
             return;
         }
         let mut pending = None;
-        if self.policy.is_some() {
+        let mut review = None;
+        if let Some(state) = self.policy_state() {
             use permissions::Decision;
             let mut evidence = open
                 .and_then(|o| o.evidence.as_deref())
@@ -2618,28 +2655,95 @@ impl AcpDriver {
                 command,
                 fingerprints: Vec::new(),
             });
-            let (mut decision, first) = self.assess(&p);
-            p.fingerprints = first;
+            let (mut decision, mut snapshot) = self.assess(&p);
+            p.fingerprints = snapshot.fingerprints();
             if decision == Decision::AllowOnce && !self.awaiting_hold() {
                 if let Some(allow) = options.answer(Choice::Allow) {
-                    let (fresh, targets) = self.assess(&p);
-                    if fresh == Decision::AllowOnce && targets == p.fingerprints {
+                    (decision, snapshot) = self.assess(&p);
+                    if decision == Decision::AllowOnce && snapshot.fingerprints() == p.fingerprints
+                    {
+                        let (rule, paths) = snapshot.summary(&self.project);
+                        record(out, Outcome::Allowed, rule, paths);
                         out.writes.push(acp_rpc::answer(&id, allow));
                         return;
                     }
-                    decision = fresh;
                 }
             }
+            let (rule, paths) = snapshot.summary(&self.project);
             if let Decision::Refuse(reason) = decision {
+                record(
+                    out,
+                    Outcome::Refused,
+                    if p.refused.get() {
+                        Rule::Gate
+                    } else {
+                        Rule::ReadOnly
+                    },
+                    paths,
+                );
                 self.turn_down(acp_rpc::answer(&id, options.refusal()), reason, out);
                 return;
             }
+            let reason = if options.answer(Choice::Allow).is_none() {
+                "The agent offers no one-time approval. Chord cannot grant persistent access."
+            } else if state.effective == crate::conversation_policy::Policy::AskFirst {
+                "Ask first sends every permission request to you."
+            } else if matches!(rule, Rule::Publish | Rule::Push) {
+                match p
+                    .command
+                    .as_deref()
+                    .map(|s| s.split_whitespace().take(3).collect::<Vec<_>>())
+                    .as_deref()
+                {
+                    Some(["git", "push", "origin"])
+                        if state.effective == crate::conversation_policy::Policy::Auto =>
+                    {
+                        "This publishes commits to origin. Chord always asks before a push in Auto."
+                    }
+                    Some(["git", "push", ..]) => {
+                        "This publishes commits. Chord needs your approval before this push."
+                    }
+                    _ => "This may publish changes. Chord needs your approval before sharing them.",
+                }
+            } else if p.foreign {
+                "Chord cannot verify the source of this request."
+            } else {
+                match rule {
+                    Rule::Outside => "This accesses a path outside the project.",
+                    Rule::Sensitive => {
+                        "This may access secrets, protected settings or elevated privileges."
+                    }
+                    Rule::Network => "This request uses the network.",
+                    Rule::Unknown => "Chord could not verify all the effects of this request.",
+                    _ if state.effective == crate::conversation_policy::Policy::AcceptEdits
+                        && p.command.is_some() =>
+                    {
+                        "Accept edits requires approval for commands."
+                    }
+                    _ => "Chord could not approve this request under the current rules.",
+                }
+            };
+            review = Some(Box::new(Review {
+                mode_label: state.effective.label(),
+                reason,
+                mode: state.effective,
+                rule,
+                project: self
+                    .project
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                branch: crate::git::branch(&self.project),
+                harness: label.into(),
+            }));
             pending = Some(p);
         } else if let Some(allow) = self.approved(call, foreign, &options) {
             out.writes.push(acp_rpc::answer(&id, allow));
             return;
         }
         if self.asked.len() >= ASKED_KEEP {
+            record(out, Outcome::Refused, Rule::QueueFull, vec![]);
             let why = format!(
                 "{label} asked to use {tool} while {ASKED_KEEP} of its requests wait for you, so Chord refused it."
             );
@@ -2688,6 +2792,7 @@ impl AcpDriver {
             reads_only: self.plan(),
             choices: options.offers.clone(),
             page: None,
+            review,
             before_restart: false,
         };
         if self.awaiting_hold() {
@@ -3128,7 +3233,7 @@ fn tool_input(
 }
 
 /// The end of a call, with its output and the files it changed.
-fn finished(id: &str, call: &Call, error: bool) -> Event {
+pub(crate) fn finished(id: &str, call: &Call, error: bool) -> Event {
     Event::ToolFinished {
         call: id.to_string(),
         parent: None,
@@ -3438,7 +3543,7 @@ impl Driver for AcpDriver {
         if let permissions::Decision::Refuse(reason) = decision {
             return Some(reason);
         }
-        (current != p.fingerprints).then(|| {
+        (current.fingerprints() != p.fingerprints).then(|| {
             "Chord refused the request because its targets changed while waiting for approval."
                 .into()
         })

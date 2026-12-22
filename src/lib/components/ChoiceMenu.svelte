@@ -64,6 +64,7 @@
   interface Props {
     label: string;
     leadingChecks?: boolean;
+    highlightSelection?: boolean;
     /** A heading over the choices, where the menu shows one. */
     heading?: string | null;
     choices: Choice[];
@@ -108,6 +109,7 @@
   let {
     label,
     leadingChecks = false,
+    highlightSelection = false,
     heading = null,
     choices,
     note = null,
@@ -352,6 +354,7 @@
 <div
   bind:this={menu}
   class="menu"
+  class:highlightSelection
   class:leadingChecks
   class:fitted={!below && at === null}
   data-card
@@ -488,6 +491,13 @@
   .menu.fitted {
     width: max-content;
     max-width: min(330px, calc(var(--conv-width, 100vw) - 32px));
+  }
+
+  .highlightSelection .name { font-weight: 600; }
+  .highlightSelection .on:not(.off),
+  .highlightSelection.pointing .on:not(.off):focus:not(:hover) {
+    color: var(--accent);
+    background: var(--accent-soft);
   }
 
   .menu.leadingChecks { min-width: 228px; }

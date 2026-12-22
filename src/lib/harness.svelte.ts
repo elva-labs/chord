@@ -139,6 +139,12 @@ export function isStoredHarness(id: unknown): id is HarnessId {
   return typeof id === "string" && (HARNESSES.length === 0 || harnessDescriptor(id) !== undefined);
 }
 
+/** Permission catalogues belong to the machine that runs the session. */
+export function harnessAt(path: string, id: HarnessId) {
+  const host = hostOf(path);
+  return host === null ? described.get(id) : remoteCatalogs.get(host)?.list.find(h => h.id === id);
+}
+
 export function harnessDescriptor(id: HarnessId): HarnessDescriptor | undefined {
   return described.get(id) ?? [...remoteCatalogs.values()].flatMap(catalog => catalog.list).find(h => h.id === id);
 }

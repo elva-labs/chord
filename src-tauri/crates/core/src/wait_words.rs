@@ -223,6 +223,7 @@ mod tests {
                     before_restart: false,
                 },
                 None => Event::PermissionAsked {
+                    review: None,
                     request: "p".into(),
                     call: None,
                     parent: None,

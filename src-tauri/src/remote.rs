@@ -344,6 +344,38 @@ pub fn transcripts_homeward(host: &str, transcripts: Value) -> Value {
     each_homeward(host, transcripts, "cwd")
 }
 
+/// Legacy hosts cannot distinguish a failed ACP listing from an empty
+/// one. Their rows are usable for display but cannot justify pruning.
+pub fn listings_homeward(host: &str, agent: &str, mut answer: Value) -> Value {
+    let legacy = answer.is_array();
+    let mut lists = if legacy {
+        answer
+    } else {
+        answer["listings"].take()
+    };
+    let uncertain = legacy
+        && chord_core::adapter::Registry::default()
+            .adapter_for(agent)
+            .is_none();
+    for list in lists.as_array_mut().into_iter().flatten() {
+        if list.is_array() {
+            let rows = transcripts_homeward(host, list.take());
+            *list = if uncertain {
+                json!({"unread":rows})
+            } else {
+                rows
+            };
+        } else if let Some(rows) = list.get_mut("complete") {
+            *rows = transcripts_homeward(host, rows.take());
+        } else if let Some(rows) = list.get_mut("unread") {
+            *rows = transcripts_homeward(host, rows.take());
+        } else {
+            *list = json!({"unread":[]});
+        }
+    }
+    lists
+}
+
 fn each_homeward(host: &str, mut list: Value, key: &str) -> Value {
     for entry in list.as_array_mut().into_iter().flatten() {
         put_back(entry, key, |path| with_host(host, path));
@@ -2507,6 +2539,25 @@ mod tests {
             assert_eq!(asked["project"], "chord://lab/srv/api", "{event}");
             assert_eq!(asked["session"], "s-1", "{event}");
         }
+    }
+
+    #[test]
+    fn legacy_manifest_rows_cannot_authorize_pruning() {
+        let host = "chord://lab";
+        let rows = json!([[{"cwd":"/a"}], []]);
+        assert_eq!(
+            listings_homeward(host, "kestrel", rows.clone()),
+            json!([{"unread":[{"cwd":"chord://lab/a"}]}, {"unread":[]}])
+        );
+        assert_eq!(
+            listings_homeward(host, "claude-code", rows),
+            json!([[{"cwd":"chord://lab/a"}], []])
+        );
+        let checked = json!({"listings":[{"complete":[]},{"unread":[{"cwd":"/a"}]}]});
+        assert_eq!(
+            listings_homeward(host, "kestrel", checked),
+            json!([{"complete":[]},{"unread":[{"cwd":"chord://lab/a"}]}])
+        );
     }
 
     #[test]

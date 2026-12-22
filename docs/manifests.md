@@ -353,7 +353,10 @@ every conversation of the harness to be in the mode marked `asks_first`:
   allows less.
 - One asked to start in a narrower mode, such as a mode that only plans,
   ends as it opens.
-- The composer's mode chip is disabled, and a change of mode is refused.
+- The native mode cannot change. The composer disables its chip unless
+  the host offers [Chord permission modes](integrated.md#chord-permission-modes),
+  which control replies to permission requests while the agent stays in
+  the same mode.
 
 `modes = false` cannot go with `reads_only_mode`, since the agent could not
 be put in that mode. Without `modes = false`, an agent that offers no modes
@@ -429,6 +432,15 @@ project's conversations; loading one gives it thirty seconds. An agent
 that does not advertise listing or loading has no past conversations or
 history. A read under an account runs with the account's folder in
 `dir_var`, so each account reads its own conversations.
+
+Chord shows the pages it received. A failed start, failed request,
+timeout or page limit leaves the reading incomplete for that project.
+Only a complete listing from the same harness and login folder on the
+same machine can confirm that a conversation is gone. Chord keeps the
+permission record when it cannot identify that login or when saved
+records disagree about the harness. A final page
+with no sessions confirms an empty list for that login alone. An older
+remote host can supply rows without confirming completeness.
 
 ### `[limits]`
 
