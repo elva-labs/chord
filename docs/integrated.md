@@ -278,9 +278,8 @@ Chord's tools and says so.
 `agy` does not ask whether a folder is trusted when it runs over ACP, and it
 runs the folder's own hooks and servers all the same. So a session starts
 only in a folder the user's own `agy` settings already trust, or whose
-project they do. [Trust](#trust) says how the user is asked, and trusting a
-folder from Chord adds it to that list, as `agy`'s own question does in a
-terminal.
+project they do. [Trust](#trust) says which folder the card names and adds
+to that list.
 
 ### What Chord does in `~/.gemini`
 
@@ -721,16 +720,26 @@ only through being a linked worktree: its git directory sits in the
 folder back, and the folder holding that common directory has a `.git` of
 its own that leads to it. That folder is the root. Any other checkout with
 a `.git` file, a submodule or one whose git directory is kept elsewhere,
-has no root, and only its own record counts. The trust command writes the
-folder's own record, leaving the rest of the file as the user wrote it.
+has no root, and only its own record counts.
+
+For a linked worktree with no record of its own, Chord asks to trust the
+repository root. That answer covers later worktrees without records. When
+the root has a record that does not say `trusted`, or the worktree has any
+record of its own, Chord asks about the worktree alone. Copying trust
+when Chord makes a worktree also leaves an existing record for that path
+alone. In other folders the answer applies to the folder the session runs in.
 
 Antigravity CLI keeps it in `trustedWorkspaces` in its own settings file
 under its folder in the home, a list of folders by their resolved paths. A
 start in a conversation is a yes where the list names the folder or the
 project the folder is a worktree of, and otherwise fails as for Claude Code,
-asking the user, whose yes adds the folder to the list. The file is read
-without being changed otherwise, and the trust command leaves the rest of it
-as the user wrote it.
+asking the user. For a linked worktree a yes adds the main checkout to
+the list, so it covers the project's other worktrees too. Elsewhere it adds
+the folder itself.
+
+The card names the folder Chord will record. The core checks the choice
+again before writing. A different folder needs a fresh answer. A window
+or host without this check can record only the session's own folder.
 
 The chats folder is the one folder Chord answers for itself, for each of
 the three harnesses. The core checks it at every start, whatever the
@@ -765,7 +774,7 @@ the same way.
 | Command | What it does |
 | --- | --- |
 | Start | Starts or resumes a session in a project, with a model, a mode, an effort, an account and, for a session that follows a workflow, its instructions, or forks a running session's conversation as described under [forking](#forking). Answers with the session's id and the conversation's id where Chord knows it then, or fails because the folder is not trusted or no tool server can reach a session under a workflow. |
-| Trust | Records that the user trusts the folder a session would run in. |
+| Trust | Records trust for the folder named on the card or grants one start in the chats folder. |
 | Send | Sends the user's message, with any images, under an id the window chose: a UUID it has not used in the session. It may name questions the harness waits on that the message answers instead. Each one still open is settled with no answer in the same step as the message is written, and the harness reads the message as the user's reply in the same turn. Claude Code takes a message so. Codex takes it while its running turn waits on those questions and nothing else: the waiting messages are steered into the turn, and once Codex says it took the message, each question is declined with no answers, so the turn goes on and reads the message at its next step. A steer Codex refuses leaves the questions open and the message waiting for the turn to end. Otherwise the questions stay open, as they do when the message is held to go later, behind a command of the user's or its record. A question already answered or withdrawn is left as it is, and the message goes as any other. |
 | Interrupt | Stops the running turn. Messages already queued stay queued, and so does the record of a command the agent offered, which starts its turn after. |
 | Send now | Sends every message that waits for a turn now, in the order sent, as described under [sending now](#sending-now), and answers whether the turn was stopped for them, takes them in, or found none waiting. Fails saying why while a request waits for an answer, while the conversation is being compacted, when no turn runs, or when nothing waits. |

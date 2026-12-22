@@ -1811,9 +1811,12 @@ message that is not a slash command, as [names](#names) describes.
 
 Before a session can run it may need the user. In a folder the harness has
 not been told to trust, and in the [chats folder](#the-chats-folder) while
-it holds files Chord did not write, the pane asks whether to trust it, and on a yes the
-trust is recorded where the harness's own question records it and the session
-starts. Under an account that is not signed in, the pane says so, naming
+it holds files Chord did not write, the pane asks whether to trust it.
+The card names the folder the harness will record, which can be the
+repository root for a linked worktree. A yes in the chats folder lets
+only that start through. See [trust](../integrated.md#trust).
+
+Under an account that is not signed in, the pane says so, naming
 the account where it is one of the user's own, and offers Sign in, which
 runs the agent's own sign-in command for that account: `claude auth login`
 or `codex login`, with the account's directory, which opens the browser.
