@@ -3566,19 +3566,7 @@ pub(crate) fn gates_text(state: &crate::run::State) -> String {
             ),
         });
     }
-    let judged = state.judged();
-    for place in &state.places {
-        if place.merged
-            && !judged
-                .iter()
-                .any(|one| crate::run::same(&one.folder, &place.folder))
-        {
-            lines.push(format!(
-                "The work in {} is all in the default branch of the remote it follows, so no gate judges it.",
-                place.folder.display()
-            ));
-        }
-    }
+    lines.extend(state.merged_folders());
     for folder in &state.gone {
         lines.push(format!(
             "{} no longer exists, so it is left out of the change.",

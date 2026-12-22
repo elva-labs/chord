@@ -178,12 +178,66 @@ and so are the folders of members that only read, and a member's folder
 that no longer exists, which `gates` names. Chord also leaves out a folder
 whose work has all reached the remote's default branch, as far as Chord
 knows it (see [the remote a run follows](#the-remote-a-run-follows)).
-A clean checkout on that branch counts as merged even when the starting
-commit reached it as a squash. Where the branch contains the starting
-commit, a clean checkout with the same files as the branch counts too.
-`gates` names merged folders. An edit there brings the folder back. When
-no folder remains, the gate still judges the lead's folder, so a change
-without an approval still needs one.
+A clean checkout whose commit is in the default branch's history stays
+merged even if that branch later undoes the work. This includes a run
+whose starting commit reached the branch as a squash. Where the branch
+contains the starting commit, a clean checkout with the same files as
+the branch counts too.
+
+For a clean folder Chord also looks for a squash after the newest
+commit the folder shares with the default branch. One commit must have
+changed every path in the folder's change. Applying the change to that
+commit must leave its files untouched, and undoing it on the first parent
+must leave the parent's files untouched. The commit can include other
+work. Chord compares file contents and modes directly, ignoring Git merge
+drivers and attributes. An added file must land with the same contents
+and mode. A rename needs both the removal and the addition.
+Binary files, symbolic links and submodule references need an exact match.
+
+A member may have branched from the lead before the lead's starting
+commit reached the default branch as a squash. Chord looks back only as
+far as the default branch recorded at the start of the run. The lead's
+change must have been absent there and present in the parent of the
+member's squash. The two squashes must have landed in that order.
+
+Chord follows each changed file from the landing through later commits.
+When a file disappears, Chord looks for a rename among files added in
+the same commit. A file renamed by the work itself is compared with its
+contents under the old name. The latest version that clearly contains
+or undoes the change decides whether it still counts as merged.
+
+Restoring the original file or lines, or removing a file the work added,
+brings the work back into review until the change lands again. A later
+edit to the same lines or removal of a file that existed before the work
+began leaves merged work merged. An earlier approval cannot cover extra
+work the merge omitted or the default branch later undid.
+
+A conflict in one part of a file can leave changes elsewhere that still
+apply. Chord keeps the default branch's lines at the conflict and checks
+whether applying the rest would change the file. Edits to neighbouring
+lines can hide a restoration or the removal of an inserted line, even
+across commits. Later work on the default branch that replaces part of
+the change can also bring the folder back into review. The user can
+waive the gate in the window.
+
+Chord compares the folder's net change. A commit that takes part of it
+back can leave a smaller change already covered by the same squash.
+Separate commits that together brought in the work can still match the
+current files as described below. Once those files differ, Chord does
+not combine commits to prove a historical match.
+
+The search follows at most 8,192 first parents and checks up to 128
+commits that touched any required path. It checks up to 512 paths and
+compares text files up to 2 MiB each. It checks a 750 ms time budget
+between steps and before accepting a match. Reading the history to find
+the shared base and confirming the remote take additional time. When the
+search reaches a limit, the change stays in review and the gate explains
+why. The next reading retries a search that ran out of time. Chord reuses
+completed results and fixed limits for the same commits and tree.
+
+`gates` and the refusal name merged folders. An edit there brings the
+folder back. When no folder remains, the gate still judges the lead's
+folder, so a change without an approval still needs one.
 
 An approval records the commit the change counted from in the folder it
 was read in. It stands while the change, its lines placed in that commit's

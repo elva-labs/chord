@@ -8565,3 +8565,475 @@ fn a_renamed_remote_says_what_clears_the_gate() {
         let _ = std::fs::remove_dir_all(path);
     }
 }
+
+#[test]
+fn member_squashes_survive_later_main_edits() {
+    let (home, dir, start) = local_start("member-squashes");
+    let original = "old\n2\n3\n4\n5\n6\n";
+    let mine = "mine\n2\n3\n4\n5\n6\n";
+    main_moves(
+        &dir,
+        &[
+            ("local", "local"),
+            ("a", original),
+            ("b", original),
+            ("c", original),
+        ],
+    );
+    let mut folders = Vec::new();
+    for file in ["a", "b", "c"] {
+        let folder = worktree(&dir, file);
+        git(&folder, &["reset", "--hard", "origin/main"]);
+        joins_as(home.path(), file, &folder);
+        write(&folder, file, mine);
+        commit(&folder);
+        folders.push(folder);
+        let mut files = vec![(file, mine)];
+        if file == "a" {
+            files.push(("extra", "extra"));
+        }
+        main_moves(&dir, &files);
+    }
+    main_moves(&dir, &[("a", "later"), ("b", "mine\n2\n3\n4\n5\nlater\n")]);
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    for folder in &folders {
+        let p = place_in(&now, folder);
+        let early = Place::read(folder, "", Some(&start), p.tip.as_deref(), None);
+        assert!(p.merged && early.merged, "{}", folder.display());
+        assert_eq!(p.base, early.base);
+    }
+    assert_eq!(now.judged().len(), 1);
+    assert!(same(&now.judged()[0].folder, &dir));
+    for text in [crate::mcp::gates_text(&now), refusal(home.path())] {
+        for folder in &folders {
+            assert!(
+                text.contains(&format!("The work in {}", folder.display())),
+                "{text}"
+            );
+        }
+    }
+    write(&folders[0], "a", "new work");
+    assert!(!now_in(home.path(), &folders[0]).merged);
+    commit(&folders[0]);
+    assert!(!now_in(home.path(), &folders[0]).merged);
+    assert!(holds(home.path()));
+    for folder in folders {
+        let _ = std::fs::remove_dir_all(folder);
+    }
+}
+
+#[test]
+fn a_partial_squash_and_a_match_before_the_shared_base_hold_the_gate() {
+    let (home, dir) = on_a_branch("partial-squash", &[("a", "old"), ("b", "old")]);
+    main_moves(&dir, &[("a", "mine"), ("b", "mine")]);
+    main_moves(&dir, &[("a", "old"), ("b", "old")]);
+    git(&dir, &["reset", "--hard", "origin/main"]);
+    write(&dir, "a", "mine");
+    write(&dir, "b", "mine");
+    commit(&dir);
+    main_moves(&dir, &[("a", "mine")]);
+    main_moves(&dir, &[("a", "later")]);
+    assert!(!now_in(home.path(), &dir).merged);
+    assert!(holds(home.path()));
+    approved_now(home.path());
+    main_moves(&dir, &[("a", "old")]);
+    main_moves(&dir, &[("a", "mine"), ("b", "mine"), ("extra", "extra")]);
+    main_moves(&dir, &[("a", "later")]);
+    assert!(now_in(home.path(), &dir).merged);
+    assert_eq!(change_standing(home.path()), Standing::Approved);
+}
+
+#[test]
+fn merge_drivers_cannot_hide_a_deletion_from_review() {
+    for source in ["tracked", "info", "config"] {
+        let (home, dir) = on_a_branch(
+            &format!("union-{source}"),
+            &[("CHANGELOG.md", "1\n2\ncheck(user)\n4\n5\n")],
+        );
+        match source {
+            "tracked" => {
+                write(&dir, ".gitattributes", "CHANGELOG.md merge=union\n");
+                commit(&dir);
+                fetched(&dir, "work");
+            }
+            "info" => write(&dir, ".git/info/attributes", "* merge=union\n"),
+            _ => {
+                git(&dir, &["config", "merge.default", "union"]);
+            }
+        }
+        let base = git(&dir, &["rev-parse", "HEAD"]);
+        write(&dir, "CHANGELOG.md", "1\n2\n4\n5\n");
+        commit(&dir);
+        main_moves(&dir, &[("CHANGELOG.md", "1\n2\ncheck(user, role)\n4\n5\n")]);
+        let work = git(&dir, &["rev-parse", "HEAD^{tree}"]);
+        let main = git(&dir, &["rev-parse", "main^{tree}"]);
+        assert!(!git::contains_change(&dir, &base, &work, &main), "{source}");
+        assert!(!now_in(home.path(), &dir).merged, "{source}");
+    }
+}
+
+#[test]
+fn a_bounded_landing_search_keeps_the_gate_and_explains_why() {
+    let (home, dir) = on_a_branch("landing-limit", &[("a", "old")]);
+    for n in 0..513 {
+        write(&dir, &format!("file-{n}"), "new");
+    }
+    commit(&dir);
+    main_moves(&dir, &[("a", "later")]);
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    for message in [
+        now.handing_over_held().unwrap(),
+        crate::mcp::gates_text(&now),
+    ] {
+        assert!(message.contains("reached its limit"), "{message}");
+    }
+}
+
+#[test]
+fn undoing_a_squash_on_main_restores_review_for_a_member() {
+    let (home, dir) = on_a_branch("member-undo", &[("a", LETTERS)]);
+    approved_now(home.path());
+    let dev = worktree(&dir, "dev");
+    builds_in(home.path(), &dev);
+    let mine = LETTERS.replace("c\n", "C\n");
+    write(&dev, "a", &mine);
+    commit(&dev);
+    main_moves(&dir, &[("a", &mine)]);
+    main_moves(&dir, &[("a", &LETTERS.replace("c\n", "later\n"))]);
+    assert!(now_in(home.path(), &dev).merged);
+    assert!(!holds(home.path()));
+    main_moves(&dir, &[("a", &LETTERS.replace("g\n", "G\n"))]);
+    assert!(!now_in(home.path(), &dev).merged);
+    assert!(holds(home.path()));
+    let _ = std::fs::remove_dir_all(dev);
+}
+
+#[test]
+fn a_reverted_squash_cannot_extend_a_leads_approval() {
+    let (home, dir) = on_a_branch("lead-undo", &[("a", "old"), ("b", "old")]);
+    write(&dir, "a", "mine");
+    commit(&dir);
+    approved_now(home.path());
+    write(&dir, "b", "unseen");
+    commit(&dir);
+    main_moves(&dir, &[("a", "mine"), ("b", "unseen")]);
+    main_moves(&dir, &[("a", "later"), ("b", "later")]);
+    assert_eq!(change_standing(home.path()), Standing::Approved);
+    main_moves(&dir, &[("a", "old"), ("b", "old")]);
+    assert!(!now_in(home.path(), &dir).merged);
+    assert_eq!(change_standing(home.path()), Standing::OutOfDate);
+    assert!(holds(home.path()));
+}
+
+#[test]
+fn a_member_on_the_leads_branch_needs_both_squashes_in_order() {
+    for ordered in [false, true] {
+        let (home, dir, _) = local_start(&format!("stacked-{ordered}"));
+        let dev = worktree(&dir, "dev");
+        builds_in(home.path(), &dev);
+        write(&dev, "mine", "mine");
+        commit(&dev);
+        let mut files = [("local", "local"), ("mine", "mine")];
+        if !ordered {
+            files.reverse();
+        }
+        for file in files {
+            main_moves(&dir, &[file]);
+        }
+        assert_eq!(now_in(home.path(), &dev).merged, ordered);
+        main_moves(&dir, &[("mine", "later")]);
+        assert_eq!(now_in(home.path(), &dev).merged, ordered);
+        let _ = std::fs::remove_dir_all(dev);
+    }
+}
+
+#[test]
+fn restoring_one_of_two_hunks_on_main_needs_review() {
+    let (home, dir) = on_a_branch("partial-undo", &[("a", LETTERS)]);
+    let first = LETTERS.replace("b\n", "B\n");
+    let both = first.replace("g\n", "G\n");
+    write(&dir, "a", &both);
+    commit(&dir);
+    main_moves(&dir, &[("a", &both), ("extra", "extra")]);
+    main_moves(&dir, &[("a", &first)]);
+    assert!(!now_in(home.path(), &dir).merged);
+    assert!(holds(home.path()));
+}
+
+#[test]
+fn a_reachable_member_head_stays_merged_after_main_undoes_the_work() {
+    let (home, dir) = on_a_branch("reachable-member", &[("a", "old")]);
+    approved_now(home.path());
+    let dev = worktree(&dir, "dev");
+    builds_in(home.path(), &dev);
+    write(&dev, "a", "mine");
+    commit(&dev);
+    git(&dir, &["checkout", "-q", "main"]);
+    git(&dir, &["merge", "--no-ff", "-qm", "merge member", "dev"]);
+    git(&dir, &["checkout", "-q", "work"]);
+    main_moves(&dir, &[("a", "old")]);
+    assert!(now_in(home.path(), &dev).merged);
+    assert!(!holds(home.path()));
+    let _ = std::fs::remove_dir_all(dev);
+}
+
+#[test]
+fn a_reachable_lead_head_cannot_extend_approval_to_undone_work() {
+    let (home, dir) = lead_with_unreviewed_b("reachable-lead");
+    fetched(&dir, "work");
+    main_moves(&dir, &[("a", "old"), ("b", "old")]);
+    assert!(now_in(home.path(), &dir).merged);
+    assert_eq!(change_standing(home.path()), Standing::OutOfDate);
+    main_moves(&dir, &[("a", "later"), ("b", "later")]);
+    assert!(now_in(home.path(), &dir).merged);
+    assert_eq!(change_standing(home.path()), Standing::OutOfDate);
+}
+
+#[test]
+fn removing_a_squashed_path_undoes_only_an_addition() {
+    for action in ["delete", "rename", "remove-added"] {
+        let (home, dir) = on_a_branch(&format!("squash-{action}"), &[("existing", "old")]);
+        let path = if action == "remove-added" {
+            "added"
+        } else {
+            "existing"
+        };
+        write(&dir, path, "mine");
+        commit(&dir);
+        main_moves(&dir, &[(path, "mine"), ("extra", "extra")]);
+        git(&dir, &["checkout", "-q", "main"]);
+        if action == "rename" {
+            git(&dir, &["mv", path, "renamed"]);
+        } else {
+            git(&dir, &["rm", "-q", path]);
+        }
+        git(&dir, &["commit", "-qm", action]);
+        git(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&dir, &["checkout", "-q", "work"]);
+        assert_eq!(
+            now_in(home.path(), &dir).merged,
+            action != "remove-added",
+            "{action}"
+        );
+    }
+}
+
+const SQUASH_LINES: &str = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\nn\n";
+
+fn change_main(dir: &Path, edit: impl FnOnce()) {
+    git(dir, &["checkout", "-q", "main"]);
+    edit();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-qm", "main"]);
+    git(dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(dir, &["checkout", "-q", "work"]);
+}
+
+// Only the first file has been reviewed. The squash also includes the
+// unreviewed change to x and an unrelated file.
+fn landed_with_extra_work(label: &str, contents: Option<&str>) -> (Scratch, Scratch) {
+    let (home, dir) = on_a_branch(label, &[("ok", "old"), ("x", SQUASH_LINES)]);
+    write(&dir, "ok", "mine");
+    commit(&dir);
+    approved_now(home.path());
+    let edit = || match contents {
+        Some(body) => write(&dir, "x", body),
+        None => std::fs::remove_file(dir.join("x")).unwrap(),
+    };
+    edit();
+    commit(&dir);
+    assert_eq!(change_standing(home.path()), Standing::OutOfDate);
+    change_main(&dir, || {
+        write(&dir, "ok", "mine");
+        edit();
+        write(&dir, "extra", "other");
+    });
+    assert!(now_in(home.path(), &dir).merged);
+    assert_eq!(change_standing(home.path()), Standing::Approved);
+    (home, dir)
+}
+
+fn assert_undo_held(home: &Path, dir: &Path) {
+    let now = state(home, "lead").unwrap().unwrap();
+    assert!(!place_in(&now, dir).merged);
+    assert!(now.handing_over_held().is_some());
+}
+
+#[test]
+fn an_undo_survives_a_rename_in_an_unreviewed_members_work() {
+    let (home, dir) = on_a_branch("undo-rename", &[("x", SQUASH_LINES)]);
+    approved_now(home.path());
+    let dev = worktree(&dir, "dev");
+    builds_in(home.path(), &dev);
+    let mine = SQUASH_LINES.replace("c\n", "C\n");
+    write(&dev, "x", &mine);
+    commit(&dev);
+    main_moves(&dir, &[("x", &mine)]);
+    assert!(now_in(home.path(), &dev).merged);
+    main_moves(&dir, &[("x", SQUASH_LINES)]);
+    assert_undo_held(home.path(), &dev);
+    change_main(&dir, || {
+        git(&dir, &["mv", "x", "y"]);
+    });
+    assert_undo_held(home.path(), &dev);
+    let _ = std::fs::remove_dir_all(dev);
+}
+
+#[test]
+fn an_undo_survives_a_conflict_in_another_hunk() {
+    let mine = SQUASH_LINES.replace("c\n", "C\n").replace("k\n", "K\n");
+    let (home, dir) = landed_with_extra_work("undo-other", Some(&mine));
+    main_moves(&dir, &[("x", &SQUASH_LINES.replace("k\n", "K\n"))]);
+    assert_undo_held(home.path(), &dir);
+    main_moves(&dir, &[("x", &SQUASH_LINES.replace("k\n", "later\n"))]);
+    assert_undo_held(home.path(), &dir);
+}
+
+#[test]
+fn an_undo_survives_an_edit_to_a_restored_file() {
+    let (home, dir) = landed_with_extra_work("undo-delete", None);
+    main_moves(&dir, &[("x", SQUASH_LINES)]);
+    assert_undo_held(home.path(), &dir);
+    main_moves(&dir, &[("x", &SQUASH_LINES.replace("n\n", "N\n"))]);
+    assert_undo_held(home.path(), &dir);
+}
+
+#[test]
+fn an_undo_survives_an_adjacent_edit_until_the_change_lands_again() {
+    let mine = SQUASH_LINES.replace("c\n", "C\n");
+    let (home, dir) = landed_with_extra_work("undo-adjacent", Some(&mine));
+    main_moves(&dir, &[("x", SQUASH_LINES)]);
+    assert_undo_held(home.path(), &dir);
+    main_moves(&dir, &[("x", &SQUASH_LINES.replace("d\n", "D\n"))]);
+    assert_undo_held(home.path(), &dir);
+    main_moves(&dir, &[("x", &mine)]);
+    main_moves(&dir, &[("x", &SQUASH_LINES.replace("c\n", "later\n"))]);
+    assert!(now_in(home.path(), &dir).merged);
+    assert_eq!(change_standing(home.path()), Standing::Approved);
+}
+
+#[test]
+fn an_edit_then_a_move_or_removal_preserves_a_squash() {
+    for rename in [false, true] {
+        let mine = SQUASH_LINES.replace("c\n", "C\n");
+        let (home, dir) = landed_with_extra_work(&format!("later-move-{rename}"), Some(&mine));
+        main_moves(&dir, &[("x", &SQUASH_LINES.replace("c\n", "later\n"))]);
+        assert!(now_in(home.path(), &dir).merged);
+        change_main(&dir, || {
+            if rename {
+                git(&dir, &["mv", "x", "y"]);
+            } else {
+                git(&dir, &["rm", "x"]);
+            }
+        });
+        assert!(now_in(home.path(), &dir).merged);
+        assert_eq!(change_standing(home.path()), Standing::Approved);
+    }
+}
+
+#[test]
+fn a_move_that_restores_the_original_blob_needs_review() {
+    let mine = SQUASH_LINES.replace("c\n", "C\n");
+    let (home, dir) = landed_with_extra_work("undo-and-move", Some(&mine));
+    change_main(&dir, || {
+        git(&dir, &["mv", "x", "y"]);
+        write(&dir, "y", SQUASH_LINES);
+    });
+    assert_undo_held(home.path(), &dir);
+}
+#[test]
+fn an_undo_and_a_conflict_in_one_step_still_need_review() {
+    let mine = SQUASH_LINES.replace("c\n", "C\n").replace("k\n", "K\n");
+    let (home, dir) = landed_with_extra_work("undo-conflict", Some(&mine));
+    main_moves(&dir, &[("x", &SQUASH_LINES.replace("k\n", "later\n"))]);
+    assert_undo_held(home.path(), &dir);
+}
+
+#[test]
+fn an_original_line_beside_an_edit_in_one_step_still_needs_review() {
+    let mine = SQUASH_LINES.replace("c\n", "C\n");
+    let (home, dir) = landed_with_extra_work("undo-next", Some(&mine));
+    main_moves(&dir, &[("x", &SQUASH_LINES.replace("d\n", "D\n"))]);
+    assert_undo_held(home.path(), &dir);
+}
+
+fn lead_with_unreviewed_b(label: &str) -> (Scratch, Scratch) {
+    let (home, dir) = on_a_branch(label, &[("a", "old"), ("b", "old")]);
+    write(&dir, "a", "mine");
+    commit(&dir);
+    approved_now(home.path());
+    write(&dir, "b", "unseen");
+    commit(&dir);
+    (home, dir)
+}
+
+#[test]
+fn a_merge_that_drops_the_work_cannot_extend_an_approval() {
+    let (home, dir) = lead_with_unreviewed_b("merge-drops");
+    change_main(&dir, || {
+        git(&dir, &["merge", "--no-ff", "--no-commit", "work"]);
+        write(&dir, "b", "old");
+    });
+    assert_eq!(change_standing(home.path()), Standing::OutOfDate);
+}
+
+#[test]
+fn an_undo_on_an_integration_branch_cannot_extend_an_approval() {
+    let (home, dir) = lead_with_unreviewed_b("integration-undo");
+    git(&dir, &["checkout", "-qb", "integration", "main"]);
+    git(&dir, &["merge", "--no-ff", "-qm", "integrate", "work"]);
+    write(&dir, "b", "old");
+    commit(&dir);
+    change_main(&dir, || {
+        git(&dir, &["merge", "--no-ff", "--no-commit", "integration"]);
+    });
+    assert_eq!(change_standing(home.path()), Standing::OutOfDate);
+}
+
+#[test]
+fn moving_a_merged_members_file_then_undoing_it_requires_review() {
+    let (home, dir) = on_a_branch("move-then-undo", &[("x", SQUASH_LINES)]);
+    approved_now(home.path());
+    let dev = worktree(&dir, "dev");
+    builds_in(home.path(), &dev);
+    let mine = SQUASH_LINES.replace("c\n", "UNSEEN\n");
+    write(&dev, "x", &mine);
+    commit(&dev);
+    main_moves(&dir, &[("x", &mine)]);
+    change_main(&dir, || {
+        git(&dir, &["mv", "x", "y"]);
+    });
+    assert!(now_in(home.path(), &dev).merged);
+    main_moves(&dir, &[("y", SQUASH_LINES)]);
+    assert_undo_held(home.path(), &dev);
+    let _ = std::fs::remove_dir_all(dev);
+}
+
+#[test]
+fn an_edit_undone_at_the_name_the_work_gave_it_requires_review() {
+    let (home, dir) = on_a_branch("work-rename-undo", &[("x", SQUASH_LINES)]);
+    let rename = || {
+        git(&dir, &["mv", "x", "y"]);
+        write(&dir, "y", &SQUASH_LINES.replace("c\n", "UNSEEN\n"));
+    };
+    rename();
+    commit(&dir);
+    change_main(&dir, || {
+        rename();
+        write(&dir, "extra", "other");
+    });
+    assert!(now_in(home.path(), &dir).merged);
+    main_moves(&dir, &[("y", SQUASH_LINES)]);
+    assert_undo_held(home.path(), &dir);
+}
+
+#[test]
+fn a_move_without_an_undo_keeps_the_work_merged() {
+    let mine = SQUASH_LINES.replace("c\n", "UNSEEN\n");
+    let (home, dir) = landed_with_extra_work("move-kept", Some(&mine));
+    change_main(&dir, || {
+        git(&dir, &["mv", "x", "y"]);
+    });
+    assert!(now_in(home.path(), &dir).merged);
+    assert_eq!(change_standing(home.path()), Standing::Approved);
+}

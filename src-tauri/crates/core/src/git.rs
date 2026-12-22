@@ -2096,6 +2096,24 @@ pub fn review_targets(root: &Path) -> Result<ReviewTargets, String> {
     })
 }
 
+// Complete walks depend only on immutable object ids. Missing objects
+// may arrive on a fetch, so incomplete walks never enter the cache.
+type HistoryCache<const N: usize, T> =
+    std::sync::LazyLock<std::sync::Mutex<HashMap<[git2::Oid; N], T>>>;
+
+fn history_cache<const N: usize, T>() -> std::sync::Mutex<HashMap<[git2::Oid; N], T>> {
+    std::sync::Mutex::new(HashMap::new())
+}
+
+fn remember<const N: usize, T>(cache: &HistoryCache<N, T>, key: [git2::Oid; N], result: T) {
+    if let Ok(mut entries) = cache.lock() {
+        if entries.len() >= 1024 {
+            entries.clear();
+        }
+        entries.insert(key, result);
+    }
+}
+
 /// A commit met on a walk of history.
 struct Met {
     /// Which of the walk's two commits it comes before, and whether it
@@ -2147,9 +2165,19 @@ fn date_and_parents(odb: &git2::Odb, commit: git2::Oid) -> Option<(i64, Vec<git2
 /// goes by [`date_and_parents`] alone, and history ends at a commit that is
 /// not here.
 fn shared(repo: &Repository, one: git2::Oid, other: git2::Oid) -> Vec<git2::Oid> {
+    static CACHE: HistoryCache<2, Vec<git2::Oid>> = std::sync::LazyLock::new(history_cache);
+    let key = [one, other];
+    if let Some(result) = CACHE
+        .lock()
+        .ok()
+        .and_then(|entries| entries.get(&key).cloned())
+    {
+        return result;
+    }
     let Ok(odb) = repo.odb() else {
         return Vec::new();
     };
+    let mut complete = true;
     let mut met: HashMap<git2::Oid, Met> = HashMap::new();
     let mut waiting = std::collections::BinaryHeap::new();
     // How many of those waiting do not come before one found.
@@ -2159,7 +2187,10 @@ fn shared(repo: &Repository, one: git2::Oid, other: git2::Oid) -> Vec<git2::Oid>
     loop {
         for (commit, marks) in to_mark.drain(..) {
             let at = met.entry(commit).or_insert_with(|| {
-                let (date, parents) = date_and_parents(&odb, commit).unwrap_or((i64::MIN, vec![]));
+                let (date, parents) = date_and_parents(&odb, commit).unwrap_or_else(|| {
+                    complete = false;
+                    (i64::MIN, vec![])
+                });
                 Met {
                     marks: 0,
                     waits: false,
@@ -2201,6 +2232,9 @@ fn shared(repo: &Repository, one: git2::Oid, other: git2::Oid) -> Vec<git2::Oid>
         to_mark.extend(at.parents.iter().map(|parent| (*parent, marks)));
     }
     found.retain(|commit| met.get(commit).is_some_and(|at| at.marks & OLDER == 0));
+    if complete {
+        remember(&CACHE, key, found.clone());
+    }
     found
 }
 
@@ -2232,24 +2266,70 @@ pub(crate) fn newest_shared(
 /// [`crate::default_branch`]. That branch is `start`, the commit the
 /// folder's work began at, or comes after it, and the folder's tree, as
 /// [`tree_hash`] gives it, is its commit's, with nothing uncommitted, and
-/// is that branch's, or that commit is the branch's or comes before it.
+/// matches that branch, is in its history, or has a change that landed
+/// in a first-parent step since the shared base.
 /// False where there is no such branch, no start, or either cannot be read.
 pub fn merged(dir: &Path, tree: &str, start: Option<&str>, tip: Option<&str>) -> bool {
-    (|| -> Option<bool> {
+    landing(dir, tree, start, tip, None) == Landing::Merged
+}
+
+pub(crate) fn landing(
+    dir: &Path,
+    tree: &str,
+    start: Option<&str>,
+    tip: Option<&str>,
+    recorded: Option<&str>,
+) -> Landing {
+    (|| -> Option<Landing> {
         let repo = open(dir).ok()?;
         let start = git2::Oid::from_str(start?).ok()?;
         let tip = git2::Oid::from_str(tip?).ok()?;
-        if !from_start(&repo, tip, start) {
-            return Some(false);
-        }
         let tip = repo.find_commit(tip).ok()?;
         let head = repo.head().ok()?.peel_to_commit().ok()?;
         if head.tree_id().to_string() != tree {
-            return Some(false);
+            return Some(Landing::Open);
         }
-        Some(tip.tree_id() == head.tree_id() || from_start(&repo, tip.id(), head.id()))
+        if !from_start(&repo, tip.id(), start) {
+            // A member can build on the lead before either squash. The
+            // recorded tip bounds the search even when the start cannot.
+            let floor = git2::Oid::from_str(recorded?).ok()?;
+            if !from_start(&repo, head.id(), start) || !from_start(&repo, tip.id(), floor) {
+                return Some(Landing::Open);
+            }
+            let work = head.tree().ok()?;
+            return landed_since(&repo, start, &work, tip.id(), Boundary::Squash(floor));
+        }
+        if tip.tree_id() == head.tree_id() || from_start(&repo, tip.id(), head.id()) {
+            return Some(Landing::Merged);
+        }
+        let work = head.tree().ok()?;
+        if newest_shared(&repo, head.id(), tip.id())? != start {
+            return Some(Landing::Open);
+        }
+        landed_since(&repo, start, &work, tip.id(), Boundary::Squash(start))
     })()
-    .unwrap_or(false)
+    .unwrap_or(Landing::Open)
+}
+
+/// A reachable head has nothing left to send, but an older approval
+/// cannot cover additional work the default branch has since undone.
+pub(crate) fn still_on_branch(dir: &Path, base: &str, tree: &str, tip: &str) -> bool {
+    let check = || -> Option<Landing> {
+        let repo = open(dir).ok()?;
+        let base = git2::Oid::from_str(base).ok()?;
+        let tip = git2::Oid::from_str(tip).ok()?;
+        let head = repo.head().ok()?.peel_to_commit().ok()?;
+        if head.tree_id().to_string() != tree {
+            return None;
+        }
+        // A squash has already passed the history check in landing.
+        if !from_start(&repo, tip, head.id()) || head.id() == tip {
+            return Some(Landing::Merged);
+        }
+        let work = head.tree().ok()?;
+        landed_since(&repo, base, &work, tip, Boundary::Reachable(head.id()))
+    };
+    check() == Some(Landing::Merged)
 }
 
 /// Whether the change from `base` to `approved` is already in `current`.
@@ -2263,10 +2343,470 @@ pub(crate) fn contains_change(dir: &Path, base: &str, approved: &str, current: &
         let base = repo.find_commit(git2::Oid::from_str(base)?)?.tree()?;
         let approved = repo.find_tree(git2::Oid::from_str(approved)?)?;
         let current = repo.find_tree(git2::Oid::from_str(current)?)?;
-        let mut merged = repo.merge_trees(&base, &current, &approved, None)?;
-        Ok(merged.write_tree_to(&repo)? == current.id())
+        unchanged(&repo, &base, &approved, &current)
     };
     check().unwrap_or(false)
+}
+
+type Entry = Option<(git2::Oid, i32)>;
+
+fn entry(tree: &git2::Tree, path: &Path) -> Result<Entry, git2::Error> {
+    match tree.get_path(path) {
+        Ok(file) => Ok(Some((file.id(), file.filemode()))),
+        Err(error) if error.code() == git2::ErrorCode::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum FileMatch {
+    Present,
+    Missing,
+    Conflict,
+    TooLarge,
+}
+
+// Repository merge drivers and attributes are under the checkout's control.
+// Only regular text files admit a match other than exact object identity.
+fn compare_file(
+    repo: &Repository,
+    base: Entry,
+    work: Entry,
+    current: Entry,
+) -> Result<FileMatch, git2::Error> {
+    if work == current {
+        return Ok(FileMatch::Present);
+    }
+    let (Some((a, am)), Some((b, bm)), Some((c, cm))) = (base, work, current) else {
+        return Ok(FileMatch::Missing);
+    };
+    if ![am, bm, cm]
+        .iter()
+        .all(|mode| matches!(mode, 0o100644 | 0o100755))
+        || (am != bm && bm != cm)
+    {
+        return Ok(FileMatch::Missing);
+    }
+    if a == b || b == c {
+        return Ok(FileMatch::Present);
+    }
+    if a == c {
+        return Ok(FileMatch::Missing);
+    }
+    let odb = repo.odb()?;
+    for id in [a, b, c] {
+        if odb.read_header(id)?.0 > 2 * 1024 * 1024 {
+            return Ok(FileMatch::TooLarge);
+        }
+    }
+    let a = repo.find_blob(a)?;
+    let b = repo.find_blob(b)?;
+    let c = repo.find_blob(c)?;
+    if a.is_binary() || b.is_binary() || c.is_binary() {
+        return Ok(FileMatch::Missing);
+    }
+    let result = git2::merge_file(
+        git2::MergeFileInput::new().content(a.content()),
+        git2::MergeFileInput::new().content(c.content()),
+        git2::MergeFileInput::new().content(b.content()),
+        None,
+    )?;
+    Ok(if !result.is_automergeable() {
+        FileMatch::Conflict
+    } else if result.content() == c.content() {
+        FileMatch::Present
+    } else {
+        FileMatch::Missing
+    })
+}
+
+fn unchanged(
+    repo: &Repository,
+    base: &git2::Tree,
+    work: &git2::Tree,
+    current: &git2::Tree,
+) -> Result<bool, git2::Error> {
+    for delta in repo
+        .diff_tree_to_tree(Some(base), Some(work), None)?
+        .deltas()
+    {
+        let path = delta
+            .new_file()
+            .path()
+            .ok_or_else(|| git2::Error::from_str("unreadable path"))?;
+        if compare_file(
+            repo,
+            entry(base, path)?,
+            entry(work, path)?,
+            entry(current, path)?,
+        )? != FileMatch::Present
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Landing {
+    Merged,
+    Open,
+    Limited,
+}
+
+struct ChangedPath {
+    path: PathBuf,
+    base: Entry,
+    work: Entry,
+    versions: Vec<Entry>,
+}
+
+#[derive(Clone, Copy)]
+enum Boundary {
+    Squash(git2::Oid),
+    Reachable(git2::Oid),
+}
+
+// A single squash must change every path. Read tree entries first, so
+// unrelated steps cost no blob reads and no speculative merge writes.
+fn landed_since(
+    repo: &Repository,
+    base: git2::Oid,
+    work: &git2::Tree,
+    tip: git2::Oid,
+    boundary: Boundary,
+) -> Option<Landing> {
+    let began = std::time::Instant::now();
+    cached_search(repo, base, work, tip, boundary, || {
+        began.elapsed() >= std::time::Duration::from_millis(750)
+    })
+}
+
+fn cached_search(
+    repo: &Repository,
+    base: git2::Oid,
+    work: &git2::Tree,
+    tip: git2::Oid,
+    boundary: Boundary,
+    expired: impl Fn() -> bool,
+) -> Option<Landing> {
+    static CACHE: HistoryCache<5, Landing> = std::sync::LazyLock::new(history_cache);
+    let (floor, head) = match boundary {
+        Boundary::Squash(floor) => (floor, git2::Oid::ZERO_SHA1),
+        Boundary::Reachable(head) => (git2::Oid::ZERO_SHA1, head),
+    };
+    let key = [base, work.id(), tip, floor, head];
+    if let Some(result) = CACHE.lock().ok()?.get(&key) {
+        return Some(*result);
+    }
+    let result = scan_history(repo, base, work, tip, boundary, &expired);
+    // A timeout describes this reading alone. A later one can finish.
+    if expired() {
+        return Some(Landing::Limited);
+    }
+    let result = result?;
+    remember(&CACHE, key, result);
+    Some(result)
+}
+
+// A conflict only describes the overlapping lines. Keeping main's side
+// there still applies any missing, independent part of the folder's work.
+fn conflict_leaves_work(
+    repo: &Repository,
+    base: Entry,
+    work: Entry,
+    current: Entry,
+) -> Option<bool> {
+    let old = repo.find_blob(base?.0).ok()?;
+    let new = repo.find_blob(work?.0).ok()?;
+    let main = repo.find_blob(current?.0).ok()?;
+    let merged = git2::merge_file(
+        git2::MergeFileInput::new().content(old.content()),
+        git2::MergeFileInput::new().content(main.content()),
+        git2::MergeFileInput::new().content(new.content()),
+        Some(git2::MergeFileOptions::new().favor(git2::FileFavor::Ours)),
+    )
+    .ok()?;
+    if !merged.is_automergeable() || merged.content() != main.content() {
+        return Some(true);
+    }
+
+    // Adjacent edits can share a conflict. Each original line removed
+    // by the folder must also have been removed on main.
+    let mut options = DiffOptions::new();
+    options
+        .context_lines(0)
+        .interhunk_lines(0)
+        .indent_heuristic(false);
+    let mut missing = Vec::new();
+    for (blob, mark) in [(&new, true), (&main, false)] {
+        let patch = git2::Patch::from_blobs(&old, None, blob, None, Some(&mut options)).ok()?;
+        for i in 0..patch.num_hunks() {
+            let (hunk, _) = patch.hunk(i).ok()?;
+            let start = hunk.old_start() as usize;
+            let end = start + hunk.old_lines() as usize;
+            if end > missing.len() {
+                missing.resize(end, false);
+            }
+            missing[start..end].fill(mark);
+        }
+    }
+    Some(missing.contains(&true))
+}
+
+// Only additions and deletions in the same step can form a rename.
+fn renames(
+    repo: &Repository,
+    from: &git2::Tree,
+    to: &git2::Tree,
+) -> Result<Option<HashMap<PathBuf, PathBuf>>, git2::Error> {
+    let mut diff = repo.diff_tree_to_tree(Some(from), Some(to), None)?;
+    if !diff.deltas().any(|d| d.status() == git2::Delta::Added) {
+        return Ok(Some(HashMap::new()));
+    }
+    let odb = repo.odb()?;
+    let mut count = 0;
+    for delta in diff.deltas() {
+        let file = match delta.status() {
+            git2::Delta::Added => delta.new_file(),
+            git2::Delta::Deleted => delta.old_file(),
+            _ => continue,
+        };
+        count += 1;
+        if count > 512
+            || (file.mode() != git2::FileMode::Commit
+                && odb.read_header(file.id())?.0 > 2 * 1024 * 1024)
+        {
+            return Ok(None);
+        }
+    }
+    diff.find_similar(Some(
+        git2::DiffFindOptions::new()
+            .renames(true)
+            .copies(false)
+            .rename_limit(512),
+    ))?;
+    let mut names = HashMap::new();
+    for delta in diff.deltas().filter(|d| d.status() == git2::Delta::Renamed) {
+        if let (Some(old), Some(new)) = (delta.old_file().path(), delta.new_file().path()) {
+            names.insert(old.to_owned(), new.to_owned());
+        }
+    }
+    Ok(Some(names))
+}
+
+// Follow names forward from the landing, including its own result. A
+// merge can leave a first-parent file unchanged and omit the work.
+fn still_landed(
+    repo: &Repository,
+    paths: &mut [ChangedPath],
+    before: &git2::Tree,
+    work: &git2::Tree,
+    history: &[git2::Oid],
+    expired: &impl Fn() -> bool,
+) -> Option<Landing> {
+    if paths.iter().any(|p| p.work.is_none()) && paths.iter().any(|p| p.base.is_none()) {
+        let Some(names) = renames(repo, before, work).ok()? else {
+            return Some(Landing::Limited);
+        };
+        for (old, new) in names {
+            if let Some(change) = paths.iter_mut().find(|p| p.path == new) {
+                change.base = entry(before, &old).ok()?;
+            }
+        }
+    }
+    let mut previous = None;
+    let mut touched = 0;
+    for &id in history.iter().rev() {
+        if expired() {
+            return Some(Landing::Limited);
+        }
+        let tree = repo.find_tree(id).ok()?;
+        let mut moves = None;
+        let mut changed = false;
+        for change in paths.iter_mut() {
+            let mut file = entry(&tree, &change.path).ok()?;
+            if file.is_none() && change.versions.last().is_some_and(Option::is_some) {
+                if moves.is_none() {
+                    moves = renames(repo, previous.as_ref()?, &tree).ok()?;
+                    if moves.is_none() {
+                        return Some(Landing::Limited);
+                    }
+                }
+                if let Some(name) = moves.as_ref()?.get(&change.path) {
+                    change.path = name.clone();
+                    file = entry(&tree, name).ok()?;
+                }
+            }
+            if change.versions.last() != Some(&file) {
+                changed = true;
+                change.versions.push(file);
+            }
+        }
+        if changed {
+            touched += 1;
+            if touched > 128 {
+                return Some(Landing::Limited);
+            }
+        }
+        previous = Some(tree);
+    }
+
+    // The newest definite match or undo decides each path.
+    for change in paths {
+        let (old, new) = (change.base, change.work);
+        for &now in change.versions.iter().rev() {
+            if expired() {
+                return Some(Landing::Limited);
+            }
+            if now == new {
+                break;
+            }
+            if now == old {
+                return Some(Landing::Open);
+            }
+            if now.is_none() || old.is_none() || new.is_none() {
+                continue;
+            }
+            match compare_file(repo, old, new, now).ok()? {
+                FileMatch::Present => break,
+                FileMatch::Missing => return Some(Landing::Open),
+                FileMatch::TooLarge => return Some(Landing::Limited),
+                FileMatch::Conflict => match compare_file(repo, new, old, now).ok()? {
+                    FileMatch::Conflict => {
+                        if conflict_leaves_work(repo, old, new, now)? {
+                            return Some(Landing::Open);
+                        }
+                    }
+                    FileMatch::TooLarge => return Some(Landing::Limited),
+                    _ => return Some(Landing::Open),
+                },
+            }
+        }
+    }
+    Some(Landing::Merged)
+}
+
+fn scan_history(
+    repo: &Repository,
+    base: git2::Oid,
+    work: &git2::Tree,
+    tip: git2::Oid,
+    boundary: Boundary,
+    expired: &impl Fn() -> bool,
+) -> Option<Landing> {
+    let before = repo.find_commit(base).ok()?.tree().ok()?;
+    let diff = repo
+        .diff_tree_to_tree(Some(&before), Some(work), None)
+        .ok()?;
+    if diff.deltas().len() > 512 {
+        return Some(Landing::Limited);
+    }
+    let mut paths = Vec::new();
+    for delta in diff.deltas() {
+        let path = delta.new_file().path()?.to_owned();
+        paths.push(ChangedPath {
+            base: entry(&before, &path).ok()?,
+            work: entry(work, &path).ok()?,
+            path,
+            versions: Vec::new(),
+        });
+    }
+    if paths.is_empty() {
+        return Some(match boundary {
+            Boundary::Reachable(_) => Landing::Merged,
+            Boundary::Squash(_) => Landing::Open,
+        });
+    }
+    let odb = repo.odb().ok()?;
+    let mut id = tip;
+    let mut current = repo.find_commit(id).ok()?.tree().ok()?;
+    let mut candidates = 0;
+    let mut entries = Vec::new();
+    let mut history = Vec::new();
+    for _ in 0..8192 {
+        if expired() {
+            return Some(Landing::Limited);
+        }
+        history.push(current.id());
+        match boundary {
+            Boundary::Squash(floor) if id == floor => return Some(Landing::Open),
+            Boundary::Reachable(head) if id == head => {
+                return still_landed(repo, &mut paths, &before, work, &history, expired)
+            }
+            _ => (),
+        }
+        let (_, parents) = date_and_parents(&odb, id)?;
+        let parent = *parents.first()?;
+        let floor = match boundary {
+            Boundary::Squash(floor) => Some(floor),
+            Boundary::Reachable(head) => {
+                if parents.len() > 1 && !from_start(repo, parent, head) {
+                    return still_landed(repo, &mut paths, &before, work, &history, expired);
+                }
+                None
+            }
+        };
+        let previous = repo.find_commit(parent).ok()?.tree().ok()?;
+        entries.clear();
+        let mut touched = false;
+        for change in &paths {
+            let from = entry(&previous, &change.path).ok()?;
+            let to = entry(&current, &change.path).ok()?;
+            touched |= from != to;
+            entries.push((from, to));
+        }
+        if touched {
+            candidates += 1;
+            if candidates > 128 {
+                return Some(Landing::Limited);
+            }
+        }
+        if let Some(floor) = floor.filter(|_| entries.iter().all(|(from, to)| from != to)) {
+            let mut matches = true;
+            'paths: for (change, &(from, to)) in paths.iter().zip(&entries) {
+                if expired() {
+                    return Some(Landing::Limited);
+                }
+                for (old, new, current) in [
+                    (change.base, change.work, to),
+                    (change.work, change.base, from),
+                ] {
+                    match compare_file(repo, old, new, current).ok()? {
+                        FileMatch::Present => (),
+                        FileMatch::TooLarge => return Some(Landing::Limited),
+                        _ => {
+                            matches = false;
+                            break 'paths;
+                        }
+                    }
+                }
+            }
+            if matches && from_start(repo, parent, floor) {
+                if floor != base {
+                    let common = repo
+                        .find_commit(newest_shared(repo, base, floor)?)
+                        .ok()?
+                        .tree()
+                        .ok()?;
+                    let recorded = repo.find_commit(floor).ok()?.tree().ok()?;
+                    // The lead's change must be absent at run start and
+                    // present before the member's squash.
+                    if common.id() == before.id()
+                        || parent == floor
+                        || !unchanged(repo, &before, &common, &recorded).ok()?
+                        || !unchanged(repo, &common, &before, &previous).ok()?
+                    {
+                        return Some(Landing::Open);
+                    }
+                }
+                return still_landed(repo, &mut paths, &before, work, &history, expired);
+            }
+        }
+        id = parent;
+        current = previous;
+    }
+    Some(Landing::Limited)
 }
 
 /// The tree `tree` with each file it changed since the commit `base` set
@@ -4749,6 +5289,59 @@ pub(crate) mod tests {
             !merged(&dir, &tree, Some(&start)),
             "the commit that goes out holds more than the branch's files"
         );
+    }
+
+    #[test]
+    fn an_added_file_must_land_with_the_same_mode() {
+        let (dir, start) = followed("added-mode");
+        write(&dir, "tool", "contents");
+        git(&dir, &["add", "--chmod=+x", "tool"]);
+        let executable = git(&dir, &["write-tree"]);
+        let tip = git(
+            &dir,
+            &["commit-tree", &executable, "-p", &start, "-m", "executable"],
+        );
+        git(&dir, &["add", "--chmod=-x", "tool"]);
+        git(&dir, &["commit", "-qm", "regular"]);
+        let tree = head_tree(&dir).unwrap();
+        assert_ne!(tree, executable);
+        assert_eq!(
+            super::without_landed(&dir, Some(&start), Some(&start), Some(&tip), &tree).unwrap(),
+            tree
+        );
+        assert!(!super::merged(&dir, &tree, Some(&start), Some(&tip)));
+    }
+
+    #[test]
+    fn a_timed_out_search_retries_the_same_commits() {
+        let (dir, start) = followed("retry-landing");
+        let body = uuid::Uuid::new_v4().to_string();
+        let tip = commit_on(&dir, &start, &[("work", &body), ("other", "extra")]);
+        let work = commit_on(&dir, &start, &[("work", &body)]);
+        let repo = open(&dir).unwrap();
+        let [base, tip, work] = [start, tip, work].map(|id| git2::Oid::from_str(&id).unwrap());
+        let tree = repo.find_commit(work).unwrap().tree().unwrap();
+        let read =
+            |expired| cached_search(&repo, base, &tree, tip, Boundary::Squash(base), || expired);
+        assert_eq!(read(true), Some(Landing::Limited));
+        assert_eq!(read(false), Some(Landing::Merged));
+        assert_eq!(read(true), Some(Landing::Merged));
+    }
+
+    #[test]
+    fn checking_an_unlanded_change_writes_no_git_objects() {
+        let (dir, start) = followed("no-merge-writes");
+        let base = commit_on(&dir, &start, &[("a.txt", "a\nb\nc\nd\ne\nf\n")]);
+        let tip = commit_on(&dir, &base, &[("a.txt", "A\nb\nc\nd\ne\nf\n")]);
+        commit_on(&dir, &base, &[("a.txt", "a\nb\nc\nd\ne\nF\n")]);
+        let tree = tree_hash(&dir).unwrap();
+        let objects = || git(&dir, &["count-objects", "-v"]);
+        let before = objects();
+        assert_eq!(
+            landing(&dir, &tree, Some(&base), Some(&tip), None),
+            Landing::Open
+        );
+        assert_eq!(objects(), before);
     }
 
     #[test]

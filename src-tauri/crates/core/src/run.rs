@@ -43,7 +43,9 @@
 //! change, that folder has. A clean checkout that moved onto the followed
 //! default branch is merged even when the start was squashed. Where
 //! the branch contains the start, matching its tree or matching it on
-//! each changed file also counts. A merged checkout keeps its approval
+//! each changed file also counts. A clean folder's change can also
+//! have landed in an earlier squash since its shared base.
+//! A merged checkout keeps its approval
 //! when applying the approved change would leave its tree unchanged.
 //! A file whose contents are already on that branch is left out of the
 //! change unless that leaves nothing changed. See [`git::without_landed`].
@@ -697,16 +699,30 @@ impl Place {
     /// run's folder is in the repository. When the branch contains `start`
     /// and all of the work, the change still counts from `start` so it
     /// keeps the approval given there.
-    fn read(folder: &Path, from: &str, start: Option<&str>, tip: Option<&str>) -> Place {
+    fn read(
+        folder: &Path,
+        from: &str,
+        start: Option<&str>,
+        tip: Option<&str>,
+        recorded: Option<&str>,
+    ) -> Place {
         let mut place = Place::of_tree(folder, from, start, tip, git::tree_hash(folder));
         // A squash can leave the start off the branch. The moved base
         // is on it even when the change from there is empty.
-        place.merged = place.merged
-            || (place.changed_any() || place.base.as_deref() != start)
-                && place
-                    .tree
-                    .as_deref()
-                    .is_ok_and(|tree| git::merged(folder, tree, place.base.as_deref(), tip));
+        if !place.merged && (place.changed_any() || place.base.as_deref() != start) {
+            if let Ok(tree) = &place.tree {
+                match git::landing(folder, tree, place.base.as_deref(), tip, recorded) {
+                    git::Landing::Merged => place.merged = true,
+                    git::Landing::Open => (),
+                    git::Landing::Limited => {
+                        place.unsure = Some(format!(
+                            "The search for merged work in {} reached its limit. The change still needs review.",
+                            folder.display()
+                        ));
+                    }
+                }
+            }
+        }
         place.tip = tip.map(str::to_string);
         place
     }
@@ -848,6 +864,13 @@ impl Place {
                 if self.merged && self.head.as_ref() == Some(tree) =>
             {
                 git::contains_change(&self.folder, base, approved, tree)
+                    && self
+                        .base
+                        .as_deref()
+                        .zip(self.tip.as_deref())
+                        .is_some_and(|(from, tip)| {
+                            git::still_on_branch(&self.folder, from, tree, tip)
+                        })
             }
             _ => false,
         }
@@ -1029,6 +1052,16 @@ impl State {
             .map(|gate| format!("Building is held: {}.", gate.reason))
     }
 
+    pub(crate) fn merged_folders(&self) -> impl Iterator<Item = String> + '_ {
+        let judged = self.judged();
+        self.places.iter().filter(move |place| {
+            place.merged && !judged.iter().any(|one| same(&one.folder,&place.folder))
+        }).map(|place| format!(
+            "The work in {} is all in the default branch of the remote it follows, so no gate judges it.",
+            place.folder.display()
+        ))
+    }
+
     /// Why handing over is held, while any gate is open. Where a gate on
     /// the change holds first, with why what is new on the remote's default
     /// branch is held too, and what clears the gate; see
@@ -1039,6 +1072,7 @@ impl State {
             if gate.gate.when == When::Change {
                 held.extend(self.landed_held());
                 held.extend(self.commits_held());
+                held.extend(self.merged_folders());
             }
             held.join(" ")
         })
@@ -1244,7 +1278,11 @@ impl State {
                 .map(|folder| &folder.reason)
         });
         match open {
-            Some(reason) => Some(format!("Handing over is held: {reason}. A push or a pull request waits until every gate passes in the folders on what it sends, or the user waives the gate.")),
+            Some(reason) => {
+                let mut held = vec![format!("Handing over is held: {reason}. A push or a pull request waits until every gate passes in the folders on what it sends, or the user waives the gate.")];
+                held.extend(self.merged_folders());
+                Some(held.join(" "))
+            }
             None => self.uncommitted_in(&from, false),
         }
     }
@@ -3725,13 +3763,13 @@ fn state_in(runs: &Runs, lead: &str, known: Known) -> Result<Option<State>, Stri
         .map(|(folder, member)| {
             let Some(member) = member else {
                 let tip = known.lead.tip.as_deref();
-                return Place::read(folder, &from, run.base.as_deref(), tip);
+                return Place::read(folder, &from, run.base.as_deref(), tip, None);
             };
             let mut place = match known.apart.get(&member.token) {
                 Some((base, landed)) => {
                     let tip = landed.tip.as_deref();
-                    let mut place = Place::read(folder, &from, base.as_deref(), tip);
-                    place.unsure = landed.unsure.clone();
+                    let mut place = Place::read(folder, &from, base.as_deref(), tip, None);
+                    place.unsure = landed.unsure.clone().or(place.unsure);
                     place
                 }
                 // One that joined since that was read follows none yet.
@@ -3741,11 +3779,18 @@ fn state_in(runs: &Runs, lead: &str, known: Known) -> Result<Option<State>, Stri
                         .as_ref()
                         .is_none_or(|apart| apart.repository.is_empty());
                     let tip = known.lead.tip.as_deref().filter(|_| with_lead);
-                    let mut place = Place::read(folder, &from, member.base.as_deref(), tip);
+                    let recorded = run
+                        .followed
+                        .as_ref()
+                        .filter(|_| member.base == run.base)
+                        .map(|branch| branch.tip.as_str());
+                    let mut place =
+                        Place::read(folder, &from, member.base.as_deref(), tip, recorded);
                     if with_lead && place.changed_any() {
                         let base = place.base.as_deref();
                         place.unsure =
-                            default_branch::ahead_of_the_lead(&run, folder, base, &known.lead);
+                            default_branch::ahead_of_the_lead(&run, folder, base, &known.lead)
+                                .or(place.unsure);
                     }
                     place
                 }
