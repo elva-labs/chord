@@ -1073,8 +1073,13 @@ conversation.
 When a view fails, expires or takes more than 15 seconds to start, its
 line shows that it is unavailable and gives the start of the text result.
 After a reload or restart a past app stays stopped. Its line says it
-is no longer running. Failed or denied presentations have only the step. Subagent calls have text alone. The
-[phone](phone.md#reading-parts-of-a-conversation) shows a text line.
+is no longer running. The same happens when a remote machine reconnects
+and Chord has to read the conversation again because the machine cannot
+replay missed events.
+
+Failed or denied presentations have only the step. Subagent calls have
+text alone. The [phone](phone.md#reading-parts-of-a-conversation) shows
+a text line.
 
 All three harnesses can show a self-contained view returned with a tool
 result or supplied through Chord's `present_app` tool. These views support

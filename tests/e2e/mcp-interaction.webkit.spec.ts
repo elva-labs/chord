@@ -1,12 +1,20 @@
 import { expect, test, type Page } from "@playwright/test";
 import { installFakeCore, PROJECT, startNew } from "./fake";
 
+// Match WebView2, where the app can run in another renderer process.
+test.use({
+  launchOptions: async ({ browserName }, use) => {
+    await use(browserName === "chromium" ? { args: ["--site-per-process"] } : {});
+  },
+});
+
 async function openApp(page: Page) {
   await installFakeCore(page, { open: [PROJECT], agents: ["codex"], integrable: ["codex"], settings: { integrated: ["codex"] } });
   await page.goto("/");
   await page.getByTestId("start-agent").click();
   await startNew(page);
-  const html = `<button>Choose</button><input><p style="margin-top:1000px">More choices</p>
+  const html = `<button>Choose</button><label for="name">Name</label><input id="name">
+    <select size="2"><option selected>First</option><option>Second</option></select><p style="margin-top:1000px">More choices</p>
     <script>
       const post=data=>parent.postMessage({jsonrpc:"2.0",...data},"*");
       addEventListener("message",({data:m})=>{
@@ -32,6 +40,53 @@ async function openApp(page: Page) {
   await expect(frame).toBeInViewport();
   return frame.contentFrame().frameLocator("iframe");
 }
+
+test("clicks from the composer give the app control of typing", async ({ page }) => {
+  const app = await openApp(page);
+  const composer = page.getByTestId("composer-input");
+  const input = app.getByRole("textbox");
+  await composer.fill("Draft");
+  for (const control of [input, input, app.getByText("Name")]) {
+    await composer.click();
+    await control.click();
+    // Focus restoration runs on the window's next paint.
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    await page.keyboard.type("Ada");
+    await expect(input).toHaveValue("Ada");
+    await expect(composer).toHaveValue("Draft");
+    await input.clear();
+  }
+  await composer.click();
+  const select = app.getByRole("listbox");
+  await select.click({ position: { x: 8, y: 8 } });
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await page.keyboard.press("ArrowDown");
+  await expect(select).toHaveValue("Second");
+  await expect(composer).toHaveValue("Draft");
+});
+
+test("a previously clicked app cannot redirect typing from Find", async ({ page, browserName }) => {
+  const app = await openApp(page);
+  await app.getByRole("button").click();
+  await page.getByTestId("composer-input").click();
+  await page.keyboard.press("ControlOrMeta+f");
+  const find = page.getByTestId("conversation-find-input");
+  await expect(find).toBeFocused();
+  const input = app.getByRole("textbox");
+  await input.evaluate(node => (node as HTMLInputElement).select());
+  await expect(find).toBeFocused();
+  await page.keyboard.type("one");
+  await input.evaluate(node => { window.focus(); node.focus(); });
+  await expect(find).toBeFocused();
+  await page.keyboard.type("two");
+  await expect(find).toHaveValue("onetwo");
+  if (browserName === "webkit") {
+    // Target the relay directly to exercise the window's focus guard.
+    await input.evaluate(() => parent.focus());
+    await expect(find).toBeFocused();
+  }
+  await expect(input).toHaveValue("");
+});
 
 test("an app scrolling to a control leaves the reader in place", async ({ page }) => {
   const app = await openApp(page);

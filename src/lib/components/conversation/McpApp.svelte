@@ -6,6 +6,7 @@
   import { core } from "$lib/core";
   import type { AppView } from "$lib/conversation.svelte";
   import { appFrames, appVisible, type AppFrames, appDocument, appServerName, appSession, bridge, type Pending, type View } from "$lib/mcpApp";
+  import { isWebKit } from "$lib/platform";
   import { serveFrame } from "$lib/pageFrame";
 
   let { app, row, result }: { app: AppView; row: string; result: string } = $props();
@@ -30,11 +31,12 @@
   let owner = $state("");
   let refusal = $state("");
 
-  // A prior click can let a script focus the frame again. Only a current
-  // press or Tab should move typing from the composer into the app.
+  // WebKit lets a previously clicked app pull focus from a text field.
+  // Its frame is :active during a press. Chromium's separate renderer
+  // does not expose that state to the window.
   $effect(() => {
     const target = frame;
-    if (!target) return;
+    if (!target || !isWebKit()) return;
     let tabbing = false;
     function key(event: KeyboardEvent) {
       if (event.key !== "Tab") return;
@@ -43,8 +45,8 @@
     }
     function guard(event: FocusEvent) {
       const field = event.target;
-      if (!(field instanceof HTMLElement) || !field.matches('[data-testid="composer-input"]') ||
-        tabbing || target?.matches(":active")) return;
+      if (tabbing || target?.matches(":active") || !(field instanceof HTMLElement)) return;
+      if (!field.matches("input, textarea") && !field.isContentEditable) return;
       requestAnimationFrame(() => {
         if (document.activeElement === target && field.isConnected) field.focus({ preventScroll: true });
       });

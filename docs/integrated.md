@@ -351,9 +351,10 @@ to three running views mounted even when the thread scrolls past them.
 [The conversation reference](reference/sessions.md#mcp-apps) covers
 closing a view and what happens when the view is unavailable.
 
-The sandbox shares the window's process. As with a presented HTML page,
-a script that never yields can freeze the window. Reloading the window
-or restarting Chord leaves past apps stopped.
+Where the frame shares the window's process, as in WebKit, a script
+that never yields can freeze the window. The same applies to a presented
+HTML page. Reloading the window or restarting Chord leaves past apps
+stopped.
 
 The core reads up to 80 characters of the page title as plain text for
 the heading. A view fetched through Codex shows the tool name until the

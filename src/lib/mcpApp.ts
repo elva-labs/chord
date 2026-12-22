@@ -193,10 +193,18 @@ export function appDocument(html: string, name = "MCP app"): string {
   // Keep scripted focus inside an already focused app. Chromium also
   // scrolls every ancestor by default, including the thread.
   const controls = `<script>(()=>{
+    window.focus = () => {};
     const focus = HTMLElement.prototype.focus;
     HTMLElement.prototype.focus = function(options) {
       if (document.hasFocus()) focus.call(this, options);
     };
+    // Native select() can take focus without calling HTMLElement.focus.
+    for (const prototype of [HTMLInputElement.prototype, HTMLTextAreaElement.prototype]) {
+      const select = prototype.select;
+      prototype.select = function() {
+        if (document.hasFocus()) select.call(this);
+      };
+    }
     const scroll = Element.prototype.scrollIntoView;
     Element.prototype.scrollIntoView = function(options) {
       const align = typeof options === "boolean" ? {block: options ? "start" : "end"} : options;
