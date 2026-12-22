@@ -85,6 +85,14 @@ impl ManifestHarness {
                 // team's gate holds is never taken to be asked about.
                 asks_commands: &[],
                 path_keys: &[],
+                config_paths: Box::leak(
+                    conversation
+                        .config_paths
+                        .iter()
+                        .map(|p| kept(p))
+                        .collect::<Vec<_>>()
+                        .into_boxed_slice(),
+                ),
                 failed_text: None,
                 own_tools: None,
                 trust: None,

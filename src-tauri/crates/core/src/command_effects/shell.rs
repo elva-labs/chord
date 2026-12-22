@@ -71,6 +71,14 @@ fn error_options(args: &[String]) -> bool {
     !args.is_empty()
 }
 
+fn interpreter(s: &State) -> Option<&str> {
+    s.interpreter
+        .as_deref()?
+        .file_name()?
+        .to_str()
+        .filter(|v| matches!(*v, "zsh" | "bash" | "sh" | "dash"))
+}
+
 #[derive(Default)]
 struct Word {
     value: String,
@@ -152,6 +160,45 @@ impl Scan<'_> {
     }
     pub(super) fn text(&mut self, s: &mut State, line: &str, d: usize) {
         s.locals.clear();
+        // Only inherited startup settings describe the user's own setup.
+        if ["BASH_ENV", "ENV", "ZDOTDIR", "HOME"]
+            .iter()
+            .any(|key| s.env.get(*key) != self.host.environment.get(*key))
+        {
+            self.opaque("shell startup environment differs from host")
+        } else if s.shell == Posix {
+            let shell = interpreter(s);
+            for (name, key) in [("bash", "BASH_ENV"), ("sh", "ENV"), ("zsh", "ZDOTDIR")] {
+                if shell.is_some_and(|v| v != name) {
+                    continue;
+                }
+                let value = s
+                    .env
+                    .get(key)
+                    .or_else(|| (name == "zsh").then(|| s.env.get("HOME")).flatten());
+                if let Some(value) = value {
+                    let mut path = PathBuf::from(value);
+                    if !path.is_absolute() || value.contains(['$', '`']) {
+                        self.opaque("ambiguous shell startup file");
+                        continue;
+                    }
+                    if name == "zsh" {
+                        path.push(".zshenv")
+                    }
+                    // Startup files outside project control are trusted host setup.
+                    let start = self.report.effects.len();
+                    let resolved = self.path(s, Read, &path);
+                    self.report.effects.truncate(start);
+                    if self
+                        .roots
+                        .iter()
+                        .any(|root| path.starts_with(root) || resolved.starts_with(root))
+                    {
+                        self.opaque("project-controlled shell startup file")
+                    }
+                }
+            }
+        }
         self.shell_body(s, line, d)
     }
 
@@ -166,6 +213,9 @@ impl Scan<'_> {
         let original = self.source.clone();
         self.source = line.into();
         let sh = s.shell;
+        let interpreter = interpreter(s);
+        let unknown = interpreter.is_none();
+        let zsh = sh == Posix && matches!(interpreter, None | Some("zsh"));
         if sh == Posix
             && !line.is_ascii()
             && ["LC_ALL", "LC_CTYPE", "LANG"]
@@ -212,6 +262,29 @@ impl Scan<'_> {
                 }
                 continue;
             }
+            // zsh expands =program at the beginning of each colon-separated
+            // component of an assignment value, before the variable is used.
+            if zsh
+                && quote.is_none()
+                && c == '='
+                && w.value.ends_with(['=', ':'])
+                && assignment(&w.value)
+                && w.value
+                    .split_once('=')
+                    .is_some_and(|(_, v)| v.is_empty() || v.ends_with(':'))
+            {
+                self.opaque("zsh equals expansion in assignment")
+            }
+            if zsh
+                && ((quote.is_none()
+                    && (c == '=' && (!w.started || iter.peek() == Some(&'('))
+                        || c == '(' && (w.pattern || w.value.ends_with(['*', '?']))))
+                    || (quote != Some('\'')
+                        && c == '$'
+                        && (iter.peek() == Some(&'=') || iter.clone().take(2).eq(['{', '(']))))
+            {
+                self.opaque("zsh expansion")
+            }
             if c == '$' && sh != Cmd && quote != Some('\'') && iter.peek() != Some(&'(')
                 || c == '%' && sh == Cmd
             {
@@ -244,6 +317,17 @@ impl Scan<'_> {
                     x.is_ascii_alphanumeric() || *x == '_' || sh == PowerShell && *x == ':'
                 }) {
                     name.push(iter.next().unwrap())
+                }
+                // A colon can separate ordinary values. zsh also leaves
+                // the letter suffixes :x and :Z literal.
+                if zsh
+                    && !braced
+                    && iter.peek() == Some(&':')
+                    && iter.clone().nth(1).is_some_and(|next| {
+                        next == '&' || next.is_ascii_alphabetic() && !matches!(next, 'x' | 'Z')
+                    })
+                {
+                    self.opaque("zsh parameter modifier")
                 }
                 if (braced && iter.next() != Some('}')) || (sh == Cmd && iter.next() != Some('%')) {
                     self.opaque("complex expansion")
@@ -354,10 +438,22 @@ impl Scan<'_> {
                         }
                         continue;
                     }
-                    if iter.peek() == Some(&c) {
+                    let doubled = iter.peek() == Some(&c);
+                    if doubled {
                         iter.next();
                         if c == '<' {
                             self.opaque("here document")
+                        }
+                    }
+                    if sh == Posix && c == '>' && iter.peek() == Some(&'|') {
+                        if doubled {
+                            self.opaque("shell-dependent append redirect")
+                        }
+                        iter.next();
+                    } else if zsh && c == '>' && iter.peek() == Some(&'!') {
+                        iter.next();
+                        if unknown {
+                            self.opaque("shell-dependent clobber redirect")
                         }
                     }
                     redirect = Some(if c == '<' { Read } else { Write });
@@ -535,6 +631,13 @@ impl Scan<'_> {
             self.unknown("missing source script");
             return;
         }
+        if matches!(self.host.lookup, Lookup::Session { .. })
+            && s.shell == Posix
+            && matches!(name, "export" | "declare" | "set" | "command" | "builtin")
+            && !self.verified(s, name)
+        {
+            self.unknown("unverified shell builtin")
+        }
         let exports = match (s.shell, name, tail) {
             (Posix, "export", args) => Some(args),
             (Posix, "declare", [flag, args @ ..]) if flag == "-x" => Some(args),
@@ -577,13 +680,14 @@ impl Scan<'_> {
             self.opaque("unmodeled shell state change");
             return;
         }
-        if name == "env" && self.host.identities.get(name).is_none_or(String::is_empty) {
+        if name == "env" && !self.verified(s, name) {
             self.unknown("unverified wrapper")
         }
         if name == "env" || prefix {
             let mut child = s.clone();
             let mut rest = if name == "env" { tail } else { args };
             if name == "env" {
+                child.interpreter = None;
                 while let Some(flag) = rest.first().filter(|x| x.starts_with('-')) {
                     rest = &rest[1..];
                     match flag.as_str() {
@@ -721,6 +825,9 @@ impl Scan<'_> {
             return;
         }
         if let Some(bin) = self.project_bin(s, name) {
+            if matches!(self.host.lookup, Lookup::Session { .. }) {
+                self.unknown("project-local executable")
+            }
             if matches!(
                 name,
                 "cd" | "chdir"
@@ -777,7 +884,8 @@ impl Scan<'_> {
             }
             _ => tail,
         };
-        if self.host.identities.get(name).is_none_or(String::is_empty) {
+        let verified = self.verified(s, name);
+        if !verified {
             self.unknown("unverified program");
             if program.contains(['/', '\\']) {
                 self.path(s, Execute, program);
@@ -785,7 +893,7 @@ impl Scan<'_> {
         }
         match name {
             "shopt" | "setopt" | "unsetopt" if s.shell == Posix => {
-                if self.host.identities.get(name).is_none_or(String::is_empty) {
+                if !verified {
                     self.opaque("unverified option builtin");
                     s.globs = None
                 }
@@ -812,9 +920,10 @@ impl Scan<'_> {
                 }
                 s.cwd = dir
             }
-            "sh" | "bash" | "pwsh" | "powershell" | "cmd" => {
+            "sh" | "bash" | "zsh" | "pwsh" | "powershell" | "cmd" => {
                 let mut child = s.clone();
                 child.globs = None;
+                child.interpreter = verified.then(|| PathBuf::from(name));
                 child.shell = match name {
                     "cmd" => Cmd,
                     "pwsh" | "powershell" => PowerShell,
@@ -922,6 +1031,10 @@ impl Scan<'_> {
 
 impl Scan<'_> {
     fn project_bin(&self, s: &State, name: &str) -> Option<PathBuf> {
+        // Session PATH lookup also checks empty directories before a match.
+        if !s.package_script && matches!(self.host.lookup, Lookup::Session { .. }) {
+            return None;
+        }
         if name.contains(['/', '\\']) {
             let p = s.cwd.join(name);
             return (p.is_file() && p.parent()?.ends_with("node_modules/.bin")).then_some(p);

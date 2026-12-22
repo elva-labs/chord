@@ -65,6 +65,7 @@ pub static ANTIGRAVITY: Profile = Profile {
     reads_only: ReadsOnly::Mode(crate::antigravity::READS_ONLY_MODE),
     asks_commands: &["default", "accept-edits"],
     path_keys: &["Path"],
+    config_paths: &[],
     failed_text: Some("\u{26a0}"),
     own_tools: Some(OwnTools {
         missing: crate::antigravity::ANTIGRAVITY_NO_TOOLS,

@@ -164,87 +164,9 @@ impl Scan<'_> {
     // Relative PATH entries and package managers' injected bin directories
     // can redirect Git's child programs away from the verified host tool.
     fn verified_git_helper(&mut self, s: &State, root: &Path, name: &str) -> bool {
-        if s.package_script || self.host.identities.get(name).is_none_or(String::is_empty) {
-            return false;
-        }
-        let Some(path) = s.env.get("PATH") else {
-            return false;
-        };
-        let windows = self.host.platform == Platform::Windows;
-        // Git's sh and Windows command lookup can choose different
-        // helpers in the same directory. Only an unambiguous exe is verified.
-        let missing = |path: PathBuf| matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
-        let competing_helper = |dir: &Path| {
-            ["", ".cmd", ".bat", ".com"]
-                .iter()
-                .any(|ext| !missing(dir.join(format!("{name}{ext}"))))
-        };
-        let executable = if windows {
-            format!("{name}.exe")
-        } else {
-            name.to_owned()
-        };
-        if windows && (competing_helper(root) || !missing(root.join(&executable))) {
-            return false;
-        }
-        for entry in path.split(if windows || cfg!(windows) { ';' } else { ':' }) {
-            let dir = Path::new(entry);
-            if !self.spend(0) || !dir.is_absolute() || windows && competing_helper(dir) {
-                return false;
-            }
-            // An earlier command can populate an empty PATH directory.
-            // Resolve missing entries through their closest existing parent.
-            let mut existing = dir;
-            let parent = loop {
-                match dunce::canonicalize(existing) {
-                    Ok(path) => break path,
-                    Err(e)
-                        if e.kind() == std::io::ErrorKind::NotFound
-                            && missing(existing.to_path_buf())
-                            && existing.file_name().is_some() =>
-                    {
-                        let Some(next) = existing.parent() else {
-                            return false;
-                        };
-                        existing = next;
-                    }
-                    Err(_) => return false,
-                }
-            };
-            let in_project = |path: &Path| {
-                path.starts_with(root) || self.roots.iter().any(|r| path.starts_with(r))
-            };
-            if in_project(dir) || in_project(&parent) {
-                return false;
-            }
-            self.hash.update(format!("{parent:?}"));
-            let candidate = dir.join(&executable);
-            let meta = fs::metadata(&candidate);
-            self.hash.update(format!(
-                "{candidate:?} {:?}",
-                meta.as_ref().map(|m| m.modified())
-            ));
-            let meta = match meta {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound && !candidate.is_symlink() => {
-                    continue
-                }
-                Ok(m) if m.is_file() => m,
-                _ => return false,
-            };
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if meta.permissions().mode() & 0o111 == 0 {
-                    return false;
-                }
-            }
-            let Ok(resolved) = dunce::canonicalize(&candidate) else {
-                return false;
-            };
-            self.hash.update(format!("{resolved:?} {:?}", meta.len()));
-            return !in_project(&resolved);
-        }
-        false
+        !s.package_script
+            && (matches!(self.host.lookup, Lookup::Session { .. }) || self.supplied(name))
+            && self.on_path(s, root, name)
     }
 
     fn git_input(&mut self, s: &State, repo: &Repository, root: &Path, name: &str) -> bool {
@@ -357,6 +279,31 @@ impl Scan<'_> {
             self.opaque("bare repository");
             return;
         };
+        // A target tree or patch can introduce or replace configuration
+        // even when the index and worktree are clean.
+        let unbounded = match op {
+            "checkout" => !matches!(rest,[flag,_] if flag=="-b"),
+            "switch" => !matches!(rest,[flag,_] if flag=="-c"),
+            "stash" => !matches!(
+                rest.first().map(String::as_str),
+                None | Some(
+                    "push"
+                        | "save"
+                        | "list"
+                        | "show"
+                        | "-m"
+                        | "--message"
+                        | "-u"
+                        | "--include-untracked"
+                )
+            ),
+            "reset" | "clean" | "merge" | "pull" | "rebase" | "cherry-pick" | "revert"
+            | "apply" | "am" => true,
+            _ => false,
+        };
+        if unbounded && self.agent_config(root, true) {
+            self.effect(Security)
+        }
         let Ok(config) = self.git_config(&child, &repo) else {
             self.opaque("missing git configuration");
             return;
@@ -665,21 +612,7 @@ impl Scan<'_> {
         {
             self.unknown("unsupported checkout form")
         }
-        if op == "stash"
-            && !matches!(
-                rest.first().map(String::as_str),
-                None | Some(
-                    "push"
-                        | "save"
-                        | "list"
-                        | "show"
-                        | "-m"
-                        | "--message"
-                        | "-u"
-                        | "--include-untracked"
-                )
-            )
-        {
+        if op == "stash" && unbounded {
             self.unknown("unsupported stash form")
         }
         let mut specs = vec![];
@@ -801,7 +734,14 @@ impl Scan<'_> {
                 if x.contains(['*', '?', '[', ':']) {
                     self.opaque("complex git pathspec")
                 }
-                specs.push(self.path(&child, Read, x));
+                let path = self.path(&child, Read, x);
+                if (stash || op == "restore")
+                    && (self.agent_config(&path, true)
+                        || self.agent_config(&child.cwd.join(x), true))
+                {
+                    self.effect(Security)
+                }
+                specs.push(path);
             }
         }
         if file_op {
@@ -931,7 +871,7 @@ impl Scan<'_> {
                         || (specs.is_empty() && all)
                         || specs.iter().any(|spec| p.starts_with(spec))
                     {
-                        self.path(&child, Read, p);
+                        self.path(&child, if stash || checkout { Write } else { Read }, p);
                     }
                 }
             } else {

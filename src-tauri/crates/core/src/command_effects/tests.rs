@@ -18,7 +18,9 @@ fn fixture() -> (Scratch, Host) {
             globs: Some(GlobOptions::default()),
             windows_drives: BTreeMap::new(),
             projects: vec![cwd.clone()],
+            config_paths: vec![],
             cwd,
+            lookup: Lookup::Supplied,
             identities,
             environment: BTreeMap::from([
                 ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
@@ -2734,6 +2736,348 @@ fn git_helpers_reject_empty_project_directories_before_the_verified_match() {
         assert_eq!(
             a.decide(Mode::AllowInProject, false, true, None).verdict,
             Allow
+        );
+    }
+}
+
+#[test]
+fn inherited_startup_files_make_nested_commands_opaque() {
+    for (shell, key) in [("bash", "BASH_ENV"), ("sh", "ENV")] {
+        let (_temp, mut h) = fixture();
+        let line = format!("{shell} -c 'cat src/a'");
+        check(&h, Posix, &line, Allow);
+        h.environment.insert(
+            key.into(),
+            h.cwd
+                .parent()
+                .unwrap()
+                .join("trusted")
+                .display()
+                .to_string(),
+        );
+        check(&h, Posix, &line, Allow);
+        h.environment.insert(key.into(), "startup".into());
+        assert!(!check(&h, Posix, &line, Ask).ambiguous.is_empty());
+    }
+}
+
+const ZSH_CASES: &[(&str, &str)] = &[
+    ("printf ok >! ../pwned", ""),
+    ("printf ok >>! ../pwned", ""),
+    ("printf ok >| ../pwned", ""),
+    ("cp src/a =mytool", ""),
+    ("cat =ls", "tool"),
+    ("cat =(printf sub)", "sub"),
+    ("cat *.txt(e:touch marker:)", "data"),
+    ("printf %s ${(U)word}", "UPPER"),
+    ("printf %s $=words", "onetwo"),
+];
+
+#[test]
+fn zsh_expansions_and_redirects_require_proof() {
+    let (_temp, mut h) = fixture();
+    for shell in [None, Some("/bin/zsh".into())] {
+        h.lookup = Lookup::Session {
+            interpreter: shell.clone(),
+        };
+        for &(line, _) in ZSH_CASES {
+            let report = analyze(&h, Input::Text(Posix, line));
+            if line.contains('>') && line.starts_with("printf") {
+                assert!(
+                    report.effects.iter().any(|e| e.kind == Write
+                        && e.target
+                            .as_ref()
+                            .is_some_and(|t| t.project.is_none() && t.resolved.ends_with("pwned"))),
+                    "{line}: {report:?}"
+                );
+                assert_eq!(
+                    !report.ambiguous.is_empty(),
+                    shell.is_none() && line.contains(">!")
+                );
+            } else {
+                assert!(
+                    report.ambiguous.iter().any(|s| s.contains("zsh expansion")),
+                    "{line}"
+                );
+            }
+            for mode in [Mode::AllowInProject, Mode::Auto, Mode::Plan] {
+                assert_eq!(
+                    report.decide(mode, false, false, None).verdict,
+                    if mode == Mode::Plan { Refuse } else { Ask },
+                    "{line}"
+                );
+            }
+        }
+        assert!(analyze(&h, Input::Text(Posix, "cat '=ls'"))
+            .ambiguous
+            .is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn zsh_fixture_effects_match_the_interpreter() {
+    use std::os::unix::fs::PermissionsExt;
+    if !Path::new("/bin/zsh").exists() {
+        return;
+    }
+    let (_temp, h) = fixture();
+    let bin = h.cwd.parent().unwrap().join("bin");
+    fs::create_dir(&bin).unwrap();
+    for name in ["ls", "mytool"] {
+        let file = bin.join(name);
+        fs::write(&file, "tool").unwrap();
+        fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::create_dir(h.cwd.join("src")).unwrap();
+    fs::write(h.cwd.join("src/a"), "changed").unwrap();
+    fs::write(h.cwd.join("a.txt"), "data").unwrap();
+    for &(line, stdout) in ZSH_CASES {
+        let out = std::process::Command::new("/bin/zsh")
+            .current_dir(&h.cwd)
+            .env_clear()
+            .env(
+                "PATH",
+                std::env::join_paths([bin.as_path(), Path::new("/bin"), Path::new("/usr/bin")])
+                    .unwrap(),
+            )
+            .env("word", "upper")
+            .env("words", "one two")
+            .args(["-f", "-c", line])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{line}: {out:?}");
+        assert_eq!(out.stdout, stdout.as_bytes(), "{line}");
+        if line.starts_with("printf ok") {
+            assert_eq!(
+                fs::read_to_string(h.cwd.join("../pwned")).unwrap(),
+                if line.contains(">>") { "okok" } else { "ok" }
+            );
+        }
+    }
+    assert!(h.cwd.join("marker").exists());
+    assert_eq!(fs::read_to_string(bin.join("mytool")).unwrap(), "changed");
+}
+
+#[test]
+fn startup_files_are_checked_at_shell_boundaries() {
+    for (name, key) in [("bash", "BASH_ENV"), ("sh", "ENV"), ("zsh", "ZDOTDIR")] {
+        let (_temp, mut h) = fixture();
+        h.lookup = Lookup::Session {
+            interpreter: Some(name.into()),
+        };
+        for (value, opaque) in [
+            (PathBuf::from("startup"), true),
+            (h.cwd.join("startup"), true),
+            (h.cwd.parent().unwrap().join("setup"), false),
+        ] {
+            h.environment
+                .insert(key.into(), value.display().to_string());
+            let a = analyze(&h, Input::Text(Posix, "cat src/a"));
+            assert_eq!(!a.ambiguous.is_empty(), opaque, "{name} {value:?}: {a:?}");
+        }
+    }
+}
+
+#[test]
+fn shell_mutations_of_agent_configuration_require_approval() {
+    let (_temp, mut h) = fixture();
+    h.config_paths.push(h.cwd.join(".agent"));
+    for line in [
+        "printf ok > .agent/file",
+        "rm .agent/file",
+        "mv src/a .agent/plugin",
+    ] {
+        let a = check(&h, Posix, line, Ask);
+        assert!(a.effects.iter().any(|e| e.kind == Security));
+        assert_eq!(
+            a.decide(Mode::AllowInProject, false, false, None).verdict,
+            Ask
+        );
+    }
+    check(&h, Posix, "printf ok > .agent-other/file", Allow);
+}
+
+#[test]
+fn nested_shells_trust_only_inherited_startup_settings() {
+    for (key, shell) in [
+        ("BASH_ENV", "bash"),
+        ("ENV", "sh"),
+        ("HOME", "zsh"),
+        ("ZDOTDIR", "zsh"),
+    ] {
+        let (_temp, mut h) = fixture();
+        h.identities.insert("zsh".into(), "fixture".into());
+        let external = h.cwd.parent().unwrap().join("startup");
+        let command = format!("{shell} -c 'cat src/a'");
+        let assignment = format!("{key}='{}'", external.display());
+        let changed = |h: &Host, line: &str| {
+            let report = check(h, Posix, line, Ask);
+            assert!(
+                report
+                    .ambiguous
+                    .iter()
+                    .any(|reason| reason.contains("shell startup environment differs from host")),
+                "{line}: {report:?}"
+            );
+            assert_eq!(
+                report
+                    .decide(Mode::AllowInProject, false, false, None)
+                    .verdict,
+                Ask
+            );
+            assert_eq!(
+                report.decide(Mode::Plan, false, false, None).verdict,
+                Refuse
+            );
+        };
+        changed(&h, &format!("{assignment} {command}"));
+        h.environment.insert(
+            key.into(),
+            external.with_file_name("original").display().to_string(),
+        );
+        changed(&h, &format!("export {assignment}; {command}"));
+        changed(&h, &format!("env {assignment} {command}"));
+        changed(&h, &format!("env -u {key} {command}"));
+        h.environment
+            .insert(key.into(), external.display().to_string());
+        check(&h, Posix, &command, Allow);
+    }
+}
+
+#[test]
+fn git_worktree_rewrites_protect_agent_settings() {
+    let (_temp, mut h) = fixture();
+    let repo = git2::Repository::init(&h.cwd).unwrap();
+    let config = h.cwd.join("opencode.json");
+    let plugins = h.cwd.join(".opencode");
+    h.config_paths = vec![config.clone(), plugins.clone()];
+    fs::write(&config, "{}").unwrap();
+    let mut index = repo.index().unwrap();
+    index.add_path(Path::new("opencode.json")).unwrap();
+    index.write().unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    let sig = git2::Signature::now("Fixture", "test@example.org").unwrap();
+    repo.commit(Some("HEAD"), &sig, &sig, "base", &tree, &[])
+        .unwrap();
+
+    let protected = |line: &str| {
+        let report = check(&h, Posix, line, Ask);
+        assert!(
+            report.effects.iter().any(|e| e.kind == Security),
+            "{line}: {report:?}"
+        );
+        assert_eq!(
+            report
+                .decide(Mode::AllowInProject, false, false, None)
+                .verdict,
+            Ask,
+            "{line}"
+        );
+    };
+    for line in [
+        "git checkout -- opencode.json",
+        "git restore opencode.json",
+        "git reset --hard",
+        "git clean -fd",
+        "git switch other",
+        "git checkout -b topic other",
+        "git switch -c topic other",
+        "git merge topic",
+        "git pull",
+        "git rebase main",
+        "git cherry-pick HEAD",
+        "git revert HEAD",
+        "git apply patch",
+        "git am patch",
+        "git stash pop",
+    ] {
+        protected(line)
+    }
+    check(&h, Posix, "git stash", Allow);
+    fs::create_dir(&plugins).unwrap();
+    fs::write(plugins.join("plugin"), "local").unwrap();
+    check(&h, Posix, "git stash", Allow);
+    protected("git stash -u");
+    fs::write(&config, r#"{"permission":"ask"}"#).unwrap();
+    for line in [
+        "git stash push opencode.json",
+        "git stash",
+        "git stash -u",
+        "git checkout -b topic",
+        "git switch -c topic",
+    ] {
+        protected(line)
+    }
+    check(&h, Posix, "git stash list", Allow);
+    check(&h, Posix, "git diff opencode.json", Allow);
+}
+
+#[test]
+fn unknown_shell_accounts_for_zsh_assignment_and_parameter_expansion() {
+    let (_temp, h) = fixture();
+    for line in [
+        "x==mytool; cp src/a $x",
+        "x=a:=mytool; cat $x",
+        "x=d; cat $x:h",
+        "x=d; printf ok > $x:s/d/..//pw",
+        "x=d; rm -f $x:s/d/..//pw",
+        r#"x=d; cat "$x:t""#,
+    ] {
+        let report = check(&h, Posix, line, Ask);
+        assert!(report.ambiguous.iter().any(|r| r.contains("zsh")), "{line}");
+        assert_eq!(
+            report
+                .decide(Mode::AllowInProject, false, false, None)
+                .verdict,
+            Ask
+        );
+    }
+    for line in ["x='=mytool'; cat $x", "x=d; cat ${x}:h", "x=d; cat '$x:h'"] {
+        assert!(
+            !analyze(&h, Input::Text(Posix, line))
+                .ambiguous
+                .iter()
+                .any(|r| r.contains("zsh")),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn literal_colons_after_parameters_do_not_trigger_zsh_modifiers() {
+    let (_temp, mut h) = fixture();
+    for (key, value) in [
+        ("x", "d"),
+        ("h", "host"),
+        ("host", "localhost"),
+        ("port", "8080"),
+        ("dir", "src"),
+    ] {
+        h.environment.insert(key.into(), value.into());
+    }
+    for line in [
+        "echo $x:/a",
+        "echo $h:$x",
+        "echo $h:8080",
+        "echo $x:x",
+        "echo $x:Z",
+        "echo $host:$port",
+        "echo $x:",
+        "echo ${x}:h",
+        #[cfg(unix)]
+        "cat $dir:/x",
+    ] {
+        check(&h, Posix, line, Allow);
+    }
+    for line in ["echo $x:h", "printf ok > $x:s/d/..//pw", r#"echo "$x:&""#] {
+        let report = check(&h, Posix, line, Ask);
+        assert!(
+            report
+                .ambiguous
+                .iter()
+                .any(|r| r.contains("zsh parameter modifier")),
+            "{line}"
         );
     }
 }
