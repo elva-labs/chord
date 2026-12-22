@@ -36,6 +36,10 @@ on:
         description: Also build a debug-signed arm64 APK with development Firebase
         type: boolean
         default: false
+      account_issuer:
+        description: The https address of the account service's development stage, which that APK talks to
+        type: string
+        default: ""
   workflow_call:
     secrets:
       ANDROID_GOOGLE_SERVICES_JSON_DEV:
@@ -723,9 +727,18 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.firebase_dev
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON_DEV }}
+          CHORD_ACCOUNT_ISSUER: ${{ inputs.account_issuer }}
         run: |
           : "${GOOGLE_SERVICES_JSON:?ANDROID_GOOGLE_SERVICES_JSON_DEV is required}"
+          if [[ $CHORD_ACCOUNT_ISSUER != https://?*/ ]]; then
+            echo "account_issuer has to be an https address that ends with a slash" >&2
+            exit 1
+          fi
           scripts/build-android.sh --debug
+          # A debug build without a stage talks to no account service.
+          unzip -p phone/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk \
+            lib/arm64-v8a/libchord_phone_lib.so > "$RUNNER_TEMP/libchord_phone_lib.so"
+          grep -aqF "$CHORD_ACCOUNT_ISSUER" "$RUNNER_TEMP/libchord_phone_lib.so"
       - uses: actions/upload-artifact@v7
         if: github.event_name == 'workflow_dispatch' && inputs.firebase_dev
         with:
