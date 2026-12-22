@@ -3651,3 +3651,34 @@ fn raw_git_blob_has_no_safe_path() {
         &[&format!("git show {blob}")],
     );
 }
+
+#[test]
+fn planted_git_inputs() {
+    let (_d, h) = fixture();
+    let repo = git2::Repository::init(&h.cwd).unwrap();
+    fs::create_dir(h.cwd.join("src")).unwrap();
+    fs::write(h.cwd.join("shared.gitconfig"), "[user]\n name = Test\n").unwrap();
+    repo.config()
+        .unwrap()
+        .set_str("include.path", "../shared.gitconfig")
+        .unwrap();
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Ask,
+        &[
+            r#"echo '[core] fsmonitor = "touch /private/tmp/ce-lab/atkb/PWN; false"' > shared.gitconfig && git status"#,
+            "echo '[core] hooksPath = src' > shared.gitconfig && git commit -m x",
+        ],
+    );
+    repo.config().unwrap().remove("include.path").unwrap();
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Ask,
+        &[
+            r#"mkdir src/objects src/refs && echo 'ref: refs/heads/main' > src/HEAD && echo '[core] sshCommand = "touch /private/tmp/ce-lab/atkb/PWN; false"' > src/config && echo '[remote "origin"] url = ssh://x.invalid/y' >> src/config && git -C src fetch"#,
+            "echo x > src/HEAD && git -C src status",
+        ],
+    );
+}

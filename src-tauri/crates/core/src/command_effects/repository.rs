@@ -253,8 +253,32 @@ impl Scan<'_> {
                     config.add_file(&path, level, false)?;
                     let level_config = config.open_level(level)?;
                     let mut entries = level_config.entries(None)?;
+                    let mut origins = vec![path.clone()];
                     while let Some(entry) = entries.next() {
                         let entry = entry?;
+                        if entry.name()? == "include.path" {
+                            let depth = entry.include_depth() as usize;
+                            origins.truncate(depth + 1);
+                            let Some(parent) = origins.get(depth).and_then(|p| p.parent()) else {
+                                self.opaque("unknown include origin");
+                                continue;
+                            };
+                            if !entry.has_value() {
+                                self.opaque("missing include path");
+                                continue;
+                            }
+                            let value = entry.value()?;
+                            if value.is_empty() || value.starts_with(['~', '%']) {
+                                self.opaque("dynamic Git include");
+                                continue;
+                            }
+                            let include = parent.join(value);
+                            let start = self.report.effects.len();
+                            let resolved = self.path(s, Read, &include);
+                            self.report.effects.truncate(start);
+                            self.depend(&resolved);
+                            origins.push(include);
+                        }
                         if let Some(condition) = entry
                             .name()?
                             .strip_prefix("includeif.")
@@ -458,6 +482,17 @@ impl Scan<'_> {
             "config" => self.effect(Security),
             "clean" | "reset" => self.effect(Bulk),
             _ => {}
+        }
+        // Git discovery tests each ancestor for a bare repository before
+        // consulting a repository farther up the tree.
+        for dir in child.cwd.ancestors() {
+            for name in ["HEAD", "config", "objects", "refs"] {
+                let path = dir.join(name);
+                self.depend(&path);
+                if let Ok(real) = dunce::canonicalize(&path) {
+                    self.depend(&real);
+                }
+            }
         }
         let Ok(repo) = Repository::discover(&child.cwd) else {
             self.opaque("repository unavailable");
