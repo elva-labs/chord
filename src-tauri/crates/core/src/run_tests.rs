@@ -9448,3 +9448,45 @@ fn removing_part_of_the_owners_work_requires_review() {
         let _ = std::fs::remove_dir_all(w);
     }
 }
+
+#[test]
+fn switching_back_cannot_release_a_push_of_an_unreviewed_branch() {
+    let (home, _dir, other) = open_feature("side-branch", |_| {});
+    builds_in(home.path(), &other);
+    git(&other, &["branch", "owner", "feature"]);
+    git(&other, &["checkout", "-qb", "sneaky"]);
+    write(&other, "bad", "unreviewed");
+    commit(&other);
+    let held = |command: &str| test_command_held(home.path(), "dev", command);
+    assert!(held("git push origin sneaky").is_some());
+    git(&other, &["checkout", "-q", "feature"]);
+    assert!(held("git push origin sneaky").unwrap().contains("sneaky"));
+    assert!(held(&format!(
+        "git -C '{}' push origin +sneaky:main",
+        other.display()
+    ))
+    .is_some());
+    assert!(held("git push origin main sneaky").is_some());
+    assert_eq!(held("git push origin owner"), None);
+    assert_eq!(held("git push origin main"), None);
+    let state = push_state(home.path(), "dev").unwrap().unwrap();
+    assert!(state
+        .sending_held(Some(&[
+            Sent::Other,
+            Sent::Branch {
+                name: "sneaky".into(),
+                dir: Some(other.to_path_buf())
+            }
+        ]))
+        .is_some());
+    git(&other, &["checkout", "-q", "sneaky"]);
+    given_in(home.path(), Some(&other)).unwrap();
+    assert_eq!(held("git push origin sneaky"), None);
+    git(&other, &["checkout", "-q", "main"]);
+    Runs::open(home.path())
+        .unwrap()
+        .conn
+        .execute("UPDATE runs SET checkouts = NULL", [])
+        .unwrap();
+    assert!(held("git push origin sneaky").is_some());
+}

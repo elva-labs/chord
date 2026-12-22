@@ -1300,6 +1300,7 @@ impl State {
                         .map(|(place, _)| place)
                         .collect()
                 }
+                Sent::Other => return None,
                 Sent::Head(dir) => self
                     .places
                     .iter()
@@ -1314,6 +1315,63 @@ impl State {
         Some(from)
     }
 
+    /// All gates can pass after switching away from an unreviewed
+    /// branch. A named local branch outside the judged folders needs
+    /// independent evidence for every commit it sends.
+    fn unchecked_branch(&self, sent: &[Sent]) -> Option<String> {
+        for source in sent {
+            let Sent::Branch { name, dir } = source else {
+                continue;
+            };
+            let folders = self
+                .places
+                .iter()
+                .map(|p| &p.folder)
+                .filter(|_| dir.is_none())
+                .chain(dir);
+            for folder in folders {
+                let Ok(repo) = git::open(folder) else {
+                    continue;
+                };
+                let Ok(branch) = repo.find_branch(name, git2::BranchType::Local) else {
+                    continue;
+                };
+                let common = git::common_dir(folder);
+                let here = self
+                    .places
+                    .iter()
+                    .filter(|p| git::common_dir(&p.folder) == common);
+                if here
+                    .clone()
+                    .any(|p| git::branch(&p.folder).as_ref() == Some(name))
+                {
+                    continue;
+                }
+                let mut known = here
+                    .filter_map(|p| p.tip.as_ref())
+                    .chain(&self.run.base)
+                    .chain(
+                        self.run
+                            .checkouts
+                            .values()
+                            .flatten()
+                            .map(|start| &start.head),
+                    );
+                if !branch.get().target().is_some_and(|id| {
+                    known.any(|tip| {
+                        git2::Oid::from_str(tip).is_ok_and(|tip| git::from_start(&repo, tip, id))
+                    })
+                }) {
+                    return Some(format!(
+                        "Sending is held. No folder of the run is on {name} in {}, and Chord cannot account for its commits. Check out the branch in a folder of the run for review.",
+                        folder.display()
+                    ));
+                }
+            }
+        }
+        None
+    }
+
     /// Why a push or a pull request that sends `sent` is held: a gate on
     /// the plan that is open, a gate on the change open in a place it
     /// sends from, or work there not committed, approved or not. Where
@@ -1324,7 +1382,8 @@ impl State {
             return self
                 .handing_over_held()
                 .map(|held| format!("{held} Pushing and opening or merging a pull request wait until every gate passes or the user waives it."))
-                .or_else(|| self.uncommitted_in(&self.places.iter().collect::<Vec<_>>(), false));
+                .or_else(|| self.uncommitted_in(&self.places.iter().collect::<Vec<_>>(), false))
+                .or_else(|| self.unchecked_branch(sent?));
         };
         let open = self.gates.iter().find_map(|gate| {
             if !gate.standing.open() {
@@ -5433,18 +5492,21 @@ pub fn check_push(
         .ok()
         .filter(|s| !s.is_empty())
         .and_then(|refs| {
-            refs.lines()
-                .map(|line| {
-                    let source = line.split_once(' ')?.0;
-                    if source == "HEAD" {
-                        return Some(Sent::Head(dir.clone()?));
-                    }
-                    Some(Sent::Branch {
-                        name: source.strip_prefix("refs/heads/")?.into(),
-                        dir: Some(dir.clone()?),
-                    })
-                })
-                .collect::<Option<Vec<_>>>()
+            let dir = dir?;
+            Some(
+                refs.lines()
+                    .map(
+                        |line| match line.split_once(' ').map(|(source, _)| source) {
+                            Some("HEAD") => Sent::Head(dir.clone()),
+                            Some(source) if source.starts_with("refs/heads/") => Sent::Branch {
+                                name: source["refs/heads/".len()..].into(),
+                                dir: Some(dir.clone()),
+                            },
+                            _ => Sent::Other,
+                        },
+                    )
+                    .collect::<Vec<_>>(),
+            )
         });
     if paused(registry, home) {
         return Ok(());

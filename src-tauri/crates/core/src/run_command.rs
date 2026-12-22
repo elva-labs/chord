@@ -37,6 +37,8 @@ pub enum Sent {
     },
     /// The commit checked out in a folder, by the folder's absolute path.
     Head(std::path::PathBuf),
+    /// A pre-push line that requires checking every place.
+    Other,
 }
 
 /// Commands that write nothing, which may take a pipe's output in a
