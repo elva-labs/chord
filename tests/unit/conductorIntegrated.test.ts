@@ -1397,7 +1397,7 @@ describe("a start that is refused", () => {
     const row = forProject(A)[0];
     const starting = terminalLaunch(row.key, 80, 24, () => {});
     await answering;
-    await vi.waitFor(() => expect(conductor.asking?.trust).toMatchObject({ agent: "codex", account: "Work", folder: "/repo" }));
+    await vi.waitFor(() => expect(conductor.asking?.trust).toMatchObject({ agent: "codex", account: "Work", folder: "/repo", session: A, resolved: A, repository: true }));
     once();
 
     expect(await starting).toBe(true);

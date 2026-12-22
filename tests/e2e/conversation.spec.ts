@@ -476,18 +476,60 @@ test.describe("an integrated session", () => {
     expect((await calls(page)).filter((call) => call.method === "history")).toEqual([]);
   });
 
-  test("names the repository the core will trust on the conversation card", async ({ page }) => {
-    await installFakeCore(page, { open: [PROJECT], agents: ["codex"], integrable: ["codex"], settings: { integrated: ["codex"] } });
+  for (const target of ["folder", "repository"]) {
+    test(`names the ${target} the core will trust on the conversation card`, async ({ page }) => {
+      await installFakeCore(page, { open: [PROJECT], agents: ["codex"], integrable: ["codex"], settings: { integrated: ["codex"] } });
+      await page.goto("/");
+      const folder = target === "repository" ? "/repo" : PROJECT;
+      await agent(page, `f.untrusted.add("${PROJECT}"); f.trustTargets.set("${PROJECT}", "${folder}");`);
+      await page.getByTestId("start-agent").click();
+      await startNew(page);
+      const gate = page.getByTestId("trust-gate");
+      await expect(gate.locator("p").first()).toHaveText(
+        `Codex has not been told that the files in ${folder} can be trusted. A trusted folder's settings can run hooks and MCP servers on this machine, so trust it only if you know where its files came from.`,
+        { useInnerText: true },
+      );
+      await expect(gate.locator("h2")).toHaveText(`Trust this ${target}?`);
+      await expect(gate.getByTestId("trust-scope")).toHaveText(
+        target === "folder"
+          ? "Trust in a repository root also applies to its folders and linked worktrees without their own record."
+          : `This session runs in ${PROJECT}, a worktree of /repo. Trusting /repo covers the whole repository and all its worktrees, including later ones. Folders and worktrees with their own records keep them.`,
+        { useInnerText: true },
+      );
+      await page.getByTestId("trust-folder").click();
+      await expect(page.getByTestId("thread")).toBeVisible();
+      expect((await calls(page))[0]).toMatchObject({ method: "trust", options: { project: PROJECT, expected: folder } });
+    });
+  }
+
+  test("explains a resolved folder inside a Claude Code worktree", async ({ page }) => {
+    await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"] } });
     await page.goto("/");
-    await agent(page, `f.untrusted.add("${PROJECT}"); f.trustTargets.set("${PROJECT}", "/repo");`);
+    await agent(page, `f.untrusted.add("${PROJECT}"); window.__CHORD_CORE__.integratedTrustStatus = async () => ({
+      resolved: "/tree/pkg", target: "/repo", trusted: false, foreign: null,
+      worktree: { inside: true, scope: "covers the whole repository and all its worktrees, including later ones." },
+    });`);
     await page.getByTestId("start-agent").click();
     await startNew(page);
     const gate = page.getByTestId("trust-gate");
-    await expect(gate.locator("code")).toHaveText("/repo");
-    await expect(gate).toContainText("Trust in a repository root also applies to its folders and linked worktrees without their own record.");
-    await page.getByTestId("trust-folder").click();
-    await expect(page.getByTestId("thread")).toBeVisible();
-    expect((await calls(page))[0]).toMatchObject({ method: "trust", options: { project: PROJECT, expected: "/repo" } });
+    await expect(gate.getByTestId("trust-scope")).toHaveText(
+      `This session runs in ${PROJECT}. This resolves to /tree/pkg, inside a worktree of /repo. Trusting /repo covers the whole repository and all its worktrees, including later ones.`,
+      { useInnerText: true },
+    );
+  });
+
+  test("shows a symlink resolution without calling it a worktree", async ({ page }) => {
+    await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"] } });
+    await page.goto("/");
+    await agent(page, `f.untrusted.add("${PROJECT}"); window.__CHORD_CORE__.integratedTrustStatus = async () => ({
+      resolved: "/real", target: "/real", trusted: false, foreign: null,
+    });`);
+    await page.getByTestId("start-agent").click();
+    await startNew(page);
+    const gate = page.getByTestId("trust-gate");
+    await expect(gate.locator("h2")).toHaveText("Trust this folder?");
+    await expect(gate.locator("code")).toHaveText(PROJECT);
+    await expect(gate.getByTestId("trust-scope")).toHaveText("This resolves to /real. This includes folders inside it.");
   });
 
   test("asks before a folder that is not trusted, and starts once trusted", async ({ page }) => {

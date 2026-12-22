@@ -1,7 +1,8 @@
 <script lang="ts">
   import { setContext } from "svelte";
   import { appSession } from "$lib/mcpApp";
-  import { capsOf, harnessDescriptor, harnessProfile } from "$lib/harness.svelte";
+  import TrustScope from "../TrustScope.svelte";
+  import { capsOf, harnessProfile } from "$lib/harness.svelte";
   import { dirFor } from "$lib/accounts.svelte";
   import { core } from "$lib/core";
   import { elsewhere } from "$lib/computers.svelte";
@@ -606,7 +607,7 @@
     <div class="gate" data-testid="trust-gate">
       <div class="card" tabindex="-1" role="group" aria-labelledby="gate-{session.key}">
         <span class="badge"><Icon name="lock" size={16} /></span>
-        <h2 id="gate-{session.key}">Trust this folder?</h2>
+        <h2 id="gate-{session.key}">{link.trustPlace?.repository ? "Trust this repository?" : "Trust this folder?"}</h2>
         {#if chatsFolder && chats.foreign.length > 0}
           <p data-testid="trust-foreign">
             Chord's chats folder, <code>{folder}</code>, holds files Chord did not write, which every chat
@@ -618,12 +619,11 @@
           </p>
         {:else}
           <p>
-            {agent} has not been told that the files in <code>{link.trustTarget ?? folder}</code> can be trusted. A trusted
+            {agent} has not been told that the files in <code><Plain text={link.trustPlace?.folder ?? folder} /></code> can be trusted. A trusted
             folder's settings can run hooks and MCP servers on this machine, so trust it only if you know
             where its files came from.
           </p>
-          {@const scope = harnessDescriptor(session.agent)?.trustScope}
-          {#if scope}<p>{scope}</p>{/if}
+          {#if link.trustPlace}<p><TrustScope place={link.trustPlace} agent={session.agent} /></p>{/if}
         {/if}
         <div class="buttons">
           <button class="primary" tabindex="0" disabled={link.busy} onclick={() => trust(session.key)} data-testid="trust-folder"

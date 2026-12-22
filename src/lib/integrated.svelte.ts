@@ -180,6 +180,7 @@ import {
 } from "$lib/sessions.svelte";
 import { orchestratorPrompt, startsOnly } from "$lib/workflowInstructions";
 import { workflowNamed } from "$lib/workflows.svelte";
+import { trustPlace, type TrustPlace } from "$lib/trust";
 import { launchWithTrust } from "$lib/delegatedStart";
 import type { AgentSetting, AgentValues, HarnessId } from "$lib/core";
 import { onAgentsSwitched, switches } from "$lib/switches.svelte";
@@ -232,8 +233,8 @@ export class Link {
   conversation = $state() as Conversation;
   /** The start was refused because the folder is not trusted yet. */
   untrusted = $state(false);
-  /** The folder the host would record, absent on older hosts. */
-  trustTarget = $state<string>();
+  /** The paths shown for the failed start, kept until the answer. */
+  trustPlace = $state<TrustPlace>();
   /** A start, a trust or an attach is on its way. */
   busy = $state(false);
   /** The sign-in the not-signed-in card runs. */
@@ -1368,11 +1369,12 @@ async function startFailed(key: string, link: Link, error: unknown) {
   if (session === null || forks.failed(key, message(error))) return;
   if (isUntrusted(error)) {
     link.busy = true;
+    const folder = session.startIn ?? session.project;
     try {
-      link.trustTarget = (await core().integratedTrustStatus(trustOptions(session))).target;
+      link.trustPlace = trustPlace(folder, await core().integratedTrustStatus(trustOptions(session)));
     } catch {
       // Hosts without a status command record the working folder.
-      link.trustTarget = undefined;
+      link.trustPlace = trustPlace(folder);
     }
     link.busy = false;
     if (links.get(key) !== link || byKey(key) === null || link.handle !== null) return;
@@ -1938,7 +1940,7 @@ export async function trust(key: string): Promise<void> {
   if (link.busy) return;
   link.busy = true;
   try {
-    await core().integratedTrust({ ...trustOptions(session), expected: link.trustTarget });
+    await core().integratedTrust({ ...trustOptions(session), expected: link.trustPlace?.target });
   } catch (error) {
     link.busy = false;
     link.untrusted = false;

@@ -108,40 +108,45 @@ const drawn = (page: Page, text: string) =>
     });
   }, text);
 
-test("names the project and account on a delegated worktree trust card", async ({ page }) => {
-  await installFakeCore(page, {
-    open: [PROJECT, OTHER],
-    agents: ["claude-code", "codex"],
-    settings: {
-      ...NO_WORKFLOW,
-      accounts: {
-        list: { Work: { directories: { codex: "~/.codex-work" } } },
-        everywhere: null,
-        overrides: {},
+for (const target of ["folder", "repository"]) {
+  test(`names the project and account when trusting the ${target} on a delegated start`, async ({ page }) => {
+    await installFakeCore(page, {
+      open: [PROJECT, OTHER],
+      agents: ["claude-code", "codex"],
+      settings: {
+        ...NO_WORKFLOW,
+        accounts: {
+          list: { Work: { directories: { codex: "~/.codex-work" } } },
+          everywhere: null,
+          overrides: {},
+        },
       },
-    },
+    });
+    await page.goto("/");
+    await page.getByTestId("start-agent").click();
+    await startNew(page);
+    await hooksSay(page);
+    const folder = `${OTHER}/.claude/worktrees/fix-it`;
+    await page.evaluate(({ folder, target }) => {
+      const fake = (window as unknown as { __integrated: { untrusted: Set<string>; trustTargets: Map<string, string> } }).__integrated;
+      fake.untrusted.add(folder);
+      if (target === "repository") fake.trustTargets.set(folder, "/repo");
+    }, { folder, target });
+    await push(page, {
+      id: "tree", tool: "start", session: "session-1",
+      arguments: { project: OTHER, harness: "codex", account: "Work", prompt: "Fix it", worktree: true },
+    });
+    await page.getByTestId("conduct-once").click();
+    await expect(page.getByTestId("conduct-trust")).toBeVisible();
+    await expect(page.locator("#conduct-ask-what")).toHaveText(`New session wants to start a session in ${OTHER}`, { useInnerText: true });
+    await expect(page.locator("#conduct-ask-fact")).toHaveText(
+      target === "folder"
+        ? `Trust ${folder} in Codex under Work? Trust in a repository root also applies to its folders and linked worktrees without their own record.`
+        : `Trust /repo in Codex under Work? This session runs in ${folder}, a worktree of /repo. Trusting /repo covers the whole repository and all its worktrees, including later ones. Folders and worktrees with their own records keep them.`,
+      { useInnerText: true },
+    );
   });
-  await page.goto("/");
-  await page.getByTestId("start-agent").click();
-  await startNew(page);
-  await hooksSay(page);
-  await page.evaluate((folder) => {
-    const fake = (window as unknown as { __integrated: { untrusted: Set<string>; trustTargets: Map<string, string> } }).__integrated;
-    fake.untrusted.add(folder);
-    fake.trustTargets.set(folder, "/repo");
-  }, `${OTHER}/.claude/worktrees/fix-it`);
-  await push(page, {
-    id: "tree", tool: "start", session: "session-1",
-    arguments: { project: OTHER, harness: "codex", account: "Work", prompt: "Fix it", worktree: true },
-  });
-  await page.getByTestId("conduct-once").click();
-  await expect(page.getByTestId("conduct-trust")).toBeVisible();
-  await expect(page.locator("#conduct-ask-what")).toHaveText(`New session wants to start a session in ${OTHER}`, { useInnerText: true });
-  await expect(page.locator("#conduct-ask-fact")).toHaveText(
-    "Trust /repo in Codex under Work? Trust in a repository root also applies to its folders and linked worktrees without their own record.",
-    { useInnerText: true },
-  );
-});
+}
 
 test.describe("the conductor", () => {
   test.beforeEach(async ({ page }) => {
@@ -222,6 +227,20 @@ test.describe("the conductor", () => {
     await expect.poll(async () => (await answerTo(page, "refusal"))?.content).toContain("Don't trust");
   });
 
+  test("shows the resolved folder for a delegated trust record under an alias", async ({ page }) => {
+    await page.evaluate((folder) => {
+      const w = window as unknown as { __integrated: { untrusted: Set<string> }; __CHORD_CORE__: Record<string, unknown> };
+      w.__integrated.untrusted.add(folder);
+      w.__CHORD_CORE__.integratedTrustStatus = async () => ({ trusted: false, target: folder, resolved: "/real", foreign: null });
+    }, OTHER);
+    await push(page, { id: "alias", tool: "start", arguments: { project: OTHER, prompt: "Check it" }, session: "session-1" });
+    await page.getByTestId("conduct-once").click();
+    await expect(page.locator("#conduct-ask-fact")).toHaveText(
+      `Trust ${OTHER} in Claude Code? This resolves to /real. This includes folders inside it.`,
+      { useInnerText: true },
+    );
+  });
+
   test("asks for folder trust separately from start permission", async ({ page }) => {
     await page.evaluate((folder) => {
       (window as unknown as { __integrated: { untrusted: Set<string> } }).__integrated.untrusted.add(folder);
@@ -229,9 +248,10 @@ test.describe("the conductor", () => {
     await push(page, { id: "trust", tool: "start", arguments: { project: OTHER, prompt: "Fix it" }, session: "session-1" });
     await page.getByTestId("conduct-once").click();
     const card = page.getByTestId("conduct-ask");
-    await expect(card).toContainText(OTHER);
-    await expect(card).toContainText("Claude Code");
-    await expect(card).toContainText("This includes folders inside it.");
+    await expect(page.locator("#conduct-ask-fact")).toHaveText(
+      `Trust ${OTHER} in Claude Code? This includes folders inside it.`,
+      { useInnerText: true },
+    );
     await expect(card.getByTestId("conduct-no")).toContainText("Don't trust");
     await expect(page.getByTestId("session-trust")).toBeVisible();
     await expect(page.getByTestId("started-session").getByTestId("started-trust")).toBeVisible();

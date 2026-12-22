@@ -2429,12 +2429,27 @@ describe("an integrated session behind its row", () => {
     core.integratedTrustStatus = async () => ({ trusted: false, resolved: PROJECT, target: "/repo", foreign: null });
     const session = create(PROJECT, null, "codex", null, null, null, null, undefined, "integrated");
     await launch(session.key);
-    expect(linkFor(session.key).trustTarget).toBe("/repo");
+    expect(linkFor(session.key).trustPlace?.target).toBe("/repo");
+    expect(linkFor(session.key).trustPlace).toMatchObject({ session: PROJECT, folder: "/repo", repository: true });
     await trust(session.key);
     expect(fake.calls).toMatchObject([
       { method: "trust", options: { project: PROJECT, expected: "/repo" } },
       { method: "start", options: { project: PROJECT } },
     ]);
+  });
+
+  it("keeps the session path and resolution from hosts without trust targets", async () => {
+    fake.untrusted.add(PROJECT);
+    const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    core.integratedTrustStatus = async () => ({ trusted: false, resolved: "/real", foreign: null });
+    const session = create(PROJECT, null, "claude-code", null, null, null, null, undefined, "integrated");
+    await launch(session.key);
+    expect(linkFor(session.key).trustPlace).toMatchObject({
+      folder: PROJECT, resolved: "/real", repository: false, target: undefined,
+    });
+    await trust(session.key);
+    expect(fake.calls.map((call) => call.method)).toEqual(["trust", "start"]);
+    expect(fake.calls[0]).toMatchObject({ options: { project: PROJECT, expected: undefined } });
   });
 
   it("asks before a folder that is not trusted, and starts once trusted", async () => {
