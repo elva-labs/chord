@@ -1,24 +1,73 @@
 import type { IntegratedImage } from "./core";
 import { readyImage } from "./images";
 
-/** A draft's image reads and their results, kept through composer remounts.
+/** A draft's picker, reads and images, kept through composer remounts.
     Clearing the draft's account discards even reads that finish later. */
 export class Attachments {
   images = $state<IntegratedImage[]>([]);
   reading = $state(0);
   failed = $state(false);
   #generation = 0;
-  awaitingPicker = false;
+  #closePicker = $state<(() => void) | null>(null);
 
-  opened() { this.awaitingPicker = true; }
-  returnedWithoutResult() {
-    if (!this.awaitingPicker) return;
-    this.awaitingPicker = false;
-    console.warn("chord-phone: picker-no-result-on-return");
+  get awaitingPicker() { return this.#closePicker !== null; }
+
+  /** Each chooser owns its input until Android answers or the writer
+      abandons it. Neither navigation nor a lock changes its destination. */
+  openPicker() {
+    this.#closePicker?.();
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    input.multiple = true;
+    input.hidden = true;
+    input.dataset.testid = "attach-input";
+    document.body.append(input);
+
+    const listeners = new AbortController();
+    const { signal } = listeners;
+    const previousFailure = this.failed;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const watch = (event?: Event) => {
+      clearTimeout(timer);
+      if (event?.type === "blur" || document.visibilityState === "hidden" || this.failed) return;
+      timer = setTimeout(() => {
+        this.failed = true;
+        console.warn("chord-phone: picker-no-result-on-return");
+      }, 1000);
+    };
+    const close = () => {
+      clearTimeout(timer);
+      listeners.abort();
+      input.remove();
+      this.#closePicker = null;
+    };
+    this.#closePicker = close;
+    input.addEventListener("cancel", () => {
+      close();
+      this.failed = previousFailure;
+    }, { signal });
+    input.addEventListener("change", () => {
+      const files = [...(input.files ?? [])];
+      close();
+      if (files.length === 0) console.warn("chord-phone: picker-empty-result");
+      if (files.some(file => file.size === 0)) console.warn("chord-phone: picker-zero-byte-file");
+      void this.pick(files);
+    }, { signal });
+    window.addEventListener("focus", watch, { signal });
+    window.addEventListener("blur", watch, { signal });
+    document.addEventListener("visibilitychange", watch, { signal });
+    // A chooser that never opens may leave the page visible throughout.
+    watch();
+    input.click();
+  }
+
+  continueWithout() {
+    this.#closePicker?.();
+    this.failed = false;
   }
 
   async pick(files: readonly Blob[]) {
-    this.awaitingPicker = false;
     if (files.length === 0) { this.failed = true; return; }
     const generation = this.#generation;
     this.failed = false;
@@ -41,7 +90,7 @@ export class Attachments {
 
   clear() {
     this.#generation += 1;
-    this.awaitingPicker = false;
+    this.#closePicker?.();
     this.images = [];
     this.reading = 0;
     this.failed = false;
