@@ -9490,3 +9490,27 @@ fn switching_back_cannot_release_a_push_of_an_unreviewed_branch() {
         .unwrap();
     assert!(held("git push origin sneaky").is_some());
 }
+
+#[test]
+fn a_missing_starting_tree_alone_does_not_warn_about_older_work() {
+    let (home, _dir, other) = open_feature("push-partial", |_| {});
+    let runs = Runs::open(home.path()).unwrap();
+    let mut run = runs.run("lead").unwrap().unwrap();
+    run.checkouts
+        .get_mut(&dunce::canonicalize(&other).unwrap())
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .tree = None;
+    runs.conn
+        .execute(
+            "UPDATE runs SET checkouts = ?1",
+            [serde_json::to_string(&run.checkouts).unwrap()],
+        )
+        .unwrap();
+    builds_in(home.path(), &other);
+    write(&other, "during", "work");
+    commit(&other);
+    assert!(held_there(home.path(), &other));
+    assert!(!gates_say(home.path()).contains("predates the run"));
+}

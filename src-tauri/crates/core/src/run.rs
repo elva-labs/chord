@@ -1183,7 +1183,13 @@ impl State {
             }
             let existing =
                 checkout_root(&place.folder).and_then(|root| self.run.checkouts.get(&root));
-            if existing.is_some_and(|start| !start.as_ref().is_some_and(git::Checkout::clean))
+            let pending = existing.is_some_and(|start| {
+                let start = start.as_ref();
+                start.is_some_and(git::Checkout::had_edits)
+                    || (start.and_then(|s| s.tree.as_ref()).is_none()
+                        && place.tree.as_ref().ok() != place.head.as_ref())
+            });
+            if pending
                 || git::committed_before(
                     &place.folder,
                     place.base.as_deref(),

@@ -1438,8 +1438,11 @@ impl Checkout {
         })
     }
 
-    pub fn clean(&self) -> bool {
-        self.tree.as_ref() == Some(&self.committed) && self.index == self.tree
+    pub fn had_edits(&self) -> bool {
+        self.index
+            .iter()
+            .chain(&self.tree)
+            .any(|tree| tree != &self.committed)
     }
 
     /// The starting commit can narrow the change only on its own branch,
