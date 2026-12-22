@@ -4064,3 +4064,76 @@ fn everyday_command_costs() {
     }
     assert!(drift.is_empty(), "{drift:#?}");
 }
+
+#[test]
+fn trailing_options_follow_the_utility_and_platform() {
+    let (_d, mut h) = fixture();
+    h.identities.insert("tail".into(), "fixture".into());
+    let ambiguous = ["uniq README.md -c", "cp file b -f", "mv file b -f"];
+    let operands = [
+        ("cat file -n", "-n"),
+        ("wc file -l", "-l"),
+        ("head file -v", "-v"),
+        ("tail file -q", "-q"),
+        ("cut -c1 file -c2", "-c2"),
+        ("ls file -l", "-l"),
+        ("rm file -f", "-f"),
+        ("mkdir d -p", "-p"),
+        ("sed -n p file -n", "-n"),
+    ];
+    let permuting = ["sort file -r", "grep a file -n", "diff file b -q"];
+    for platform in [Platform::Bsd, Platform::Gnu] {
+        h.platform = platform;
+        let bsd = platform == Platform::Bsd;
+        cases(
+            &h,
+            Mode::AllowInProject,
+            if bsd { Ask } else { Allow },
+            &ambiguous,
+        );
+        for (line, file) in operands {
+            let a = analyze(&h, Input::Text(Posix, line));
+            assert_eq!(
+                a.effects.iter().any(|e| e
+                    .target
+                    .as_ref()
+                    .is_some_and(|p| p.resolved.ends_with(file))),
+                bsd,
+                "{line}: {a:?}"
+            );
+        }
+        cases(&h, Mode::Plan, Allow, &permuting);
+        if bsd {
+            cases(&h, Mode::Plan, Refuse, &["uniq README.md -c"]);
+            check(&h, Posix, "touch file -c", Allow);
+        }
+    }
+    h.environment
+        .insert("POSIXLY_CORRECT".into(), String::new());
+    cases(&h, Mode::AllowInProject, Ask, &ambiguous);
+    cases(&h, Mode::AllowInProject, Ask, &permuting);
+    for (line, _) in operands {
+        check(&h, Posix, line, Ask);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn bsd_dash_operands_resolve_links() {
+    let (_d, mut h) = fixture();
+    h.platform = Platform::Bsd;
+    for name in ["-n", "-c", "-f"] {
+        std::os::unix::fs::symlink("../empty.gitconfig", h.cwd.join(name)).unwrap();
+    }
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Ask,
+        &[
+            "cat file -n",
+            "uniq README.md -c",
+            "cp file b -f",
+            "touch file -c",
+        ],
+    );
+}

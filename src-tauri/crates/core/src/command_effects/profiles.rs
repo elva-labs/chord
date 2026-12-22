@@ -29,6 +29,19 @@ fn makefile_source(entry: &fs::DirEntry, platform: Platform) -> bool {
     })
 }
 impl Scan<'_> {
+    // macOS sort, grep and diff permute options. Other BSD utilities
+    // consume every word after the first operand as another operand.
+    pub(super) fn trailing_operand(&mut self, s: &State, name: &str, arg: &str) -> bool {
+        if !arg.starts_with('-') || arg == "-" || matches!(name, "echo" | "printf" | "write") {
+            return false;
+        }
+        if s.env.contains_key("POSIXLY_CORRECT") {
+            self.opaque("option ordering depends on POSIXLY_CORRECT");
+            return true;
+        }
+        self.host.platform == Platform::Bsd && !matches!(name, "sort" | "grep" | "diff")
+    }
+
     pub(super) fn profile(&mut self, s: &State, name: &str, args: &[String], d: usize) {
         let ps = s.shell == Shell::PowerShell;
         let cmd = s.shell == Shell::Cmd;
@@ -70,8 +83,11 @@ impl Scan<'_> {
             }
             "cut" => {
                 let mut it = args.iter();
+                let mut file_seen = false;
                 while let Some(a) = it.next() {
-                    if let Some(range) = a
+                    if file_seen && self.trailing_operand(s, name, a) {
+                        self.path(s, Read, a);
+                    } else if let Some(range) = a
                         .strip_prefix("-c")
                         .or_else(|| a.strip_prefix("-f"))
                         .or_else(|| a.strip_prefix("-b"))
@@ -91,6 +107,7 @@ impl Scan<'_> {
                     } else if a.starts_with('-') {
                         self.opaque("unsupported cut option");
                     } else {
+                        file_seen = true;
                         self.path(s, Read, a);
                     }
                 }
@@ -343,6 +360,9 @@ impl Scan<'_> {
                     self.opaque("missing value")
                 }
                 continue;
+            }
+            if options && !paths.is_empty() && self.trailing_operand(s, name, arg) {
+                options = false;
             }
             if options && arg == "--" {
                 options = false;
@@ -815,6 +835,12 @@ impl Scan<'_> {
         let mut it = args.iter();
         let mut options = true;
         while let Some(a) = it.next() {
+            if options && (implicit || !files.is_empty()) && self.trailing_operand(s, "sed", a) {
+                if implicit && a == "-e" {
+                    self.opaque("mixed implicit and explicit sed programs");
+                }
+                options = false;
+            }
             if options && a == "--" {
                 options = false
             } else if options && a.starts_with("-i") {

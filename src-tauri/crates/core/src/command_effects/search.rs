@@ -41,6 +41,11 @@ impl Scan<'_> {
         let mut uncertain = rg && s.env.contains_key("RIPGREP_CONFIG_PATH");
         let mut it = args.iter();
         while let Some(arg) = it.next() {
+            if grep && !operands.is_empty() && self.trailing_operand(s, name, arg) {
+                operands.push(arg);
+                operands.extend(it);
+                break;
+            }
             let (flag, value) = arg
                 .split_once('=')
                 .map_or((arg.as_str(), None), |(a, b)| (a, Some(b)));
