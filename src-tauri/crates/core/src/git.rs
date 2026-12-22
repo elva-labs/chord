@@ -2299,23 +2299,37 @@ pub(crate) fn landing(
             let work = head.tree().ok()?;
             return landed_since(&repo, start, &work, tip.id(), floor);
         }
-        if tip.tree_id() == head.tree_id() || start == head.id() {
+        if tip.tree_id() == head.tree_id() || from_start(&repo, tip.id(), head.id()) {
             return Some(Landing::Merged);
         }
         let work = head.tree().ok()?;
-        if from_start(&repo, tip.id(), head.id()) {
-            if !from_start(&repo, head.id(), start) {
-                return Some(Landing::Open);
-            }
-            let before = repo.find_commit(start).ok()?.tree().ok()?;
-            return still_landed(&repo, &before, &work, &tip.tree().ok()?);
-        }
         if newest_shared(&repo, head.id(), tip.id())? != start {
             return Some(Landing::Open);
         }
         landed_since(&repo, start, &work, tip.id(), start)
     })()
     .unwrap_or(Landing::Open)
+}
+
+/// A reachable head has nothing left to send, but an older approval
+/// cannot cover additional work the default branch has since undone.
+pub(crate) fn still_on_branch(dir: &Path, base: &str, tree: &str, tip: &str) -> bool {
+    let check = || -> Option<Landing> {
+        let repo = open(dir).ok()?;
+        let before = repo
+            .find_commit(git2::Oid::from_str(base).ok()?)
+            .ok()?
+            .tree()
+            .ok()?;
+        let work = repo.find_tree(git2::Oid::from_str(tree).ok()?).ok()?;
+        let current = repo
+            .find_commit(git2::Oid::from_str(tip).ok()?)
+            .ok()?
+            .tree()
+            .ok()?;
+        still_landed(&repo, &before, &work, &current)
+    };
+    check() == Some(Landing::Merged)
 }
 
 /// Whether the change from `base` to `approved` is already in `current`.

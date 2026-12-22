@@ -8759,3 +8759,34 @@ fn restoring_one_of_two_hunks_on_main_needs_review() {
     assert!(!now_in(home.path(), &dir).merged);
     assert!(holds(home.path()));
 }
+
+#[test]
+fn a_reachable_member_head_stays_merged_after_main_undoes_the_work() {
+    let (home, dir) = on_a_branch("reachable-member", &[("a", "old")]);
+    approved_now(home.path());
+    let dev = worktree(&dir, "dev");
+    builds_in(home.path(), &dev);
+    write(&dev, "a", "mine");
+    commit(&dev);
+    git(&dir, &["checkout", "-q", "main"]);
+    git(&dir, &["merge", "--no-ff", "-qm", "merge member", "dev"]);
+    git(&dir, &["checkout", "-q", "work"]);
+    main_moves(&dir, &[("a", "old")]);
+    assert!(now_in(home.path(), &dev).merged);
+    assert!(!holds(home.path()));
+    let _ = std::fs::remove_dir_all(dev);
+}
+
+#[test]
+fn a_reachable_lead_head_cannot_extend_approval_to_undone_work() {
+    let (home, dir) = on_a_branch("reachable-lead", &[("a", "old"), ("b", "old")]);
+    write(&dir, "a", "mine");
+    commit(&dir);
+    approved_now(home.path());
+    write(&dir, "b", "unseen");
+    commit(&dir);
+    fetched(&dir, "work");
+    main_moves(&dir, &[("a", "old"), ("b", "old")]);
+    assert!(now_in(home.path(), &dir).merged);
+    assert_eq!(change_standing(home.path()), Standing::OutOfDate);
+}

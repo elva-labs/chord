@@ -178,9 +178,11 @@ and so are the folders of members that only read, and a member's folder
 that no longer exists, which `gates` names. Chord also leaves out a folder
 whose work has all reached the remote's default branch, as far as Chord
 knows it (see [the remote a run follows](#the-remote-a-run-follows)).
-A clean checkout on that branch counts as merged even when the starting
-commit reached it as a squash. Where the branch contains the starting
-commit, a clean checkout with the same files as the branch counts too.
+A clean checkout whose commit is in the default branch's history stays
+merged even if that branch later undoes the work. This includes a run
+whose starting commit reached the branch as a squash. Where the branch
+contains the starting commit, a clean checkout with the same files as
+the branch counts too.
 
 For a clean folder Chord also looks for a squash after the newest
 commit the folder shares with the default branch. One commit must have
@@ -197,13 +199,13 @@ far as the default branch recorded at the start of the run. The lead's
 change must have been absent there and present in the parent of the
 member's squash. The two squashes must have landed in that order.
 
-A later edit to the same lines leaves the folder merged. Restoring the
-original lines, removing an added file or restoring a deleted file brings
-the work back into review. Chord treats a text conflict in both directions
+After a squash, a later edit to the same lines leaves the folder merged.
+Restoring the original lines, removing an added file or restoring a
+deleted file brings the work back into review. Chord treats a text conflict in both directions
 as a later edit. A clean application that would put missing lines back means
 the change still needs review. This also applies to the lead's folder.
-An earlier approval cannot cover extra work on the strength of a squash
-that the default branch has undone.
+An earlier approval cannot cover extra work that the default branch
+has undone, even when the folder's commit is in the branch's history.
 
 Chord compares the folder's net change. A commit that takes part of it
 back can leave a smaller change already covered by the same squash.

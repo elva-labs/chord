@@ -864,6 +864,13 @@ impl Place {
                 if self.merged && self.head.as_ref() == Some(tree) =>
             {
                 git::contains_change(&self.folder, base, approved, tree)
+                    && self
+                        .base
+                        .as_deref()
+                        .zip(self.tip.as_deref())
+                        .is_some_and(|(from, tip)| {
+                            git::still_on_branch(&self.folder, from, tree, tip)
+                        })
             }
             _ => false,
         }
