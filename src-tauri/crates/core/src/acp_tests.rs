@@ -2484,3 +2484,48 @@ fn live_subagent() {
     d.now = Box::new(move || now);
     assert!(d.later().fatal.is_some());
 }
+
+#[test]
+fn live_tools() {
+    use crate::conversation_policy::Policy::*;
+    let temp = crate::scratch::Scratch::new("tools");
+    let root = dunce::canonicalize(temp.path()).unwrap();
+    for name in ["glob", "grep", "fetch", "todo"] {
+        let a = captured(&root, name);
+        for mode in [Auto, AllowInProject, Plan, AskFirst, AcceptEdits] {
+            let mut d = permission_driver(&root, Some(mode));
+            update(&mut d, &a[0]["update"].to_string());
+            let mut out = decide_request(&mut d, &a[1]);
+            out.writes
+                .extend(update(&mut d, &a[2]["update"].to_string()).writes);
+            let allow = if name == "fetch" {
+                mode == AllowInProject
+            } else {
+                name == "todo" || mode != AskFirst
+            };
+            assert_eq!(
+                out.writes.iter().any(|w| w.contains("once")),
+                allow,
+                "{name} {mode:?}"
+            );
+            assert_eq!(
+                out.writes.iter().any(|w| w.contains("reject")),
+                name == "fetch" && mode == Plan
+            );
+        }
+    }
+}
+
+#[test]
+fn search_checks_the_directory() {
+    use crate::conversation_policy::Policy::*;
+    let root = crate::scratch::Scratch::new("search");
+    for path in ["src", ".env", "../elsewhere"] {
+        let mut d = permission_driver(&root, Some(Plan));
+        let p = permission_request(
+            json!({"toolCallId":"list","kind":"search","rawInput":{"path":path,"ignore":["build"]}}),
+        );
+        let out = decide_request(&mut d, &p);
+        assert_eq!(out.writes.len(), usize::from(path == "src"), "{out:?}");
+    }
+}

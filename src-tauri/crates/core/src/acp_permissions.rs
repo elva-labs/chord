@@ -15,6 +15,7 @@ pub(super) struct Evidence {
     diffs: Option<Value>,
     conflict: bool,
     confirmed: bool,
+    todo_tool: bool,
     pub(super) subagent: bool,
 }
 
@@ -51,11 +52,15 @@ fn directory_input(v: &Value) -> bool {
 
 pub(super) fn complete_input(call: &Value) -> bool {
     let v = &call["rawInput"];
-    call["status"] != "pending" && command_input(v) && directory_input(v)
+    call["status"] != "pending"
+        && ((command_input(v) && directory_input(v)) || v.get("todos").is_some())
 }
 
 impl Evidence {
     pub(super) fn needs_input(&self, open: bool, call: &Value) -> bool {
+        if self.todo_tool && self.kind.as_ref().and_then(Value::as_str) == Some("other") {
+            return self.raw.as_ref().and_then(|v| v.get("todos")).is_none();
+        }
         self.kind.as_ref().and_then(Value::as_str) == Some("execute")
             && !self.confirmed
             && self.raw.as_ref().is_some_and(command_input)
@@ -63,6 +68,7 @@ impl Evidence {
     }
 
     pub(super) fn observe(&mut self, call: &Value) {
+        self.todo_tool |= call["title"] == "todowrite" || call["name"] == "todowrite";
         self.subagent |= call["rawInput"].get("subagent_type").is_some()
             || call["args"].get("subagent_type").is_some()
             || call["name"] == "task"
@@ -94,10 +100,10 @@ impl Evidence {
                 self.conflict |= merge(&mut self.raw, value);
             }
         }
-        if !call["locations"].as_array().is_some_and(Vec::is_empty) {
-            if merge(&mut self.locations, &call["locations"]) {
-                self.conflict |= merge(&mut self.other_locations, &call["locations"]);
-            }
+        if !call["locations"].as_array().is_some_and(Vec::is_empty)
+            && merge(&mut self.locations, &call["locations"])
+        {
+            self.conflict |= merge(&mut self.other_locations, &call["locations"]);
         }
         if let Some(content) = call.get("content").filter(|v| !v.is_null()) {
             if let Some(items) = content.as_array() {
@@ -148,6 +154,50 @@ impl Evidence {
             Some(v) => Some(v.as_object()?),
             None => None,
         };
+        if matches!(kind, "other" | "fetch") {
+            let fields = fields?;
+            if self.locations.is_some() || self.diffs.is_some() {
+                return None;
+            }
+            let action = match kind {
+                "other"
+                    if self.todo_tool
+                        && fields.len() == 1
+                        && fields.get("todos")?.as_array()?.iter().all(|item| {
+                            item["content"].is_string()
+                                && item["status"].is_string()
+                                && item.as_object().is_some_and(|o| {
+                                    o.iter().all(|(k, v)| {
+                                        matches!(
+                                            k.as_str(),
+                                            "content" | "status" | "priority" | "id"
+                                        ) && v.is_string()
+                                    })
+                                })
+                        }) =>
+                {
+                    Action::Todo
+                }
+                "fetch"
+                    if fields.iter().all(|(k, v)| match k.as_str() {
+                        "url" | "format" => v.is_string(),
+                        "timeout" => v.is_u64(),
+                        _ => false,
+                    }) =>
+                {
+                    let url = url::Url::parse(fields.get("url")?.as_str()?).ok()?;
+                    if !matches!(url.scheme(), "http" | "https")
+                        || !url.username().is_empty()
+                        || url.password().is_some()
+                    {
+                        return None;
+                    }
+                    Action::Fetch
+                }
+                _ => return None,
+            };
+            return Some(Request { cwd: None, action });
+        }
         let mut cwd = None;
         for (key, value) in fields.into_iter().flatten() {
             if matches!(
@@ -182,6 +232,19 @@ impl Evidence {
                 "destination" | "to" | "destinationPath" => {
                     assign(&mut destination, literal(value)?)?
                 }
+                "pattern" | "include"
+                    if kind == "search"
+                        && value.as_str().is_some_and(|v| {
+                            !v.starts_with('/')
+                                && !v.contains("..")
+                                && !v.contains(".env")
+                                && !v.contains('\\')
+                        }) => {}
+                "ignore"
+                    if kind == "search"
+                        && value
+                            .as_array()
+                            .is_some_and(|items| items.iter().all(Value::is_string)) => {}
                 "diff" if kind == "edit" && value.is_string() => (),
                 "diffs" => assign(&mut diffs, value)?,
                 "locations" => assign(&mut locations, value)?,
@@ -193,6 +256,9 @@ impl Evidence {
                 "Overwrite" | "replaceAll" if kind == "edit" && value.is_boolean() => (),
                 _ => return None,
             }
+        }
+        if kind == "search" && path.is_none() && raw?.get("pattern").is_some() {
+            path = Some(".");
         }
         let locations = paths(locations, false)?;
         let diffs = paths(diffs, true)?;
@@ -233,7 +299,7 @@ impl Evidence {
             files.push((Kind::MoveTo, destination?));
         } else if source.is_none() && destination.is_none() {
             let op = match kind {
-                "read" if diffs.is_empty() => Kind::Read,
+                "read" | "search" if diffs.is_empty() => Kind::Read,
                 "edit" => Kind::Write,
                 "delete" if diffs.is_empty() => Kind::Delete,
                 _ => return None,
@@ -320,6 +386,8 @@ struct Request<'a> {
 }
 #[derive(Debug)]
 enum Action<'a> {
+    Todo,
+    Fetch,
     Text(&'a str),
     Argv(Vec<String>),
     Files(Vec<(Kind, &'a str)>),
@@ -336,6 +404,16 @@ impl Request<'_> {
             host.cwd = host.cwd.join(cwd);
         }
         match &self.action {
+            Action::Todo => reports.push(Analysis::default()),
+            Action::Fetch => {
+                let mut report = Analysis::default();
+                report.effects.push(effects::Effect {
+                    kind: Kind::Network,
+                    source: "fetch".into(),
+                    target: None,
+                });
+                reports.push(report);
+            }
             Action::Files(files) => {
                 for (kind, path) in files {
                     reports.push(effects::analyze(host, Input::File(*kind, Path::new(path))))
@@ -491,17 +569,20 @@ pub(super) enum Decision {
 #[derive(Debug)]
 pub(super) struct Snapshot {
     reports: Vec<Analysis>,
+    todo: bool,
     foreign: bool,
     pub(super) publishes: bool,
 }
 
 impl Evidence {
     pub(super) fn inspect(&self, mut host: Host, foreign: bool, opencode: bool) -> Snapshot {
-        let reports = self
-            .decode_at(&host.cwd)
-            .filter(|request| {
-                !opencode || request.cwd.is_some() || matches!(request.action, Action::Files(_))
-            })
+        let request = self.decode_at(&host.cwd).filter(|request| {
+            !opencode
+                || request.cwd.is_some()
+                || !matches!(request.action, Action::Text(_) | Action::Argv(_))
+        });
+        let todo = matches!(request.as_ref().map(|r| &r.action), Some(Action::Todo));
+        let reports = request
             .map(|request| request.analyze(&mut host))
             .unwrap_or_default();
         let publishes = reports.iter().any(|a| {
@@ -509,6 +590,7 @@ impl Evidence {
                 || a.effects.iter().any(|e| e.kind == Kind::Publish)
         });
         Snapshot {
+            todo,
             reports,
             foreign,
             publishes,
@@ -569,6 +651,9 @@ impl Snapshot {
             } else {
                 Ask
             };
+        }
+        if self.todo {
+            return AllowOnce;
         }
         let mut decision = if self.publishes && team {
             Ask
