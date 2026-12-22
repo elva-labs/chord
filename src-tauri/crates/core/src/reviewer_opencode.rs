@@ -207,7 +207,7 @@ pub(super) fn launch(
     entries.retain(|_, v| v["type"] == "api");
     vars.retain(|k, _| !k.to_ascii_uppercase().starts_with("OPENCODE_") || k == "OPENCODE_API_KEY");
     let persistent = crate::home::dir(home).join("reviewer-opencode");
-    check_folder(&persistent)?;
+    check_folder(&persistent, deadline)?;
     // Only the generated output glob changes with every scratch folder.
     // Hash resolved provider and login values so replacements invalidate
     // discovery without retaining credentials in the cache.
@@ -334,31 +334,94 @@ impl Launch {
     }
 }
 
-fn check_folder(root: &Path) -> Result<(), String> {
+// OpenCode checks for node_modules and compares declared dependency names
+// against the lockfile's root package. PURE never loads the plugin.
+const PACKAGE: &str = r#"{"dependencies":{"@opencode-ai/plugin":"*"}}"#;
+const LOCKFILE: &str =
+    r#"{"lockfileVersion":3,"packages":{"":{"dependencies":{"@opencode-ai/plugin":"*"}}}}"#;
+const IGNORE: &str = "node_modules\npackage.json\npackage-lock.json\nbun.lock\n.gitignore";
+const DEPENDENCY_FILES: [(&str, &str); 3] = [
+    ("package.json", PACKAGE),
+    ("package-lock.json", LOCKFILE),
+    (".gitignore", IGNORE),
+];
+
+fn dependencies_ready(dir: &Path) -> bool {
+    DEPENDENCY_FILES.iter().all(|(name, contents)| {
+        let path = dir.join(name);
+        path.is_file() && fs::read(path).is_ok_and(|bytes| bytes == contents.as_bytes())
+    }) && fs::read_dir(dir.join("node_modules")).is_ok_and(|mut entries| entries.next().is_none())
+}
+
+fn check_folder(root: &Path, deadline: Instant) -> Result<(), String> {
     let dir = root.join("opencode");
     let bad = "unexpected contents in Chord's OpenCode config directory";
-    fs::create_dir_all(&dir).map_err(|_| bad)?;
-    if root.is_symlink() || dir.is_symlink() {
+    let failed = |e: std::io::Error| format!("cannot prepare OpenCode reviewer dependencies: {e}");
+    fs::create_dir_all(root).map_err(failed)?;
+    if root.is_symlink() || root.join("prepare.lock").is_symlink() {
         return Err(bad.into());
     }
-    for entry in fs::read_dir(dir).map_err(|_| bad)? {
-        let entry = entry.map_err(|_| bad)?;
-        if entry.path().is_symlink()
-            || !matches!(
-                entry.file_name().to_str(),
-                Some(
-                    ".gitignore"
-                        | "node_modules"
-                        | "package.json"
-                        | "bun.lock"
-                        | "bun.lockb"
-                        | "package-lock.json"
-                )
-            )
-        {
-            return Err(bad.into());
+    // Chord processes share this folder even when their agent state and
+    // OpenCode's own installation locks are in separate scratch directories.
+    let lock = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.join("prepare.lock"))
+        .map_err(failed)?;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::Error(e)) => return Err(failed(e)),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if Instant::now() >= deadline {
+                    return Err("review timed out".into());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
     }
+    if dir.is_symlink() {
+        return Err(bad.into());
+    }
+    let exists = dir.try_exists().map_err(failed)?;
+    if exists {
+        for entry in fs::read_dir(&dir).map_err(failed)? {
+            let entry = entry.map_err(failed)?;
+            if entry.path().is_symlink()
+                || !matches!(
+                    entry.file_name().to_str(),
+                    Some(
+                        ".gitignore"
+                            | "node_modules"
+                            | "package.json"
+                            | "bun.lock"
+                            | "bun.lockb"
+                            | "package-lock.json"
+                    )
+                )
+            {
+                return Err(bad.into());
+            }
+        }
+        if dependencies_ready(&dir) {
+            return Ok(());
+        }
+    }
+
+    // Publish a complete directory on the same filesystem. A crash before
+    // publication leaves either the previous directory or a missing one.
+    let stage = tempfile::tempdir_in(root).map_err(failed)?;
+    let ready = stage.path().join("ready");
+    fs::create_dir_all(ready.join("node_modules")).map_err(failed)?;
+    for (name, contents) in DEPENDENCY_FILES {
+        fs::write(ready.join(name), contents).map_err(failed)?;
+    }
+    if exists {
+        fs::rename(&dir, stage.path().join("old")).map_err(failed)?;
+    }
+    fs::rename(ready, dir).map_err(failed)?;
+    drop(lock);
     Ok(())
 }
 
@@ -508,6 +571,9 @@ fn real_opencode_reviewer_isolation() {
         managed,
     };
     launch(&routes, &harness, None, scratch.path(), &cwd, None).unwrap();
+    assert!(dependencies_ready(
+        &crate::home::dir(home.path()).join("reviewer-opencode/opencode")
+    ));
 }
 
 #[test]
@@ -586,6 +652,51 @@ fn failed_debug_command_cannot_supply_a_result() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn concurrent_launches_publish_complete_dependencies_and_repair_damage() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("reviewer-opencode");
+        let dir = root.join("opencode");
+        let launch_pair = || {
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                for _ in 0..2 {
+                    scope.spawn(|| {
+                        start.wait();
+                        check_folder(&root, Instant::now() + Duration::from_secs(30)).unwrap();
+                        assert!(dependencies_ready(&dir));
+                        let package: Value =
+                            serde_json::from_slice(&fs::read(dir.join("package.json")).unwrap())
+                                .unwrap();
+                        let lock: Value = serde_json::from_slice(
+                            &fs::read(dir.join("package-lock.json")).unwrap(),
+                        )
+                        .unwrap();
+                        assert_eq!(package["dependencies"]["@opencode-ai/plugin"], "*");
+                        assert_eq!(
+                            lock["packages"][""]["dependencies"],
+                            package["dependencies"]
+                        );
+                    });
+                }
+            });
+        };
+        launch_pair();
+        fs::write(dir.join("package-lock.json"), "{}").unwrap();
+        launch_pair();
+        fs::write(dir.join("package.json"), "truncated").unwrap();
+        launch_pair();
+        fs::write(dir.join("node_modules/partial"), "unfinished").unwrap();
+        launch_pair();
+        fs::remove_dir(dir.join("node_modules")).unwrap();
+        launch_pair();
+        fs::remove_dir_all(&dir).unwrap();
+        launch_pair();
+        fs::write(dir.join("opencode.json"), "{}").unwrap();
+        assert!(check_folder(&root, Instant::now() + Duration::from_secs(30)).is_err());
+        assert!(dir.join("opencode.json").exists());
+    }
+
     #[test]
     fn only_provider_settings_cross_profiles() {
         let mut settings = json!({"permission":{"*":"deny"}});
