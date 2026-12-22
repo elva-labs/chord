@@ -1,4 +1,4 @@
-# Chord on Android
+# Chord on the phone
 
 ## Android preview
 
@@ -99,17 +99,28 @@ through a lock. Signing out, removal or a different account clears it.
 
 ## Privacy
 
-Chord keeps its device secrets in app-private storage, encrypted with a key
-held by Android Keystore. That key cannot be moved to another phone. Cloud
+On Android, Chord encrypts its device secrets in app-private storage with a
+key held by Android Keystore. That key cannot be moved to another phone. Cloud
 backup and phone-to-phone transfer of app data are disabled. The app asks
-for fingerprint, face or the phone's screen lock through Android; it does
+for fingerprint, face or the phone's screen lock through Android. It does
 not receive biometric data or the phone's PIN.
+
+On iPhone, Chord keeps device secrets in the [iPhone keychain](https://developer.apple.com/documentation/security/ksecattraccessiblewhenunlockedthisdeviceonly).
+They are available only while the phone is unlocked. They do not sync with
+iCloud or move to another phone when a backup is restored. Chord excludes
+its data folder in Application Support from backup.
+
+Keychain items can survive deletion of the iPhone app. When the data
+folder has no installation marker, Chord clears its entire keychain
+service before reading any item. It creates the marker only after the
+wipe succeeds and the keychain accepts a write. A failure keeps Chord
+closed. An interrupted launch without a marker repeats the wipe.
 
 When a phone follows an account, local account data includes device identity,
 tokens and encrypted copies of synced records. Records are opened in memory.
 Drafts, untaken words and read conversation text are sealed in app-private
-storage excluded from backup. An independent random key lives in
-Android's Keystore-backed keychain. Conversation history uses a separate envelope
+storage excluded from backup. An independent random key lives in the
+phone's keychain. Conversation history uses a separate envelope
 bound to the account and purpose, under the same key as outgoing words.
 Images are never saved there. The app deletes that key before clearing
 saved words and history when it leaves the account, is removed, or the
