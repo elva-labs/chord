@@ -3861,6 +3861,29 @@ describe("following a workflow", () => {
       expect(Object.keys(sessions.tokens).sort()).toEqual(["ambiguous", "here", "other"]);
     });
 
+    it("isolates a failed local login lookup to its harness for this reading", async () => {
+      keep("kept", "kestrel");
+      keep("retained", "kestrel", "/work");
+      keep("gone", "claude-code");
+      sessions.tokens.unknown = { token: "unknown", project: P };
+      listings = [{ complete: [] }];
+      const logins = await import("$lib/logins.svelte");
+      const resolve = logins.resolveChoices;
+      const lookup = vi.spyOn(logins, "resolveChoices").mockImplementation(async (project, agent, refresh) => {
+        if (agent === "kestrel") throw new Error("login unavailable");
+        await resolve(project, agent, refresh);
+      });
+      try {
+        await loadHistory(P);
+        expect(sessions.history[P].map(entry => entry.id)).toEqual(["another"]);
+        expect(Object.keys(sessions.tokens).sort()).toEqual(["kept", "retained", "unknown"]);
+      } finally {
+        lookup.mockRestore();
+      }
+      await loadHistory(P);
+      expect(sessions.tokens.kept).toBeUndefined();
+    });
+
     it("blocks an unread login and unknown owners but allows other known logins to prune", async () => {
       keep("kept", "kestrel");
       keep("gone", "claude-code");

@@ -732,18 +732,27 @@ export async function loadHistories(projects: string[]) {
   await Promise.all(
     [...groupByHost(projects).values()].map(async (group) => {
       const owner = await readLoginStore(group[0]);
-      await Promise.all(HARNESSES.map(agent => resolveChoices(group[0], agent, true)));
+      const unresolved = new Set<HarnessId>();
+      await Promise.all(HARNESSES.map(async agent => {
+        try {
+          await resolveChoices(group[0], agent, true);
+        } catch {
+          unresolved.add(agent);
+        }
+      }));
       // Each batch belongs to one host. Account aliases on that host
       // share a source only when they resolve to the same folder.
       const sourceKey = (agent: string, folder: string) => JSON.stringify([agent, folder]);
       const distinct = new Map<string, typeof initialSources[number]>();
       for (const source of initialSources) {
+        if (unresolved.has(source.agent)) continue;
         const folder = loginForChoice(group[0], source.agent, source.account)?.folder ?? source.dir ?? "";
         const key = sourceKey(source.agent, folder);
         if (!distinct.has(key)) distinct.set(key, source);
       }
       const sources: (typeof initialSources[number] & { login?: import("$lib/core").SessionLogin })[] = [...distinct.values()];
       for (const login of retainedLoginSources(group[0])) {
+        if (unresolved.has(login.harness)) continue;
         if (hostOf(group[0]) === null && !HARNESSES.includes(login.harness)) continue;
         if (!distinct.has(sourceKey(login.harness, login.folder)))
           sources.push({ agent: login.harness, account: login.account !== null && names().includes(login.account) ? login.account : null, dir: login.directory ?? undefined, login });
@@ -777,7 +786,7 @@ export async function loadHistories(projects: string[]) {
           if (!all) return;
           readFrom.set(project, signature);
           const statuses = readingsBySource[at];
-          const unread = [...statuses.values()].includes("unread");
+          const unread = unresolved.size > 0 || [...statuses.values()].includes("unread");
           if (!unread) pruneDormant(project);
           pruneKept(project, (id) => {
             const login = owner(id, sessions.tokens[id]?.token, recordedHarness(id, project));
