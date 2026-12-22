@@ -129,6 +129,23 @@ pub fn text_reply(text: &str) -> Result<Value, String> {
         .map_err(|_| "expected exactly one JSON response".into())
 }
 
+/// Text-only agents may wrap the entire document in one Markdown fence.
+pub fn unstructured_reply(text: &str) -> Result<Value, String> {
+    if text.len() > REPLY_BYTES {
+        return Err("review reply too large".into());
+    }
+    let Some(fenced) = text.trim().strip_prefix("```") else {
+        return text_reply(text);
+    };
+    let invalid = "expected one JSON code block";
+    let (language, body) = fenced.split_once('\n').ok_or(invalid)?;
+    let (document, end) = body.rsplit_once('\n').ok_or(invalid)?;
+    if !matches!(language.trim_end(), "" | "json") || end.trim() != "```" {
+        return Err(invalid.into());
+    }
+    text_reply(document)
+}
+
 pub fn review(
     transport: &dyn Transport,
     pin: &Pin,
@@ -314,6 +331,28 @@ impl Transport for Builtins<'_> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn one_document_with_an_optional_fence() {
+        for wrapper in ["{}", " ```json\r\n{}\r\n``` ", "```\n{}\n```"] {
+            let wrap = |body: &str| wrapper.replace("{}", body);
+            assert_eq!(unstructured_reply(&wrap("[1]")).unwrap(), json!([1]));
+            for bad in ["{} {}", "before {}", "{} after", r#"{"x":1,"x":2}"#] {
+                assert!(unstructured_reply(&wrap(bad)).is_err());
+            }
+        }
+        for bad in [
+            "```js\n{}\n```",
+            "before ```\n{}\n```",
+            "```\n{}\n``` after",
+            "```\n{}\n```\n```\n{}\n```",
+        ] {
+            assert!(unstructured_reply(bad).is_err());
+        }
+        assert!(
+            unstructured_reply(&format!("```\n{}0\n```", " ".repeat(REPLY_BYTES - 1))).is_err()
+        );
+    }
+
     struct StandIn;
     impl Harness for StandIn {
         fn describe(&self) -> &crate::adapter::Description {
