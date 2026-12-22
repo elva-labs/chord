@@ -1535,7 +1535,7 @@ export async function installFakeCore(
                   version: null,
                   signedIn: null,
                 },
-                ...integrated().harnesses().filter(h => h.added).map(h => found(h.id, h.name, h.binary, true, "1.0")),
+                ...integrated().harnesses().filter(h => h.added !== undefined).map(h => found(h.id, h.name, h.binary, true, "1.0")),
                 found("git", "git", "git", false, "2.51.0"),
               ],
               fromLoginShell: true,

@@ -880,8 +880,9 @@ as a plan event first.
 ### Chord permission modes
 
 Chord permission modes for added ACP harnesses are disabled by default.
-A terminal or a host without the full catalogue says “Handled by the
-agent” and uses the harness's native modes. A host offering the catalogue
+When enabled, a terminal says “Handled by the agent”. A conversation on
+a host without the full catalogue uses the harness's native modes.
+A host offering the catalogue
 keeps the agent asking first, or in its read-only mode where appropriate.
 The composer selects how Chord answers. Local allow lists and actions the
 agent takes silently can bypass these checks in every mode.
@@ -898,11 +899,13 @@ Chord remembers an explicit choice per harness except Plan, which lasts
 for the session. A child can choose only within its parent's limit. A
 read-only role holds the session in Plan until the role releases it.
 
-An automatic answer appears on the tool row. Open the line to see the
+An automatic answer follows the tool title. Open the row to see the
 effect, project-relative paths where available, time spent and whether a
 model was called. Permission to act says nothing about whether the tool
 succeeded. Chord keeps the decision with the conversation and matches it
-to the call id when the agent replays the tool.
+to the call id when the agent replays the tool. The local permission
+record holds up to 8 MiB per conversation. Removing the conversation
+from its last project removes that record.
 
 A command awaiting approval shows the entire proposal, the reason,
 project and branch when known. The card offers the agent's one-time

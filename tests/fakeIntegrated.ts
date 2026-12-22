@@ -90,7 +90,7 @@ export interface FakeIntegratedOptions {
   /** Harnesses the core describes beside Claude Code and Codex. A session
       of one behaves by what its description says it can do, and otherwise
       speaks as Claude Code does. */
-  policies?: HarnessDescriptor["conversationPolicies"];
+  policies?: HarnessDescriptor["conversationPolicies"] | null;
   harnesses?: HarnessDescriptor[];
   holding?: boolean;
   /** The core neither numbers its events nor marks the snapshot's place
@@ -380,6 +380,7 @@ export interface FakeIntegrated {
     tool: string,
     input: unknown,
     options?: {
+      held?: string;
       session?: string | null;
       always?: string | null;
       path?: string | null;
@@ -876,9 +877,9 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     },
   ];
   /** A harness's menu of modes, as its sessions offer it when ready. */
-  if (options.policies) HARNESSES.push({
+  if (options.policies !== undefined) HARNESSES.push({
     ...HARNESSES[0], id: "opencode", name: "OpenCode", product: "OpenCode", binary: "opencode",
-    added: true, conversationPolicies: options.policies.length ? options.policies : undefined,
+    added: options.policies !== null, conversationPolicies: options.policies?.length ? options.policies : undefined,
     caps: { ...HARNESSES[0].caps, acp: true },
   });
   const preferences = new Map<string, import("../src/lib/coreTypes").Policy>();
@@ -1964,6 +1965,15 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     },
 
     ask(id, tool, input, askOptions = {}) {
+      const session = live(id);
+      const mode = session.settings.policy?.effective;
+      if (mode && askOptions.held && askOptions.call) {
+        const modeLabel = harnessOf(session.agent).conversationPolicies!.find(m => m.id === mode)!.label;
+        fake.emit(id, { type: "permissionDecision", call: askOptions.call, modeLabel,
+          decision: { mode, outcome: "refused", rule: "gate", targets: [], elapsedMs: 1 } });
+        fake.notice(id, "Handing over is held: " + askOptions.held, "warning");
+        return "";
+      }
       // A request put back after a restart goes by an id of its own.
       const request = `${askOptions.beforeRestart ? "restored:" : ""}request-${++requests}`;
       const choices: PermissionOffer[] = [{ choice: "allow", remembers: null, message: false }];

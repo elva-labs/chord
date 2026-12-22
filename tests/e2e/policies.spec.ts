@@ -10,7 +10,7 @@ const modes: HarnessDescriptor["conversationPolicies"] = [
   { id: "allowInProject", standing: 5, label: "Allow in project", description: "Allow project work including network and publishing. Ask about secrets and outside paths." },
 ];
 
-async function open(page: Page, policies = modes) {
+async function open(page: Page, policies: typeof modes | null = modes) {
   await installFakeCore(page, { open: [PROJECT], agents: ["opencode"], integrable: ["opencode"], policies, settings: { integrated: ["opencode"] } });
   await page.goto("/");
   await page.getByTestId("start-agent").click();
@@ -51,7 +51,8 @@ test("shows the host's policies and the bound on a child", async ({ page }) => {
 test("keeps the agent's modes without host policy support", async ({ page }) => {
   await open(page, []);
   const chip = page.getByTestId("mode-chip");
-  await expect(chip).toContainText("Handled by the agent");
+  await expect(chip).toContainText("Native mode");
+  await expect(page.getByText(/Handled by the agent/)).toHaveCount(0);
   await chip.click();
   await expect(page.getByTestId("mode-menu")).not.toContainText("Allow in project");
   await shot(page, "native");
@@ -69,25 +70,42 @@ test("labels terminal permissions", async ({ page }) => {
 
 test("keeps permission separate from the failed execution", async ({ page }) => {
   await open(page);
-  await expect(page.getByTestId("mode-chip")).toHaveText("Ask first");
+  await page.getByTestId("mode-chip").click();
+  await page.getByTestId("mode-option").nth(3).click();
+  await expect(page.getByTestId("mode-chip")).toHaveText("Auto");
   await page.evaluate(`(() => {
     const f = window.__integrated, id = "int-1";
     f.send(id, crypto.randomUUID(), "Fix the retry timer");
     f.startTurn(id);
+    const tests = f.startTool(id, "Bash", { command: "npm run test:unit" }, { kind: "command" });
+    f.emit(id, {type:"permissionDecision", call:tests, modeLabel:"Auto", decision:{mode:"auto", outcome:"allowed",rule:"tests",targets:[],elapsedMs:1}});
+    f.finishTool(id, tests, "Tests passed");
     const call = f.startTool(id, "Edit", { file_path: "src/retry.ts" }, { kind: "edit" });
     f.emit(id, {type:"permissionDecision", call, modeLabel:"Auto", decision:{mode:"auto", outcome:"allowed",rule:"write",targets:["src/retry.ts"],elapsedMs:2}});
     f.finishTool(id, call, "File changed on disk", { error: true });
   })()`);
-  const line = page.getByTestId("tool-permission-line");
+  const rows = page.getByTestId("step-row");
+  const row = rows.last();
+  const line = row.getByTestId("tool-permission-line");
   await page.getByTestId("work-line").last().click();
+  await expect(rows.first()).toContainText("npm run test:unit");
+  await expect(rows.first().getByTestId("tool-permission-line")).toHaveText("Auto allowed · runs project tests");
   await expect(line).toHaveText("Auto allowed · writes inside the project");
   await expect(page.getByTestId("step-status")).toBeVisible();
   await shot(page, "allowed");
-  await line.click();
+  await expect(row.getByTestId("tool-permission-line")).toBeVisible();
+  await expect(page.getByTestId("tool-permission-detail")).toHaveCount(0);
+  const title = row.getByTestId("step-title");
+  const [a, b] = await Promise.all([title.boundingBox(), line.boundingBox()]);
+  expect(b!.x).toBeGreaterThanOrEqual(a!.x + a!.width - 1);
+  expect(Math.abs(b!.y + b!.height / 2 - a!.y - a!.height / 2)).toBeLessThan(3);
+  await row.click();
   const detail = page.getByTestId("tool-permission-detail");
   await expect(detail).toContainText("Writes src/retry.ts inside the project · Rule · 2 ms · No model call");
   await expect(detail).toBeInViewport();
   await shot(page, "expanded");
+  await row.click();
+  await expect(detail).toHaveCount(0);
 });
 
 test("shows the full proposal and only the one-shot answers", async ({ page }) => {
@@ -126,14 +144,17 @@ test("shows a held push without answers", async ({ page }) => {
     const f = window.__integrated, id = "int-1";
     f.send(id, crypto.randomUUID(), "Push my changes");
     f.startTurn(id);
-    const call = f.startTool(id, "Bash", { command: "git push origin main" }, { kind: "command" });
-    f.emit(id, { type:"permissionDecision", call, modeLabel:"Ask first", decision:{mode:"askFirst", outcome:"refused",rule:"gate",targets:[],elapsedMs:1}});
-    f.notice(id, "Handing over is held: the tests must pass.", "warning");
+    const input = { command: "git push origin main" };
+    const call = f.startTool(id, "Bash", input, { kind: "command" });
+    f.ask(id, "Bash", input, { call, held: "the tests must pass." });
+    f.finishTool(id, call, "Permission denied", { error: true });
   })()`);
   await page.getByTestId("work-line").last().click();
   await expect(page.getByTestId("tool-permission-line")).toContainText("refused");
   await expect(page.getByText(/the tests must pass/)).toBeVisible();
   await expect(page.getByTestId("permission-dock")).toHaveCount(0);
+  await expect(page.getByTestId("choice-allow")).toHaveCount(0);
+  await expect(page.getByTestId("choice-deny")).toHaveCount(0);
   await shot(page, "held");
 });
 
@@ -152,4 +173,44 @@ test("remembers Allow in project for OpenCode and leaves Plan in its session", a
   await startNew(page);
   await expect(chip).toHaveText("Allow in project");
   await shot(page, "remembered");
+});
+
+test("the disabled catalogue leaves the default conversation chip hidden", async ({ page }) => {
+  await open(page, null);
+  await expect(page.getByTestId("composer-input")).toBeVisible();
+  await expect(page.getByTestId("mode-chip")).not.toBeVisible();
+  await expect(page.getByText(/Handled by the agent/)).toHaveCount(0);
+  await shot(page, "off-integrated");
+});
+
+test("the disabled catalogue leaves terminal headers unchanged", async ({ page }) => {
+  await installFakeCore(page, { open: [PROJECT], agents: ["opencode"], policies: null, settings: { integrated: [] } });
+  await page.goto("/");
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  await expect(page.getByTestId("terminal").filter({ visible: true }).first()).toBeVisible();
+  await expect(page.getByText(/Handled by the agent/)).toHaveCount(0);
+  await shot(page, "off-terminal");
+});
+
+test("Ask first names the effect and quotes the command arguments", async ({ page }) => {
+  await open(page);
+  await expect(page.getByTestId("mode-chip")).toHaveText("Ask first");
+  await page.evaluate(() => {
+    const f = (window as unknown as { __integrated: import("../fakeIntegrated").FakeIntegrated }).__integrated;
+    const id = "int-1";
+    f.send(id, crypto.randomUUID(), "Read the notes");
+    f.startTurn(id);
+    const input = { command: ["cat", "../Ada's notes", "$HOME", ""] };
+    const call = f.startTool(id, "Bash", input, { kind: "command" });
+    f.emit(id, { type: "permissionAsked", request: "read", call, tool: "Bash", parent: null, input,
+      truncated: false, description: null, path: null, readsOnly: false,
+      review: { mode: "askFirst", modeLabel: "Ask first", rule: "outside", harness: "OpenCode", project: "atlas", branch: "main",
+        reason: "Ask first sends every permission request to you." },
+      choices: [{ choice: "allow", remembers: null, message: false }, { choice: "deny", remembers: null, message: false }] });
+  });
+  await expect(page.getByTestId("policy-label")).toHaveText("Ask first · accesses paths outside the project");
+  await expect(page.getByTestId("policy-command")).toHaveText("cat '../Ada'\\''s notes' '$HOME' ''");
+  await expect(page.getByTestId("policy-reason")).toHaveText("Ask first sends every permission request to you.");
+  await shot(page, "ask-first");
 });

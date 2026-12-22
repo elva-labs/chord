@@ -2095,7 +2095,7 @@
         icon: limit ? "lock" : undefined, tone: "accent",
       });
     } else if (descriptor?.added && mode === null) {
-      const text = "Handled by the agent";
+      const text = "Native mode";
       list.push({ key: "mode", name: "Mode", value: text, text, label: text, title: text,
         shows: true, set: false, offered: false, disabled: true });
     } else if (mode !== null) {
@@ -2106,7 +2106,7 @@
         key: "mode",
         name: "Mode",
         value: readsOnly ? both : modeLabel,
-        text: descriptor?.added ? `${word} · Handled by the agent` : readsOnly ? both : word,
+        text: readsOnly ? both : descriptor?.added ? `${word} · Native mode` : word,
         brief: readsOnly ? (besideWord ?? both) : undefined,
         icon,
         tone: icon === "warn" ? "warn" : "accent",
@@ -2455,7 +2455,7 @@
       highlightSelection={!!catalogue}
       choices={modeMenu}
       foot={catalogue ? null : readsOnlyFoot}
-      note={catalogue ? policyHelp : descriptor?.added ? "Handled by the agent" : null}
+      note={catalogue ? policyHelp : descriptor?.added ? "Native mode" : null}
       onpick={selectMode}
       onclose={closeMenu}
       pointer={byPointer}

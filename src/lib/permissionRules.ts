@@ -23,7 +23,7 @@ export const effect: Record<PolicyRule, string> = {
 
 export function explanation({ rule, targets }: PermissionDecision) {
   if (rule === "gate") return "A team gate blocks publishing until it passes or is waived";
-  if (rule === "readOnly") return "Chord could not verify that this request only reads files";
+  if (rule === "readOnly") return "Plan blocks changes and commands that cannot be verified as read-only";
   if (rule === "invalid") return "Chord could not verify the input or the offered choices";
   if (rule === "nativeMode") return "The agent must stay in the required native mode";
   if (rule === "tooLong") return "The command is too long to show in full";

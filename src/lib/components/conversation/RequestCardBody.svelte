@@ -220,7 +220,9 @@
     for (const key of ["command", "CommandLine", "commandLine", "cmd"]) {
       const value = fields[key];
       if (typeof value === "string") return value;
-      if (Array.isArray(value)) return JSON.stringify(value);
+      if (Array.isArray(value) && value.every(arg => typeof arg === "string")) {
+        return value.map(arg => /^[a-zA-Z0-9_@%+=:,./-]+$/.test(arg) ? arg : "'" + arg.replaceAll("'", "'\\''") + "'").join(" ");
+      }
     }
     return null;
   }
@@ -620,7 +622,7 @@
   {@const choices = offered(asked)}
   {@const pointedOffer = asked.choices.find((offer) => offer.choice === pointed) ?? asked.choices[0]}
   {#snippet policyLine()}{#if asked.review}
-    <span class="policy-label" data-testid="policy-label">{asked.review.modeLabel} asks · {effect[asked.review.rule]}</span>
+    <span class="policy-label" data-testid="policy-label">{asked.review.modeLabel}{asked.review.mode === "askFirst" ? "" : " asks"} · {effect[asked.review.rule]}</span>
     {#if proposal !== null}Allow {asked.review.harness} to run this command?{:else}{@render permissionLine()}{/if}
   {/if}{/snippet}
   {#snippet proposed()}<span class="exact" data-testid="policy-command"><Plain text={proposal ?? ""} /></span>{/snippet}
