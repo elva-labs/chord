@@ -196,7 +196,7 @@ export function appDocument(html: string, name = "MCP app"): string {
     window.focus = () => {};
     const focus = HTMLElement.prototype.focus;
     HTMLElement.prototype.focus = function(options) {
-      if (document.hasFocus()) focus.call(this, options);
+      if (document.hasFocus()) focus.call(this, {...options, preventScroll: true});
     };
     // Native select() can take focus without calling HTMLElement.focus.
     for (const prototype of [HTMLInputElement.prototype, HTMLTextAreaElement.prototype]) {
@@ -210,6 +210,14 @@ export function appDocument(html: string, name = "MCP app"): string {
       const align = typeof options === "boolean" ? {block: options ? "start" : "end"} : options;
       scroll.call(this, {...align, container: "nearest"});
     };
+    if (Element.prototype.scrollIntoViewIfNeeded) {
+      Element.prototype.scrollIntoViewIfNeeded = function(center = true) {
+        const box = this.getBoundingClientRect();
+        const block = center && (box.top < 0 || box.bottom > innerHeight) ? "center" : "nearest";
+        const inline = center && (box.left < 0 || box.right > innerWidth) ? "center" : "nearest";
+        scroll.call(this, {block, inline, container: "nearest"});
+      };
+    }
   })();</script>`;
   const relay = `const valid = ${appMessage.toString()};
   addEventListener("securitypolicyviolation", e=>{

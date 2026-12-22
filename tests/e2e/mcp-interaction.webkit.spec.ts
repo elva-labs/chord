@@ -14,7 +14,8 @@ async function openApp(page: Page) {
   await page.getByTestId("start-agent").click();
   await startNew(page);
   const html = `<button>Choose</button><label for="name">Name</label><input id="name">
-    <select size="2"><option selected>First</option><option>Second</option></select><p style="margin-top:1000px">More choices</p>
+    <select size="2"><option selected>First</option><option>Second</option></select>
+    <p tabindex="-1" style="margin-top:1000px">More choices</p>
     <script>
       const post=data=>parent.postMessage({jsonrpc:"2.0",...data},"*");
       addEventListener("message",({data:m})=>{
@@ -88,19 +89,31 @@ test("a previously clicked app cannot redirect typing from Find", async ({ page,
   await expect(input).toHaveValue("");
 });
 
-test("an app scrolling to a control leaves the reader in place", async ({ page }) => {
-  const app = await openApp(page);
-  const thread = page.getByTestId("thread");
-  await thread.hover({ position: { x: 8, y: 30 } });
-  await page.mouse.wheel(0, -1800);
-  await expect(page.getByTestId("app-frame")).not.toBeInViewport();
-  const top = await thread.evaluate(node => node.scrollTop);
-  const more = app.getByText("More choices");
-  await more.evaluate(node => node.scrollIntoView({ block: "center" }));
-  await expect.poll(() => more.evaluate(() => window.scrollY)).toBeGreaterThan(0);
-  await expect.poll(() => thread.evaluate(node => node.scrollTop)).toBe(top);
-  await expect(page.getByTestId("app-frame")).not.toBeInViewport();
-});
+for (const method of ["scrollIntoView", "scrollIntoViewIfNeeded", "focus"] as const) {
+  test(`an app calling ${method} leaves the reader in place`, async ({ page }) => {
+    const app = await openApp(page);
+    const thread = page.getByTestId("thread");
+    await app.getByRole("textbox").click();
+    await thread.hover({ position: { x: 8, y: 30 } });
+    await page.mouse.wheel(0, -1800);
+    await expect(page.getByTestId("app-frame")).not.toBeInViewport();
+    const top = await thread.evaluate(node => node.scrollTop);
+    const more = app.getByText("More choices");
+    await more.evaluate((node, method) => {
+      if (method === "focus") node.focus({ preventScroll: false });
+      else if (method === "scrollIntoView") node.scrollIntoView({ block: "center" });
+      else (node as HTMLElement & { scrollIntoViewIfNeeded(): void }).scrollIntoViewIfNeeded();
+    }, method);
+    if (method === "focus") {
+      await expect(more).toBeFocused();
+      expect(await more.evaluate(() => window.scrollY)).toBe(0);
+    } else {
+      await expect.poll(() => more.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+    }
+    await expect.poll(() => thread.evaluate(node => node.scrollTop)).toBe(top);
+    await expect(page.getByTestId("app-frame")).not.toBeInViewport();
+  });
+}
 
 test("after a click the app cannot focus its input while the user types", async ({ page }) => {
   const app = await openApp(page);
