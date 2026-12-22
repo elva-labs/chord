@@ -19,7 +19,7 @@ it("renews the visible conversation, pauses after idle and closes on leaving", a
     expect(calls).toHaveLength(2);
     vi.advanceTimersByTime(170_000);
     flushSync();
-    expect(calls.at(-1)?.params.active).toBe(false);
+    expect(calls.at(-1)?.params).toEqual({ open: false });
     window.dispatchEvent(new Event("pointerdown"));
     flushSync();
     expect(calls.at(-1)?.params.active).toBe(true);
@@ -29,4 +29,28 @@ it("renews the visible conversation, pauses after idle and closes on leaving", a
     lock.state = prior;
   }
   expect(calls.at(-1)?.params).toEqual({ open: false });
+});
+
+it("renews immediately when native resume follows page visibility", async () => {
+  const { phone, calls } = fakePhone();
+  await phone.conversationFollow("desk", "t");
+  let resume!: () => void;
+  const remove = vi.fn();
+  phone.onForeground = async heard => { resume = heard; return remove; };
+  const prior = lock.state;
+  lock.state = "open";
+  const stop = followPresence(phone, "desk", "t", () => ({ finished: true, request: null }));
+  try {
+    flushSync();
+    expect(calls).toHaveLength(1);
+    resume();
+    flushSync();
+    expect(calls).toHaveLength(2);
+    expect(calls.at(-1)?.params).toMatchObject({ open: true, finished: true });
+  } finally {
+    stop();
+    lock.state = prior;
+  }
+  await Promise.resolve();
+  expect(remove).toHaveBeenCalledOnce();
 });

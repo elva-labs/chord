@@ -32,7 +32,7 @@ function observe(api: Phone, machine: string, token: string, shown: () => Shown 
 
   $effect(() => {
     void pulse;
-    report(visible ? shown() : null);
+    report(visible && active ? shown() : null);
   });
 
   $effect(() => {
@@ -51,8 +51,11 @@ function observe(api: Phone, machine: string, token: string, shown: () => Shown 
     const events = ["pointerdown", "keydown", "wheel", "touchmove"];
     for (const event of events) window.addEventListener(event, input, true);
     document.addEventListener("visibilitychange", visibility);
+    // Native resume can follow the page's visibility change.
+    const resumed = api.onForeground?.(() => { pulse++; });
     const timer = setInterval(() => { if (visible && active) pulse++; }, 10_000);
     return () => {
+      void resumed?.then(stop => stop());
       clearInterval(timer);
       clearTimeout(idle);
       document.removeEventListener("visibilitychange", visibility);

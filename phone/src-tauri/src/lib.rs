@@ -1110,6 +1110,9 @@ pub fn run() {
                     .state::<sessions::Sessions>()
                     .presence
                     .foreground(foreground);
+                if foreground {
+                    let _ = handle.emit("chord-foreground", ());
+                }
                 scan_foreground(camera_platform.clone(), camera_scans.clone(), foreground);
             }));
             let handle = app.handle().clone();
