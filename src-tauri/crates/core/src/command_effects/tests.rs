@@ -4389,3 +4389,27 @@ fn find_settles_expression_before_actions() {
         }
     }
 }
+
+#[test]
+fn changing_shell_matches_require_fixed_readers() {
+    let (_d, mut h) = fixture();
+    for platform in [Platform::Bsd, Platform::Gnu] {
+        h.platform = platform;
+        for nullglob in [false, true] {
+            h.globs.as_mut().unwrap().nullglob = nullglob;
+            cases(
+                &h,
+                Mode::AllowInProject,
+                Ask,
+                &[
+                    "touch file missing*",
+                    "cp file b missing*",
+                    "rm file missing*",
+                    "cat **/*.py",
+                    "uniq file missing*",
+                    "sed -i s/a/b/ missing*",
+                ],
+            );
+        }
+    }
+}
