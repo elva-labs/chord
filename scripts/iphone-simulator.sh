@@ -27,13 +27,23 @@ for key in CFBundleShortVersionString CFBundleVersion; do
   test "$(plutil -extract "$key" raw "$app/Info.plist")" = "$expected"
 done
 
-# The runner's available runtimes can differ from its installed SDKs.
-runtime=$(xcrun simctl list runtimes -j | jq -er '
-  [.runtimes[] | select(.isAvailable and (.identifier | contains(".iOS-27-")))]
+# The runner's available runtimes can differ from its installed SDKs, and some
+# support a single other model.
+model=com.apple.CoreSimulator.SimDeviceType.iPhone-17
+runtime=$(xcrun simctl list runtimes -j | jq -er --arg model "$model" '
+  [.runtimes[] | select(.isAvailable and (.identifier | contains(".iOS-27-"))
+    and any(.supportedDeviceTypes[]; .identifier == $model))]
   | max_by(.version | split(".") | map(tonumber)) | .identifier')
 screen=
 answering=
-device=$(xcrun simctl create "Chord $$" com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")
+device=$(xcrun simctl create "Chord $$" "$model" "$runtime")
+stop_answering() {
+  if [ -n "$answering" ]; then
+    kill "$answering" || true
+    wait "$answering" || true
+    answering=
+  fi
+}
 cleanup() {
   stop_answering
   xcrun simctl shutdown "$device" || true
@@ -66,13 +76,6 @@ answer() {
   answering=$!
   check_screen "${@:2}"
   stop_answering
-}
-stop_answering() {
-  if [ -n "$answering" ]; then
-    kill "$answering" || true
-    wait "$answering" || true
-    answering=
-  fi
 }
 leave() {
   xcrun simctl launch "$device" com.apple.Preferences

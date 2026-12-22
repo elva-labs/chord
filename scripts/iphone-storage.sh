@@ -62,10 +62,12 @@ ASN1
 PLIST
 done
 
-runtime=$(xcrun simctl list runtimes -j | jq -er '
-  [.runtimes[] | select(.isAvailable and (.identifier | contains(".iOS-27-")))]
+model=com.apple.CoreSimulator.SimDeviceType.iPhone-17
+runtime=$(xcrun simctl list runtimes -j | jq -er --arg model "$model" '
+  [.runtimes[] | select(.isAvailable and (.identifier | contains(".iOS-27-"))
+    and any(.supportedDeviceTypes[]; .identifier == $model))]
   | max_by(.version | split(".") | map(tonumber)) | .identifier')
-device=$(xcrun simctl create "Chord storage $$" com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")
+device=$(xcrun simctl create "Chord storage $$" "$model" "$runtime")
 xcrun simctl bootstatus "$device" -b
 for crate in link phone; do
   bundle="com.elvalabs.chord.storage.$crate"
