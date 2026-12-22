@@ -1,0 +1,116 @@
+Allow Allow	cargo test 2>&1 | tail -20
+Allow Allow	cargo test
+Allow Allow	cargo test -p chord-core
+Allow Allow	cargo test -p chord-core command_effects 2>&1 | tail -30
+Allow Allow	cargo test -p chord-core --lib -- command_effects
+Allow Allow	cargo check
+Allow Allow	cargo check 2>&1 | grep -E "^error" | head
+Allow Allow	cargo clippy --workspace --all-targets -- -D warnings
+Allow Allow	cargo clippy --workspace --all-targets -- -D warnings 2>&1 | tail -20
+Allow Allow	cargo fmt --all --check
+Allow Allow	cargo fmt --all
+Allow Allow	cargo build 2>&1 | tail -5
+Allow Allow	cd src-tauri && cargo check
+Allow Allow	cd src-tauri && cargo check 2>&1 | tail -20
+Allow Allow	cd src-tauri && cargo test -p chord-core 2>&1 | grep -E "test result|FAILED"
+Ask Ask	npm test
+Ask Ask	npm test | grep FAIL
+Allow Allow	npm run check
+Allow Allow	npm run check 2>&1 | tail -20
+Allow Allow	npm run test:unit
+Allow Allow	npm run test:unit -- tests/unit/tabs.test.ts
+Allow Allow	npm run test:unit 2>&1 | tail -30
+Ask Ask	npm run test:e2e
+Allow Allow	npm run build
+Allow Allow	npx vitest run tests/unit/tabs.test.ts
+Allow Allow	npx svelte-check
+Ask Ask	npm install
+Allow Allow	git status
+Allow Allow	git status --short
+Allow Allow	git status --short | head
+Allow Allow	git diff
+Allow Allow	git diff | head
+Allow Allow	git diff --stat
+Allow Allow	git diff --stat | tail -1
+Allow Allow	git diff src/app.html
+Allow Allow	git diff --cached
+Allow Allow	git diff main...HEAD --stat
+Allow Allow	git diff HEAD~1
+Allow Allow	git log --oneline | head -5
+Allow Allow	git log --oneline -5
+Allow Allow	git log --oneline origin/main..HEAD
+Allow Allow	git log -3 --stat
+Allow Allow	git log -p -1
+Allow Allow	git show HEAD
+Allow Allow	git show --stat HEAD
+Allow Allow	git show HEAD --stat | head -20
+Allow Allow	git blame src/app.html | head
+Allow Allow	git branch --show-current
+Allow Allow	git branch -a | grep feature
+Allow Allow	git rev-parse --abbrev-ref HEAD
+Ask Ask	git fetch origin
+Ask Allow	git fetch
+Allow Allow	git checkout -b feature
+Allow Allow	git switch -c feature
+Allow Allow	git add -A
+Allow Allow	git add README.md && git commit -m "docs: x"
+Allow Allow	git add -A && git commit -m "feat: x"
+Allow Allow	git commit -am "fix: x"
+Ask Allow	git push origin main
+Ask Allow	git push -u origin main
+Ask Allow	git push
+Allow Allow	git stash
+Ask Allow	gh pr create --fill
+Ask Allow	gh pr view 12
+Ask Allow	gh pr checks 12
+Ask Allow	gh pr list
+Ask Ask	gh pr create --title x --body-file /tmp/body.md
+Allow Allow	rg foo
+Allow Allow	rg foo | wc -l
+Allow Allow	rg -n "fn analyze" src-tauri/crates/core/src
+Allow Allow	rg -n "fn analyze" src-tauri | head -20
+Ask Ask	rg -l foo src | xargs wc -l
+Allow Allow	rg --files | head -50
+Allow Allow	grep -rn "TODO" src | head -20
+Ask Ask	grep -rn "TODO" src --include=*.ts
+Allow Allow	grep -n "fn " src-tauri/crates/core/src/lib.rs | head
+Allow Allow	find . -name "*.rs" | head
+Allow Allow	find src -name "*.svelte" | wc -l
+Ask Ask	find . -name "*.rs" -not -path "./target/*" | xargs wc -l | tail -1
+Allow Allow	ls
+Allow Allow	ls -la
+Allow Allow	ls src | head
+Allow Allow	ls -la src-tauri/crates/core/src | grep run
+Allow Allow	cat package.json
+Allow Allow	cat package.json | jq .scripts
+Allow Allow	cat package.json | head -40
+Allow Allow	cat src-tauri/Cargo.toml | grep version
+Allow Allow	cat src-tauri/crates/core/src/secrets.rs
+Allow Allow	cat src/lib/secrets.svelte.ts
+Allow Allow	sed -n '1,80p' src-tauri/crates/core/src/lib.rs
+Allow Allow	sed -n '/fn main/,/^}/p' src-tauri/src/main.rs
+Allow Allow	sed -n 1,80p README.md | head -20
+Allow Allow	head -50 README.md
+Allow Allow	tail -20 README.md
+Allow Allow	wc -l src-tauri/crates/core/src/*.rs
+Allow Allow	wc -l src-tauri/crates/core/src/*.rs | sort -n | tail -5
+Allow Allow	ls src | sort | uniq
+Allow Allow	cat README.md | cut -c1-80
+Ask Ask	awk '{print $1}' README.md | head
+Allow Allow	sed -i '' 's/foo/bar/' README.md
+Allow Allow	echo x > notes.txt && cat notes.txt
+Allow Allow	mkdir -p src/lib/foo && touch src/lib/foo/a.ts
+Allow Allow	rm notes.txt
+Allow Allow	mv README.md README2.md
+Allow Allow	cp README.md README2.md
+Allow Allow	pwd && ls
+Allow Allow	which cargo node
+Ask Ask	node --version
+Ask Ask	rustc --version
+Allow Allow	cat src-tauri/Cargo.toml src-tauri/crates/core/Cargo.toml
+Allow Allow	diff README.md AGENTS.md
+Allow Allow	echo done
+Allow Allow	test -f README.md && echo yes
+Allow Allow	RUST_BACKTRACE=1 cargo test 2>&1 | tail -20
+Allow Allow	cargo test --no-run 2>&1 | tail -3
+Allow Allow	tail -n 50 README.md | grep -i chord

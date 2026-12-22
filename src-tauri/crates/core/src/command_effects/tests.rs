@@ -10,7 +10,7 @@ fn fixture() -> (Scratch, Host) {
     let cwd = root.join("project");
     fs::create_dir(&cwd).unwrap();
     fs::create_dir(cwd.join("pkg")).unwrap();
-    let identities="shopt setopt unsetopt sort uniq cut diff test [ date touch ls grep rg ag head cat printf echo cp rm mv mkdir sed find env sh bash git cd cargo make npm pnpm yarn bun curl wget invoke-webrequest iwr irm invoke-restmethod get-content set-content remove-item move-item copy-item type del dir cmd pwsh gh sudo".split_whitespace().map(|n|(n.into(),"fixture-v1".into())).collect();
+    let identities="shopt setopt unsetopt sort uniq cut diff test [ wc date touch ls grep rg ag head cat printf echo cp rm mv mkdir sed find env sh bash git cd cargo make npm pnpm yarn bun curl wget invoke-webrequest iwr irm invoke-restmethod get-content set-content remove-item move-item copy-item type del dir cmd pwsh gh sudo".split_whitespace().map(|n|(n.into(),"fixture-v1".into())).collect();
     (
         dir,
         Host {
@@ -3987,4 +3987,64 @@ fn local_build_sequences() {
             "cargo build && cargo test --manifest-path ../Cargo.toml",
         ],
     );
+}
+
+#[test]
+fn everyday_command_costs() {
+    let (_d, mut h) = fixture();
+    h.platform = Platform::Bsd;
+    h.globs = None;
+    for name in ["pwd", "which", "jq", "tail", "npx"] {
+        h.identities.insert(name.into(), "fixture".into());
+    }
+    let src = "src-tauri/crates/core/src";
+    for dir in [src, "src/lib", "node_modules/.bin", "tests/unit"] {
+        fs::create_dir_all(h.cwd.join(dir)).unwrap();
+    }
+    for file in [
+        "README.md",
+        "AGENTS.md",
+        "src/app.html",
+        "src/lib/secrets.svelte.ts",
+        "src-tauri/crates/core/src/secrets.rs",
+        "src-tauri/crates/core/src/lib.rs",
+        "tests/unit/tabs.test.ts",
+    ] {
+        fs::write(h.cwd.join(file), "x").unwrap();
+    }
+    fs::write(h.cwd.join("package.json"),r#"{"scripts":{"check":"svelte-kit sync && svelte-check --tsconfig ./tsconfig.json","test:unit":"vitest run","build":"vite build","test:e2e":"playwright test"}}"#).unwrap();
+    for tool in ["vitest", "svelte-kit", "svelte-check", "vite"] {
+        let path = h.cwd.join("node_modules/.bin").join(tool);
+        fs::write(&path, "fixture").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let repo = git2::Repository::init(&h.cwd).unwrap();
+    repo.remote("origin", "https://example.org/p.git").unwrap();
+    main_branch(&repo);
+    let rows = include_str!("everyday.txt").lines().collect::<Vec<_>>();
+    assert_eq!(rows.len(), 116);
+    let mut drift = vec![];
+    for row in rows {
+        let (expected, line) = row.split_once('\t').unwrap();
+        let a = analyze(&h, Input::Text(Posix, line));
+        let verdict = |mode| a.decide(mode, false, false, None).verdict;
+        let actual = format!(
+            "{:?} {:?}",
+            verdict(Mode::Auto),
+            verdict(Mode::AllowInProject)
+        );
+        let expected = if cfg!(not(unix)) && line.starts_with("npx ") {
+            "Ask Ask"
+        } else {
+            expected
+        };
+        if expected != actual {
+            drift.push((line, actual, a.ambiguous, a.unresolved));
+        }
+    }
+    assert!(drift.is_empty(), "{drift:#?}");
 }
