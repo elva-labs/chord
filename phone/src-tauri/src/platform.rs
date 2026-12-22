@@ -8,9 +8,11 @@
 //! camera that scans a pairing code. On Android each is the platform's own:
 //! the Keystore, the system's certificate verifier, the keyguard, the
 //! biometric prompt, the window's secure flag, the connectivity manager,
-//! the device name in the settings and the barcode scanner. The app reaches
-//! all of them through [`Platform`], so its logic runs in the tests against
-//! [`StandIn`].
+//! the device name in the settings and the barcode scanner. On an iPhone
+//! they are the keychain, the system's trust evaluation, protected data and
+//! the scene's life, the prompt for Face ID or the passcode, a cover over
+//! the page and the network path monitor. The app reaches all of them
+//! through [`Platform`], so its logic runs in the tests against [`StandIn`].
 //!
 //! Keys pass through here only on their way into or out of the keystore,
 //! and a scanned code only on its way to the pairing, each held in
@@ -154,7 +156,8 @@ pub trait Platform: Send + Sync {
         }
     }
     /// Hides the app's screen from the recent apps and from screenshots,
-    /// or shows it again.
+    /// or shows it again. An iPhone hides it from the app switcher at all
+    /// times and from screenshots never.
     fn shield(&self, on: bool);
     /// Opens the system's settings where a screen lock is set.
     fn open_lock_settings(&self) -> Result<(), PlatformError>;

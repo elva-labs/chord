@@ -5,7 +5,8 @@
 //! with no screen lock keeps it closed until one is set, and so does
 //! removing the screen lock later. Otherwise it is locked until the person
 //! at the phone passes the prompt once, with their fingerprint, face or the
-//! phone's code, and then open until the phone locks. While it is anything
+//! phone's code, and then open until the phone locks, which on an iPhone
+//! includes the app leaving the screen. While it is anything
 //! but open, the app's screen is shielded from the recent apps, and every
 //! command that answers the page with data is refused. A platform that
 //! cannot report its changes keeps it closed, and each command that answers

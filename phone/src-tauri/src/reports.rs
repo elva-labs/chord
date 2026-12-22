@@ -1,10 +1,14 @@
-//! What Android's own code reports, read into the platform's terms. The
-//! Android platform reads its Kotlin plugin and the biometric plugin with
-//! these; they are kept apart from it so the tests run on any machine.
+//! What the phone's own code reports, read into the platform's terms. The
+//! Android platform reads its Kotlin plugin with these, the iPhone's its
+//! Swift plugin, and both the biometric plugin; they are kept apart from
+//! them so the tests run on any machine.
 
 use serde::Deserialize;
 
 use crate::platform::{Change, Lock, Network, Prompted, Wrapped};
+
+#[cfg(any(test, target_os = "ios"))]
+pub(crate) mod iphone;
 
 /// What the Kotlin plugin says of the phone.
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -18,7 +22,7 @@ pub(crate) struct Told {
     pub identity: u64,
 }
 
-/// What the Kotlin plugin reports as it happens.
+/// What the app's own plugin reports as it happens.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum Reported {
