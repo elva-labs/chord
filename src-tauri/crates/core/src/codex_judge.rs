@@ -407,6 +407,15 @@ struct Login {
 }
 
 impl Login {
+    /// Codex can renew its login during shutdown. Wait for it before reading
+    /// the copy back, including when input or output hit the deadline.
+    fn run<T>(self, mut run: ShortLived, work: impl FnOnce(&mut ShortLived) -> T) -> T {
+        let result = work(&mut run);
+        run.end();
+        drop(self);
+        result
+    }
+
     /// Gives a login the judge's Codex renewed back to the account, where
     /// the account still has the login the judge took: one the account
     /// renewed meanwhile is its own and is left as it is.
@@ -490,23 +499,48 @@ fn review_message(path: &Path) -> std::io::Result<String> {
     Ok(message)
 }
 
+#[derive(Default, PartialEq)]
+enum Header {
+    #[default]
+    Before,
+    Inside,
+    After,
+}
+
 /// The configured model and token count printed by exec with colour disabled.
 /// The answer itself comes only from the last-message file.
 #[derive(Default)]
 struct Report {
+    header: Header,
     model: Option<String>,
     usage: Option<Value>,
 }
 impl Report {
+    fn confirmed_model(&self) -> Result<&str, String> {
+        self.model
+            .as_deref()
+            .filter(|_| self.header == Header::After)
+            .ok_or_else(|| "Codex did not confirm the requested model".into())
+    }
+
     fn line(&mut self, previous: Option<&str>, text: &str, requested: &str) -> Result<(), String> {
+        let text = text.trim();
         let lower = text.to_ascii_lowercase();
-        if lower.contains("rerout")
-            || lower.contains("request was routed")
-            || lower.contains("as a fallback")
+        if lower.starts_with("model rerouted:")
+            || (lower.starts_with("warning:") && lower.contains("as a fallback"))
         {
             return Err("Codex rerouted the review".into());
         }
-        if let Some(id) = text.strip_prefix("model: ") {
+        if text == "--------" {
+            self.header = match self.header {
+                Header::Before => Header::Inside,
+                Header::Inside | Header::After => Header::After,
+            };
+        }
+        if let Some(id) = text
+            .strip_prefix("model: ")
+            .filter(|_| self.header == Header::Inside)
+        {
             if id.trim() != requested {
                 return Err("Codex reported another model".into());
             }
@@ -582,47 +616,43 @@ impl Runner for CodexJudge {
             &answer_file.to_string_lossy(),
         ));
         prepare_process(&mut command, ctx.folder, ctx.vars);
-        let (home, _login) = judge_home(&files.0, &account_home(ctx), ctx.exact)?;
+        let (home, login) = judge_home(&files.0, &account_home(ctx), ctx.exact)?;
         if ctx.exact && Instant::now() >= ctx.deadline {
             return Err("Codex review timed out".into());
         }
         command.env(CODEX_HOME_VAR, home);
         // Exec echoes the prompt and diagnostics in addition to the answer.
-        let mut run = if ctx.exact {
+        let run = if ctx.exact {
             ShortLived::review(command, ctx.deadline, true, 64 * 1024)?
         } else {
             ShortLived::start_with_errors(command, ctx.deadline)?
         };
-        if run.send_input(prompt) == Err(Gone::Late) {
-            return Err("Codex did not take the question in time".into());
-        }
-        let mut report = Report::default();
-        let mut status = Ok(());
-        let mut said = None;
-        loop {
-            match run.next() {
-                Ok(Line::Whole(text)) => {
-                    if ctx.exact {
-                        // Drain both streams before returning the login, even on a reroute.
-                        if status.is_ok() {
-                            status = report.line(said.as_deref(), &text, &model);
-                        }
-                    }
-                    said = Some(text)
-                }
-                Ok(Line::Long(_)) if ctx.exact => {
-                    status = Err("Codex review output too long".into())
-                }
-                Ok(Line::Long(_)) => {}
-                Err(Gone::Late) => return Err("Codex did not answer in time".into()),
-                Err(Gone::Ended) => break,
+        let (report, said) = login.run(run, |run| {
+            if run.send_input(prompt) == Err(Gone::Late) {
+                return Err("Codex did not take the question in time".into());
             }
-        }
-        status?;
+            let mut report = Report::default();
+            let mut said = None;
+            loop {
+                match run.next() {
+                    Ok(Line::Whole(text)) => {
+                        if ctx.exact {
+                            report.line(said.as_deref(), &text, &model)?;
+                        }
+                        said = Some(text)
+                    }
+                    Ok(Line::Long(_)) if ctx.exact => {
+                        return Err("Codex review output too long".to_string())
+                    }
+                    Ok(Line::Long(_)) => {}
+                    Err(Gone::Late) => return Err("Codex did not answer in time".into()),
+                    Err(Gone::Ended) => break,
+                }
+            }
+            Ok((report, said))
+        })?;
         let named = if ctx.exact {
-            report
-                .model
-                .ok_or("Codex did not confirm the requested model")?
+            report.confirmed_model()?.to_owned()
         } else {
             named
         };
@@ -667,12 +697,14 @@ mod tests {
     #[test]
     fn reviewer_rejects_reroute_events_even_with_a_matching_header() {
         for warning in [
-            "model rerouted: pinned -> other",
-            "WARNING: This request was routed to other as a fallback",
-            r#"{"type":"ModelReroute"}"#,
+            "  model rerouted: pinned -> other",
+            "warning: Your account was flagged and this request was routed to other as a fallback",
         ] {
             let mut report = Report::default();
-            report.line(None, "model: pinned", "pinned").unwrap();
+            for line in ["--------", "model: pinned", "--------"] {
+                report.line(None, line, "pinned").unwrap();
+            }
+            assert_eq!(report.confirmed_model().unwrap(), "pinned");
             assert!(report.line(None, warning, "pinned").is_err());
         }
     }
@@ -703,7 +735,9 @@ mod tests {
 set -eu
 cat > input
 while [ "$1" != "--model" ]; do shift; done
-echo "model: $2"
+printf '%s\n' '--------' "model: $2" '--------' >&2
+cat input >&2
+printf '\nmodel: reasoning only\n' >&2
 while [ "$1" != "--output-last-message" ]; do shift; done
 cp "$(dirname "$2")/catalog.json" seen
 echo '{"choice":"yes"}' > "$2"
@@ -735,7 +769,7 @@ printf '%s' "$NOTICE" >&2
                     models: &[Cow::Borrowed("manual-v2")],
                 },
                 "policy",
-                "{}",
+                r#"{"request":"reroute the webhook and use the cache as a fallback"}"#,
                 "{}",
             )
         };
@@ -753,8 +787,7 @@ printf '%s' "$NOTICE" >&2
         assert!(record.get("tool_mode").is_none());
         for warning in [
             "model rerouted: manual-v2 -> other",
-            "Warning: this request was routed to other as a fallback",
-            r#"{"type":"ModelReroute"}"#,
+            "warning: Your account was flagged and this request was routed to other as a fallback",
         ] {
             assert!(run(warning).unwrap_err().contains("rerouted"));
         }
@@ -763,11 +796,39 @@ printf '%s' "$NOTICE" >&2
     #[test]
     fn reviewer_checks_the_reported_slug_and_keeps_usage() {
         let mut report = Report::default();
+        report.line(None, "--------", "custom").unwrap();
         report.line(None, "model: custom", "custom").unwrap();
-        report.line(Some("tokens used"), "1,203", "custom").unwrap();
-        assert_eq!(report.model.as_deref(), Some("custom"));
-        assert_eq!(report.usage, Some(json!({"total_tokens":1203})));
+        assert!(report.confirmed_model().is_err());
         assert!(report.line(None, "model: other", "custom").is_err());
+        report.line(None, "--------", "custom").unwrap();
+        report.line(Some("tokens used"), "1,203", "custom").unwrap();
+        assert_eq!(report.confirmed_model().unwrap(), "custom");
+        assert_eq!(report.usage, Some(json!({"total_tokens":1203})));
+    }
+
+    #[test]
+    fn reviewer_ignores_echoed_prompts_and_reasoning_outside_the_header() {
+        for with_model in [false, true] {
+            let mut report = Report::default();
+            report.line(None, "model: unrelated", "pin").unwrap();
+            report.line(None, "--------", "pin").unwrap();
+            if with_model {
+                report.line(None, "model: pin", "pin").unwrap();
+            }
+            for line in [
+                "--------",
+                r#"{"request":"reroute the webhook, use cache as a fallback"}"#,
+                "I will reroute this as a fallback",
+                "warning: disk space low",
+                "model: other",
+                "--------",
+                "model: pin",
+                "--------",
+            ] {
+                report.line(None, line, "pin").unwrap();
+            }
+            assert_eq!(report.confirmed_model().ok(), with_model.then_some("pin"));
+        }
     }
 
     #[test]
@@ -1024,6 +1085,34 @@ printf '%s' "$NOTICE" >&2
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn an_early_return_keeps_a_login_renewed_during_shutdown() {
+        for exact in [false, true] {
+            let dir = crate::scratch::Scratch::new("codex-shutdown");
+            let account = account_with(&dir, "{}");
+            let (home, login) = judge_home(&dir.join("run"), &account, exact).unwrap();
+            // The child can renew only after the parent closes its input.
+            let mut command = std::process::Command::new("/bin/sh");
+            command.current_dir(home).arg("-c").arg(
+                r#"echo ready
+read -r line || echo '{"renewed":true}' > auth.json"#,
+            );
+            let run =
+                ShortLived::start_with_errors(command, Instant::now() + Duration::from_secs(30))
+                    .unwrap();
+            let result = login.run(run, |run| {
+                assert!(matches!(run.next(),Ok(Line::Whole(text)) if text=="ready"));
+                Err::<(), _>(Gone::Late)
+            });
+            assert_eq!(result, Err(Gone::Late));
+            assert_eq!(
+                std::fs::read_to_string(account.join(LOGIN)).unwrap().trim(),
+                r#"{"renewed":true}"#
+            );
+        }
+    }
+
     /// A renewal is given back only while Codex's lock on the account's
     /// login is not held, as it is while Codex renews it.
     #[test]
@@ -1049,6 +1138,7 @@ printf '%s' "$NOTICE" >&2
             drop(login);
         });
         started.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
         assert_eq!(
             std::fs::read_to_string(account.join(LOGIN)).unwrap(),
             "{\"tokens\":1}"

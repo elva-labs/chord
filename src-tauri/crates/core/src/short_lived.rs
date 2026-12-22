@@ -243,7 +243,7 @@ fn ended(child: &mut Child) -> bool {
 /// Hands each line of the output on, past a line too long to hold, which
 /// is named by the request its start says it answers.
 fn read_lines(
-    stdout: impl Read,
+    mut stdout: impl Read,
     lines: &Sender<Line>,
     answered: fn(&[u8]) -> Option<i64>,
     limit: Option<usize>,
@@ -251,12 +251,15 @@ fn read_lines(
     if let Some(limit) = limit {
         let mut output = String::new();
         if stdout
+            .by_ref()
             .take(limit as u64 + 1)
             .read_to_string(&mut output)
             .is_err()
             || output.len() > limit
         {
             let _ = lines.send(Line::Long(None));
+            // Keep the pipe flowing while the child finishes writing.
+            let _ = std::io::copy(&mut stdout, &mut std::io::sink());
             return;
         }
         for line in output
@@ -309,5 +312,19 @@ fn read_lines(
             line.clear();
             long = false;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn oversized_review_streams_are_drained_and_rejected() {
+        let mut input = std::io::Cursor::new(vec![b'x'; 128 * 1024]);
+        let (send, recv) = mpsc::channel();
+        read_lines(&mut input, &send, |_| None, Some(1024));
+        assert_eq!(input.position(), 128 * 1024);
+        assert!(matches!(recv.try_recv(), Ok(Line::Long(None))));
+        assert!(recv.try_recv().is_err());
     }
 }
