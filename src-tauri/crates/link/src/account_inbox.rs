@@ -33,12 +33,33 @@ const WINDOW: u64 = 900;
 pub struct Delivery {
     /// A previously verified envelope can identify the channel offline.
     pub cached_kind: Option<NotificationKind>,
+    conversation: Option<(Id, String)>,
     pub details: Option<serde_json::Value>,
     destination: Option<serde_json::Value>,
     pub show: Option<(Id, u64)>,
     pub cancel: Vec<Id>,
     pub clear: bool,
     pub retry: bool,
+}
+
+impl Delivery {
+    /// Match only the destination inside a verified envelope. A forwarded
+    /// request belongs to the conversation where it can be answered.
+    pub fn suppress_visible(&mut self, visible: impl FnOnce(&str, &str) -> bool) {
+        if let Some((host, token)) = &self.conversation {
+            if visible(&host.to_string(), token) {
+                self.show = None;
+                self.details = None;
+            }
+        }
+    }
+
+    fn destination_of(&mut self, body: &NotificationContent) {
+        self.conversation = Some((
+            body.host,
+            body.conversation.as_ref().unwrap_or(&body.session).clone(),
+        ));
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -327,6 +348,7 @@ impl Cache {
                 if let Some(b) = body.filter(|b| {
                     b.version == NOTIFICATION_CONTENT_VERSION && b.kind != NotificationKind::Unknown
                 }) {
+                    out.destination_of(&b);
                     let name = devices.devices.iter().find(|d| d.id == host).and_then(|d| {
                         open_label(held.epoch_keys()?, &self.account, &host, d.label.as_slice())
                             .ok()
@@ -548,6 +570,7 @@ pub fn receive(client: &Client, wake: Option<Id>) -> Delivery {
                                 })
                             {
                                 expires = expires.min(body.expires);
+                                out.destination_of(&body);
                                 out.cached_kind = Some(body.kind);
                             }
                         }

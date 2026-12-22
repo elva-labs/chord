@@ -332,7 +332,13 @@ fn a_forwarded_request_opens_the_answering_conversation_only_while_synced() {
         seal_notification(keys, &id(1), &e.id, &body).unwrap(),
     ));
     b.desk.server.state().events.insert(e.id, e);
-    assert!(receive(&b.client, Some(id(21))).show.is_some());
+    let mut delivery = receive(&b.client, Some(id(21)));
+    delivery.suppress_visible(|host, token| host == id(3).to_string() && token == "parent");
+    delivery.suppress_visible(|_, token| token == "private session");
+    assert!(delivery.show.is_some());
+    delivery.suppress_visible(|host, token| host == id(2).to_string() && token == "parent");
+    assert!(delivery.show.is_none() && delivery.details.is_none());
+    assert!(receive(&b.client, Some(id(21))).show.is_none());
     assert_eq!(destination(&b.client, id(21))["token"], "parent");
     b.put_project(2, 2, "github.com/a/private", false);
     assert_eq!(destination(&b.client, id(21)), "expired");
@@ -485,9 +491,11 @@ fn offline_wake_uses_the_verified_channel_without_showing_cached_text() {
     let e = event(&b, 9);
     assert!(receive(&b.client, None).show.is_none());
     b.desk.server.state().offline = true;
-    let delivery = receive(&cold(&b), Some(e.id));
+    let mut delivery = receive(&cold(&b), Some(e.id));
     assert!(delivery.show.is_some());
     assert!(delivery.details.is_none());
+    delivery.suppress_visible(|_, token| token == "private session");
+    assert!(delivery.show.is_none());
     assert!(matches!(
         delivery.cached_kind,
         Some(NotificationKind::Question)
