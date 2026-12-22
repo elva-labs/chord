@@ -306,9 +306,10 @@ builds always require signing.
   `com.elvalabs.chord`. Without it, Android previews omit messaging.
   `ANDROID_GOOGLE_SERVICES_JSON_DEV` is the development project’s file for
   `com.elvalabs.chord.dev`. Select the Firebase option when running CI
-  manually to download the debug-signed arm64 APK from the
+  manually, and give it the https address of the account service's
+  development stage, to download the debug-signed arm64 APK from the
   `phone-firebase-dev` artifact. That option requires the development
-  secret. Each build removes its configuration file on exit. The APK
+  secret and the address, which the APK talks to. Each build removes its configuration file on exit. The APK
   contains the client configuration. Never use a service account key.
 - **Windows**: a code-signing certificate through the Tauri bundle
   configuration or Azure Trusted Signing. Not wired yet.
