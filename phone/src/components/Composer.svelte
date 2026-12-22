@@ -47,7 +47,7 @@
   const commands = $derived((conversation.ready?.commands ?? []).filter((command) => `${command.name} ${command.description ?? ""}`.toLowerCase().includes(search.toLowerCase())));
   const images = $derived(attachments.images);
   const reading = $derived(attachments.reading);
-  const attachError = $derived(attachments.failed);
+  const attachError = $derived(attachments.needsChoice);
 
   const models = $derived(modelChoices(conversation));
   const efforts = $derived(effortChoices(conversation));

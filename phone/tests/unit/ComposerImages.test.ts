@@ -162,6 +162,31 @@ test.each([0, 1000])("cancelling the picker releases Send without leaving an err
   } finally { log.mockRestore(); vi.useRealTimers(); }
 });
 
+test("a tap after a silent return offers a retry and only that retry can attach", async () => {
+  vi.useFakeTimers();
+  const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    open();
+    await fireEvent.click(screen.getByTestId("attach"));
+    const first = screen.getByTestId("attach-input");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(screen.queryByRole("alert")).toBeNull();
+    await fireEvent.pointerDown(screen.getByTestId("composer-field"));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(screen.getByRole("alert")).toBeVisible();
+    await fireEvent.click(screen.getByTestId("attach"));
+    await fireEvent.change(first, { target: { files: [new File(["late"], "late.png")] } });
+    expect(readyImage).not.toHaveBeenCalled();
+    await fireEvent(screen.getByTestId("attach-input"), new Event("cancel"));
+    expect(screen.getByTestId("send")).toBeDisabled();
+    vi.mocked(readyImage).mockResolvedValueOnce(image);
+    await pick();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByAltText("Attached image 1")).toBeVisible();
+    expect(screen.getByTestId("send")).toBeEnabled();
+  } finally { log.mockRestore(); vi.useRealTimers(); }
+});
+
 test("clearing the account while choosing discards the result before reading", async () => {
   const attachments = new Attachments();
   attachments.openPicker();

@@ -7,15 +7,26 @@ export class Attachments {
   images = $state<IntegratedImage[]>([]);
   reading = $state(0);
   failed = $state(false);
+  #timedOut = $state(false);
   #generation = 0;
   #closePicker = $state<(() => void) | null>(null);
 
   get awaitingPicker() { return this.#closePicker !== null; }
+  get needsChoice() { return this.failed || this.#timedOut; }
+
+  /** The sealed draft only records that an image will need picking again. */
+  get needsReattachment() {
+    return this.images.length > 0 || this.reading > 0 || this.awaitingPicker || this.needsChoice;
+  }
 
   /** Each chooser owns its input until Android answers or the writer
       abandons it. Neither navigation nor a lock changes its destination. */
   openPicker() {
-    this.#closePicker?.();
+    if (this.#closePicker) {
+      // Cancelling a retry still leaves the first pick unresolved.
+      this.#closePicker();
+      this.failed = true;
+    }
     const input = document.createElement("input");
     input.type = "file";
     input.accept = "image/*";
@@ -26,13 +37,16 @@ export class Attachments {
 
     const listeners = new AbortController();
     const { signal } = listeners;
-    const previousFailure = this.failed;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const watch = (event?: Event) => {
-      clearTimeout(timer);
-      if (event?.type === "blur" || document.visibilityState === "hidden" || this.failed) return;
+    const watch = (event: Event) => {
+      if (event.type === "blur" || document.visibilityState === "hidden") {
+        clearTimeout(timer);
+        timer = undefined;
+        return;
+      }
+      if (timer !== undefined || this.needsChoice) return;
       timer = setTimeout(() => {
-        this.failed = true;
+        this.#timedOut = true;
         console.warn("chord-phone: picker-no-result-on-return");
       }, 1000);
     };
@@ -41,12 +55,10 @@ export class Attachments {
       listeners.abort();
       input.remove();
       this.#closePicker = null;
+      this.#timedOut = false;
     };
     this.#closePicker = close;
-    input.addEventListener("cancel", () => {
-      close();
-      this.failed = previousFailure;
-    }, { signal });
+    input.addEventListener("cancel", close, { signal });
     input.addEventListener("change", () => {
       const files = [...(input.files ?? [])];
       close();
@@ -57,8 +69,10 @@ export class Attachments {
     window.addEventListener("focus", watch, { signal });
     window.addEventListener("blur", watch, { signal });
     document.addEventListener("visibilitychange", watch, { signal });
-    // A chooser that never opens may leave the page visible throughout.
-    watch();
+    // A tap or keystroke also confirms a return on WebViews that keep
+    // the page visible and focused throughout the pick.
+    window.addEventListener("pointerdown", watch, { signal, once: true });
+    window.addEventListener("keydown", watch, { signal, once: true });
     input.click();
   }
 
