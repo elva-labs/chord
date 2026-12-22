@@ -66,6 +66,35 @@ for (const source of ["desktop", "usage logs"]) {
   });
 }
 
+test("a relay project combines starts and keeps an explicitly detached conversation visible", async ({ page }) => {
+  const host = "chord://lab";
+  const project = host + PROJECT;
+  const ids = ["by hand", "fresh", "from another desktop", "local child"];
+  await installFakeCore(page, {
+    open: [project],
+    transcripts: ids.map(id => ({ id, title: id, modified: Math.floor(Date.now() / 1000), size: 100 })),
+  });
+  await page.addInitScript(({ project, file, ids }) => {
+    localStorage.setItem(file, JSON.stringify({
+      mine: { [project]: ids },
+      tokens: { "by hand": { project, token: "kid" }, fresh: { project, token: "kid" } },
+      desktop: {
+        rows: { open: [] }, waiting: {}, starters: { "local child": "lead" },
+        detached: { "by hand": "kid" },
+      },
+      usageStarters: ["fresh", "from another desktop"],
+      continuations: { fresh: { from: "by hand", back: null, took: "by hand" } },
+    }));
+  }, { project, file: SESSION_STORE_FILE + "@" + host, ids });
+  await page.goto("/");
+  const past = page.getByTestId("past-session");
+  await expect(past).toHaveCount(1);
+  await expect(past).toContainText("by hand");
+  await page.getByTestId("earlier-fold").click();
+  for (const id of ids.slice(1))
+    await expect(page.getByTestId("resume-row").filter({ hasText: id })).toBeVisible();
+});
+
 test("shows the received page when an added harness cannot finish listing", async ({ page }) => {
   await installFakeCore(page, {
     open: [PROJECT], agents: ["opencode"], policies: null,

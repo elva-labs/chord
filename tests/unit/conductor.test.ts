@@ -625,7 +625,7 @@ it("detaches a manually reopened earlier conversation without losing its session
   expect(heldRowOf(byKey(sessions.active!)!)).toMatchObject({ token, starter: null, detached: true });
 });
 
-it("uses the serving core's start list for headless and older desktops only", async () => {
+it("supplements desktop starts with the serving core's usage logs", async () => {
   const { emptySessionStore } = await import("$lib/sessionStore");
   const host = "chord://headless";
   const project = host + A;
@@ -641,8 +641,39 @@ it("uses the serving core's start list for headless and older desktops only", as
     expect(historyFor(project).map(row => row.id)).toEqual(["main"]);
     expect(outsideFor(project).map(row => row.id)).toEqual(["child"]);
   }
-  takeRemoteStarts(host, { ...data, desktop: { rows: {}, waiting: {}, starters: {} } });
-  expect(historyFor(project).map(row => row.id)).toEqual(ids);
+  takeRemoteStarts(host, { ...data, desktop: { rows: {}, waiting: {}, starters: { main: "local" } } });
+  expect(historyFor(project)).toEqual([]);
+  expect(outsideFor(project).map(row => row.id)).toEqual(ids);
+});
+
+it("keeps a desktop detachment visible even through a logged successor", async () => {
+  const { emptySessionStore } = await import("$lib/sessionStore");
+  const { takeStoredContinuations } = await import("$lib/goingOn.svelte");
+  const host = "chord://detached";
+  const project = host + A;
+  const ids = ["first", "fresh"];
+  const data = {
+    ...emptySessionStore(), mine: { [project]: ids },
+    tokens: Object.fromEntries(ids.map(id => [id, { project, token: "kid" }])),
+    continuations: { fresh: { from: "first", back: null, took: "first" } },
+    desktop: { rows: {}, waiting: {}, starters: { first: "lead" }, detached: { first: "kid" } },
+    usageStarters: ["fresh"],
+  };
+  takeStoredContinuations(host, data);
+  onTestFinished(() => {
+    takeStoredContinuations(host, emptySessionStore());
+    takeRemoteStarts(host, emptySessionStore());
+  });
+  sessions.mine[project] = ids;
+  sessions.history[project] = ids.map(id => ({
+    id, title: id, agent: "claude-code", account: null, modified: Date.now() / 1000, size: 100,
+  }));
+  takeRemoteStarts(host, data);
+  expect(historyFor(project).map(row => row.id)).toEqual(["first"]);
+  expect(outsideFor(project).map(row => row.id)).toEqual(["fresh"]);
+  data.desktop.detached.first = "unrelated";
+  takeRemoteStarts(host, data);
+  expect(historyFor(project)).toEqual([]);
 });
 
 it("folds a host's started history by lineage but keeps unrelated main rows sharing a token", async () => {

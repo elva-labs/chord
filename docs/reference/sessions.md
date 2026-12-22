@@ -3024,14 +3024,17 @@ whose each one is. Resuming one adopts it.
 A session started by another stays in Earlier once its row is gone,
 regardless of its login or whether a restart left its end unrecorded.
 A project opened through the relay follows the same rule using the
-starts the other desktop remembers. When that desktop supplies no
-list, the machine running the project checks its [usage log](#usage-log).
-Conversations can share a session token, so a shared token alone
-does not put a conversation in Earlier.
+starts the other desktop remembers and the [usage log](#usage-log)
+on the machine running the project. This includes fresh runs from
+notes and starts requested from another desktop. Conversations can
+share a session token, so a shared token alone does not put a
+conversation in Earlier.
 Resuming the session while its starter is open puts it under that starter.
 When a fresh run from notes left no transcript, the earlier conversation
 stays in Earlier too. Opening that earlier conversation by hand gives it
-a row of its own under the project.
+a row of its own under the project. It stays a main session after a
+restart. Choosing Resume whole conversation on the existing row
+keeps it under its starter.
 
 How long lately is, is a [setting](settings.md#sessions): forever to begin
 with, or a span after which a session of the app's own that has not changed

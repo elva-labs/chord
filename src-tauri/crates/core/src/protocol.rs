@@ -4319,7 +4319,45 @@ mod tests {
     }
 
     #[test]
-    fn relay_history_uses_local_starts_without_a_desktop_starter_list() {
+    fn relay_history_follows_logged_starts_forward_across_continuations() {
+        let home = crate::scratch::Scratch::new("relay-continuations");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.path().to_path_buf());
+        core.usage_log(
+            "kid",
+            json!({"kind":"start","id":"first","starter":"lead"})
+                .as_object()
+                .unwrap()
+                .clone(),
+            None,
+        )
+        .unwrap();
+        let data = json!({
+            "tokens":{
+                "first":{"token":"kid","project":"/work"},
+                "fresh":{"token":"kid","project":"/work"},
+                "replacement":{"token":"new","project":"/work"},
+                "unrelated":{"token":"kid","project":"/work"}
+            },
+            "continuations":{
+                "fresh":{"from":"first"},
+                "replacement":{"back":"fresh"},
+                "first":{"back":"replacement"}
+            }
+        });
+        std::fs::write(
+            crate::session_store::store_path(home.path()),
+            data.to_string(),
+        )
+        .unwrap();
+        let result = dispatch(&core, "session_store_get", Value::Null, no_output).unwrap();
+        assert_eq!(
+            result["data"]["usageStarters"],
+            json!(["first", "fresh", "replacement"])
+        );
+    }
+
+    #[test]
+    fn relay_history_supplements_the_desktop_and_respects_explicit_detachments() {
         let home = crate::scratch::Scratch::new("relay-starters");
         let core = Core::in_home(Arc::new(Recorder::default()), home.path().to_path_buf());
         let path = crate::session_store::store_path(home.path());
@@ -4351,9 +4389,13 @@ mod tests {
             assert_eq!(get()["usageStarters"], json!(["first", "second"]));
             assert_eq!(std::fs::read_to_string(&path).unwrap(), data.to_string());
         }
-        data["desktop"]["starters"] = json!({});
+        data["desktop"]["starters"] = json!({"local":"parent"});
+        data["desktop"]["detached"] = json!({"first":"kid"});
         std::fs::write(&path, data.to_string()).unwrap();
-        assert!(get().get("usageStarters").is_none());
+        assert_eq!(get()["usageStarters"], json!(["second"]));
+        data["desktop"]["detached"] = json!({"first":"old-binding"});
+        std::fs::write(&path, data.to_string()).unwrap();
+        assert_eq!(get()["usageStarters"], json!(["first", "second"]));
     }
 
     #[test]

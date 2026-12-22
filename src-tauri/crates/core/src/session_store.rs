@@ -89,7 +89,7 @@ pub fn desktop_starters(home: &Path) -> Option<BTreeMap<String, String>> {
     let mut starts = BTreeMap::new();
     let desktop = data.extra.get("desktop")?;
     for (id, value) in desktop.get("starters")?.as_object()? {
-        if data.quarantined.contains(id) {
+        if data.quarantined.contains(id) || data.detached(id) {
             continue;
         }
         if let (Some(binding), Some(owner)) = (data.tokens.get(id), value.as_str()) {
@@ -571,16 +571,62 @@ impl SessionData {
         changed
     }
 
+    /// Keep a manual detachment after the row closes, only as long as
+    /// this machine still holds the same conversation binding.
+    fn desktop_snapshot(&self, snapshot: &Value) -> Value {
+        let mut next = snapshot.clone();
+        let mut detached = self
+            .extra
+            .get("desktop")
+            .and_then(|desktop| desktop["detached"].as_object())
+            .cloned()
+            .unwrap_or_default();
+        detached.retain(|id, token| {
+            self.tokens
+                .get(id)
+                .is_some_and(|kept| token.as_str() == Some(&kept.token))
+        });
+        for row in snapshot["rows"]["open"].as_array().into_iter().flatten() {
+            if row["detached"] != true {
+                continue;
+            }
+            let Some(id) = row["id"].as_str() else {
+                continue;
+            };
+            if let Some(binding) = self.tokens.get(id) {
+                if row["token"] == binding.token && row["project"] == binding.project {
+                    detached.insert(id.to_owned(), row["token"].clone());
+                }
+            }
+        }
+        if !detached.is_empty() {
+            next["detached"] = Value::Object(detached);
+        }
+        next
+    }
+
+    fn detached(&self, id: &str) -> bool {
+        self.tokens.get(id).is_some_and(|kept| {
+            self.extra
+                .get("desktop")
+                .is_some_and(|desktop| desktop["detached"][id] == kept.token)
+        })
+    }
+
     /// Applies one mutation in place, bumping the affected conversation's row
     /// or token version and updating disown tombstones. Returns whether
     /// anything changed.
     pub fn apply(&mut self, change: &Change) -> bool {
         match change {
             Change::Desktop { snapshot } => {
-                if !snapshot.is_object() || self.extra.get("desktop") == Some(snapshot) {
+                if !snapshot.is_object() {
                     return false;
                 }
-                self.extra.insert("desktop".into(), snapshot.clone());
+                let next = self.desktop_snapshot(snapshot);
+                if self.extra.get("desktop") == Some(&next) {
+                    return false;
+                }
+                self.extra.insert("desktop".into(), next);
                 true
             }
             Change::Adopt { project, id } => {
@@ -1995,9 +2041,9 @@ impl SessionStore {
         }
     }
 
-    /// Supplement only outgoing snapshots. A desktop that reports
-    /// starts is authoritative, even when its list is empty. Cache by
-    /// token while a relay is reading this store, including misses.
+    /// Each desktop remembers its own starts. Supplement outgoing
+    /// snapshots with those logged on this machine by any desktop.
+    /// Cache by token while a relay is reading the store, including misses.
     pub(crate) fn relay_history(&self, data: &mut SessionData, serving: bool) {
         let mut cache = self
             .relay_starts
@@ -2007,15 +2053,6 @@ impl SessionStore {
             cache.get_or_insert_default();
         }
         let Some(cache) = cache.as_mut() else { return };
-        if data
-            .extra
-            .get("desktop")
-            .and_then(|d| d.get("starters"))
-            .is_some_and(Value::is_object)
-        {
-            cache.clear();
-            return;
-        }
         let mut bindings = BTreeMap::<&str, Vec<&str>>::new();
         for (id, kept) in &data.tokens {
             bindings.entry(&kept.token).or_default().push(id);
@@ -2041,6 +2078,26 @@ impl SessionStore {
                 starts.insert(child.to_owned());
             }
         }
+        // A start names the first conversation. Follow explicit fresh
+        // runs and replacements even when the new id has a new token.
+        let mut next = BTreeMap::<&str, Vec<&str>>::new();
+        for (id, link) in &data.continuations {
+            for earlier in [link.from.as_deref(), link.back.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                next.entry(earlier).or_default().push(id);
+            }
+        }
+        let mut pending: Vec<_> = starts.iter().cloned().collect();
+        while let Some(id) = pending.pop() {
+            for child in next.remove(id.as_str()).unwrap_or_default() {
+                if !data.quarantined.contains(child) && starts.insert(child.to_owned()) {
+                    pending.push(child.to_owned());
+                }
+            }
+        }
+        starts.retain(|id| !data.detached(id));
         if !starts.is_empty() {
             data.extra
                 .insert("usageStarters".into(), serde_json::json!(starts));
@@ -2391,6 +2448,29 @@ mod tests {
         assert!(!store.get().unwrap().data.forks.contains_key("x"));
         let read: SessionData = serde_json::from_str(r#"{"version":1}"#).unwrap();
         assert!(read.forks.is_empty());
+    }
+
+    #[test]
+    fn desktop_detachments_last_until_the_conversation_binding_changes() {
+        let mut data: SessionData = serde_json::from_value(serde_json::json!({
+            "tokens": {"first":{"token":"kid","project":"/work"}}
+        }))
+        .unwrap();
+        let open = Change::Desktop {
+            snapshot: serde_json::json!({
+                "rows":{"open":[{"project":"/work","id":"first","token":"kid","detached":true}]}
+            }),
+        };
+        assert!(data.apply(&open));
+        assert!(!data.apply(&open));
+        let closed = Change::Desktop {
+            snapshot: serde_json::json!({"rows":{"open":[]}}),
+        };
+        assert!(data.apply(&closed));
+        assert_eq!(data.extra["desktop"]["detached"]["first"], "kid");
+        data.tokens.get_mut("first").unwrap().token = "new".into();
+        assert!(data.apply(&closed));
+        assert!(data.extra["desktop"].get("detached").is_none());
     }
 
     #[test]

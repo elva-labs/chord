@@ -1737,7 +1737,9 @@ function closed(project: string): HistoryEntry[] {
   // A conversation another went on from is that one's, which lists it,
   // from the moment its row decides to go on.
   const leaving = leftBy(forProject(project).map(row => row.key));
-  const hidden = hiddenConversations(project, new Set([...known.map((entry) => entry.id), ...open]), open);
+  const detached = desktopDetachments.get(hostOf(project));
+  const hidden = hiddenConversations(project, new Set([...known.map((entry) => entry.id), ...open]),
+    detached ? new Set([...open, ...detached]) : open);
   return known.filter(
     (transcript) =>
       !open.has(transcript.id) &&
@@ -1778,18 +1780,24 @@ export function everyPast(project: string): HistoryEntry[] {
     window no control over the sessions on that list. */
 const remoteStarts = new SvelteMap<string, Set<string>>();
 
-export function takeRemoteStarts(host: string, data: SessionStoreData) {
-  const starts = new Set<string>();
-  const desktop = data.desktop?.starters;
-  if (desktop === undefined) {
-    for (const id of data.usageStarters ?? []) starts.add(id);
-  } else {
-    for (const [id, starter] of Object.entries(desktop))
-      if (typeof starter === "string") starts.add(id);
-  }
-  const previous = remoteStarts.get(host);
-  if (previous?.size === starts.size && [...starts].every(id => previous.has(id))) return;
-  remoteStarts.set(host, starts);
+const desktopDetachments = new SvelteMap<string | null, Set<string>>();
+
+function sameIds(previous: Set<string> | undefined, next: Set<string>): boolean {
+  return previous?.size === next.size && [...next].every(id => previous.has(id));
+}
+
+export function takeRemoteStarts(host: string | null, data: SessionStoreData) {
+  const detached = new Set<string>();
+  for (const [id, token] of Object.entries(data.desktop?.detached ?? {}))
+    if (data.tokens[id]?.token === token) detached.add(id);
+  if (!sameIds(desktopDetachments.get(host), detached))
+    desktopDetachments.set(host, detached);
+  if (host === null) return;
+
+  const starts = new Set(data.usageStarters ?? []);
+  for (const [id, starter] of Object.entries(data.desktop?.starters ?? {}))
+    if (typeof starter === "string") starts.add(id);
+  if (!sameIds(remoteStarts.get(host), starts)) remoteStarts.set(host, starts);
 }
 
 const remoteHistory = $derived.by(() => {
@@ -1816,8 +1824,9 @@ export function onStartedHistory(check: typeof startedHistory) {
     whose end went unrecorded at a restart. */
 function listed(project: string, transcript: HistoryEntry): boolean {
   const host = hostOf(project);
-  return isMine(project, transcript.id) && !aged(transcript) && !startedHistory(project, transcript.id)
-    && (host === null || !remoteHistory.get(host)?.has(transcript.id));
+  if (!isMine(project, transcript.id) || aged(transcript)) return false;
+  if (desktopDetachments.get(host)?.has(transcript.id)) return true;
+  return !startedHistory(project, transcript.id) && (host === null || !remoteHistory.get(host)?.has(transcript.id));
 }
 
 /** Past sessions this app ran lately, ready to resume. */
@@ -5206,6 +5215,7 @@ export function reset() {
   dirtyMirror.clear();
   mirrorFlushScheduled = false;
   remoteStarts.clear();
+  desktopDetachments.clear();
   resetSessionStore();
   resetExits();
 }

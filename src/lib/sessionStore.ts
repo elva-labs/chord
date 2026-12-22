@@ -97,7 +97,7 @@ export interface SessionStoreHooks {
       is the window snapshot taken synchronously for this reconciliation. */
   apply(next: SessionStoreData, before?: SessionStoreData): void;
   /** Past sessions identified by the desktop that ran them. */
-  starts?(host: string, data: SessionStoreData): void;
+  starts?(host: string | null, data: SessionStoreData): void;
   /** Optional lookup for a conversation's host from open rows, history or lineage. */
   hostOfId?(id: string): string | null;
   /** Optional lookup for a conversation's project path from open rows, history or lineage. */
@@ -1409,7 +1409,7 @@ function acceptCoreSnapshot(host: string | null, rawIncoming: SessionStoreData):
   }
   takeStoredGoals(host, rawIncoming.goals, rawIncoming.goalChecks);
   takeStoredForks(host, rawIncoming.forks);
-  if (host !== null) hooks?.starts?.(host, rawIncoming);
+  hooks?.starts?.(host, rawIncoming);
 
   const baseForGuard = ackedBaseline ?? hooks?.current() ?? emptySessionStore();
   const incoming = guardNewerPartialVersions(host, rawIncoming, baseForGuard);

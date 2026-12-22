@@ -4091,9 +4091,9 @@ export interface SessionContinuation {
 }
 
 export interface SessionStoreData {
-  /** Conversation ids from the serving core when no desktop reports starts. */
+  /** Conversations identified by the serving core's usage logs. */
   usageStarters?: string[];
-  desktop?: { rows: unknown; waiting: unknown; models?: unknown; starters?: Record<string, string> };
+  desktop?: { rows: unknown; waiting: unknown; models?: unknown; starters?: Record<string, string>; detached?: Record<string, string> };
   continuations?: Record<string, SessionContinuation>;
   sessionLogins?: Record<string, SessionLogin>;
   version?: number;
