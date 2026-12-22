@@ -2609,3 +2609,13 @@ fn review_task_notice() {
         );
     }
 }
+#[test]
+fn review_plan_input_deadline() {
+    let root = crate::scratch::Scratch::new("plan-delay");
+    let mut d = permission_driver(&root, Some(crate::conversation_policy::Policy::Plan));
+    let a = captured(&root, "late");
+    update(&mut d, &a[0]["update"].to_string());
+    decide_request(&mut d, &a[1]);
+    assert!(advance_acp(&mut d, 500).writes.is_empty());
+    assert!(advance_acp(&mut d, 2000).writes[0].contains("reject"));
+}

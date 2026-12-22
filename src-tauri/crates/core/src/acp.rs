@@ -2738,7 +2738,7 @@ impl AcpDriver {
             let incomplete =
                 !foreign && call_id.is_some() && evidence.needs_input(open.is_some(), call);
             if incomplete && wait && self.asked.len() + self.waiting.len() < ASKED_KEEP {
-                let delay = std::time::Duration::from_millis(250);
+                let delay = std::time::Duration::from_millis(if self.plan() { 2000 } else { 250 });
                 self.waiting.push(WaitingInput {
                     id,
                     params: params.clone(),
@@ -3530,8 +3530,11 @@ impl Driver for AcpDriver {
         if self.cancel_by.is_some_and(|deadline| now >= deadline) && self.subagent_open() {
             out.fatal=Some((ErrorKind::Agent,"The agent did not stop its subagent after cancellation. Chord stopped the session.".into()));
         }
-        while out.fatal.is_none() && self.waiting.first().is_some_and(|w| w.deadline <= now) {
-            let w = self.waiting.remove(0);
+        while out.fatal.is_none() {
+            let Some(at) = self.waiting.iter().position(|w| w.deadline <= now) else {
+                break;
+            };
+            let w = self.waiting.remove(at);
             self.judge_permission(w.id, &w.params, &mut out, false);
         }
         if out.fatal.is_some() {
