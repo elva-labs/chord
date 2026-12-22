@@ -1,4 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
+import type { FakeIntegrated } from "../fakeIntegrated";
+import type { SessionHereRow } from "../../src/lib/core";
 import { installFakeCore, remoteCalls, startNew } from "./fake";
 
 const CHORD = "/home/ada/chord";
@@ -36,6 +38,18 @@ function studio(state: string, choosable: boolean) {
   };
 }
 
+type StudioWindow = {
+  __integrated: FakeIntegrated;
+  __heldRows?: SessionHereRow[];
+};
+
+const heldSession: SessionHereRow = {
+  token: relayOn.token, project: THERE, title: relayOn.title, harness: relayOn.harness,
+  conversation: "conv-relay", harnessAccount: null, started: relayOn.started, lastTurn: relayOn.lastTurn,
+  running: false, cwd: null, starter: null, run: null, model: null, mode: null, unread: false,
+  terminal: false, waits: null, effort: null, profile: null, readsOnly: false,
+};
+
 async function setup(page: Page, relay: unknown, held: string[] = []) {
   await installFakeCore(page, {
     open: [CHORD],
@@ -43,22 +57,10 @@ async function setup(page: Page, relay: unknown, held: string[] = []) {
     projectIdentities: { [CHORD]: { identity: IDENTITY } },
     settings: { integrated: ["claude-code"] },
   });
-  await page.addInitScript(
-    ({ relay, there }) => {
-      localStorage.setItem("fake.relay", JSON.stringify(relay));
-      // Studio's own session store lists the session under its project,
-      // and its history holds the conversation.
-      localStorage.setItem(
-        "fake.sessions@chord://m-studio",
-        JSON.stringify({ tokens: { "conv-relay": { token: "t-relay", project: there } } }),
-      );
-      localStorage.setItem(
-        "fake.past",
-        JSON.stringify({ [there]: [{ id: "conv-relay", modified: Date.now() / 1000 - 720, size: 10, title: "Relay frame queue limits" }] }),
-      );
-    },
-    { relay, there: THERE },
-  );
+  await page.addInitScript(({ relay, heldSession }) => {
+    localStorage.setItem("fake.relay", JSON.stringify(relay));
+    (window as unknown as StudioWindow).__heldRows = [heldSession];
+  }, { relay, heldSession });
   await page.goto("/");
   await expect(page.getByTestId("status-bar")).toBeVisible();
   await page.evaluate(
@@ -120,11 +122,9 @@ test("a press opens the picked conversation without continuing checks", async ({
   await expect(page.getByTestId("elsewhere-card")).toHaveCount(0);
   await noChecks(page);
   expect(await remoteCalls(page)).toContain("relay open d-studio");
-  const started = () => page.evaluate(() => {
-    const { calls } = (window as unknown as { __integrated: { calls: { method: string; options?: unknown }[] } }).__integrated;
-    return calls.find((call) => call.method === "start")?.options;
-  });
-  await expect.poll(started).toMatchObject({ project: THERE, session: "conv-relay" });
+  expect(await remoteCalls(page)).toContain("sessions_held_resume t-relay");
+  expect(await page.evaluate(() => (window as unknown as StudioWindow).__integrated.calls.filter(c => c.method === "start")))
+    .toMatchObject([{ options: { project: THERE, session: "conv-relay" } }]);
   // The fold keeps only what is not on screen as a live row.
   await expect(page.getByTestId("elsewhere-fold")).toContainText("On other machines · 1");
   await expect(page.getByTestId("elsewhere-row")).toHaveCount(1);
@@ -213,9 +213,11 @@ test("returning to a local session while the project opens leaves it in front", 
   await page.getByTestId("session-row").click();
   await expect(page.getByTestId("elsewhere-opening")).toHaveCount(0);
   await page.evaluate((path) => (window as unknown as { __describe: (path: string) => void }).__describe(path), THERE);
-  await expect(page.getByTestId("project-head")).toHaveCount(2);
+  // The background project has no recent history or active row.
+  await expect(page.getByTestId("inactive-fold")).toContainText("1 project");
   await expect(local).toBeFocused();
   await expect(local).toHaveValue("Keep this draft");
+  expect(await remoteCalls(page)).not.toContain("sessions_held_resume t-relay");
   await noChecks(page);
 });
 
@@ -230,4 +232,87 @@ test("the keyboard opens the row menu or the session itself", async ({ page }) =
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("composer-input")).toBeFocused();
   await noChecks(page);
+});
+
+test("a session mid-turn in Studio's own window shares its run, questions and messages", async ({ page }) => {
+  const row = await setup(page, studio("online", true));
+  const run = await page.evaluate((host) => {
+    const { __integrated: agent, __heldRows } = window as unknown as StudioWindow;
+    const held = __heldRows![0];
+    const { id } = agent.start({
+      project: held.project, agent: held.harness, token: held.token, session: held.conversation!,
+    }, host);
+    held.run = id;
+    held.running = true;
+    const at = Date.now() - 60000;
+    agent.transcript(held.conversation!, [
+      { at, event: { type: "turnStarted", messages: [] } },
+      { at, event: { type: "text", block: "early", parent: null, text: "The first check passed.", done: true } },
+      { at, event: { type: "turnEnded", outcome: "done", error: null, totalCostUsd: null, durationMs: 1000, usage: null } },
+    ]);
+    agent.startTurn(id);
+    return id;
+  }, STUDIO);
+  await row.click();
+  const thread = page.getByTestId("conversation");
+  await expect(thread).toContainText("The first check passed.");
+  await expect(page.getByTestId("stop")).toBeVisible();
+  await page.evaluate((id) => {
+    (window as unknown as StudioWindow).__integrated.question(id, [{
+      header: null, question: "Keep checking?", multiple: false,
+      options: [{ label: "Keep going", description: null }, { label: "Finish", description: null }],
+    }]);
+  }, run);
+  await expect(page.getByTestId("question-dock")).toContainText("Keep checking?");
+  await page.getByTestId("question-option").first().click();
+  await expect(page.getByTestId("question-dock")).toHaveCount(0);
+  await page.getByTestId("stop").click();
+  await expect(page.getByTestId("stop")).toHaveCount(0);
+  const field = page.getByTestId("composer-input");
+  await field.fill("Check the queue");
+  await field.press("Enter");
+  await expect(page.getByTestId("user-message").filter({ hasText: "Check the queue" })).toHaveCount(1);
+  await expect(page.getByTestId("stop")).toBeVisible();
+  await page.evaluate((id) => {
+    const agent = (window as unknown as StudioWindow).__integrated;
+    agent.turn(id, "The queue is empty.");
+    agent.end(id);
+  }, run);
+  await expect(thread).toContainText("The queue is empty.");
+  await expect(page.getByTestId("resume-session")).toBeVisible();
+  const calls = await page.evaluate(() => (window as unknown as StudioWindow).__integrated.calls);
+  expect(calls.filter(c => c.method === "start")).toMatchObject([{ id: run }]);
+  expect(calls.filter(c => c.method === "reply")).toMatchObject([{ id: run, answers: [["Keep going"]] }]);
+  expect(calls.filter(c => c.method === "interrupt")).toMatchObject([{ id: run }]);
+  expect(calls.filter(c => c.method === "send")).toMatchObject([{ id: run, text: "Check the queue" }]);
+  expect(await remoteCalls(page)).not.toContain("sessions_held_resume t-relay");
+  await noChecks(page);
+});
+
+test("a host without sessions_held needs an update and never starts a copy", async ({ page }) => {
+  const row = await setup(page, studio("online", true));
+  await page.evaluate(() => { delete (window as unknown as StudioWindow).__heldRows; });
+  await row.click();
+  await expect(page.getByTestId("open-on-failed")).toContainText("Studio needs Chord updated");
+  await expect(page.getByTestId("elsewhere-card")).toBeVisible();
+  expect(await remoteCalls(page)).not.toContain("sessions_held_resume t-relay");
+  expect(await page.evaluate(() => (window as unknown as StudioWindow).__integrated.calls.some(c => c.method === "start"))).toBe(false);
+});
+
+test("a missing terminal falls back to the card and retry attaches to the original pty", async ({ page }) => {
+  const row = await setup(page, studio("online", true));
+  const run = `${STUDIO}#pty-1`;
+  await page.evaluate((run) => {
+    const held = (window as unknown as StudioWindow).__heldRows![0];
+    held.terminal = true;
+    held.run = run;
+  }, run);
+  await row.click();
+  await expect(page.getByTestId("open-on-failed")).toContainText("the terminal could not be opened");
+  await page.evaluate((run) => localStorage.setItem("fake.remotePtys", JSON.stringify([run])), run);
+  await page.getByTestId("open-on").click();
+  await expect(page.getByTestId("elsewhere-opening")).toHaveCount(0);
+  await expect(page.getByTestId("terminal").locator(".xterm-rows")).toContainText(`kept on the machine: ${run}`);
+  expect(await page.evaluate(() => (window as unknown as { __spawns?: unknown[] }).__spawns ?? [])).toEqual([]);
+  expect(await remoteCalls(page)).not.toContain("sessions_held_resume t-relay");
 });

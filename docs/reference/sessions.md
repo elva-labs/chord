@@ -3453,18 +3453,22 @@ the relay can reach it.
 - not open to others: there is no Open on, only a line saying how to turn
   it on there.
 
-Selecting the row and choosing Open on from the card both open the
-machine through the relay and read its session store, which keeps each session's
-token with the project it is listed under there. That project opens here
-as any project on another machine does, and its session is selected with
-the focus in its composer: the row another computer runs there, or else
-the conversation taken up from the machine's history, as picking it under
-Earlier would. Of the conversations the store keeps for the
-session's token, one each after a /clear or a resume, the newest in that
-history is taken up. A session that machine's own window holds open, idle
-or running, is not taken up, so as not to run it twice: its running list
-names it without a start from another computer. The card says so and the
-project stays open. When opening fails, the card says why under the buttons.
+Selecting the row and choosing Open on from the card both connect through
+the relay. Chord finds the session by its token among [the sessions the
+machine holds](../remote.md#the-sessions-a-machine-holds) and opens the
+project it names. An integrated session opens with focus in its composer.
+A session running in a terminal opens that same terminal here.
+
+Even in the middle of a turn, both windows follow the same run. Chord
+reads the conversation and the run's current state, then follows its
+events. You can send a message, answer a question or interrupt from either
+window. Both show the result and see the run end.
+
+When the session has no run, the machine that holds it resumes its
+conversation. That machine checks for a run or a start already under way
+so the session cannot start twice. When opening fails, the card says why
+under the buttons. A machine too old to list the sessions it holds needs
+an update before Chord can open one here.
 
 Once open, the session leaves the fold while its row is live, as
 [continuing a session here](#continuing-a-session-here) says.

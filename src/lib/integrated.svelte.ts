@@ -315,7 +315,7 @@ export class Link {
       that place is in the snapshot already. */
   laid: { handle: string; seq: number } | null = null;
   /** An attach on its way, for a start to wait on. */
-  attaching: Promise<boolean> | null = null;
+  attaching: Promise<Reattached> | null = null;
   /** The run of the session another device or computer started, while
       the row is taking it up. */
   takingUp: string | null = null;
@@ -1044,7 +1044,7 @@ export async function launch(key: string): Promise<void> {
   const session = byKey(key);
   if (session === null || session.kind !== "integrated") return;
   const link = linkFor(key);
-  if (link.attaching !== null && (await link.attaching)) return;
+  if (link.attaching !== null && (await link.attaching) === "up") return;
   if (link.handle !== null || link.busy) return;
   if (kept.has(key) && (await tookUpKept(key))) return;
   if (link.handle !== null || link.busy) return;
@@ -1222,7 +1222,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     // was not reached ("failed"), the row keeps this one, so it never stops
     // the only run it knows works.
     const began = link.beganIt;
-    const up = link.handle !== null || (link.attaching !== null && (await link.attaching));
+    const up = link.handle !== null || (link.attaching !== null && (await link.attaching) === "up");
     if (up && link.handle !== started.id) {
       letGo(started.id);
       return;
@@ -1360,8 +1360,8 @@ async function startFailed(key: string, link: Link, error: unknown) {
   if (message(error).includes(STARTED_ELSEWHERE) && (link.takingUp !== null || link.handle !== null)) {
     const attaching = link.handle === null ? link.attaching : null;
     if (attaching !== null)
-      void attaching.then((up) => {
-        if (!up && link.handle === null && byKey(key) !== null) failed(key, message(error));
+      void attaching.then((how) => {
+        if (how !== "up" && link.handle === null && byKey(key) !== null) failed(key, message(error));
       });
     return;
   }
@@ -2157,6 +2157,13 @@ const NO_SUCH_SESSION = "no such session";
     session is another conversation than the row's. */
 const ANOTHER_SESSION = "another session";
 
+function freshConversation(was: Conversation): Conversation {
+  const fresh = new Conversation(clock);
+  fresh.keptTeamLines = was.keptTeamLines;
+  fresh.settings = was.settings;
+  return fresh;
+}
+
 /**
  * Takes up a session the core may still be running from before the window
  * was reloaded. The snapshot says what no event will say again; the events
@@ -2166,6 +2173,9 @@ const ANOTHER_SESSION = "another session";
  */
 export function reattach(key: string, handle: string, spoken = true): Promise<Reattached> {
   const link = linkFor(key);
+  // A session pick and the project's running list can find the same run
+  // together. Only one reader owns the events around its snapshot.
+  if (link.takingUp === handle && link.attaching !== null) return link.attaching;
   const attempt = (async (): Promise<Reattached> => {
     if (link.handle !== null) return "up";
     link.busy = true;
@@ -2184,12 +2194,15 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
       // nothing was said in, what it goes on from.
       const row = byKey(key);
       const again = forks.again(key);
+      // Another window may have continued the conversation since the run
+      // we saw end. Keep the old thread until the new run is confirmed.
+      const thread = link.conversation.ended === null ? link.conversation : freshConversation(link.conversation);
       const earlier =
-        row === null || link.conversation.earlier !== null || link.conversation.entries.length > 0
+        row === null || thread.earlier !== null || thread.entries.length > 0
           ? null
           : again === null
-            ? layEarlier(row, link.conversation, runFrom(snapshotting), undefined, spoken)
-            : layEarlier({ ...row, resumedFrom: again.from }, link.conversation, runFrom(snapshotting), undefined, true, again);
+            ? layEarlier(row, thread, runFrom(snapshotting), undefined, spoken)
+            : layEarlier({ ...row, resumedFrom: again.from }, thread, runFrom(snapshotting), undefined, true, again);
       const snapshot = await snapshotting;
       const session = byKey(key);
       if (
@@ -2203,6 +2216,13 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
       )
         throw new Error(ANOTHER_SESSION);
       await earlier;
+      if (byKey(key) !== session) throw new Error(ANOTHER_SESSION);
+      if (thread !== link.conversation) {
+        clearStop(link);
+        link.conversation = thread;
+        session.exitCode = null;
+        session.error = null;
+      }
       const heard = link.held ?? [];
       link.held = null;
       // A core that marks the snapshot's place in its events has those
@@ -2267,15 +2287,12 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
       if (link.takingUp === handle) link.takingUp = null;
     }
   })();
-  const attaching = attempt.then((how) => how === "up");
-  link.attaching = attaching;
+  link.attaching = attempt;
   // The run's context is not known until a turn ends, so one taken up at
   // rest is weighed by what its transcript says.
-  void attaching.then((up) => {
-    if (up) void weighFigure(key, true);
-  });
-  void attaching.finally(() => {
-    if (link.attaching === attaching) link.attaching = null;
+  void attempt.then((how) => {
+    if (link.attaching === attempt) link.attaching = null;
+    if (how === "up") void weighFigure(key, true);
   });
   return attempt;
 }
@@ -2313,9 +2330,7 @@ async function layAgain(key: string, handle: string, line: string | null, keeps:
   link.handle = null;
   const was = link.conversation;
   const said = was.entries.filter((entry) => entry.kind === "user").length;
-  const fresh = new Conversation(clock);
-  fresh.keptTeamLines = was.keptTeamLines;
-  fresh.settings = was.settings;
+  const fresh = freshConversation(was);
   clearStop(link);
   link.conversation = fresh;
   const how = await reattach(key, handle);

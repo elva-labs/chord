@@ -5050,6 +5050,10 @@ export interface Core {
   /** Tells the core the sessions `tokens` were archived or pruned off the
       list; their records leave the account. */
   accountSessionsGone(tokens: string[]): Promise<void>;
+  /** The rows held by the machine, including the run each window follows. */
+  sessionsHeld(host: string): Promise<{ rows: SessionHereRow[] }>;
+  /** Asks the machine to start a held conversation only if it has no run. */
+  sessionsHeldResume(project: string, token: string): Promise<IntegratedStarted>;
   /** Marks the session `token` of `project` read as of its turn at
       `turn` on the machine that holds it. */
   sessionsHeldRead(project: string, token: string, turn: number | null): Promise<void>;

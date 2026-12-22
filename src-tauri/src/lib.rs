@@ -4022,6 +4022,46 @@ async fn account_storage_evict(
     blocking(move || value(core.account()?.evict_storage(older_than)?)).await
 }
 
+/// The same rows, paths and run ids as subsequent sessions_held events.
+#[tauri::command]
+async fn sessions_held(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    host: String,
+) -> Result<Value, String> {
+    routed_homeward(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&host),
+        "sessions_held",
+        |_| Value::Null,
+        |host, rows| remote::homeward(host, chord_core::sessions_held::SESSIONS_HELD, rows),
+        |core, _| Ok(json!({ "rows": core.sessions_held() })),
+    )
+    .await
+}
+
+/// The host checks that the held session has no run before starting it.
+#[tauri::command]
+async fn sessions_held_resume(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    token: String,
+) -> Result<Value, String> {
+    let params = json!({ "token": token });
+    routed_homeward(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "sessions_held_resume",
+        move |_| params,
+        remote::held_start_homeward,
+        move |core, _| core.sessions_held_resume(&token),
+    )
+    .await
+}
+
 /// Marks the session `token` of `project` read as of its turn at `turn`
 /// on the machine that holds it, this one or another.
 #[tauri::command]
@@ -5560,6 +5600,8 @@ pub fn run() {
             account_storage_retention,
             account_storage_evict,
             account_sessions_here,
+            sessions_held,
+            sessions_held_resume,
             sessions_held_read,
             sessions_held_seen,
             sessions_held_open,

@@ -117,7 +117,8 @@ See [conversations in the account](reference/sessions.md#conversations-in-the-ac
 
 Select a session under On other machines to [open its live
 conversation](reference/sessions.md#opening-a-session-on-its-machine)
-where it runs. When the machine cannot be reached or opened, the
+where it runs. Both windows can follow and answer the same turn.
+When the machine cannot be reached or opened, the
 session's card appears. A session started by another session there
 is listed through its starter while both are in the same project.
 

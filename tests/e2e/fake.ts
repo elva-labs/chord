@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
+import type { SessionHereRow } from "../../src/lib/core";
 import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
 import { installNoopCore } from "./noopCore";
 
@@ -483,6 +484,7 @@ export async function installFakeCore(
         const kept: string[] = JSON.parse(localStorage.getItem("fake.remotePtys") ?? "[]");
         localStorage.setItem("fake.remotePtys", JSON.stringify([...kept, id]));
       };
+      const heldRows = () => (window as unknown as { __heldRows?: SessionHereRow[] }).__heldRows;
       const remoteCalls = () =>
         ((window as unknown as { __remoteCalls?: string[] }).__remoteCalls ??= []);
       const relayOfOpen = () => {
@@ -4237,6 +4239,24 @@ export async function installFakeCore(
           (w.__sessionsHere ??= []).push(rows);
         },
         notificationPresent: async (_project: string) => true,
+        sessionsHeld: async (host: string) => {
+          remoteCalls().push(`sessions_held ${host}`);
+          const rows = heldRows();
+          if (!rows) throw new Error("no such method: sessions_held");
+          return { rows: structuredClone(rows.filter((one) => hostFromProject(one.project) === host)) };
+        },
+        sessionsHeldResume: async (project: string, token: string) => {
+          remoteCalls().push(`sessions_held_resume ${token}`);
+          const row = heldRows()?.find((one) => one.project === project && one.token === token);
+          if (!row?.conversation || row.run) throw new Error("no stopped conversation");
+          const started = integrated().start(
+            { project, token, agent: row.harness, session: row.conversation },
+            hostFromProject(project) ?? undefined,
+          );
+          row.run = started.id;
+          row.terminal = false;
+          return started;
+        },
         sessionsHeldOpen: async (_project: string, token: string, open: boolean) => {
           const w = window as unknown as { __presence?: unknown[]; __wait?: unknown };
           (w.__presence ??= []).push({ token, open });

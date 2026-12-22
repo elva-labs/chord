@@ -219,9 +219,12 @@ macOS, the thread's execution state on Windows, and an idle inhibitor lock
 through `systemd-inhibit` on Linux where there is one. It is let go when the
 last machine leaves, and never stops a sleep the person asks for.
 
-Selecting a session under On other machines opens its conversation
-live on that desktop. See [opening a session on its
-machine](reference/sessions.md#opening-a-session-on-its-machine).
+Selecting a session under On other machines [opens its live
+conversation](reference/sessions.md#opening-a-session-on-its-machine).
+Like the phone, the desktop looks up the session by token in
+`sessions_held`. It follows the run by its id even when the machine's
+own window started it. Only a session without a run needs
+`sessions_held_resume`.
 
 ### The sessions a machine holds
 

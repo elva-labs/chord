@@ -107,6 +107,13 @@ fn put_back(payload: &mut Value, key: &str, qualify: impl Fn(&str) -> String) {
     }
 }
 
+/// The resumed run is addressed on the host. Its conversation id stays
+/// as the harness named it.
+pub fn held_start_homeward(host: &str, mut started: Value) -> Value {
+    put_back(&mut started, "id", |id| with_host_id(host, id));
+    started
+}
+
 /// An integrated session's snapshot from a remote core, with the host put
 /// back on the paths its requests name, as on the events they were.
 pub fn snapshot_homeward(host: &str, mut snapshot: Value) -> Value {
@@ -1853,6 +1860,12 @@ mod tests {
         assert_eq!(held["rows"][0]["cwd"], Value::Null);
         assert_eq!(held["rows"][0]["run"], "chord://box#int-4");
         assert_eq!(held["rows"][0]["token"], "t-1");
+        let resumed = held_start_homeward(
+            "chord://box",
+            json!({ "id": "int-5", "sessionId": "conversation" }),
+        );
+        assert_eq!(resumed["id"], "chord://box#int-5");
+        assert_eq!(resumed["sessionId"], "conversation");
         let read = homeward(
             "chord://box",
             chord_core::sessions_held::SESSIONS_HELD_READ,
