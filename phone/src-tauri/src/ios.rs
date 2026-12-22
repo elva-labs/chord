@@ -19,10 +19,9 @@ use tauri::{AppHandle, Manager, Wry};
 use zeroize::Zeroizing;
 
 use crate::platform::{
-    Camera, Change, Heard, Lock, Network, Platform, PlatformError, Prompted, Scanned, Standing,
-    Wrapped,
+    Camera, Heard, Lock, Network, Platform, PlatformError, Prompted, Scanned, Standing, Wrapped,
 };
-use crate::reports::iphone::{ToldByIphone, Unheard};
+use crate::reports::{iphone::ToldByIphone, Unheard};
 use crate::{ios_storage, mobile};
 
 tauri::ios_plugin_binding!(init_plugin_chord_system);
@@ -115,7 +114,7 @@ impl Platform for Iphone {
     }
 
     fn lock(&self) -> Lock {
-        ToldByIphone::lock(self.state(), &self.unheard)
+        ToldByIphone::lock(self.state())
     }
 
     fn secured(&self) -> bool {
@@ -127,7 +126,7 @@ impl Platform for Iphone {
     }
 
     fn standing(&self) -> Standing {
-        ToldByIphone::standing(self.state(), &self.unheard)
+        ToldByIphone::standing(self.state())
     }
 
     /// An iPhone lets every app be photographed. The Swift plugin covers
@@ -150,16 +149,11 @@ impl Platform for Iphone {
     }
 
     fn follow(&self, heard: Heard) -> Result<(), PlatformError> {
-        let (arriving, unheard) = (self.unheard.clone(), self.unheard.clone());
-        mobile::follow(
-            &self.app,
-            &self.system,
-            move |report| arriving.arrived(report),
-            Arc::new(move |change: Change| {
-                heard(change);
-                unheard.heard(change);
-            }),
-        )
+        mobile::follow(&self.app, &self.system, &self.unheard, heard)
+    }
+
+    fn lock_unheard(&self) -> bool {
+        self.unheard.any()
     }
 
     fn keychain(&self) -> Result<Arc<dyn Keychain>, PlatformError> {

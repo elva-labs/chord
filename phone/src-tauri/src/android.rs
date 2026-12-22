@@ -31,7 +31,7 @@ use crate::mobile::{self, refused};
 use crate::platform::{
     Camera, Heard, Lock, Network, Platform, PlatformError, Prompted, Scanned, Standing, Wrapped,
 };
-use crate::reports::{lock, network, Told};
+use crate::reports::{lock, network, Told, Unheard};
 
 /// The app's Kotlin plugin, once it is registered.
 struct System(PluginHandle<Wry>);
@@ -68,6 +68,8 @@ pub struct Android {
     scanner: Option<PluginHandle<Wry>>,
     app: tauri::AppHandle<Wry>,
     keychain: OnceLock<Arc<SystemKeychain>>,
+    /// The locks reported that the app's lock has yet to hear of.
+    unheard: Arc<Unheard>,
 }
 
 impl Android {
@@ -81,6 +83,7 @@ impl Android {
             scanner,
             app: app.clone(),
             keychain: OnceLock::new(),
+            unheard: Arc::default(),
         })
     }
 
@@ -268,7 +271,11 @@ impl Platform for Android {
     }
 
     fn follow(&self, heard: Heard) -> Result<(), PlatformError> {
-        mobile::follow(&self.app, &self.system, |_| {}, heard)
+        mobile::follow(&self.app, &self.system, &self.unheard, heard)
+    }
+
+    fn lock_unheard(&self) -> bool {
+        self.unheard.any()
     }
 
     fn keychain(&self) -> Result<Arc<dyn Keychain>, PlatformError> {

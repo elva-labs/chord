@@ -1344,7 +1344,11 @@ mod tests {
         emit(&list);
         assert_eq!(count(), 1);
 
-        platform.set_lock(platform::Lock::Locked);
+        platform.report_lock();
+        emit(&list);
+        assert_eq!(count(), 1, "a lock reported and not yet heard holds it");
+
+        platform.hear_lock();
         emit(&list);
         assert_eq!(count(), 1);
     }
@@ -1382,6 +1386,12 @@ mod tests {
             [from + 1, from + 2],
             "what came while locked is kept"
         );
+
+        platform.report_lock();
+        watch.heard("studio", event("lock not yet heard"));
+        assert_eq!(*sent.lock().unwrap(), [from + 2]);
+        platform.hear_lock();
+        assert_eq!(watch.since(from + 2).unwrap().len(), 1, "it is kept too");
     }
 
     #[test]

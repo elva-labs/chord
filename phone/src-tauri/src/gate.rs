@@ -11,7 +11,12 @@
 //! command that answers the page with data is refused. A platform that
 //! cannot report its changes keeps it closed, and each command that answers
 //! with data asks the platform again whether the phone is unlocked and has
-//! a screen lock, so a change whose word was lost still closes the app.
+//! a screen lock, so a change whose word was lost still closes the app. A
+//! lock the platform has reported keeps data from the page from then on,
+//! though the app's lock has yet to hear of it.
+//!
+//! What the lock tells is told in the order it changed, whichever threads
+//! changed it.
 //!
 //! The platform reports its changes to the lock alone, which passes on the
 //! network it has no use for.
@@ -19,13 +24,14 @@
 //! The lock guards the app, not the keys: the keys stay wrapped by the
 //! keystore whether the app is open or not.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use serde::Serialize;
 
 use crate::edge::Failure;
-use crate::platform::{Change, Lock, Network, Platform, Prompted};
+use crate::platform::{Change, Lock, Network, Platform, Prompted, Standing};
 
 /// What the prompt says it is for.
 pub const REASON: &str = "Unlock Chord";
@@ -70,7 +76,8 @@ pub enum Unlocked {
     NotLocked,
 }
 
-/// Called with each change of the lock.
+/// Called with each change of the lock, one at a time and in order. It must
+/// not change the lock itself.
 pub type Told = Arc<dyn Fn(View) + Send + Sync>;
 
 /// Called with each network the platform reports.
@@ -88,6 +95,8 @@ pub struct Gate {
     foreground: OnceLock<Arc<dyn Fn(bool) + Send + Sync>>,
     prompting: AtomicBool,
     told: Told,
+    /// Held while telling. Taken without `inner`, which `told` may read.
+    telling: Mutex<()>,
 }
 
 struct Inner {
@@ -96,6 +105,8 @@ struct Inner {
     /// passed across one does not open the app.
     locks: u64,
     outgoing: Option<crate::outgoing::Words>,
+    /// What is still to be told, in the order the lock changed.
+    untold: VecDeque<View>,
 }
 
 impl Gate {
@@ -111,6 +122,7 @@ impl Gate {
                 state: State::Starting,
                 locks: 0,
                 outgoing: None,
+                untold: VecDeque::new(),
             }),
             outgoing_io: Mutex::new(()),
             open: AtomicBool::new(false),
@@ -118,6 +130,7 @@ impl Gate {
             foreground: OnceLock::new(),
             prompting: AtomicBool::new(false),
             told,
+            telling: Mutex::new(()),
         })
     }
 
@@ -268,15 +281,16 @@ impl Gate {
         let _ = self.moved.set(moved);
     }
 
-    /// Whether the app was open when last told. It asks the phone nothing
-    /// and waits on no lock, so it answers on any thread and under any lock.
     /// Identifies lock transitions, including a lock followed by an unlock.
     pub fn generation(&self) -> u64 {
         self.inner().locks
     }
 
+    /// Whether the app is open and no lock the platform has reported is still
+    /// to be heard. It asks the phone nothing and waits on no lock, so it
+    /// answers on any thread and under any lock.
     pub fn is_open(&self) -> bool {
-        self.open.load(Ordering::SeqCst)
+        self.open.load(Ordering::SeqCst) && !self.platform.lock_unheard()
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
@@ -312,14 +326,14 @@ impl Gate {
             },
             Ok(()) => State::Locked,
         };
-        let view = {
+        {
             let mut inner = self.inner();
             if inner.state != State::Starting {
                 return;
             }
-            self.set(&mut inner, state, state == State::Locked)
-        };
-        (self.told)(view);
+            self.set(&mut inner, state, state == State::Locked);
+        }
+        self.tell();
     }
 
     /// Where the lock stands now.
@@ -347,7 +361,8 @@ impl Gate {
             self.heard(Change::Lock(Lock::Locked));
             return locked();
         }
-        if self.inner().state != State::Open {
+        // Asked after the phone, whose answer may be older than the report.
+        if self.platform.lock_unheard() || self.inner().state != State::Open {
             return locked();
         }
         Ok(())
@@ -382,18 +397,22 @@ impl Gate {
             Ok(Prompted::Cancelled) => return Unlocked::Cancelled,
             Err(_) => return Unlocked::Unavailable,
         }
-        let view = {
+        {
             let mut inner = self.inner();
             let unchanged = inner.locks == locks && inner.state == State::Locked;
-            if !unchanged
-                || self.platform.lock() != Lock::Unlocked
-                || self.platform.known_secured() != Some(true)
-            {
+            let passed = Standing {
+                lock: Lock::Unlocked,
+                secured: true,
+            };
+            // A lock is either counted in `locks` or still unheard, and one
+            // reported after this is counted once `inner` is free, so it
+            // closes the app again.
+            if !unchanged || self.platform.standing() != passed || self.platform.lock_unheard() {
                 return Unlocked::Cancelled;
             }
-            self.set(&mut inner, State::Open, false)
-        };
-        (self.told)(view);
+            self.set(&mut inner, State::Open, false);
+        }
+        self.tell();
         Unlocked::Opened
     }
 
@@ -408,47 +427,42 @@ impl Gate {
             .map_err(|_| Failure::new("Chord could not open the phone's settings."))
     }
 
+    /// Takes in a change. Once a lock or a screen lock's removal returns, the
+    /// app's being closed has been told, whichever thread closed it.
     fn heard(&self, change: Change) {
         let _io = matches!(change, Change::Secured(false))
             .then(|| self.outgoing_io.lock().unwrap_or_else(|e| e.into_inner()));
-        let view = {
+        {
             let mut inner = self.inner();
             let state = inner.state;
             match change {
                 Change::Lock(Lock::Locked) => {
                     inner.locks += 1;
-                    if state != State::Open {
-                        return;
+                    if state == State::Open {
+                        self.set(&mut inner, State::Locked, false);
                     }
-                    self.set(&mut inner, State::Locked, false)
                 }
                 Change::Lock(Lock::Unlocked) => {
                     if state != State::Locked {
                         return;
                     }
-                    View { state, ask: true }
+                    inner.untold.push_back(View { state, ask: true });
                 }
                 Change::Secured(false) => {
                     inner.locks += 1;
-                    if !matches!(state, State::Locked | State::Open) {
-                        return;
+                    if matches!(state, State::Locked | State::Open) {
+                        let closed = match self.erase_outgoing() {
+                            Ok(()) => State::NoScreenLock,
+                            Err(_) => State::Unavailable,
+                        };
+                        self.set(&mut inner, closed, false);
                     }
-                    let erased = self.erase_outgoing().is_ok();
-                    self.set(
-                        &mut inner,
-                        if erased {
-                            State::NoScreenLock
-                        } else {
-                            State::Unavailable
-                        },
-                        false,
-                    )
                 }
                 Change::Secured(true) => {
                     if state != State::NoScreenLock {
                         return;
                     }
-                    self.set(&mut inner, State::Locked, true)
+                    self.set(&mut inner, State::Locked, true);
                 }
                 Change::Foreground(foreground) => {
                     drop(inner);
@@ -465,12 +479,24 @@ impl Gate {
                     return;
                 }
             }
-        };
-        (self.told)(view);
+        }
+        self.tell();
     }
 
-    /// Moves to `state`, shielding the app's screen unless it is open.
-    fn set(&self, inner: &mut Inner, state: State, ask: bool) -> View {
+    /// Tells what is still to be told. Once it returns, every change made
+    /// before it was called has been told, by this thread or another.
+    fn tell(&self) {
+        let _telling = self.telling.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let next = self.inner().untold.pop_front();
+            let Some(view) = next else { return };
+            (self.told)(view);
+        }
+    }
+
+    /// Moves to `state`, shielding the app's screen unless it is open, and
+    /// leaves it to be told.
+    fn set(&self, inner: &mut Inner, state: State, ask: bool) {
         self.open.store(state == State::Open, Ordering::SeqCst);
         if state != State::Open {
             self.platform.shield(true);
@@ -479,7 +505,7 @@ impl Gate {
         if state == State::Open {
             self.platform.shield(false);
         }
-        View { state, ask }
+        inner.untold.push_back(View { state, ask });
     }
 }
 
@@ -869,6 +895,84 @@ mod tests {
         started.platform.set_lock(Lock::Locked);
         assert_eq!(started.gate.unlock(), Unlocked::Cancelled);
         assert_eq!(started.gate.view().state, State::Locked);
+    }
+
+    #[test]
+    fn a_prompt_passed_as_a_lock_is_reported_does_not_open_the_app() {
+        let started = started(StandIn::default());
+        started.platform.answer(Ok(Prompted::Passed));
+        let platform = started.platform.clone();
+        started
+            .platform
+            .after_next_lock_answer(move || platform.report_lock());
+        assert_eq!(started.gate.unlock(), Unlocked::Cancelled);
+        assert_eq!(started.gate.view().state, State::Locked);
+        assert_eq!(started.told(), vec![view(State::Locked, true)]);
+    }
+
+    #[test]
+    fn a_reported_lock_refuses_before_the_app_has_heard_of_it() {
+        let started = opened();
+        started.platform.report_lock();
+        assert!(!started.gate.is_open());
+        assert!(started.gate.require_open().is_err());
+        assert_eq!(started.last(), view(State::Open, false));
+        started.platform.hear_lock();
+        assert_eq!(started.last(), view(State::Locked, false));
+    }
+
+    #[test]
+    fn a_lock_reported_while_a_command_asks_the_phone_refuses_it() {
+        let started = opened();
+        let platform = started.platform.clone();
+        started
+            .platform
+            .after_next_lock_answer(move || platform.report_lock());
+        assert!(started.gate.require_open().is_err());
+    }
+
+    #[test]
+    fn a_lock_heard_while_opening_is_told_is_told_after_it() {
+        use std::time::Duration;
+        let platform = Arc::new(StandIn::default());
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let gate: Arc<OnceLock<Arc<Gate>>> = Arc::default();
+        let (locked, lock_told) = std::sync::mpsc::channel();
+        let (locked, lock_told) = (Mutex::new(locked), Mutex::new(lock_told));
+        let (kept, own, phone) = (told.clone(), gate.clone(), platform.clone());
+        let made = Gate::new(
+            platform.clone(),
+            Arc::new(move |view| {
+                if view.state == State::Open {
+                    let phone = phone.clone();
+                    std::thread::spawn(move || phone.set_lock(Lock::Locked));
+                    while own.get().unwrap().view().state != State::Locked {
+                        std::thread::yield_now();
+                    }
+                    // Time for a lock told at once to get ahead. One told in
+                    // order cannot, however long this takes.
+                    let ahead = lock_told
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_millis(200));
+                    assert!(ahead.is_err(), "the lock was told first");
+                }
+                kept.lock().unwrap().push(view.state);
+                if view.state == State::Locked && !view.ask {
+                    let _ = locked.lock().unwrap().send(());
+                }
+            }),
+        );
+        let _ = gate.set(made.clone());
+        made.start();
+        platform.answer(Ok(Prompted::Passed));
+        assert_eq!(made.unlock(), Unlocked::Opened);
+        // Tells whatever the other thread has left, or waits for it.
+        made.tell();
+        assert_eq!(
+            *told.lock().unwrap(),
+            vec![State::Locked, State::Open, State::Locked]
+        );
     }
 
     #[test]

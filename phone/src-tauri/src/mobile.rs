@@ -1,7 +1,7 @@
 //! What the Android and iPhone platforms do alike, through the app's own
 //! plugin on each and the biometric plugin.
 
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 use chord_link::account_store::{Keychain, KeychainError};
@@ -13,7 +13,7 @@ use tauri_plugin_biometric::{AuthOptions, BiometricExt};
 use zeroize::Zeroizing;
 
 use crate::platform::{Heard, PlatformError, Prompted, Wrapped};
-use crate::reports::{kept_name, prompted, Report, Reported};
+use crate::reports::{kept_name, prompted, Report, Reported, Unheard};
 
 #[derive(Serialize)]
 struct Follow {
@@ -51,20 +51,24 @@ fn uncover(app: &AppHandle<Wry>, system: &PluginHandle<Wry>, cover: i32) {
 /// Follows what the app's plugin reports. The plugin reports on the main
 /// thread, which every call into the plugin waits on, so the reports are
 /// handed to a thread of their own and `heard` is never called on the main
-/// thread; `arrived` is, with each report as it comes. A cover is lifted
+/// thread. `unheard` counts the locks between the two. A cover is lifted
 /// from another thread, so waiting on the page holds no change back.
 pub(crate) fn follow(
     app: &AppHandle<Wry>,
     system: &PluginHandle<Wry>,
-    arrived: impl Fn(&Report) + Send + Sync + 'static,
+    unheard: &Arc<Unheard>,
     heard: Heard,
 ) -> Result<(), PlatformError> {
     let (send, reports) = mpsc::channel::<Report>();
     let (app, lifting) = (app.clone(), system.clone());
+    let (arriving, hearing) = (unheard.clone(), unheard.clone());
     std::thread::spawn(move || {
         for report in reports {
             match report {
-                Report::Change(change) => heard(change),
+                Report::Change(change) => {
+                    heard(change);
+                    hearing.heard(change);
+                }
                 Report::Settled(cover) => {
                     let (app, system) = (app.clone(), lifting.clone());
                     std::thread::spawn(move || uncover(&app, &system, cover));
@@ -77,7 +81,7 @@ pub(crate) fn follow(
             match serde_json::from_str::<Reported>(&json) {
                 Ok(reported) => {
                     let report = reported.into();
-                    arrived(&report);
+                    arriving.arrived(&report);
                     let _ = send.send(report);
                 }
                 Err(error) => eprintln!("chord-phone: an unknown change: {error}"),

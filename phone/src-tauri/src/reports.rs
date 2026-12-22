@@ -3,6 +3,8 @@
 //! Swift plugin, and both the biometric plugin; they are kept apart from
 //! them so the tests run on any machine.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use serde::Deserialize;
 
 use crate::platform::{Change, Lock, Network, Prompted, Wrapped};
@@ -72,6 +74,34 @@ impl From<Reported> for Report {
     }
 }
 
+/// How many reports close the app, a locked phone or one without a screen
+/// lock, that the app's lock has yet to hear of. An app back from being
+/// suspended goes on where it stopped, which may be between the two.
+#[derive(Debug, Default)]
+pub(crate) struct Unheard(AtomicUsize);
+
+impl Unheard {
+    pub fn arrived(&self, report: &Report) {
+        if matches!(report, Report::Change(change) if closes(*change)) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    pub fn heard(&self, change: Change) {
+        if closes(change) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    pub fn any(&self) -> bool {
+        self.0.load(Ordering::SeqCst) > 0
+    }
+}
+
+fn closes(change: Change) -> bool {
+    matches!(change, Change::Lock(Lock::Locked) | Change::Secured(false))
+}
+
 pub(crate) fn lock(locked: bool) -> Lock {
     if locked {
         Lock::Locked
@@ -132,6 +162,33 @@ mod tests {
             Some(Report::Settled(3))
         );
         assert_eq!(parse(r#"{"kind":"other"}"#), None);
+    }
+
+    #[test]
+    fn a_lock_is_unheard_from_its_report_until_the_apps_lock_heard_it() {
+        let unheard = Unheard::default();
+        let (locked, bare) = (Change::Lock(Lock::Locked), Change::Secured(false));
+        let others = [
+            Change::Foreground(false),
+            Change::Lock(Lock::Unlocked),
+            Change::Secured(true),
+            Change::Network(Network::Offline),
+        ];
+        for change in others {
+            unheard.arrived(&Report::Change(change));
+        }
+        unheard.arrived(&Report::Settled(1));
+        assert!(!unheard.any());
+
+        unheard.arrived(&Report::Change(locked));
+        unheard.arrived(&Report::Change(bare));
+        for change in others {
+            unheard.heard(change);
+        }
+        unheard.heard(locked);
+        assert!(unheard.any());
+        unheard.heard(bare);
+        assert!(!unheard.any());
     }
 
     #[test]
