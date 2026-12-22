@@ -3890,7 +3890,20 @@ impl Core {
         if let Some(name) = &run.team {
             let lead = token.ok_or("A lead started with a team needs its token.")?;
             let team = self.team_named(name)?;
-            crate::run::begin(&registry, home, lead, &team, folder, run.from_here)?;
+            let projects = self
+                .plugins
+                .as_ref()
+                .map(|plugins| plugins.open_projects())
+                .unwrap_or_default();
+            crate::run::begin_with_projects(
+                &registry,
+                home,
+                lead,
+                &team,
+                folder,
+                run.from_here,
+                &projects,
+            )?;
             self.run_changed(lead);
         }
         let Some(joining) = &run.joining else {
@@ -9834,13 +9847,22 @@ pub(crate) mod tests {
     fn a_lead_started_with_a_team_begins_its_run_and_its_starts_join_it() {
         let home = Scratch::new("api-team-start");
         let folder = Scratch::new("api-team-start-folder");
+        let other = crate::run::tests::repo("api-team-other");
+        crate::run::tests::write(&other, "file", "before");
+        crate::run::tests::commit(&other);
         let core = Core {
+            plugins: Some(crate::plugins::Plugins::new(
+                &home,
+                Arc::new(Recorder::default()),
+            )),
             settings: Some(Arc::new(crate::settings::Store::new(
                 &home,
                 Arc::new(Recorder::default()),
             ))),
             ..core_at(&home)
         };
+        core.plugin_projects(vec![other.to_string_lossy().into_owned()])
+            .unwrap();
         let run = |token: &str, team: Option<&str>, joining: Option<crate::run::Joining>| Run {
             harness_agent: None,
             agent: "claude-code".into(),
@@ -9905,6 +9927,10 @@ pub(crate) mod tests {
             .is_none());
         let state = crate::run::state(&home, "lead").unwrap().unwrap();
         assert_eq!(state.run.team.name, crate::team::QUICK_FIX);
+        assert!(state
+            .run
+            .checkouts
+            .contains_key(&dunce::canonicalize(&other).unwrap()));
         // The lead is told its team, and reads and delegates only.
         let mut lead = run("lead", Some("quick fix"), None);
         core.tell_lead(&mut lead).unwrap();

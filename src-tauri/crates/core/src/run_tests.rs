@@ -4,7 +4,7 @@ use crate::team::{shipped, QUICK_FIX, REVIEWER, ROUNDS, SHIP_WITH_CHECKS};
 use std::process::Command;
 use std::time::Instant;
 
-fn repo(name: &str) -> Scratch {
+pub(crate) fn repo(name: &str) -> Scratch {
     let dir = Scratch::new(&format!("run-{name}"));
     for args in [
         vec!["init", "-q", "-b", "main"],

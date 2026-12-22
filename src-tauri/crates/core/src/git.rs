@@ -1287,6 +1287,70 @@ pub fn head(dir: &Path) -> Option<String> {
         .filter(|hash| !hash.is_empty())
 }
 
+/// The checkout Chord saw before any session of a run could write.
+/// The index matters even when an unstaged edit hides a staged change.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Checkout {
+    pub head: String,
+    pub committed: String,
+    branch: String,
+    pub index: String,
+    tree: String,
+}
+
+impl Checkout {
+    /// At run start no project code, including hooks and clean filters,
+    /// should run. Only the in-memory index changes. At a gate use the
+    /// working tree already read for the change.
+    pub fn read(dir: &Path, tree: Option<&str>) -> Option<Self> {
+        let repo = open(dir).ok()?;
+        let reference = repo.head().ok()?;
+        let commit = reference.peel_to_commit().ok()?;
+        let head = commit.id().to_string();
+        let branch = reference.name().ok()?.to_string();
+        // Open projects may never join the run. Keep their untracked
+        // contents out of the repository's object store.
+        if tree.is_none() {
+            if dunce::canonicalize(repo.workdir()?).ok()? != dir {
+                return None;
+            }
+            repo.odb().ok()?.add_new_mempack_backend(1000).ok()?;
+        }
+        let mut files = repo.index().ok()?;
+        let index = files.write_tree_to(&repo).ok()?.to_string();
+        let tree = match tree {
+            Some(tree) => tree.to_string(),
+            None => {
+                // Bound the file contents held in memory for one checkout.
+                let mut left = 64_u64 * 1024 * 1024;
+                let mut budget = |path: &Path, _: &[u8]| {
+                    let bytes = match dir.join(path).symlink_metadata() {
+                        Ok(meta) => meta.len(),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+                        Err(_) => return -1,
+                    };
+                    let Some(rest) = left.checked_sub(bytes) else {
+                        return -1;
+                    };
+                    left = rest;
+                    0
+                };
+                files
+                    .add_all(["*"], git2::IndexAddOption::DEFAULT, Some(&mut budget))
+                    .ok()?;
+                files.write_tree_to(&repo).ok()?.to_string()
+            }
+        };
+        Some(Self {
+            head,
+            committed: commit.tree_id().to_string(),
+            branch,
+            index,
+            tree,
+        })
+    }
+}
+
 /// Whether a commit after `base` up to the folder's HEAD, or any commit
 /// to its HEAD where there is no base, predates `at`, excluding commits
 /// on the known default branch.
@@ -4900,6 +4964,7 @@ pub(crate) mod tests {
         }
         let run = crate::run::Run {
             lead: "lead".into(),
+            checkouts: HashMap::new(),
             team: crate::team::shipped().remove(0),
             folder: dir.to_path_buf(),
             base: start.map(str::to_string),

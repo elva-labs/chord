@@ -272,6 +272,9 @@ pub fn agent_version(own: &[Agent], title: &str) -> Option<String> {
 #[serde(rename_all = "camelCase")]
 pub struct Run {
     pub lead: String,
+    /// By canonical checkout root, never refreshed on a join or resume.
+    #[serde(skip)]
+    pub(crate) checkouts: HashMap<PathBuf, git::Checkout>,
     pub team: Team,
     pub folder: PathBuf,
     /// The commit the folder was at when the run began; none before its
@@ -291,6 +294,10 @@ pub struct Run {
     /// of the run.
     #[serde(skip)]
     pub pushed: Option<String>,
+}
+
+fn checkout_root(folder: &Path) -> Option<PathBuf> {
+    dunce::canonicalize(git::workdir(folder).ok()?).ok()
 }
 
 /// A session the lead started in the run.
@@ -1468,7 +1475,7 @@ impl Runs {
         let row = self
             .conn
             .query_row(
-                "SELECT team, folder, base, at, followed, landed, pushed FROM runs
+                "SELECT team, folder, base, at, followed, landed, pushed, checkouts FROM runs
                  WHERE lead = ?1 AND lead NOT IN (SELECT lead FROM ended)",
                 params![lead],
                 |row| {
@@ -1480,12 +1487,13 @@ impl Runs {
                         row.get::<_, Option<String>>(4)?,
                         row.get::<_, Option<String>>(5)?,
                         row.get::<_, Option<String>>(6)?,
+                        row.get::<_, Option<String>>(7)?,
                     ))
                 },
             )
             .optional()
             .map_err(failed)?;
-        let Some((team, folder, base, at, followed, landed, pushed)) = row else {
+        let Some((team, folder, base, at, followed, landed, pushed, checkouts)) = row else {
             return Ok(None);
         };
         let team = team::read_stored(&team, || {
@@ -1500,6 +1508,9 @@ impl Runs {
         })?;
         Ok(Some(Run {
             lead: lead.to_string(),
+            checkouts: checkouts
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_default(),
             team,
             folder: PathBuf::from(folder),
             base,
@@ -2320,12 +2331,49 @@ pub fn begin(
     folder: &Path,
     from_here: bool,
 ) -> Result<Run, String> {
+    begin_with_projects(registry, home, lead, team, folder, from_here, &[])
+}
+
+pub(crate) fn begin_with_projects(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    lead: &str,
+    team: &Team,
+    folder: &Path,
+    from_here: bool,
+    projects: &[PathBuf],
+) -> Result<Run, String> {
     let lead = lead.trim();
     if lead.is_empty() {
         return Err("A run needs its lead's token.".into());
     }
     team::check_team(registry, team)?;
     let runs = Runs::open(home)?;
+    // A session can write in another open project before anyone joins
+    // there. Read each checkout once, outside the database write lock.
+    let lead_root = checkout_root(folder);
+    let mut checkouts = HashMap::new();
+    let roots = projects
+        .iter()
+        .map(PathBuf::as_path)
+        .chain([folder])
+        .flat_map(|path| {
+            git::project_checkouts(path)
+                .into_iter()
+                .chain(checkout_root(path))
+        });
+    for root in roots {
+        // Taking up a team mid-conversation explicitly includes pending edits.
+        if root.to_str().is_none()
+            || checkouts.contains_key(&root)
+            || (from_here && Some(&root) == lead_root.as_ref())
+        {
+            continue;
+        }
+        if let Some(start) = git::Checkout::read(&root, None) {
+            checkouts.insert(root, start);
+        }
+    }
     runs.at_once(|runs| {
         runs.prune()?;
         if from_here {
@@ -2340,6 +2388,7 @@ pub fn begin(
         }
         let run = Run {
             lead: lead.to_string(),
+            checkouts,
             team: team.clone(),
             folder: folder.to_path_buf(),
             base: git::head(folder),
@@ -2357,15 +2406,16 @@ pub fn begin(
         let team_json = serde_json::to_string(&team::for_file(team)).map_err(|e| e.to_string())?;
         runs.conn
             .execute(
-                "INSERT INTO runs (lead, team, folder, base, at, followed)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO runs (lead, team, folder, base, at, followed, checkouts)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     lead,
                     team_json,
                     folder.to_string_lossy(),
                     run.base,
                     run.at,
-                    followed
+                    followed,
+                    serde_json::to_string(&run.checkouts).map_err(|e| e.to_string())?
                 ],
             )
             .map_err(failed)?;
