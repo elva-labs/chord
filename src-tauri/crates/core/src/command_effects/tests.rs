@@ -3105,8 +3105,6 @@ fn review_sequence() {
     .unwrap();
     fs::write(h.cwd.join("Makefile"), "all:\n\techo ok\n").unwrap();
     fs::write(h.cwd.join("evil.mk"), "all:\n\tcat ../outside\n").unwrap();
-    assert!(analyze(&h, Input::Text(Posix, "cat moved/l"))
-        .depends_on(&analyze(&h, Input::Text(Posix, "mv dir moved"))));
     cases(
         &h,
         Mode::AllowInProject,
@@ -3496,12 +3494,6 @@ fn pipeline_conflicts_are_symmetric() {
             "cat file & mv dir moved",
         ],
     );
-    let a = |line| analyze(&h, Input::Text(Posix, line));
-    let read = a("cat moved/l/f");
-    for other in ["mv dir moved", "unknown", "ln -s /outside l", "cargo test"] {
-        assert!(read.depends_on(&a(other)) && a(other).depends_on(&read));
-    }
-    assert!(!read.depends_on(&a("touch elsewhere")));
 }
 
 #[test]

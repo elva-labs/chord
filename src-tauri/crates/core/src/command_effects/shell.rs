@@ -147,7 +147,7 @@ impl Scan<'_> {
                 };
             if !sink {
                 self.data_path(s, k, &value);
-                self.prior = self.report.changes.len();
+                self.paths.prior = self.paths.changes.len();
             }
         } else if pattern {
             if quoted_meta {
@@ -261,31 +261,31 @@ impl Scan<'_> {
             });
         self.shell_body(s, line, d);
         if s.tool_chain {
-            self.report.changes.push(s.cwd.clone());
+            self.paths.changes.push(s.cwd.clone());
         }
-        self.prior = self.report.changes.len();
+        self.paths.prior = self.paths.changes.len();
     }
 
-    // Parenthesized subshells inherit shell variables. New interpreters
-    // receive only exported variables.
     fn boundary(&self) -> (usize, usize, usize) {
         (
-            self.report.dependencies.len(),
-            self.report.changes.len(),
+            self.paths.dependencies.len(),
+            self.paths.changes.len(),
             self.report.effects.len(),
         )
     }
     fn check_pipeline(&mut self, start: (usize, usize, usize), stage: (usize, usize, usize)) {
-        let a = &self.report;
+        let a = &self.paths;
         if conflict(&a.dependencies[start.0..stage.0], &a.changes[stage.1..])
             || conflict(&a.dependencies[stage.0..], &a.changes[start.1..stage.1])
-            || a.effects[start.2..]
+            || self.report.effects[start.2..]
                 .iter()
                 .any(|e| matches!(e.kind, Execute | Downloaded))
         {
             self.opaque("concurrent pipeline effects");
         }
     }
+    // Parenthesized subshells inherit shell variables. New interpreters
+    // receive only exported variables.
     fn shell_body(&mut self, s: &mut State, line: &str, d: usize) {
         if !self.spend(d) || line.len() > 65536 || line.contains('\0') {
             self.opaque("invalid shell input");
@@ -614,7 +614,7 @@ impl Scan<'_> {
                     } else if matches!(c, '|' | '&') && !any {
                         self.opaque("empty stage")
                     }
-                    self.prior = self.report.changes.len();
+                    self.paths.prior = self.paths.changes.len();
                     if piped {
                         self.check_pipeline(pipeline, stage);
                     }
@@ -970,7 +970,7 @@ impl Scan<'_> {
             self.path(s, Execute, bin);
             self.local_tool(s, tail);
             if !s.tool_chain {
-                self.report.changes.push(s.cwd.clone());
+                self.paths.changes.push(s.cwd.clone());
             }
             return;
         }

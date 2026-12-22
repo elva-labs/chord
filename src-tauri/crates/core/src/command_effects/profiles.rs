@@ -1010,10 +1010,10 @@ impl Scan<'_> {
                 suffix[0] = file.into()
             }
             let saved = std::mem::take(&mut self.report);
-            let prior = std::mem::take(&mut self.prior);
+            let paths = std::mem::take(&mut self.paths);
             self.command(&mut s.clone(), &suffix, d + 1);
             let mut probe = std::mem::replace(&mut self.report, saved);
-            self.prior = prior;
+            self.paths = paths;
             if probe.decide(Mode::Auto, false, true, None).verdict == Verdict::Ask {
                 self.report.effects.append(&mut probe.effects);
                 self.report.commands.append(&mut probe.commands);

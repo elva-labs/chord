@@ -1029,7 +1029,7 @@ impl Scan<'_> {
         let metadata_start = self.report.effects.len();
         self.git_metadata = true;
         self.path(&child, Read, root);
-        let index_start = self.report.changes.len();
+        let index_start = self.paths.changes.len();
         self.path(
             &child,
             // Status may refresh cached stat data without changing staged content.
@@ -1041,9 +1041,9 @@ impl Scan<'_> {
             repo.path().join("index"),
         );
         if add {
-            self.report
+            self.paths
                 .ordinary
-                .extend(index_start..self.report.changes.len());
+                .extend(index_start..self.paths.changes.len());
         }
         if lfs {
             self.path(&child, Read, repo.commondir().join("lfs/objects"));

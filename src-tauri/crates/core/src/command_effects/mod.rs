@@ -93,12 +93,6 @@ pub struct Effect {
 }
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Analysis {
-    /// Lexical and resolved inputs, including absent files used in lookup.
-    pub dependencies: Vec<PathBuf>,
-    /// Paths whose contents or directory entries may change.
-    pub changes: Vec<PathBuf>,
-    // Simple data changes do not replace links or executable identities.
-    ordinary: std::collections::BTreeSet<usize>,
     pub effects: Vec<Effect>,
     pub unresolved: Vec<String>,
     pub ambiguous: Vec<String>,
@@ -225,20 +219,6 @@ fn conflict(inputs: &[PathBuf], changes: &[PathBuf]) -> bool {
         .any(|p| changes.iter().any(|q| overlaps(p, q)))
 }
 impl Analysis {
-    pub fn depends_on(&self, running: &Analysis) -> bool {
-        let unknown = |a: &Analysis| {
-            !a.ambiguous.is_empty()
-                || !a.unresolved.is_empty()
-                || a.effects
-                    .iter()
-                    .any(|e| matches!(e.kind, Execute | Downloaded))
-        };
-        unknown(self)
-            || unknown(running)
-            || conflict(&self.dependencies, &running.changes)
-            || conflict(&running.dependencies, &self.changes)
-    }
-
     /// A cached answer is usable only with the same fingerprint. Recompute
     /// once on drift and quarantine a snapshot that keeps changing.
     pub fn revalidate(&self, host: &Host, input: Input<'_>) -> Self {
@@ -350,6 +330,17 @@ struct State {
     assignments: usize,
     globs: Option<GlobOptions>,
 }
+#[derive(Default, Debug)]
+struct LinePaths {
+    /// Lexical and resolved inputs, including absent files used in lookup.
+    dependencies: Vec<PathBuf>,
+    /// Paths whose contents or directory entries may change.
+    changes: Vec<PathBuf>,
+    // Simple data changes do not replace links or executable identities.
+    ordinary: std::collections::BTreeSet<usize>,
+    prior: usize,
+}
+
 struct Scan<'a> {
     host: &'a Host,
     programs: BTreeMap<(PathBuf, String), bool>,
@@ -357,7 +348,7 @@ struct Scan<'a> {
     roots: Vec<PathBuf>,
     report: Analysis,
     hash: Sha256,
-    prior: usize,
+    paths: LinePaths,
     budget: usize,
     git_metadata: bool,
     probe_depth: Option<usize>,
@@ -371,7 +362,7 @@ pub fn analyze(host: &Host, input: Input<'_>) -> Analysis {
         roots: vec![],
         report: Analysis::default(),
         hash: Sha256::new(),
-        prior: 0,
+        paths: LinePaths::default(),
         budget: 4096,
         git_metadata: false,
         probe_depth: None,
@@ -428,7 +419,7 @@ pub fn analyze(host: &Host, input: Input<'_>) -> Analysis {
             a.path(&s, k, p);
         }
     }
-    a.hash.update(format!("{:?}", a.report));
+    a.hash.update(format!("{:?} {:?}", a.report, a.paths));
     a.report.fingerprint = a.hash.finalize().into();
     a.report
 }
@@ -437,14 +428,14 @@ impl Scan<'_> {
         self.input_path(path, false)
     }
     fn input_path(&mut self, path: &Path, data: bool) {
-        if self.report.changes[..self.prior]
+        if self.paths.changes[..self.paths.prior]
             .iter()
             .enumerate()
-            .any(|(i, p)| overlaps(p, path) && !(data && self.report.ordinary.contains(&i)))
+            .any(|(i, p)| overlaps(p, path) && !(data && self.paths.ordinary.contains(&i)))
         {
             self.opaque("earlier command may change path resolution");
         }
-        self.report.dependencies.push(path.into());
+        self.paths.dependencies.push(path.into());
     }
     fn opaque(&mut self, why: &str) {
         self.report
@@ -558,7 +549,7 @@ impl Scan<'_> {
     }
 
     fn data_path(&mut self, s: &State, k: Kind, name: &str) -> PathBuf {
-        let start = self.report.changes.len();
+        let start = self.paths.changes.len();
         let target = self.path(s, k, name);
         if target == s.cwd.join(name)
             && !Path::new(name)
@@ -566,9 +557,7 @@ impl Scan<'_> {
                 .any(|c| c.to_string_lossy().starts_with('.'))
             && (k != Delete || target.is_file())
         {
-            self.report
-                .ordinary
-                .extend(start..self.report.changes.len());
+            self.paths.ordinary.extend(start..self.paths.changes.len());
         }
         target
     }
@@ -630,7 +619,7 @@ impl Scan<'_> {
                 !link && (self.git_metadata || matches!(k, Read | List | Write | Delete)),
             );
             if matches!(k, Write | Delete | MoveFrom | MoveTo) {
-                self.report.changes.push(path.clone());
+                self.paths.changes.push(path.clone());
             }
             if full == p {
                 break;
