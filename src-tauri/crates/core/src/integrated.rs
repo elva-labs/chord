@@ -3238,6 +3238,12 @@ impl Machine {
         });
     }
 
+    fn wake_after_interrupt(&self) {
+        if let (Some(delay), Some(laters)) = (self.driver.interrupt_timeout(), &self.laters) {
+            let _ = laters.send(Instant::now() + delay);
+        }
+    }
+
     /// Whether a message of the user's waits, a command not being one.
     fn holds_message(&self) -> bool {
         self.held.iter().any(|held| !held.command)
@@ -3537,6 +3543,7 @@ impl Live {
                 .steer(&held.message, &held.text, &held.images)
             {
                 Ok(line) => {
+                    machine.wake_after_interrupt();
                     went = Some(self.enqueue(line)?);
                     // Given the time a message handed over has to be named,
                     // so that one the agent never answers holds up nothing.
@@ -5965,6 +5972,7 @@ fn settle(
             }
             _ => line(machine.driver.as_mut())?,
         };
+        machine.wake_after_interrupt();
         let went = live.enqueue(line)?;
         machine.tracker.observe(answered, &mut out);
         live.emit(&out);
@@ -6140,12 +6148,8 @@ fn asked(
             _ => machine.driver.control(control)?,
         };
         let mut out = Vec::new();
+        machine.wake_after_interrupt();
         if *control == Control::Interrupt {
-            if let (Some(delay), Some(laters)) =
-                (machine.driver.interrupt_timeout(), &machine.laters)
-            {
-                let _ = laters.send(Instant::now() + delay);
-            }
             machine.tracker.interrupted(&mut out);
             if machine.end_stale_turn(Outcome::Interrupted, &mut out) {
                 live.release(&mut machine, &mut out);
