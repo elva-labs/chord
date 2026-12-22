@@ -8642,3 +8642,32 @@ fn a_partial_squash_and_a_match_before_the_shared_base_hold_the_gate() {
     assert!(now_in(home.path(), &dir).merged);
     assert_eq!(change_standing(home.path()), Standing::Approved);
 }
+
+#[test]
+fn merge_drivers_cannot_hide_a_deletion_from_review() {
+    for source in ["tracked", "info", "config"] {
+        let (home, dir) = on_a_branch(
+            &format!("union-{source}"),
+            &[("CHANGELOG.md", "1\n2\ncheck(user)\n4\n5\n")],
+        );
+        match source {
+            "tracked" => {
+                write(&dir, ".gitattributes", "CHANGELOG.md merge=union\n");
+                commit(&dir);
+                fetched(&dir, "work");
+            }
+            "info" => write(&dir, ".git/info/attributes", "* merge=union\n"),
+            _ => {
+                git(&dir, &["config", "merge.default", "union"]);
+            }
+        }
+        let base = git(&dir, &["rev-parse", "HEAD"]);
+        write(&dir, "CHANGELOG.md", "1\n2\n4\n5\n");
+        commit(&dir);
+        main_moves(&dir, &[("CHANGELOG.md", "1\n2\ncheck(user, role)\n4\n5\n")]);
+        let work = git(&dir, &["rev-parse", "HEAD^{tree}"]);
+        let main = git(&dir, &["rev-parse", "main^{tree}"]);
+        assert!(!git::contains_change(&dir, &base, &work, &main), "{source}");
+        assert!(!now_in(home.path(), &dir).merged, "{source}");
+    }
+}

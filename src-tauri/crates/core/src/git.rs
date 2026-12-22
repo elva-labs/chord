@@ -2310,14 +2310,82 @@ pub(crate) fn contains_change(dir: &Path, base: &str, approved: &str, current: &
     check().unwrap_or(false)
 }
 
+type Entry = Option<(git2::Oid, i32)>;
+
+fn entry(tree: &git2::Tree, path: &Path) -> Result<Entry, git2::Error> {
+    match tree.get_path(path) {
+        Ok(file) => Ok(Some((file.id(), file.filemode()))),
+        Err(error) if error.code() == git2::ErrorCode::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+// Repository merge drivers and attributes are under the checkout's control.
+// Only regular text files admit a match other than exact object identity.
+fn absorbs(
+    repo: &Repository,
+    base: Entry,
+    work: Entry,
+    current: Entry,
+) -> Result<bool, git2::Error> {
+    if work == current {
+        return Ok(true);
+    }
+    let (Some((a, am)), Some((b, bm)), Some((c, cm))) = (base, work, current) else {
+        return Ok(false);
+    };
+    if ![am, bm, cm]
+        .iter()
+        .all(|mode| matches!(mode, 0o100644 | 0o100755))
+        || (am != bm && bm != cm)
+    {
+        return Ok(false);
+    }
+    if a == b || b == c {
+        return Ok(true);
+    }
+    if a == c {
+        return Ok(false);
+    }
+    let a = repo.find_blob(a)?;
+    let b = repo.find_blob(b)?;
+    let c = repo.find_blob(c)?;
+    if a.is_binary() || b.is_binary() || c.is_binary() {
+        return Ok(false);
+    }
+    let result = git2::merge_file(
+        git2::MergeFileInput::new().content(a.content()),
+        git2::MergeFileInput::new().content(c.content()),
+        git2::MergeFileInput::new().content(b.content()),
+        None,
+    )?;
+    Ok(result.is_automergeable() && result.content() == c.content())
+}
+
 fn unchanged(
     repo: &Repository,
     base: &git2::Tree,
     work: &git2::Tree,
     current: &git2::Tree,
 ) -> Result<bool, git2::Error> {
-    let mut merged = repo.merge_trees(base, current, work, None)?;
-    Ok(!merged.has_conflicts() && merged.write_tree_to(repo)? == current.id())
+    for delta in repo
+        .diff_tree_to_tree(Some(base), Some(work), None)?
+        .deltas()
+    {
+        let path = delta
+            .new_file()
+            .path()
+            .ok_or_else(|| git2::Error::from_str("unreadable path"))?;
+        if !absorbs(
+            repo,
+            entry(base, path)?,
+            entry(work, path)?,
+            entry(current, path)?,
+        )? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Look for a single first-parent step that brought in the whole change.
