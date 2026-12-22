@@ -9006,3 +9006,185 @@ fn a_move_without_an_undo_keeps_the_work_merged() {
     assert!(now_in(home.path(), &dir).merged);
     assert_eq!(change_standing(home.path()), Standing::Approved);
 }
+
+/// The window knows both projects before the lead starts. The second
+/// repository has an unmerged feature checked out in its main worktree.
+fn open_feature(label: &str, prepare: impl FnOnce(&Path)) -> (Scratch, Scratch, Scratch) {
+    let home = Scratch::new(&format!("run-home-{label}"));
+    let dir = repo(label);
+    write(&dir, "first", "lead");
+    commit(&dir);
+    let other = repo(&format!("{label}-other"));
+    write(&other, "lib/base", "base");
+    commit(&other);
+    follows(&other, &other);
+    git(&other, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&other, &["checkout", "-qb", "feature"]);
+    write(&other, "lib/mine", "owner");
+    commit(&other);
+    prepare(&other);
+    let objects = git(&other, &["count-objects", "-v"]);
+    begin_with_projects(
+        crate::adapter::test_registry(),
+        home.path(),
+        "lead",
+        &team(QUICK_FIX),
+        &dir,
+        false,
+        &[other.to_path_buf()],
+    )
+    .unwrap();
+    assert_eq!(git(&other, &["count-objects", "-v"]), objects);
+    join(home.path(), "lead", "rev", REVIEWER, &dir, None, true, "").unwrap();
+    approved_now(home.path());
+    (home, dir, other)
+}
+
+#[test]
+fn removing_a_worktree_from_the_owners_feature_holds_no_gate() {
+    let (home, _dir, other) = open_feature("cleanup", |_| {});
+    let tree = worktree(&other, "merged");
+    joins_as(home.path(), "builder", &tree);
+    git(&tree, &["reset", "-q", "--hard", "main"]);
+    builds_in(home.path(), &other);
+    git(&other, &["worktree", "remove", tree.to_str().unwrap()]);
+    assert_eq!(git(&other, &["rev-list", "--count", "main..HEAD"]), "1");
+    assert_eq!(now_in(home.path(), &other).changed, Ok(vec![]));
+    assert_eq!(change_standing(home.path()), Standing::Approved);
+    assert_eq!(test_stop_held(home.path(), "lead"), None);
+    assert!(test_hand_over(home.path(), "lead", "Cleaned up.").is_ok());
+}
+
+#[test]
+fn a_dirty_checkout_only_matches_with_its_original_index_and_files() {
+    let (home, _dir, other) = open_feature("dirty-owner", |other| {
+        write(other, "lib/base", "staged");
+        git(other, &["add", "lib/base"]);
+        write(other, "lib/base", "unstaged");
+        write(other, "new", "untracked");
+    });
+    let sub = other.join("lib");
+    builds_in(home.path(), &sub);
+    assert!(!held_there(home.path(), &sub));
+    assert_eq!(
+        test_command_held(home.path(), "lead", "gh pr merge 1"),
+        None
+    );
+    git(&other, &["add", "lib/base"]);
+    assert!(held_there(home.path(), &sub));
+    write(&other, "lib/base", "staged");
+    git(&other, &["add", "lib/base"]);
+    write(&other, "lib/base", "unstaged");
+    assert!(!held_there(home.path(), &sub));
+    write(&other, "new", "different");
+    assert!(held_there(home.path(), &sub));
+}
+
+#[test]
+fn a_write_from_elsewhere_before_joining_cannot_become_the_start() {
+    let (home, dir, other) = open_feature("earlier-write", |_| {});
+    joins_as(home.path(), "first", &dir);
+    write(&other, "lib/new", "run");
+    let path = other.to_str().unwrap();
+    git(&dir, &["-C", path, "add", "lib/new"]);
+    let made = Command::new("git")
+        .current_dir(&dir)
+        .args(["-C", path, "commit", "-qm", "backdated"])
+        .env("GIT_COMMITTER_DATE", "@1000000000 +0000")
+        .env("GIT_AUTHOR_DATE", "@1000000000 +0000")
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    git(&other, &["reflog", "expire", "--expire=all", "--all"]);
+    builds_in(home.path(), &other);
+    joins_as(home.path(), "again", &other);
+    test_begin(home.path(), "lead", &team(QUICK_FIX), &dir).unwrap();
+    assert!(held_there(home.path(), &other));
+    assert_eq!(now_in(home.path(), &other).changed.unwrap(), ["lib/new"]);
+}
+
+#[test]
+fn changing_the_feature_by_amend_reset_rebase_or_switch_requires_review() {
+    let (home, _dir, other) = open_feature("rewrite-owner", |_| {});
+    let before = git(&other, &["rev-parse", "HEAD"]);
+    builds_in(home.path(), &other);
+    write(&other, "extra", "unreviewed");
+    git(&other, &["add", "extra"]);
+    git(&other, &["commit", "-q", "--amend", "--no-edit"]);
+    assert!(held_there(home.path(), &other));
+    let made = git(&other, &["rev-parse", "HEAD"]);
+    git(&other, &["reset", "-q", "--hard", &before]);
+    assert!(!held_there(home.path(), &other));
+    git(&other, &["reset", "-q", "--hard", &made]);
+    assert!(held_there(home.path(), &other));
+    git(&other, &["checkout", "-qb", "another", &before]);
+    assert!(held_there(home.path(), &other));
+    git(&other, &["rebase", "-q", "--onto", "feature", "main"]);
+    assert!(held_there(home.path(), &other));
+}
+
+#[test]
+fn an_older_run_never_learns_a_start_from_a_late_join() {
+    let (home, dir, other) = open_feature("old-run", |_| {});
+    Runs::open(home.path())
+        .unwrap()
+        .conn
+        .execute("UPDATE runs SET checkouts = NULL", [])
+        .unwrap();
+    test_begin(home.path(), "lead", &team(QUICK_FIX), &dir).unwrap();
+    builds_in(home.path(), &other);
+    assert!(held_there(home.path(), &other));
+    for why in [
+        gates_say(home.path()),
+        refusal(home.path()),
+        test_stop_held(home.path(), "lead").unwrap(),
+    ] {
+        assert!(why.contains(other.to_str().unwrap()), "{why}");
+        assert!(why.contains("The user can waive the gate"), "{why}");
+        assert!(!why.contains("Ask for the verdicts"), "{why}");
+    }
+    waived(home.path(), 1, "This is my branch.").unwrap();
+    assert!(!held_there(home.path(), &other));
+    write(&other, "pending", "work");
+    assert!(held_there(home.path(), &other));
+}
+
+#[test]
+fn the_working_files_cannot_hide_new_staged_or_committed_work() {
+    let (home, _dir, other) = open_feature("masked", |_| {});
+    builds_in(home.path(), &other);
+    write(&other, "lib/base", "staged");
+    git(&other, &["add", "lib/base"]);
+    write(&other, "lib/base", "base");
+    assert_eq!(now_in(home.path(), &other).changed.unwrap(), ["lib/base"]);
+    assert!(held_there(home.path(), &other));
+    git(&other, &["commit", "-qm", "hidden"]);
+    assert!(held_there(home.path(), &other));
+}
+
+#[test]
+fn earlier_absolute_edits_in_a_known_checkout_hold_even_without_a_remote() {
+    let (home, dir, other) = open_feature("absolute", |dir| {
+        git(dir, &["remote", "remove", "origin"]);
+    });
+    joins_as(home.path(), "first", &dir);
+    write(&other, "lib/new", "pending");
+    builds_in(home.path(), &other);
+    assert_eq!(now_in(home.path(), &other).changed.unwrap(), ["lib/new"]);
+    assert!(held_there(home.path(), &other));
+    commit(&other);
+    assert!(held_there(home.path(), &other));
+}
+
+#[test]
+fn the_leads_preexisting_edits_do_not_join_a_fresh_run() {
+    let home = Scratch::new("run-dirty-lead");
+    let dir = repo("dirty-lead");
+    write(&dir, "file", "committed");
+    commit(&dir);
+    write(&dir, "file", "before");
+    test_begin(home.path(), "lead", &team(QUICK_FIX), &dir).unwrap();
+    assert_eq!(now_in(home.path(), &dir).changed, Ok(vec![]));
+    write(&dir, "file", "during");
+    assert_eq!(now_in(home.path(), &dir).changed.unwrap(), ["file"]);
+}
