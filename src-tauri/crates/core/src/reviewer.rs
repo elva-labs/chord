@@ -1,0 +1,496 @@
+//! Reviewer identities are relative to the machine serving the request.
+//! A missing account means the harness's own login, never a project default.
+use crate::{
+    adapter::{AccountCtx, Harness, Registry},
+    judge::{self, RunCtx},
+    settings::Accounts,
+};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pin {
+    pub route: String,
+    pub account: Option<String>,
+    pub model: String,
+}
+
+impl Pin {
+    pub(crate) fn check(&self) -> Result<(), String> {
+        for id in [Some(&self.route), self.account.as_ref(), Some(&self.model)]
+            .into_iter()
+            .flatten()
+        {
+            if id.is_empty() || id.trim() != id || id.chars().any(char::is_control) {
+                return Err("invalid reviewer identifier".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Route {
+    pub route: String,
+    pub account: Option<String>,
+    pub local: bool,
+    /// Discovery is advisory. A manual id need not be listed.
+    pub models: Vec<String>,
+    pub unavailable: Option<String>,
+}
+
+pub struct Request<'a> {
+    pub policy: &'a str,
+    pub input: &'a Value,
+    pub schema: &'a Value,
+    pub deadline: Instant,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Response {
+    pub model: String,
+    pub answer: Value,
+    pub usage: Option<Value>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct AskUser(pub String);
+
+/// The transport receives the exact pin even when discovery is unavailable.
+pub trait Transport {
+    fn routes(&self) -> Vec<Route>;
+    fn send(&self, pin: &Pin, request: &Request) -> Result<Response, String>;
+}
+
+/// Maximum encoded size of a review reply, including any result envelope.
+pub(crate) const REPLY_BYTES: usize = 8192;
+
+/// A text transport must consume its entire reply as one JSON document.
+pub fn text_reply(text: &str) -> Result<Value, String> {
+    if text.len() > REPLY_BYTES {
+        return Err("review reply too large".into());
+    }
+    // Value alone keeps the last occurrence of a repeated key. Check
+    // the original document before a conflicting verdict can be lost.
+    struct Unique;
+    impl<'de> Deserialize<'de> for Unique {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            d.deserialize_any(Unique)
+        }
+    }
+    impl<'de> serde::de::Visitor<'de> for Unique {
+        type Value = Self;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("JSON with unique keys")
+        }
+        fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Self, M::Error> {
+            let mut keys = std::collections::HashSet::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if !keys.insert(key) {
+                    return Err(serde::de::Error::custom("duplicate key"));
+                }
+                map.next_value::<Unique>()?;
+            }
+            Ok(self)
+        }
+        fn visit_seq<S: serde::de::SeqAccess<'de>>(self, mut seq: S) -> Result<Self, S::Error> {
+            while seq.next_element::<Unique>()?.is_some() {}
+            Ok(self)
+        }
+        fn visit_str<E>(self, _: &str) -> Result<Self, E> {
+            Ok(self)
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Self, E> {
+            Ok(self)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<Self, E> {
+            Ok(self)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<Self, E> {
+            Ok(self)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Self, E> {
+            Ok(self)
+        }
+        fn visit_unit<E>(self) -> Result<Self, E> {
+            Ok(self)
+        }
+    }
+    serde_json::from_str::<Unique>(text)
+        .and_then(|_| serde_json::from_str(text))
+        .map_err(|_| "expected exactly one JSON response".into())
+}
+
+pub fn review(
+    transport: &dyn Transport,
+    pin: &Pin,
+    request: &Request,
+) -> Result<Response, AskUser> {
+    pin.check().map_err(AskUser)?;
+    let schema = jsonschema::validator_for(request.schema)
+        .map_err(|_| AskUser("invalid reviewer schema".into()))?;
+    let in_time = || {
+        if Instant::now() >= request.deadline {
+            Err(AskUser("review timed out".into()))
+        } else {
+            Ok(())
+        }
+    };
+    in_time()?;
+    let response = transport.send(pin, request);
+    in_time()?;
+    let response = response.map_err(AskUser)?;
+    if response.model != pin.model {
+        return Err(AskUser("another model answered the review".into()));
+    }
+    if !schema.is_valid(&response.answer) {
+        return Err(AskUser("review did not match the schema".into()));
+    }
+    in_time()?;
+    Ok(response)
+}
+
+pub(crate) struct Builtins<'a> {
+    pub registry: &'a Registry,
+    pub home: &'a Path,
+    pub vars: &'a HashMap<String, String>,
+    pub accounts: &'a Accounts,
+}
+
+impl Builtins<'_> {
+    fn directory(&self, id: &str, name: Option<&str>) -> Result<Option<PathBuf>, String> {
+        let Some(name) = name else { return Ok(None) };
+        let dir = self
+            .accounts
+            .list
+            .get(name)
+            .and_then(|a| a.directories.of(id))
+            .ok_or("reviewer account has no directory for this harness")?;
+        Ok(Some(crate::account::expand(self.home, dir)))
+    }
+
+    fn environment(&self, h: &dyn Harness, dir: Option<&Path>) -> HashMap<String, String> {
+        let mut vars = self.vars.clone();
+        if let Some(dir) = dir {
+            for &key in h.reviewer_login_vars() {
+                vars.remove(key);
+            }
+            vars.insert(
+                h.describe().dir_var.to_string(),
+                dir.to_string_lossy().into_owned(),
+            );
+        }
+        vars
+    }
+
+    fn choose<'a>(
+        &'a self,
+        id: &str,
+        dir: Option<&Path>,
+        vars: &HashMap<String, String>,
+    ) -> Result<judge::Chosen<'a>, String> {
+        let harness = self
+            .registry
+            .adapter_for(id)
+            .filter(|h| h.source().is_none())
+            .ok_or("reviewer is unavailable")?;
+        if harness.judge().is_none() {
+            return Err("no isolated reviewer invocation".into());
+        }
+        if harness.detect(vars).is_none() {
+            return Err("reviewer is not installed".into());
+        }
+        let signed_in = harness.signed_in(&AccountCtx {
+            home: self.home,
+            vars,
+            keychain: &crate::setup::keychain_holds,
+        });
+        if signed_in != Some(true) {
+            return Err("reviewer is not signed in".into());
+        }
+        // With no cross-harness directories choose can only return this route.
+        judge::choose(
+            self.registry,
+            vars,
+            &judge::Account {
+                harness: id,
+                config_dir: dir,
+                dirs: None,
+            },
+            self.home,
+            &|h, _| h.id() == id,
+        )
+    }
+
+    fn route(&self, h: &dyn Harness, account: Option<String>, dir: Option<&Path>) -> Route {
+        let vars = self.environment(h, dir);
+        let mut route = Route {
+            route: h.id().to_owned(),
+            account,
+            local: false,
+            models: vec![],
+            unavailable: self.choose(h.id(), dir, &vars).err(),
+        };
+        if h.detect(&vars).is_none() {
+            return route;
+        }
+        let Ok(folder) = tempfile::tempdir() else {
+            route.unavailable = Some("could not create the reviewer scratch directory".into());
+            return route;
+        };
+        let models = h.reviewer_models(&crate::models::ModelsCtx {
+            home: Some(self.home),
+            env: &vars,
+            project: folder.path(),
+            config_dir: dir.and_then(Path::to_str),
+        });
+        route.models = models.unwrap_or_default();
+        route
+    }
+}
+
+impl Transport for Builtins<'_> {
+    fn routes(&self) -> Vec<Route> {
+        let mut result = Vec::new();
+        for h in self.registry.adapters().filter(|h| h.source().is_none()) {
+            let id = h.id();
+            result.push(self.route(h, None, None));
+            for name in self.accounts.list.keys() {
+                if let Ok(Some(dir)) = self.directory(id, Some(name)) {
+                    result.push(self.route(h, Some(name.clone()), Some(&dir)));
+                }
+            }
+        }
+        result
+    }
+
+    fn send(&self, pin: &Pin, request: &Request) -> Result<Response, String> {
+        if pin.model.starts_with('-') {
+            return Err("a reviewer model cannot be a command line option".into());
+        }
+        let dir = self.directory(&pin.route, pin.account.as_deref())?;
+        let harness = self
+            .registry
+            .adapter_for(&pin.route)
+            .ok_or("unknown reviewer route")?;
+        let vars = self.environment(harness, dir.as_deref());
+        let chosen = self.choose(&pin.route, dir.as_deref(), &vars)?;
+        let folder = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let ctx = RunCtx {
+            home: self.home,
+            vars: &vars,
+            config_dir: chosen.config_dir.as_deref(),
+            folder: folder.path(),
+            deadline: request.deadline,
+            models: &[Cow::Owned(pin.model.clone())],
+            exact: true,
+        };
+        if Instant::now() >= ctx.deadline {
+            return Err("review timed out".into());
+        }
+        let ran = chosen.runner.answer(
+            &ctx,
+            request.policy,
+            &request.input.to_string(),
+            &request.schema.to_string(),
+        )?;
+        Ok(Response {
+            model: ran.model,
+            answer: ran.answer,
+            usage: ran.usage,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    struct StandIn;
+    impl Harness for StandIn {
+        fn describe(&self) -> &crate::adapter::Description {
+            &crate::codex_harness::CODEX_HARNESS
+        }
+        fn detect(&self, _: &HashMap<String, String>) -> Option<PathBuf> {
+            Some("fake".into())
+        }
+        fn launch(
+            &self,
+            _: &crate::adapter::LaunchCtx,
+            _: &str,
+        ) -> Result<crate::adapter::Surface, String> {
+            unreachable!()
+        }
+        fn resume(
+            &self,
+            _: &crate::adapter::LaunchCtx,
+            _: &str,
+        ) -> Result<crate::adapter::Surface, String> {
+            unreachable!()
+        }
+        fn signed_in(&self, ctx: &AccountCtx) -> Option<bool> {
+            Some(ctx.vars.contains_key("CODEX_HOME"))
+        }
+        fn judge(&self) -> Option<&dyn judge::Runner> {
+            Some(self)
+        }
+        fn models(&self) -> Option<&dyn crate::models::Models> {
+            Some(self)
+        }
+    }
+    impl crate::models::Models for StandIn {
+        fn read(
+            &self,
+            ctx: &crate::models::ModelsCtx,
+        ) -> Result<crate::models::ModelCatalog, String> {
+            assert_eq!(
+                ctx.env.get("CODEX_HOME").map(String::as_str),
+                ctx.config_dir
+            );
+            let models = crate::codex_app_server::listed_models(
+                &json!({"data":[{"model":"shared"},{"model":"large"}]}),
+            )
+            .into_iter()
+            .map(|(model, _)| model)
+            .collect();
+            Ok(crate::models::ModelCatalog { models })
+        }
+    }
+    impl judge::Runner for StandIn {
+        fn answer(
+            &self,
+            ctx: &RunCtx,
+            policy: &str,
+            prompt: &str,
+            schema: &str,
+        ) -> Result<judge::Ran, String> {
+            assert!(ctx.exact);
+            assert_eq!(ctx.models, ["custom"]);
+            assert_eq!(ctx.config_dir.unwrap(), ctx.home.join("work"));
+            assert!(ctx.folder.read_dir().unwrap().next().is_none());
+            assert!(ctx.deadline > Instant::now());
+            assert_eq!((policy, prompt, schema), ("policy", "{}", "true"));
+            Ok(judge::Ran {
+                model: "custom".into(),
+                answer: json!(ctx.folder),
+                usage: None,
+            })
+        }
+    }
+
+    #[test]
+    fn reviewer_keeps_accounts_separate_and_runs_only_the_manual_pin() {
+        let registry = Registry::for_test(vec![std::sync::Arc::new(StandIn)]);
+        let home = tempfile::tempdir().unwrap();
+        let mut accounts = Accounts::default();
+        for name in ["work", "personal"] {
+            accounts.list.insert(
+                name.into(),
+                crate::settings::Account {
+                    directories: crate::account::Dirs::one(
+                        "codex",
+                        &home.path().join(name).to_string_lossy(),
+                    ),
+                    extra: Default::default(),
+                },
+            );
+        }
+        let transport = Builtins {
+            home: home.path(),
+            registry: &registry,
+            vars: &HashMap::new(),
+            accounts: &accounts,
+        };
+        let routes = transport.routes();
+        assert_eq!(routes.len(), 3);
+        assert!(routes[0].unavailable.is_some());
+        assert_ne!(routes[1].account, routes[2].account);
+        for route in &routes[1..] {
+            assert!(!route.local && route.unavailable.is_none());
+            assert_eq!(route.models, ["shared", "large"]);
+        }
+        let mut pin = Pin {
+            route: "codex".into(),
+            account: Some("work".into()),
+            model: "custom".into(),
+        };
+        let request = Request {
+            policy: "policy",
+            input: &json!({}),
+            schema: &json!(true),
+            deadline: Instant::now() + std::time::Duration::from_secs(60),
+        };
+        let first = review(&transport, &pin, &request).unwrap();
+        assert!(!Path::new(first.answer.as_str().unwrap()).exists());
+        assert_ne!(first, review(&transport, &pin, &request).unwrap());
+        for account in [None, Some("gone".into())] {
+            pin.account = account;
+            assert!(review(&transport, &pin, &request).is_err());
+        }
+    }
+
+    #[test]
+    fn reviewer_reply_limit_counts_bytes_before_parsing() {
+        let mut reply = json!("é".repeat((REPLY_BYTES - 2) / 2)).to_string();
+        assert!(text_reply(&reply).is_ok());
+        reply.push(' ');
+        assert!(text_reply(&reply).is_err());
+    }
+
+    struct Fake(&'static str, &'static str);
+    impl Transport for Fake {
+        fn routes(&self) -> Vec<Route> {
+            vec![]
+        }
+        fn send(&self, pin: &Pin, _: &Request) -> Result<Response, String> {
+            assert_eq!(pin.model, "manual");
+            Ok(Response {
+                model: self.0.into(),
+                answer: text_reply(self.1)?,
+                usage: Some(json!({"tokens":3})),
+            })
+        }
+    }
+
+    #[test]
+    fn only_a_timely_exact_answer_passes() {
+        let pin = Pin {
+            route: "fake".into(),
+            account: None,
+            model: "manual".into(),
+        };
+        let schema = json!({"type":"object","required":["choice"],"properties":{"choice":{"enum":["yes","no"]}},"additionalProperties":false});
+        let mut req = Request {
+            policy: "choose",
+            input: &Value::Null,
+            schema: &schema,
+            deadline: Instant::now() + std::time::Duration::from_secs(60),
+        };
+        let good = r#"{"choice":"yes"}"#;
+        assert_eq!(
+            review(&Fake("manual", good), &pin, &req).unwrap().usage,
+            Some(json!({"tokens":3}))
+        );
+        for bad in [
+            "{}",
+            r#"{"choice":"maybe"}"#,
+            r#"{"choice":"yes","extra":0}"#,
+            r#"{"choice":"yes"} {}"#,
+            r#"{"choice":"no","choice":"yes"}"#,
+            "prose",
+        ] {
+            assert!(review(&Fake("manual", bad), &pin, &req).is_err());
+        }
+        assert!(review(&Fake("other", good), &pin, &req).is_err());
+        req.deadline = Instant::now();
+        assert!(review(&Fake("manual", good), &pin, &req).is_err());
+    }
+}

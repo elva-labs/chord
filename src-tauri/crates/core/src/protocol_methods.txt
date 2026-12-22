@@ -108,6 +108,9 @@ read_page_file
 read_page_file_anyhow
 refresh_limits
 review_next
+reviewer_get
+reviewer_routes
+reviewer_set
 run_allow_round
 run_end
 run_state

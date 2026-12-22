@@ -27,6 +27,25 @@ fn printed() -> Vec<String> {
 }
 
 #[test]
+fn reviewer_offers_keep_exact_effort_suffixes() {
+    let lines = printed();
+    let ids: Vec<_> = offers(&lines).map(|(id, _)| id).collect();
+    assert_eq!(
+        ids,
+        [
+            "model-a-high",
+            "model-a-xhigh",
+            "model-a-low",
+            "model-b-medium",
+            "planner",
+            "planner-neon",
+            "model-c-high",
+            "model-a-medium"
+        ]
+    );
+}
+
+#[test]
 fn a_family_s_efforts_are_one_model_and_others_stand_alone() {
     let models = listed(&printed());
     let told: Vec<(&str, Option<&str>, Vec<&str>)> = models
