@@ -4,7 +4,9 @@ import Vision
 
 let image = URL(fileURLWithPath: CommandLine.arguments[2])
 let expected = CommandLine.arguments[3]
-let deadline = Date().addingTimeInterval(60)
+// A virtual Mac can take minutes to draw an app on a phone that just started.
+let deadline = Date().addingTimeInterval(240)
+var text = ""
 while Date() < deadline {
     let capture = Process()
     capture.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
@@ -17,7 +19,7 @@ while Date() < deadline {
     // The accurate level cannot run on GitHub's virtual Macs.
     request.recognitionLevel = .fast
     try VNImageRequestHandler(url: image).perform([request])
-    let text = (request.results ?? []).compactMap {
+    text = (request.results ?? []).compactMap {
         $0.topCandidates(1).first?.string
     }.joined(separator: " ")
     if text.contains(expected) {
@@ -25,5 +27,5 @@ while Date() < deadline {
         exit(0)
     }
 }
-print("Did not see \(expected) in \(image.path)")
+print("Did not see \(expected). The screen says: \(text)")
 exit(1)
