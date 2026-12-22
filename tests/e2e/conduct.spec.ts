@@ -108,6 +108,40 @@ const drawn = (page: Page, text: string) =>
     });
   }, text);
 
+test("names the project and account on a delegated worktree trust card", async ({ page }) => {
+  await installFakeCore(page, {
+    open: [PROJECT, OTHER],
+    agents: ["claude-code", "codex"],
+    settings: {
+      ...NO_WORKFLOW,
+      accounts: {
+        list: { Work: { directories: { codex: "~/.codex-work" } } },
+        everywhere: null,
+        overrides: {},
+      },
+    },
+  });
+  await page.goto("/");
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  await hooksSay(page);
+  await page.evaluate((folder) => {
+    const fake = (window as unknown as { __integrated: { untrusted: Set<string> } }).__integrated;
+    fake.untrusted.add(folder);
+  }, `${OTHER}/.claude/worktrees/fix-it`);
+  await push(page, {
+    id: "tree", tool: "start", session: "session-1",
+    arguments: { project: OTHER, harness: "codex", account: "Work", prompt: "Fix it", worktree: true },
+  });
+  await page.getByTestId("conduct-once").click();
+  await expect(page.getByTestId("conduct-trust")).toBeVisible();
+  await expect(page.locator("#conduct-ask-what")).toHaveText(`New session wants to start a session in ${OTHER}`, { useInnerText: true });
+  await expect(page.locator("#conduct-ask-fact")).toHaveText(
+    `Trust ${OTHER}/.claude/worktrees/fix-it in Codex under Work? Trust in a repository root also applies to its folders and linked worktrees without their own record.`,
+    { useInnerText: true },
+  );
+});
+
 test.describe("the conductor", () => {
   test.beforeEach(async ({ page }) => {
     await installFakeCore(page, { open: [PROJECT, OTHER], settings: NO_WORKFLOW });
