@@ -493,6 +493,7 @@ pub struct Engine {
     /// user's choice alike, so the runner does not finish a setup a
     /// choice is in the middle of.
     pub(super) setting_up: Mutex<()>,
+    pub(super) starter_checks: Mutex<super::sessions::StarterChecks>,
     /// Where the rewrite goes on from in the next pass, once a pass read
     /// its most pages.
     rewriting: Mutex<Option<Rewriting>>,
@@ -1110,6 +1111,7 @@ impl Engine {
             device_changes: AtomicU64::new(0),
             notification_changes: AtomicU64::new(0),
             setting_up: Mutex::new(()),
+            starter_checks: Mutex::default(),
             rewriting: Mutex::new(None),
             harnesses_removed: Mutex::new(BTreeMap::new()),
         }

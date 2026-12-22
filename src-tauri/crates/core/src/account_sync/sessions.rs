@@ -25,6 +25,9 @@
 //! a check is left out, and a `note` or `work` record that fails one
 //! leaves its session without notes or work.
 
+use std::collections::BTreeSet;
+use std::time::SystemTime;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -41,6 +44,16 @@ use crate::work_state::{WorkState, NAMED_MOST};
 
 use chord_link::account_sync::session::Session;
 pub use chord_link::account_sync::session::TITLE_MOST;
+
+#[derive(Default)]
+pub(super) struct StarterChecks {
+    // A headless core has no desktop snapshot. Only look again when
+    // the store changes, in case a desktop has since opened it.
+    without_desktop: Option<(SystemTime, u64)>,
+    // Unreadable logs and repairs overwritten by another version get
+    // another chance on the next run without holding up this one.
+    deferred: BTreeSet<String>,
+}
 
 /// How long since a machine was last seen by the account that a turn it
 /// said was running still reads as running there, in seconds.
@@ -624,6 +637,15 @@ impl Engine {
         let Some(records) = state.records.get(kind.kind) else {
             return Ok(false);
         };
+        let mut checks = self
+            .starter_checks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let checks = &mut *checks;
+        let store = std::fs::metadata(crate::session_store::store_path(&self.home))
+            .ok()
+            .and_then(|m| Some((m.modified().ok()?, m.len())));
+        let waiting = store == checks.without_desktop;
         let unchecked = |mirror: &super::state::Mirror| {
             !mirror.gone
                 && !mirror.deleting
@@ -636,7 +658,16 @@ impl Engine {
                 && !mirror.body.unread.contains_key("starter")
                 && !mirror.body.fields.contains_key("moved")
                 && !mirror.body.unread.contains_key("moved")
-                && mirror.rest.get("starterChecked").is_none_or(|v| v == false)
+                && match mirror.rest.get("starterChecked") {
+                    None => true,
+                    Some(Value::Bool(done)) => !done && !waiting,
+                    Some(Value::String(stamp)) => mirror
+                        .body
+                        .fields
+                        .get("starter")
+                        .is_none_or(|field| field.stamp.to_string() != *stamp),
+                    _ => false,
+                }
         };
         if !records.values().any(unchecked) {
             return Ok(false);
@@ -646,7 +677,11 @@ impl Engine {
         let eligible = |state: &State, id: &str| {
             let mirror = state.mirror(kind.kind, id)?;
             let original = mirror.body.fields.get("home")?;
-            if !unchecked(mirror) || original.value != home || original.device != device {
+            if checks.deferred.contains(id)
+                || !unchecked(mirror)
+                || original.value != home
+                || original.device != device
+            {
                 return None;
             }
             // A window can lose a known link and write null later. A
@@ -669,23 +704,30 @@ impl Engine {
                 Some((
                     id.clone(),
                     token,
-                    mirror.rest.contains_key("starterChecked"),
+                    mirror.rest.get("starterChecked") == Some(&Value::Bool(false)),
                 ))
             })
             .peekable();
         if candidates.peek().is_none() {
             return Ok(false);
         }
-        let desktop = crate::session_store::desktop_starters(&self.home);
+        let desktop = if waiting {
+            None
+        } else {
+            crate::session_store::desktop_starters(&self.home)
+        };
+        checks.without_desktop = if desktop.is_none() { store } else { None };
         let mut candidates = candidates.filter(|(_, _, logged)| !logged || desktop.is_some());
         let batch: Vec<_> = candidates.by_ref().take(BATCH).collect();
         let more = candidates.next().is_some();
         let mut checked = Vec::new();
+        let mut defer = Vec::new();
         for (id, token, logged) in batch {
             let owner = if logged {
                 None
             } else {
                 let Ok(owner) = crate::usage::starter(&self.home, &token) else {
+                    defer.push(id);
                     continue;
                 };
                 owner
@@ -694,7 +736,8 @@ impl Engine {
             checked.push((id, token, owner));
         }
         if checked.is_empty() {
-            return Ok(false);
+            checks.deferred.extend(defer);
+            return Ok(more);
         }
         let mut locked = self.folder.lock()?;
         if !switched_on(&locked.state, kind.part) || held_newer(&locked.state, kind.kind) {
@@ -704,6 +747,15 @@ impl Engine {
         for (id, token, starter) in checked {
             if eligible(&locked.state, &id).as_ref() != Some(&token) {
                 continue;
+            }
+            if locked
+                .state
+                .mirror_mut(kind.kind, &id)
+                .rest
+                .get("starterChecked")
+                .is_some_and(Value::is_string)
+            {
+                defer.push(id.clone());
             }
             let marker =
                 if let Some(owner) = starter.filter(|s| is_valid_record_id(s) && *s != token) {
@@ -725,7 +777,8 @@ impl Engine {
         if changed {
             locked.save()?;
         }
-        Ok(more && changed)
+        checks.deferred.extend(defer);
+        Ok(more)
     }
 
     /// The sessions of the user's other machines in projects whose

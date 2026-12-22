@@ -1248,3 +1248,103 @@ fn a_remote_tombstone_outweighs_a_later_unpublished_starter_repair() {
     assert!(a.engine.flush(T0 + 19_000, false).unwrap().is_empty());
     assert!(world.named("session", &id).unwrap().deleted);
 }
+
+#[test]
+fn missing_and_headless_stores_leave_the_desktop_check_open() {
+    let world = World::new();
+    let (a, b, _, _) = written(&world);
+    let path = crate::session_store::store_path(&a.home);
+    assert!(!path.exists());
+    for store in [None, Some("{}")] {
+        if let Some(data) = store {
+            std::fs::write(&path, data).unwrap();
+        }
+        assert!(crate::session_store::desktop_starters(&a.home).is_none());
+        assert!(!a.engine.repair_starters(T0 + 6100).unwrap());
+    }
+    std::fs::write(
+        path,
+        json!({
+            "tokens": {"child":{"token":TOKEN,"project":"/work"}},
+            "desktop": {"starters":{"child":STARTED}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    a.engine.repair_starters(T0 + 7000).unwrap();
+    assert_eq!(a.engine.flush(T0 + 10000, false).unwrap(), ["session"]);
+    b.engine.pull(T0 + 11000).unwrap();
+    assert!(listed(&b).is_empty());
+}
+
+#[test]
+fn a_repaired_start_cleared_by_an_older_window_is_retried_once_per_run() {
+    use crate::account_sync::sessions::stamp;
+    let world = World::new();
+    let (a, _, _, _) = written(&world);
+    let id = a.engine.ids().unwrap().id(&kinds::SESSION, TOKEN);
+    logged(&a, TOKEN);
+    a.engine.repair_starters(T0 + 7000).unwrap();
+    let clear = |now| {
+        let mut locked = a.engine.folder().lock().unwrap();
+        assert!(stamp(
+            &mut locked.state,
+            &kinds::SESSION,
+            &id,
+            [("starter".to_string(), json!(null))].into_iter().collect(),
+            a.engine.this_device().unwrap(),
+            now
+        ));
+        locked.save().unwrap();
+    };
+    clear(T0 + 8000);
+    a.engine.repair_starters(T0 + 9000).unwrap();
+    assert_eq!(
+        a.state().mirror("session", &id).unwrap().body.fields["starter"].value,
+        json!(STARTED)
+    );
+    clear(T0 + 10000);
+    a.engine.repair_starters(T0 + 11000).unwrap();
+    assert!(
+        a.state().mirror("session", &id).unwrap().body.fields["starter"]
+            .value
+            .is_null()
+    );
+    let a = a.restarted(&world);
+    a.engine.repair_starters(T0 + 12000).unwrap();
+    assert_eq!(
+        a.state().mirror("session", &id).unwrap().body.fields["starter"].value,
+        json!(STARTED)
+    );
+}
+
+#[test]
+fn an_unreadable_batch_does_not_starve_later_records() {
+    let world = World::new();
+    let (a, _, project, _) = written(&world);
+    let rows = (0..32)
+        .map(|i| SessionHere {
+            token: format!("extra-{i}"),
+            ..session(&project, "", false)
+        })
+        .collect::<Vec<_>>();
+    a.engine.sessions_here(&rows, &[], &[], T0 + 7000).unwrap();
+    let folder = crate::usage::folder(&a.home);
+    std::fs::write(&folder, "").unwrap();
+    assert!(a.engine.repair_starters(T0 + 8000).unwrap());
+    std::fs::remove_file(folder).unwrap();
+    for row in &rows {
+        logged(&a, &row.token);
+    }
+    logged(&a, TOKEN);
+    assert!(!a.engine.repair_starters(T0 + 9000).unwrap());
+    let state = a.state();
+    let records = &state.records["session"];
+    assert_eq!(
+        records
+            .values()
+            .filter(|m| m.body.fields.contains_key("starter"))
+            .count(),
+        1
+    );
+}
