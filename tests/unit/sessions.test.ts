@@ -3688,7 +3688,9 @@ describe("following a workflow", () => {
   });
 
   it("drops records only for missing conversations after complete history", async () => {
+    const changes = vi.spyOn(await import("$lib/sessionStore"), "sendSessionStoreChange");
     const ids = ["gone", "here", "open", "restoring"];
+    for (const id of ids) sessions.tokens[id] = { project: P, token: id };
     create(P, "open");
     for (const id of ids) keepRun(id, "claude-code", "opus", null, P);
     loadWaiting({ rows: { waiting: true, open: [{ id: "restoring" }] }, waiting: Object.fromEntries(ids.map(id =>
@@ -3697,6 +3699,11 @@ describe("following a workflow", () => {
     await loadHistory(P);
     expect(ids.map(id => ranOn(id, "claude-code")?.model)).toEqual([undefined, "opus", "opus", "opus"]);
     expect(waitingRecord().restoring).toBeDefined();
+    const calls = changes.mock.calls;
+    changes.mockRestore();
+    expect(calls.filter(([, c]) => c.op === "removeTokens" && c.expired)).toEqual([
+      [P, { op: "removeTokens", ids: ["gone"], expired: true }],
+    ]);
     expect(waitingRecord().gone).toBeUndefined();
     expect(waitingRecord().here).toBeDefined();
   });

@@ -59,6 +59,7 @@ use crate::goals::{
 /// The file's name under Chord's home directory.
 pub const FILE: &str = "sessions.json";
 
+const TOTAL_DECISION_BYTES: u64 = 64 * 1024 * 1024;
 const DECISION_BYTES: u64 = 8 * 1024 * 1024;
 #[derive(Serialize, Deserialize)]
 struct CallDecision {
@@ -803,7 +804,7 @@ impl SessionData {
                 self.reads_only.insert(id.clone(), *on);
                 true
             }
-            Change::RemoveTokens { ids } => {
+            Change::RemoveTokens { ids, .. } => {
                 let mut changed = false;
                 for id in ids {
                     let removed = self.tokens.remove(id).is_some();
@@ -862,7 +863,12 @@ pub enum Change {
         team: Option<String>,
     },
     /// Drops kept token mappings for the given conversation ids.
-    RemoveTokens { ids: Vec<String> },
+    RemoveTokens {
+        ids: Vec<String>,
+        /// A complete history no longer lists these conversations.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        expired: bool,
+    },
     /// Records that a conversation was forked from another, once: a fork
     /// keeps the conversation it was forked from for good.
     Fork {
@@ -904,7 +910,7 @@ impl Change {
             | Change::Fork { id, .. }
             | Change::Continuation { id, .. }
             | Change::ReadsOnly { id, .. } => vec![id.as_str()],
-            Change::RemoveTokens { ids } => ids.iter().map(String::as_str).collect(),
+            Change::RemoveTokens { ids, .. } => ids.iter().map(String::as_str).collect(),
         }
     }
 }
@@ -1217,7 +1223,7 @@ impl SessionStore {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let mut file = options.open(path).map_err(|e| e.to_string())?;
+        let mut file = options.open(&path).map_err(|e| e.to_string())?;
         if file
             .metadata()
             .map_err(|e| e.to_string())?
@@ -1227,7 +1233,45 @@ impl SessionStore {
         {
             return Err("conversation permission record is full".into());
         }
+        Self::make_decision_room(&path, line.len() as u64).map_err(|e| e.to_string())?;
         file.write_all(&line).map_err(|e| e.to_string())
+    }
+
+    /// The caller holds the session lock. The current log is about to be
+    /// the newest, even when several writes have the same timestamp.
+    fn make_decision_room(current: &Path, incoming: u64) -> std::io::Result<()> {
+        let mut total = incoming;
+        let mut logs = Vec::new();
+        for entry in std::fs::read_dir(current.parent().unwrap())? {
+            let entry = entry?;
+            let path = entry.path();
+            let Some(key) = path.file_stem().and_then(|v| v.to_str()) else {
+                continue;
+            };
+            if path.extension().is_none_or(|ext| ext != "jsonl")
+                || key.len() != 64
+                || !key.bytes().all(|b| b.is_ascii_hexdigit())
+                || !entry.file_type()?.is_file()
+            {
+                continue;
+            }
+            let meta = entry.metadata()?;
+            total = total.saturating_add(meta.len());
+            if path != current {
+                logs.push((meta.modified()?, path, meta.len()));
+            }
+        }
+        if total > TOTAL_DECISION_BYTES {
+            logs.sort_unstable();
+            for (_, path, bytes) in logs {
+                std::fs::remove_file(path)?;
+                total -= bytes;
+                if total <= TOTAL_DECISION_BYTES {
+                    break;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn decisions(
@@ -1563,8 +1607,8 @@ impl SessionStore {
         if data.apply(change) {
             data.revision = data.revision.saturating_add(1);
             write_atomic_resolved(&target, &render(&data)?)?;
-            if let Change::Disown { id, .. } = change {
-                if !data.mine.values().any(|ids| ids.contains(id)) {
+            if let Change::RemoveTokens { ids, expired: true } = change {
+                for id in ids {
                     if let Err(e) = std::fs::remove_file(self.decision_path(id)) {
                         if e.kind() != std::io::ErrorKind::NotFound {
                             eprintln!("Could not remove permission record: {e}");
@@ -1980,17 +2024,94 @@ mod tests {
         store.keep_decision("added", "s", "c", saved).unwrap();
         assert_eq!(store.decisions("added", "s")["c"].len(), 2);
         assert!(store.decisions("other", "s").is_empty());
+        assert!(file.exists());
+    }
+
+    fn decision() -> crate::conversation_policy::Decision {
+        serde_json::from_value(serde_json::json!({"mode":"auto","outcome":"allowed","rule":"write","targets":[],"elapsedMs":1})).unwrap()
+    }
+
+    #[test]
+    fn filing_stopping_and_putting_away_keep_decisions_until_history_expires() {
+        let (home, sink, store) = make_store();
+        store.hand_over(SessionData::default()).unwrap();
+        for name in ["filed", "stopped", "finished child", "changed workflow"] {
+            let id = name.to_string();
+            let project = "p".to_string();
+            store
+                .update(
+                    &Change::Adopt {
+                        id: id.clone(),
+                        project: project.clone(),
+                    },
+                    None,
+                )
+                .unwrap();
+            store
+                .update(
+                    &Change::SetToken {
+                        id: id.clone(),
+                        project: project.clone(),
+                        token: name.into(),
+                        team: None,
+                        guarded: false,
+                    },
+                    None,
+                )
+                .unwrap();
+            store.keep_decision("added", name, "c", decision()).unwrap();
+            store.update(&Change::Disown { project, id }, None).unwrap();
+        }
+        let store = SessionStore::new(home.path(), sink);
         store
             .update(
-                &Change::Disown {
-                    project: "p".into(),
-                    id: "s".into(),
+                &Change::RemoveTokens {
+                    ids: vec!["changed workflow".into()],
+                    expired: false,
                 },
                 None,
             )
             .unwrap();
-        assert!(!file.exists());
+        for id in ["filed", "stopped", "finished child", "changed workflow"] {
+            assert_eq!(store.decisions("added", id)["c"].len(), 1);
+        }
+        let gone = Change::RemoveTokens {
+            ids: vec!["filed".into(), "finished child".into()],
+            expired: true,
+        };
+        assert!(store.update(&gone, Some(0)).unwrap().conflict);
+        assert!(store.decision_path("filed").exists());
+        store.update(&gone, Some(1)).unwrap();
+        assert!(!store.decision_path("filed").exists());
+        assert!(!store.decision_path("finished child").exists());
+        assert!(store.decision_path("stopped").exists());
     }
+
+    #[test]
+    fn decision_limits_keep_the_current_log_and_evict_by_last_write() {
+        let (_home, _, store) = make_store();
+        store
+            .keep_decision("added", "current", "c", decision())
+            .unwrap();
+        for n in 0..8 {
+            let path = store.decision_path(&n.to_string());
+            let file = File::create(path).unwrap();
+            file.set_len(DECISION_BYTES).unwrap();
+            file.set_modified(
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000 - 10 * n),
+            )
+            .unwrap();
+        }
+        assert!(store.keep_decision("added", "0", "c", decision()).is_err());
+        assert!(store.decision_path("7").exists());
+        store
+            .keep_decision("added", "current", "c", decision())
+            .unwrap();
+        assert!(!store.decision_path("7").exists());
+        assert!(store.decision_path("6").exists());
+        assert_eq!(store.decisions("added", "current")["c"].len(), 2);
+    }
+
     #[test]
     fn conversation_policy_child_bound_is_saved_on_ready_and_only_tightens() {
         let (home, sink, store) = make_store();
@@ -2562,6 +2683,7 @@ mod tests {
         let removed = store
             .update(
                 &Change::RemoveTokens {
+                    expired: false,
                     ids: vec!["c1".into()],
                 },
                 Some(1),
@@ -2636,6 +2758,7 @@ mod tests {
             store
                 .update(
                     &Change::RemoveTokens {
+                        expired: false,
                         ids: vec!["c1".into()]
                     },
                     Some(1)
@@ -2727,6 +2850,7 @@ mod tests {
         let data = store
             .update(
                 &Change::RemoveTokens {
+                    expired: false,
                     ids: vec!["c1".into()],
                 },
                 Some(2),
@@ -2785,6 +2909,7 @@ mod tests {
         store
             .update(
                 &Change::RemoveTokens {
+                    expired: false,
                     ids: vec!["c1".into()],
                 },
                 Some(1),

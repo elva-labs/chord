@@ -4291,7 +4291,7 @@ export type SessionStoreChange =
     }
   | { op: "quarantine"; id: string }
   | { op: "rebind"; id: string; token: string; project: string; team?: string }
-  | { op: "removeTokens"; ids: string[] };
+  | { op: "removeTokens"; ids: string[]; expired?: boolean };
 
 /** Words the system said while it checked a password Chord asked for. */
 export interface AccountKeySaid {

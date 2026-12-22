@@ -6873,13 +6873,11 @@ pub(crate) mod tests {
             serde_json::json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"failed"}),
         ];
         let registry = crate::adapter::Registry::default();
-        assert!(crate::manifest_records::replayed(
-            &registry,
-            &updates,
-            crate::conversation_policy::ENABLED
-        )
-        .items
-        .is_empty());
+        assert!(
+            crate::manifest_records::replayed(&registry, &updates, false)
+                .items
+                .is_empty()
+        );
         let mut history = crate::manifest_records::replayed(&registry, &updates, true);
         let restarted = core_at(&home);
         restarted.history_decisions("added", "other", &mut history);

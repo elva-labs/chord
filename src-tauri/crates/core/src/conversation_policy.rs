@@ -63,12 +63,16 @@ pub fn offered(harnesses: &serde_json::Value, agent: &str) -> bool {
 
 /// Only the desktop and host together can offer policy controls.
 pub fn prepare_catalogue(list: &mut serde_json::Value) {
+    prepare_catalogue_for(list, ENABLED);
+}
+
+fn prepare_catalogue_for(list: &mut serde_json::Value, enabled: bool) {
     let builtins = crate::adapter::Registry::default();
     for i in 0..list.as_array().map_or(0, Vec::len) {
         let Some(id) = list[i]["id"].as_str() else {
             continue;
         };
-        let added = ENABLED && builtins.adapter_for(id).is_none();
+        let added = enabled && builtins.adapter_for(id).is_none();
         let supported = added && offered(list, id);
         if let Some(row) = list[i].as_object_mut() {
             if added {
@@ -262,9 +266,12 @@ impl crate::events::Sink for DecisionSink {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn disabled_desktop_hides_even_a_newer_hosts_catalogue() {
+    fn desktop_exposes_a_capable_hosts_catalogue_only_when_enabled() {
         let mut list = serde_json::json!([{"id":"added-agent","added":true,"conversationPolicies":MODES,"modes":["native"]}]);
-        prepare_catalogue(&mut list);
+        let advertised = list.clone();
+        prepare_catalogue_for(&mut list, true);
+        assert_eq!(list, advertised);
+        prepare_catalogue_for(&mut list, false);
         assert_eq!(
             list,
             serde_json::json!([{"id":"added-agent","modes":["native"]}])

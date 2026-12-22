@@ -1550,6 +1550,7 @@ function nextBatch(host: string | null, pending: PendingOp[]): PendingOp[] {
   for (const item of pending.slice(1)) {
     if (item.change.op !== "removeTokens") break;
     const fits =
+      item.change.expired === head.change.expired &&
       !item.alone &&
       item.target === head.target &&
       item.change.ids.every((id) => !ids.has(id)) &&
@@ -1695,6 +1696,7 @@ function pumpStream(
             ? head.change
             : {
                 op: "removeTokens",
+                ...(head.change.op === "removeTokens" && head.change.expired ? { expired: true } : {}),
                 ids: batch.flatMap((item) =>
                   item.change.op === "removeTokens" ? item.change.ids : [],
                 ),

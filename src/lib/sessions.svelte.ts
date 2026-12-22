@@ -1269,7 +1269,7 @@ function pruneKept(project: string) {
   if (tokens.length > 0) {
     saveTokens();
     for (const id of tokens) {
-      persistSessionStoreChange(project, { op: "removeTokens", ids: [id] });
+      persistSessionStoreChange(project, { op: "removeTokens", ids: [id], expired: expired(id, project) });
     }
   }
   if (callers.length > 0) forgotten(callers, project);

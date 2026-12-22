@@ -526,6 +526,25 @@ afterEach(() => {
 });
 
 describe("core-backed session store", () => {
+  it("batches history expiry separately from other token removals", async () => {
+    state.byHost.set(null, empty());
+    loadRemembered();
+    const stop = await followSessionStore();
+    state.holdUpdate = true;
+    void sendSessionStoreChange(LOCAL, { op: "adopt", project: LOCAL, id: "busy" });
+    await vi.waitFor(() => expect(state.releaseUpdate).not.toBeNull());
+    for (const id of ["gone", "workflow", "deleted"]) {
+      void sendSessionStoreChange(LOCAL, { op: "removeTokens", ids: [id], expired: id !== "workflow" });
+    }
+    state.releaseUpdate!();
+    await flushSessionStore();
+    expect(state.updates.map(u => u.change).filter(c => c.op === "removeTokens")).toEqual([
+      { op: "removeTokens", ids: ["gone", "deleted"], expired: true },
+      { op: "removeTokens", ids: ["workflow"], expired: false },
+    ]);
+    stop();
+  });
+
   it("keeps continuation changes through the queue and restores them without a legacy window record", async () => {
     state.byHost.set(null, { ...empty(), mine: { [LOCAL]: ["old", "new"] }, continuations: {} });
     loadRemembered();
