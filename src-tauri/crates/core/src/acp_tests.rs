@@ -2960,4 +2960,127 @@ mod overlap_tests {
         progress(&mut d, "g", "search", input);
         assert!(d.answer(&key, Choice::Allow, None).is_ok());
     }
+    fn card(d: &AcpDriver) -> String {
+        assert_eq!(d.asked.len(), 1);
+        d.asked.keys().next().unwrap().clone()
+    }
+    fn extend(d: &mut AcpDriver, kind: &str, raw: Value) -> Reading {
+        update(d,&json!({"sessionUpdate":"tool_call_update","toolCallId":"x","status":"in_progress","kind":kind,"rawInput":raw}).to_string())
+    }
+    fn shown(out: &Reading) -> &Value {
+        out.events
+            .iter()
+            .find_map(|e| {
+                if let Event::PermissionAsked { input, .. } = e {
+                    Some(input)
+                } else {
+                    None
+                }
+            })
+            .expect("replacement card")
+    }
+
+    #[test]
+    fn late_arguments_replace_the_card_before_approval() {
+        let root = crate::scratch::Scratch::new("late-arguments");
+        for mode in [AskFirst, Auto, AllowInProject] {
+            for (kind, initial, actual, full) in [
+                ("other", json!({}), "other", json!({"a":"1"})),
+                (
+                    "think",
+                    json!({"subagent_type":"general"}),
+                    "think",
+                    json!({"subagent_type":"general","prompt":"do"}),
+                ),
+                (
+                    "other",
+                    json!({"filepath":"../file","parentDir":".."}),
+                    "edit",
+                    json!({"filePath":"../file","content":"new"}),
+                ),
+            ] {
+                let mut d = permission_driver(&root, Some(mode));
+                ask(&mut d, "x", kind, initial);
+                let old = card(&d);
+                let out = extend(&mut d, actual, full.clone());
+                let input = shown(&out);
+                for (key, value) in full.as_object().unwrap() {
+                    assert_eq!(input[key], *value);
+                }
+                assert!(d.answer(&old, Choice::Allow, None).is_err());
+                d.answer(&card(&d), Choice::Allow, None).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn partial_updates_keep_values_and_compare_numbers_exactly() {
+        let root = crate::scratch::Scratch::new("partial");
+        let mut d = permission_driver(&root, Some(AskFirst));
+        ask(
+            &mut d,
+            "x",
+            "other",
+            json!({"timeout":1000,"args":{"x":1},"n":9007199254740993_u64}),
+        );
+        let old = card(&d);
+        extend(&mut d, "other", json!({"timeout":1000.0}));
+        assert_eq!(card(&d), old);
+        assert!(d.approval_held(&old).is_none());
+        let o = extend(&mut d, "other", json!({"args":{"y":2},"background":false}));
+        assert_eq!(shown(&o)["args"], json!({"x":1,"y":2}));
+        assert_eq!(shown(&o)["timeout"].as_f64(), Some(1000.0));
+        let k = card(&d);
+        assert!(d.approval_held(&k).is_none());
+        extend(&mut d, "other", json!({"n":9007199254740992.0}));
+        assert!(d.answer(&k, Choice::Allow, None).is_err());
+    }
+
+    #[test]
+    fn locations_and_diffs_become_visible() {
+        let root = crate::scratch::Scratch::new("more");
+        let mut d = permission_driver(&root, Some(AskFirst));
+        ask(&mut d, "x", "edit", json!({"filePath":"f"}));
+        let out = update(
+            &mut d,
+            r#"{"sessionUpdate":"tool_call_update","toolCallId":"x","locations":[{"path":"f"}],"content":[{"type":"diff","path":"f","oldText":"old","newText":"new"}]}"#,
+        );
+        assert_eq!(shown(&out)["locations"][0]["path"], "f");
+        assert_eq!(shown(&out)["diffs"][0]["newText"], "new");
+        d.answer(&card(&d), Choice::Allow, None).unwrap();
+    }
+
+    #[test]
+    fn changes_survive_overlap_refresh_hold_and_incomplete_input() {
+        let root = crate::scratch::Scratch::new("changed");
+        for stage in ["overlap", "hold", "incomplete", "before"] {
+            let mut d = permission_driver(&root, Some(Auto));
+            let original = json!({"command":"sudo ls","cwd":root.path()});
+            let changed = json!({"command":"sudo rm -rf /","cwd":root.path()});
+            if stage == "incomplete" {
+                progress(&mut d, "x", "execute", json!({"command":"sudo ls"}));
+                ask(&mut d, "x", "execute", json!({"command":"sudo ls"}));
+            } else {
+                if stage != "before" {
+                    ask(&mut d, "w", "edit", json!({"path":"Makefile"}));
+                }
+                extend(&mut d, "execute", original.clone());
+                if stage == "before" {
+                    extend(&mut d, "execute", changed.clone());
+                }
+                ask(&mut d, "x", "execute", original);
+            }
+            if stage != "hold" {
+                advance_acp(&mut d, 2100);
+            }
+            extend(&mut d, "execute", changed);
+            if stage == "hold" {
+                advance_acp(&mut d, 2100);
+            }
+            if stage == "overlap" {
+                end(&mut d, "w");
+            }
+            assert!(d.answer(&card(&d), Choice::Allow, None).is_err(), "{stage}");
+        }
+    }
 }

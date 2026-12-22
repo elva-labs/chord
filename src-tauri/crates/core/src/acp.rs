@@ -656,10 +656,10 @@ impl Call {
 /// decision and compare dependencies. Each held request is recorded once.
 #[derive(Debug)]
 struct PendingPermission {
-    input_changed: bool,
+    params: Value,
     may_write: bool,
-    incomplete: Option<Value>,
-    overlap: Option<(Value, HashSet<String>)>,
+    incomplete: bool,
+    blockers: HashSet<String>,
     refused: std::cell::Cell<bool>,
     evidence: permissions::Evidence,
     call: Option<String>,
@@ -2430,20 +2430,6 @@ impl AcpDriver {
             evidence.observe(update);
             call.read_only_tool = evidence.read_only_tool(&self.project);
             call.observe_progress(update);
-            for asked in self.asked.values_mut() {
-                if let Asking::Permission {
-                    pending: Some(p), ..
-                } = &mut asked.asking
-                {
-                    if p.call.as_ref() == Some(&id) {
-                        // An opaque request has no analysis fingerprint to compare.
-                        let mut current = p.evidence.clone();
-                        current.observe(update);
-                        p.input_changed |= current != p.evidence
-                            || given_input(update).is_some_and(|raw| Some(raw) != p.evidence.raw());
-                    }
-                }
-            }
         }
         let error = call.update(&registry, &id, update, names, &mut out.events);
         if call.evidence.as_ref().is_some_and(|e| e.subagent)
@@ -2460,7 +2446,7 @@ impl AcpDriver {
                         .into(),
             });
         }
-        if self.policy.is_some() && permissions::complete_input(update) {
+        if self.policy.is_some() && error.is_none() {
             self.reconsider(&id, true, out);
         }
         let Some(error) = error else {
@@ -2634,7 +2620,7 @@ impl AcpDriver {
         let host = self.analysis_host();
         let snapshot = p.evidence.inspect(
             host,
-            p.foreign || p.incomplete.is_some(),
+            p.foreign || p.incomplete,
             self.profile.binary == "opencode",
         );
         let held = held.or_else(|| {
@@ -2676,14 +2662,19 @@ impl AcpDriver {
                 else {
                     return None;
                 };
-                let params = if input {
-                    p.incomplete
-                        .as_ref()
-                        .filter(|_| p.call.as_deref() == Some(id))?
-                } else {
-                    &p.overlap.as_ref().filter(|(_, ids)| ids.contains(id))?.0
-                };
-                Some((key.clone(), params.clone()))
+                if input {
+                    if p.call.as_deref() != Some(id) {
+                        return None;
+                    }
+                    let mut evidence = self.calls.get(id)?.evidence.as_deref()?.clone();
+                    evidence.observe(&p.params["toolCall"]);
+                    if evidence.matches_card(&p.evidence) {
+                        return None;
+                    }
+                } else if !p.blockers.contains(id) {
+                    return None;
+                }
+                Some((key.clone(), p.params.clone()))
             })
             .collect();
         for (request, params) in cards {
@@ -2699,7 +2690,19 @@ impl AcpDriver {
         for w in std::mem::take(&mut self.waiting) {
             if match &w.reason {
                 WaitFor::Progress => false,
-                WaitFor::Input => input && w.params["toolCall"]["toolCallId"] == id,
+                WaitFor::Input => {
+                    input
+                        && w.params["toolCall"]["toolCallId"] == id
+                        && self
+                            .calls
+                            .get(id)
+                            .and_then(|c| c.evidence.as_deref())
+                            .is_some_and(|e| {
+                                let mut evidence = e.clone();
+                                evidence.observe(&w.params["toolCall"]);
+                                !evidence.needs_input(true, &w.params["toolCall"])
+                            })
+                }
                 WaitFor::Writers(ids) => !input && ids.contains(id),
             } {
                 ready.push(w);
@@ -2750,7 +2753,15 @@ impl AcpDriver {
         let title = text(&call["title"]).map(|title| crate::transcripts::tidy(&title));
         let named = text(&call["name"]).or_else(|| open.and_then(|open| open.name.clone()));
         let home = self.approving.as_deref().filter(|_| !foreign);
-        let input = permission_input(call, open);
+        let evidence = self.policy.as_ref().map(|_| {
+            let mut evidence = open
+                .and_then(|o| o.evidence.as_deref())
+                .cloned()
+                .unwrap_or_default();
+            evidence.observe(call);
+            evidence
+        });
+        let input = permission_input(call, open, evidence.as_ref());
         let own = self
             .profile
             .own_tools
@@ -2853,11 +2864,15 @@ impl AcpDriver {
         let mut review = None;
         if let Some(state) = self.policy_state() {
             use permissions::Decision;
-            let mut evidence = open
-                .and_then(|o| o.evidence.as_deref())
-                .cloned()
-                .unwrap_or_default();
-            evidence.observe(call);
+            if check != Check::Initial
+                && call_id
+                    .as_ref()
+                    .is_some_and(|id| self.finished.contains(id))
+            {
+                out.writes.push(acp_rpc::answer(&id, asks::cancelled()));
+                return;
+            }
+            let evidence = evidence.expect("policy evidence");
             let incomplete =
                 !foreign && call_id.is_some() && evidence.needs_input(open.is_some(), call);
             if incomplete
@@ -2875,10 +2890,10 @@ impl AcpDriver {
                 return;
             }
             let mut p = Box::new(PendingPermission {
-                input_changed: false,
+                params: params.clone(),
                 may_write: true,
-                overlap: None,
-                incomplete: incomplete.then(|| params.clone()),
+                blockers: HashSet::new(),
+                incomplete,
                 refused: Default::default(),
                 evidence,
                 call: call_id.clone().filter(|_| !foreign),
@@ -2934,9 +2949,10 @@ impl AcpDriver {
                 }
             }
             if overlap {
-                p.overlap = Some((params.clone(), blockers));
+                p.blockers = blockers;
             }
             if decision == Decision::AllowOnce
+                && !p.evidence.input_changed
                 && !self.awaiting_hold()
                 && !overlap
                 && check != Check::Refresh
@@ -3245,27 +3261,24 @@ impl AcpDriver {
 /// input, the places it touches and the diffs it would make. A request
 /// whose `rawInput` and `args` both hold an input, and differ, is not
 /// shown: the user would approve the one that may not run.
-fn permission_input(call: &Value, open: Option<&Call>) -> Result<Value, &'static str> {
+fn permission_input(
+    call: &Value,
+    open: Option<&Call>,
+    evidence: Option<&permissions::Evidence>,
+) -> Result<Value, &'static str> {
     let given = |key: &str| call.get(key).filter(|given| !given.is_null());
     if let (Some(raw), Some(args)) = (given("rawInput"), given("args")) {
-        if raw != args {
+        if !permissions::same_value(raw, args) {
             return Err("the input it shows differs from the one it gives the tool");
         }
     }
+    if let Some(evidence) = evidence {
+        return evidence.input();
+    }
     let raw = given_input(call)
         .cloned()
-        .or_else(|| open.and_then(|open| open.raw_input.clone()));
+        .or_else(|| open.and_then(|o| o.raw_input.clone()));
     let mut input = as_fields(raw);
-    // A policy-controlled agent can send only permission metadata in
-    // the request. Keep the tool arguments visible on the card.
-    if let Some(fields) = open
-        .filter(|o| o.evidence.is_some())
-        .and_then(|o| o.raw_input.as_ref()?.as_object())
-    {
-        for (key, value) in fields {
-            input.entry(key.clone()).or_insert_with(|| value.clone());
-        }
-    }
     for (key, value) in places(call, open) {
         input.entry(key).or_insert(value);
     }
@@ -3873,7 +3886,8 @@ impl Driver for AcpDriver {
         else {
             return None;
         };
-        if p.input_changed {
+        if p.evidence.input_changed || p.call.as_ref().is_some_and(|id| self.finished.contains(id))
+        {
             return Some("Chord refused the request because the tool input changed while waiting for approval.".into());
         }
         let (decision, current) = self.assess(p);

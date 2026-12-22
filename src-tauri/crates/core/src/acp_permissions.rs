@@ -14,10 +14,57 @@ pub(super) struct Evidence {
     other_locations: Option<Value>,
     diffs: Option<Value>,
     conflict: bool,
+    pub(super) input_changed: bool,
     confirmed: bool,
     todo_tool: bool,
     glob: bool,
     pub(super) subagent: bool,
+}
+
+// JSON integers must not lose precision when compared with floating point defaults.
+pub(super) fn same_value(a: &Value, b: &Value) -> bool {
+    fn integer(n: &serde_json::Number) -> Option<i128> {
+        if let Some(i) = n.as_i64() {
+            return Some(i.into());
+        }
+        if let Some(u) = n.as_u64() {
+            return Some(u.into());
+        }
+        let f = n.as_f64()?;
+        (f.fract() == 0.).then_some(f as i128)
+    }
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) if x.is_f64() != y.is_f64() => {
+            integer(x) == integer(y)
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same_value(a, b))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, a)| y.get(k).is_some_and(|b| same_value(a, b)))
+        }
+        _ => a == b,
+    }
+}
+
+/// Updates are partial. Keep omitted fields and remember contradictions even
+/// when a later update restores the first value.
+fn extend(old: &mut Value, next: &Value) -> bool {
+    if let (Value::Object(fields), Value::Object(extra)) = (&mut *old, next) {
+        let mut changed = false;
+        for (k, v) in extra {
+            if let Some(value) = fields.get_mut(k) {
+                changed |= extend(value, v);
+            } else {
+                fields.insert(k.clone(), v.clone());
+            }
+        }
+        changed
+    } else {
+        !same_value(old, next)
+    }
 }
 
 fn merge(slot: &mut Option<Value>, value: &Value) -> bool {
@@ -25,7 +72,7 @@ fn merge(slot: &mut Option<Value>, value: &Value) -> bool {
         return false;
     }
     match slot {
-        Some(old) => old != value,
+        Some(old) => !same_value(old, value),
         None => {
             *slot = Some(value.clone());
             false
@@ -58,8 +105,36 @@ pub(super) fn complete_input(call: &Value) -> bool {
 }
 
 impl Evidence {
-    pub(super) fn raw(&self) -> Option<&Value> {
-        self.raw.as_ref()
+    pub(super) fn matches_card(mut self, card: &Self) -> bool {
+        if let (Some(a), Some(b)) = (&self.raw, &card.raw) {
+            if !same_value(a, b) {
+                return false;
+            }
+            self.raw = card.raw.clone();
+        }
+        &self == card
+    }
+
+    pub(super) fn input(&self) -> Result<Value, &'static str> {
+        let mut fields = super::as_fields(self.raw.clone());
+        for (key, place) in [("locations", &self.locations), ("diffs", &self.diffs)] {
+            if let Some(place) = place {
+                if fields.get(key).is_some_and(|v| !same_value(v, place)) {
+                    return Err("its arguments hide a location or diff");
+                }
+                fields.entry(key).or_insert_with(|| place.clone());
+            }
+        }
+        if let (Some(Value::Array(extra)), Some(Value::Array(locations))) =
+            (&self.other_locations, fields.get_mut("locations"))
+        {
+            for location in extra {
+                if !locations.contains(location) {
+                    locations.push(location.clone());
+                }
+            }
+        }
+        Ok(Value::Object(fields))
     }
 
     pub(super) fn needs_input(&self, open: bool, call: &Value) -> bool {
@@ -83,7 +158,10 @@ impl Evidence {
             || call["args"].get("subagent_type").is_some()
             || call["name"] == "task"
             || call["title"] == "task";
-        self.conflict |= merge(&mut self.kind, &call["kind"]);
+        let kind_changed = merge(&mut self.kind, &call["kind"]);
+        self.conflict |= kind_changed;
+        // A directory permission may have a different kind from the operation.
+        self.input_changed |= kind_changed && call.get("sessionUpdate").is_some();
         // An announcement can carry the session directory before the tool has its input.
         if call["sessionUpdate"] == "tool_call"
             && call["status"] == "pending"
@@ -98,21 +176,19 @@ impl Evidence {
         self.confirmed |= call.get("sessionUpdate").is_some() && complete_input(call);
         for key in ["args", "rawInput"] {
             let value = &call[key];
-            if let (Some(Value::Object(old)), Some(fields)) = (&mut self.raw, value.as_object()) {
-                for (k, v) in fields {
-                    if let Some(previous) = old.get(k) {
-                        self.conflict |= previous != v
-                    } else {
-                        old.insert(k.clone(), v.clone());
-                    }
+            if !value.is_null() {
+                if let Some(old) = &mut self.raw {
+                    self.input_changed |= extend(old, value);
+                } else {
+                    self.raw = Some(value.clone());
                 }
-            } else {
-                self.conflict |= merge(&mut self.raw, value);
             }
         }
+        self.conflict |= self.input_changed;
         if !call["locations"].as_array().is_some_and(Vec::is_empty)
             && merge(&mut self.locations, &call["locations"])
         {
+            self.input_changed |= call.get("sessionUpdate").is_some();
             self.conflict |= merge(&mut self.other_locations, &call["locations"]);
         }
         if let Some(content) = call.get("content").filter(|v| !v.is_null()) {
@@ -123,7 +199,8 @@ impl Evidence {
                     .cloned()
                     .collect();
                 if !diffs.is_empty() {
-                    self.conflict |= merge(&mut self.diffs, &Value::Array(diffs));
+                    self.input_changed |= merge(&mut self.diffs, &Value::Array(diffs));
+                    self.conflict |= self.input_changed;
                 }
             } else {
                 self.conflict = true
