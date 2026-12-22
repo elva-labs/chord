@@ -1169,6 +1169,13 @@ fn a_claim_beats_a_pending_repair_and_local_evidence_at_the_new_home() {
         .claim_home(TOKEN, a.engine.this_device().unwrap(), T0 + 8000)
         .unwrap();
     a.engine.pull(T0 + 9000).unwrap();
+    let id = a.engine.ids().unwrap().id(&kinds::SESSION, TOKEN);
+    assert!(!a
+        .state()
+        .mirror("session", &id)
+        .unwrap()
+        .rest
+        .contains_key("starterChecked"));
     b.engine.repair_starters(T0 + 10000).unwrap();
     assert!(a.engine.flush(T0 + 14000, false).unwrap().is_empty());
     assert!(b.engine.flush(T0 + 14000, false).unwrap().is_empty());
@@ -1213,4 +1220,31 @@ fn a_window_that_cleared_a_link_without_a_move_can_recover_it_from_the_start() {
     a.engine.flush(T0 + 13000, false).unwrap();
     b.engine.pull(T0 + 14000).unwrap();
     assert!(listed(&b).is_empty());
+}
+
+#[test]
+fn a_remote_tombstone_outweighs_a_later_unpublished_starter_repair() {
+    let world = World::new();
+    let (a, b, _, _) = written(&world);
+    let id = a.engine.ids().unwrap().id(&kinds::SESSION, TOKEN);
+    b.engine
+        .claim_home(TOKEN, a.engine.this_device().unwrap(), T0 + 7_000)
+        .unwrap();
+    b.engine
+        .forget_sessions_here(&[TOKEN.to_owned()], T0 + 8_000)
+        .unwrap();
+    b.engine.flush(T0 + 11_000, false).unwrap();
+    assert!(world.named("session", &id).unwrap().deleted);
+
+    logged(&a, TOKEN);
+    a.engine.repair_starters(T0 + 15_000).unwrap();
+    let pulled = a.engine.pull(T0 + 16_000).unwrap();
+    assert!(pulled.skipped.is_empty(), "{:?}", pulled.skipped);
+    let state = a.state();
+    let mirror = state.mirror("session", &id).unwrap();
+    assert!(mirror.gone && !mirror.kept);
+    assert!(mirror.pending.is_empty());
+    assert!(!mirror.rest.contains_key("starterChecked"));
+    assert!(a.engine.flush(T0 + 19_000, false).unwrap().is_empty());
+    assert!(world.named("session", &id).unwrap().deleted);
 }

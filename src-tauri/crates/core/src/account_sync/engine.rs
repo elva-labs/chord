@@ -2228,7 +2228,7 @@ impl Engine {
             Some(body) if !record.deleted => body,
             _ if kind.named() => {
                 let deletion = self.deletion(kind, &record)?;
-                let (incoming, why) = self.weigh(kind, &record.id, deletion)?;
+                let (incoming, why) = self.weigh(kind, &record.id, at, deletion)?;
                 let applied = self.apply(kind, &record.id, at, incoming, true, now)?;
                 if kind.shape == Shape::Harness && applied == Some(true) && why.is_none() {
                     self.harnesses_removed
@@ -2343,21 +2343,25 @@ impl Engine {
         &self,
         kind: &Kind,
         id: &str,
+        at: At,
         deletion: Deletion,
     ) -> Result<(Incoming<'static>, Option<Why>), Error> {
         Ok(match deletion {
             Deletion::Sealed(t) => {
                 let mut locked = self.folder.lock()?;
-                let held = locked
-                    .state
-                    .mirror(kind.kind, id)
-                    .is_none_or(|mirror| later_than_held(mirror, t));
+                let mut held = true;
                 if let Some(mirror) = locked
                     .state
                     .records
                     .get_mut(kind.kind)
                     .and_then(|records| records.get_mut(id))
                 {
+                    if kind.kind == kinds::SESSION.kind
+                        && !matches!(at, At::Read(version) if version <= mirror.version)
+                    {
+                        cancel_starter_repair(mirror);
+                    }
+                    held = later_than_held(mirror, t);
                     mirror.deleted_at = Some(mirror.deleted_at.map_or(t, |held| held.max(t)));
                     locked.save()?;
                 }
@@ -2856,7 +2860,7 @@ impl Engine {
         }
         for (kind, id, version, deletion) in gone {
             let at = At::Read(version);
-            let (incoming, why) = self.weigh(kind, &id, deletion)?;
+            let (incoming, why) = self.weigh(kind, &id, at, deletion)?;
             if let Some(applied) = self.apply(kind, &id, at, incoming, true, now)? {
                 self.note(Taken::Applied(applied), kind, pulled);
                 if why == Some(Why::OlderTombstone) {
@@ -3234,6 +3238,19 @@ enum Opened {
     Skip(Why),
 }
 
+fn cancel_starter_repair(mirror: &mut Mirror) {
+    let repaired = mirror.body.fields.get("starter").is_some_and(|field| {
+        mirror
+            .rest
+            .get("starterChecked")
+            .is_some_and(|mark| mark == &field.stamp.to_string())
+    });
+    if repaired && mirror.pending.remove("starter") {
+        mirror.body.fields.remove("starter");
+        mirror.rest.remove("starterChecked");
+    }
+}
+
 /// Merges an incoming record of a kind kept in the mirror alone into the
 /// mirror in `state`, without touching `settings.json`. Validates the
 /// incoming body (a project's identity against `id`) before observing any
@@ -3267,15 +3284,7 @@ fn merge_mirrored(
             .get_mut(kind.kind)
             .and_then(|records| records.get_mut(id))
         {
-            let repaired = mirror.body.fields.get("starter").is_some_and(|field| {
-                mirror
-                    .rest
-                    .get("starterChecked")
-                    .is_some_and(|mark| mark == &field.stamp.to_string())
-            });
-            if repaired && mirror.pending.remove("starter") {
-                mirror.body.fields.remove("starter");
-            }
+            cancel_starter_repair(mirror);
         }
     }
     match incoming {
