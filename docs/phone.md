@@ -35,7 +35,8 @@ The [account settings reference](reference/phone.md#account-settings)
 explains device names, appearance and signing out.
 
 When the account service offers notifications, open Settings › This phone
-› Notifications to choose which sessions can reach this phone. The
+› Notifications to choose which sessions can reach this phone. A request
+alert opens the session that asked, even inside a closed fold. The
 [phone notification settings](reference/phone.md#phone-notifications)
 cover Android permissions, delivery and privacy.
 
