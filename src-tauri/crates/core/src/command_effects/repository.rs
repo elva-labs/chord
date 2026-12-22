@@ -25,6 +25,78 @@ fn standard_lfs_filter(key: &str, value: &str) -> bool {
     )
 }
 
+fn plain_push(
+    repo: &Repository,
+    config: &git2::Config,
+    args: &[String],
+) -> Result<bool, git2::Error> {
+    let operands = match args {
+        [flag, tail @ ..] if matches!(flag.as_str(), "-u" | "--set-upstream") => tail,
+        _ => args,
+    };
+    let head = repo.find_reference("HEAD")?;
+    let current = head
+        .symbolic_target()?
+        .and_then(|name| name.strip_prefix("refs/heads/"));
+    let (explicit, name) = match operands {
+        [] if args.is_empty() => (None, current),
+        [remote, branch] => (
+            Some(remote.as_str()),
+            if branch == "HEAD" {
+                current
+            } else {
+                Some(branch.as_str())
+            },
+        ),
+        _ => return Ok(false),
+    };
+    let Some(name) = name else {
+        return Ok(false);
+    };
+    let reference = format!("refs/heads/{name}");
+    if name.starts_with(['-', '+'])
+        || name.starts_with("refs/")
+        || !git2::Reference::is_valid_name(&reference)
+        || !matches!(repo.find_reference(&format!("refs/tags/{name}")),Err(e) if e.code()==git2::ErrorCode::NotFound)
+    {
+        return Ok(false);
+    }
+    let branch = repo.find_reference(&reference)?;
+    if branch.target().is_none() {
+        return Ok(false);
+    }
+    branch.peel_to_commit()?;
+    let upstream = config.get_string(&format!("branch.{name}.remote")).ok();
+    let Some(remote) = explicit.or(upstream.as_deref()) else {
+        return Ok(false);
+    };
+    if remote.is_empty()
+        || remote.starts_with('-')
+        || !remote
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+    {
+        return Ok(false);
+    }
+    let url = config.get_string(&format!("remote.{remote}.url"))?;
+    if !url.starts_with("https://") && !ssh_remote(&url) {
+        return Ok(false);
+    }
+    let default = match config.get_string("push.default") {
+        Ok(v) => v,
+        Err(e) if e.code() == git2::ErrorCode::NotFound => "simple".into(),
+        Err(e) => return Err(e),
+    };
+    let merge = config.get_string(&format!("branch.{name}.merge")).ok();
+    let same = upstream.as_deref() == Some(remote) && merge.as_deref() == Some(&reference);
+    Ok(match default.as_str() {
+        "simple" => same || explicit.is_some() && merge.is_none(),
+        "current" => explicit.is_some() || same,
+        "upstream" | "tracking" => same,
+        _ => false,
+    })
+}
+
 fn ssh_remote(url: &str) -> bool {
     if url.starts_with("ssh://") {
         return true;
@@ -111,7 +183,101 @@ fn fetch_setting(key: &str, value: &str) -> bool {
 impl Scan<'_> {
     // Build the levels per request. libgit2's default search paths belong
     // to the desktop process and are shared by all sessions.
-    fn git_config(&mut self, s: &State, repo: &Repository) -> Result<git2::Config, git2::Error> {
+    // Standalone libgit2 config levels have no repository for includeIf.
+    // Resolve literal paths relative to their declaring file and inspect
+    // matching identity files without changing process-wide Git settings.
+    fn conditional_config(
+        &mut self,
+        s: &State,
+        context: (&Repository, bool),
+        file: &Path,
+        condition: &str,
+        value: &str,
+        depth: usize,
+    ) -> Option<()> {
+        if depth > 10 || !self.spend(depth) {
+            return None;
+        }
+        let (repo, local) = context;
+        let parent = file.parent()?;
+        let expand = |v: &str| -> Option<PathBuf> {
+            if let Some(tail) = v.strip_prefix("~/") {
+                Some(Path::new(s.env.get("HOME")?).join(tail))
+            } else if let Some(tail) = v.strip_prefix("./") {
+                Some(dunce::canonicalize(parent).ok()?.join(tail))
+            } else if v.is_empty() || v.starts_with(['~', '%']) {
+                None
+            } else {
+                Some(parent.join(v))
+            }
+        };
+        // A nonmatch on the canonical gitdir alone is inconclusive. Git
+        // also tests logical paths, including PWD and symlinked home paths.
+        // Inspect both outcomes unless a literal suffix excludes every spelling.
+        if let Some(suffix) = condition.strip_prefix("gitdir:**/").filter(|v| {
+            v.ends_with("/.git")
+                && v.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
+        }) {
+            if !repo.path().ends_with(suffix)
+                && !s.cwd.join(".git").ends_with(suffix)
+                && s.env
+                    .get("PWD")
+                    .is_none_or(|pwd| !Path::new(pwd).join(".git").ends_with(suffix))
+                && repo.workdir() == Some(s.cwd.as_path())
+            {
+                return Some(());
+            }
+        } else if ![
+            "gitdir:",
+            "gitdir/i:",
+            "onbranch:",
+            "hasconfig:remote.*.url:",
+        ]
+        .iter()
+        .any(|prefix| condition.starts_with(prefix))
+        {
+            return None;
+        }
+        let path = expand(value)?;
+        self.body(&path)?;
+        let config = git2::Config::open(&path).ok()?;
+        let mut entries = config.entries(None).ok()?;
+        while let Some(entry) = entries.next() {
+            let entry = entry.ok()?;
+            let key = entry.name().ok()?;
+            if let Some(cond) = key
+                .strip_prefix("includeif.")
+                .and_then(|v| v.strip_suffix(".path"))
+            {
+                if entry.include_depth() != 0 || !entry.has_value() {
+                    return None;
+                }
+                self.conditional_config(s, context, &path, cond, entry.value().ok()?, depth + 1)?;
+            } else if !matches!(
+                key,
+                "user.name"
+                    | "user.email"
+                    | "user.signingkey"
+                    | "user.useconfigonly"
+                    | "init.defaultbranch"
+                    | "core.autocrlf"
+                    | "core.ignorecase"
+                    | "core.precomposeunicode"
+            ) && !key.starts_with("color.")
+                && !(local && matches!(key, "push.default" | "credential.helper"))
+            {
+                return None;
+            }
+        }
+        Some(())
+    }
+    fn git_config(
+        &mut self,
+        s: &State,
+        repo: &Repository,
+        local: bool,
+    ) -> Result<git2::Config, git2::Error> {
         use git2::{Config, ConfigLevel};
         let mut config = Config::new()?;
         let home = s
@@ -151,10 +317,67 @@ impl Scan<'_> {
         ] {
             let Some(file) = file else { continue };
             let path = s.cwd.join(file);
+            self.depend(&path);
             self.hash
                 .update(format!("{level:?} {path:?} {:?}", fs::read_link(&path)));
             match path.try_exists() {
-                Ok(true) => config.add_file(&path, level, false)?,
+                Ok(true) => {
+                    config.add_file(&path, level, false)?;
+                    let level_config = config.open_level(level)?;
+                    let mut entries = level_config.entries(None)?;
+                    let mut origins = vec![path.clone()];
+                    while let Some(entry) = entries.next() {
+                        let entry = entry?;
+                        if entry.name()? == "include.path" {
+                            let depth = entry.include_depth() as usize;
+                            origins.truncate(depth + 1);
+                            let Some(parent) = origins.get(depth).and_then(|p| p.parent()) else {
+                                self.opaque("unknown include origin");
+                                continue;
+                            };
+                            if !entry.has_value() {
+                                self.opaque("missing include path");
+                                continue;
+                            }
+                            let value = entry.value()?;
+                            if value.is_empty() || value.starts_with(['~', '%']) {
+                                self.opaque("dynamic Git include");
+                                continue;
+                            }
+                            let include = parent.join(value);
+                            let start = self.report.effects.len();
+                            let resolved = self.path(s, Read, &include);
+                            self.report.effects.truncate(start);
+                            self.depend(&resolved);
+                            origins.push(include);
+                        }
+                        if let Some(condition) = entry
+                            .name()?
+                            .strip_prefix("includeif.")
+                            .and_then(|v| v.strip_suffix(".path"))
+                        {
+                            if entry.include_depth() != 0
+                                || !entry.has_value()
+                                || entry
+                                    .value()
+                                    .ok()
+                                    .and_then(|value| {
+                                        self.conditional_config(
+                                            s,
+                                            (repo, local),
+                                            &path,
+                                            condition,
+                                            value,
+                                            1,
+                                        )
+                                    })
+                                    .is_none()
+                            {
+                                self.opaque("unresolved or executable Git include");
+                            }
+                        }
+                    }
+                }
                 Ok(false) if !path.is_symlink() => {}
                 _ => self.opaque("inaccessible Git configuration"),
             }
@@ -171,6 +394,7 @@ impl Scan<'_> {
 
     fn git_input(&mut self, s: &State, repo: &Repository, root: &Path, name: &str) -> bool {
         let path = root.join(name);
+        self.depend(&path);
         let present = match fs::symlink_metadata(&path) {
             Ok(_) => true,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
@@ -194,7 +418,151 @@ impl Scan<'_> {
         }
         false
     }
+    fn protected_diff(&mut self, diff: git2::Diff<'_>) -> bool {
+        for delta in diff.deltas() {
+            for file in [delta.old_file(), delta.new_file()] {
+                let Some(path) = file.path() else {
+                    return true;
+                };
+                self.hash.update(path.as_os_str().as_encoded_bytes());
+                if path.to_str().is_none() || protected_path(path) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    // Check both sides of each patch. Deleted files need not exist in
+    // either the working directory or the current index.
+    fn protected_history(
+        &mut self,
+        repo: &Repository,
+        op: &str,
+        args: &[String],
+    ) -> Result<bool, git2::Error> {
+        let mut revisions = Vec::new();
+        let mut cached = false;
+        let mut limit = None;
+        let mut it = args.iter();
+        while let Some(arg) = it.next() {
+            let v = arg.as_str();
+            if v == "--" {
+                if op == "log" && limit.is_some() {
+                    return Ok(true);
+                }
+                break;
+            }
+            if op == "log" && v == "-n" {
+                limit = it.next().and_then(|n| n.parse::<usize>().ok());
+                continue;
+            }
+            if v == "--output" {
+                it.next();
+                continue;
+            }
+            if let Some(flag) = v.strip_prefix('-') {
+                cached |= matches!(v, "--cached" | "--staged");
+                if op == "log" {
+                    if let Ok(n) = flag.parse::<usize>() {
+                        limit = Some(n);
+                    } else if !matches!(v, "--patch" | "-p" | "--oneline" | "--stat") {
+                        return Ok(true);
+                    }
+                }
+                continue;
+            }
+            if let Some((left, right)) = v.split_once("..") {
+                if op != "diff" || !revisions.is_empty() {
+                    return Ok(true);
+                }
+                let resolve = |rev: &str| {
+                    repo.revparse_single(if rev.is_empty() { "HEAD" } else { rev })?
+                        .peel_to_commit()
+                };
+                let triple = right.starts_with('.');
+                let right = resolve(right.strip_prefix('.').unwrap_or(right))?;
+                let left = resolve(left)?;
+                let base = if triple {
+                    repo.find_commit(repo.merge_base(left.id(), right.id())?)?
+                } else {
+                    left
+                };
+                revisions.extend([base, right]);
+            } else if let Ok(obj) = repo.revparse_single(v) {
+                revisions.push(obj.peel_to_commit()?);
+            } else if op == "log" {
+                return Ok(true);
+            }
+        }
+        let head = match repo.head() {
+            Ok(h) => Some(h.peel_to_commit()?),
+            Err(e) if e.code() == git2::ErrorCode::UnbornBranch => None,
+            Err(e) => return Err(e),
+        };
+        if op == "diff" {
+            let diff = match revisions.as_slice() {
+                [a, b] if !cached => {
+                    repo.diff_tree_to_tree(Some(&a.tree()?), Some(&b.tree()?), None)?
+                }
+                [] | [_] if cached => {
+                    let base = revisions
+                        .first()
+                        .or(head.as_ref())
+                        .map(|c| c.tree())
+                        .transpose()?;
+                    repo.diff_tree_to_index(base.as_ref(), None, None)?
+                }
+                [a] => repo.diff_tree_to_workdir_with_index(Some(&a.tree()?), None)?,
+                [] => repo.diff_index_to_workdir(None, None)?,
+                _ => return Ok(true),
+            };
+            return Ok(self.protected_diff(diff));
+        }
+        if revisions.is_empty() {
+            revisions.extend(head);
+        }
+        if op == "log" {
+            if revisions.len() != 1 {
+                return Ok(!revisions.is_empty());
+            }
+            let mut walk = repo.revwalk()?;
+            walk.push(revisions[0].id())?;
+            revisions.clear();
+            for id in walk.take(limit.unwrap_or(2049).min(2049)) {
+                if revisions.len() == 2048 {
+                    return Ok(true);
+                }
+                revisions.push(repo.find_commit(id?)?);
+            }
+        }
+        for commit in revisions {
+            self.hash.update(commit.id().as_bytes());
+            let tree = commit.tree()?;
+            for i in 0..commit.parent_count().max(1) {
+                let old = if commit.parent_count() == 0 {
+                    None
+                } else {
+                    Some(commit.parent(i)?.tree()?)
+                };
+                if self.protected_diff(repo.diff_tree_to_tree(old.as_ref(), Some(&tree), None)?) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+    // gh discovers remotes and reads configuration for every repository query.
+    // Branch selection also reads HEAD and the configured push destination.
+    pub(super) fn github_metadata(&mut self, s: &State, d: usize) {
+        self.git_command(s, &["remote".into(), "-v".into()], d, true);
+    }
+
     pub(super) fn git(&mut self, s: &State, args: &[String], d: usize) {
+        self.git_command(s, args, d, false);
+    }
+
+    fn git_command(&mut self, s: &State, args: &[String], d: usize, github_metadata: bool) {
         let mut child = s.clone();
         if s.env.iter().any(|(k, v)| {
             k.to_ascii_uppercase().starts_with("GIT_")
@@ -262,7 +630,11 @@ impl Scan<'_> {
                 self.effect(Publish)
             }
             "send-email" | "push" => {
-                self.effect(Publish);
+                if op == "push" {
+                    self.record_effect(Publish);
+                } else {
+                    self.effect(Publish);
+                }
                 self.effect(Network)
             }
             "fetch" | "pull" | "clone" | "ls-remote" => self.effect(Network),
@@ -270,6 +642,17 @@ impl Scan<'_> {
             "config" => self.effect(Security),
             "clean" | "reset" => self.effect(Bulk),
             _ => {}
+        }
+        // Git discovery tests each ancestor for a bare repository before
+        // consulting a repository farther up the tree.
+        for dir in child.cwd.ancestors() {
+            for name in ["HEAD", "config", "objects", "refs"] {
+                let path = dir.join(name);
+                self.depend(&path);
+                if let Ok(real) = dunce::canonicalize(&path) {
+                    self.depend(&real);
+                }
+            }
         }
         let Ok(repo) = Repository::discover(&child.cwd) else {
             self.opaque("repository unavailable");
@@ -304,7 +687,15 @@ impl Scan<'_> {
         if unbounded && self.agent_config(root, true) {
             self.effect(Security)
         }
-        let Ok(config) = self.git_config(&child, &repo) else {
+        let Ok(config) = self.git_config(
+            &child,
+            &repo,
+            github_metadata
+                || matches!(
+                    op,
+                    "status" | "diff" | "show" | "log" | "add" | "ls-files" | "rev-parse"
+                ),
+        ) else {
             self.opaque("missing git configuration");
             return;
         };
@@ -378,6 +769,10 @@ impl Scan<'_> {
         let mut download = false;
         let mut custom_lfs = false;
         let fetch = op == "fetch" && rest.is_empty();
+        let push = op == "push";
+        if push && !plain_push(&repo, &config, rest).unwrap_or(false) {
+            self.opaque("unverified push branch or destination");
+        }
         let mut uses_ssh = false;
         let mut custom_transport = s.env.keys().any(|key| {
             matches!(
@@ -411,9 +806,13 @@ impl Scan<'_> {
                 {
                     self.opaque("configured submodule diff");
                 }
-                if key.starts_with("includeif.")
-                    || key == "include.path" && value.is_ok_and(|v| v.starts_with('~'))
+                if key.starts_with("hook.")
+                    || key == "core.hookspath"
+                        && value.map_or(true, |v| v.starts_with(['~', '%']) || v.is_empty())
                 {
+                    self.opaque("unresolved Git hook configuration");
+                }
+                if key == "include.path" && value.is_ok_and(|v| v.starts_with('~')) {
                     self.opaque("environment-dependent Git include")
                 }
                 custom_lfs |= key.starts_with("lfs.") || key.ends_with(".lfsurl");
@@ -433,7 +832,11 @@ impl Scan<'_> {
                             && (key.ends_with(".vcs")
                                 || key.ends_with(".uploadpack")
                                 || key.ends_with(".lfsurl"));
-                if op == "fetch" && !fetch_setting(key, value.unwrap_or_default()) {
+                if (push || op == "fetch")
+                    && !key.starts_with("includeif.")
+                    && !(push && key == "push.default")
+                    && !fetch_setting(key, value.unwrap_or_default())
+                {
                     self.opaque(if key == "core.alternaterefscommand" {
                         "Git alternate refs command"
                     } else {
@@ -455,7 +858,7 @@ impl Scan<'_> {
                             | "switch"
                             | "restore"
                     );
-                let driver = matches!(op, "diff" | "log" | "show")
+                let driver = matches!(op, "diff" | "log" | "show" | "blame")
                     && (key == "diff.external"
                         || key.starts_with("diff.")
                             && (key.ends_with(".command") || key.ends_with(".textconv")));
@@ -492,10 +895,11 @@ impl Scan<'_> {
         {
             self.opaque("incomplete git configuration")
         }
-        if (fetch || download) && uses_ssh && !self.verified_git_helper(&child, root, "ssh") {
+        if (fetch || push || download) && uses_ssh && !self.verified_git_helper(&child, root, "ssh")
+        {
             self.opaque("unverified ssh lookup");
         }
-        if (fetch || download) && custom_transport {
+        if (fetch || push || download) && custom_transport {
             self.opaque("unmodeled Git transport");
         }
         // Even history queries can run a child Git for submodule diffs.
@@ -544,12 +948,18 @@ impl Scan<'_> {
         let alias = aliases
             .remove(op)
             .or_else(|| config.get_string(&format!("alias.{op}")).ok());
+        if op == "blame" && !matches!(rest,[file] if !file.starts_with('-') && !file.contains(':'))
+        {
+            self.opaque("unsupported blame arguments");
+        }
         if !fetch
+            && !github_metadata
             && !matches!(
                 op,
                 "commit"
                     | "add"
                     | "push"
+                    | "blame"
                     | "status"
                     | "diff"
                     | "log"
@@ -621,6 +1031,8 @@ impl Scan<'_> {
         let mut update_only = false;
         let mut force_add = false;
         let mut editor = commit;
+        let mut summary = false;
+        let mut explicit_patch = false;
         let mut it = rest.iter();
         while let Some(x) = it.next() {
             if options && x == "--" {
@@ -628,7 +1040,15 @@ impl Scan<'_> {
                 continue;
             }
             if options && x.starts_with('-') {
+                summary |= matches!(x.as_str(), "--stat" | "--name-only" | "--name-status");
+                explicit_patch |= matches!(x.as_str(), "-p" | "--patch");
                 match (op, x.as_str()) {
+                    ("remote", "-v") if github_metadata => {}
+                    ("log", "-n") => {
+                        if it.next().is_none_or(|n| n.parse::<u32>().is_err()) {
+                            self.opaque("invalid log count");
+                        }
+                    }
                     ("log", "-S" | "--grep") => {
                         if it.next().is_none() {
                             self.unknown("missing log pattern")
@@ -688,8 +1108,8 @@ impl Scan<'_> {
                     ("commit", "--no-edit") => editor = false,
                     ("commit", "--edit" | "-e") => self.opaque("explicit commit editor"),
                     ("commit", "-S" | "--gpg-sign" | "--amend" | "--no-verify")
-                    | ("push", "--force" | "-u" | "--tags")
-                    | ("status", "--short" | "-s" | "--porcelain")
+                    | ("push", "-u" | "--set-upstream")
+                    | ("status", "-sb" | "--short" | "-s" | "--porcelain")
                     | ("diff", "--cached" | "--stat" | "--staged") => {}
                     (
                         "log",
@@ -714,7 +1134,17 @@ impl Scan<'_> {
                     }
                     _ => self.unknown(x),
                 }
-            } else if op != "push" {
+            } else if push {
+                if x.is_empty()
+                    || x.starts_with(['/', '-'])
+                    || x.contains("..")
+                    || !x
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b))
+                {
+                    self.opaque("unsupported push operand")
+                }
+            } else {
                 if options
                     && matches!(
                         op,
@@ -731,7 +1161,7 @@ impl Scan<'_> {
                     continue;
                 }
 
-                if x.contains(['*', '?', '[', ':']) {
+                if x.contains(['*', '?', '[', ':', '\\']) {
                     self.opaque("complex git pathspec")
                 }
                 let path = self.path(&child, Read, x);
@@ -782,17 +1212,61 @@ impl Scan<'_> {
         let metadata_start = self.report.effects.len();
         self.git_metadata = true;
         self.path(&child, Read, root);
+        let index_start = self.paths.changes.len();
         self.path(
             &child,
-            if file_op || add || commit || checkout || stash || op == "status" {
+            // Status may refresh cached stat data without changing staged content.
+            if file_op || add || commit || checkout || stash {
                 Write
             } else {
                 Read
             },
             repo.path().join("index"),
         );
+        if add {
+            self.paths
+                .ordinary
+                .extend(index_start..self.paths.changes.len());
+        }
         if lfs {
             self.path(&child, Read, repo.commondir().join("lfs/objects"));
+        }
+        // Git can substitute objects that libgit2's history walk never sees.
+        if matches!(op, "show" | "diff" | "log" | "blame" | "stash") {
+            let replacements = repo.commondir().join("refs/replace");
+            self.depend(&replacements);
+            self.depend(&repo.commondir().join("packed-refs"));
+            let loose = match fs::read_dir(replacements) {
+                Ok(mut entries) => entries.next().is_some(),
+                Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+            };
+            if loose
+                || repo
+                    .references_glob("refs/replace/*")
+                    .map_or(true, |mut refs| refs.next().is_some())
+            {
+                self.effect(Secret);
+            }
+        }
+        // A blob selected by object ID is printed even with --stat.
+        if op == "show"
+            && summary
+            && rest
+                .iter()
+                .take_while(|v| v.as_str() != "--")
+                .filter(|v| !v.starts_with('-'))
+                .any(|v| {
+                    repo.revparse_single(v)
+                        .is_ok_and(|obj| obj.peel_to_commit().is_err())
+                })
+        {
+            self.effect(Secret);
+        }
+        if matches!(op, "show" | "diff" | "log")
+            && (explicit_patch || op != "log" && !summary)
+            && self.protected_history(&repo, op, rest).unwrap_or(true)
+        {
+            self.effect(Secret);
         }
         if let Ok(index) = repo.index() {
             for entry in index.iter() {
@@ -834,6 +1308,16 @@ impl Scan<'_> {
             // libgit2 can classify an unregistered embedded repository
             // as ignored. Git add can stage that directory as a gitlink.
             let stages_new = add && !update_only;
+            if add
+                && !all
+                && !specs.is_empty()
+                && specs.iter().all(|p| p.is_file() && p.starts_with(root))
+            {
+                opts.disable_pathspec_match(true);
+                for p in &specs {
+                    opts.pathspec(p.strip_prefix(root).unwrap());
+                }
+            }
             opts.include_untracked(add || include_untracked)
                 .include_ignored(stages_new)
                 .recurse_ignored_dirs(force_add)
@@ -909,6 +1393,9 @@ impl Scan<'_> {
         } {
             let p = hooks.join(hook);
             if let Some(body) = self.body(&p) {
+                if op == "status" {
+                    self.opaque("status hook");
+                }
                 self.path(&child, Execute, p);
                 if !body.starts_with("#!/bin/sh\n") && !body.starts_with("#!/bin/bash\n") {
                     self.opaque("unknown hook interpreter")
@@ -1006,6 +1493,16 @@ impl Scan<'_> {
                 dry_run = false
             }
         }
+        if name == "npm"
+            && !explicit_script
+            && !matches!(script.as_str(), "test" | "start" | "stop" | "restart")
+            && !(npm_publish && dry_run)
+        {
+            self.opaque("npm operation is not a package script");
+        }
+        if name == "npm" && !explicit_script && script == "restart" {
+            self.opaque("npm restart can invoke stop and start");
+        }
         match script.as_str() {
             "publish" if npm_publish && dry_run => {}
             "login" | "token" => {
@@ -1017,7 +1514,26 @@ impl Scan<'_> {
             | "dlx" => self.effect(Network),
             _ => {}
         }
+        let mut forwarded = false;
+        let mut files = vec![];
         for x in it {
+            if name == "npx" {
+                continue;
+            }
+            if x == "--" {
+                forwarded = true;
+                continue;
+            }
+            if forwarded
+                && explicit_script
+                && name == "npm"
+                && !x.starts_with('-')
+                && x.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"./_-".contains(&b))
+            {
+                files.push(x);
+                continue;
+            }
             if npm_publish && x == "--dry-run" {
                 continue;
             }
@@ -1048,6 +1564,7 @@ impl Scan<'_> {
             script.as_str(),
             "install" | "ci" | "i" | "add" | "update" | "cit" | "install-test"
         ) {
+            self.opaque("dependency lifecycle scripts");
             self.path(&child, Write, "node_modules");
         }
         let manifest = root.join("package.json");
@@ -1059,8 +1576,19 @@ impl Scan<'_> {
             self.opaque("invalid package");
             return;
         };
+        if !files.is_empty() {
+            if pkg["scripts"][script].as_str() != Some("vitest run") {
+                self.opaque("unverified script arguments");
+            }
+            for file in files {
+                self.path(&child, Read, file);
+            }
+        }
         child.globs = None;
         child.package_script = true;
+        if name == "npm" && child.shell == Shell::Posix {
+            child.interpreter = Some("/bin/sh".into());
+        }
         if s.env
             .keys()
             .any(|k| k.to_ascii_lowercase().starts_with("npm_config_"))
@@ -1098,6 +1626,23 @@ impl Scan<'_> {
                     }
                 }
             }
+        }
+        if name == "npx" {
+            let bin = root.join("node_modules/.bin").join(script);
+            self.depend(&bin);
+            if root != s.cwd
+                || self.host.platform == Platform::Windows
+                || !shell::project_tool(script)
+                || !shell::project_executable(&bin)
+                || !dunce::canonicalize(&bin).is_ok_and(|p| p.starts_with(&root))
+            {
+                self.opaque("unverified package runner");
+                self.effect(Downloaded);
+                self.effect(Network);
+                return;
+            }
+            self.command(&mut child, args, d + 1);
+            return;
         }
         // Package managers can replace their executable or load plugins
         // before selecting a package script.

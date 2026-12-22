@@ -157,6 +157,7 @@ export type ConversationMethod =
   | "integrated_answer"
   | "integrated_reply"
   | "integrated_interrupt"
+  | "conversation_shown"
   | "sessions_held_read"
   | "sessions_held_resume";
 
@@ -290,6 +291,7 @@ export interface Phone {
   gate(): Promise<GateView>;
   /** Calls `heard` with each change of the lock, until the function it
       resolves to is called. It resolves once it is listening. */
+  onForeground?(heard: () => void): Promise<() => void>;
   onGate(heard: (view: GateView) => void): Promise<() => void>;
   /** Shows the prompt for a fingerprint, face or the phone's code, and
       opens the app when it is passed. */
@@ -435,6 +437,7 @@ const tauriPhone: Phone = {
   rename: (name) => scopedPhone(accountGeneration).rename(name),
   signOut: () => scopedPhone(accountGeneration).signOut(),
   gate: () => invoke<GateView>("gate"),
+  onForeground: (heard) => listen("chord-foreground", heard),
   onGate: (heard) => listen<GateView>(GATE_CHANGED, (event) => heard(event.payload)),
   unlock: () => invoke<Unlocked>("unlock"),
   openLockSettings: () => invoke<void>("open_lock_settings"),

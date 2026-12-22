@@ -1651,6 +1651,11 @@ pub trait Driver: Send {
     /// error refuses the message: at once, or as dropped for one held.
     fn message(&mut self, message: &str, text: &str, images: &[Image]) -> Result<String, String>;
 
+    /// Wake the driver when a pending interrupt needs a response.
+    fn interrupt_timeout(&self) -> Option<Duration> {
+        None
+    }
+
     /// What the driver makes of looking again, as a reading asked by
     /// [`Reading::again`]. Nothing by default.
     fn later(&mut self) -> Reading {
@@ -3233,6 +3238,12 @@ impl Machine {
         });
     }
 
+    fn wake_after_interrupt(&self) {
+        if let (Some(delay), Some(laters)) = (self.driver.interrupt_timeout(), &self.laters) {
+            let _ = laters.send(Instant::now() + delay);
+        }
+    }
+
     /// Whether a message of the user's waits, a command not being one.
     fn holds_message(&self) -> bool {
         self.held.iter().any(|held| !held.command)
@@ -3532,6 +3543,7 @@ impl Live {
                 .steer(&held.message, &held.text, &held.images)
             {
                 Ok(line) => {
+                    machine.wake_after_interrupt();
                     went = Some(self.enqueue(line)?);
                     // Given the time a message handed over has to be named,
                     // so that one the agent never answers holds up nothing.
@@ -4524,8 +4536,28 @@ fn watch_laters(live: &Arc<Live>) {
     live.machine.lock().expect("machine lock").laters = Some(laters);
     let live = Arc::downgrade(live);
     std::thread::spawn(move || {
-        for at in due {
-            std::thread::sleep(at.saturating_duration_since(Instant::now()));
+        // A permission deadline can precede a mode confirmation already queued.
+        let mut pending = std::collections::BinaryHeap::<std::cmp::Reverse<Instant>>::new();
+        loop {
+            let next = match pending.peek() {
+                Some(std::cmp::Reverse(at)) => {
+                    due.recv_timeout(at.saturating_duration_since(Instant::now()))
+                }
+                None => match due.recv() {
+                    Ok(at) => Ok(at),
+                    Err(_) => return,
+                },
+            };
+            match next {
+                Ok(at) => {
+                    pending.push(std::cmp::Reverse(at));
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Timeout) => {
+                    pending.pop();
+                }
+            }
             let Some(live) = live.upgrade() else {
                 return;
             };
@@ -5940,6 +5972,7 @@ fn settle(
             }
             _ => line(machine.driver.as_mut())?,
         };
+        machine.wake_after_interrupt();
         let went = live.enqueue(line)?;
         machine.tracker.observe(answered, &mut out);
         live.emit(&out);
@@ -6115,6 +6148,7 @@ fn asked(
             _ => machine.driver.control(control)?,
         };
         let mut out = Vec::new();
+        machine.wake_after_interrupt();
         if *control == Control::Interrupt {
             machine.tracker.interrupted(&mut out);
             if machine.end_stale_turn(Outcome::Interrupted, &mut out) {

@@ -24,6 +24,7 @@ pub mod follow;
 pub mod held;
 mod last_read;
 pub mod machine;
+mod presence;
 pub mod recovery;
 pub mod watch;
 
@@ -182,6 +183,7 @@ pub struct Sessions {
     network: NetworkWatch,
     /// The conversation the page follows, over every following.
     watch: Arc<watch::Watch>,
+    pub(crate) presence: Arc<presence::Presence>,
 }
 
 impl Default for Sessions {
@@ -201,6 +203,7 @@ impl Sessions {
             close_after,
             network: NetworkWatch::default(),
             watch: Arc::default(),
+            presence: Arc::default(),
         }
     }
 
@@ -233,6 +236,7 @@ impl Sessions {
             .unwrap_or_else(PoisonError::into_inner)
             .get_or_insert_with(|| Journal::new(&folder.join("remote")))
             .clone();
+        self.presence.account(client.clone());
         let reader = Arc::new(Reader::new(client.clone()));
         let records: Arc<dyn follow::Records> = Arc::new(account::AccountRecords {
             reader: Arc::clone(&reader),
@@ -351,6 +355,7 @@ impl Sessions {
     /// The conversation and its kept items are forgotten too.
     pub fn stop(&self) -> bool {
         let _stopping = self.stopping.lock().unwrap_or_else(PoisonError::into_inner);
+        self.presence.stop();
         self.watch.forget();
         *self.cache.lock().unwrap_or_else(PoisonError::into_inner) = None;
         let following = {
@@ -398,6 +403,12 @@ impl Sessions {
     /// connection.
     pub fn machine(&self, device: &str) -> Option<Arc<machine::Machine>> {
         self.following()?.machine(device)
+    }
+
+    pub fn choices_changed(&self) {
+        if let Some(following) = self.following() {
+            following.choices_changed();
+        }
     }
 
     /// Tries every machine again now. Nothing while nothing is followed.
@@ -469,6 +480,7 @@ impl Sessions {
 
     /// Closes connections after the background interval unless resumed.
     pub fn background(&self) {
+        self.presence.foreground(false);
         self.record(Recorded::Background);
         let moved = {
             let mut state = self.state();
@@ -515,6 +527,7 @@ impl Sessions {
     /// closed in the background, on a thread of its own since it reads the
     /// disk. The list stays as it stood until it has started.
     pub fn foreground(&self) {
+        self.presence.foreground(true);
         self.record(Recorded::Foreground);
         if let Some(following) = self.following() {
             following.foreground();

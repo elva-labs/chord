@@ -123,6 +123,7 @@ fn publish(
     held: &account_store::Account,
     device: Id,
     local: &Body,
+    published: impl FnOnce(),
 ) -> Result<Body, Error> {
     let id = device.to_string();
     for _ in 0..4 {
@@ -150,7 +151,10 @@ fn publish(
             deleted: false,
         };
         match api.put_record(KIND, &id, &put) {
-            Ok(_) => return Ok(body),
+            Ok(_) => {
+                published();
+                return Ok(body);
+            }
             Err(Error::Conflict { .. }) => continue,
             Err(e) => return Err(e),
         }
@@ -190,6 +194,17 @@ pub fn maintain(
     allowed: bool,
     token: impl FnOnce() -> Option<String>,
 ) -> Result<Registration, Error> {
+    maintain_with_publish(client, allowed, token, || {})
+}
+
+/// Tells the running app as soon as a choices write succeeds, independently
+/// of push registration, which may need to wait for the provider.
+pub fn maintain_with_publish(
+    client: &Client,
+    allowed: bool,
+    token: impl FnOnce() -> Option<String>,
+    published: impl FnOnce(),
+) -> Result<Registration, Error> {
     let path = client.store().folder().join(FILE);
     if !path.exists() {
         return Ok(Registration::Idle);
@@ -214,7 +229,7 @@ pub fn maintain(
     } else {
         Ok(())
     };
-    let body = publish(&api, &held, device, &saved.body)?;
+    let body = publish(&api, &held, device, &saved.body, published)?;
     cache.keep(&held, &body)?;
     cache.save(&path).map_err(|_| Error::Invalid("inbox"))?;
     let enabled = cache.choices(&held).is_some_and(|c| c.on);

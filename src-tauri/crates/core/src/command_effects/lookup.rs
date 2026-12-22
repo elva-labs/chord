@@ -35,7 +35,10 @@ impl Scan<'_> {
                     | "declare"
             )
         {
-            let Some(shell) = s.interpreter.as_deref().filter(|_| !s.package_script) else {
+            let Some(shell) = s.interpreter.as_deref().filter(|_| {
+                !s.package_script
+                    || name == "echo" && s.interpreter.as_deref() == Some(Path::new("/bin/sh"))
+            }) else {
                 return false;
             };
             let Some(base) = shell.file_name().and_then(|v| v.to_str()) else {
@@ -141,6 +144,7 @@ impl Scan<'_> {
             }
             self.hash.update(format!("{parent:?}"));
             let candidate = dir.join(&executable);
+            self.depend(&candidate);
             let meta = fs::metadata(&candidate);
             self.hash.update(format!(
                 "{candidate:?} {:?}",

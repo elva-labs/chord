@@ -127,6 +127,8 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       if (followed === undefined) throw { message: "The machine is not reachable." };
       const told = device === machine && of === token;
       switch (method) {
+        case "conversation_shown":
+          return null;
         case "history_images":
           if (followed.imageError) throw { message: followed.imageError };
           return (params.refs as string[]).map((ref) => followed.images?.[ref] ?? null);

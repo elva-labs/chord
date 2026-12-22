@@ -24,7 +24,7 @@ use std::{
 };
 
 mod registration;
-pub use registration::{maintain, unregister, Registration};
+pub use registration::{maintain, maintain_with_publish, unregister, Registration};
 
 pub const FILE: &str = "inbox.json";
 const WINDOW: u64 = 900;
@@ -33,12 +33,45 @@ const WINDOW: u64 = 900;
 pub struct Delivery {
     /// A previously verified envelope can identify the channel offline.
     pub cached_kind: Option<NotificationKind>,
+    alert: Option<(Id, String, Alert)>,
     pub details: Option<serde_json::Value>,
     destination: Option<serde_json::Value>,
     pub show: Option<(Id, u64)>,
     pub cancel: Vec<Id>,
     pub clear: bool,
     pub retry: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Alert {
+    Request(String),
+    Finished,
+}
+
+impl Delivery {
+    /// A tap can open the starter, but only the event's own session
+    /// can show the request or finished turn.
+    pub fn suppress_visible(&mut self, visible: impl FnOnce(&str, &str, &Alert) -> bool) {
+        if let Some((host, token, alert)) = &self.alert {
+            if visible(&host.to_string(), token, alert) {
+                self.show = None;
+                self.details = None;
+            }
+        }
+    }
+
+    fn identify(&mut self, body: &NotificationContent) {
+        let alert = match (body.kind, body.request.as_deref(), body.turn) {
+            (NotificationKind::Permission | NotificationKind::Question, Some(id), None)
+                if !id.is_empty() =>
+            {
+                Alert::Request(id.into())
+            }
+            (NotificationKind::Finished, None, Some(_)) => Alert::Finished,
+            _ => return,
+        };
+        self.alert = Some((body.host, body.session.clone(), alert));
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -327,6 +360,7 @@ impl Cache {
                 if let Some(b) = body.filter(|b| {
                     b.version == NOTIFICATION_CONTENT_VERSION && b.kind != NotificationKind::Unknown
                 }) {
+                    out.identify(&b);
                     let name = devices.devices.iter().find(|d| d.id == host).and_then(|d| {
                         open_label(held.epoch_keys()?, &self.account, &host, d.label.as_slice())
                             .ok()
@@ -548,6 +582,7 @@ pub fn receive(client: &Client, wake: Option<Id>) -> Delivery {
                                 })
                             {
                                 expires = expires.min(body.expires);
+                                out.identify(&body);
                                 out.cached_kind = Some(body.kind);
                             }
                         }

@@ -372,6 +372,7 @@ async fn conversation_unfollow(
 ) -> Result<(), Failure> {
     edge("conversation_unfollow", || {
         pairing.in_account(account, || {
+            sessions.presence.leave(&machine, &token);
             sessions.watch().unfollow(&machine, &token);
             Ok(())
         })
@@ -406,6 +407,21 @@ async fn conversation_call(
     method: String,
     params: serde_json::Value,
 ) -> Result<serde_json::Value, Failure> {
+    if method == "conversation_shown" {
+        return guarded(&phone, "conversation_call", || {
+            app.state::<Pairing>().in_account(account, || {
+                let sessions = app.state::<sessions::Sessions>();
+                if sessions.watch().following(&machine, &token).is_none() {
+                    return Err(Failure::new(conversation::NOT_OPEN));
+                }
+                sessions
+                    .presence
+                    .show(&machine, &token, sessions.machine(&machine), &params);
+                Ok(serde_json::Value::Null)
+            })
+        })
+        .await;
+    }
     guarded_blocking(&phone, "conversation_call", move || {
         app.state::<Pairing>().conversation_operation(account, || {
             let sessions = app.state::<sessions::Sessions>();
@@ -1072,17 +1088,31 @@ pub fn run() {
         .manage(sessions::Sessions::default())
         .on_window_event(follow_the_foreground)
         .setup(|app| {
+            #[cfg(target_os = "android")]
+            let _ = background_android::APP.set(app.handle().clone());
             let platform = platform(app.handle());
             let scans = Arc::new(Scans::default());
             let handle = app.handle().clone();
             let gate = Gate::new(
                 platform.clone(),
                 gate_told(platform.clone(), scans.clone(), move |view| {
+                    handle
+                        .state::<sessions::Sessions>()
+                        .presence
+                        .unlocked(view.state == gate::State::Open);
                     let _ = handle.emit(GATE_CHANGED, view);
                 }),
             );
             let (camera_platform, camera_scans) = (platform.clone(), scans.clone());
+            let handle = app.handle().clone();
             gate.on_foreground(Arc::new(move |foreground| {
+                handle
+                    .state::<sessions::Sessions>()
+                    .presence
+                    .foreground(foreground);
+                if foreground {
+                    let _ = handle.emit("chord-foreground", ());
+                }
                 scan_foreground(camera_platform.clone(), camera_scans.clone(), foreground);
             }));
             let handle = app.handle().clone();

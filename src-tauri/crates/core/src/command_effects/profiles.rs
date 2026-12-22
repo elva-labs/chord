@@ -29,6 +29,19 @@ fn makefile_source(entry: &fs::DirEntry, platform: Platform) -> bool {
     })
 }
 impl Scan<'_> {
+    // macOS sort, grep and diff permute options. Other BSD utilities
+    // consume every word after the first operand as another operand.
+    pub(super) fn trailing_operand(&mut self, s: &State, name: &str, arg: &str) -> bool {
+        if !arg.starts_with('-') || arg == "-" || matches!(name, "echo" | "printf" | "write") {
+            return false;
+        }
+        if s.env.contains_key("POSIXLY_CORRECT") {
+            self.opaque("option ordering depends on POSIXLY_CORRECT");
+            return true;
+        }
+        self.host.platform == Platform::Bsd && !matches!(name, "sort" | "grep" | "diff")
+    }
+
     pub(super) fn profile(&mut self, s: &State, name: &str, args: &[String], d: usize) {
         let ps = s.shell == Shell::PowerShell;
         let cmd = s.shell == Shell::Cmd;
@@ -48,8 +61,113 @@ impl Scan<'_> {
         };
         let flags = match name {
             "ls" => "laAh1dtSrR",
-            "head" => "qv",
-            "grep" | "rg" | "ag" => return self.search(s, name, args),
+            "head" | "tail" => "qv",
+            "wc" => "clmwL",
+            "sort" => "nruf",
+            "uniq" => "cdui",
+            "diff" => "uqiws",
+            "test" | "[" if !ps && !cmd => {
+                let operands = if name == "[" {
+                    args.strip_suffix(&["]".to_owned()]).unwrap_or_default()
+                } else {
+                    args
+                };
+                if let [op, file] = operands {
+                    if matches!(op.as_str(), "-f" | "-d" | "-e") {
+                        self.path(s, Read, file);
+                        return;
+                    }
+                }
+                self.opaque("unsupported file test");
+                return;
+            }
+            "cut" => {
+                let mut it = args.iter();
+                let mut file_seen = false;
+                while let Some(a) = it.next() {
+                    if file_seen && self.trailing_operand(s, name, a) {
+                        self.path(s, Read, a);
+                    } else if let Some(range) = a
+                        .strip_prefix("-c")
+                        .or_else(|| a.strip_prefix("-f"))
+                        .or_else(|| a.strip_prefix("-b"))
+                    {
+                        let range = if range.is_empty() {
+                            it.next().map(String::as_str).unwrap_or_default()
+                        } else {
+                            range
+                        };
+                        if range.is_empty()
+                            || !range
+                                .bytes()
+                                .all(|b| b.is_ascii_digit() || matches!(b, b',' | b'-'))
+                        {
+                            self.opaque("invalid cut range");
+                        }
+                    } else if a.starts_with('-') {
+                        self.opaque("unsupported cut option");
+                    } else {
+                        file_seen = true;
+                        self.path(s, Read, a);
+                    }
+                }
+                return;
+            }
+            "pwd" if args.is_empty() => {
+                self.path(s, List, ".");
+                return;
+            }
+            "which"
+                if !args.is_empty()
+                    && args.iter().all(|v| {
+                        !v.is_empty()
+                            && !v.starts_with('-')
+                            && v.bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+                    }) =>
+            {
+                return
+            }
+            "jq" => {
+                let mut it = args.iter().peekable();
+                while it
+                    .next_if(|v| matches!(v.as_str(), "-r" | "-c" | "-e" | "-M"))
+                    .is_some()
+                {}
+                static FIELD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                    regex::Regex::new(
+                        r"^\.(?:[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)?$",
+                    )
+                    .unwrap()
+                });
+                if !it.next().is_some_and(|v| FIELD.is_match(v)) {
+                    self.opaque("unsupported jq filter or option");
+                }
+                for file in it {
+                    if file.starts_with('-') {
+                        self.opaque("jq option");
+                    } else {
+                        self.path(s, Read, file);
+                    }
+                }
+                return;
+            }
+            "grep" | "rg" | "ag" => {
+                // In a byte locale grep's '?' can consume part of a UTF-8 character.
+                if name == "grep"
+                    && args.iter().enumerate().any(|(i, a)| {
+                        let (flag, value) = a.split_once('=').map_or_else(
+                            || (a.as_str(), args.get(i + 1).map(String::as_str)),
+                            |(flag, value)| (flag, Some(value)),
+                        );
+                        matches!(flag, "--include" | "--exclude" | "--exclude-dir")
+                            && value.is_some_and(|v| v.contains('?'))
+                    })
+                {
+                    self.opaque("locale-dependent grep filter");
+                }
+                return self.search(s, name, args);
+            }
             "cat" => "nbEsuvt",
             "mkdir" => "p",
             "date" if args.is_empty() => return,
@@ -64,24 +182,106 @@ impl Scan<'_> {
             "cargo" | "make" => return self.build(s, name, args, d),
             "curl" | "wget" | "invoke-webrequest" | "iwr" | "invoke-restmethod" | "irm" | "gh" => {
                 self.effect(Network);
-                if name == "gh" && args.iter().any(|a| a == "pr") {
-                    self.effect(Publish)
+                if name == "gh" {
+                    if matches!(args, [kind, action, ..] if kind == "pr" && action == "create") {
+                        self.record_effect(Publish);
+                    }
+                    let read = match args {
+                        [kind, action] => {
+                            kind == "pr" && action == "checks" || kind == "run" && action == "view"
+                        }
+                        [kind, action, id, tail @ ..]
+                            if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) =>
+                        {
+                            kind == "pr" && action == "checks" && tail.is_empty()
+                                || kind == "run"
+                                    && action == "view"
+                                    && (tail.is_empty()
+                                        || matches!(tail,[flag] if flag=="--log-failed"))
+                        }
+                        _ => false,
+                    };
+                    let create = matches!(args, [kind, action, flag] if kind == "pr" && action == "create" && flag == "--fill");
+                    if !read
+                        && !matches!(args, [kind, action] if kind == "pr" && matches!(action.as_str(),"view"|"list"))
+                        && !matches!(args,[kind,action,id] if matches!(kind.as_str(),"issue"|"pr") && action=="view" && !id.is_empty() && id.bytes().all(|b|b.is_ascii_digit()))
+                        && !create
+                    {
+                        self.opaque("unverified GitHub operation");
+                    } else if !self.verified(s, "git") || s.package_script {
+                        self.opaque("unverified GitHub CLI git lookup");
+                    } else if create {
+                        self.git(s, &["status".into(), "--porcelain".into()], d + 1);
+                        self.git(s, &["log".into()], d + 1);
+                    } else {
+                        self.github_metadata(s, d + 1);
+                    }
+                    return;
                 }
                 let mut it = args.iter();
+                let mut urls = 0;
+                let mut remote_name = false;
+                let mut url = None;
                 while let Some(x) = it.next() {
-                    match x.to_ascii_lowercase().as_str() {
-                        "-o" | "--output" | "-outfile" | "-outputdocument" => {
+                    match (name, x.as_str()) {
+                        ("curl", "-o" | "--output")
+                        | ("wget", "-O" | "--output-document")
+                        | (
+                            "invoke-webrequest" | "iwr" | "invoke-restmethod" | "irm",
+                            "-OutFile" | "-outfile",
+                        ) => {
                             if let Some(p) = it.next() {
                                 self.path(s, Write, p);
                             } else {
-                                self.unknown("missing output")
+                                self.opaque("missing output")
                             }
                         }
-                        "-u" | "--user" | "-credential" => self.effect(Secret),
-                        "-s" | "-l" | "-f" | "-uri" | "-q" => {}
-                        _ if x.starts_with('-') => self.unknown(x),
-                        _ => {}
+                        ("curl", "-O" | "--remote-name") => remote_name = true,
+                        ("curl", "-s" | "-L" | "-f" | "--silent" | "--fail" | "--location")
+                        | ("wget", "-q")
+                        | (
+                            "invoke-webrequest" | "iwr" | "invoke-restmethod" | "irm",
+                            "-Uri" | "-uri",
+                        ) => {}
+                        (_, v)
+                            if !v.is_empty()
+                                && !v.starts_with('-')
+                                && !v.contains(['{', '}', '[', ']', '@'])
+                                && (v.starts_with("https://")
+                                    || v.starts_with("http://")
+                                    || v.bytes().all(|b| {
+                                        b.is_ascii_alphanumeric() || b".-".contains(&b)
+                                    })) =>
+                        {
+                            url = Some(v);
+                            urls += 1
+                        }
+                        _ => self.unknown("unverified network operand"),
                     }
+                }
+                if remote_name {
+                    if let Some(file) = url
+                        .and_then(|v| v.split_once("://"))
+                        .and_then(|(_, v)| v.rsplit_once('/'))
+                        .map(|(_, f)| f)
+                        .filter(|f| {
+                            !matches!(*f, "" | "." | "..")
+                                && f.bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
+                        })
+                    {
+                        self.path(s, Write, file);
+                    } else {
+                        self.opaque("unknown remote file name");
+                    }
+                }
+                if urls != 1
+                    || name == "wget"
+                        && !args
+                            .iter()
+                            .any(|a| matches!(a.as_str(), "-O" | "--output-document"))
+                {
+                    self.opaque("unverified transfer destination")
                 }
                 return;
             }
@@ -95,7 +295,12 @@ impl Scan<'_> {
                 self.unknown("remote transfer");
                 return;
             }
+            "npx" if args.first().is_some_and(|v| shell::project_tool(v)) => {
+                self.package(s, name, args, d);
+                return;
+            }
             "npx" | "bunx" => {
+                self.opaque("unverified package runner");
                 self.effect(Network);
                 self.effect(Downloaded);
                 return;
@@ -173,11 +378,14 @@ impl Scan<'_> {
         let mut list_hidden = false;
         let mut operands = args.iter();
         while let Some(arg) = operands.next() {
-            if ps && options && name == "write" && arg.eq_ignore_ascii_case("-value") {
+            if ps && options && name == "write" && matches!(arg.as_str(), "-value" | "-Value") {
                 if operands.next().is_none() {
                     self.opaque("missing value")
                 }
                 continue;
+            }
+            if options && !paths.is_empty() && self.trailing_operand(s, name, arg) {
+                options = false;
             }
             if options && arg == "--" {
                 options = false;
@@ -186,12 +394,12 @@ impl Scan<'_> {
             if options
                 && ps
                 && matches!(
-                    (name, arg.to_ascii_lowercase().as_str()),
+                    (name, arg.as_str()),
                     (
                         "ls" | "rm" | "cat" | "write" | "cp" | "mv",
-                        "-path" | "-literalpath" | "-force"
-                    ) | ("write", "-value" | "-filepath")
-                        | ("cp" | "mv", "-destination")
+                        "-Path" | "-LiteralPath" | "-Force" | "-path" | "-literalpath" | "-force"
+                    ) | ("write", "-Value" | "-FilePath" | "-value" | "-filepath")
+                        | ("cp" | "mv", "-Destination" | "-destination")
                 )
             {
                 continue;
@@ -199,14 +407,14 @@ impl Scan<'_> {
             if options
                 && cmd
                 && matches!(
-                    (name, arg.to_ascii_lowercase().as_str()),
+                    (name, arg.as_str()),
                     ("rm", "/q") | ("cp" | "mv", "/y") | ("ls", "/b")
                 )
             {
                 continue;
             }
             if options
-                && name == "head"
+                && matches!(name, "head" | "tail")
                 && arg
                     .strip_prefix('-')
                     .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
@@ -214,7 +422,7 @@ impl Scan<'_> {
                 continue;
             }
             if options
-                && name == "head"
+                && matches!(name, "head" | "tail")
                 && (arg.starts_with("-n") || arg == "--lines" || arg.starts_with("--lines="))
             {
                 let count = match arg.as_str() {
@@ -233,6 +441,9 @@ impl Scan<'_> {
                     list_recursive |= arg.contains('R');
                     list_hidden |= arg.contains(['a', 'A'])
                 }
+                if name == "echo" && arg.bytes().all(|c| c == b'-') {
+                    continue;
+                }
                 if !arg[1..].chars().all(|c| flags.contains(c)) {
                     self.unknown(arg)
                 }
@@ -249,15 +460,33 @@ impl Scan<'_> {
             }
             paths.push(arg.as_str())
         }
+        if name == "uniq" && paths.len() > 1 {
+            self.opaque("uniq output operand");
+        }
+        if name == "diff" && (paths.len() != 2 || paths.iter().any(|p| s.cwd.join(p).is_dir())) {
+            self.opaque("directory or incomplete diff");
+        }
         match name {
             "echo" | "printf" => {}
             "mv" | "cp" => {
+                if paths.len() > 2 {
+                    self.opaque("multiple sources may change subsequent operands");
+                }
                 if paths.len() < 2 {
                     self.opaque("missing destination");
                     return;
                 }
                 let mv = name == "mv";
-                let dest = self.path(s, if mv { MoveTo } else { Write }, paths.pop().unwrap());
+                let destination = paths.pop().unwrap();
+                let dest = if !mv
+                    && paths.len() == 1
+                    && !s.cwd.join(destination).is_dir()
+                    && !args.iter().any(|a| a.starts_with('-'))
+                {
+                    self.data_path(s, Write, destination)
+                } else {
+                    self.path(s, if mv { MoveTo } else { Write }, destination)
+                };
                 for p in paths {
                     self.path(s, if mv { MoveFrom } else { Read }, p);
                     if dest.is_dir() {
@@ -287,7 +516,11 @@ impl Scan<'_> {
                         self.list_tree(s, p, list_hidden);
                         continue;
                     }
-                    let target = self.path(s, k, p);
+                    let target = if matches!(name, "mkdir" | "touch" | "rm") {
+                        self.data_path(s, k, p)
+                    } else {
+                        self.path(s, k, p)
+                    };
                     if k == Delete && (target.is_dir() || p.contains('*')) {
                         self.effect(Bulk)
                     }
@@ -421,7 +654,7 @@ impl Scan<'_> {
                     }
                 }
                 ("cargo", _) if !forwarded && x.starts_with("--features=") && x.len() > 11 => {}
-                ("cargo", "--check") if operation == "fmt" => {}
+                ("cargo", "--check" | "--all") if !forwarded && operation == "fmt" => {}
                 ("cargo", "--") => forwarded = true,
                 ("cargo", "-D" | "-W" | "-A") if forwarded && operation == "clippy" => {
                     if it.next().is_none_or(|v| v.starts_with('-')) {
@@ -510,7 +743,11 @@ impl Scan<'_> {
             return;
         }
         if name == "cargo" {
+            let start = self.paths.changes.len();
             self.path(&child, Write, "target");
+            if s.build_chain && !s.package_script {
+                self.paths.changes.truncate(start);
+            }
         } else {
             self.path(&child, Execute, ".");
             self.path(&child, Write, ".");
@@ -615,10 +852,18 @@ impl Scan<'_> {
     }
     fn sed(&mut self, s: &State, args: &[String], d: usize) {
         let mut backup = None;
+        let mut files = vec![];
         let mut scripts = vec![];
+        let mut implicit = false;
         let mut it = args.iter();
         let mut options = true;
         while let Some(a) = it.next() {
+            if options && (implicit || !files.is_empty()) && self.trailing_operand(s, "sed", a) {
+                if implicit && a == "-e" {
+                    self.opaque("mixed implicit and explicit sed programs");
+                }
+                options = false;
+            }
             if options && a == "--" {
                 options = false
             } else if options && a.starts_with("-i") {
@@ -631,6 +876,9 @@ impl Scan<'_> {
                     self.opaque("missing suffix")
                 }
             } else if options && a == "-e" {
+                if implicit {
+                    self.opaque("mixed implicit and explicit sed programs");
+                }
                 if let Some(x) = it.next() {
                     scripts.push(x)
                 } else {
@@ -641,17 +889,21 @@ impl Scan<'_> {
                     self.unknown(a)
                 }
             } else if scripts.is_empty() {
+                implicit = true;
                 scripts.push(a)
             } else {
-                self.path(s, Read, a);
-                if let Some(suffix) = backup {
-                    self.path(s, Write, a);
-                    if !suffix.is_empty() {
-                        if suffix.contains('*') {
-                            self.opaque("backup pattern")
-                        }
-                        self.path(s, Write, format!("{a}{suffix}"));
+                files.push(a);
+            }
+        }
+        for a in files {
+            self.path(s, Read, a);
+            if let Some(suffix) = backup {
+                self.path(s, Write, a);
+                if !suffix.is_empty() {
+                    if suffix.contains('*') {
+                        self.opaque("backup pattern")
                     }
+                    self.path(s, Write, format!("{a}{suffix}"));
                 }
             }
         }
@@ -659,8 +911,25 @@ impl Scan<'_> {
             self.opaque("missing sed program")
         }
         for script in scripts {
+            if script.contains(['[', ']', '\\', ';', '\n']) {
+                self.opaque("complex sed program");
+                continue;
+            }
+
+            if script
+                .strip_prefix('/')
+                .and_then(|v| v.strip_suffix("/p"))
+                .and_then(|v| v.split_once("/,/"))
+                .is_some_and(|(a, b)| [a, b].iter().all(|p| !p.is_empty() && !p.contains('/')))
+            {
+                continue;
+            }
             for op in script.split([';', '\n']).map(str::trim) {
                 let op = if let Some(sub) = op.strip_prefix("s/") {
+                    if sub.matches('/').count() != 2 {
+                        self.opaque("complex substitution");
+                        continue;
+                    }
                     let Some((_, flags)) = sub.split_once('/').and_then(|(_, v)| v.split_once('/'))
                     else {
                         self.unknown(op);
@@ -670,6 +939,14 @@ impl Scan<'_> {
                 } else {
                     op
                 };
+                if op.strip_suffix('p').is_some_and(|range| {
+                    range.split(',').count() <= 2
+                        && range
+                            .split(',')
+                            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                }) {
+                    continue;
+                }
                 if let Some(p) = op.strip_prefix("w ") {
                     self.path(s, Write, p);
                 } else if let Some(p) = op.strip_prefix("r ") {
@@ -688,172 +965,239 @@ impl Scan<'_> {
     fn find(&mut self, s: &State, args: &[String], d: usize) {
         let mut it = args.iter().peekable();
         let mut roots = vec![];
-        while let Some(p) = it.next_if(|p| !p.starts_with('-')) {
+        while let Some(p) =
+            it.next_if(|p| !p.starts_with('-') && !matches!(p.as_str(), "!" | "(" | ")"))
+        {
             roots.push(p.as_str())
         }
         if roots.is_empty() {
             roots.push(".")
         }
-        for p in &roots {
+        roots.retain(|p| {
+            // Walk every root whose own path counts as the project's, shared
+            // tools of a linked checkout included. Others ask by themselves.
+            let before = self.report.effects.len();
             self.path(s, Read, p);
+            self.report.effects[before..]
+                .iter()
+                .filter_map(|e| e.target.as_ref())
+                .any(|t| t.project.is_some())
+        });
+        enum Action<'a> {
+            Print,
+            Output(&'a str),
+            Delete,
+            Exec(&'a [String]),
         }
+        let mut actions = Vec::new();
         let mut pattern = None;
-        let mut depth = usize::MAX;
+        let mut max = None;
+        let mut min = None;
         let mut kind = None;
+        let mut seen = std::collections::BTreeSet::new();
+        // Depth limits are global. Predicates, in contrast, only constrain
+        // actions to their right. Only model a single conjunction in that order.
         while let Some(a) = it.next() {
+            if !seen.insert(a) {
+                self.opaque("repeated find argument");
+            }
+            if !actions.is_empty() {
+                self.opaque("find expression after action");
+            }
             match a.as_str() {
                 "-name" => {
-                    pattern = it.next().and_then(|v| glob::Pattern::new(v).ok());
-                    if pattern.is_none() {
-                        self.unknown(a)
+                    // fnmatch and glob disagree on escapes, character classes,
+                    // recursive stars and locale-dependent character widths.
+                    let candidate = it
+                        .next()
+                        .filter(|v| {
+                            v.is_ascii()
+                                && !v.contains(['[', ']', '\\', '?', '/'])
+                                && !v.contains("**")
+                        })
+                        .and_then(|v| glob::Pattern::new(v).ok());
+                    if candidate.is_none() {
+                        self.opaque("unsupported find name pattern")
+                    }
+                    if actions.is_empty() {
+                        pattern = candidate;
                     }
                 }
-                "-maxdepth" => {
-                    if let Some(limit) = it.next().and_then(|v| v.parse().ok()) {
-                        depth = limit
+                "-maxdepth" | "-mindepth" => {
+                    let limit = it
+                        .next()
+                        .and_then(|v| v.parse::<u32>().ok())
+                        .filter(|n| *n <= i32::MAX as u32);
+                    if limit.is_none() {
+                        self.opaque("invalid find depth");
+                    }
+                    if a == "-maxdepth" {
+                        max = limit
                     } else {
-                        self.unknown(a)
+                        min = limit
                     }
                 }
                 "-type" => {
-                    kind = it.next().map(String::as_str);
-                    if !matches!(kind, Some("f" | "d" | "l")) {
-                        self.unknown("find type")
+                    let candidate = it.next().map(String::as_str);
+                    if !matches!(candidate, Some("f" | "d" | "l")) {
+                        self.opaque("find type")
+                    }
+                    if actions.is_empty() {
+                        kind = candidate;
                     }
                 }
-                "-iname" => {
+                "-not" if it.next_if(|x| x.as_str() == "-path").is_some() => {
                     if it.next().is_none() {
-                        self.unknown(a)
+                        self.opaque("missing find exclusion");
                     }
                 }
-                "-print" | "-print0" => {}
-                "-delete" => {
-                    self.effect(Bulk);
-                    for p in &roots {
-                        self.path(s, Delete, p);
+                // Ignoring these filters only widens the checked set.
+                "-iname" | "-path" => {
+                    if it.next().is_none() {
+                        self.opaque("missing find pattern")
                     }
                 }
+                "-print" | "-print0" => actions.push(Action::Print),
+                "-delete" => actions.push(Action::Delete),
                 "-fprint" | "-fprint0" | "-fls" | "-fprintf" => {
                     if let Some(path) = it.next() {
-                        self.path(s, Write, path);
+                        actions.push(Action::Output(path));
                     } else {
                         self.opaque("missing output")
                     }
-                    if a == "-fprintf" {
-                        it.next();
+                    if a == "-fprintf" && it.next().is_none() {
+                        self.opaque("missing find format")
                     }
                 }
                 "-exec" | "-execdir" | "-ok" | "-okdir" => {
                     if a != "-exec" {
                         self.opaque("interactive or per-directory execution")
                     }
-                    let mut nested = vec![];
-                    let mut end = false;
+                    let start = args.len() - it.len();
+                    let mut end = start;
                     for arg in it.by_ref() {
-                        if matches!(arg.as_str(), "+" | ";") {
-                            end = true;
+                        if arg == ";" || arg == "+" && end > start && args[end - 1] == "{}" {
                             break;
                         }
-                        if arg.contains("{}") && arg != "{}" {
-                            self.opaque("embedded filename")
-                        }
-                        nested.push(arg.clone());
+                        end += 1;
                     }
-                    if !end {
-                        self.opaque("missing exec terminator")
+                    if end == args.len() || end == start {
+                        self.opaque("invalid find command")
                     }
+                    actions.push(Action::Exec(&args[start..end]));
+                }
+                _ => {
+                    self.unknown(a);
+                    self.opaque("unsupported find expression");
+                }
+            }
+        }
+        let mut operands = Vec::new();
+        for action in actions {
+            match action {
+                Action::Print => {}
+                Action::Output(path) => {
+                    self.path(s, Write, path);
+                }
+                Action::Delete => {
+                    self.effect(Bulk);
+                    self.opaque("find deletion set can change");
+                    operands.push(Delete);
+                }
+                Action::Exec(nested) => {
+                    // Judge the command independently of the current walk, even
+                    // when the expression selects no entries.
                     let start = self.report.effects.len();
-                    if nested.iter().any(|a| a == "{}") {
-                        if !matches!(
+                    let ambiguous = self.report.ambiguous.len();
+                    let unresolved = self.report.unresolved.len();
+                    let dynamic = nested.iter().any(|a| a.contains("{}"));
+                    let reader = match nested {
+                        [tool, file] => matches!(tool.as_str(), "cat" | "ls") && file == "{}",
+                        [tool, flags @ .., pattern, file] => {
+                            tool == "grep"
+                                && file == "{}"
+                                && !pattern.starts_with('-')
+                                && !pattern.contains("{}")
+                                && flags
+                                    .iter()
+                                    .all(|f| matches!(f.as_str(), "-l" | "-n" | "-i" | "-F" | "-E"))
+                        }
+                        _ => false,
+                    };
+                    self.command(&mut s.clone(), nested, d + 1);
+                    if self.report.ambiguous.len() != ambiguous
+                        || self.report.unresolved.len() != unresolved
+                        || dynamic && !reader
+                        || !matches!(
                             nested.first().map(String::as_str),
-                            Some("cat" | "ls" | "rm" | "grep" | "rg")
-                        ) {
-                            self.opaque("dynamic find command")
-                        }
-                        // A trailing filename is data for these read profiles.
-                        // Validate the fixed argv once, then scope every match.
-                        let reads = matches!(
-                            nested.first().map(String::as_str),
-                            Some("cat" | "grep" | "rg" | "ls")
-                        ) && nested.last().is_some_and(|v| v == "{}")
-                            && nested.iter().filter(|v| *v == "{}").count() == 1;
-                        if reads {
-                            self.command(&mut s.clone(), &nested[..nested.len() - 1], d + 1)
-                        }
-                        let mut pending: Vec<_> =
-                            roots.iter().map(|p| (s.cwd.join(p), 0)).collect();
-                        let mut remaining = 250_000;
-                        while let Some((p, level)) = pending.pop() {
-                            if remaining == 0 || self.budget == 0 {
-                                self.opaque("find walk limit");
-                                break;
-                            }
-                            remaining -= 1;
-                            let Ok(meta) = p.symlink_metadata() else {
-                                self.opaque("unavailable find entry");
-                                continue;
-                            };
-                            let selected = match kind {
-                                Some("f") => meta.is_file(),
-                                Some("d") => meta.is_dir(),
-                                Some("l") => meta.is_symlink(),
-                                _ => true,
-                            };
-                            if selected
-                                && pattern.as_ref().is_none_or(|pat| {
-                                    p.file_name()
-                                        .is_some_and(|n| pat.matches_path(Path::new(n)))
-                                })
-                            {
-                                if reads {
-                                    self.budget += 1;
-                                    self.path(s, Read, &p);
-                                } else if let Some(path) = p.to_str() {
-                                    let args: Vec<_> = nested
-                                        .iter()
-                                        .map(|a| {
-                                            if a == "{}" {
-                                                path.to_owned()
-                                            } else {
-                                                a.clone()
-                                            }
-                                        })
-                                        .collect();
-                                    self.command(&mut s.clone(), &args, d + 1)
-                                } else {
-                                    self.opaque("non-UTF8 match")
-                                }
-                            }
-                            if level < depth && meta.is_dir() {
-                                let Ok(entries) = p.read_dir() else {
-                                    self.opaque("unreadable find root");
-                                    break;
-                                };
-                                for entry in entries {
-                                    if pending.len() >= remaining {
-                                        self.opaque("find walk limit");
-                                        return;
-                                    }
-                                    if let Ok(entry) = entry {
-                                        pending.push((entry.path(), level + 1))
-                                    } else {
-                                        self.opaque("incomplete find set")
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        self.command(&mut s.clone(), &nested, d + 1);
-                    }
-
-                    if self.report.effects[start..]
-                        .iter()
-                        .any(|e| !matches!(e.kind, List | Read))
+                            Some("cat" | "ls" | "grep" | "rg" | "wc" | "head" | "tail")
+                        )
+                        || self.report.effects[start..]
+                            .iter()
+                            .any(|e| !matches!(e.kind, List | Read | Secret))
                     {
-                        self.effect(Bulk)
+                        self.effect(Bulk);
+                        self.opaque("unverified find execution set");
+                    }
+                    if dynamic {
+                        operands.push(if nested.first().is_some_and(|a| a == "rm") {
+                            Delete
+                        } else {
+                            Read
+                        });
                     }
                 }
-                _ => self.unknown(a),
+            }
+        }
+        let [operand] = operands.as_slice() else {
+            return;
+        };
+        let mut pending: Vec<_> = roots.iter().map(|p| (s.cwd.join(p), 0)).collect();
+        let mut remaining = 250_000;
+        while let Some((p, level)) = pending.pop() {
+            if remaining == 0 || self.budget == 0 {
+                self.opaque("find walk limit");
+                break;
+            }
+            remaining -= 1;
+            let Ok(meta) = p.symlink_metadata() else {
+                self.opaque("unavailable find entry");
+                continue;
+            };
+            let selected = match kind {
+                Some("f") => meta.is_file(),
+                Some("d") => meta.is_dir(),
+                Some("l") => meta.is_symlink(),
+                _ => true,
+            };
+            if level >= min.unwrap_or(0)
+                && selected
+                && pattern.as_ref().is_none_or(|pat| {
+                    level == 0
+                        || p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_none_or(|n| pat.matches(n))
+                })
+            {
+                self.budget += 1;
+                self.path(s, *operand, &p);
+            }
+            if level < max.unwrap_or(u32::MAX) && meta.is_dir() {
+                let Ok(entries) = p.read_dir() else {
+                    self.opaque("unreadable find root");
+                    break;
+                };
+                for entry in entries {
+                    if pending.len() >= remaining {
+                        self.opaque("find walk limit");
+                        return;
+                    }
+                    if let Ok(entry) = entry {
+                        pending.push((entry.path(), level + 1))
+                    } else {
+                        self.opaque("incomplete find set")
+                    }
+                }
             }
         }
     }
@@ -878,8 +1222,10 @@ impl Scan<'_> {
                 suffix[0] = file.into()
             }
             let saved = std::mem::take(&mut self.report);
+            let paths = std::mem::take(&mut self.paths);
             self.command(&mut s.clone(), &suffix, d + 1);
             let mut probe = std::mem::replace(&mut self.report, saved);
+            self.paths = paths;
             if probe.decide(Mode::Auto, false, true, None).verdict == Verdict::Ask {
                 self.report.effects.append(&mut probe.effects);
                 self.report.commands.append(&mut probe.commands);

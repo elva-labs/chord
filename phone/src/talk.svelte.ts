@@ -99,7 +99,7 @@ export class Talk {
       while some are asked for. */
   #last = 0;
   #newest = 0;
-  #following = false;
+  #following = $state(false);
   #refollowing = false;
   #closed = $state(false);
   #closing: Promise<void> = Promise.resolve();
@@ -110,7 +110,7 @@ export class Talk {
   #heldForStart: FollowedEvent[] | null = null;
   /** The place of the snapshot laid last, where its core says. */
   #laid: number | undefined;
-  #reading: Promise<void> | null = null;
+  #reading = $state.raw<Promise<void> | null>(null);
   #history: ReadHistory | null = null;
   #sentAfterCursor = new Map<string, string>();
   #live: IntegratedHistory["items"] = [];
@@ -217,7 +217,10 @@ export class Talk {
   }
   /** Told to read again while it is read. */
   #again = false;
-  #catching = false;
+  #catching = $state(false);
+
+  get followed() { return this.#following && !this.#closed; }
+  get caughtUp() { return this.#reading === null && this.requestsLoaded && !this.#catching && !this.catchingUp && this.phase === "open"; }
   #stop: () => void = () => {};
   /** The turn last marked read, by the machine's clock. */
   #marked: number | null = null;

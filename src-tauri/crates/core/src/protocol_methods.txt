@@ -74,6 +74,7 @@ media_gone
 notes_briefing
 notes_forget
 notes_kept
+notification_choices_changed
 page_anyhow
 path_delete
 path_rename

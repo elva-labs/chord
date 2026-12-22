@@ -197,6 +197,37 @@ impl Machine {
         self.announced.notify_all();
     }
 
+    /// Presence never waits behind a stalled connection for the normal call timeout.
+    pub(super) fn report(&self, opening: u64, method: &str, params: Value) -> Option<Value> {
+        if !PHONE_METHODS.contains(&method) {
+            return None;
+        }
+        self.connection
+            .call_on_within(opening, method, params, Duration::from_secs(5))
+            .ok()
+    }
+
+    pub fn choices_changed(&self) {
+        let _ = self.connection.call_within(
+            "notification_choices_changed",
+            json!({}),
+            Duration::from_secs(5),
+        );
+    }
+
+    /// A wake must be decided immediately, even during reconnection.
+    pub(super) fn notification_opening(&self, token: &str) -> Option<u64> {
+        let standing = lock(&self.told);
+        let Told::Held(rows) = &standing.told else {
+            return None;
+        };
+        (standing.announced
+            && self.connection.is_alive()
+            && self.notifications()
+            && rows.iter().any(|r| r.token == token && !r.terminal))
+        .then(|| self.connection.opening())
+    }
+
     pub fn notifications(&self) -> bool {
         self.connection.accepts_notification_reports()
     }
@@ -819,6 +850,31 @@ pub(crate) mod tests {
             }));
             let machine = Machine::open(carried, "Phone", quiet(), unheard()).unwrap();
             assert_eq!(machine.composer_controls(), supported);
+        }
+    }
+
+    #[test]
+    fn choices_signal_is_empty_and_needs_its_own_capability() {
+        for supported in [false, true] {
+            let (carried, far) = FarEnd::start(Box::new(move |method, _| match method {
+                "hello" => {
+                    let mut answer = hello_ok()?;
+                    answer["can"] = if supported {
+                        json!(["notifications", "notificationRefresh"])
+                    } else {
+                        json!(["notifications"])
+                    };
+                    Ok(answer)
+                }
+                _ => Ok(json!({"rows":[]})),
+            }));
+            let machine = Machine::open(carried, "Phone", quiet(), unheard()).unwrap();
+            machine.choices_changed();
+            assert_eq!(lock(&far.calls).len(), if supported { 3 } else { 2 });
+            if supported {
+                assert_eq!(lock(&far.calls)[2], "notification_choices_changed");
+                assert_eq!(lock(&far.params)[2], json!({}));
+            }
         }
     }
 

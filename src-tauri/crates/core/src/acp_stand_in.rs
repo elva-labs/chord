@@ -3242,3 +3242,24 @@ fn conversation_policy_restores_asks_first_before_closing_plan() {
     assert_eq!(lines[lines.len() - 2]["params"]["value"], "default");
     assert_eq!(lines.last().unwrap()["method"], "session/close");
 }
+
+#[test]
+fn review_send_now_stops_stalled_task() {
+    let scenario = [
+        opened(),
+        prompted(),
+        update(
+            r#"{"sessionUpdate":"tool_call","toolCallId":"t","title":"task","kind":"think","status":"in_progress","rawInput":{"subagent_type":"general"}}"#,
+        ),
+        "drain".into(),
+    ];
+    let h = start_on("stalled-task", &ADDED, &scenario.join("\n"), |l| {
+        l.policy = Some(Default::default())
+    });
+    h.until_type("ready");
+    h.send("Go");
+    h.until_type("toolStarted");
+    h.send("Second");
+    control(&h.sessions, &h.id, &Control::SendNow).unwrap();
+    h.until_type("ended");
+}

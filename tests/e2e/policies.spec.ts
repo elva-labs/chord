@@ -28,6 +28,7 @@ test("shows the host's policies and the bound on a child", async ({ page }) => {
   await chip.click();
   const menu = page.getByTestId("mode-menu");
   await expect(menu).toContainText("only what OpenCode asks about");
+  await expect(menu).toContainText("permission.task");
   await expect(menu.getByTestId("mode-option")).toHaveCount(5);
   await menu.getByTestId("mode-option").nth(3).click();
   await expect(chip).toHaveText("Auto");

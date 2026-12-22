@@ -117,6 +117,7 @@ pub(crate) struct Host {
     timer: std::sync::OnceLock<std::thread::Thread>,
     #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     sync: Mutex<delivery::SyncState>,
+    refresh: std::sync::atomic::AtomicBool,
     input: std::sync::atomic::AtomicU64,
     db: Mutex<Connection>,
     clock: Box<dyn Fn() -> u64 + Send + Sync>,
@@ -154,6 +155,7 @@ impl Host {
             timer: Default::default(),
             #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
             sync: Default::default(),
+            refresh: Default::default(),
             input: Default::default(),
             db: Mutex::new(db),
             clock: Box::new(|| {
@@ -167,6 +169,17 @@ impl Host {
             runs: Mutex::default(),
         }))
     }
+    pub(crate) fn choices_changed(&self) {
+        if !self
+            .refresh
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            if let Some(worker) = self.sender.get() {
+                worker.unpark();
+            }
+        }
+    }
+
     fn now(&self) -> u64 {
         (self.clock)()
     }
@@ -430,6 +443,13 @@ impl Host {
         Ok(serde_json::json!({"turn":turn,"requests":requests}))
     }
 
+    pub(crate) fn disconnect(&self, client: &str) {
+        let mut quiet = self.quiet.lock().unwrap();
+        quiet.open.retain(|(_, owner), _| owner != client);
+        drop(quiet);
+        let _ = self.wake_pending();
+    }
+
     pub(crate) fn report_open(&self, token: &str, client: String, open: bool) -> Result<()> {
         let key = (token.to_string(), client);
         let mut quiet = self.quiet.lock().unwrap();
@@ -439,6 +459,10 @@ impl Host {
             quiet.open.remove(&key);
         }
         drop(quiet);
+        self.wake_pending()
+    }
+
+    fn wake_pending(&self) -> Result<()> {
         if let Some(timer) = self.timer.get() {
             timer.unpark();
             Ok(())

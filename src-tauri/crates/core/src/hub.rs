@@ -342,6 +342,7 @@ struct Open {
 struct Client {
     queue: Arc<Queue>,
     closer: Option<Closer>,
+    end_reports: Option<Closer>,
     /// The protocol this client's hello agreed, 0 until one has.
     protocol: u32,
     /// Who the client's hello said it is, empty until one has.
@@ -860,6 +861,7 @@ impl Hub {
             Client {
                 queue: Arc::clone(&queue),
                 closer,
+                end_reports: None,
                 protocol,
                 who,
                 conducts,
@@ -923,7 +925,8 @@ impl Hub {
     /// to nothing.
     pub fn leave(&self, client: ClientId) {
         let mut state = self.lock();
-        if let Some(gone) = state.clients.remove(&client) {
+        if let Some(mut gone) = state.clients.remove(&client) {
+            let end_reports = gone.end_reports.take();
             gone.queue.close();
             for ring in state.rings.values_mut() {
                 ring.attached.remove(&client);
@@ -933,6 +936,9 @@ impl Hub {
             }
             self.left(&mut state, &[gone]);
             drop(state);
+            if let Some(end) = end_reports {
+                end();
+            }
             self.forget_gone();
         }
     }
@@ -1090,7 +1096,14 @@ impl Hub {
                     true
                 })
             };
-            let who = if request.method == "hello" {
+            // Open reports belong to this connection. A hello may omit
+            // the client name or supply the same one as another device.
+            let who = if request.method == "sessions_held_open" {
+                By {
+                    client: format!("connection-{client}"),
+                    ..By::default()
+                }
+            } else if request.method == "hello" {
                 By::from_hello(&request.params)
             } else {
                 self.who(client)
@@ -1103,7 +1116,9 @@ impl Hub {
                 Some(who),
                 make_output,
             );
-            if let Some(picked) = agreed(&request.method, &result) {
+            if request.method == "sessions_held_open" {
+                self.track_reports(core, client, named.client);
+            } else if let Some(picked) = agreed(&request.method, &result) {
                 let mut state = self.lock();
                 if let Some(c) = state.clients.get_mut(&client) {
                     c.protocol = picked;
@@ -1124,6 +1139,28 @@ impl Hub {
             Err(error) => Message::err(request.id, error),
         };
         self.answer(client, &answer);
+    }
+
+    // Dispatch runs outside the hub lock. A connection can leave while
+    // its last open is being recorded.
+    fn track_reports(&self, core: &Core, client: ClientId, owner: String) {
+        let Some(host) = &core.integrated.notifications else {
+            return;
+        };
+        let mut state = self.lock();
+        let Some(connection) = state.clients.get_mut(&client) else {
+            drop(state);
+            host.disconnect(&owner);
+            return;
+        };
+        connection.end_reports.get_or_insert_with(|| {
+            let host = Arc::downgrade(host);
+            Box::new(move || {
+                if let Some(host) = host.upgrade() {
+                    host.disconnect(&owner);
+                }
+            })
+        });
     }
 
     /// Sends `message` to one client only. Waits while as many answers as
@@ -1371,6 +1408,7 @@ impl Hub {
         for client in over {
             if let Some(mut gone) = state.clients.remove(client) {
                 gone.queue.close();
+                closers.extend(gone.end_reports.take());
                 closers.extend(gone.closer.take());
                 for ring in state.rings.values_mut() {
                     ring.attached.remove(client);

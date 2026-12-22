@@ -42,6 +42,7 @@
     },
   });
 
+  import { followPresence } from "../presence.svelte";
   import {message,type Destination} from "../notifications.svelte";
   let { machine, token, notice }: { notice?:Destination; machine: string; token: string } = $props();
 
@@ -155,6 +156,20 @@
   const asked = $derived(target ? conversation?.open.find(ask => ask.request === target) ?? null : conversation?.open.find((ask) => ask.request === chosen) ?? conversation?.open.find((ask) => !onlyOnTheMachine(conversation!, ask)) ?? conversation?.open[0] ?? null);
   $effect(() => { chosen = asked?.request ?? null; });
   const onlyThere = $derived(conversation !== null && asked !== null && onlyOnTheMachine(conversation, asked));
+  $effect(() => followPresence(phone(), machine, token, () => {
+    if (!reachable || failed || !talk?.followed || !conversation || terminal || where?.notifications === false) return null;
+    // The page can retain an old row while the host is reconnecting.
+    const live = following.list?.sessions.find(row => row.machine === machine && row.token === token);
+    if (!live?.held) return null;
+    const current = talk.caughtUp && !menu;
+    return {
+      finished: current && !conversation.working && !live.running && !asked,
+      request: current && !onlyThere ? asked?.request ?? null : null,
+      lastTurn: live.lastTurn,
+      waits: live.waits,
+    };
+  }));
+
   let settled = $state(false);
   $effect(() => {
     void talk?.run;
