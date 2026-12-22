@@ -815,6 +815,7 @@ dependencies = [
  "jni 0.22.4",
  "keyring-core",
  "ndk-context",
+ "objc2-foundation",
  "parking_lot",
  "rustls",
  "rustls-platform-verifier",
