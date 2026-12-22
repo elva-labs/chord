@@ -355,6 +355,10 @@ The sandbox shares the window's process. As with a presented HTML page,
 a script that never yields can freeze the window. Reloading the window
 or restarting Chord leaves past apps stopped.
 
+The core reads up to 80 characters of the page title as plain text for
+the heading. A view fetched through Codex shows the tool name until the
+page is available.
+
 After initialization the sandboxed view receives the arguments
 and result, including structured content and tool metadata where available.
 It can report its height. Close app asks it to tear down and waits up to

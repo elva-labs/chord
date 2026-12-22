@@ -1059,8 +1059,9 @@ its HTML is open across blocks, everything it holds counts as the last.
 an app appears just below the folded work that produced it. Chord's
 `present_app` starts the view automatically when Chord can verify its
 server. Antigravity CLI calls that give only a combined tool name or
-could use a project's own server wait for Open. Other views show the tool and
-server names and wait for you to choose Open. Open only views you trust.
+could use a project's own server wait for Open. Chord labels its own
+views with the page title or “App”. Other views show the page title or
+tool name followed by the server name and wait for you to choose Open. Open only views you trust.
 The tool step keeps the original text.
 
 A view starts automatically only once its conversation is on screen.

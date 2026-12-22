@@ -2,12 +2,14 @@
   import Plain from "$lib/components/conversation/Plain.svelte";
   import type { AppView } from "$lib/conversation.svelte";
 
-  let { app, result }: { app: AppView; result: string; row: string } = $props();
+  let { app }: { app: AppView; result: string; row: string } = $props();
 </script>
 
 <div data-testid="app-text">
-  {#if !app.token}This app is no longer running.{:else}
-  <Plain text={app.tool} /> · <Plain text={app.server} /> · Desktop app{#if result}{" · "}<Plain text={result.slice(0, 256)} />{/if}
+  {#if !app.token}
+    This app is no longer running.
+  {:else}
+    <Plain text={app.name} />{#if !app.presented}{" · "}<Plain text={app.server} />{/if}{" · "}Open it on your computer
   {/if}
 </div>
 

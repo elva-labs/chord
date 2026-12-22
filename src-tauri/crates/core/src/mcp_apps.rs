@@ -54,7 +54,7 @@ pub(crate) fn fits(value: &Value, limit: usize) -> bool {
 pub(crate) fn tool() -> Value {
     json!({
         "name":"present_app",
-        "description":"Show an offline MCP App in this conversation. Supply authorized, self-contained HTML using the MCP Apps handshake; no secrets or server calls. Optionally pass its tool arguments and structured result.",
+        "description":"Show an offline MCP App that starts by itself in the conversation. The page's title is its heading. Supply authorized, self-contained HTML using the MCP Apps handshake. No secrets or server calls. Optionally pass its tool arguments and structured result.",
         "inputSchema":{"type":"object","required":["resource"],"additionalProperties":false,"properties":{
             "resource":{"type":"object","required":["uri","mimeType","text"],"properties":{
                 "uri":{"type":"string","pattern":"^ui://.+"},
@@ -104,6 +104,64 @@ fn presentation(input: &Value) -> Option<Value> {
         result["structuredContent"] = data.clone();
     }
     view(doc, &args, result)
+}
+
+/// The first title in the document head, with character references decoded.
+/// Stop at body content so an SVG icon cannot name the app.
+pub(crate) fn page_title(html: &str) -> Option<String> {
+    use html5ever::tokenizer::{
+        states::RawKind, BufferQueue, CharacterTokens, StartTag, TagToken, Token, TokenSink,
+        TokenSinkResult, Tokenizer,
+    };
+    use std::cell::{Cell, RefCell};
+
+    #[derive(Default)]
+    struct Heading {
+        in_title: Cell<bool>,
+        text: RefCell<String>,
+    }
+    impl TokenSink for Heading {
+        type Handle = ();
+        fn process_token(&self, token: Token, _: u64) -> TokenSinkResult<()> {
+            use TokenSinkResult::{Continue, RawData, Script};
+            match token {
+                TagToken(tag) if tag.kind == StartTag => match &*tag.name {
+                    "title" => {
+                        self.in_title.set(true);
+                        RawData(RawKind::Rcdata)
+                    }
+                    "script" => RawData(RawKind::ScriptData),
+                    "style" | "noscript" | "noframes" => RawData(RawKind::Rawtext),
+                    "html" | "head" | "base" | "link" | "meta" => Continue,
+                    _ => Script(()),
+                },
+                TagToken(tag) if matches!(&*tag.name, "title" | "head") => Script(()),
+                CharacterTokens(text) if self.in_title.get() => {
+                    let mut heading = self.text.borrow_mut();
+                    for c in text.chars() {
+                        if heading.chars().count() == 80 {
+                            break;
+                        }
+                        if c.is_whitespace() {
+                            if !heading.is_empty() && !heading.ends_with(' ') {
+                                heading.push(' ');
+                            }
+                        } else if !c.is_control() {
+                            heading.push(c);
+                        }
+                    }
+                    Continue
+                }
+                _ => Continue,
+            }
+        }
+    }
+    let input = BufferQueue::default();
+    input.push_back(html.into());
+    let tokenizer = Tokenizer::new(Heading::default(), Default::default());
+    let _ = tokenizer.feed(&input);
+    let title = tokenizer.sink.text.into_inner();
+    (!title.is_empty()).then(|| title.trim_end().to_owned())
 }
 
 fn view(doc: &str, args: &Value, result: Value) -> Option<Value> {
@@ -185,6 +243,7 @@ impl Embedded {
             }
             view(html(resource)?, input, data)?
         };
+        let title = page_title(data["html"].as_str()?);
         let token = format!("embedded-{}", uuid::Uuid::new_v4());
         if self.0.len() >= 8 {
             self.0.pop_front();
@@ -195,6 +254,7 @@ impl Embedded {
             server: server.into(),
             tool: tool.into(),
             auto_open,
+            title,
             token,
         })
     }
@@ -248,6 +308,34 @@ mod tests {
                 })
             ));
         }
+    }
+
+    #[test]
+    fn mcp_app_heading_is_bounded_plain_text_from_the_page() {
+        let heading = |html: &str| {
+            let input = json!({"resource":{"uri":"ui://demo/app","mimeType":MIME,"text":html}});
+            let event = Embedded::default()
+                .capture(
+                    "a",
+                    Source::Server("chord", "present_app"),
+                    true,
+                    &input,
+                    &present(&input).unwrap(),
+                )
+                .unwrap();
+            serde_json::to_value(event).unwrap()["title"].clone()
+        };
+        assert_eq!(heading("<!-- <title>ignore</title> --><script>'<title>skip</title>'</script><TITLE> Sales &amp;   costs </TITLE>"), "Sales & costs");
+        assert!(heading("<title>  </title>").is_null());
+        assert!(heading("<svg><title>icon</title></svg>").is_null());
+        assert_eq!(
+            heading(&format!("<title>{}</title>", "ä".repeat(300)))
+                .as_str()
+                .unwrap()
+                .chars()
+                .count(),
+            80
+        );
     }
 
     #[test]

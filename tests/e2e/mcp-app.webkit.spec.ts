@@ -33,7 +33,7 @@ for (const agent of ["codex", "claude-code", "antigravity"]) {
       window.__CHORD_CORE__.integratedMcpApp=async(id,token,action)=>{
         if(id!=="int-1"||token!=="view")throw Error();
         if(action==="read")window.reads=(window.reads||0)+1;
-        if(action==="read")return {html:${JSON.stringify(html)},input:{text:"hi"},result:{content:[],structuredContent:{count:1}},tools:${local ? "[]" : '["echo"]'}};
+        if(action==="read")return {title:"Echo result",html:${JSON.stringify(html)},input:{text:"hi"},result:{content:[],structuredContent:{count:1}},tools:${local ? "[]" : '["echo"]'}};
         window.calls=(window.calls||0)+1;
         return {content:[{type:"text",text:action.arguments.text}]};
       };
@@ -48,7 +48,7 @@ for (const agent of ["codex", "claude-code", "antigravity"]) {
     await expect(app).toContainText("demo");
     await expect(app).toBeInViewport();
     await expect(app).toContainText("echo");
-    await expect(app.getByRole("button", { name: "Open", exact: true })).toBeVisible();
+    await expect(app.getByRole("button", { name: "Open echo", exact: true })).toBeVisible();
     await expect(page.getByTestId("app-frame")).toHaveCount(0);
     await expect(page.getByTestId("work-steps")).toHaveCount(0);
     expect(await page.evaluate("window.reads")).toBeUndefined();
@@ -60,6 +60,9 @@ for (const agent of ["codex", "claude-code", "antigravity"]) {
     const frame = page.getByTestId("app-frame");
     const button = frame.contentFrame().frameLocator("iframe").getByRole("button");
     await expect(button).toHaveText("hi 1");
+    await expect(frame).toHaveAccessibleName("Echo result");
+    await expect(app).toContainText("Echo result · demo");
+    await expect(app.getByTestId("app-close")).toHaveAccessibleName("Close Echo result");
     await expect(frame).toHaveCSS("height", "240px");
     await page.evaluate(() => window.postMessage({jsonrpc:"2.0",method:"tools/call",id:2,params:{name:"echo"}},"*"));
     await button.click();
@@ -131,7 +134,7 @@ test("present_app keeps its state across the virtual window and stays closed aft
   await startNew(page);
   const composer = page.getByTestId("composer-input");
   await composer.focus();
-  const html = `<style>body{font:15px system-ui;padding:20px}button{padding:5px 14px}</style>
+  const html = `<title>Delivery estimate</title><style>body{font:15px system-ui;padding:20px}button{padding:5px 14px}</style>
     <h3>Delivery estimate</h3><button autofocus>One day</button><script>
     const button=document.querySelector("button");
     const post=data=>parent.postMessage({jsonrpc:"2.0",...data},"*");
@@ -158,13 +161,15 @@ test("present_app keeps its state across the virtual window and stays closed aft
     f.startTurn(id);
     const call=f.startTool(id,"mcp__chord__present_app",{},{kind:"mcp"});
     f.finishTool(id,call,"Estimate ready");
-    f.emit(id,{type:"mcpApp",call,token:"days",server:"chord",tool:"present_app",autoOpen:true});
+    f.emit(id,{type:"mcpApp",call,token:"days",title:"Delivery estimate",server:"chord",tool:"present_app",autoOpen:true});
     f.emit(id,{type:"text",block:"next",parent:null,text:"Adjust the estimate above.",done:false});
   })()`);
   const thread = page.getByTestId("thread");
   const frame = page.getByTestId("app-frame");
   const button = frame.contentFrame().frameLocator("iframe").getByRole("button");
   await expect(frame).toHaveCSS("height", "180px");
+  await expect(frame).toHaveAccessibleName("Delivery estimate");
+  await expect(page.getByTestId("mcp-app")).toHaveText("Delivery estimate Close");
   await expect(composer).toBeFocused();
   await expect(page.getByTestId("work-steps")).toHaveCount(0);
   await expect(page.getByTestId("agent-text")).toBeInViewport();
@@ -235,6 +240,7 @@ test("only Open can replace a running app when the window is full", async ({ pag
     f.endTurn(id);
   })()`);
   const apps = page.getByTestId("mcp-app");
+  await expect(apps.last()).toHaveText("App Open");
   await expect(apps.last().getByTestId("app-open")).toBeVisible();
   await expect(page.getByTestId("app-close")).toHaveCount(3);
   await apps.last().getByTestId("app-open").click();

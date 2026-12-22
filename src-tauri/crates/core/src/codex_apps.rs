@@ -160,6 +160,7 @@ impl AppServer {
         out.events.push(Event::McpApp {
             tool: app.tool.clone(),
             auto_open: false,
+            title: None,
             call: app.call.clone(),
             server: app.server.clone(),
             token: app.token.clone(),
@@ -223,7 +224,7 @@ impl AppServer {
             .filter(|s| !s.is_empty() && s.len() <= 1024 * 1024)
             .ok_or(UNAVAILABLE)?;
         Ok(
-            json!({"html":html,"input":a.input,"result":a.result,"tools":if self.app_refusal().is_some() { &[][..] } else { &a.tools[..] }}),
+            json!({"html":html,"title":crate::mcp_apps::page_title(html),"input":a.input,"result":a.result,"tools":if self.app_refusal().is_some() { &[][..] } else { &a.tools[..] }}),
         )
     }
 }

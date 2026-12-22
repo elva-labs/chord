@@ -184,8 +184,17 @@ export class AppView {
   token = $state<string | null>(null);
   failed = $state(false);
 
-  constructor(readonly server: string, readonly tool: string, token: string | null, private automatic = false) {
+  title = $state<string | null>(null);
+  private automatic: boolean;
+
+  constructor(readonly server: string, readonly tool: string, token: string | null, readonly presented = false, title?: string | null) {
     this.token = token;
+    this.automatic = presented;
+    this.title = title ?? null;
+  }
+
+  get name() {
+    return this.title || (this.presented ? "App" : this.tool);
   }
 
   takeAutomaticStart() {
@@ -1350,7 +1359,7 @@ export class Conversation {
         const call = this.#calls.get(event.call);
         if (call?.tool === "mcp" && call.done && !call.error && !call.parent && !call.app) {
           const tool = event.tool ?? mcpName(call.name)?.tool ?? call.name;
-          call.app = new AppView(event.server, tool, this.#laying ? null : event.token, event.autoOpen === true);
+          call.app = new AppView(event.server, tool, this.#laying ? null : event.token, event.autoOpen === true, event.title);
         }
         break;
       }

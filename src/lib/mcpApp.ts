@@ -31,6 +31,7 @@ export const windowFrames = new AppFrames();
 export const appVisible = Symbol("MCP app visibility");
 export const appSession = Symbol("MCP app session");
 export interface View {
+  title?: string | null;
   html: string;
   input: unknown;
   result: unknown;
@@ -183,7 +184,7 @@ export function bridge(view: View, send: (message: object) => void, ready: () =>
 
 /** Only the trusted outer document forwards messages from its own app.
     Both layers enforce the same policy, even for a complete HTML document. */
-export function appDocument(html: string): string {
+export function appDocument(html: string, name = "MCP app"): string {
   const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
     "img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; " +
     "frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'";
@@ -199,5 +200,5 @@ export function appDocument(html: string): string {
     if(e.source===parent)child.postMessage(e.data,"*");
     else if(e.source===child && e.origin==="null" && valid(e.data))parent.postMessage(e.data,"*");
   });`;
-  return `<!doctype html>${head}<style>body{margin:0}iframe{display:block;width:100%;height:100vh;border:0}</style><script>${relay}</script><iframe sandbox="allow-scripts" title="MCP app" srcdoc="${attribute("<!doctype html>"+head+html)}"></iframe>`;
+  return `<!doctype html>${head}<style>body{margin:0}iframe{display:block;width:100%;height:100vh;border:0}</style><script>${relay}</script><iframe sandbox="allow-scripts" title="${attribute(name)}" srcdoc="${attribute("<!doctype html>"+head+html)}"></iframe>`;
 }

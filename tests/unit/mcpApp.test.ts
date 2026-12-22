@@ -60,8 +60,8 @@ it("keeps at most three views, counting views even when they share a row", () =>
   const frames = pool.thread();
   const other = pool.thread();
   const first = vi.fn(() => release());
-  const release = frames.keep("one", first);
-  const second = frames.keep("two", vi.fn());
+  const release = frames.keep("one", first)!;
+  const second = frames.keep("two", vi.fn())!;
   frames.keep("two", vi.fn());
   expect(first).not.toHaveBeenCalled();
   expect(other.keep("one", vi.fn(), true)).toBeUndefined();

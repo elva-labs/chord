@@ -14,6 +14,7 @@
   let foreground = $state(!document.hidden);
   let unpin: (() => void) | undefined;
   const questionId = $props.id();
+  const name = $derived(appServerName(app.name));
   const fullName = $derived(appServerName(app.server, Infinity));
   const session = getContext<(() => string | null) | undefined>(appSession);
   const available = $derived(!!session?.() && app.token !== null);
@@ -99,10 +100,11 @@
     try {
       const view = await core().integratedMcpApp(id, app.token, "read") as View;
       if (run !== generation) return;
+      if (view.title) app.title = view.title;
       host = bridge(view, message => frame?.contentWindow?.postMessage(message, "*"),
         () => { clearTimeout(timer); status = "ready"; },
         size => { if (!pending) height = size; }, request => pending = request);
-      release = serveFrame(appDocument(view.html), address => src = address, () => close(true));
+      release = serveFrame(appDocument(view.html, name), address => src = address, () => close(true));
     } catch {
       if (run === generation) close(true);
     }
@@ -127,25 +129,25 @@
     <span class="expired">This app is no longer running.</span>
   {:else}
     <header>
-      <strong><Plain text={appServerName(app.tool)} /></strong>
-      <span class="server">· <Plain text={appServerName(app.server)} /></span>
+      <strong><Plain text={name} /></strong>
+      {#if !app.presented}<span class="server">· <Plain text={appServerName(app.server)} /></span>{/if}
       {#if app.failed}
         <span class="fallback" role="status">App unavailable.{#if result}{" "}<Plain text={result.slice(0, 256)} />{/if}</span>
       {/if}
       {#if status === "closed"}
-        <button onclick={() => open()} data-thread-item data-testid="app-open">Open</button>
+        <button onclick={() => open()} aria-label="Open {name}" data-thread-item data-testid="app-open">Open</button>
       {:else}
         {#if status === "loading"}<span>Loading…</span>{/if}
-        <button onclick={dismiss} data-thread-item aria-label="Close app" data-testid="app-close">Close</button>
+        <button onclick={dismiss} data-thread-item aria-label="Close {name}" data-testid="app-close">Close</button>
       {/if}
     </header>
-    {#if appServerName(app.server) !== fullName}
+    {#if !app.presented && appServerName(app.server) !== fullName}
       <details><summary>Full server name</summary><div class="server-name"><Plain text={fullName} /></div></details>
     {/if}
     {#if status !== "closed"}
       <div class="view" style:height="{height}px">
         {#if src}
-          <iframe bind:this={frame} {src} title="MCP app sandbox" sandbox="allow-scripts"
+          <iframe bind:this={frame} {src} title={name} aria-label={name} sandbox="allow-scripts"
             referrerpolicy="no-referrer" inert={status !== "ready"} hidden={status !== "ready"} data-testid="app-frame"></iframe>
         {/if}
       </div>

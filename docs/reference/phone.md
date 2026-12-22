@@ -342,8 +342,9 @@ its retry delay to one second after the immediate attempt.
 
 ## Reading parts of a conversation
 
-The phone shows an [MCP app](sessions.md#mcp-apps) as a line with the
-tool, server and start of the text result. Apps run on the desktop only.
+The phone shows the [MCP app](sessions.md#mcp-apps) name and says
+to open it on the computer. Apps from other servers also show the
+server name. A past app is marked as no longer running.
 
 A desktop advertising `historyParts` accepts a `part` on its history read.
 An empty part asks for the tail; `before` and `after` name an item's opaque
