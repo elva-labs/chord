@@ -1132,6 +1132,10 @@ where it happened. The sessions an agent started with Chord's start
 tool show under its run as rows, each with its state, name and model and a
 way to open it.
 
+The error under a failed turn keeps its line breaks. When the error
+repeats the agent's last message, the thread says only that the harness
+reported a failure.
+
 Five things in the thread can be copied whole, each with a quiet Copy that
 shows while the pointer is over it or the keyboard is on the Copy: the
 user's message, a reply as Markdown, a code block, a command and a
@@ -2967,10 +2971,9 @@ older file, which it replaces. A file not written for thirty days is
 removed when the next session's log begins.
 
 Each line has its time, the kind of event, the conversation's id, the
-harness, whether the session runs in a terminal or as a conversation, its
-model where known, and the account's five-hour figure as last reported,
-with when it last moved, so the figure before and after any event can be
-read off the lines around it. The events are:
+harness, whether the session runs in a terminal or as a conversation and
+its model where known. Each line except `turnFailure` also gives the
+account's last reported five-hour figure and when it last moved.
 
 - **turn**: a turn ended, by the agent or by an error. For a
   conversation, the tokens the agent reported for it, how it ended and the
@@ -2978,6 +2981,9 @@ read off the lines around it. The events are:
   the turn from the conversation's transcript or rollout: the fresh input,
   the cache reads, the cache writes by their lifetime, the output, the
   number of requests, and the context the last one left. A compaction within the turn counts as part of it.
+- **turnFailure** records the result subtype, error flag, API error code
+  and terminal reason when Claude Code reports a failed turn in a
+  conversation. The log omits the answer and error messages.
 - **resume**: a conversation was taken up again, whole or from its notes,
   with its context and how long it had rested where its transcript says,
   the id that held nothing where it went on with an earlier one or fresh

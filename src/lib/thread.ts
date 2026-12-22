@@ -1265,6 +1265,14 @@ export function toHear(
   return heard;
 }
 
+/** A harness may repeat the agent's last words as the reason for failure. */
+export function turnFailure(parts: Part[], error: string | null): string {
+  if (!error) return "The turn failed.";
+  const last = parts.findLast((part) => part.kind === "text");
+  if (last?.kind === "text" && last.text === error) return "The harness reported a failure.";
+  return `The turn failed: ${error}`;
+}
+
 /** What the agent last said and did, as plain text for another agent to
     read: its last run with the messages it answered, a line per step, and
     what it is doing or waiting for now. At most `lines` lines, the latest
@@ -1294,8 +1302,7 @@ export function lastRun(
       for (const part of entry.parts) out.push(...partLines(part));
       const turn = conversation.turns[entry.turn];
       if (turn?.outcome === "interrupted") out.push("The turn was interrupted.");
-      else if (turn?.outcome === "failed")
-        out.push(`The turn failed${turn.error ? `: ${turn.error}` : "."}`);
+      else if (turn?.outcome === "failed") out.push(turnFailure(entry.parts, turn.error));
     }
   }
   for (const request of conversation.open) {

@@ -2,7 +2,7 @@
   import InfoTip from "$lib/components/InfoTip.svelte";
   import { tick, untrack } from "svelte";
   import type { Command, Conversation, Entry, Message } from "$lib/conversation.svelte";
-  import { clock, commandEnd, drawnPart, lineCount, liveRun, notRead, nowDoing, replyMarkdown, speaker, startedIds, timeBreaks, tokens, toHear, exactTime, dayName } from "$lib/thread";
+  import { clock, commandEnd, drawnPart, lineCount, liveRun, notRead, nowDoing, replyMarkdown, speaker, startedIds, timeBreaks, tokens, toHear, turnFailure, exactTime, dayName } from "$lib/thread";
   import { ahead, agentAt, ownImages, reportsShown, spoken, wakeShown, withoutPluginLead } from "$lib/instructions";
   import { sentParts, unsent } from "$lib/mention";
   import { mentionsOf } from "$lib/mentioned.svelte";
@@ -1456,7 +1456,7 @@
             <p class="outcome" data-testid="turn-outcome">Stopped at the usage limit</p>
           {:else if lastOfTurn.has(entry.key) && turn?.outcome === "failed"}
             <p class="outcome bad" data-testid="turn-outcome">
-              The turn failed{#if turn.error}: <Plain text={turn.error} />{:else}.{/if}
+              <Plain text={turnFailure(entry.parts, turn.error)} />
             </p>
           {/if}
         </article>
@@ -2443,6 +2443,8 @@
 
   .outcome.bad {
     color: var(--del);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 
   .note {
