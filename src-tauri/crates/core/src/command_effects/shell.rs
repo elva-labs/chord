@@ -386,9 +386,18 @@ impl Scan<'_> {
                 if sh == PowerShell {
                     name = name.strip_prefix("env:").unwrap_or(&name).into()
                 }
-                if name.to_lowercase().contains("token")
-                    || name.to_lowercase().contains("password")
-                    || name.to_lowercase().contains("secret")
+                let key = name.to_ascii_lowercase();
+                if [
+                    "key",
+                    "credential",
+                    "passwd",
+                    "auth",
+                    "token",
+                    "password",
+                    "secret",
+                ]
+                .iter()
+                .any(|part| key.contains(part))
                 {
                     self.effect(Secret)
                 }

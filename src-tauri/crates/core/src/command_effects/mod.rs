@@ -126,8 +126,97 @@ pub struct Decision {
     pub verdict: Verdict,
     pub reason: String,
 }
+fn same_component(x: &std::ffi::OsStr, y: &std::ffi::OsStr) -> bool {
+    if x.eq_ignore_ascii_case(y) {
+        return true;
+    }
+    if x.is_ascii() && y.is_ascii() {
+        return false;
+    }
+    let (Some(x), Some(y)) = (x.to_str(), y.to_str()) else {
+        return true;
+    };
+    if x.to_uppercase() == y.to_uppercase() {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        mac_names_equal(x, y)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn mac_names_equal(x: &str, y: &str) -> bool {
+    use std::ffi::c_void;
+    type StringRef = *const c_void;
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFStringCreateWithBytes(
+            allocator: *const c_void,
+            bytes: *const u8,
+            len: isize,
+            encoding: u32,
+            external: u8,
+        ) -> StringRef;
+        fn CFStringCompare(a: StringRef, b: StringRef, flags: usize) -> isize;
+        fn CFRelease(value: StringRef);
+    }
+    const UTF8: u32 = 0x08000100;
+    const CASE_INSENSITIVE: usize = 1;
+    const NON_LITERAL: usize = 16;
+    // SAFETY: CF copies the live UTF-8 slices. Each non-null created
+    // string remains owned through comparison and is released once.
+    unsafe {
+        let make = |s: &str| {
+            CFStringCreateWithBytes(std::ptr::null(), s.as_ptr(), s.len() as isize, UTF8, 0)
+        };
+        let (a, b) = (make(x), make(y));
+        let equal = a.is_null()
+            || b.is_null()
+            || CFStringCompare(a, b, CASE_INSENSITIVE | NON_LITERAL) == 0;
+        for v in [a, b] {
+            if !v.is_null() {
+                CFRelease(v);
+            }
+        }
+        equal
+    }
+}
+
+fn protected_name(component: &std::ffi::OsStr) -> bool {
+    let n = component.to_string_lossy().to_uppercase().to_lowercase();
+    n.starts_with(".env")
+        || n.ends_with(".env")
+        || n.contains(".env.")
+        || n.contains("credential")
+        || n.starts_with("id_")
+        || n.starts_with("service-account") && n.ends_with(".json")
+        || ["secret", "secrets"].iter().any(|stem| {
+            n.strip_prefix(stem)
+                .is_some_and(|tail| tail.is_empty() || tail.starts_with(['.', '-', '_']))
+        })
+        || matches!(
+            n.as_str(),
+            ".ssh" | ".aws" | ".npmrc" | ".netrc" | ".pgpass" | ".kube"
+        )
+        || [
+            ".pem",
+            ".key",
+            ".p12",
+            ".pfx",
+            ".jks",
+            ".tfstate",
+            ".tfstate.backup",
+        ]
+        .iter()
+        .any(|suffix| n.ends_with(suffix))
+}
 fn overlaps(a: &Path, b: &Path) -> bool {
-    a.iter().zip(b).all(|(x, y)| x.eq_ignore_ascii_case(y))
+    a.iter().zip(b).all(|(x, y)| same_component(x, y))
 }
 
 fn conflict(inputs: &[PathBuf], changes: &[PathBuf]) -> bool {
@@ -458,7 +547,7 @@ impl Scan<'_> {
         let under = |path: &Path, root: &Path| {
             let mut parts = path.iter();
             root.iter()
-                .all(|part| parts.next().is_some_and(|p| p.eq_ignore_ascii_case(part)))
+                .all(|part| parts.next().is_some_and(|p| same_component(p, part)))
         };
         self.host
             .config_paths
@@ -470,7 +559,9 @@ impl Scan<'_> {
         let start = self.report.changes.len();
         let target = self.path(s, k, name);
         if target == s.cwd.join(name)
-            && !target.iter().any(|c| c.to_string_lossy().starts_with('.'))
+            && !Path::new(name)
+                .iter()
+                .any(|c| c.to_string_lossy().starts_with('.'))
             && (k != Delete || target.is_file())
         {
             self.report
@@ -577,30 +668,8 @@ impl Scan<'_> {
         for x in [&full, &p] {
             for c in x.iter() {
                 let n = c.to_string_lossy().to_uppercase().to_lowercase();
-                // Unknown volume normalization rules cannot prove distinct names.
-                if self.host.platform == Platform::Bsd && !c.is_ascii() && k != List {
-                    self.effect(if k == Read { Secret } else { Security });
-                }
-                if k != List
-                    && (n.starts_with(".env")
-                        || n.ends_with(".env")
-                        || n.contains(".env.")
-                        || n.starts_with("secrets.")
-                        || n.ends_with(".key")
-                        || n.contains("credential")
-                        || matches!(
-                            n.as_str(),
-                            ".ssh"
-                                | ".aws"
-                                | ".npmrc"
-                                | ".netrc"
-                                | "id_rsa"
-                                | "id_ed25519"
-                                | "secrets"
-                        )
-                        || n.ends_with(".pem"))
-                {
-                    self.effect(Secret)
+                if k != List && protected_name(c) {
+                    self.effect(Secret);
                 }
                 if !matches!(k, List | Read)
                     && matches!(
