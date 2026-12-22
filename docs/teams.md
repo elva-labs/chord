@@ -190,7 +190,8 @@ changed every path in the folder's change. Applying the change to that
 commit must leave its files untouched, and undoing it on the first parent
 must leave the parent's files untouched. The commit can include other
 work. Chord compares file contents and modes directly, ignoring Git merge
-drivers and attributes. A rename needs both the removal and the addition.
+drivers and attributes. An added file must land with the same contents
+and mode. A rename needs both the removal and the addition.
 Binary files, symbolic links and submodule references need an exact match.
 
 A member may have branched from the lead before the lead's starting

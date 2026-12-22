@@ -5129,6 +5129,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_added_file_must_land_with_the_same_mode() {
+        let (dir, start) = followed("added-mode");
+        write(&dir, "tool", "contents");
+        git(&dir, &["add", "--chmod=+x", "tool"]);
+        let executable = git(&dir, &["write-tree"]);
+        let tip = git(
+            &dir,
+            &["commit-tree", &executable, "-p", &start, "-m", "executable"],
+        );
+        git(&dir, &["add", "--chmod=-x", "tool"]);
+        git(&dir, &["commit", "-qm", "regular"]);
+        let tree = head_tree(&dir).unwrap();
+        assert_ne!(tree, executable);
+        assert_eq!(
+            super::without_landed(&dir, Some(&start), Some(&start), Some(&tip), &tree).unwrap(),
+            tree
+        );
+        assert!(!super::merged(&dir, &tree, Some(&start), Some(&tip)));
+    }
+
+    #[test]
     fn a_timed_out_search_retries_the_same_commits() {
         let (dir, start) = followed("retry-landing");
         let body = uuid::Uuid::new_v4().to_string();
