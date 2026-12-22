@@ -2344,32 +2344,48 @@ fn entry(tree: &git2::Tree, path: &Path) -> Result<Entry, git2::Error> {
     }
 }
 
-// Repository merge drivers and attributes are under the checkout's control.
-// Only regular text files admit a match other than exact object identity.
+#[derive(PartialEq, Eq)]
+enum FileMatch {
+    Present,
+    Missing,
+    Conflict,
+}
+
 fn absorbs(
     repo: &Repository,
     base: Entry,
     work: Entry,
     current: Entry,
 ) -> Result<bool, git2::Error> {
+    Ok(compare_file(repo, base, work, current)? == FileMatch::Present)
+}
+
+// Repository merge drivers and attributes are under the checkout's control.
+// Only regular text files admit a match other than exact object identity.
+fn compare_file(
+    repo: &Repository,
+    base: Entry,
+    work: Entry,
+    current: Entry,
+) -> Result<FileMatch, git2::Error> {
     if work == current {
-        return Ok(true);
+        return Ok(FileMatch::Present);
     }
     let (Some((a, am)), Some((b, bm)), Some((c, cm))) = (base, work, current) else {
-        return Ok(false);
+        return Ok(FileMatch::Missing);
     };
     if ![am, bm, cm]
         .iter()
         .all(|mode| matches!(mode, 0o100644 | 0o100755))
         || (am != bm && bm != cm)
     {
-        return Ok(false);
+        return Ok(FileMatch::Missing);
     }
     if a == b || b == c {
-        return Ok(true);
+        return Ok(FileMatch::Present);
     }
     if a == c {
-        return Ok(false);
+        return Ok(FileMatch::Missing);
     }
     let odb = repo.odb()?;
     for id in [a, b, c] {
@@ -2383,7 +2399,7 @@ fn absorbs(
     let b = repo.find_blob(b)?;
     let c = repo.find_blob(c)?;
     if a.is_binary() || b.is_binary() || c.is_binary() {
-        return Ok(false);
+        return Ok(FileMatch::Missing);
     }
     let result = git2::merge_file(
         git2::MergeFileInput::new().content(a.content()),
@@ -2391,7 +2407,13 @@ fn absorbs(
         git2::MergeFileInput::new().content(b.content()),
         None,
     )?;
-    Ok(result.is_automergeable() && result.content() == c.content())
+    Ok(if !result.is_automergeable() {
+        FileMatch::Conflict
+    } else if result.content() == c.content() {
+        FileMatch::Present
+    } else {
+        FileMatch::Missing
+    })
 }
 
 fn unchanged(
@@ -2475,10 +2497,20 @@ fn still_landed(
         if now.is_none() || new.is_none() || old == now {
             return Some(Landing::Open);
         }
-        match absorbs(repo, new, old, now) {
-            Ok(true) => return Some(Landing::Open),
+        // An added file still exists. For an edit, a clean application
+        // that changes the tip means at least part of the patch is gone.
+        if old.is_none() {
+            continue;
+        }
+        match compare_file(repo, old, new, now) {
+            Ok(FileMatch::Present) => (),
+            Ok(FileMatch::Missing) => return Some(Landing::Open),
+            Ok(FileMatch::Conflict) => match compare_file(repo, new, old, now) {
+                Ok(FileMatch::Conflict) => (),
+                Ok(_) => return Some(Landing::Open),
+                Err(_) => return Some(Landing::Limited),
+            },
             Err(_) => return Some(Landing::Limited),
-            Ok(false) => (),
         }
     }
     Some(Landing::Merged)

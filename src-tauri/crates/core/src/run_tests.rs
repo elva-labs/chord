@@ -8746,3 +8746,16 @@ fn a_member_on_the_leads_branch_needs_both_squashes_in_order() {
         let _ = std::fs::remove_dir_all(dev);
     }
 }
+
+#[test]
+fn restoring_one_of_two_hunks_on_main_needs_review() {
+    let (home, dir) = on_a_branch("partial-undo", &[("a", LETTERS)]);
+    let first = LETTERS.replace("b\n", "B\n");
+    let both = first.replace("g\n", "G\n");
+    write(&dir, "a", &both);
+    commit(&dir);
+    main_moves(&dir, &[("a", &both), ("extra", "extra")]);
+    main_moves(&dir, &[("a", &first)]);
+    assert!(!now_in(home.path(), &dir).merged);
+    assert!(holds(home.path()));
+}
