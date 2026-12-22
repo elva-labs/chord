@@ -965,15 +965,18 @@ impl Scan<'_> {
     fn find(&mut self, s: &State, args: &[String], d: usize) {
         let mut it = args.iter().peekable();
         let mut roots = vec![];
-        while let Some(p) = it.next_if(|p| !p.starts_with('-')) {
+        while let Some(p) =
+            it.next_if(|p| !p.starts_with('-') && !matches!(p.as_str(), "!" | "(" | ")"))
+        {
             roots.push(p.as_str())
         }
         if roots.is_empty() {
             roots.push(".")
         }
-        for p in &roots {
-            self.path(s, Read, p);
-        }
+        roots.retain(|p| {
+            let path = self.path(s, Read, p);
+            self.roots.iter().any(|root| path.starts_with(root))
+        });
         enum Action<'a> {
             Print,
             Output(&'a str),

@@ -4459,3 +4459,19 @@ fn search_filters_respect_matcher_widths() {
         );
     }
 }
+
+#[test]
+fn find_negation_is_an_expression_even_when_the_filename_exists() {
+    let (_d, mut h) = fixture();
+    fs::write(h.cwd.join("!"), "").unwrap();
+    fs::write(h.cwd.join("credentials.py"), "K").unwrap();
+    for platform in [Platform::Bsd, Platform::Gnu] {
+        h.platform = platform;
+        cases(
+            &h,
+            Mode::AllowInProject,
+            Ask,
+            &["find . '!' -name '*.rs' -exec cat {} +"],
+        );
+    }
+}
