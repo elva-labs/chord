@@ -3625,6 +3625,18 @@ fn patch_output_includes_protected_index_and_history() {
     index.write().unwrap();
     cases(
         &h,
+        Mode::AllowInProject,
+        Ask,
+        &["git diff --output patch --cached"],
+    );
+    cases(
+        &h,
+        Mode::Plan,
+        Refuse,
+        &["git diff --output patch --cached"],
+    );
+    cases(
+        &h,
         Mode::Plan,
         Ask,
         &[
@@ -3632,7 +3644,6 @@ fn patch_output_includes_protected_index_and_history() {
             "git show HEAD",
             "git diff --cached",
             "git diff --staged",
-            "git diff --output patch --cached",
             "git log -p",
         ],
     );
