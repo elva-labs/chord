@@ -20,8 +20,11 @@ fn ready() -> Bench {
     b
 }
 fn event(b: &Bench, n: u8) -> Notification {
+    event_with(b, n, |_| {})
+}
+fn event_with(b: &Bench, n: u8, change: impl FnOnce(&mut NotificationContent)) -> Notification {
     let now = b.client.phone_now();
-    let content = NotificationContent {
+    let mut content = NotificationContent {
         version: 1,
         kind: NotificationKind::Question,
         host: id(2),
@@ -35,6 +38,7 @@ fn event(b: &Bench, n: u8) -> Notification {
         created: now,
         expires: now + 3600,
     };
+    change(&mut content);
     let sealed = seal_notification(
         b.desk.world.record().epoch_keys().unwrap(),
         &id(1),
@@ -314,32 +318,44 @@ fn tap_checks_current_state_and_never_marks_seen() {
 }
 
 #[test]
-fn a_forwarded_request_opens_the_answering_conversation_only_while_synced() {
+fn a_finished_page_silences_only_a_verified_finished_turn() {
     let b = ready();
-    let mut e = event(&b, 21);
-    let held = b.desk.world.record();
-    let keys = held.epoch_keys().unwrap();
-    let mut body = open_notification(
-        keys,
-        &id(1),
-        &e.id,
-        &e.host,
-        e.sealed.as_ref().unwrap().as_slice(),
-    )
-    .unwrap();
-    body.conversation = Some("parent".into());
-    e.sealed = Some(Bytes(
-        seal_notification(keys, &id(1), &e.id, &body).unwrap(),
-    ));
-    b.desk.server.state().events.insert(e.id, e);
+    for (n, turn) in [(21, Some(55)), (22, None)] {
+        event_with(&b, n, |body| {
+            body.kind = NotificationKind::Finished;
+            body.turn = turn;
+            body.request = None;
+        });
+        let mut delivery = receive(&b.client, Some(id(n)));
+        assert!(delivery.show.is_some());
+        delivery.suppress_visible(|host, session, alert| {
+            host == id(2).to_string() && session == "private session" && alert == &Alert::Finished
+        });
+        assert_eq!(delivery.show.is_none(), turn.is_some());
+    }
+}
+
+#[test]
+fn a_child_permission_targets_the_starter_but_only_the_child_can_silence_it() {
+    let b = ready();
+    event_with(&b, 21, |body| {
+        body.kind = NotificationKind::Permission;
+        body.conversation = Some("parent".into());
+    });
     let mut delivery = receive(&b.client, Some(id(21)));
-    delivery.suppress_visible(|host, token| host == id(3).to_string() && token == "parent");
-    delivery.suppress_visible(|_, token| token == "private session");
+    let request = Alert::Request("request".into());
+    delivery.suppress_visible(|_, token, alert| token == "parent" && alert == &request);
+    delivery.suppress_visible(|host, _, _| host == id(3).to_string());
+    delivery.suppress_visible(|_, _, alert| alert == &Alert::Finished);
     assert!(delivery.show.is_some());
-    delivery.suppress_visible(|host, token| host == id(2).to_string() && token == "parent");
+    delivery.suppress_visible(|host, token, alert| {
+        host == id(2).to_string() && token == "private session" && alert == &request
+    });
     assert!(delivery.show.is_none() && delivery.details.is_none());
     assert!(receive(&b.client, Some(id(21))).show.is_none());
-    assert_eq!(destination(&b.client, id(21))["token"], "parent");
+    let tap = destination(&b.client, id(21));
+    assert_eq!(tap["token"], "parent");
+    assert_eq!(tap["request"], "request");
     b.put_project(2, 2, "github.com/a/private", false);
     assert_eq!(destination(&b.client, id(21)), "expired");
 }
@@ -494,7 +510,9 @@ fn offline_wake_uses_the_verified_channel_without_showing_cached_text() {
     let mut delivery = receive(&cold(&b), Some(e.id));
     assert!(delivery.show.is_some());
     assert!(delivery.details.is_none());
-    delivery.suppress_visible(|_, token| token == "private session");
+    delivery.suppress_visible(|_, token, alert| {
+        token == "private session" && alert == &Alert::Request("request".into())
+    });
     assert!(delivery.show.is_none());
     assert!(matches!(
         delivery.cached_kind,

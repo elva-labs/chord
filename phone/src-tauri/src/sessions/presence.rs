@@ -1,6 +1,7 @@
 //! The page names the card it renders. Only the host's unseen snapshot
 //! supplies the turn and request ids that a report can acknowledge.
 use super::{machine::Machine, Client};
+use chord_link::account_inbox::Alert;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -8,18 +9,17 @@ use std::time::{Duration, Instant};
 #[derive(Clone)]
 struct View {
     device: String,
-    token: String,
-    machine: Option<Arc<Machine>>,
-    finished: bool,
-    request: Option<String>,
+    open: Open,
+    alert: Option<Alert>,
 }
 
 impl View {
     fn matches(&self, device: &str, token: &str) -> bool {
-        self.device == device && self.token == token
+        self.device == device && self.open.token == token
     }
 }
 
+#[derive(Clone)]
 struct Open {
     machine: Arc<Machine>,
     opening: u64,
@@ -27,6 +27,10 @@ struct Open {
 }
 
 impl Open {
+    fn live(&self) -> bool {
+        self.machine.notification_opening(&self.token) == Some(self.opening)
+    }
+
     fn close(self) {
         self.machine.report(
             self.opening,
@@ -36,14 +40,16 @@ impl Open {
     }
 
     fn seen(&self, view: &View, snapshot: &Value) {
-        let turn = snapshot["turn"].as_u64().filter(|_| view.finished);
+        let turn = snapshot["turn"]
+            .as_u64()
+            .filter(|_| view.alert == Some(Alert::Finished));
         let requests: Vec<_> = snapshot["requests"]
             .as_array()
             .into_iter()
             .flatten()
             .filter(|pair| pair[0] == self.token)
             .filter_map(|pair| pair[1].as_str())
-            .filter(|id| Some(*id) == view.request.as_deref())
+            .filter(|id| matches!(&view.alert, Some(Alert::Request(shown)) if shown == *id))
             .collect();
         if turn.is_some() || !requests.is_empty() {
             self.machine.report(
@@ -85,13 +91,10 @@ impl Presence {
     }
 
     #[cfg(any(test, target_os = "android"))]
-    pub fn visible(&self, device: &str, token: &str) -> bool {
-        self.0
-            .lock()
-            .unwrap()
-            .view
-            .as_ref()
-            .is_some_and(|v| v.matches(device, token))
+    pub fn visible(&self, device: &str, token: &str, alert: &Alert) -> bool {
+        self.0.lock().unwrap().view.as_ref().is_some_and(|v| {
+            v.matches(device, token) && v.alert.as_ref() == Some(alert) && v.open.live()
+        })
     }
 
     pub fn foreground(self: &Arc<Self>, front: bool) {
@@ -117,16 +120,29 @@ impl Presence {
         machine: Option<Arc<Machine>>,
         params: &Value,
     ) {
-        if params["open"] != true {
+        if params["open"] != true || params["active"] != true {
             return self.leave(device, token);
         }
+        let Some(machine) = machine else {
+            return self.leave(device, token);
+        };
+        let Some(opening) = machine.notification_opening(token) else {
+            return self.leave(device, token);
+        };
+        let alert = match (params["finished"].as_bool(), &params["request"]) {
+            (Some(true), Value::Null) => Some(Alert::Finished),
+            (Some(false), Value::String(id)) if !id.is_empty() => Some(Alert::Request(id.clone())),
+            _ => None,
+        };
         self.change(|s| {
             s.view = Some(View {
                 device: device.into(),
-                token: token.into(),
-                machine: machine.filter(|m| m.notifications() && params["active"] == true),
-                finished: params["finished"] == true,
-                request: params["request"].as_str().map(str::to_owned),
+                open: Open {
+                    machine,
+                    opening,
+                    token: token.into(),
+                },
+                alert,
             });
         });
     }
@@ -140,14 +156,7 @@ impl Presence {
             state.view = None;
         }
         state.revision += 1;
-        if state.busy
-            || (state.opened.is_none()
-                && state
-                    .view
-                    .as_ref()
-                    .and_then(|v| v.machine.as_ref())
-                    .is_none())
-        {
+        if state.busy || (state.opened.is_none() && state.view.is_none()) {
             return;
         }
         state.busy = true;
@@ -192,16 +201,10 @@ impl Presence {
             let view = state.view.clone();
             let previous = state.opened.take();
             drop(state);
-            let target = view.as_ref().and_then(|v| {
-                let machine = v.machine.clone()?;
-                let (opening, rows) = machine.told()?;
-                let row = rows.iter().find(|r| r.token == v.token && !r.terminal)?;
-                self.available().then(|| Open {
-                    machine,
-                    opening,
-                    token: row.token.clone(),
-                })
-            });
+            let target = view
+                .as_ref()
+                .filter(|v| self.available() && v.open.live())
+                .map(|v| v.open.clone());
             if let Some(old) = previous {
                 if !target.as_ref().is_some_and(|new| {
                     Arc::ptr_eq(&old.machine, &new.machine)
@@ -292,15 +295,18 @@ mod tests {
             p.show("m","t",Some(machine.clone()), &json!({"open":true,"active":true,"finished":finished,"request":request,"token":"other","turn":100}));
             settled(&p);
         };
-        show(false, "one");
-        show(false, "three");
-        show(true, "");
-        assert!(p.visible("m", "t"));
-        assert!(!p.visible("other", "t"));
+        show(false, Some("one"));
+        assert!(p.visible("m", "t", &Alert::Request("one".into())));
+        assert!(!p.visible("m", "t", &Alert::Request("two".into())));
+        assert!(!p.visible("m", "t", &Alert::Finished));
+        show(false, Some("three"));
+        show(true, None);
+        assert!(p.visible("m", "t", &Alert::Finished));
+        assert!(!p.visible("other", "t", &Alert::Finished));
         p.unlocked(false);
         settled(&p);
-        assert!(!p.visible("m", "t"));
-        show(true, "");
+        assert!(!p.visible("m", "t", &Alert::Finished));
+        show(true, None);
         assert_eq!(
             &far.calls.lock().unwrap()[2..],
             [
@@ -319,6 +325,35 @@ mod tests {
         );
         assert_eq!(params[6], json!({"token":"t","turn":55,"requests":[]}));
         assert_eq!(params[7], json!({"token":"t","open":false}));
+    }
+
+    #[test]
+    fn only_a_current_active_page_on_a_live_connection_can_silence_a_wake() {
+        let (machine, far) = host(true, || json!({}));
+        let p = presence(true);
+        let show = |machine, active, finished| {
+            p.show(
+                "m",
+                "t",
+                machine,
+                &json!({"open":true,"active":active,"finished":finished}),
+            );
+            settled(&p);
+        };
+        show(Some(machine.clone()), true, true);
+        assert!(p.visible("m", "t", &Alert::Finished));
+        assert!(!p.visible("m", "t", &Alert::Request("next".into())));
+        show(Some(machine.clone()), false, true);
+        assert!(!p.visible("m", "t", &Alert::Finished));
+        assert_eq!(far.params.lock().unwrap().last().unwrap()["open"], false);
+        show(Some(machine.clone()), true, false);
+        assert!(!p.visible("m", "t", &Alert::Finished));
+        show(Some(machine.clone()), true, true);
+        show(None, true, true);
+        assert!(!p.visible("m", "t", &Alert::Finished));
+        show(Some(machine.clone()), true, true);
+        machine.close();
+        assert!(!p.visible("m", "t", &Alert::Finished));
     }
 
     #[test]
@@ -347,7 +382,7 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(10)).unwrap();
         sessions.background();
         show();
-        assert!(!p.visible("m", "t"));
+        assert!(!p.visible("m", "t", &Alert::Finished));
         reply.send(()).unwrap();
         settled(p);
         assert_eq!(

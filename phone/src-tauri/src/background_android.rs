@@ -141,9 +141,9 @@ pub extern "system" fn Java_com_elvalabs_chord_NotificationWorker_run<'local>(
             }
             let mut delivery = receive(&account.client, id);
             if let Some(app) = APP.get() {
-                delivery.suppress_visible(|machine, token| {
+                delivery.suppress_visible(|machine, token, alert| {
                     app.try_state::<crate::Phone>().is_some_and(|p| p.gate.is_open())
-                        && app.state::<crate::sessions::Sessions>().presence.visible(machine, token)
+                        && app.state::<crate::sessions::Sessions>().presence.visible(machine, token, alert)
                 });
             }
             let Delivery {

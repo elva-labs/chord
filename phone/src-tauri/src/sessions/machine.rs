@@ -215,6 +215,19 @@ impl Machine {
         );
     }
 
+    /// A wake must be decided immediately, even during reconnection.
+    pub(super) fn notification_opening(&self, token: &str) -> Option<u64> {
+        let standing = lock(&self.told);
+        let Told::Held(rows) = &standing.told else {
+            return None;
+        };
+        (standing.announced
+            && self.connection.is_alive()
+            && self.notifications()
+            && rows.iter().any(|r| r.token == token && !r.terminal))
+        .then(|| self.connection.opening())
+    }
+
     pub fn notifications(&self) -> bool {
         self.connection.accepts_notification_reports()
     }
