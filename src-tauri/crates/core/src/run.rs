@@ -43,7 +43,9 @@
 //! change, that folder has. A clean checkout that moved onto the followed
 //! default branch is merged even when the start was squashed. Where
 //! the branch contains the start, matching its tree or matching it on
-//! each changed file also counts. A merged checkout keeps its approval
+//! each changed file also counts. A clean folder's change can also
+//! have landed in an earlier squash since its shared base.
+//! A merged checkout keeps its approval
 //! when applying the approved change would leave its tree unchanged.
 //! A file whose contents are already on that branch is left out of the
 //! change unless that leaves nothing changed. See [`git::without_landed`].

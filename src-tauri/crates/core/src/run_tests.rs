@@ -8565,3 +8565,80 @@ fn a_renamed_remote_says_what_clears_the_gate() {
         let _ = std::fs::remove_dir_all(path);
     }
 }
+
+#[test]
+fn member_squashes_survive_later_main_edits() {
+    let (home, dir, start) = local_start("member-squashes");
+    let original = "old\n2\n3\n4\n5\n6\n";
+    let mine = "mine\n2\n3\n4\n5\n6\n";
+    main_moves(
+        &dir,
+        &[
+            ("local", "local"),
+            ("a", original),
+            ("b", original),
+            ("c", original),
+        ],
+    );
+    let mut folders = Vec::new();
+    for file in ["a", "b", "c"] {
+        let folder = worktree(&dir, file);
+        git(&folder, &["reset", "--hard", "origin/main"]);
+        joins_as(home.path(), file, &folder);
+        write(&folder, file, mine);
+        commit(&folder);
+        folders.push(folder);
+        let mut files = vec![(file, mine)];
+        if file == "a" {
+            files.push(("extra", "extra"));
+        }
+        main_moves(&dir, &files);
+    }
+    main_moves(&dir, &[("a", "later"), ("b", "mine\n2\n3\n4\n5\nlater\n")]);
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    for folder in &folders {
+        let p = place_in(&now, folder);
+        let early = Place::read(folder, "", Some(&start), p.tip.as_deref());
+        assert!(p.merged && early.merged, "{}", folder.display());
+        assert_eq!(p.base, early.base);
+    }
+    assert_eq!(now.judged().len(), 1);
+    assert!(same(&now.judged()[0].folder, &dir));
+    for text in [crate::mcp::gates_text(&now), refusal(home.path())] {
+        for folder in &folders {
+            assert!(
+                text.contains(&format!("The work in {}", folder.display())),
+                "{text}"
+            );
+        }
+    }
+    write(&folders[0], "a", "new work");
+    assert!(!now_in(home.path(), &folders[0]).merged);
+    commit(&folders[0]);
+    assert!(!now_in(home.path(), &folders[0]).merged);
+    assert!(holds(home.path()));
+    for folder in folders {
+        let _ = std::fs::remove_dir_all(folder);
+    }
+}
+
+#[test]
+fn a_partial_squash_and_a_match_before_the_shared_base_hold_the_gate() {
+    let (home, dir) = on_a_branch("partial-squash", &[("a", "old"), ("b", "old")]);
+    main_moves(&dir, &[("a", "mine"), ("b", "mine")]);
+    main_moves(&dir, &[("a", "old"), ("b", "old")]);
+    git(&dir, &["reset", "--hard", "origin/main"]);
+    write(&dir, "a", "mine");
+    write(&dir, "b", "mine");
+    commit(&dir);
+    main_moves(&dir, &[("a", "mine")]);
+    main_moves(&dir, &[("a", "later")]);
+    assert!(!now_in(home.path(), &dir).merged);
+    assert!(holds(home.path()));
+    approved_now(home.path());
+    main_moves(&dir, &[("a", "old")]);
+    main_moves(&dir, &[("a", "mine"), ("b", "mine"), ("extra", "extra")]);
+    main_moves(&dir, &[("a", "later")]);
+    assert!(now_in(home.path(), &dir).merged);
+    assert_eq!(change_standing(home.path()), Standing::Approved);
+}

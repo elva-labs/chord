@@ -181,9 +181,19 @@ knows it (see [the remote a run follows](#the-remote-a-run-follows)).
 A clean checkout on that branch counts as merged even when the starting
 commit reached it as a squash. Where the branch contains the starting
 commit, a clean checkout with the same files as the branch counts too.
-`gates` names merged folders. An edit there brings the folder back. When
-no folder remains, the gate still judges the lead's folder, so a change
-without an approval still needs one.
+
+A clean folder also counts as merged when the default branch took in its
+whole change in one commit after the newest commit they share.
+Later edits on that branch, even to the same lines, leave the folder
+merged. Chord follows the first parent back at most 8,192 commits and
+checks at most 128 that touch the changed paths. Applying the change to
+the commit must leave its files untouched, and undoing it on the parent
+must leave the parent's files untouched. Where Chord cannot establish a
+match it keeps the change in the gate.
+
+`gates` and the refusal name merged folders. An edit there brings the
+folder back. When no folder remains, the gate still judges the lead's
+folder, so a change without an approval still needs one.
 
 An approval records the commit the change counted from in the folder it
 was read in. It stands while the change, its lines placed in that commit's

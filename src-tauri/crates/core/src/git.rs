@@ -2266,7 +2266,8 @@ pub(crate) fn newest_shared(
 /// [`crate::default_branch`]. That branch is `start`, the commit the
 /// folder's work began at, or comes after it, and the folder's tree, as
 /// [`tree_hash`] gives it, is its commit's, with nothing uncommitted, and
-/// is that branch's, or that commit is the branch's or comes before it.
+/// matches that branch, is in its history, or has a change that landed
+/// in a first-parent step since the shared base.
 /// False where there is no such branch, no start, or either cannot be read.
 pub fn merged(dir: &Path, tree: &str, start: Option<&str>, tip: Option<&str>) -> bool {
     (|| -> Option<bool> {
@@ -2281,7 +2282,14 @@ pub fn merged(dir: &Path, tree: &str, start: Option<&str>, tip: Option<&str>) ->
         if head.tree_id().to_string() != tree {
             return Some(false);
         }
-        Some(tip.tree_id() == head.tree_id() || from_start(&repo, tip.id(), head.id()))
+        if tip.tree_id() == head.tree_id() || from_start(&repo, tip.id(), head.id()) {
+            return Some(true);
+        }
+        if newest_shared(&repo, head.id(), tip.id())? != start {
+            return Some(false);
+        }
+        let work = head.tree().ok()?;
+        landed_since(&repo, start, &work, tip.id())
     })()
     .unwrap_or(false)
 }
@@ -2297,10 +2305,81 @@ pub(crate) fn contains_change(dir: &Path, base: &str, approved: &str, current: &
         let base = repo.find_commit(git2::Oid::from_str(base)?)?.tree()?;
         let approved = repo.find_tree(git2::Oid::from_str(approved)?)?;
         let current = repo.find_tree(git2::Oid::from_str(current)?)?;
-        let mut merged = repo.merge_trees(&base, &current, &approved, None)?;
-        Ok(merged.write_tree_to(&repo)? == current.id())
+        unchanged(&repo, &base, &approved, &current)
     };
     check().unwrap_or(false)
+}
+
+fn unchanged(
+    repo: &Repository,
+    base: &git2::Tree,
+    work: &git2::Tree,
+    current: &git2::Tree,
+) -> Result<bool, git2::Error> {
+    let mut merged = repo.merge_trees(base, current, work, None)?;
+    Ok(!merged.has_conflicts() && merged.write_tree_to(repo)? == current.id())
+}
+
+/// Look for a single first-parent step that brought in the whole change.
+/// The parent must already look like the base on the work's lines, and
+/// the child like the work. Other paths and independent edits may differ.
+fn landed_since(
+    repo: &Repository,
+    base: git2::Oid,
+    work: &git2::Tree,
+    tip: git2::Oid,
+) -> Option<bool> {
+    static CACHE: HistoryCache<3, bool> = std::sync::LazyLock::new(history_cache);
+    let key = [base, work.id(), tip];
+    if let Some(result) = CACHE.lock().ok()?.get(&key) {
+        return Some(*result);
+    }
+    let before = repo.find_commit(base).ok()?.tree().ok()?;
+    let diff = repo
+        .diff_tree_to_tree(Some(&before), Some(work), None)
+        .ok()?;
+    if diff.deltas().len() == 0 {
+        return Some(false);
+    }
+    let mut paths = DiffOptions::new();
+    paths.disable_pathspec_match(true);
+    for delta in diff.deltas() {
+        paths.pathspec(delta.new_file().path_bytes()?);
+    }
+    let odb = repo.odb().ok()?;
+    let mut id = tip;
+    let mut current = repo.find_commit(id).ok()?.tree().ok()?;
+    let mut candidates = 0;
+    for _ in 0..8192 {
+        if id == base {
+            break;
+        }
+        let parent = *date_and_parents(&odb, id)?.1.first()?;
+        let previous = repo.find_commit(parent).ok()?.tree().ok()?;
+        if repo
+            .diff_tree_to_tree(Some(&previous), Some(&current), Some(&mut paths))
+            .ok()?
+            .deltas()
+            .len()
+            != 0
+        {
+            candidates += 1;
+            if candidates > 128 {
+                break;
+            }
+            if unchanged(repo, &before, work, &current).ok()?
+                && unchanged(repo, work, &before, &previous).ok()?
+                && from_start(repo, parent, base)
+            {
+                remember(&CACHE, key, true);
+                return Some(true);
+            }
+        }
+        id = parent;
+        current = previous;
+    }
+    remember(&CACHE, key, false);
+    Some(false)
 }
 
 /// The tree `tree` with each file it changed since the commit `base` set
