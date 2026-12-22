@@ -29,7 +29,7 @@ A debug build installs as Chord Dev beside the release app and talks to the acco
 
 ### iPhone simulator
 
-The iPhone app targets iOS 18 and later. The simulator check runs on an Apple silicon Mac with Xcode 27.3 and an iOS 27 simulator runtime installed. It needs no Apple account. From the repository root, after `npm install`, run
+The iPhone app targets iOS 18 and later. The simulator check runs on an Apple silicon Mac with Xcode 27 and the simulator runtime of the same version installed. It needs no Apple account. From the repository root, after `npm install`, run
 
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
