@@ -183,6 +183,21 @@ describe("settling the start", () => {
 });
 
 describe("keeping the record", () => {
+  it("keeps a detached earlier row across restarts even with its successor in history", async () => {
+    const { heldRowOf } = await import("$lib/sessionsHeld.svelte");
+    const { going } = await import("$lib/goingOn.svelte");
+    going.lineage.fresh = "earlier";
+    sessions.history[A] = [{ id: "fresh", agent: "claude-code", account: null, title: null, modified: 1, size: 1 }];
+    localStorage.setItem(KEY, JSON.stringify({ open: [
+      { project: A, id: "earlier", agent: "claude-code", startIn: null, model: null, detached: true },
+    ] }));
+    stop = reopen();
+    flushSync();
+    delete going.lineage.fresh;
+    expect(record().open).toMatchObject([{ id: "earlier", token: forProject(A)[0].token, detached: true }]);
+    expect(heldRowOf(forProject(A)[0]).detached).toBe(true);
+  });
+
   it("records the live sessions and the one on screen", () => {
     stop = reopen();
     live(A, "one");

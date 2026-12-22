@@ -17,7 +17,7 @@ import { changedWait } from "$lib/presence.svelte";
 import { hostOf } from "$lib/remotePath";
 import { rowOf } from "$lib/elsewhere.svelte";
 import { effortNow, modeNow, readsOnlyNext, runIdOf, waitsFor, waitsOn } from "$lib/integrated.svelte";
-import { checkRestoredWaiting, detachedFromStarter, lastActive, markRead, markUnread, sessions, type Session } from "$lib/sessions.svelte";
+import { checkRestoredWaiting, lastActive, markRead, markUnread, sessions, type Session } from "$lib/sessions.svelte";
 
 /** The tokens of sessions of projects on other machines marked read here
     because their machine said so, which are not sent back to it. */
@@ -36,7 +36,7 @@ function theirKey(host: string, token: string): string {
 export function heldRowOf(session: Session): SessionHereRow {
   return {
     ...rowOf(session),
-    ...(detachedFromStarter(session) ? { detached: true } : {}),
+    ...(session.detached ? { detached: true, starter: null } : {}),
     run: runIdOf(session),
     model: session.runsOn ?? session.model,
     mode: modeNow(session),

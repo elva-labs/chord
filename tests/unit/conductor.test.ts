@@ -620,8 +620,9 @@ it("detaches a manually reopened earlier conversation without losing its session
   ];
   expect(heldRowOf(child).starter).toBe("lead");
   close(child.key);
-  const reopened = create(A, "first", "claude-code");
-  expect(heldRowOf(reopened)).toMatchObject({ token, starter: null, detached: true });
+  resume.project = A;
+  pickResume({ id: "first", agent: "claude-code", title: null, modified: 0, size: 0, account: null });
+  expect(heldRowOf(byKey(sessions.active!)!)).toMatchObject({ token, starter: null, detached: true });
 });
 
 it("uses the serving core's start list for headless and older desktops only", async () => {
@@ -8819,6 +8820,13 @@ describe("a session whose work is over", () => {
     expect(conductor.started[tok(ME)]).toBeUndefined();
     expect(historyFor(A)).toEqual([]);
     expect(outsideFor(A).map((entry) => entry.id)).toEqual(["sid-1"]);
+
+    const { heldRowOf } = await import("$lib/sessionsHeld.svelte");
+    resume.project = A;
+    pickResume(outsideFor(A)[0]);
+    expect(heldRowOf(byKey(sessions.active!)!)).toMatchObject({
+      token: row.token, conversation: "sid-1", starter: null, detached: true,
+    });
   });
 
   it("leaves a separately reopened conversation alone when stopping its successor", async () => {

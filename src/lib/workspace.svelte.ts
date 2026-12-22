@@ -16,6 +16,7 @@ import {
   forgetLeftover,
   ownerGone,
   create,
+  openPast,
   select,
   sessions,
   shownName,
@@ -412,7 +413,7 @@ export function resumeChat(transcript: HistoryEntry): Session | null {
   if (dir === null) return null;
   if (!isChatsFolder(workspace.active)) { quickChats.returnTo = sessions.active; quickChats.returnProject = workspace.active; }
   if (workspace.active !== dir) activate(dir);
-  const session = create(dir, transcript.id, transcript.agent, null, null, null, transcript.account);
+  const session = openPast(dir, transcript, null);
   quickChats.key = session.key;
   return session;
 }

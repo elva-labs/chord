@@ -91,6 +91,7 @@ import {
   lineage,
   lineageOf,
   wholeLineageOf,
+  wentOnFromConversation,
   spoke,
   hiddenConversations,
   leftBy,
@@ -148,6 +149,8 @@ export interface Session {
   id: string | null;
   /** A Claude Code session id, when this one was resumed from a transcript. */
   resumedFrom: string | null;
+  /** An earlier conversation the user opened as an independent row. */
+  detached?: boolean;
   /** Position among the project's sessions at creation. Stable, unlike the
       index in a list that closing another row would renumber. */
   ordinal: number;
@@ -1808,13 +1811,6 @@ export function onStartedHistory(check: typeof startedHistory) {
   startedHistory = check;
 }
 
-/** Opening a child's earlier conversation as its own row keeps the
-    token for its notes and media. Only the history link remains. */
-export function detachedFromStarter(session: Session): boolean {
-  const id = session.id ?? session.resumedFrom;
-  return id !== null && starterOf(session.key) === null && startedHistory(session.project, id);
-}
-
 /** List recent project transcripts except those of a session another
     started, including earlier conversations it went on from and starts
     whose end went unrecorded at a restart. */
@@ -2589,6 +2585,14 @@ export function create(
   return live;
 }
 
+/** A user opening an earlier transcript creates an independent row.
+    Resuming a whole conversation in its existing row keeps its starter. */
+export function openPast(project: string, entry: HistoryEntry, startIn = entry.cwd ?? null): Session {
+  const session = create(project, entry.id, entry.agent, startIn, null, null, entry.account);
+  if (wentOnFromConversation(project, entry.id)) session.detached = true;
+  return session;
+}
+
 /** The rows of resumed sessions that find out what they follow when they
     start. */
 const pending = new Set<string>();
@@ -2959,6 +2963,7 @@ export function resumeWithout(key: string): Session | null {
   close(key, true);
   const next = create(project, id, agent, startIn, null, model, account, null, kind);
   next.ownWay = ownWay;
+  next.detached = session.detached;
   next.activeAt = knownActive(session);
   if (plugin !== null) pluginStarted(next.key, plugin);
   next.madeTree = session.madeTree;
@@ -2999,6 +3004,7 @@ export function resumeWithoutProfile(key: string): Session | null {
   close(key, true);
   const next = create(project, id, agent, startIn, null, model, account, null, kind);
   next.ownWay = ownWay;
+  next.detached = session.detached;
   next.madeTree = madeTree;
   next.activeAt = knownActive(session);
   handOver(key, { project, session: next.key });

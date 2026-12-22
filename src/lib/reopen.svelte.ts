@@ -127,6 +127,7 @@ interface Open {
       the one kept for the session, or for a session from before there
       were tokens its id. */
   token?: string;
+  detached?: boolean;
   /** Whether the session had been spoken to, so a session taken up again
       says it has earlier messages only when it has. A record from before
       says nothing, which reads as spoken to. */
@@ -661,7 +662,7 @@ export function reopen(
     const protectedIds = new Set<string>();
     for (const entry of saved) {
       const extra = entry as Open & { unread?: boolean; draft?: unknown; question?: unknown };
-      if (entry.ran || entry.cut || entry.handle || entry.pty || extra.unread || extra.draft || extra.question || marks[entry.id!] || Object.keys(drafts).some(key => key.startsWith(`${entry.id}\n`))) {
+      if (entry.detached === true || entry.ran || entry.cut || entry.handle || entry.pty || extra.unread || extra.draft || extra.question || marks[entry.id!] || Object.keys(drafts).some(key => key.startsWith(`${entry.id}\n`))) {
         protectedIds.add(entry.id!); continue;
       }
       if (entry.active !== undefined) {
@@ -695,6 +696,7 @@ export function reopen(
       running,
       entry.own === true,
     );
+    row.detached = entry.detached === true;
     row.madeTree = entry.made === true;
     row.runsOn = entry.runsOn ?? null;
     row.activeAt = entry.active ?? null;
@@ -812,6 +814,7 @@ export function reopen(
             ...(session.profile !== null ? { profile: session.profile } : {}),
             ...(session.accountNamed ? { named: true } : {}),
             kind: session.kind,
+            ...(session.detached ? { detached: true, token: session.token } : {}),
             ...(session.ownWay ? { own: true } : {}),
             ...(session.madeTree ? { made: true } : {}),
             ...(workOver(session) ? { over: true } : {}),

@@ -381,6 +381,23 @@ describe("a session that moves back to an id it had", () => {
     expect(spawned.at(-1)).toMatchObject({ session: "lead-1", continues: "lead-2" });
   });
 
+  it("keeps a reloaded integrated child attached while resuming its whole conversation", async () => {
+    const { heldRowOf } = await import("$lib/sessionsHeld.svelte");
+    const chat = create(A, "first", "claude-code", null, null, null, null, null, "integrated");
+    await launch(chat.key);
+    started(chat.key, "pty", "fresh");
+    going.runs[chat.key] = { from: "first", context: 400_000, briefing: null, spoken: false, id: "fresh" };
+    going.lineage.fresh = "first";
+    conductor.started.lead = [{ id: "fresh", project: A, worktree: null, agent: "claude-code", name: null }];
+    expect(heldRowOf(chat).starter).toBe("lead");
+    const resuming = resumeWhole(chat.key);
+    expect(conductor.started.lead[0].id).toBe("first");
+    expect(chat.id).toBe("fresh");
+    expect(heldRowOf(chat).starter).toBeNull();
+    expect(heldRowOf(chat).detached).not.toBe(true);
+    expect(await resuming).toBe(true);
+  });
+
   it("names the fresh conversation it leaves on the start of a conversation resumed whole", async () => {
     const chat = create(A, "lead-2", "claude-code", null, null, null, null, null, "integrated");
     going.runs[chat.key] = { from: "lead-1", context: 400_000, briefing: null, spoken: false, id: "lead-2" };
