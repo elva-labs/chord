@@ -2744,6 +2744,7 @@ impl Stream {
             }
         }
         let error = (outcome == Outcome::Failed).then(|| {
+            self.log_failure(line);
             let said = line["result"].as_str().unwrap_or_default();
             let errors = strings(&line["errors"]);
             if !said.is_empty() {
@@ -2775,6 +2776,30 @@ impl Stream {
         });
         self.ask_settings(out);
         self.ask_usage(out);
+    }
+
+    fn log_failure(&self, line: &Value) {
+        let Some((home, token)) = &self.run else {
+            return;
+        };
+        // Only protocol codes belong in the usage log. Both result and
+        // errors can contain the conversation itself.
+        let code = |field: &str| {
+            line[field].as_str().filter(|s| {
+                s.len() <= 128
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            })
+        };
+        let Value::Object(entry) = json!({
+            "kind": "turnFailure", "id": self.session, "agent": AGENT,
+            "surface": "integrated", "model": self.model,
+            "subtype": code("subtype"), "is_error": line["is_error"].as_bool(),
+            "api_error": code("api_error"), "terminal_reason": code("terminal_reason"),
+        }) else {
+            return;
+        };
+        let _ = crate::usage::append(home, token, entry, crate::integrated::now_millis());
     }
 
     fn notice(&mut self, level: NoticeLevel, message: Option<String>, out: &mut Reading) {
@@ -6935,6 +6960,29 @@ mod tests {
                 "{key}"
             );
         }
+    }
+
+    #[test]
+    fn a_failed_result_logs_only_its_codes_and_flag() {
+        let home = crate::scratch::Scratch::new("claude-failed-result");
+        let mut stream = stream();
+        stream.run = Some((home.to_path_buf(), "session".into()));
+        events(
+            &mut stream,
+            &[json!({
+                "type":"result","subtype":"success","is_error":true,
+                "api_error":"rate_limit","terminal_reason":"api_error",
+                "result":"private answer","errors":["private detail"]
+            })],
+        );
+        let log =
+            std::fs::read_to_string(crate::usage::folder(&home).join("session.jsonl")).unwrap();
+        assert!(!log.contains("private"));
+        let entry: Value = serde_json::from_str(&log).unwrap();
+        assert_eq!(entry["subtype"], "success");
+        assert_eq!(entry["is_error"], true);
+        assert_eq!(entry["api_error"], "rate_limit");
+        assert_eq!(entry["terminal_reason"], "api_error");
     }
 
     /// The assistant line the agent writes for a request its API refused.
