@@ -643,6 +643,7 @@ impl Call {
 #[derive(Debug)]
 struct PendingPermission {
     input_changed: bool,
+    may_write: bool,
     incomplete: Option<Value>,
     overlap: Option<Value>,
     refused: std::cell::Cell<bool>,
@@ -2823,6 +2824,7 @@ impl AcpDriver {
             }
             let mut p = Box::new(PendingPermission {
                 input_changed: false,
+                may_write: true,
                 overlap: None,
                 incomplete: incomplete.then(|| params.clone()),
                 refused: Default::default(),
@@ -2834,9 +2836,15 @@ impl AcpDriver {
             });
             let (mut decision, mut snapshot) = self.assess(&p);
             p.fingerprints = snapshot.fingerprints();
+            p.may_write = snapshot.may_write();
+            let reused = p.call.is_some() && self.writers.contains_key(&p.call);
+            if reused && decision == Decision::AllowOnce {
+                decision = Decision::Ask;
+            }
             let overlap = self.overlaps(&p.call, &snapshot);
             if overlap
                 && !incomplete
+                && !reused
                 && !matches!(decision, Decision::Refuse(_))
                 && !p.foreign
                 && !p.evidence.subagent
@@ -2906,6 +2914,8 @@ impl AcpDriver {
                 "Chord will not be asked about what this subagent does."
             } else if options.answer(Choice::Allow).is_none() {
                 "The agent offers no one-time approval. Chord cannot grant persistent access."
+            } else if reused {
+                "Another request is still running under this tool call ID."
             } else if snapshot.search_limited() {
                 "Chord could not check every search result. Allow covers the whole search, including any protected files."
             } else if overlap {
@@ -3846,7 +3856,7 @@ impl Driver for AcpDriver {
         let line = acp_rpc::answer(id, answer);
         let switches = *switches;
         if choice == Choice::Allow {
-            if let Some(p) = pending {
+            if let Some(p) = pending.as_ref().filter(|p| p.may_write) {
                 self.writers.insert(p.call.clone(), None);
             }
         }

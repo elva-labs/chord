@@ -2810,4 +2810,37 @@ mod overlap_tests {
             1
         );
     }
+    #[test]
+    fn network_and_secret_reads_are_not_writers() {
+        let root = crate::scratch::Scratch::new("fetch");
+        let mut d = permission_driver(&root, Some(AllowInProject));
+        assert_eq!(
+            ask(&mut d, "f", "fetch", json!({"url":"https://example.org"}))
+                .writes
+                .len(),
+            1
+        );
+        ask(&mut d, "s", "read", json!({"path":".env"}));
+        let key = d.asked.keys().next().unwrap().clone();
+        d.answer(&key, Choice::Allow, None).unwrap();
+        assert_eq!(read(&mut d).writes.len(), 1);
+    }
+
+    #[test]
+    fn same_writer_id_asks() {
+        let root = crate::scratch::Scratch::new("same");
+        let mut d = permission_driver(&root, Some(Auto));
+        assert_eq!(
+            ask(&mut d, "w", "edit", json!({"path":"Makefile"}))
+                .writes
+                .len(),
+            1
+        );
+        assert!(matches!(
+            ask(&mut d, "w", "read", json!({"path":"Makefile"}))
+                .events
+                .as_slice(),
+            [Event::PermissionAsked { .. }]
+        ));
+    }
 }

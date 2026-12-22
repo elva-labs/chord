@@ -695,9 +695,12 @@ impl Snapshot {
             || self.reports.iter().any(|a| {
                 !a.unresolved.is_empty()
                     || !a.ambiguous.is_empty()
-                    || a.effects
-                        .iter()
-                        .any(|e| !matches!(e.kind, Kind::Read | Kind::List))
+                    || a.effects.iter().any(|e| {
+                        !matches!(
+                            e.kind,
+                            Kind::Read | Kind::List | Kind::Network | Kind::Secret
+                        )
+                    })
             })
     }
 
