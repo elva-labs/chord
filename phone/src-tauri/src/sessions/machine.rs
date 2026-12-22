@@ -197,6 +197,16 @@ impl Machine {
         self.announced.notify_all();
     }
 
+    /// Presence never waits behind a stalled connection for the normal call timeout.
+    pub(super) fn report(&self, opening: u64, method: &str, params: Value) -> Option<Value> {
+        if !PHONE_METHODS.contains(&method) {
+            return None;
+        }
+        self.connection
+            .call_on_within(opening, method, params, Duration::from_secs(5))
+            .ok()
+    }
+
     pub fn choices_changed(&self) {
         let _ = self.connection.call_within(
             "notification_choices_changed",

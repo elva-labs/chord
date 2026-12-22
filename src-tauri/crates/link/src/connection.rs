@@ -461,7 +461,18 @@ impl Connection {
     /// The same as [`Connection::call`], over the opening `opening` only:
     /// once the stream ended, or another was opened, nothing is sent.
     pub fn call_on(&self, opening: u64, method: &str, params: Value) -> Result<Value, String> {
-        self.send(method, params, CALL_TIMEOUT, Some(opening), false)?
+        self.call_on_within(opening, method, params, CALL_TIMEOUT)
+    }
+
+    /// Like `call_on` for short-lived reports with their own deadline.
+    pub fn call_on_within(
+        &self,
+        opening: u64,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        self.send(method, params, timeout, Some(opening), false)?
     }
 
     /// Calls on one opening, keeping a peer refusal separate from transport loss.
