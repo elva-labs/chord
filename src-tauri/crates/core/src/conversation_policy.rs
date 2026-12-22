@@ -72,9 +72,13 @@ fn prepare_catalogue_for(list: &mut serde_json::Value, enabled: bool) {
         let Some(id) = list[i]["id"].as_str() else {
             continue;
         };
-        let added = enabled && builtins.adapter_for(id).is_none();
+        let manifest = builtins.adapter_for(id).is_none();
+        let added = enabled && manifest;
         let supported = added && offered(list, id);
         if let Some(row) = list[i].as_object_mut() {
+            if manifest {
+                row.insert("requiresCompleteHistory".into(), true.into());
+            }
             if added {
                 row.insert("added".into(), true.into());
             } else {
@@ -268,13 +272,14 @@ mod tests {
     #[test]
     fn desktop_exposes_a_capable_hosts_catalogue_only_when_enabled() {
         let mut list = serde_json::json!([{"id":"added-agent","added":true,"conversationPolicies":MODES,"modes":["native"]}]);
-        let advertised = list.clone();
+        let mut advertised = list.clone();
+        advertised[0]["requiresCompleteHistory"] = true.into();
         prepare_catalogue_for(&mut list, true);
         assert_eq!(list, advertised);
         prepare_catalogue_for(&mut list, false);
         assert_eq!(
             list,
-            serde_json::json!([{"id":"added-agent","modes":["native"]}])
+            serde_json::json!([{"id":"added-agent","requiresCompleteHistory":true,"modes":["native"]}])
         );
     }
 

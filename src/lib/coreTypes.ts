@@ -150,6 +150,8 @@ export interface PolicyState {
   readsOnly: boolean;
 }
 export interface HarnessDescriptor {
+  /** Only a completed listing can establish that a conversation is gone. */
+  requiresCompleteHistory?: boolean;
   added?: boolean;
   conversationPolicies?: { id: Policy; label: string; description: string; standing: number }[];
   id: HarnessId;

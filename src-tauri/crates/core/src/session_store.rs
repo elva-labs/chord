@@ -1284,7 +1284,7 @@ impl SessionStore {
             for (_, path, bytes) in logs {
                 std::fs::remove_file(path)?;
                 total -= bytes;
-                if total <= TOTAL_DECISION_BYTES {
+                if total <= TOTAL_DECISION_BYTES * 9 / 10 {
                     break;
                 }
             }
@@ -2148,12 +2148,24 @@ mod tests {
         for n in 0..8 {
             let path = store.decision_path(&n.to_string());
             let file = File::create(path).unwrap();
-            file.set_len(DECISION_BYTES).unwrap();
+            file.set_len(if n == 6 {
+                DECISION_BYTES - 2048
+            } else {
+                DECISION_BYTES
+            })
+            .unwrap();
             file.set_modified(
                 std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000 - 10 * n),
             )
             .unwrap();
         }
+        // A small oldest log alone would put the total just below the cap.
+        let oldest = File::create(store.decision_path("oldest")).unwrap();
+        oldest.set_len(4096).unwrap();
+        oldest
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))
+            .unwrap();
+        drop(oldest);
         // The large fixtures were written outside the store.
         std::fs::remove_file(store.decision_path("current").with_file_name("bytes")).unwrap();
         assert!(store.keep_decision("added", "0", "c", decision()).is_err());
@@ -2161,6 +2173,7 @@ mod tests {
         store
             .keep_decision("added", "current", "c", decision())
             .unwrap();
+        assert!(!store.decision_path("oldest").exists());
         assert!(!store.decision_path("7").exists());
         assert!(store.decision_path("6").exists());
         assert_eq!(store.decisions("added", "current")["c"].len(), 2);

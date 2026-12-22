@@ -879,6 +879,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
   /** A harness's menu of modes, as its sessions offer it when ready. */
   if (options.policies !== undefined) HARNESSES.push({
     ...HARNESSES[0], id: "opencode", name: "OpenCode", product: "OpenCode", binary: "opencode",
+    requiresCompleteHistory: true,
     added: options.policies !== null, conversationPolicies: options.policies?.length ? options.policies : undefined,
     caps: { ...HARNESSES[0].caps, acp: true },
   });

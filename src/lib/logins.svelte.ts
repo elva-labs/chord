@@ -71,13 +71,29 @@ export async function captureLogin(row: Row, resume = false): Promise<SessionLog
   return login;
 }
 
-export async function readLoginStore(project: string): Promise<void> {
+export async function readLoginStore(project: string) {
   try {
     const stored = await requestLogin(project, () => core().sessionStoreGet(project));
     kept[machine(project)] = stored.unreadable ? {} : stored.data.sessionLogins ?? {};
   } catch {
     kept[machine(project)] = {};
   }
+  // The host stores a login by token before a fresh conversation has an
+  // id. Resumed conversations can also have a harness-qualified id key.
+  const table = kept[machine(project)];
+  const byId = new Map<string, SessionLogin | null>();
+  for (const [key, login] of Object.entries(table)) {
+    if (key.startsWith("token:") || !key.startsWith(login.harness + ":")) continue;
+    const id = key.slice(login.harness.length + 1);
+    byId.set(id, byId.has(id) ? null : login);
+  }
+  return (id: string, token?: string) => {
+    const named = byId.get(id);
+    const bound = token ? table[`token:${token}`] : undefined;
+    if (named === null || (named && bound &&
+        (named.harness !== bound.harness || named.folder !== bound.folder))) return null;
+    return named ?? bound;
+  };
 }
 
 export async function captureMachineLogins(project: string, bundles: Record<string, import("$lib/core").AccountDirs>): Promise<void> {

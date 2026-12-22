@@ -435,9 +435,10 @@ history. A read under an account runs with the account's folder in
 
 Chord shows the pages it received. A failed start, failed request,
 timeout or page limit leaves the reading incomplete for that project.
-Chord keeps saved sessions and permission records until every source
-can be read. A final page with no sessions confirms an empty list.
-An older remote host can supply rows without confirming completeness.
+Only a complete listing from the same harness and login folder on the
+same machine can confirm that a conversation is gone. A final page
+with no sessions confirms an empty list for that login alone. An older
+remote host can supply rows without confirming completeness.
 
 ### `[limits]`
 

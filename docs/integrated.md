@@ -905,9 +905,11 @@ model was called. Permission to act says nothing about whether the tool
 succeeded. Chord keeps the decision with the conversation and matches it
 to the call id when the agent replays the tool. The local permission
 record survives filing, stopping and putting away a finished child.
-Chord removes it when it prunes the conversation from saved history.
+Chord removes it when the conversation's own [history source](manifests.md#records)
+confirms that the conversation is gone and Chord prunes it.
 Each record holds up to 8 MiB. When the records together would exceed
-64 MiB, Chord removes those written longest ago first.
+64 MiB, Chord removes those written longest ago first until the total
+is at most 90% of the limit.
 
 A command awaiting approval shows the entire proposal, the reason,
 project and branch when known. The card offers the agent's one-time
