@@ -2582,8 +2582,19 @@ impl AcpDriver {
                     }
                     result["content"] = Value::Array(blocks);
                 }
-                out.events
-                    .extend(self.embedded.capture(&id, source, &input, &result));
+                let own_server = matches!(
+                    source,
+                    Source::Server(crate::adapter::SERVER_NAME, "present_app")
+                ) && self.approving.as_deref().is_some_and(|home| {
+                    crate::antigravity_install::own_server(
+                        home,
+                        std::slice::from_ref(&self.project),
+                    )
+                });
+                out.events.extend(
+                    self.embedded
+                        .capture(&id, source, own_server, &input, &result),
+                );
             }
         }
     }

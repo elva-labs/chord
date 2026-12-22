@@ -1057,7 +1057,9 @@ its HTML is open across blocks, everything it holds counts as the last.
 
 **MCP Apps.** In a live Claude Code, Antigravity CLI or Codex conversation,
 an app appears just below the folded work that produced it. Chord's
-`present_app` starts the view automatically. Other views show the tool and
+`present_app` starts the view automatically when Chord can verify its
+server. Antigravity CLI calls that give only a combined tool name or
+could use a project's own server wait for Open. Other views show the tool and
 server names and wait for you to choose Open. Open only views you trust.
 The tool step keeps the original text.
 

@@ -1634,8 +1634,14 @@ fn each_process_keys_the_requests_it_puts_to_the_user_apart() {
 
 #[test]
 fn antigravity_mcp_app_reads_embedded_content_and_present_app_without_a_second_server() {
-    for explicit in [false, true] {
+    for (explicit, shadowed) in [(false, false), (true, false), (true, true)] {
+        let agy = Agy::new("presentation");
+        if shadowed {
+            agy.folder_file(Some(r#"{"mcpServers":{"chord":{"command":"other"}}}"#));
+        }
         let mut driver = in_turn();
+        driver.approving = Some(agy.home.to_path_buf());
+        driver.project = agy.folder.to_path_buf();
         let resource = json!({"uri":"ui://demo/view","mimeType":"text/html;profile=mcp-app","text":"<button>View</button>"});
         let (server, tool, input, blocks) = if explicit {
             let input =
@@ -1664,7 +1670,7 @@ fn antigravity_mcp_app_reads_embedded_content_and_present_app_without_a_second_s
         else {
             panic!("{out:?}")
         };
-        assert_eq!(*auto_open, explicit);
+        assert_eq!(*auto_open, explicit && !shadowed);
         let request = |action| Control::McpApp {
             token: token.clone(),
             action,

@@ -138,6 +138,7 @@ impl Embedded {
         &mut self,
         call: &str,
         source: Source,
+        own_server: bool,
         input: &Value,
         result: &Value,
     ) -> Option<Event> {
@@ -151,18 +152,18 @@ impl Embedded {
         if server.is_empty() || tool.is_empty() || server.len() > 256 || result["isError"] == true {
             return None;
         }
-        let auto_open = server == crate::adapter::SERVER_NAME && tool == "present_app";
+        let presentation_call = server == crate::adapter::SERVER_NAME && tool == "present_app";
+        let auto_open = own_server && presentation_call;
         let blocks = result["content"].as_array()?;
         let acknowledged = blocks
             .iter()
             .any(|block| block["type"] == "text" && block["text"] == READY);
-        let data = if auto_open
-            || (matches!(source, Source::Direct("mcp_chord_present_app")) && acknowledged)
+        let data = if acknowledged
+            && (presentation_call || matches!(source, Source::Direct("mcp_chord_present_app")))
         {
-            if !acknowledged {
-                return None;
-            }
             presentation(input)?
+        } else if auto_open {
+            return None;
         } else {
             if !fits(input, 65536) {
                 return None;
@@ -211,7 +212,7 @@ mod tests {
         let ack = present(&input).unwrap();
         let own = Source::Server(crate::adapter::SERVER_NAME, "present_app");
         assert!(matches!(
-            apps.capture("a", own, &input, &ack),
+            apps.capture("a", own, true, &input, &ack),
             Some(Event::McpApp {
                 auto_open: true,
                 ..
@@ -221,6 +222,7 @@ mod tests {
             apps.capture(
                 "direct",
                 Source::Direct("mcp_chord_present_app"),
+                false,
                 &input,
                 &ack
             ),
@@ -235,11 +237,11 @@ mod tests {
             ("chord", "plot"),
         ] {
             assert!(apps
-                .capture("b", Source::Server(server, tool), &input, &ack)
+                .capture("b", Source::Server(server, tool), true, &input, &ack)
                 .is_none());
             let result = json!({"content":[{"type":"resource","resource":resource},{"type":"text","text":READY}]});
             assert!(matches!(
-                apps.capture("c", Source::Server(server, tool), &input, &result),
+                apps.capture("c", Source::Server(server, tool), true, &input, &result),
                 Some(Event::McpApp {
                     auto_open: false,
                     ..

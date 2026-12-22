@@ -3653,10 +3653,13 @@ impl AppServer {
                         item["server"].as_str().unwrap_or_default(),
                         item["tool"].as_str().unwrap_or_default(),
                     );
-                    if let Some(view) =
-                        self.embedded
-                            .capture(id, identity, &item["arguments"], &item["result"])
-                    {
+                    if let Some(view) = self.embedded.capture(
+                        id,
+                        identity,
+                        self.tool_server.is_some(),
+                        &item["arguments"],
+                        &item["result"],
+                    ) {
                         out.events.push(view);
                     } else {
                         self.discover(item, out);
