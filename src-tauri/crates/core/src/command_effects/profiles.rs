@@ -959,28 +959,67 @@ impl Scan<'_> {
         for p in &roots {
             self.path(s, Read, p);
         }
+        enum Action<'a> {
+            Print,
+            Output(&'a str),
+            Delete,
+            Exec(&'a [String]),
+        }
+        let mut actions = Vec::new();
         let mut pattern = None;
-        let mut depth = usize::MAX;
+        let mut max = None;
+        let mut min = None;
         let mut kind = None;
+        let mut seen = std::collections::BTreeSet::new();
+        // Depth limits are global. Predicates, in contrast, only constrain
+        // actions to their right. Only model a single conjunction in that order.
         while let Some(a) = it.next() {
+            if !seen.insert(a) {
+                self.opaque("repeated find argument");
+            }
+            if !actions.is_empty() {
+                self.opaque("find expression after action");
+            }
             match a.as_str() {
                 "-name" => {
-                    pattern = it.next().and_then(|v| glob::Pattern::new(v).ok());
-                    if pattern.is_none() {
-                        self.unknown(a)
+                    // fnmatch and glob disagree on escapes, character classes,
+                    // recursive stars and locale-dependent character widths.
+                    let candidate = it
+                        .next()
+                        .filter(|v| {
+                            v.is_ascii()
+                                && !v.contains(['[', ']', '\\', '?', '/'])
+                                && !v.contains("**")
+                        })
+                        .and_then(|v| glob::Pattern::new(v).ok());
+                    if candidate.is_none() {
+                        self.opaque("unsupported find name pattern")
+                    }
+                    if actions.is_empty() {
+                        pattern = candidate;
                     }
                 }
-                "-maxdepth" => {
-                    if let Some(limit) = it.next().and_then(|v| v.parse().ok()) {
-                        depth = limit
+                "-maxdepth" | "-mindepth" => {
+                    let limit = it
+                        .next()
+                        .and_then(|v| v.parse::<u32>().ok())
+                        .filter(|n| *n <= i32::MAX as u32);
+                    if limit.is_none() {
+                        self.opaque("invalid find depth");
+                    }
+                    if a == "-maxdepth" {
+                        max = limit
                     } else {
-                        self.unknown(a)
+                        min = limit
                     }
                 }
                 "-type" => {
-                    kind = it.next().map(String::as_str);
-                    if !matches!(kind, Some("f" | "d" | "l")) {
-                        self.unknown("find type")
+                    let candidate = it.next().map(String::as_str);
+                    if !matches!(candidate, Some("f" | "d" | "l")) {
+                        self.opaque("find type")
+                    }
+                    if actions.is_empty() {
+                        kind = candidate;
                     }
                 }
                 "-not" if it.next_if(|x| x.as_str() == "-path").is_some() => {
@@ -988,139 +1027,153 @@ impl Scan<'_> {
                         self.opaque("missing find exclusion");
                     }
                 }
+                // Ignoring these filters only widens the checked set.
                 "-iname" | "-path" => {
                     if it.next().is_none() {
-                        self.unknown(a)
+                        self.opaque("missing find pattern")
                     }
                 }
-                "-print" | "-print0" => {}
-                "-delete" => {
-                    self.effect(Bulk);
-                    for p in &roots {
-                        self.path(s, Delete, p);
-                    }
-                }
+                "-print" | "-print0" => actions.push(Action::Print),
+                "-delete" => actions.push(Action::Delete),
                 "-fprint" | "-fprint0" | "-fls" | "-fprintf" => {
                     if let Some(path) = it.next() {
-                        self.path(s, Write, path);
+                        actions.push(Action::Output(path));
                     } else {
                         self.opaque("missing output")
                     }
-                    if a == "-fprintf" {
-                        it.next();
+                    if a == "-fprintf" && it.next().is_none() {
+                        self.opaque("missing find format")
                     }
                 }
                 "-exec" | "-execdir" | "-ok" | "-okdir" => {
                     if a != "-exec" {
                         self.opaque("interactive or per-directory execution")
                     }
-                    let mut nested = vec![];
-                    let mut end = false;
+                    let start = args.len() - it.len();
+                    let mut end = start;
                     for arg in it.by_ref() {
-                        if matches!(arg.as_str(), "+" | ";") {
-                            end = true;
+                        if arg == ";" || arg == "+" && end > start && args[end - 1] == "{}" {
                             break;
                         }
-                        if arg.contains("{}") && arg != "{}" {
-                            self.opaque("embedded filename")
-                        }
-                        nested.push(arg.clone());
+                        end += 1;
                     }
-                    if !end {
-                        self.opaque("missing exec terminator")
+                    if end == args.len() || end == start {
+                        self.opaque("invalid find command")
                     }
+                    actions.push(Action::Exec(&args[start..end]));
+                }
+                _ => {
+                    self.unknown(a);
+                    self.opaque("unsupported find expression");
+                }
+            }
+        }
+        let mut operands = Vec::new();
+        for action in actions {
+            match action {
+                Action::Print => {}
+                Action::Output(path) => {
+                    self.path(s, Write, path);
+                }
+                Action::Delete => {
+                    self.effect(Bulk);
+                    self.opaque("find deletion set can change");
+                    operands.push(Delete);
+                }
+                Action::Exec(nested) => {
+                    // Judge the command independently of the current walk, even
+                    // when the expression selects no entries.
                     let start = self.report.effects.len();
-                    if nested.iter().any(|a| a == "{}") {
-                        if !matches!(
+                    let ambiguous = self.report.ambiguous.len();
+                    let unresolved = self.report.unresolved.len();
+                    let dynamic = nested.iter().any(|a| a.contains("{}"));
+                    let reader = match nested {
+                        [tool, file] => matches!(tool.as_str(), "cat" | "ls") && file == "{}",
+                        [tool, flags @ .., pattern, file] => {
+                            tool == "grep"
+                                && file == "{}"
+                                && !pattern.starts_with('-')
+                                && !pattern.contains("{}")
+                                && flags
+                                    .iter()
+                                    .all(|f| matches!(f.as_str(), "-l" | "-n" | "-i" | "-F" | "-E"))
+                        }
+                        _ => false,
+                    };
+                    self.command(&mut s.clone(), nested, d + 1);
+                    if self.report.ambiguous.len() != ambiguous
+                        || self.report.unresolved.len() != unresolved
+                        || dynamic && !reader
+                        || !matches!(
                             nested.first().map(String::as_str),
-                            Some("cat" | "ls" | "rm" | "grep" | "rg")
-                        ) {
-                            self.opaque("dynamic find command")
-                        }
-                        // A trailing filename is data for these read profiles.
-                        // Validate the fixed argv once, then scope every match.
-                        let reads = matches!(
-                            nested.first().map(String::as_str),
-                            Some("cat" | "grep" | "rg" | "ls")
-                        ) && nested.last().is_some_and(|v| v == "{}")
-                            && nested.iter().filter(|v| *v == "{}").count() == 1;
-                        if reads {
-                            self.command(&mut s.clone(), &nested[..nested.len() - 1], d + 1)
-                        }
-                        let mut pending: Vec<_> =
-                            roots.iter().map(|p| (s.cwd.join(p), 0)).collect();
-                        let mut remaining = 250_000;
-                        while let Some((p, level)) = pending.pop() {
-                            if remaining == 0 || self.budget == 0 {
-                                self.opaque("find walk limit");
-                                break;
-                            }
-                            remaining -= 1;
-                            let Ok(meta) = p.symlink_metadata() else {
-                                self.opaque("unavailable find entry");
-                                continue;
-                            };
-                            let selected = match kind {
-                                Some("f") => meta.is_file(),
-                                Some("d") => meta.is_dir(),
-                                Some("l") => meta.is_symlink(),
-                                _ => true,
-                            };
-                            if selected
-                                && pattern.as_ref().is_none_or(|pat| {
-                                    p.file_name()
-                                        .is_some_and(|n| pat.matches_path(Path::new(n)))
-                                })
-                            {
-                                if reads {
-                                    self.budget += 1;
-                                    self.path(s, Read, &p);
-                                } else if let Some(path) = p.to_str() {
-                                    let args: Vec<_> = nested
-                                        .iter()
-                                        .map(|a| {
-                                            if a == "{}" {
-                                                path.to_owned()
-                                            } else {
-                                                a.clone()
-                                            }
-                                        })
-                                        .collect();
-                                    self.command(&mut s.clone(), &args, d + 1)
-                                } else {
-                                    self.opaque("non-UTF8 match")
-                                }
-                            }
-                            if level < depth && meta.is_dir() {
-                                let Ok(entries) = p.read_dir() else {
-                                    self.opaque("unreadable find root");
-                                    break;
-                                };
-                                for entry in entries {
-                                    if pending.len() >= remaining {
-                                        self.opaque("find walk limit");
-                                        return;
-                                    }
-                                    if let Ok(entry) = entry {
-                                        pending.push((entry.path(), level + 1))
-                                    } else {
-                                        self.opaque("incomplete find set")
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        self.command(&mut s.clone(), &nested, d + 1);
-                    }
-
-                    if self.report.effects[start..]
-                        .iter()
-                        .any(|e| !matches!(e.kind, List | Read))
+                            Some("cat" | "ls" | "grep" | "rg" | "wc" | "head" | "tail")
+                        )
+                        || self.report.effects[start..]
+                            .iter()
+                            .any(|e| !matches!(e.kind, List | Read | Secret))
                     {
-                        self.effect(Bulk)
+                        self.effect(Bulk);
+                        self.opaque("unverified find execution set");
+                    }
+                    if dynamic {
+                        operands.push(if nested.first().is_some_and(|a| a == "rm") {
+                            Delete
+                        } else {
+                            Read
+                        });
                     }
                 }
-                _ => self.unknown(a),
+            }
+        }
+        let [operand] = operands.as_slice() else {
+            return;
+        };
+        let mut pending: Vec<_> = roots.iter().map(|p| (s.cwd.join(p), 0)).collect();
+        let mut remaining = 250_000;
+        while let Some((p, level)) = pending.pop() {
+            if remaining == 0 || self.budget == 0 {
+                self.opaque("find walk limit");
+                break;
+            }
+            remaining -= 1;
+            let Ok(meta) = p.symlink_metadata() else {
+                self.opaque("unavailable find entry");
+                continue;
+            };
+            let selected = match kind {
+                Some("f") => meta.is_file(),
+                Some("d") => meta.is_dir(),
+                Some("l") => meta.is_symlink(),
+                _ => true,
+            };
+            if level >= min.unwrap_or(0)
+                && selected
+                && pattern.as_ref().is_none_or(|pat| {
+                    level == 0
+                        || p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_none_or(|n| pat.matches(n))
+                })
+            {
+                self.budget += 1;
+                self.path(s, *operand, &p);
+            }
+            if level < max.unwrap_or(u32::MAX) && meta.is_dir() {
+                let Ok(entries) = p.read_dir() else {
+                    self.opaque("unreadable find root");
+                    break;
+                };
+                for entry in entries {
+                    if pending.len() >= remaining {
+                        self.opaque("find walk limit");
+                        return;
+                    }
+                    if let Ok(entry) = entry {
+                        pending.push((entry.path(), level + 1))
+                    } else {
+                        self.opaque("incomplete find set")
+                    }
+                }
             }
         }
     }

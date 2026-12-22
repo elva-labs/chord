@@ -4297,3 +4297,95 @@ fn standalone_pat_is_a_credential() {
         );
     }
 }
+
+#[test]
+fn find_judges_actions_even_without_matches() {
+    let (_d, mut h) = fixture();
+    for platform in [Platform::Bsd, Platform::Gnu] {
+        h.platform = platform;
+        for line in [
+            "find . -name '[^a]*' -exec rm {} +",
+            r"find . -name '\b' -exec rm {} +",
+            "find . -name 'b**' -exec rm {} +",
+            "find . -name missing -exec rm {} +",
+            "find . -name missing -exec touch {} +",
+            "find . -name missing -exec rm file \\;",
+            "find . -name missing -exec git push origin main {} +",
+        ] {
+            let a = analyze(&h, Input::Text(Posix, line));
+            assert!(a.effects.iter().any(|e| e.kind == Bulk), "{line}: {a:?}");
+            assert_eq!(
+                a.decide(Mode::AllowInProject, false, true, None).verdict,
+                Ask,
+                "{line}"
+            );
+        }
+        cases(
+            &h,
+            Mode::AllowInProject,
+            Ask,
+            &[
+                "find . -name '[^a]*' -exec cat {} +",
+                r"find . -name '\b'",
+                "find . -name 'b**'",
+                "find . -name missing -exec cat ../outside {} +",
+            ],
+        );
+        cases(
+            &h,
+            Mode::Plan,
+            Allow,
+            &["find . -name missing -exec cat {} +"],
+        );
+    }
+}
+
+#[test]
+fn find_settles_expression_before_actions() {
+    let (_d, mut h) = fixture();
+    fs::write(h.cwd.join("pkg/.env"), "").unwrap();
+    for platform in [Platform::Bsd, Platform::Gnu] {
+        h.platform = platform;
+        cases(
+            &h,
+            Mode::AllowInProject,
+            Ask,
+            &[
+                "find . -maxdepth 0 -exec rm {} + -maxdepth 5",
+                "find . -maxdepth 0 -maxdepth 5 -exec cat {} +",
+                "find . -exec cat {} + -mindepth 2",
+                "find . -mindepth 0 -mindepth 1",
+                "find . -name a -name b",
+                "find . -type f -type d",
+                "find . -exec cat {} + -type f",
+                "find . -delete -name x",
+                "find . -delete -delete",
+            ],
+        );
+        cases(
+            &h,
+            Mode::Plan,
+            Allow,
+            &[
+                "find . -maxdepth 1 -exec cat {} +",
+                "find . -mindepth 3 -exec cat {} +",
+            ],
+        );
+        for (line, deep) in [
+            ("find . -maxdepth 1 -delete", false),
+            ("find . -delete", true),
+            ("find . -delete -name x", true),
+            ("find . -maxdepth 0 -exec rm {} + -maxdepth 5", true),
+        ] {
+            let a = check(&h, Posix, line, Ask);
+            assert_eq!(
+                a.effects.iter().any(|e| e.kind == Delete
+                    && e.target
+                        .as_ref()
+                        .is_some_and(|p| p.resolved.ends_with(".env"))),
+                deep,
+                "{line}"
+            );
+        }
+    }
+}
