@@ -191,7 +191,7 @@
     position: relative;
     min-height: 100vh;
     min-height: 100dvh;
-    padding: var(--inset-top) var(--inset-right) calc(var(--inset-bottom) + 16px) var(--inset-left);
+    padding: var(--inset-top) var(--inset-right) calc(var(--inset-foot) + 16px) var(--inset-left);
     background: var(--deep);
     color: var(--ink);
   }

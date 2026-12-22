@@ -5,10 +5,11 @@ import type { IntegratedEventBody, RelayMachine, RelayStanding } from "./core";
 /**
  * What only a phone does, beside the core it shares with the desktop.
  *
- * The app's Rust answers the calls that reach the account; the Android
- * activity answers what the page needs of the screen, the system bars'
- * insets and their appearance, through a small bridge it puts on the
- * window as `ChordSystem`. Neither ever hands the page a key or a token.
+ * The app's Rust answers the calls that reach the account; Android's
+ * activity and the iPhone's plugin answer what the page needs of the screen,
+ * the system bars' insets and their appearance, through a small bridge each
+ * puts on the window as `ChordSystem`. Neither ever hands the page a key or a
+ * token.
  *
  * The app's lock is Rust's: until it is open, every call that answers with
  * data is refused, and the page shows the lock's own screens.
@@ -356,19 +357,22 @@ export interface Phone {
   systemBars(dark: boolean): void;
 }
 
-/** The bridge the Android activity puts on the window. */
+/** The bridge the app puts on the window: Android's activity, or on an
+    iPhone a script of the app's own, which says so and has nothing of the
+    notifications. */
 interface ChordSystem {
-  noticeState():string;
-  retryNotices(): void;
-  allowNotices():void;
-  noticeSettings(channel:string):void;
-  pendingNotice():string|null;
-  consumedNotice(id:string):void;
+  system?: "iphone";
+  noticeState?():string;
+  retryNotices?(): void;
+  allowNotices?():void;
+  noticeSettings?(channel:string):void;
+  pendingNotice?():string|null;
+  consumedNotice?(id:string):void;
   insets(): string;
   bars(dark: boolean): void;
 }
 
-/** The event the activity sends when the insets change. */
+/** The event the bridge sends when the insets change. */
 export const INSETS_CHANGED = "chord-insets";
 
 export function readInsets(raw: unknown): Insets {

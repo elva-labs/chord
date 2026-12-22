@@ -22,15 +22,18 @@ struct PhoneState: Encodable {
   let identity: UInt64
 }
 
-/// Hides the page. Its color is the page's ground, the desktop's background token.
+/// The page's ground, the desktop's background token.
+let ground = UIColor { traits in
+  traits.userInterfaceStyle == .dark
+    ? UIColor(red: 0x0E / 255, green: 0x11 / 255, blue: 0x12 / 255, alpha: 1)
+    : UIColor(red: 0xF4 / 255, green: 0xF6 / 255, blue: 0xF5 / 255, alpha: 1)
+}
+
+/// Hides the page.
 private class CoverController: UIViewController {
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = UIColor { traits in
-      traits.userInterfaceStyle == .dark
-        ? UIColor(red: 0x0E / 255, green: 0x11 / 255, blue: 0x12 / 255, alpha: 1)
-        : UIColor(red: 0xF4 / 255, green: 0xF6 / 255, blue: 0xF5 / 255, alpha: 1)
-    }
+    view.backgroundColor = ground
   }
 }
 
@@ -52,6 +55,7 @@ private class CoverController: UIViewController {
 /// Everything here is read and written on the main thread.
 class SystemPlugin: Plugin {
   private weak var page: WKWebView?
+  private var screen: PageScreen?
   private var channel: Channel?
   private var cover: UIWindow?
   /// Counts the covers laid, so a word about an earlier one does not lift the last.
@@ -90,6 +94,7 @@ class SystemPlugin: Plugin {
 
   override func load(webview: WKWebView) {
     page = webview
+    screen = PageScreen(webview)
   }
 
   @objc private func willDeactivate(_ notification: Notification) {

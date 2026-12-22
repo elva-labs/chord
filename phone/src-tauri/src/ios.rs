@@ -29,9 +29,11 @@ tauri::ios_plugin_binding!(init_plugin_chord_system);
 /// The app's Swift plugin, once it is registered.
 struct System(PluginHandle<Wry>);
 
-/// The plugin that registers the app's Swift plugin.
+/// The plugin that registers the app's Swift plugin, and puts the page's
+/// bridge on the window before the page loads.
 pub fn plugin() -> TauriPlugin<Wry> {
     Builder::new("chord-system")
+        .js_init_script(include_str!("iphone_bridge.js"))
         .setup(|app, api| {
             let handle = api.register_ios_plugin(init_plugin_chord_system)?;
             app.manage(System(handle));

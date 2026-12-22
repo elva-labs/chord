@@ -25,6 +25,15 @@ body {
   --inset-bottom: 0px;
   --inset-left: 0px;
   --inset-keyboard: 0px;
+  /* What a page that scrolls as a whole keeps clear at its foot. Android's
+     WebView makes room for the keyboard under such a page by itself. */
+  --inset-foot: var(--inset-bottom);
+}
+
+:root[data-platform="iphone"] {
+  --inset-foot: max(var(--inset-bottom), var(--inset-keyboard));
+  /* Held on its side, an iPhone draws text larger unless it is told not to. */
+  -webkit-text-size-adjust: 100%;
 }
 
 :root[data-background] .sessions,
