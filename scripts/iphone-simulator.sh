@@ -32,8 +32,10 @@ runtime=$(xcrun simctl list runtimes -j | jq -er '
   [.runtimes[] | select(.isAvailable and (.identifier | contains(".iOS-27-")))]
   | max_by(.version | split(".") | map(tonumber)) | .identifier')
 screen=
+answering=
 device=$(xcrun simctl create "Chord $$" com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")
 cleanup() {
+  stop_answering
   xcrun simctl shutdown "$device" || true
   xcrun simctl delete "$device"
   if [ -n "${screen:-}" ]; then
@@ -54,8 +56,23 @@ check_screen() {
 face() {
   xcrun simctl spawn "$device" notifyutil "$@"
 }
+# Shows the prompt a face until the screen has the text. A face shown as the
+# prompt comes up is lost, so it is shown again.
 answer() {
-  face -p "com.apple.BiometricKit_Sim.pearl.$1"
+  while :; do
+    face -p "com.apple.BiometricKit_Sim.pearl.$1"
+    sleep 5
+  done &
+  answering=$!
+  check_screen "${@:2}"
+  stop_answering
+}
+stop_answering() {
+  if [ -n "$answering" ]; then
+    kill "$answering" || true
+    wait "$answering" || true
+    answering=
+  fi
 }
 leave() {
   xcrun simctl launch "$device" com.apple.Preferences
@@ -80,22 +97,19 @@ check_screen "$prompt" "$open"
 check_screen "$prompt" "$open" "$locked"
 
 echo "A face that is not recognised, and a prompt put away, leave it closed."
-answer nomatch
-check_screen "Face Not Recognized" "$open"
+answer nomatch "Face Not Recognized" "$open"
 leave
 return_to_app
 check_screen "$prompt" "$open"
 
 echo "A face that matches opens it."
-answer match
-check_screen "$open"
+answer match "$open"
 
 echo "Leaving locks it, and it shows nothing on the way back."
 leave
 return_to_app
 check_screen "$prompt" "$open"
-answer match
-check_screen "$open"
+answer match "$open"
 if [ -n "${1:-}" ]; then
   cp "$screen/page.png" "$1"
 fi
