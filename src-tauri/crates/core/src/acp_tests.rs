@@ -2496,6 +2496,7 @@ fn live_tools() {
     use crate::conversation_policy::Policy::*;
     let temp = crate::scratch::Scratch::new("tools");
     let root = dunce::canonicalize(temp.path()).unwrap();
+    std::fs::create_dir(root.join("src")).unwrap();
     for name in ["glob", "grep", "fetch", "todo"] {
         let a = captured(&root, name);
         for mode in [Auto, AllowInProject, Plan, AskFirst, AcceptEdits] {
@@ -2618,4 +2619,67 @@ fn review_plan_input_deadline() {
     decide_request(&mut d, &a[1]);
     assert!(advance_acp(&mut d, 500).writes.is_empty());
     assert!(advance_acp(&mut d, 2000).writes[0].contains("reject"));
+}
+#[test]
+fn review_grep_secrets() {
+    use crate::conversation_policy::Policy::*;
+    let temp = crate::scratch::Scratch::new("grep");
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    std::fs::create_dir(&root).unwrap();
+
+    for name in [".env", "prod.env"] {
+        let root = root.join(name.replace('.', "_"));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join(name), "KEY=x").unwrap();
+        std::fs::write(root.join(".gitignore"), ".env").unwrap();
+        for mode in [Plan, Auto, AllowInProject, AcceptEdits] {
+            for include in [None, Some("*"), Some(".e*")] {
+                if name == "prod.env" && include == Some(".e*") {
+                    continue;
+                }
+                let mut d = permission_driver(&root, Some(mode));
+                let mut input = json!({"pattern":"KEY"});
+                if let Some(i) = include {
+                    input["include"] = json!(i);
+                }
+                let o = decide_request(
+                    &mut d,
+                    &permission_request(
+                        json!({"toolCallId":"g","kind":"search","title":"grep","rawInput":input}),
+                    ),
+                );
+                assert!(
+                    matches!(o.events.as_slice(), [Event::PermissionAsked { .. }]),
+                    "{mode:?} {include:?} {o:?}"
+                );
+            }
+        }
+    }
+}
+#[test]
+fn review_grep_regex() {
+    use crate::conversation_policy::Policy::*;
+    let temp = crate::scratch::Scratch::new("regex");
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    std::fs::create_dir(&root).unwrap();
+
+    for pattern in [r"fn\s+main", "process.env", "a..b", "/api/v1"] {
+        let mut d = permission_driver(&root, Some(Plan));
+        update(
+            &mut d,
+            r#"{"sessionUpdate":"tool_call","toolCallId":"g","kind":"search","title":"grep","rawInput":{}}"#,
+        );
+        let o = decide_request(
+            &mut d,
+            &permission_request(
+                json!({"toolCallId":"g","kind":"search","title":pattern,"rawInput":{"pattern":pattern}}),
+            ),
+        );
+        assert!(
+            o.writes.iter().any(|w| w.contains("one")),
+            "{pattern} {o:?}"
+        );
+    }
 }

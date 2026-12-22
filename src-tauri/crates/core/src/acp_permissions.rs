@@ -16,6 +16,7 @@ pub(super) struct Evidence {
     conflict: bool,
     confirmed: bool,
     todo_tool: bool,
+    glob: bool,
     pub(super) subagent: bool,
 }
 
@@ -68,6 +69,11 @@ impl Evidence {
     }
 
     pub(super) fn observe(&mut self, call: &Value) {
+        if call["kind"] == "search"
+            && (call["sessionUpdate"] == "tool_call" || call["name"] == "glob")
+        {
+            self.glob = call["name"] == "glob" || call["title"] == "glob";
+        }
         self.todo_tool |= call["title"] == "todowrite" || call["name"] == "todowrite";
         self.subagent |= call["rawInput"].get("subagent_type").is_some()
             || call["args"].get("subagent_type").is_some()
@@ -232,7 +238,9 @@ impl Evidence {
                 "destination" | "to" | "destinationPath" => {
                     assign(&mut destination, literal(value)?)?
                 }
-                "pattern" | "include"
+                "pattern" if kind == "search" && !self.glob && value.is_string() => (),
+                "include" if kind == "search" && !self.glob && value.is_string() => (),
+                "pattern"
                     if kind == "search"
                         && value.as_str().is_some_and(|v| {
                             !v.starts_with('/')
@@ -328,10 +336,15 @@ impl Evidence {
         {
             return None;
         }
-        Some(Request {
-            cwd,
-            action: Action::Files(files),
-        })
+        let action = if kind == "search" && !self.glob && raw?.get("pattern").is_some() {
+            Action::Grep {
+                path: path?,
+                include: raw?.get("include").and_then(Value::as_str),
+            }
+        } else {
+            Action::Files(files)
+        };
+        Some(Request { cwd, action })
     }
 }
 
@@ -386,6 +399,10 @@ struct Request<'a> {
 }
 #[derive(Debug)]
 enum Action<'a> {
+    Grep {
+        path: &'a str,
+        include: Option<&'a str>,
+    },
     Todo,
     Fetch,
     Text(&'a str),
@@ -404,6 +421,37 @@ impl Request<'_> {
             host.cwd = host.cwd.join(cwd);
         }
         match &self.action {
+            Action::Grep { path, include } => {
+                // The regex affects matches, never which files the tool can read.
+                let mut argv = vec!["rg".to_string(), "--hidden".into()];
+                if let Some(glob) = include {
+                    argv.extend(["-g".into(), glob.to_string()]);
+                }
+                argv.extend([
+                    "pattern".into(),
+                    host.cwd.join(path).to_str().unwrap_or(path).to_string(),
+                ]);
+                // This is a direct tool. No executable is selected from the session PATH.
+                host.lookup = effects::Lookup::Supplied;
+                host.identities.insert("rg".into(), "ACP grep".into());
+                let mut report = effects::analyze(host, Input::Argv(&argv));
+                for effect in &mut report.effects {
+                    if effect.kind == Kind::Read
+                        && effect
+                            .target
+                            .as_ref()
+                            .and_then(|t| t.resolved.file_name())
+                            .is_some_and(|name| {
+                                name.to_string_lossy()
+                                    .to_ascii_lowercase()
+                                    .ends_with(".env")
+                            })
+                    {
+                        effect.kind = Kind::Secret;
+                    }
+                }
+                reports.push(report);
+            }
             Action::Todo => reports.push(Analysis::default()),
             Action::Fetch => {
                 let mut report = Analysis::default();
@@ -569,6 +617,7 @@ pub(super) enum Decision {
 #[derive(Debug)]
 pub(super) struct Snapshot {
     reports: Vec<Analysis>,
+    grep: bool,
     todo: bool,
     foreign: bool,
     pub(super) publishes: bool,
@@ -581,6 +630,10 @@ impl Evidence {
                 || request.cwd.is_some()
                 || !matches!(request.action, Action::Text(_) | Action::Argv(_))
         });
+        let grep = matches!(
+            request.as_ref().map(|r| &r.action),
+            Some(Action::Grep { .. })
+        );
         let todo = matches!(request.as_ref().map(|r| &r.action), Some(Action::Todo));
         let reports = request
             .map(|request| request.analyze(&mut host))
@@ -590,6 +643,7 @@ impl Evidence {
                 || a.effects.iter().any(|e| e.kind == Kind::Publish)
         });
         Snapshot {
+            grep,
             todo,
             reports,
             foreign,
@@ -655,6 +709,11 @@ impl Snapshot {
         if self.todo {
             return AllowOnce;
         }
+        let mode = if self.grep && mode == Mode::AcceptEdits {
+            Mode::Auto
+        } else {
+            mode
+        };
         let mut decision = if self.publishes && team {
             Ask
         } else {
