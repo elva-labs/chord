@@ -3287,3 +3287,18 @@ fn review_scripts() {
     fs::set_permissions(bin.join("vitest"), fs::Permissions::from_mode(0o644)).unwrap();
     cases(&h, Mode::AllowInProject, Ask, &["npm test"]);
 }
+
+#[test]
+fn suffix_probes_after_changes() {
+    let (_d, h) = fixture();
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Ask,
+        &[
+            "cp file b && chmod +x b",
+            "mkdir d && docker compose up",
+            "touch a && du -sh ls",
+        ],
+    );
+}
