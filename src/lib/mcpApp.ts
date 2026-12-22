@@ -189,7 +189,20 @@ export function appDocument(html: string, name = "MCP app"): string {
     "img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; " +
     "frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'";
   const attribute = (text: string) => text.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
-  const head = `<meta name="color-scheme" content="light dark"><meta http-equiv="Content-Security-Policy" content="${attribute(policy)}"><meta name="referrer" content="no-referrer">`;
+  const head = `<meta http-equiv="x-dns-prefetch-control" content="off"><meta name="color-scheme" content="light dark"><meta http-equiv="Content-Security-Policy" content="${attribute(policy)}"><meta name="referrer" content="no-referrer">`;
+  // Keep scripted focus inside an already focused app. Chromium also
+  // scrolls every ancestor by default, including the thread.
+  const controls = `<script>(()=>{
+    const focus = HTMLElement.prototype.focus;
+    HTMLElement.prototype.focus = function(options) {
+      if (document.hasFocus()) focus.call(this, options);
+    };
+    const scroll = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function(options) {
+      const align = typeof options === "boolean" ? {block: options ? "start" : "end"} : options;
+      scroll.call(this, {...align, container: "nearest"});
+    };
+  })();</script>`;
   const relay = `const valid = ${appMessage.toString()};
   addEventListener("securitypolicyviolation", e=>{
     if(e.effectiveDirective==="frame-src")parent.postMessage("navigation-blocked","*");
@@ -200,5 +213,5 @@ export function appDocument(html: string, name = "MCP app"): string {
     if(e.source===parent)child.postMessage(e.data,"*");
     else if(e.source===child && e.origin==="null" && valid(e.data))parent.postMessage(e.data,"*");
   });`;
-  return `<!doctype html>${head}<style>body{margin:0}iframe{display:block;width:100%;height:100vh;border:0}</style><script>${relay}</script><iframe sandbox="allow-scripts" title="${attribute(name)}" srcdoc="${attribute("<!doctype html>"+head+html)}"></iframe>`;
+  return `<!doctype html>${head}<style>body{margin:0}iframe{display:block;width:100%;height:100vh;border:0}</style><script>${relay}</script><iframe sandbox="allow-scripts" title="${attribute(name)}" srcdoc="${attribute("<!doctype html>"+head+controls+html)}"></iframe>`;
 }

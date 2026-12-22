@@ -30,6 +30,33 @@
   let owner = $state("");
   let refusal = $state("");
 
+  // A prior click can let a script focus the frame again. Only a current
+  // press or Tab should move typing from the composer into the app.
+  $effect(() => {
+    const target = frame;
+    if (!target) return;
+    let tabbing = false;
+    function key(event: KeyboardEvent) {
+      if (event.key !== "Tab") return;
+      tabbing = true;
+      requestAnimationFrame(() => tabbing = false);
+    }
+    function guard(event: FocusEvent) {
+      const field = event.target;
+      if (!(field instanceof HTMLElement) || !field.matches('[data-testid="composer-input"]') ||
+        tabbing || target?.matches(":active")) return;
+      requestAnimationFrame(() => {
+        if (document.activeElement === target && field.isConnected) field.focus({ preventScroll: true });
+      });
+    }
+    document.addEventListener("keydown", key, true);
+    document.addEventListener("focusout", guard, true);
+    return () => {
+      document.removeEventListener("keydown", key, true);
+      document.removeEventListener("focusout", guard, true);
+    };
+  });
+
   function focusQuestion(node: HTMLDivElement) {
     const previous = document.activeElement as HTMLElement | null;
     node.querySelector<HTMLButtonElement>('[data-choice="deny"]')?.focus();
@@ -156,7 +183,7 @@
         {@const question = pending}
         <div use:focusQuestion data-testid="app-consent">
           <AskCard whatId={questionId} role="alertdialog" aria-modal="false" aria-labelledby={questionId}
-            onkeydown={(event) => { if (event.key === "Escape") { event.preventDefault(); answer(false); } }}>
+            onkeydown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); answer(false); } }}>
             {#snippet what()}Run <bdi>{question.name}</bdi> on <Plain text={appServerName(app.server)} />?{/snippet}
             {#snippet thing()}<pre>{JSON.stringify(question.arguments, null, 2)}</pre>{/snippet}
             {#snippet actions()}

@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { AppFrames, appMessage, appServerName, bridge } from "$lib/mcpApp";
+import { AppFrames, appDocument, appMessage, appServerName, bridge } from "$lib/mcpApp";
 
 it("delivers the call once and refuses malformed, oversized and out-of-scope requests", () => {
   const send = vi.fn();
@@ -70,4 +70,12 @@ it("keeps at most three views, counting views even when they share a row", () =>
   expect(first).toHaveBeenCalledOnce();
   second();
   expect(frames.rows()).toEqual(new Set(["two"]));
+});
+
+it("disables DNS prefetching in both app documents", () => {
+  const page = new DOMParser().parseFromString(appDocument("<p>App</p>"), "text/html");
+  const inner = new DOMParser().parseFromString(page.querySelector("iframe")!.srcdoc, "text/html");
+  for (const doc of [page, inner]) {
+    expect(doc.querySelector('meta[http-equiv="x-dns-prefetch-control"]')?.getAttribute("content")).toBe("off");
+  }
 });
