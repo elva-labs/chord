@@ -3304,7 +3304,7 @@ here. Once you open or close it, that project's fold stays as you left
 it, after a restart too.
 
 Selecting a session [opens it on its machine](#opening-a-session-on-its-machine).
-To continue it here, choose Move to this machine… in the row's menu.
+To continue it here, choose Take over here… in the row's menu.
 This opens its card, which shows the machine, the agent and its account,
 when it last ran, its notes and how its work stands there. Selecting a
 session already being continued here or waiting on an answer opens that

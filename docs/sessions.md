@@ -121,7 +121,7 @@ where it runs. When the machine cannot be reached or opened, the
 session's card appears. A session started by another session there
 is listed through its starter while both are in the same project.
 
-To continue here, choose Move to this machine… in the row's menu.
+To continue here, choose Take over here… in the row's menu.
 The card can bring a Claude Code, Codex or Antigravity CLI conversation
 and its work into this checkout or a new worktree. Antigravity CLI
 needs the same folder on both machines. The session opens in Chord with

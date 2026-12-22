@@ -80,11 +80,11 @@ async function setup(page: Page, relay: unknown, held: string[] = []) {
 const filled = (page: Page, testid: string) =>
   page.getByTestId(testid).evaluate((button) => getComputedStyle(button).backgroundColor);
 
-test("Move to this machine opens the card, which can still open the live session", async ({ page }) => {
+test("Take over here opens the card, which can still open the live session", async ({ page }) => {
   const row = await setup(page, studio("online", true));
   await row.click({ button: "right" });
   const move = page.getByTestId("session-menu-move-here");
-  await expect(move).toHaveText("Move to this machine…");
+  await expect(move).toHaveText("Take over here…");
   await move.click();
   await expect(page.getByTestId("session-menu")).toHaveCount(0);
   expect(await remoteCalls(page)).not.toContain("relay open d-studio");

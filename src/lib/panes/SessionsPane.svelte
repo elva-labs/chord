@@ -715,7 +715,7 @@
     const { id } = sessionMenu;
     if (id.startsWith("away:")) {
       const run = rows.find((row) => row.id === id)?.moveHere;
-      return run ? [{ id: "session-menu-move-here", label: "Move to this machine…", disabled: false, run }] : [];
+      return run ? [{ id: "session-menu-move-here", label: "Take over here…", disabled: false, run }] : [];
     }
     const session = byKey(id.slice("session:".length));
     if (session === null) return [];
