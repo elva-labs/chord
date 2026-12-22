@@ -529,13 +529,18 @@ Open takes you through App lock to the conversation. A tap does not
 answer a request or mark it read. The machine must still have the
 request open to accept an answer.
 
-While App lock is open and the conversation is in front, the phone
-[reports it open](../remote.md#notification-reports) and marks the
-finished turn or request it shows as seen. This clears the notice on
-the account's other phones too. Leaving the conversation, locking the
-app, going into the background or three minutes without input ends
-the open report. The phone also skips a late alert when it can identify
-the conversation in front from the sealed event.
+While App lock is open and the conversation is in front and connected,
+the phone [reports it open](../remote.md#notification-reports). Once
+the page has caught up, it marks the finished turn or request it shows
+as seen. This clears the notice on the account's other phones too.
+Leaving the conversation, losing the connection, locking the app,
+going into the background or three minutes without input ends the report.
+
+The phone skips a late alert only while that report is active and the
+page has caught up. The verified event must belong to the machine and
+session on screen. For a request, the page must show that request.
+For a finished turn, the page must show the turn as finished. An alert
+that arrives while the page is still catching up can appear.
 
 ## Host notifications
 

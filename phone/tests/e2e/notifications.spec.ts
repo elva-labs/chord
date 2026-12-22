@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { installFakePhone, heard, setSessions, tellEvent, type FakePhone } from "./fake";
-import { mockupList, STUDIO } from "../lists";
+import { mockupList, session, STUDIO } from "../lists";
 import { ASKS_TO_RUN, relaySnapshot, relayHistory } from "../conversations";
 
 const system = { services: true, enabled: true, blocked: [] };
@@ -135,6 +135,26 @@ test("without an advertised capability Settings omits Notifications", async ({ p
   await expect(page.getByTestId("settings-notifications")).toHaveCount(0);
 });
 
+test("a child permission routed to the starter finds no matching card there", async ({ page }) => {
+  const sessions = mockupList();
+  sessions.sessions.find(row => row.token === "relay")!.waits = null;
+  sessions.sessions.push(session("child", "Child", { starter: "relay", waits: "permission", running: true }));
+  await installFakePhone(page, {
+    sessions,
+    resolutions: [target],
+    conversations: {
+      relay: { snapshot: relaySnapshot(false), history: relayHistory() },
+      child: {
+        snapshot: { ...relaySnapshot(), state: "asking", requests: [ASKS_TO_RUN] },
+        history: relayHistory(),
+      },
+    },
+  });
+  await page.goto("/");
+  await expect(page.getByTestId("notice-message")).toContainText("This notification has expired");
+  await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
+});
+
 test("a stale tap does not select a different live request", async ({ page }) => {
   await installFakePhone(page, {
     sessions: mockupList(),
@@ -227,35 +247,38 @@ test("a notice waits for connection and only protects the original turn", async 
   await expect(page.locator("body")).toHaveAttribute("data-flashes", "1");
 });
 
-test("the visible permission and the turn after it are reported only in front", async ({ page }) => {
-  const sessions = mockupList();
-  sessions.machines[0].notifications = true;
-  await installFakePhone(page, {
-    sessions,
-    resolutions: [target],
-    conversations: { relay: {
-      snapshot: { ...relaySnapshot(), state: "asking", requests: [ASKS_TO_RUN] },
-      history: relayHistory(),
-    } },
+for (const hide of [false, true])
+  test(hide ? "the phone closes reports in the background" : "the visible permission and the turn after it are reported in front", async ({ page }) => {
+    const sessions = mockupList();
+    sessions.machines[0].notifications = true;
+    await installFakePhone(page, {
+      sessions,
+      resolutions: [target],
+      conversations: { relay: {
+        snapshot: { ...relaySnapshot(), state: "asking", requests: [ASKS_TO_RUN] },
+        history: relayHistory(),
+      } },
+    });
+    const visibility = (value: string) => page.evaluate(value => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, value);
+    const last = async () => (await heard(page)).calls.filter(c => c.method === "conversation_shown").at(-1)?.params;
+    await page.goto("/");
+    await expect(page.getByTestId("conversation-ask")).toBeInViewport();
+    await expect.poll(last).toEqual({ open: true, active: true, request: "r1", finished: false });
+    await page.getByTestId("choice-allow").click();
+    await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
+    if (hide) {
+      await visibility("hidden");
+      await expect.poll(last).toEqual({ open: false });
+    }
+    await tellEvent(page, { type: "turnEnded", outcome: "done", error: null, totalCostUsd: null, durationMs: null, usage: null });
+    await tellEvent(page, { type: "state", state: "idle" });
+    if (hide) await visibility("visible");
+    await expect(page.getByTestId("conversation-card")).toBeVisible();
+    await expect.poll(last).toEqual({ open: true, active: true, request: null, finished: true });
+    await page.getByTestId("back").click();
+    await expect(page.getByTestId("conversation")).toHaveCount(0);
+    await expect.poll(last).toEqual({ open: false });
   });
-  const visibility = (value: string) => page.evaluate(value => {
-    Object.defineProperty(document, "visibilityState", { configurable: true, value });
-    document.dispatchEvent(new Event("visibilitychange"));
-  }, value);
-  const last = async () => (await heard(page)).calls.filter(c => c.method === "conversation_shown").at(-1)?.params;
-  await page.goto("/");
-  await expect(page.getByTestId("conversation-ask")).toBeInViewport();
-  await expect.poll(last).toEqual({ open: true, active: true, request: "r1", finished: false });
-  await page.getByTestId("choice-allow").click();
-  await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
-  await visibility("hidden");
-  await expect.poll(last).toEqual({ open: false });
-  await tellEvent(page, { type: "turnEnded", outcome: "done", error: null, totalCostUsd: null, durationMs: null, usage: null });
-  await tellEvent(page, { type: "state", state: "idle" });
-  await visibility("visible");
-  await expect(page.getByTestId("conversation-card")).toBeVisible();
-  await expect.poll(last).toEqual({ open: true, active: true, request: null, finished: true });
-  await page.getByTestId("back").click();
-  await expect(page.getByTestId("conversation")).toHaveCount(0);
-  await expect.poll(last).toEqual({ open: false });
-});

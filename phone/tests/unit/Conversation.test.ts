@@ -5,15 +5,15 @@ import { following, resetSessions, take } from "../../src/sessions.svelte";
 import { closeTalk } from "../../src/talk.svelte";
 import { clearOutboxes } from "../../src/outbox.svelte";
 import { NOT_RUNNING } from "../../src/phone";
-import { machine, session, STUDIO } from "../lists";
+import { lock } from "../../src/gate.svelte";
+import { machine, session, STUDIO, NOW } from "../lists";
 import { fakePhone } from "./fakePhone";
 
 beforeEach(() => { vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} }); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); closeTalk(); clearOutboxes(); resetSessions(); delete window.__CHORD_PHONE__; vi.useRealTimers(); });
 
-async function open() {
+async function open(fake = fakePhone()) {
   vi.useFakeTimers();
-  const fake = fakePhone();
   window.__CHORD_PHONE__ = fake.phone;
   fake.answerCall("integrated_history", () => ({ cut: false, items: [{ at: 1, event: { type: "message", message: "old", state: "sent", error: null, text: "Readable history", images: [] } }] }));
   fake.answerCall("integrated_snapshot", () => { throw { message: NOT_RUNNING }; });
@@ -110,4 +110,60 @@ test("an away conversation hides catching up until its machine returns", async (
   expect(screen.getByTestId("conversation-stalled")).toBeInTheDocument();
   expect(screen.queryByTestId("conversation-catching-up")).toBeNull();
   view.unmount();
+});
+
+describe("notification reports", () => {
+  beforeEach(() => { lock.state = "open"; });
+  afterEach(() => { lock.state = "starting"; });
+
+  async function front() {
+    const fake = fakePhone();
+    await open(fake);
+    const shown = () => fake.calls.filter(call => call.method === "conversation_shown");
+    expect(shown().at(-1)?.params).toMatchObject({ open: true, finished: true });
+    return { fake, shown };
+  }
+
+  test("rereading history leaves the old turn visible without acknowledging a newer one", async () => {
+    const { fake, shown } = await front();
+    let finish!: () => void;
+    fake.answerCall("integrated_history", () => new Promise(resolve => {
+      finish = () => resolve({ cut: false, items: [] });
+    }));
+    const before = shown().length;
+    fake.tellItem({ again: "missed" });
+    await vi.advanceTimersByTimeAsync(0);
+    following.list = { ...following.list!, sessions: [session("one", "First", { lastTurn: NOW, unread: true })] };
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(screen.getByText("Readable history")).toBeInTheDocument();
+    expect(shown().length).toBeGreaterThan(before);
+    for (const call of shown().slice(before)) expect(call.params.finished).not.toBe(true);
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shown().at(-1)?.params.finished).toBe(true);
+  });
+
+  test("a retained page closes its report when its host is unreachable", async () => {
+    const { shown } = await front();
+    following.list = {
+      ...following.list!,
+      machines: [machine(STUDIO, "Studio", { state: "offline", follows: "synced" })],
+      sessions: [session("one", "First", { held: false })],
+    };
+    flushSync();
+    expect(shown().at(-1)?.params).toEqual({ open: false });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(shown().at(-1)?.params).toEqual({ open: false });
+  });
+
+  test("a child permission stays off the starter page and its report", async () => {
+    const { shown } = await front();
+    following.list = { ...following.list!, sessions: [
+      session("one", "First"),
+      session("child", "Child", { starter: "one", waits: "permission", running: true }),
+    ] };
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(screen.queryByTestId("conversation-ask")).toBeNull();
+    expect(shown().at(-1)).toMatchObject({ token: "one", params: { open: true, request: null } });
+  });
 });

@@ -157,13 +157,16 @@
   $effect(() => { chosen = asked?.request ?? null; });
   const onlyThere = $derived(conversation !== null && asked !== null && onlyOnTheMachine(conversation, asked));
   $effect(() => followPresence(phone(), machine, token, () => {
-    if (!talk?.followed || !conversation || terminal || where?.notifications === false) return null;
-    const current = reachable && talk.caughtUp && !menu;
+    if (!reachable || failed || !talk?.followed || !conversation || terminal || where?.notifications === false) return null;
+    // The page can retain an old row while the host is reconnecting.
+    const live = following.list?.sessions.find(row => row.machine === machine && row.token === token);
+    if (!live?.held) return null;
+    const current = talk.caughtUp && !menu;
     return {
-      finished: current && !conversation.working && !session?.running && !asked,
+      finished: current && !conversation.working && !live.running && !asked,
       request: current && !onlyThere ? asked?.request ?? null : null,
-      lastTurn: session?.lastTurn,
-      waits: session?.waits,
+      lastTurn: live.lastTurn,
+      waits: live.waits,
     };
   }));
 
