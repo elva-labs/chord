@@ -899,6 +899,13 @@ Chord remembers an explicit choice per harness except Plan, which lasts
 for the session. A child can choose only within its parent's limit. A
 read-only role holds the session in Plan until the role releases it.
 
+For a recursive search, Chord checks the selected names again when you
+choose Allow. Ordinary files under the search root can change or appear
+without invalidating the approval. A newly selected protected file or
+a change to a followed link invalidates it. When Chord reaches its scan
+limit, it cannot verify every name. Approving an incomplete scan covers
+the whole requested search, including any protected files it may reach.
+
 An automatic answer follows the tool title. Open the row to see the
 effect, project-relative paths where available, time spent and whether a
 model was called. Permission to act says nothing about whether the tool

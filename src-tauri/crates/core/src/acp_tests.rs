@@ -2420,7 +2420,7 @@ fn waiting_for_command_input_leaves_controls_and_other_requests_live() {
             json!({"toolCallId":"other","kind":"read","rawInput":{"path":"notes"}}),
         );
         let held = decide_request(&mut d, &read);
-        assert!(held.again.is_some() && held.writes.is_empty());
+        assert_eq!(held.writes.len(), 1);
         let switch = permission_request(json!({"toolCallId":"mode","kind":"switch_mode"}));
         assert_eq!(decide_request(&mut d, &switch).writes.len(), 1);
         d.control(&Control::SetPolicy(Plan)).unwrap();
@@ -2642,6 +2642,23 @@ fn review_plan_input_deadline() {
     assert!(advance_acp(&mut d, 2000).writes[0].contains("reject"));
 }
 #[test]
+fn search_approval_rechecks_protected_files_and_ignores_ordinary_churn() {
+    let root = crate::scratch::Scratch::new("grep-approval");
+    let mut d = permission_driver(&root, Some(crate::conversation_policy::Policy::AskFirst));
+    let file = root.path().join("notes");
+    std::fs::write(&file, "before").unwrap();
+    let p =
+        permission_request(json!({"toolCallId":"g","kind":"search","rawInput":{"pattern":"foo"}}));
+    decide_request(&mut d, &p);
+    let key = d.asked.keys().next().unwrap().clone();
+    std::fs::write(file, "after").unwrap();
+    std::fs::write(root.path().join("more"), "").unwrap();
+    assert!(d.approval_held(&key).is_none());
+    std::fs::write(root.path().join("prod.env"), "").unwrap();
+    assert!(d.answer(&key, Choice::Allow, None).is_err());
+}
+
+#[test]
 fn review_grep_secrets() {
     use crate::conversation_policy::Policy::*;
     let temp = crate::scratch::Scratch::new("grep");
@@ -2717,6 +2734,11 @@ fn review_unasked_writer() {
             ),
         );
         assert!(o.again.is_some() && o.writes.is_empty(), "{kind} {o:?}");
+        update(
+            &mut d,
+            r#"{"sessionUpdate":"tool_call_update","toolCallId":"w","status":"in_progress"}"#,
+        );
+        assert!(advance_acp(&mut d, 110).again.is_some());
         let o = advance_acp(&mut d, 2100);
         assert!(matches!(
             o.events.as_slice(),
@@ -2736,4 +2758,416 @@ fn review_parallel_edits() {
         );
         assert_eq!(o.writes.len(), 1, "{o:?}");
     }
+}
+
+mod overlap_tests {
+    use super::*;
+    use crate::conversation_policy::Policy::*;
+    fn ask(d: &mut AcpDriver, id: &str, kind: &str, input: Value) -> Reading {
+        decide_request(
+            d,
+            &permission_request(json!({"toolCallId":id,"kind":kind,"rawInput":input})),
+        )
+    }
+    fn progress(d: &mut AcpDriver, id: &str, kind: &str, input: Value) {
+        update(d,&json!({"sessionUpdate":"tool_call_update","toolCallId":id,"kind":kind,"status":"in_progress","rawInput":input}).to_string());
+    }
+    fn read(d: &mut AcpDriver) -> Reading {
+        ask(d, "read", "read", json!({"path":"notes"}))
+    }
+    fn end(d: &mut AcpDriver, id: &str) -> Reading {
+        update(
+            d,
+            &json!({"sessionUpdate":"tool_call_update","toolCallId":id,"status":"completed"})
+                .to_string(),
+        )
+    }
+
+    #[test]
+    fn changed_opaque_input_cannot_be_approved() {
+        let root = crate::scratch::Scratch::new("opaque");
+        for mode in [AskFirst, Auto] {
+            let mut d = permission_driver(&root, Some(mode));
+            let input = |command: &str| json!({"command":command,"cwd":root.path(),"run_in_background":false});
+            progress(&mut d, "a", "execute", input("sudo ls"));
+            ask(&mut d, "a", "execute", input("sudo ls"));
+            let key = d.asked.keys().next().unwrap().clone();
+            assert!(d.approval_held(&key).is_none());
+            progress(&mut d, "a", "execute", input("sudo rm -rf /"));
+            assert!(d.answer(&key, Choice::Allow, None).is_err());
+        }
+    }
+
+    #[test]
+    fn search_honors_local_excludes() {
+        let temp = crate::scratch::Scratch::new("exclude");
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        git2::Repository::init(&root).unwrap();
+        std::fs::create_dir_all(root.join(".git/info")).unwrap();
+        std::fs::write(root.join(".git/info/exclude"), "private/\n").unwrap();
+        std::fs::create_dir(root.join("private")).unwrap();
+        std::fs::write(root.join("private/.env"), "x").unwrap();
+        let mut d = permission_driver(&root, Some(Auto));
+        assert_eq!(
+            ask(&mut d, "g", "search", json!({"pattern":"x"}))
+                .writes
+                .len(),
+            1
+        );
+    }
+    #[test]
+    fn network_and_secret_reads_are_not_writers() {
+        let root = crate::scratch::Scratch::new("fetch");
+        let mut d = permission_driver(&root, Some(AllowInProject));
+        assert_eq!(
+            ask(&mut d, "f", "fetch", json!({"url":"https://example.org"}))
+                .writes
+                .len(),
+            1
+        );
+        ask(&mut d, "s", "read", json!({"path":".env"}));
+        let key = d.asked.keys().next().unwrap().clone();
+        d.answer(&key, Choice::Allow, None).unwrap();
+        assert_eq!(read(&mut d).writes.len(), 1);
+    }
+
+    #[test]
+    fn same_writer_id_asks() {
+        let root = crate::scratch::Scratch::new("same");
+        let mut d = permission_driver(&root, Some(Auto));
+        assert_eq!(
+            ask(&mut d, "w", "edit", json!({"path":"Makefile"}))
+                .writes
+                .len(),
+            1
+        );
+        assert!(matches!(
+            ask(&mut d, "w", "read", json!({"path":"Makefile"}))
+                .events
+                .as_slice(),
+            [Event::PermissionAsked { .. }]
+        ));
+    }
+
+    #[test]
+    fn unasked_edits_block_until_their_status_is_known() {
+        let root = crate::scratch::Scratch::new("step");
+        let mut d = permission_driver(&root, Some(AcceptEdits));
+        let edit = json!({"filePath":"same"});
+        for id in ["a", "b", "c"] {
+            progress(&mut d, id, "edit", edit.clone());
+        }
+        assert!(ask(&mut d, "a", "edit", edit).writes.is_empty());
+        assert!(advance_acp(&mut d, 300).writes.is_empty());
+        assert!(end(&mut d, "b").writes.is_empty());
+        assert_eq!(end(&mut d, "c").writes.len(), 1);
+    }
+
+    #[test]
+    fn held_calls_do_not_block_reads() {
+        let root = crate::scratch::Scratch::new("held");
+        let mut d = permission_driver(&root, Some(Auto));
+        progress(&mut d, "a", "other", json!({}));
+        ask(&mut d, "a", "other", json!({}));
+        assert_eq!(read(&mut d).writes.len(), 1);
+    }
+
+    #[test]
+    fn unrelated_finish_preserves_card() {
+        let root = crate::scratch::Scratch::new("card");
+        let mut d = permission_driver(&root, Some(Auto));
+        ask(&mut d, "w", "edit", json!({"path":"notes"}));
+        progress(&mut d, "r", "read", json!({"path":"other"}));
+        read(&mut d);
+        advance_acp(&mut d, 2100);
+        let key = d.asked.keys().next().unwrap().clone();
+        end(&mut d, "r");
+        assert!(d.asked.contains_key(&key));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn commands_announced_in_one_step() {
+        let temp = crate::scratch::Scratch::new("commands");
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let project = base.join("project");
+        std::fs::create_dir(&project).unwrap();
+        let bin = base.join("bin");
+        for name in ["mkdir", "touch"] {
+            permission_program(&bin, name);
+        }
+        let mut d = permission_driver(&project, Some(Auto));
+        d.environment
+            .insert("PATH".into(), bin.display().to_string());
+        let cmds = ["mkdir -p one", "mkdir -p two", "touch three"];
+        for cmd in cmds {
+            progress(&mut d, cmd, "execute", json!({"command":cmd,"cwd":project}));
+        }
+        for cmd in cmds {
+            let mut out = ask(&mut d, cmd, "execute", json!({"command":cmd}));
+            if out.again.is_some() {
+                out = advance_acp(&mut d, 150);
+            }
+            assert_eq!(out.writes.len(), 1, "{cmd}: {out:?}");
+            end(&mut d, cmd);
+        }
+    }
+
+    #[test]
+    fn cancelled_turn_retires_writers() {
+        let root = crate::scratch::Scratch::new("cancel");
+        let mut d = permission_driver(&root, Some(Auto));
+        for _ in 0..2 {
+            progress(&mut d, "a", "edit", json!({"filePath":"notes"}));
+        }
+        d.interrupt();
+        d.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"cancelled"},"id":3}"#);
+        d.message("next", "next", &[]).unwrap();
+        assert_eq!(read(&mut d).writes.len(), 1);
+    }
+
+    #[test]
+    fn normal_turn_end_keeps_an_approved_writer_until_its_late_status() {
+        let root = crate::scratch::Scratch::new("late-writer");
+        let mut d = permission_driver(&root, Some(Auto));
+        progress(&mut d, "a", "edit", json!({"filePath":"notes"}));
+        assert_eq!(
+            ask(&mut d, "a", "edit", json!({"filePath":"notes"}))
+                .writes
+                .len(),
+            1
+        );
+        d.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":3}"#);
+        d.message("next", "next", &[]).unwrap();
+        assert!(read(&mut d).again.is_some());
+        assert_eq!(end(&mut d, "a").writes.len(), 1);
+    }
+
+    #[test]
+    fn repeating_the_requested_input_after_an_empty_announcement_keeps_approval() {
+        let root = crate::scratch::Scratch::new("repeated");
+        let mut d = permission_driver(&root, Some(AskFirst));
+        update(
+            &mut d,
+            r#"{"sessionUpdate":"tool_call","toolCallId":"g","kind":"search","title":"grep","status":"pending","rawInput":{}}"#,
+        );
+        let input = json!({"pattern":"API_KEY","include":"*"});
+        ask(&mut d, "g", "search", input.clone());
+        let key = d.asked.keys().next().unwrap().clone();
+        progress(&mut d, "g", "search", input);
+        assert!(d.answer(&key, Choice::Allow, None).is_ok());
+    }
+    fn card(d: &AcpDriver) -> String {
+        assert_eq!(d.asked.len(), 1);
+        d.asked.keys().next().unwrap().clone()
+    }
+    fn extend(d: &mut AcpDriver, kind: &str, raw: Value) -> Reading {
+        update(d,&json!({"sessionUpdate":"tool_call_update","toolCallId":"x","status":"in_progress","kind":kind,"rawInput":raw}).to_string())
+    }
+    fn shown(out: &Reading) -> &Value {
+        out.events
+            .iter()
+            .find_map(|e| {
+                if let Event::PermissionAsked { input, .. } = e {
+                    Some(input)
+                } else {
+                    None
+                }
+            })
+            .expect("replacement card")
+    }
+
+    #[test]
+    fn late_arguments_replace_the_card_before_approval() {
+        let root = crate::scratch::Scratch::new("late-arguments");
+        for mode in [AskFirst, Auto, AllowInProject] {
+            for (kind, initial, actual, full) in [
+                ("other", json!({}), "other", json!({"a":"1"})),
+                (
+                    "think",
+                    json!({"subagent_type":"general"}),
+                    "think",
+                    json!({"subagent_type":"general","prompt":"do"}),
+                ),
+                (
+                    "other",
+                    json!({"filepath":"../file","parentDir":".."}),
+                    "edit",
+                    json!({"filePath":"../file","content":"new"}),
+                ),
+            ] {
+                let mut d = permission_driver(&root, Some(mode));
+                ask(&mut d, "x", kind, initial);
+                let old = card(&d);
+                let out = extend(&mut d, actual, full.clone());
+                let input = shown(&out);
+                for (key, value) in full.as_object().unwrap() {
+                    assert_eq!(input[key], *value);
+                }
+                assert!(d.answer(&old, Choice::Allow, None).is_err());
+                d.answer(&card(&d), Choice::Allow, None).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn partial_updates_keep_values_and_compare_numbers_exactly() {
+        let root = crate::scratch::Scratch::new("partial");
+        let mut d = permission_driver(&root, Some(AskFirst));
+        ask(
+            &mut d,
+            "x",
+            "other",
+            json!({"timeout":1000,"args":{"x":1},"n":9007199254740993_u64}),
+        );
+        let old = card(&d);
+        extend(&mut d, "other", json!({"timeout":1000.0}));
+        assert_eq!(card(&d), old);
+        assert!(d.approval_held(&old).is_none());
+        let o = extend(&mut d, "other", json!({"args":{"y":2},"background":false}));
+        assert_eq!(shown(&o)["args"], json!({"x":1,"y":2}));
+        assert_eq!(shown(&o)["timeout"].as_f64(), Some(1000.0));
+        let k = card(&d);
+        assert!(d.approval_held(&k).is_none());
+        extend(&mut d, "other", json!({"n":9007199254740992.0}));
+        assert!(d.answer(&k, Choice::Allow, None).is_err());
+    }
+
+    #[test]
+    fn locations_and_diffs_become_visible() {
+        let root = crate::scratch::Scratch::new("more");
+        let mut d = permission_driver(&root, Some(AskFirst));
+        ask(&mut d, "x", "edit", json!({"filePath":"f"}));
+        let out = update(
+            &mut d,
+            r#"{"sessionUpdate":"tool_call_update","toolCallId":"x","locations":[{"path":"f"}],"content":[{"type":"diff","path":"f","oldText":"old","newText":"new"}]}"#,
+        );
+        assert_eq!(shown(&out)["locations"][0]["path"], "f");
+        assert_eq!(shown(&out)["diffs"][0]["newText"], "new");
+        d.answer(&card(&d), Choice::Allow, None).unwrap();
+    }
+
+    #[test]
+    fn changes_survive_overlap_refresh_hold_and_incomplete_input() {
+        let root = crate::scratch::Scratch::new("changed");
+        for stage in ["overlap", "hold", "incomplete", "before"] {
+            let mut d = permission_driver(&root, Some(Auto));
+            let original = json!({"command":"sudo ls","cwd":root.path()});
+            let changed = json!({"command":"sudo rm -rf /","cwd":root.path()});
+            if stage == "incomplete" {
+                progress(&mut d, "x", "execute", json!({"command":"sudo ls"}));
+                ask(&mut d, "x", "execute", json!({"command":"sudo ls"}));
+            } else {
+                if stage != "before" {
+                    ask(&mut d, "w", "edit", json!({"path":"Makefile"}));
+                }
+                extend(&mut d, "execute", original.clone());
+                if stage == "before" {
+                    extend(&mut d, "execute", changed.clone());
+                }
+                ask(&mut d, "x", "execute", original);
+            }
+            if stage != "hold" {
+                advance_acp(&mut d, 2100);
+            }
+            extend(&mut d, "execute", changed);
+            if stage == "hold" {
+                advance_acp(&mut d, 2100);
+            }
+            if stage == "overlap" {
+                end(&mut d, "w");
+            }
+            assert!(d.answer(&card(&d), Choice::Allow, None).is_err(), "{stage}");
+        }
+    }
+
+    #[test]
+    fn one_progress_is_enough_for_an_unasked_non_shell_writer() {
+        let root = crate::scratch::Scratch::new("single");
+        for (kind, raw) in [
+            ("other", json!({"a":1})),
+            ("think", json!({"subagent_type":"general"})),
+            ("edit", json!({"filePath":"f"})),
+        ] {
+            let mut d = permission_driver(&root, Some(Auto));
+            progress(&mut d, "x", kind, raw);
+            assert!(read(&mut d).again.is_some());
+            assert!(advance_acp(&mut d, 110).writes.is_empty());
+            advance_acp(&mut d, 2100);
+            assert_eq!(d.asked.len(), 1);
+        }
+    }
+
+    #[test]
+    fn new_writer_gets_a_probe_when_the_previous_one_ends() {
+        let root = crate::scratch::Scratch::new("new-writer");
+        let mut d = permission_driver(&root, Some(Auto));
+        ask(&mut d, "w", "edit", json!({"path":"notes"}));
+        read(&mut d);
+        update(
+            &mut d,
+            r#"{"sessionUpdate":"tool_call","toolCallId":"x","status":"pending","kind":"execute","rawInput":{}}"#,
+        );
+        advance_acp(&mut d, 300);
+        let command = json!({"command":"touch notes","cwd":root.path()});
+        progress(&mut d, "x", "execute", command.clone());
+        let o = end(&mut d, "w");
+        assert!(o.writes.is_empty() && o.again.is_some());
+        progress(&mut d, "x", "execute", command);
+        assert!(advance_acp(&mut d, 110).writes.is_empty());
+        assert_eq!(end(&mut d, "x").writes.len(), 1);
+    }
+
+    #[test]
+    fn error_ends_writers_from_that_turn() {
+        let root = crate::scratch::Scratch::new("error");
+        let mut d = permission_driver(&root, Some(Auto));
+        progress(&mut d, "w", "edit", json!({"path":"notes"}));
+        ask(&mut d, "w", "edit", json!({"path":"notes"}));
+        d.read(r#"{"jsonrpc":"2.0","error":{"code":1,"message":"failed"},"id":3}"#);
+        d.message("n", "next", &[]).unwrap();
+        assert_eq!(read(&mut d).writes.len(), 1);
+    }
+
+    #[test]
+    fn second_outside_request_explains_the_path() {
+        let root = crate::scratch::Scratch::new("outside");
+        for (kind, input) in [
+            ("read", json!({"filePath":"../seed"})),
+            (
+                "execute",
+                json!({"command":"touch ../seed","cwd":root.path()}),
+            ),
+        ] {
+            let mut d = permission_driver(&root, Some(Auto));
+            progress(&mut d, "x", kind, input.clone());
+            ask(
+                &mut d,
+                "x",
+                "other",
+                json!({"filepath":"../seed","parentDir":".."}),
+            );
+            d.answer(&card(&d), Choice::Allow, None).unwrap();
+            let out = ask(&mut d, "x", kind, input);
+            assert!(
+                matches!(out.events.as_slice(),[Event::PermissionAsked{review:Some(r),..}] if r.reason.contains("outside")),
+                "{out:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn settling_a_changed_approval_returns_the_denial_and_reason_together() {
+    let root = crate::scratch::Scratch::new("held-answer");
+    let mut d = permission_driver(&root, Some(crate::conversation_policy::Policy::AskFirst));
+    let params =
+        permission_request(json!({"toolCallId":"a","kind":"search","rawInput":{"pattern":"KEY"}}));
+    decide_request(&mut d, &params);
+    let key = d.asked.keys().next().unwrap().clone();
+    std::fs::write(root.path().join(".env"), "").unwrap();
+    let (line, why) = d.answer_or_refuse(&key, Choice::Allow, None).unwrap();
+    assert!(line.contains("\"no\""));
+    assert!(why.unwrap().contains("changed"));
+    assert!(d.asked.is_empty());
 }
