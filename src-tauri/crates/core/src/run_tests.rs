@@ -8688,3 +8688,39 @@ fn a_bounded_landing_search_keeps_the_gate_and_explains_why() {
         assert!(message.contains("reached its limit"), "{message}");
     }
 }
+
+#[test]
+fn undoing_a_squash_on_main_restores_review_for_a_member() {
+    let (home, dir) = on_a_branch("member-undo", &[("a", LETTERS)]);
+    approved_now(home.path());
+    let dev = worktree(&dir, "dev");
+    builds_in(home.path(), &dev);
+    let mine = LETTERS.replace("c\n", "C\n");
+    write(&dev, "a", &mine);
+    commit(&dev);
+    main_moves(&dir, &[("a", &mine)]);
+    main_moves(&dir, &[("a", &LETTERS.replace("c\n", "later\n"))]);
+    assert!(now_in(home.path(), &dev).merged);
+    assert!(!holds(home.path()));
+    main_moves(&dir, &[("a", &LETTERS.replace("g\n", "G\n"))]);
+    assert!(!now_in(home.path(), &dev).merged);
+    assert!(holds(home.path()));
+    let _ = std::fs::remove_dir_all(dev);
+}
+
+#[test]
+fn a_reverted_squash_cannot_extend_a_leads_approval() {
+    let (home, dir) = on_a_branch("lead-undo", &[("a", "old"), ("b", "old")]);
+    write(&dir, "a", "mine");
+    commit(&dir);
+    approved_now(home.path());
+    write(&dir, "b", "unseen");
+    commit(&dir);
+    main_moves(&dir, &[("a", "mine"), ("b", "unseen")]);
+    main_moves(&dir, &[("a", "later"), ("b", "later")]);
+    assert_eq!(change_standing(home.path()), Standing::Approved);
+    main_moves(&dir, &[("a", "old"), ("b", "old")]);
+    assert!(!now_in(home.path(), &dir).merged);
+    assert_eq!(change_standing(home.path()), Standing::OutOfDate);
+    assert!(holds(home.path()));
+}

@@ -2286,13 +2286,20 @@ pub(crate) fn landing(dir: &Path, tree: &str, start: Option<&str>, tip: Option<&
         if head.tree_id().to_string() != tree {
             return Some(Landing::Open);
         }
-        if tip.tree_id() == head.tree_id() || from_start(&repo, tip.id(), head.id()) {
+        if tip.tree_id() == head.tree_id() || start == head.id() {
             return Some(Landing::Merged);
+        }
+        let work = head.tree().ok()?;
+        if from_start(&repo, tip.id(), head.id()) {
+            if !from_start(&repo, head.id(), start) {
+                return Some(Landing::Open);
+            }
+            let before = repo.find_commit(start).ok()?.tree().ok()?;
+            return still_landed(&repo, &before, &work, &tip.tree().ok()?);
         }
         if newest_shared(&repo, head.id(), tip.id())? != start {
             return Some(Landing::Open);
         }
-        let work = head.tree().ok()?;
         landed_since(&repo, start, &work, tip.id())
     })()
     .unwrap_or(Landing::Open)
@@ -2431,6 +2438,38 @@ fn landed_since(
     Some(result)
 }
 
+// A later edit can conflict with the original patch. A reversal instead
+// leaves the old side of the patch in place, even among unrelated edits.
+fn still_landed(
+    repo: &Repository,
+    before: &git2::Tree,
+    work: &git2::Tree,
+    tip: &git2::Tree,
+) -> Option<Landing> {
+    for delta in repo
+        .diff_tree_to_tree(Some(before), Some(work), None)
+        .ok()?
+        .deltas()
+    {
+        let path = delta.new_file().path()?;
+        let old = entry(before, path).ok()?;
+        let new = entry(work, path).ok()?;
+        let now = entry(tip, path).ok()?;
+        if new == now {
+            continue;
+        }
+        if now.is_none() || new.is_none() || old == now {
+            return Some(Landing::Open);
+        }
+        match absorbs(repo, new, old, now) {
+            Ok(true) => return Some(Landing::Open),
+            Err(_) => return Some(Landing::Limited),
+            Ok(false) => (),
+        }
+    }
+    Some(Landing::Merged)
+}
+
 fn scan_history(
     repo: &Repository,
     base: git2::Oid,
@@ -2506,8 +2545,14 @@ fn scan_history(
                 }
             }
             if matches && from_start(repo, parent, base) {
+                let result = still_landed(
+                    repo,
+                    &before,
+                    work,
+                    &repo.find_commit(tip).ok()?.tree().ok()?,
+                )?;
                 return Some(if std::time::Instant::now() < deadline {
-                    Landing::Merged
+                    result
                 } else {
                     Landing::Limited
                 });
