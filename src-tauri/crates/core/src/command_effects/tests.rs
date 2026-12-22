@@ -3646,3 +3646,16 @@ fn symlinked_git_settings_and_working_directory() {
         cases(&h, Mode::Plan, Refuse, &["git status"]);
     }
 }
+
+#[test]
+fn raw_git_blob_has_no_safe_path() {
+    let (_d, h) = fixture();
+    let repo = git2::Repository::init(&h.cwd).unwrap();
+    let blob = repo.blob(b"fixture").unwrap();
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Ask,
+        &[&format!("git show {blob}")],
+    );
+}

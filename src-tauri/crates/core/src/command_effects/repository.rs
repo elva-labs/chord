@@ -324,15 +324,35 @@ impl Scan<'_> {
     }
     // A patch may contain a deletion, so the current index alone cannot
     // rule out disclosure. Inspect paths without loading blob contents.
-    fn protected_history(&mut self, repo: &Repository) -> Result<bool, git2::Error> {
+    fn protected_history(
+        &mut self,
+        repo: &Repository,
+        args: &[String],
+    ) -> Result<bool, git2::Error> {
         let mut walk = repo.revwalk()?;
         walk.push_glob("refs/*")?;
+        // Explicit objects can outlive every reference to their commits.
+        // A bare blob has no path with which to prove it is public.
+        for arg in args
+            .iter()
+            .take_while(|arg| arg.as_str() != "--")
+            .filter(|arg| !arg.starts_with('-'))
+        {
+            for rev in arg
+                .split("..")
+                .map(|v| v.trim_start_matches('.'))
+                .filter(|v| !v.is_empty() && !v.contains(':'))
+            {
+                if let Ok(object) = repo.revparse_single(rev) {
+                    walk.push(object.peel_to_commit()?.id())?;
+                }
+            }
+        }
         if repo.head().is_ok() {
             walk.push_head()?;
         }
         let mut remaining = 100_000usize;
-        for id in walk.take(2049).enumerate() {
-            let (i, id) = id;
+        for (i, id) in walk.take(2049).enumerate() {
             if i >= 2048 {
                 return Ok(true);
             }
@@ -1035,7 +1055,7 @@ impl Scan<'_> {
                 || rest
                     .iter()
                     .any(|v| !v.starts_with('-') || matches!(v.as_str(), "--cached" | "--staged")))
-            && self.protected_history(&repo).unwrap_or(true)
+            && self.protected_history(&repo, rest).unwrap_or(true)
         {
             self.effect(Secret);
         }
