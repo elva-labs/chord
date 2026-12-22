@@ -64,24 +64,61 @@ impl Scan<'_> {
             "cargo" | "make" => return self.build(s, name, args, d),
             "curl" | "wget" | "invoke-webrequest" | "iwr" | "invoke-restmethod" | "irm" | "gh" => {
                 self.effect(Network);
-                if name == "gh" && args.iter().any(|a| a == "pr") {
-                    self.effect(Publish)
+                if name == "gh" {
+                    if matches!(args, [kind, action, ..] if kind == "pr" && action == "create") {
+                        self.effect(Publish);
+                    }
+                    if !matches!(args, [kind, action] if kind == "pr" && action == "view")
+                        && !matches!(args, [kind, action, flag] if kind == "pr" && action == "create" && flag == "--fill")
+                    {
+                        self.opaque("unverified GitHub operation");
+                    }
+                    return;
                 }
                 let mut it = args.iter();
+                let mut urls = 0;
                 while let Some(x) = it.next() {
-                    match x.to_ascii_lowercase().as_str() {
-                        "-o" | "--output" | "-outfile" | "-outputdocument" => {
+                    match (name, x.as_str()) {
+                        ("curl", "-o" | "--output")
+                        | ("wget", "-O" | "--output-document")
+                        | (
+                            "invoke-webrequest" | "iwr" | "invoke-restmethod" | "irm",
+                            "-OutFile" | "-outfile",
+                        ) => {
                             if let Some(p) = it.next() {
                                 self.path(s, Write, p);
                             } else {
-                                self.unknown("missing output")
+                                self.opaque("missing output")
                             }
                         }
-                        "-u" | "--user" | "-credential" => self.effect(Secret),
-                        "-s" | "-l" | "-f" | "-uri" | "-q" => {}
-                        _ if x.starts_with('-') => self.unknown(x),
-                        _ => {}
+                        ("curl", "-s" | "-L" | "-f" | "--silent" | "--fail" | "--location")
+                        | ("wget", "-q")
+                        | (
+                            "invoke-webrequest" | "iwr" | "invoke-restmethod" | "irm",
+                            "-Uri" | "-uri",
+                        ) => {}
+                        (_, v)
+                            if !v.is_empty()
+                                && !v.starts_with('-')
+                                && !v.contains(['{', '}', '[', ']', '@'])
+                                && (v.starts_with("https://")
+                                    || v.starts_with("http://")
+                                    || v.bytes().all(|b| {
+                                        b.is_ascii_alphanumeric() || b".-".contains(&b)
+                                    })) =>
+                        {
+                            urls += 1
+                        }
+                        _ => self.unknown("unverified network operand"),
                     }
+                }
+                if urls != 1
+                    || name == "wget"
+                        && !args
+                            .iter()
+                            .any(|a| matches!(a.as_str(), "-O" | "--output-document"))
+                {
+                    self.opaque("unverified transfer destination")
                 }
                 return;
             }
@@ -173,7 +210,7 @@ impl Scan<'_> {
         let mut list_hidden = false;
         let mut operands = args.iter();
         while let Some(arg) = operands.next() {
-            if ps && options && name == "write" && arg.eq_ignore_ascii_case("-value") {
+            if ps && options && name == "write" && matches!(arg.as_str(), "-value" | "-Value") {
                 if operands.next().is_none() {
                     self.opaque("missing value")
                 }
@@ -186,12 +223,12 @@ impl Scan<'_> {
             if options
                 && ps
                 && matches!(
-                    (name, arg.to_ascii_lowercase().as_str()),
+                    (name, arg.as_str()),
                     (
                         "ls" | "rm" | "cat" | "write" | "cp" | "mv",
-                        "-path" | "-literalpath" | "-force"
-                    ) | ("write", "-value" | "-filepath")
-                        | ("cp" | "mv", "-destination")
+                        "-Path" | "-LiteralPath" | "-Force" | "-path" | "-literalpath" | "-force"
+                    ) | ("write", "-Value" | "-FilePath" | "-value" | "-filepath")
+                        | ("cp" | "mv", "-Destination" | "-destination")
                 )
             {
                 continue;
@@ -199,7 +236,7 @@ impl Scan<'_> {
             if options
                 && cmd
                 && matches!(
-                    (name, arg.to_ascii_lowercase().as_str()),
+                    (name, arg.as_str()),
                     ("rm", "/q") | ("cp" | "mv", "/y") | ("ls", "/b")
                 )
             {

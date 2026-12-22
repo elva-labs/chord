@@ -934,8 +934,10 @@ impl Scan<'_> {
                 };
                 if tail.len() == 2
                     && matches!(
-                        (child.shell, tail[0].to_ascii_lowercase().as_str()),
-                        (Cmd, "/c") | (PowerShell, "-command" | "-c") | (Posix, "-c" | "-lc")
+                        (child.shell, tail[0].as_str()),
+                        (Cmd, "/c")
+                            | (PowerShell, "-Command" | "-command" | "-c")
+                            | (Posix, "-c" | "-lc")
                     )
                 {
                     if child.shell == Posix && !matches!(tail[0].as_str(), "-c" | "-lc") {
@@ -964,7 +966,7 @@ impl Scan<'_> {
                     .filter(|x| x.starts_with('-') || name == "start" && x.starts_with('/'))
                 {
                     rest = &rest[1..];
-                    match flag.to_ascii_lowercase().as_str() {
+                    match flag.as_str() {
                         "--" => break,
                         "-o" | "-e" | "-i" if name == "stdbuf" => {
                             rest = rest.get(1..).unwrap_or_default()

@@ -379,6 +379,20 @@ impl Scan<'_> {
         let mut download = false;
         let mut custom_lfs = false;
         let fetch = op == "fetch" && rest.is_empty();
+        let push = op == "push";
+        if push {
+            let remote = rest.iter().find(|v| !v.starts_with('-'));
+            if !remote.is_some_and(|v| {
+                !v.is_empty()
+                    && v.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+                    && config
+                        .get_string(&format!("remote.{v}.url"))
+                        .is_ok_and(|url| url.starts_with("https://") || ssh_remote(&url))
+            }) {
+                self.opaque("unverified push remote");
+            }
+        }
         let mut uses_ssh = false;
         let mut custom_transport = s.env.keys().any(|key| {
             matches!(
@@ -434,7 +448,7 @@ impl Scan<'_> {
                             && (key.ends_with(".vcs")
                                 || key.ends_with(".uploadpack")
                                 || key.ends_with(".lfsurl"));
-                if op == "fetch" && !fetch_setting(key, value.unwrap_or_default()) {
+                if (push || op == "fetch") && !fetch_setting(key, value.unwrap_or_default()) {
                     self.opaque(if key == "core.alternaterefscommand" {
                         "Git alternate refs command"
                     } else {
@@ -493,10 +507,11 @@ impl Scan<'_> {
         {
             self.opaque("incomplete git configuration")
         }
-        if (fetch || download) && uses_ssh && !self.verified_git_helper(&child, root, "ssh") {
+        if (fetch || push || download) && uses_ssh && !self.verified_git_helper(&child, root, "ssh")
+        {
             self.opaque("unverified ssh lookup");
         }
-        if (fetch || download) && custom_transport {
+        if (fetch || push || download) && custom_transport {
             self.opaque("unmodeled Git transport");
         }
         // Even history queries can run a child Git for submodule diffs.
@@ -715,7 +730,17 @@ impl Scan<'_> {
                     }
                     _ => self.unknown(x),
                 }
-            } else if op != "push" {
+            } else if push {
+                if x.is_empty()
+                    || x.starts_with(['/', '-'])
+                    || x.contains("..")
+                    || !x
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b))
+                {
+                    self.opaque("unsupported push operand")
+                }
+            } else {
                 if options
                     && matches!(
                         op,

