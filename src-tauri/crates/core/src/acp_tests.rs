@@ -2315,6 +2315,12 @@ fn opencode_asks_about_zsh_expansions_that_redirect_file_operations() {
             );
         }
         for line in ["x=file; cp src/a $x", "x=d; printf ok > $x/file"] {
+            let mut driver = permission_driver(&project, Some(policy));
+            driver.profile = &OPENCODE;
+            driver.environment = BTreeMap::from([
+                ("SHELL".into(), "/bin/zsh".into()),
+                ("PATH".into(), "/bin:/usr/bin".into()),
+            ]);
             assert_eq!(
                 decide_request(&mut driver, &request(line)).writes.len(),
                 1,
@@ -2426,4 +2432,25 @@ fn waiting_for_command_input_leaves_controls_and_other_requests_live() {
         }
         assert!(d.later().writes.is_empty());
     }
+}
+
+#[test]
+fn live_parallel_writer() {
+    use crate::conversation_policy::Policy::*;
+    let temp = crate::scratch::Scratch::new("parallel");
+    let root = dunce::canonicalize(temp.path()).unwrap();
+    let mut d = permission_driver(&root, Some(Auto));
+    let write = permission_request(
+        json!({"toolCallId":"w","kind":"edit","rawInput":{"filePath":"Makefile"}}),
+    );
+    let read = permission_request(
+        json!({"toolCallId":"r","kind":"read","rawInput":{"filePath":"Makefile"}}),
+    );
+    assert_eq!(decide_request(&mut d, &write).writes.len(), 1);
+    assert!(decide_request(&mut d, &read).writes.is_empty());
+    update(
+        &mut d,
+        r#"{"sessionUpdate":"tool_call_update","toolCallId":"w","status":"completed"}"#,
+    );
+    assert_eq!(decide_request(&mut d, &read).writes.len(), 1);
 }

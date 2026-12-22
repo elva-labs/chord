@@ -512,6 +512,19 @@ impl Evidence {
 }
 
 impl Snapshot {
+    // Command dependencies can include absent files, hooks and executable lookups.
+    pub(super) fn may_write(&self) -> bool {
+        self.foreign
+            || self.reports.is_empty()
+            || self.reports.iter().any(|a| {
+                !a.unresolved.is_empty()
+                    || !a.ambiguous.is_empty()
+                    || a.effects
+                        .iter()
+                        .any(|e| !matches!(e.kind, Kind::Read | Kind::List))
+            })
+    }
+
     pub(super) fn fingerprints(&self) -> Vec<[u8; 32]> {
         self.reports.iter().map(|r| r.fingerprint).collect()
     }

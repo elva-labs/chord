@@ -766,6 +766,7 @@ struct AcpDriver {
     /// The tool calls of the running turn that have not finished, and
     /// those that have.
     calls: HashMap<String, Call>,
+    writers: HashSet<Option<String>>,
     finished: HashSet<String>,
     /// The calls still open when their turn ended, whose end may come yet.
     left: HashMap<String, Call>,
@@ -870,6 +871,7 @@ impl AcpDriver {
             blocks: 0,
             embedded: Default::default(),
             calls: HashMap::new(),
+            writers: HashSet::new(),
             finished: HashSet::new(),
             left: HashMap::new(),
             refusals: 0,
@@ -1989,6 +1991,7 @@ impl AcpDriver {
             }
         }
         self.left.extend(self.calls.drain());
+        self.writers.clear();
         self.finished.clear();
         if turn.compacting {
             out.events.push(match outcome {
@@ -2379,6 +2382,7 @@ impl AcpDriver {
             return;
         };
         let call = self.calls.remove(&id).expect("the call");
+        self.writers.remove(&Some(id.clone()));
         self.finished.insert(id.clone());
         out.events.push(finished(&id, &call, error));
         if !error {
@@ -2727,13 +2731,17 @@ impl AcpDriver {
             });
             let (mut decision, mut snapshot) = self.assess(&p);
             p.fingerprints = snapshot.fingerprints();
-            if decision == Decision::AllowOnce && !self.awaiting_hold() {
+            let overlap = !self.writers.is_empty();
+            if decision == Decision::AllowOnce && !self.awaiting_hold() && !overlap {
                 if let Some(allow) = options.answer(Choice::Allow) {
                     (decision, snapshot) = self.assess(&p);
                     if decision == Decision::AllowOnce && snapshot.fingerprints() == p.fingerprints
                     {
                         let (rule, paths) = snapshot.summary(&self.project);
                         record(out, Outcome::Allowed, rule, paths);
+                        if snapshot.may_write() {
+                            self.writers.insert(p.call.clone());
+                        }
                         out.writes.push(acp_rpc::answer(&id, allow));
                         return;
                     }
@@ -2756,6 +2764,8 @@ impl AcpDriver {
             }
             let reason = if options.answer(Choice::Allow).is_none() {
                 "The agent offers no one-time approval. Chord cannot grant persistent access."
+            } else if overlap {
+                "Another tool may still be changing the files this request depends on."
             } else if incomplete {
                 "The agent has not confirmed the final tool input. The working directory may differ."
             } else if state.effective == crate::conversation_policy::Policy::AskFirst {
@@ -3650,7 +3660,7 @@ impl Driver for AcpDriver {
                     options,
                     switches,
                     edits,
-                    ..
+                    pending,
                 },
         }) = self.asked.get(request)
         else {
@@ -3669,6 +3679,11 @@ impl Driver for AcpDriver {
             .ok_or_else(|| format!("{} did not offer that choice", self.profile.label))?;
         let line = acp_rpc::answer(id, answer);
         let switches = *switches;
+        if choice == Choice::Allow {
+            if let Some(p) = pending {
+                self.writers.insert(p.call.clone());
+            }
+        }
         self.asked.remove(request);
         if switches && matches!(choice, Choice::Allow | Choice::AllowAlways) {
             if let Some(turn) = self.turn.as_mut() {
