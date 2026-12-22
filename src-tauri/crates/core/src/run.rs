@@ -1029,6 +1029,16 @@ impl State {
             .map(|gate| format!("Building is held: {}.", gate.reason))
     }
 
+    pub(crate) fn merged_folders(&self) -> impl Iterator<Item = String> + '_ {
+        let judged = self.judged();
+        self.places.iter().filter(move |place| {
+            place.merged && !judged.iter().any(|one| same(&one.folder,&place.folder))
+        }).map(|place| format!(
+            "The work in {} is all in the default branch of the remote it follows, so no gate judges it.",
+            place.folder.display()
+        ))
+    }
+
     /// Why handing over is held, while any gate is open. Where a gate on
     /// the change holds first, with why what is new on the remote's default
     /// branch is held too, and what clears the gate; see
@@ -1039,6 +1049,7 @@ impl State {
             if gate.gate.when == When::Change {
                 held.extend(self.landed_held());
                 held.extend(self.commits_held());
+                held.extend(self.merged_folders());
             }
             held.join(" ")
         })
@@ -1244,7 +1255,11 @@ impl State {
                 .map(|folder| &folder.reason)
         });
         match open {
-            Some(reason) => Some(format!("Handing over is held: {reason}. A push or a pull request waits until every gate passes in the folders on what it sends, or the user waives the gate.")),
+            Some(reason) => {
+                let mut held = vec![format!("Handing over is held: {reason}. A push or a pull request waits until every gate passes in the folders on what it sends, or the user waives the gate.")];
+                held.extend(self.merged_folders());
+                Some(held.join(" "))
+            }
             None => self.uncommitted_in(&from, false),
         }
     }
