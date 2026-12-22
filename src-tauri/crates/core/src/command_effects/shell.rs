@@ -493,6 +493,7 @@ impl Scan<'_> {
                 ]
                 .iter()
                 .any(|part| key.contains(part))
+                    || key == "pat"
                     || key.ends_with("_pat")
                 {
                     self.effect(Secret)

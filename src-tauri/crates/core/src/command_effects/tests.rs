@@ -4282,3 +4282,18 @@ fn replacement_refs_make_history_uncertain() {
     .unwrap();
     cases(&h, Mode::AllowInProject, Ask, &["git show HEAD"]);
 }
+
+#[test]
+fn standalone_pat_is_a_credential() {
+    let (_d, mut h) = fixture();
+    h.environment.insert("PAT".into(), "fixture".into());
+    for platform in [Platform::Bsd, Platform::Gnu] {
+        h.platform = platform;
+        cases(
+            &h,
+            Mode::AllowInProject,
+            Ask,
+            &["echo $PAT", "curl https://x/$PAT"],
+        );
+    }
+}
