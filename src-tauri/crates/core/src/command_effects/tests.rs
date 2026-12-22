@@ -3771,7 +3771,8 @@ fn secret_source_extensions() {
         &[
             "cat secrets.rs",
             "cat credentials.ts",
-            "cat secrets/code.py",
+            "cat secrets/code.go",
+            "cat secrets.svelte.ts",
         ],
     );
     cases(
@@ -4190,5 +4191,37 @@ fn github_checks_implicit_git_commands() {
         cfg.set_str("diff.external", "./driver").unwrap();
         cases(&h, Mode::AllowInProject, Ask, &["gh pr create --fill"]);
         cfg.remove("diff.external").unwrap();
+    }
+}
+
+#[test]
+fn script_secrets_in_worktree_and_patch() {
+    for name in [
+        "secrets/prod.sh",
+        "secrets.sh",
+        "credentials.py",
+        "secrets.bash",
+        "credentials.zsh",
+        "secrets.fish",
+        "credentials.ps1",
+    ] {
+        let (_d, mut h) = fixture();
+        let repo = git2::Repository::init(&h.cwd).unwrap();
+        fs::create_dir(h.cwd.join("secrets")).unwrap();
+        fs::write(h.cwd.join(name), "original").unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new(name)).unwrap();
+        index.write().unwrap();
+        main_branch(&repo);
+        fs::write(h.cwd.join(name), "changed contents").unwrap();
+        for platform in [Platform::Bsd, Platform::Gnu] {
+            h.platform = platform;
+            cases(
+                &h,
+                Mode::AllowInProject,
+                Ask,
+                &[&format!("cat {name}"), "git diff"],
+            );
+        }
     }
 }

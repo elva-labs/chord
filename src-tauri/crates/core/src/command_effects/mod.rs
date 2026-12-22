@@ -196,7 +196,6 @@ fn protected_path(path: &Path) -> bool {
                     | "cjs"
                     | "svelte"
                     | "vue"
-                    | "py"
                     | "go"
                     | "md"
                     | "java"
@@ -210,7 +209,6 @@ fn protected_path(path: &Path) -> bool {
                     | "cs"
                     | "css"
                     | "html"
-                    | "sh"
             )
         });
     path.iter()
