@@ -6137,7 +6137,12 @@ impl Core {
                 entry.extend(read);
             }
         }
-        crate::usage::append(home, token, entry, crate::notes::now() as u64 * 1000)
+        let start = entry.get("kind").and_then(serde_json::Value::as_str) == Some("start");
+        crate::usage::append(home, token, entry, crate::notes::now() as u64 * 1000)?;
+        if start {
+            self.session_store()?.usage_started(token);
+        }
+        Ok(())
     }
 
     /// Copies a file to a path the user chose.

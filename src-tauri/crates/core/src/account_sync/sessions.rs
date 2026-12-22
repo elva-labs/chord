@@ -733,11 +733,11 @@ impl Engine {
             let owner = if logged {
                 None
             } else {
-                let Ok(owner) = crate::usage::starter(&self.home, &token) else {
+                let Ok(start) = crate::usage::start(&self.home, &token) else {
                     defer.push(id);
                     continue;
                 };
-                owner
+                start.map(|start| start.owner)
             };
             let owner = owner.or_else(|| desktop.as_ref()?.get(&token).cloned());
             checked.push((id, token, owner));

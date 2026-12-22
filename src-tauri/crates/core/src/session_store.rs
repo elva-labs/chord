@@ -1160,6 +1160,8 @@ fn conflict_outcome(data: &SessionData, targets: &[&str]) -> UpdateOutcome {
 
 /// The session store for one core instance (local or remote).
 pub struct SessionStore {
+    home: PathBuf,
+    relay_starts: Mutex<Option<BTreeMap<String, Option<crate::usage::Start>>>>,
     path: PathBuf,
     sink: Arc<dyn Sink>,
     writing: Mutex<()>,
@@ -1168,6 +1170,8 @@ pub struct SessionStore {
 impl SessionStore {
     pub fn new(home: &Path, sink: Arc<dyn Sink>) -> Self {
         Self {
+            home: home.to_owned(),
+            relay_starts: Mutex::default(),
             path: store_path(home),
             sink,
             writing: Mutex::new(()),
@@ -1991,14 +1995,76 @@ impl SessionStore {
         }
     }
 
+    /// Supplement only outgoing snapshots. A desktop that reports
+    /// starts is authoritative, even when its list is empty. Cache by
+    /// token while a relay is reading this store, including misses.
+    pub(crate) fn relay_history(&self, data: &mut SessionData, serving: bool) {
+        let mut cache = self
+            .relay_starts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if serving {
+            cache.get_or_insert_default();
+        }
+        let Some(cache) = cache.as_mut() else { return };
+        if data
+            .extra
+            .get("desktop")
+            .and_then(|d| d.get("starters"))
+            .is_some_and(Value::is_object)
+        {
+            cache.clear();
+            return;
+        }
+        let mut bindings = BTreeMap::<&str, Vec<&str>>::new();
+        for (id, kept) in &data.tokens {
+            bindings.entry(&kept.token).or_default().push(id);
+        }
+        cache.retain(|token, _| bindings.contains_key(token.as_str()));
+        let mut starts = BTreeSet::new();
+        for (token, ids) in bindings {
+            if !cache.contains_key(token) {
+                let Ok(start) = crate::usage::start(&self.home, token) else {
+                    continue;
+                };
+                cache.insert(token.to_owned(), start);
+            }
+            let Some(start) = &cache[token] else { continue };
+            // A start may precede the harness assigning a conversation
+            // id. A shared token alone cannot identify the child.
+            let child = match start.id.as_deref() {
+                Some(id) if ids.contains(&id) => id,
+                None if ids.len() == 1 => ids[0],
+                _ => continue,
+            };
+            if !data.quarantined.contains(child) {
+                starts.insert(child.to_owned());
+            }
+        }
+        if !starts.is_empty() {
+            data.extra
+                .insert("usageStarters".into(), serde_json::json!(starts));
+        }
+    }
+
+    pub(crate) fn usage_started(&self, token: &str) {
+        if let Some(cache) = self
+            .relay_starts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+        {
+            cache.remove(token);
+        }
+    }
+
     fn announce(&self, data: &SessionData) {
+        let mut data = data.clone();
+        self.relay_history(&mut data, false);
         events::emit(
             &self.sink,
             SESSION_STORE_CHANGED,
-            &Changed {
-                host: None,
-                data: data.clone(),
-            },
+            &Changed { host: None, data },
         );
     }
 }

@@ -624,7 +624,27 @@ it("detaches a manually reopened earlier conversation without losing its session
   expect(heldRowOf(reopened)).toMatchObject({ token, starter: null, detached: true });
 });
 
-it("folds a host's started history by lineage and token without taking control of its sessions", async () => {
+it("uses the serving core's start list for headless and older desktops only", async () => {
+  const { emptySessionStore } = await import("$lib/sessionStore");
+  const host = "chord://headless";
+  const project = host + A;
+  const ids = ["main", "child"];
+  sessions.mine[project] = ids;
+  sessions.history[project] = ids.map(id => ({
+    id, title: id, agent: "claude-code", account: null, modified: Date.now() / 1000, size: 100,
+  }));
+  const data = { ...emptySessionStore(), usageStarters: ["child"] };
+  onTestFinished(() => takeRemoteStarts(host, emptySessionStore()));
+  for (const desktop of [undefined, { rows: {}, waiting: {} }]) {
+    takeRemoteStarts(host, { ...data, desktop });
+    expect(historyFor(project).map(row => row.id)).toEqual(["main"]);
+    expect(outsideFor(project).map(row => row.id)).toEqual(["child"]);
+  }
+  takeRemoteStarts(host, { ...data, desktop: { rows: {}, waiting: {}, starters: {} } });
+  expect(historyFor(project).map(row => row.id)).toEqual(ids);
+});
+
+it("folds a host's started history by lineage but keeps unrelated main rows sharing a token", async () => {
   const { emptySessionStore } = await import("$lib/sessionStore");
   const { takeStoredContinuations } = await import("$lib/goingOn.svelte");
   const host = "chord://lab";
@@ -646,8 +666,8 @@ it("folds a host's started history by lineage and token without taking control o
     }));
   }
   takeRemoteStarts(host, data);
-  expect(historyFor(project).map(row => row.id)).toEqual(["ambiguous", "ordinary"]);
-  expect(outsideFor(project).map(row => row.id)).toEqual(["first", "same-token"]);
+  expect(historyFor(project).map(row => row.id)).toEqual(["same-token", "ambiguous", "ordinary"]);
+  expect(outsideFor(project).map(row => row.id)).toEqual(["first"]);
   expect(historyFor(A).map(row => row.id)).toEqual(ids);
   expect(conductor.started).toEqual({});
   takeRemoteStarts(host, emptySessionStore());

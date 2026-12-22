@@ -40,9 +40,14 @@ fn file(home: &Path, token: &str) -> Option<PathBuf> {
     fits.then(|| folder(home).join(format!("{token}.jsonl")))
 }
 
+pub(crate) struct Start {
+    pub owner: String,
+    pub id: Option<String>,
+}
+
 /// A start names its caller even after the child has been put away and
 /// its conversation binding pruned. Read only this token's two generations.
-pub fn starter(home: &Path, token: &str) -> std::io::Result<Option<String>> {
+pub(crate) fn start(home: &Path, token: &str) -> std::io::Result<Option<Start>> {
     let Some(path) = file(home, token) else {
         return Ok(None);
     };
@@ -61,7 +66,10 @@ pub fn starter(home: &Path, token: &str) -> std::io::Result<Option<String>> {
             };
             if event["kind"] == "start" {
                 if let Some(owner) = event["starter"].as_str().filter(|s| !s.is_empty()) {
-                    return Ok(Some(owner.to_owned()));
+                    return Ok(Some(Start {
+                        owner: owner.to_owned(),
+                        id: event["id"].as_str().map(str::to_owned),
+                    }));
                 }
             }
         }

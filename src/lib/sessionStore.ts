@@ -1523,7 +1523,7 @@ function bufferEvent(host: string | null, incoming: SessionStoreData) {
   ) {
     return;
   }
-  bufferedEvents.set(host, { ...cloneData(incoming), desktop: incoming.desktop });
+  bufferedEvents.set(host, { ...cloneData(incoming), desktop: incoming.desktop, usageStarters: incoming.usageStarters });
 }
 
 function reconcileBuffered(host: string | null, primary: SessionStoreData): SessionStoreData {

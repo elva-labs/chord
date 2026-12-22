@@ -1777,16 +1777,13 @@ const remoteStarts = new SvelteMap<string, Set<string>>();
 
 export function takeRemoteStarts(host: string, data: SessionStoreData) {
   const starts = new Set<string>();
-  const tokens = new Set<string>();
-  const ambiguous = new Set(data.quarantined);
-  for (const [id, starter] of Object.entries(data.desktop?.starters ?? {})) {
-    if (typeof starter !== "string") continue;
-    starts.add(id);
-    const token = data.tokens[id]?.token;
-    if (token && !ambiguous.has(id)) tokens.add(token);
+  const desktop = data.desktop?.starters;
+  if (desktop === undefined) {
+    for (const id of data.usageStarters ?? []) starts.add(id);
+  } else {
+    for (const [id, starter] of Object.entries(desktop))
+      if (typeof starter === "string") starts.add(id);
   }
-  for (const [id, kept] of Object.entries(data.tokens))
-    if (!ambiguous.has(id) && tokens.has(kept.token)) starts.add(id);
   const previous = remoteStarts.get(host);
   if (previous?.size === starts.size && [...starts].every(id => previous.has(id))) return;
   remoteStarts.set(host, starts);
