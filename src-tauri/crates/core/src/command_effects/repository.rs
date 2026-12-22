@@ -389,7 +389,11 @@ impl Scan<'_> {
                 self.effect(Publish)
             }
             "send-email" | "push" => {
-                self.effect(Publish);
+                if op == "push" {
+                    self.record_effect(Publish);
+                } else {
+                    self.effect(Publish);
+                }
                 self.effect(Network)
             }
             "fetch" | "pull" | "clone" | "ls-remote" => self.effect(Network),
@@ -514,6 +518,11 @@ impl Scan<'_> {
         let fetch = op == "fetch" && rest.is_empty();
         let push = op == "push";
         if push {
+            let operands = rest.strip_prefix(&["-u".to_owned()]).unwrap_or(rest);
+            if !matches!(operands,[remote,branch] if !remote.starts_with('-') && !branch.starts_with(['-','+']) && !branch.starts_with("refs/") && !branch.contains(':') && git2::Reference::is_valid_name(&format!("refs/heads/{branch}")) && repo.find_reference(&format!("refs/tags/{branch}")).is_err())
+            {
+                self.opaque("only a single plain branch push is verified");
+            }
             let remote = rest.iter().find(|v| !v.starts_with('-'));
             if !remote.is_some_and(|v| {
                 !v.is_empty()

@@ -356,6 +356,12 @@ impl Scan<'_> {
         }
     }
     fn effect(&mut self, kind: Kind) {
+        if kind == Publish {
+            self.opaque("publication requires approval");
+        }
+        self.record_effect(kind)
+    }
+    fn record_effect(&mut self, kind: Kind) {
         self.report.effects.push(Effect {
             kind,
             source: self.source.clone(),

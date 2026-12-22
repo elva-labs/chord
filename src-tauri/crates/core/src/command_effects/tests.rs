@@ -3414,3 +3414,43 @@ fn git_status_checks_hook_configuration() {
     .unwrap();
     cases(&h, Mode::Plan, Refuse, &["git status"]);
 }
+
+#[test]
+fn only_plain_branch_and_pull_request_publication() {
+    let (_d, h) = fixture();
+    let repo = git2::Repository::init(&h.cwd).unwrap();
+    repo.remote("origin", "https://example.org/p.git").unwrap();
+    fs::write(h.cwd.join("package.json"), "{}").unwrap();
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Ask,
+        &[
+            "git push --force origin main",
+            "git push -f origin main",
+            "git push origin +main",
+            "git push origin :main",
+            "git push --delete origin main",
+            "git push origin refs/tags/v1",
+            "git push --tags origin",
+            "git push --mirror origin",
+            "git push --force-with-lease origin main",
+            "npm publish",
+            "cargo publish",
+            "curl -O https://x/.env",
+        ],
+    );
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Allow,
+        &[
+            "gh pr create --fill",
+            "git push origin main",
+            "gh pr list",
+            "gh pr view 12",
+            "gh issue view 1",
+            "curl -O https://x/file.txt",
+        ],
+    );
+}

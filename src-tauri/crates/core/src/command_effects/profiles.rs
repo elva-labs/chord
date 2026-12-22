@@ -106,9 +106,10 @@ impl Scan<'_> {
                 self.effect(Network);
                 if name == "gh" {
                     if matches!(args, [kind, action, ..] if kind == "pr" && action == "create") {
-                        self.effect(Publish);
+                        self.record_effect(Publish);
                     }
-                    if !matches!(args, [kind, action] if kind == "pr" && action == "view")
+                    if !matches!(args, [kind, action] if kind == "pr" && matches!(action.as_str(),"view"|"list"))
+                        && !matches!(args,[kind,action,id] if matches!(kind.as_str(),"issue"|"pr") && action=="view" && !id.is_empty() && id.bytes().all(|b|b.is_ascii_digit()))
                         && !matches!(args, [kind, action, flag] if kind == "pr" && action == "create" && flag == "--fill")
                     {
                         self.opaque("unverified GitHub operation");
@@ -117,6 +118,8 @@ impl Scan<'_> {
                 }
                 let mut it = args.iter();
                 let mut urls = 0;
+                let mut remote_name = false;
+                let mut url = None;
                 while let Some(x) = it.next() {
                     match (name, x.as_str()) {
                         ("curl", "-o" | "--output")
@@ -131,6 +134,7 @@ impl Scan<'_> {
                                 self.opaque("missing output")
                             }
                         }
+                        ("curl", "-O" | "--remote-name") => remote_name = true,
                         ("curl", "-s" | "-L" | "-f" | "--silent" | "--fail" | "--location")
                         | ("wget", "-q")
                         | (
@@ -147,9 +151,26 @@ impl Scan<'_> {
                                         b.is_ascii_alphanumeric() || b".-".contains(&b)
                                     })) =>
                         {
+                            url = Some(v);
                             urls += 1
                         }
                         _ => self.unknown("unverified network operand"),
+                    }
+                }
+                if remote_name {
+                    if let Some(file) = url
+                        .and_then(|v| v.split_once("://"))
+                        .and_then(|(_, v)| v.rsplit_once('/'))
+                        .map(|(_, f)| f)
+                        .filter(|f| {
+                            !matches!(*f, "" | "." | "..")
+                                && f.bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
+                        })
+                    {
+                        self.path(s, Write, file);
+                    } else {
+                        self.opaque("unknown remote file name");
                     }
                 }
                 if urls != 1
