@@ -252,6 +252,15 @@ pub fn locate(
     binary: &str,
     identity: Option<&Identity>,
 ) -> Located {
+    locate_with_timeout(vars, binary, identity, std::time::Duration::from_secs(5))
+}
+
+pub(crate) fn locate_with_timeout(
+    vars: &std::collections::HashMap<String, String>,
+    binary: &str,
+    identity: Option<&Identity>,
+    timeout: std::time::Duration,
+) -> Located {
     static KEPT: std::sync::OnceLock<std::sync::Mutex<Verdicts>> = std::sync::OnceLock::new();
     let Some(path) = crate::env::find_on_path(vars, binary) else {
         return Located::None;
@@ -273,7 +282,7 @@ pub fn locate(
     let kept = KEPT.get_or_init(Default::default);
     let known = kept.lock().ok().and_then(|kept| kept.get(&key).copied());
     let Some(matches) = known.or_else(|| {
-        let matches = prints(&path, identity, vars)?;
+        let matches = prints(&path, identity, vars, timeout)?;
         if let Ok(mut kept) = kept.lock() {
             kept.insert(key, matches);
         }
@@ -296,6 +305,7 @@ fn prints(
     program: &Path,
     identity: &Identity,
     vars: &std::collections::HashMap<String, String>,
+    timeout: std::time::Duration,
 ) -> Option<bool> {
     let folder = ["HOME", "USERPROFILE"]
         .iter()
@@ -306,7 +316,7 @@ fn prints(
     command
         .args(&identity.args)
         .stdout(std::process::Stdio::piped());
-    let (status, text) = crate::setup::run_until(&mut command, std::time::Duration::from_secs(5))?;
+    let (status, text) = crate::setup::run_until(&mut command, timeout)?;
     let text = text.replace("\r\n", "\n");
     Some(status.success() && identity.pattern.is_match(text.trim_end()))
 }

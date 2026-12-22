@@ -15,6 +15,9 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[path = "reviewer_opencode.rs"]
+pub(crate) mod opencode;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pin {
@@ -129,6 +132,23 @@ pub fn text_reply(text: &str) -> Result<Value, String> {
         .map_err(|_| "expected exactly one JSON response".into())
 }
 
+/// Text-only agents may wrap the entire document in one Markdown fence.
+pub fn unstructured_reply(text: &str) -> Result<Value, String> {
+    if text.len() > REPLY_BYTES {
+        return Err("review reply too large".into());
+    }
+    let Some(fenced) = text.trim().strip_prefix("```") else {
+        return text_reply(text);
+    };
+    let invalid = "expected one JSON code block";
+    let (language, body) = fenced.split_once('\n').ok_or(invalid)?;
+    let (document, end) = body.rsplit_once('\n').ok_or(invalid)?;
+    if !matches!(language.trim_end(), "" | "json") || end.trim() != "```" {
+        return Err(invalid.into());
+    }
+    text_reply(document)
+}
+
 pub fn review(
     transport: &dyn Transport,
     pin: &Pin,
@@ -158,14 +178,15 @@ pub fn review(
     Ok(response)
 }
 
-pub(crate) struct Builtins<'a> {
+pub(crate) struct Harnesses<'a> {
     pub registry: &'a Registry,
     pub home: &'a Path,
     pub vars: &'a HashMap<String, String>,
     pub accounts: &'a Accounts,
+    pub managed: fn(&HashMap<String, String>) -> bool,
 }
 
-impl Builtins<'_> {
+impl Harnesses<'_> {
     fn directory(&self, id: &str, name: Option<&str>) -> Result<Option<PathBuf>, String> {
         let Some(name) = name else { return Ok(None) };
         let dir = self
@@ -230,7 +251,39 @@ impl Builtins<'_> {
         )
     }
 
+    fn added<T>(
+        &self,
+        h: &dyn Harness,
+        dir: Option<&Path>,
+        review: Option<(&str, &Request)>,
+        run: impl FnOnce(opencode::Launch, &Path) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let cwd = scratch.path().join("work");
+        std::fs::create_dir(&cwd).map_err(|e| e.to_string())?;
+        let cmd = opencode::launch(self, h, dir, scratch.path(), &cwd, review)?;
+        run(cmd, &cwd)
+    }
+
     fn route(&self, h: &dyn Harness, account: Option<String>, dir: Option<&Path>) -> Route {
+        if h.source().is_some() {
+            let mut models = h
+                .describe()
+                .models
+                .iter()
+                .map(|m| m.id.to_string())
+                .collect();
+            let unavailable = self
+                .added(h, dir, None, |cmd, cwd| cmd.discover(cwd, &mut models))
+                .err();
+            return Route {
+                route: h.id().to_owned(),
+                account,
+                local: false,
+                models,
+                unavailable,
+            };
+        }
         let vars = self.environment(h, dir);
         let mut route = Route {
             route: h.id().to_owned(),
@@ -257,30 +310,53 @@ impl Builtins<'_> {
     }
 }
 
-impl Transport for Builtins<'_> {
+impl Transport for Harnesses<'_> {
     fn routes(&self) -> Vec<Route> {
         let mut result = Vec::new();
-        for h in self.registry.adapters().filter(|h| h.source().is_none()) {
+        for h in self.registry.adapters() {
             let id = h.id();
-            result.push(self.route(h, None, None));
+            let mut accounts = vec![(None, None)];
             for name in self.accounts.list.keys() {
                 if let Ok(Some(dir)) = self.directory(id, Some(name)) {
-                    result.push(self.route(h, Some(name.clone()), Some(&dir)));
+                    accounts.push((Some(name.clone()), Some(dir)));
                 }
+            }
+            if h.source().is_none() {
+                result.extend(
+                    accounts
+                        .into_iter()
+                        .map(|(name, dir)| self.route(h, name, dir.as_deref())),
+                );
+            } else {
+                std::thread::scope(|scope| {
+                    let jobs: Vec<_> = accounts
+                        .into_iter()
+                        .map(|(name, dir)| scope.spawn(move || self.route(h, name, dir.as_deref())))
+                        .collect();
+                    result.extend(jobs.into_iter().map(|job| job.join().unwrap()));
+                });
             }
         }
         result
     }
 
     fn send(&self, pin: &Pin, request: &Request) -> Result<Response, String> {
-        if pin.model.starts_with('-') {
-            return Err("a reviewer model cannot be a command line option".into());
-        }
         let dir = self.directory(&pin.route, pin.account.as_deref())?;
         let harness = self
             .registry
             .adapter_for(&pin.route)
             .ok_or("unknown reviewer route")?;
+        if harness.source().is_some() {
+            return self.added(
+                harness,
+                dir.as_deref(),
+                Some((&pin.model, request)),
+                |cmd, cwd| crate::acp::reviewer::send(cmd.command, cwd, &pin.model, request),
+            );
+        }
+        if pin.model.starts_with('-') {
+            return Err("a reviewer model cannot be a command line option".into());
+        }
         let vars = self.environment(harness, dir.as_deref());
         let chosen = self.choose(&pin.route, dir.as_deref(), &vars)?;
         let folder = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -314,6 +390,28 @@ impl Transport for Builtins<'_> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn one_document_with_an_optional_fence() {
+        for wrapper in ["{}", " ```json\r\n{}\r\n``` ", "```\n{}\n```"] {
+            let wrap = |body: &str| wrapper.replace("{}", body);
+            assert_eq!(unstructured_reply(&wrap("[1]")).unwrap(), json!([1]));
+            for bad in ["{} {}", "before {}", "{} after", r#"{"x":1,"x":2}"#] {
+                assert!(unstructured_reply(&wrap(bad)).is_err());
+            }
+        }
+        for bad in [
+            "```js\n{}\n```",
+            "before ```\n{}\n```",
+            "```\n{}\n``` after",
+            "```\n{}\n```\n```\n{}\n```",
+        ] {
+            assert!(unstructured_reply(bad).is_err());
+        }
+        assert!(
+            unstructured_reply(&format!("```\n{}0\n```", " ".repeat(REPLY_BYTES - 1))).is_err()
+        );
+    }
+
     struct StandIn;
     impl Harness for StandIn {
         fn describe(&self) -> &crate::adapter::Description {
@@ -403,7 +501,8 @@ mod tests {
                 },
             );
         }
-        let transport = Builtins {
+        let transport = Harnesses {
+            managed: |_| false,
             home: home.path(),
             registry: &registry,
             vars: &HashMap::new(),

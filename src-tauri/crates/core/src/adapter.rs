@@ -956,6 +956,10 @@ pub trait Harness: Send + Sync {
         None
     }
 
+    fn reviewer_manifest(&self) -> Option<&crate::manifest::Manifest> {
+        None
+    }
+
     /// Where the agent's binary lives, looked up on the captured environment's
     /// PATH rather than on this process's own.
     fn detect(&self, vars: &HashMap<String, String>) -> Option<PathBuf>;
