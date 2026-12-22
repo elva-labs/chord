@@ -319,7 +319,8 @@ A phone can report only the conversation it follows on that machine.
 
 * `sessions_held_open` carries `token` and `open`. Each client reports true
   when it starts showing the conversation and every ten seconds while it
-  does, then false when it stops. An open report expires after 30 seconds.
+  does, then false when it stops. The host clears a connection's reports
+  when it disconnects. An open report expires after 30 seconds.
   With `snapshot: true`, an open can return the unseen ended `turn` and
   `requests` as pairs of session token and request id. Clients match the
   card on screen to the session that asked. The desktop can also match

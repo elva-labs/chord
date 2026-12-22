@@ -443,6 +443,13 @@ impl Host {
         Ok(serde_json::json!({"turn":turn,"requests":requests}))
     }
 
+    pub(crate) fn disconnect(&self, client: &str) {
+        let mut quiet = self.quiet.lock().unwrap();
+        quiet.open.retain(|(_, owner), _| owner != client);
+        drop(quiet);
+        let _ = self.wake_pending();
+    }
+
     pub(crate) fn report_open(&self, token: &str, client: String, open: bool) -> Result<()> {
         let key = (token.to_string(), client);
         let mut quiet = self.quiet.lock().unwrap();
@@ -452,6 +459,10 @@ impl Host {
             quiet.open.remove(&key);
         }
         drop(quiet);
+        self.wake_pending()
+    }
+
+    fn wake_pending(&self) -> Result<()> {
         if let Some(timer) = self.timer.get() {
             timer.unpark();
             Ok(())

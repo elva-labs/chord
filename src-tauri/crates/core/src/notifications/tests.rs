@@ -254,10 +254,44 @@ fn open_reports_belong_to_connections_even_with_identical_client_names() {
     assert_eq!(host.quiet.lock().unwrap().open.len(), 2);
     report(b, "token", false);
     assert_eq!(host.quiet.lock().unwrap().open.len(), 1);
-    report(a, "token", false);
-    assert!(host.quiet.lock().unwrap().open.is_empty());
+    report(b, "token", true);
+    configure(host);
+    host.wait(ask("one")).unwrap();
     hub.leave(a);
+    assert_eq!(host.quiet.lock().unwrap().open.len(), 1);
+    assert_eq!(count(host), 0);
+    // A request already handed to a worker can arrive after the leave.
+    report(a, "token", true);
     hub.leave(b);
+    assert!(host.quiet.lock().unwrap().open.is_empty());
+    assert_eq!(count(host), 1);
+}
+
+#[test]
+fn cutting_a_connection_with_a_full_queue_clears_its_open_reports() {
+    let home = Scratch::new("notification-cut");
+    let hub = crate::hub::Hub::new(crate::hub::Limits {
+        queue_bytes: 0,
+        answer_patience: std::time::Duration::ZERO,
+        ..Default::default()
+    });
+    let core = crate::Core::in_home(hub.clone(), home.to_path_buf());
+    core.sessions_held_here(vec![serde_json::from_value(
+        json!({"token":"token","project":"/project","harness":"test"}),
+    )
+    .unwrap()]);
+    let (client, _) = hub.connect(Box::new(std::io::sink()), None, None);
+    hub.serve(
+        &core,
+        client,
+        crate::protocol::Request {
+            id: 1,
+            method: "sessions_held_open".into(),
+            params: json!({"token":"token", "open":true}),
+        },
+    );
+    let host = core.integrated.notifications.as_ref().unwrap();
+    assert!(host.quiet.lock().unwrap().open.is_empty());
 }
 
 #[test]
