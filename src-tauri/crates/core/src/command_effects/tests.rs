@@ -2596,7 +2596,7 @@ fn add_can_create_a_gitlink_before_the_next_command() {
     let (_dir, h) = fixture();
     git2::Repository::init(&h.cwd).unwrap();
     fs::write(h.cwd.join("file"), "x").unwrap();
-    check(&h, Posix, "git add -A && git commit -m x", Allow);
+    check(&h, Posix, "git add -A && git commit -m x", Ask);
     let embedded = git2::Repository::init(h.cwd.join("pkg/sub")).unwrap();
     let sig = git2::Signature::now("Fixture", "test@example.org").unwrap();
     let tree = embedded
@@ -3080,4 +3080,42 @@ fn literal_colons_after_parameters_do_not_trigger_zsh_modifiers() {
             "{line}"
         );
     }
+}
+
+fn cases(h: &Host, mode: Mode, want: Verdict, lines: &[&str]) {
+    let mut failed = vec![];
+    for line in lines {
+        let a = analyze(h, Input::Text(Posix, line));
+        if a.decide(mode, false, false, None).verdict != want {
+            failed.push((line, a.ambiguous, a.unresolved));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+#[test]
+fn review_sequence() {
+    let (_d, h) = fixture();
+    fs::create_dir(h.cwd.join("dir")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        h.cwd.parent().unwrap().join("empty.gitconfig"),
+        h.cwd.join("dir/l"),
+    )
+    .unwrap();
+    fs::write(h.cwd.join("Makefile"), "all:\n\techo ok\n").unwrap();
+    fs::write(h.cwd.join("evil.mk"), "all:\n\tcat ../outside\n").unwrap();
+    assert!(analyze(&h, Input::Text(Posix, "cat moved/l"))
+        .depends_on(&analyze(&h, Input::Text(Posix, "mv dir moved"))));
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Ask,
+        &[
+            "mv dir moved && echo x > moved/l",
+            "mv dir moved && cat moved/l",
+            "mv dir moved && rm moved/l",
+            "cp evil.mk Makefile && make",
+        ],
+    );
 }

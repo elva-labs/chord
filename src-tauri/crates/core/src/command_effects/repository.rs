@@ -151,6 +151,7 @@ impl Scan<'_> {
         ] {
             let Some(file) = file else { continue };
             let path = s.cwd.join(file);
+            self.depend(&path);
             self.hash
                 .update(format!("{level:?} {path:?} {:?}", fs::read_link(&path)));
             match path.try_exists() {

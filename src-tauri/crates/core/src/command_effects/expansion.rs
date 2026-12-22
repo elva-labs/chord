@@ -177,10 +177,12 @@ impl Scan<'_> {
                     return vec![];
                 }
                 let base = s.cwd.join(&prefix);
+                self.depend(&base);
                 let Ok(real) = dunce::canonicalize(&base) else {
                     self.opaque("unresolved glob directory");
                     continue;
                 };
+                self.depend(&real);
                 if !self.roots.iter().any(|r| real.starts_with(r)) {
                     self.opaque("external glob directory");
                     continue;

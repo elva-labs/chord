@@ -15,7 +15,7 @@ mod search;
 mod shell;
 #[cfg(test)]
 mod tests;
-pub const PROFILE_VERSION: u32 = 30;
+pub const PROFILE_VERSION: u32 = 31;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
     Gnu,
@@ -93,6 +93,10 @@ pub struct Effect {
 }
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Analysis {
+    /// Lexical and resolved inputs, including absent files used in lookup.
+    pub dependencies: Vec<PathBuf>,
+    /// Paths whose contents or directory entries may change.
+    pub changes: Vec<PathBuf>,
     pub effects: Vec<Effect>,
     pub unresolved: Vec<String>,
     pub ambiguous: Vec<String>,
@@ -120,7 +124,17 @@ pub struct Decision {
     pub verdict: Verdict,
     pub reason: String,
 }
+fn overlaps(a: &Path, b: &Path) -> bool {
+    a.iter().zip(b).all(|(x, y)| x.eq_ignore_ascii_case(y))
+}
+
 impl Analysis {
+    pub fn depends_on(&self, running: &Analysis) -> bool {
+        self.dependencies
+            .iter()
+            .any(|p| running.changes.iter().any(|q| overlaps(p, q)))
+    }
+
     /// A cached answer is usable only with the same fingerprint. Recompute
     /// once on drift and quarantine a snapshot that keeps changing.
     pub fn revalidate(&self, host: &Host, input: Input<'_>) -> Self {
@@ -238,6 +252,7 @@ struct Scan<'a> {
     roots: Vec<PathBuf>,
     report: Analysis,
     hash: Sha256,
+    prior: usize,
     budget: usize,
     git_metadata: bool,
     probe_depth: Option<usize>,
@@ -251,6 +266,7 @@ pub fn analyze(host: &Host, input: Input<'_>) -> Analysis {
         roots: vec![],
         report: Analysis::default(),
         hash: Sha256::new(),
+        prior: 0,
         budget: 4096,
         git_metadata: false,
         probe_depth: None,
@@ -311,6 +327,15 @@ pub fn analyze(host: &Host, input: Input<'_>) -> Analysis {
     a.report
 }
 impl Scan<'_> {
+    fn depend(&mut self, path: &Path) {
+        if self.report.changes[..self.prior]
+            .iter()
+            .any(|p| overlaps(p, path))
+        {
+            self.opaque("earlier command may change path resolution");
+        }
+        self.report.dependencies.push(path.into());
+    }
     fn opaque(&mut self, why: &str) {
         self.report
             .ambiguous
@@ -447,6 +472,9 @@ impl Scan<'_> {
                     p.push(x);
                     match fs::symlink_metadata(&p) {
                         Ok(m) => {
+                            if m.is_symlink() {
+                                self.depend(&p);
+                            }
                             link |= m.is_symlink();
                             self.hash.update(format!(
                                 "{p:?} {:?} {:?}",
@@ -463,6 +491,15 @@ impl Scan<'_> {
                     }
                 }
                 _ => p.push(part),
+            }
+        }
+        for path in [&full, &p] {
+            self.depend(path);
+            if matches!(k, Write | Delete | MoveFrom | MoveTo) {
+                self.report.changes.push(path.clone());
+            }
+            if full == p {
+                break;
             }
         }
         let project = self
@@ -548,6 +585,10 @@ impl Scan<'_> {
         p
     }
     fn body(&mut self, p: &Path) -> Option<String> {
+        self.depend(p);
+        if let Ok(real) = dunce::canonicalize(p) {
+            self.depend(&real);
+        }
         self.hash.update(format!(
             "{p:?} {:?}",
             fs::symlink_metadata(p).map(|m| m.modified())

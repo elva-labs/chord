@@ -141,6 +141,7 @@ impl Scan<'_> {
             }
             self.hash.update(format!("{parent:?}"));
             let candidate = dir.join(&executable);
+            self.depend(&candidate);
             let meta = fs::metadata(&candidate);
             self.hash.update(format!(
                 "{candidate:?} {:?}",

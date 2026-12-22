@@ -140,6 +140,7 @@ impl Scan<'_> {
                 };
             if !sink {
                 self.path(s, k, value);
+                self.prior = self.report.changes.len();
             }
         } else if pattern {
             if quoted_meta {
@@ -199,7 +200,8 @@ impl Scan<'_> {
                 }
             }
         }
-        self.shell_body(s, line, d)
+        self.shell_body(s, line, d);
+        self.prior = self.report.changes.len();
     }
 
     // Parenthesized subshells inherit shell variables. New interpreters
@@ -509,6 +511,7 @@ impl Scan<'_> {
                     } else if matches!(c, '|' | '&') && !any {
                         self.opaque("empty stage")
                     }
+                    self.prior = self.report.changes.len();
                     piped = pipe;
                     conditional = double;
                     continue;
@@ -1030,7 +1033,7 @@ impl Scan<'_> {
 }
 
 impl Scan<'_> {
-    fn project_bin(&self, s: &State, name: &str) -> Option<PathBuf> {
+    fn project_bin(&mut self, s: &State, name: &str) -> Option<PathBuf> {
         // Session PATH lookup also checks empty directories before a match.
         if !s.package_script && matches!(self.host.lookup, Lookup::Session { .. }) {
             return None;
@@ -1054,6 +1057,7 @@ impl Scan<'_> {
             let dir = s.cwd.join(dir);
             for file in [name.to_owned(), format!("{name}.cmd")] {
                 let p = dir.join(file);
+                self.depend(&p);
                 if p.is_file() {
                     return dir.ends_with("node_modules/.bin").then_some(p);
                 }
