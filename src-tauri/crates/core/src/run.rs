@@ -703,12 +703,20 @@ impl Place {
         let mut place = Place::of_tree(folder, from, start, tip, git::tree_hash(folder));
         // A squash can leave the start off the branch. The moved base
         // is on it even when the change from there is empty.
-        place.merged = place.merged
-            || (place.changed_any() || place.base.as_deref() != start)
-                && place
-                    .tree
-                    .as_deref()
-                    .is_ok_and(|tree| git::merged(folder, tree, place.base.as_deref(), tip));
+        if !place.merged && (place.changed_any() || place.base.as_deref() != start) {
+            if let Ok(tree) = &place.tree {
+                match git::landing(folder, tree, place.base.as_deref(), tip) {
+                    git::Landing::Merged => place.merged = true,
+                    git::Landing::Open => (),
+                    git::Landing::Limited => {
+                        place.unsure = Some(format!(
+                            "The search for merged work in {} reached its limit. The change still needs review.",
+                            folder.display()
+                        ));
+                    }
+                }
+            }
+        }
         place.tip = tip.map(str::to_string);
         place
     }
@@ -3748,7 +3756,7 @@ fn state_in(runs: &Runs, lead: &str, known: Known) -> Result<Option<State>, Stri
                 Some((base, landed)) => {
                     let tip = landed.tip.as_deref();
                     let mut place = Place::read(folder, &from, base.as_deref(), tip);
-                    place.unsure = landed.unsure.clone();
+                    place.unsure = landed.unsure.clone().or(place.unsure);
                     place
                 }
                 // One that joined since that was read follows none yet.
@@ -3762,7 +3770,8 @@ fn state_in(runs: &Runs, lead: &str, known: Known) -> Result<Option<State>, Stri
                     if with_lead && place.changed_any() {
                         let base = place.base.as_deref();
                         place.unsure =
-                            default_branch::ahead_of_the_lead(&run, folder, base, &known.lead);
+                            default_branch::ahead_of_the_lead(&run, folder, base, &known.lead)
+                                .or(place.unsure);
                     }
                     place
                 }

@@ -8671,3 +8671,20 @@ fn merge_drivers_cannot_hide_a_deletion_from_review() {
         assert!(!now_in(home.path(), &dir).merged, "{source}");
     }
 }
+
+#[test]
+fn a_bounded_landing_search_keeps_the_gate_and_explains_why() {
+    let (home, dir) = on_a_branch("landing-limit", &[("a", "old")]);
+    for n in 0..513 {
+        write(&dir, &format!("file-{n}"), "new");
+    }
+    commit(&dir);
+    main_moves(&dir, &[("a", "later")]);
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    for message in [
+        now.handing_over_held().unwrap(),
+        crate::mcp::gates_text(&now),
+    ] {
+        assert!(message.contains("reached its limit"), "{message}");
+    }
+}

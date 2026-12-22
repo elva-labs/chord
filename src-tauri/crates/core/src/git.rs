@@ -2270,28 +2270,32 @@ pub(crate) fn newest_shared(
 /// in a first-parent step since the shared base.
 /// False where there is no such branch, no start, or either cannot be read.
 pub fn merged(dir: &Path, tree: &str, start: Option<&str>, tip: Option<&str>) -> bool {
-    (|| -> Option<bool> {
+    landing(dir, tree, start, tip) == Landing::Merged
+}
+
+pub(crate) fn landing(dir: &Path, tree: &str, start: Option<&str>, tip: Option<&str>) -> Landing {
+    (|| -> Option<Landing> {
         let repo = open(dir).ok()?;
         let start = git2::Oid::from_str(start?).ok()?;
         let tip = git2::Oid::from_str(tip?).ok()?;
         if !from_start(&repo, tip, start) {
-            return Some(false);
+            return Some(Landing::Open);
         }
         let tip = repo.find_commit(tip).ok()?;
         let head = repo.head().ok()?.peel_to_commit().ok()?;
         if head.tree_id().to_string() != tree {
-            return Some(false);
+            return Some(Landing::Open);
         }
         if tip.tree_id() == head.tree_id() || from_start(&repo, tip.id(), head.id()) {
-            return Some(true);
+            return Some(Landing::Merged);
         }
         if newest_shared(&repo, head.id(), tip.id())? != start {
-            return Some(false);
+            return Some(Landing::Open);
         }
         let work = head.tree().ok()?;
         landed_since(&repo, start, &work, tip.id())
     })()
-    .unwrap_or(false)
+    .unwrap_or(Landing::Open)
 }
 
 /// Whether the change from `base` to `approved` is already in `current`.
@@ -2347,6 +2351,14 @@ fn absorbs(
     if a == c {
         return Ok(false);
     }
+    let odb = repo.odb()?;
+    for id in [a, b, c] {
+        if odb.read_header(id)?.0 > 2 * 1024 * 1024 {
+            return Err(git2::Error::from_str(
+                "file too large for a landing comparison",
+            ));
+        }
+    }
     let a = repo.find_blob(a)?;
     let b = repo.find_blob(b)?;
     let c = repo.find_blob(c)?;
@@ -2388,66 +2400,123 @@ fn unchanged(
     Ok(true)
 }
 
-/// Look for a single first-parent step that brought in the whole change.
-/// The parent must already look like the base on the work's lines, and
-/// the child like the work. Other paths and independent edits may differ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Landing {
+    Merged,
+    Open,
+    Limited,
+}
+
+struct ChangedPath {
+    path: PathBuf,
+    base: Entry,
+    work: Entry,
+}
+
+// A single squash must change every path. Read tree entries first, so
+// unrelated steps cost no blob reads and no speculative merge writes.
 fn landed_since(
     repo: &Repository,
     base: git2::Oid,
     work: &git2::Tree,
     tip: git2::Oid,
-) -> Option<bool> {
-    static CACHE: HistoryCache<3, bool> = std::sync::LazyLock::new(history_cache);
+) -> Option<Landing> {
+    static CACHE: HistoryCache<3, Landing> = std::sync::LazyLock::new(history_cache);
     let key = [base, work.id(), tip];
     if let Some(result) = CACHE.lock().ok()?.get(&key) {
         return Some(*result);
     }
+    let result = scan_history(repo, base, work, tip)?;
+    remember(&CACHE, key, result);
+    Some(result)
+}
+
+fn scan_history(
+    repo: &Repository,
+    base: git2::Oid,
+    work: &git2::Tree,
+    tip: git2::Oid,
+) -> Option<Landing> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(750);
     let before = repo.find_commit(base).ok()?.tree().ok()?;
     let diff = repo
         .diff_tree_to_tree(Some(&before), Some(work), None)
         .ok()?;
-    if diff.deltas().len() == 0 {
-        return Some(false);
+    if diff.deltas().len() > 512 {
+        return Some(Landing::Limited);
     }
-    let mut paths = DiffOptions::new();
-    paths.disable_pathspec_match(true);
+    let mut paths = Vec::new();
     for delta in diff.deltas() {
-        paths.pathspec(delta.new_file().path_bytes()?);
+        let path = delta.new_file().path()?.to_owned();
+        paths.push(ChangedPath {
+            base: entry(&before, &path).ok()?,
+            work: entry(work, &path).ok()?,
+            path,
+        });
+    }
+    if paths.is_empty() {
+        return Some(Landing::Open);
     }
     let odb = repo.odb().ok()?;
     let mut id = tip;
     let mut current = repo.find_commit(id).ok()?.tree().ok()?;
     let mut candidates = 0;
+    let mut entries = Vec::new();
     for _ in 0..8192 {
         if id == base {
-            break;
+            return Some(Landing::Open);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Some(Landing::Limited);
         }
         let parent = *date_and_parents(&odb, id)?.1.first()?;
         let previous = repo.find_commit(parent).ok()?.tree().ok()?;
-        if repo
-            .diff_tree_to_tree(Some(&previous), Some(&current), Some(&mut paths))
-            .ok()?
-            .deltas()
-            .len()
-            != 0
-        {
-            candidates += 1;
-            if candidates > 128 {
+        entries.clear();
+        for change in &paths {
+            let from = entry(&previous, &change.path).ok()?;
+            let to = entry(&current, &change.path).ok()?;
+            if from == to {
                 break;
             }
-            if unchanged(repo, &before, work, &current).ok()?
-                && unchanged(repo, work, &before, &previous).ok()?
-                && from_start(repo, parent, base)
-            {
-                remember(&CACHE, key, true);
-                return Some(true);
+            entries.push((from, to));
+        }
+        if entries.len() == paths.len() {
+            candidates += 1;
+            if candidates > 128 {
+                return Some(Landing::Limited);
+            }
+            let mut matches = true;
+            for (change, &(from, to)) in paths.iter().zip(&entries) {
+                if std::time::Instant::now() >= deadline {
+                    return Some(Landing::Limited);
+                }
+                let both = absorbs(repo, change.base, change.work, to).and_then(|after| {
+                    if after {
+                        absorbs(repo, change.work, change.base, from)
+                    } else {
+                        Ok(false)
+                    }
+                });
+                let Ok(both) = both else {
+                    return Some(Landing::Limited);
+                };
+                if !both {
+                    matches = false;
+                    break;
+                }
+            }
+            if matches && from_start(repo, parent, base) {
+                return Some(if std::time::Instant::now() < deadline {
+                    Landing::Merged
+                } else {
+                    Landing::Limited
+                });
             }
         }
         id = parent;
         current = previous;
     }
-    remember(&CACHE, key, false);
-    Some(false)
+    Some(Landing::Limited)
 }
 
 /// The tree `tree` with each file it changed since the commit `base` set
@@ -4930,6 +4999,19 @@ pub(crate) mod tests {
             !merged(&dir, &tree, Some(&start)),
             "the commit that goes out holds more than the branch's files"
         );
+    }
+
+    #[test]
+    fn checking_an_unlanded_change_writes_no_git_objects() {
+        let (dir, start) = followed("no-merge-writes");
+        let base = commit_on(&dir, &start, &[("a.txt", "a\nb\nc\nd\ne\nf\n")]);
+        let tip = commit_on(&dir, &base, &[("a.txt", "A\nb\nc\nd\ne\nf\n")]);
+        commit_on(&dir, &base, &[("a.txt", "a\nb\nc\nd\ne\nF\n")]);
+        let tree = tree_hash(&dir).unwrap();
+        let objects = || git(&dir, &["count-objects", "-v"]);
+        let before = objects();
+        assert_eq!(landing(&dir, &tree, Some(&base), Some(&tip)), Landing::Open);
+        assert_eq!(objects(), before);
     }
 
     #[test]
