@@ -3,7 +3,8 @@ import { flushSync } from "svelte";
 import type { SessionNews } from "$lib/core";
 import { conductor, resetConductor } from "$lib/conductor.svelte";
 import { askWhole, going, replacedBy, resetGoingOn, takesOverFrom } from "$lib/goingOn.svelte";
-import { launch, listenIntegrated, resetIntegrated, resumeWhole } from "$lib/integrated.svelte";
+import { handleOf, launch, listenIntegrated, reattach, resetIntegrated, resumeWhole } from "$lib/integrated.svelte";
+import { reset as resetWorkflows } from "$lib/workflows.svelte";
 import { reconnect } from "$lib/reconnect.svelte";
 import { tellPluginsOfSessions } from "$lib/sessionsTold.svelte";
 import {
@@ -14,6 +15,7 @@ import {
   identified,
   launch as launchTerminal,
   renamed,
+  reopened,
   reset as resetSessions,
   resumeWholeTerminal,
   sessions,
@@ -75,6 +77,8 @@ beforeEach(async () => {
   fake = fakeIntegrated();
   (window as unknown as { __CHORD_CORE__: unknown }).__CHORD_CORE__ = {
     integratedStart: async (options: Parameters<FakeIntegrated["start"]>[0]) => fake.start(options),
+    integratedHistory: async (options: Parameters<FakeIntegrated["history"]>[0]) => fake.history(options),
+    integratedSnapshot: async (id: string) => fake.snapshot(id),
     integratedStop: async (id: string) => fake.stop(id),
     onIntegratedEvent: async (handler: Parameters<FakeIntegrated["subscribe"]>[0]) => fake.subscribe(handler),
     kill: async () => {},
@@ -90,6 +94,7 @@ beforeEach(async () => {
       return news.map(({ id }) => id).filter((id) => !unknown.has(id));
     },
   };
+  resetWorkflows();
   resetSessions();
   resetConductor();
   resetGoingOn();
@@ -383,16 +388,24 @@ describe("a session that moves back to an id it had", () => {
 
   it("keeps a reloaded integrated child attached while resuming its whole conversation", async () => {
     const { heldRowOf } = await import("$lib/sessionsHeld.svelte");
-    const chat = create(A, "first", "claude-code", null, null, null, null, null, "integrated");
-    await launch(chat.key);
-    started(chat.key, "pty", "fresh");
-    going.runs[chat.key] = { from: "first", context: 400_000, briefing: null, spoken: false, id: "fresh" };
-    going.lineage.fresh = "first";
-    conductor.started.lead = [{ id: "fresh", project: A, worktree: null, agent: "claude-code", name: null }];
+    const before = create(A, "first", "claude-code", null, null, null, null, null, "integrated");
+    await launch(before.key);
+    const handle = handleOf(before.key)!;
+    const fresh = before.id!;
+    expect(fresh).not.toBe("first");
+    resetSessions();
+    resetIntegrated();
+    stopListening();
+    stopListening = await listenIntegrated();
+    conductor.started.lead = [{ id: fresh, project: A, worktree: null, agent: "claude-code", name: null }];
+    const chat = reopened(A, fresh, "claude-code", null, null, null, "integrated");
+    expect(await reattach(chat.key, handle, false)).toBe("up");
+    going.runs[chat.key] = { from: "first", context: 400_000, briefing: null, spoken: false, id: fresh };
+    going.lineage[fresh] = "first";
     expect(heldRowOf(chat).starter).toBe("lead");
     const resuming = resumeWhole(chat.key);
     expect(conductor.started.lead[0].id).toBe("first");
-    expect(chat.id).toBe("fresh");
+    expect(chat.id).toBe(fresh);
     expect(heldRowOf(chat).starter).toBeNull();
     expect(heldRowOf(chat).detached).not.toBe(true);
     expect(await resuming).toBe(true);
