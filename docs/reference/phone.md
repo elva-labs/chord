@@ -90,7 +90,7 @@ or the system preference, palette colours, and colour-dot backgrounds with
 grain and the cards' share. The desktop's painter supplies the contrast
 guard. A newer record schema is ignored. Unknown appearance values fall
 back to the phone's default. Custom CSS is removed before the appearance
-reaches the page. Text size follows Android's font size setting.
+reaches the page. On Android, text size follows the font size setting.
 
 The account reader refreshes its feed every minute. The page reads the
 sealed cache once on unlock and when the follower reports changed records.
@@ -642,3 +642,13 @@ so its connections do not last there. It connects again on return.
 phone joins the account as "iPhone". The Name row in Settings renames it.
 
 **Adding the phone.** The pairing code is typed. The app does not scan.
+
+**Notifications.** The app does not notify, and Settings has no row for it.
+
+**The page.** It keeps clear of the notch or Dynamic Island, the home
+indicator and the keyboard, upright and on its side. On its side, the message
+field takes the room the keyboard leaves and scrolls past that. A swipe from
+the left edge goes back, as the arrow at the top does, and first closes an
+open sheet or dialog. Two fingers do not zoom the page, and text size does
+not follow the iPhone's setting. The page names Face ID, Touch ID, the
+passcode and Settings where the Android app names Android's own.

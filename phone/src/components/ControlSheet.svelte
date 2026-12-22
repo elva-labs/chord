@@ -150,4 +150,10 @@
     color: var(--ink-2);
   }
 
+  /* On its side a phone is low, and the keyboard takes half of that. */
+  @media (max-height: 500px) {
+    .sheet {
+      max-height: calc(100dvh - var(--inset-top) - 8px);
+    }
+  }
 </style>

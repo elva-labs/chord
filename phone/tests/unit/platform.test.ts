@@ -1,0 +1,94 @@
+import { render, screen } from "@testing-library/svelte";
+import Locked from "../../src/pages/Locked.svelte";
+import NoScreenLock from "../../src/pages/NoScreenLock.svelte";
+import Welcome from "../../src/pages/Welcome.svelte";
+import { pairing, resetPairing } from "../../src/pairing.svelte";
+import { offers, platform, platformWords, stampPlatform } from "../../src/platform";
+
+const root = document.documentElement;
+
+function onIphone() {
+  window.ChordSystem = { system: "iphone", insets: () => "{}", bars: () => {} };
+}
+
+afterEach(() => {
+  delete window.ChordSystem;
+  delete root.dataset.platform;
+  document.querySelector('meta[name="viewport"]')?.remove();
+  resetPairing();
+});
+
+describe("the platform", () => {
+  it("is the iPhone only where the bridge says so", () => {
+    expect(platform()).toBe("android");
+    window.ChordSystem = { insets: () => "{}", bars: () => {} };
+    expect(platform()).toBe("android");
+    onIphone();
+    expect(platform()).toBe("iphone");
+  });
+
+  it("is stamped on the page, which an iPhone holds at one size", () => {
+    const viewport = document.createElement("meta");
+    viewport.name = "viewport";
+    viewport.content = "width=device-width";
+    document.head.append(viewport);
+    stampPlatform();
+    expect(root.dataset.platform).toBe("android");
+    expect(viewport.content).toBe("width=device-width");
+    onIphone();
+    stampPlatform();
+    expect(root.dataset.platform).toBe("iphone");
+    expect(viewport.content).toBe("width=device-width, maximum-scale=1, user-scalable=no");
+  });
+});
+
+describe("the words", () => {
+  it("are Android's on Android", () => {
+    expect(platformWords()).toEqual({
+      unlockWith: "Unlock with your fingerprint, face or the phone's PIN.",
+      noLockTitle: "Set a screen lock first",
+      noLockBody: "Chord keeps its keys only on a phone with a PIN, pattern or password. Set one, then come back.",
+      openSettings: "Open settings",
+      settingsFailed: "The settings did not open. Open them from the phone's home screen.",
+      keysUnread: "The phone's keystore did not answer just now. Nothing was changed. Try again in a moment.",
+      keyKept: "Its key is kept in the Android Keystore.",
+      madeFor: "for Android",
+      codeStep: ["Scan the code", " it shows, or type the short code under it."],
+      noticesIn: "Android",
+      openNoticeSettings: "Open system settings",
+    });
+  });
+
+  it("name nothing of Android's on an iPhone, nor what it cannot do", () => {
+    onIphone();
+    const said = Object.values(platformWords()).flat().join("\n");
+    expect(said).not.toMatch(/android|keystore|fingerprint|\bPIN\b|pattern|screenshot|\bscan/i);
+  });
+
+  it("stand on the lock's pages", () => {
+    onIphone();
+    const locked = render(Locked);
+    expect(screen.getByText("Unlock with Face ID, Touch ID or your passcode.")).toBeInTheDocument();
+    locked.unmount();
+    render(NoScreenLock);
+    expect(screen.getByRole("heading", { name: "Set a passcode first" })).toBeInTheDocument();
+    expect(screen.getByTestId("open-lock-settings")).toHaveTextContent("Open Settings");
+  });
+});
+
+describe("what is offered", () => {
+  it("is the scan and notifications on Android, neither on an iPhone", () => {
+    expect(offers()).toEqual({ scan: true, notifications: true });
+    onIphone();
+    expect(offers()).toEqual({ scan: false, notifications: false });
+  });
+
+  it("leaves the typed code as Welcome's one way in on an iPhone", () => {
+    onIphone();
+    pairing.view = { state: "unpaired", ended: null };
+    render(Welcome);
+    expect(screen.queryByTestId("scan")).toBeNull();
+    expect(screen.getByTestId("type-code")).toHaveClass("pri");
+    expect(screen.getByTestId("welcome-steps")).toHaveTextContent("Type the short code it shows under the square one.");
+  });
+});

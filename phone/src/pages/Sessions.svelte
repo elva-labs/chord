@@ -86,6 +86,9 @@
         type="search"
         placeholder="Go to a session or project"
         autocomplete="off"
+        autocapitalize="off"
+        autocorrect="off"
+        spellcheck="false"
         data-testid="sessions-search"
         bind:value={view.query}
       />
@@ -233,6 +236,31 @@
     color: var(--ink);
   }
 
+  .ib,
+  .chip,
+  .x,
+  .btn {
+    position: relative;
+  }
+
+  /* Each takes presses over 48 pixels down, however small it is drawn. */
+  .ib::after,
+  .chip::after,
+  .x::after,
+  .btn::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 100%;
+    height: 48px;
+    translate: -50% -50%;
+  }
+
+  .x::after {
+    width: 44px;
+  }
+
   .list {
     padding: 0 8px;
   }
@@ -268,7 +296,9 @@
   .chips {
     display: flex;
     gap: 6px;
-    margin: 0 4px 6px;
+    /* The row clips what reaches past it, so it is as tall as its presses. */
+    margin: -9px 4px -3px;
+    padding: 9px 0;
     overflow-x: auto;
     scrollbar-width: none;
   }
@@ -375,7 +405,7 @@
   }
 
   .banner { position: relative; padding-right: 34px; }
-  .x {
+  .banner .x {
     position: absolute;
     top: 4px;
     right: 6px;

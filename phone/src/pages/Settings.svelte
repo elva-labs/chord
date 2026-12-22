@@ -336,8 +336,8 @@
     position: fixed;
     z-index: 21;
     top: 33%;
-    left: 24px;
-    right: 24px;
+    left: calc(var(--inset-left) + 24px);
+    right: calc(var(--inset-right) + 24px);
     padding: 20px 18px 14px;
   }
 
@@ -367,8 +367,26 @@
     width: 100%;
     margin: 12px 0;
     padding: 10px;
+    font: inherit;
   }
 
+  /* A phone on its side: the dialog stands in the middle of what the
+     keyboard leaves, and scrolls when that is less than it needs. */
+  @media (max-height: 500px) {
+    .dialog {
+      top: calc(var(--inset-top) + 8px);
+      bottom: calc(max(var(--inset-bottom), var(--inset-keyboard)) + 8px);
+      height: fit-content;
+      max-height: calc(100dvh - var(--inset-top) - max(var(--inset-bottom), var(--inset-keyboard)) - 16px);
+      margin-block: auto;
+      padding: 12px 18px 8px;
+      overflow-y: auto;
+    }
+
+    .dialog input {
+      margin: 6px 0;
+    }
+  }
 
   .value {
     display: inline-flex;

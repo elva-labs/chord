@@ -36,6 +36,19 @@ body {
   -webkit-text-size-adjust: 100%;
 }
 
+/* A long press on an iPhone selects the text under it and offers to copy it,
+   over the menu the same press opens. What is pressed, and the list around
+   it, holds no text to select. */
+:root[data-platform="iphone"] :is(button, .sessions) {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+:root[data-platform="iphone"] :is(input, textarea) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 :root[data-background] .sessions,
 :root[data-background] .settings {
   background: linear-gradient(var(--tint-side), var(--tint-side)), var(--tint-backdrop);
@@ -65,4 +78,17 @@ body {
 :root[data-background][data-cards] .settings section {
   background: var(--paint-card);
   background-attachment: fixed;
+}
+/* WebKit on an iPhone scrolls a fixed background with its element, so a page
+   longer than the screen lies on a layer that stays. */
+:root[data-platform="iphone"][data-background] :is(.sessions, .settings) {
+  isolation: isolate;
+  background: none;
+}
+:root[data-platform="iphone"][data-background] :is(.sessions, .settings)::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(var(--tint-side), var(--tint-side)), var(--tint-backdrop);
 }

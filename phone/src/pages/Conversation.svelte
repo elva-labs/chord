@@ -534,4 +534,10 @@
     border-radius: 50%;
     box-shadow: inset 0 0 0 1.75px var(--accent);
   }
+
+  @media (max-height: 500px) {
+    .top {
+      min-height: 44px;
+    }
+  }
 </style>

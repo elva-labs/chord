@@ -450,4 +450,19 @@
       opacity: 0.4;
     }
   }
+
+  /* On its side a phone leaves little over the keyboard: the field takes
+     what the top bar, the agent's line and the controls do not, and
+     scrolls past that. */
+  @media (max-height: 500px) {
+    .composer {
+      margin-bottom: 6px;
+      padding-block: 6px 4px;
+    }
+
+    textarea {
+      max-height: max(24px, calc(100dvh - var(--inset-top) - max(var(--inset-bottom), var(--inset-keyboard)) - 148px));
+      margin-bottom: 4px;
+    }
+  }
 </style>

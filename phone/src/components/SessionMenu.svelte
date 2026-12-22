@@ -59,13 +59,17 @@
 </div>
 <style>
   .shade { position: fixed; inset: 0; z-index: 20; border: 0; background: rgb(0 0 0 / .32); }
-  .menu { position: fixed; right: 16px; top: 44%; z-index: 21; width: 246px; padding: 6px; border-radius: 12px; background: var(--surface); color: var(--ink); box-shadow: 0 8px 40px rgb(0 0 0 / .25); }
+  .menu { position: fixed; right: calc(var(--inset-right) + 16px); top: 44%; z-index: 21; width: 246px; padding: 6px; border-radius: 12px; background: var(--surface); color: var(--ink); box-shadow: 0 8px 40px rgb(0 0 0 / .25); }
   button:not(.shade) { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 48px; border: 0; border-radius: 8px; padding: 8px 12px; color: inherit; background: none; font: inherit; font-size: 15px; text-align: left; }
   button:not(.shade):focus-visible { outline: 2px solid var(--accent); }
   button:disabled { color: var(--ink-3); }
-  button:has(small) { flex-direction: column; align-items: flex-start; justify-content: center; }
+  button:not(.shade):has(small) { flex-direction: column; align-items: flex-start; justify-content: center; }
   small { font-size: 12px; color: var(--ink-2); }
   button.danger, p { color: var(--del); }
   p { padding: 0 12px; font-size: 13px; }
   hr { border: 0; border-top: 1px solid var(--rule); margin: 4px; }
+  /* A phone on its side is too low for a menu that starts by its middle. */
+  @media (max-height: 500px) {
+    .menu { top: 50%; max-height: calc(100dvh - var(--inset-top) - 2 * var(--inset-bottom) - 16px); overflow-y: auto; translate: 0 -50%; }
+  }
 </style>

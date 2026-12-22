@@ -151,7 +151,9 @@ desktop by name, and what only a phone does, such as the system bars' insets.
 Its browser tests install a fake behind both, and run on their own with
 `npm run phone:test:e2e`, in Chromium, the engine of Android's WebView, at a
 phone's 412 by 915 on the page's own dev server, ten ports above the
-desktop's.
+desktop's. What holds on an iPhone alone is in the specs whose names end in
+`.webkit.spec.ts`, which run in WebKit at an iPhone's size with the app's own
+iPhone bridge on the page.
 
 The terminal component itself is not unit tested: it needs real layout to
 measure a character cell, and jsdom has none. It is covered in the browser,

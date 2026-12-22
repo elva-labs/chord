@@ -28,6 +28,7 @@
   }
 
   .ib {
+    position: relative;
     flex: none;
     width: 40px;
     height: 40px;
@@ -38,6 +39,13 @@
     border-radius: 50%;
     background: none;
     color: var(--ink);
+  }
+
+  /* It takes presses over 48 pixels each way. */
+  .ib::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
   }
 
   .ib :global(svg) {

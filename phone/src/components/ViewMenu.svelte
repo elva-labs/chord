@@ -85,6 +85,7 @@
     align-items: center;
     gap: 12px;
     width: 100%;
+    min-height: 44px;
     padding: 10px 12px;
     border: 0;
     border-radius: 7px;
