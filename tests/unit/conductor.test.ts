@@ -563,12 +563,19 @@ it("keeps finished starts in Earlier even when the project still claims their tr
 
 it("shares put-away local starts without requiring the starter to be open or sharing outside paths", () => {
   const entry = { project: A, worktree: null, agent: "claude-code", name: null, left: "done" } as const;
+  sessions.tokens.child = { token: "kid", project: A };
+  sessions.tokens.pruned = { token: "unrelated", project: "chord://other/work" };
+  sessions.history[A] = [{ id: "outside", title: "outside", agent: "claude-code", account: null, modified: 1, size: 100 }];
   conductor.started["old-token"] = [
+    { ...entry, id: "pruned" },
     { ...entry, id: "child" },
     { ...entry, id: "elsewhere", project: "chord://other/work" },
   ];
   conductor.started[outsideCaller(B)] = [{ ...entry, id: "outside" }];
   expect(desktopStarters()).toEqual({ child: "old-token", outside: "" });
+  delete sessions.tokens.child;
+  sessions.history[A] = [];
+  expect(desktopStarters()).toEqual({});
 });
 
 it("keeps a child's starter when the starter goes on from notes or resumes with a new token", async () => {
@@ -581,6 +588,7 @@ it("keeps a child's starter when the starter goes on from notes or resumes with 
   });
   const lead = live(A, "pty-lead", "lead");
   const token = lead.token;
+  sessions.tokens.child = { token: "kid", project: B };
   conductor.started[token] = [
     { id: "child", project: B, worktree: null, agent: "claude-code", name: null, left: "done" },
   ];

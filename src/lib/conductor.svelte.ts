@@ -5197,9 +5197,14 @@ onDirected((session) => startedFor(session.key) !== null);
 /** The local desktop's starts, including those put away. A folder
     identifies an outside caller only in this window. */
 export function desktopStarters(): Record<string, string> {
+  const history = new Set<string>();
+  for (const [project, rows] of Object.entries(sessions.history))
+    if (hostOf(project) === null)
+      for (const row of rows) history.add(row.id);
   const starts = new Map<string, string>();
-  for (const [id, { entry, owner }] of owners) {
-    if (hostOf(entry.project) === null)
+  for (const [id, owner] of historyOwners.get(null) ?? []) {
+    const kept = sessions.tokens[id];
+    if ((kept !== undefined && hostOf(kept.project) === null) || history.has(id))
       starts.set(id, byFolder(owner) || outsideFolder(owner) !== null ? "" : owner);
   }
   return Object.fromEntries(starts);
