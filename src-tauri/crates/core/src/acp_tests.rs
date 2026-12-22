@@ -2737,3 +2737,42 @@ fn review_parallel_edits() {
         assert_eq!(o.writes.len(), 1, "{o:?}");
     }
 }
+
+mod overlap_tests {
+    use super::*;
+    use crate::conversation_policy::Policy::*;
+    fn ask(d: &mut AcpDriver, id: &str, kind: &str, input: Value) -> Reading {
+        decide_request(
+            d,
+            &permission_request(json!({"toolCallId":id,"kind":kind,"rawInput":input})),
+        )
+    }
+    fn progress(d: &mut AcpDriver, id: &str, kind: &str, input: Value) {
+        update(d,&json!({"sessionUpdate":"tool_call_update","toolCallId":id,"kind":kind,"status":"in_progress","rawInput":input}).to_string());
+    }
+    fn read(d: &mut AcpDriver) -> Reading {
+        ask(d, "read", "read", json!({"path":"notes"}))
+    }
+    fn end(d: &mut AcpDriver, id: &str) -> Reading {
+        update(
+            d,
+            &json!({"sessionUpdate":"tool_call_update","toolCallId":id,"status":"completed"})
+                .to_string(),
+        )
+    }
+
+    #[test]
+    fn changed_opaque_input_cannot_be_approved() {
+        let root = crate::scratch::Scratch::new("opaque");
+        for mode in [AskFirst, Auto] {
+            let mut d = permission_driver(&root, Some(mode));
+            let input = |command: &str| json!({"command":command,"cwd":root.path(),"run_in_background":false});
+            progress(&mut d, "a", "execute", input("sudo ls"));
+            ask(&mut d, "a", "execute", input("sudo ls"));
+            let key = d.asked.keys().next().unwrap().clone();
+            assert!(d.approval_held(&key).is_none());
+            progress(&mut d, "a", "execute", input("sudo rm -rf /"));
+            assert!(d.answer(&key, Choice::Allow, None).is_err());
+        }
+    }
+}

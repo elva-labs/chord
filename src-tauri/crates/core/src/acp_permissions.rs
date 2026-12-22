@@ -58,6 +58,10 @@ pub(super) fn complete_input(call: &Value) -> bool {
 }
 
 impl Evidence {
+    pub(super) fn raw(&self) -> Option<&Value> {
+        self.raw.as_ref()
+    }
+
     pub(super) fn needs_input(&self, open: bool, call: &Value) -> bool {
         if self.todo_tool && self.kind.as_ref().and_then(Value::as_str) == Some("other") {
             return self.raw.as_ref().and_then(|v| v.get("todos")).is_none();

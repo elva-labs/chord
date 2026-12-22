@@ -642,6 +642,7 @@ impl Call {
 /// decision and compare dependencies. Each held request is recorded once.
 #[derive(Debug)]
 struct PendingPermission {
+    input_changed: bool,
     incomplete: Option<Value>,
     overlap: Option<Value>,
     refused: std::cell::Cell<bool>,
@@ -2391,7 +2392,13 @@ impl AcpDriver {
                 } = &mut asked.asking
                 {
                     if p.call.as_ref() == Some(&id) {
-                        p.evidence.observe(update)
+                        // An opaque request has no analysis fingerprint to compare.
+                        let mut current = p.evidence.clone();
+                        current.observe(update);
+                        p.input_changed |= current != p.evidence
+                            || given_input(update).is_some_and(|raw| {
+                                Some(raw) != call.raw_input.as_ref().or_else(|| p.evidence.raw())
+                            });
                     }
                 }
             }
@@ -2815,6 +2822,7 @@ impl AcpDriver {
                 return;
             }
             let mut p = Box::new(PendingPermission {
+                input_changed: false,
                 overlap: None,
                 incomplete: incomplete.then(|| params.clone()),
                 refused: Default::default(),
@@ -3787,6 +3795,9 @@ impl Driver for AcpDriver {
         else {
             return None;
         };
+        if p.input_changed {
+            return Some("Chord refused the request because the tool input changed while waiting for approval.".into());
+        }
         let (decision, current) = self.assess(p);
         if let permissions::Decision::Refuse(reason) = decision {
             return Some(reason);
