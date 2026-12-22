@@ -12,7 +12,7 @@ import { installFakeCore, PROJECT } from "./fake";
 test("the field keeps the keyboard through a rename the account refuses", async ({ page }) => {
   await installFakeCore(page, { open: [PROJECT] });
   await page.goto("/");
-  await expect(page.getByTestId("status-bar")).toBeVisible();
+  await page.waitForFunction(() => "__openSettings" in window);
   await page.evaluate(() => {
     const w = window as unknown as Record<string, (value?: unknown) => void>;
     w.__setAccountOverview({ signedIn: true, login: "ada", keys: "held", sync: { state: "running" } });
@@ -21,12 +21,13 @@ test("the field keeps the keyboard through a rename the account refuses", async 
     ]);
     w.__setRenameFails("the account service did not answer");
     w.__holdRename();
+    w.__openSettings();
   });
-  await page.keyboard.press("ControlOrMeta+,");
   await page.getByTestId("settings-tab-machines").click();
   const field = page.getByTestId("machine-name-field");
 
   await page.getByTestId("machine-rename").click();
+  await expect(field).toBeFocused();
   await page.keyboard.type("Home MacBook");
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("machine-name-line")).toHaveText("Renaming…");
