@@ -1,7 +1,7 @@
 <script lang="ts">
   import InfoTip from "$lib/components/InfoTip.svelte";
   import { setContext, tick, untrack } from "svelte";
-  import { AppFrames, appFrames } from "$lib/mcpApp";
+  import { windowFrames, appFrames } from "$lib/mcpApp";
   import type { Command, Conversation, Entry, Message } from "$lib/conversation.svelte";
   import { clock, commandEnd, drawnPart, lineCount, liveRun, notRead, nowDoing, replyMarkdown, speaker, startedIds, timeBreaks, tokens, toHear, turnFailure, exactTime, dayName } from "$lib/thread";
   import { ahead, agentAt, ownImages, reportsShown, spoken, wakeShown, withoutPluginLead } from "$lib/instructions";
@@ -774,7 +774,7 @@
 
   // Keep the same keyed DOM nodes for running apps. Outside the window
   // their height is already included in the padding.
-  const frames = setContext(appFrames, new AppFrames());
+  const frames = setContext(appFrames, windowFrames.thread());
   let parked = $derived.by(() => {
     const { from, to } = range();
     const keys = frames.rows();

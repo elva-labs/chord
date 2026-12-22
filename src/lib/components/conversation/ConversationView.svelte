@@ -1,6 +1,6 @@
 <script lang="ts">
   import { setContext } from "svelte";
-  import { appSession } from "$lib/mcpApp";
+  import { appSession, appVisible } from "$lib/mcpApp";
   import TrustScope from "../TrustScope.svelte";
   import { capsOf, harnessProfile } from "$lib/harness.svelte";
   import { dirFor } from "$lib/accounts.svelte";
@@ -120,6 +120,7 @@
 
   let link = $derived(linkFor(session.key));
   setContext(appSession, () => link.handle);
+  setContext(appVisible, () => active && !covered);
   let conversation = $derived(link.conversation);
   let profile = $derived(harnessProfile(session.agent));
   let caps = $derived(capsOf(session.agent));

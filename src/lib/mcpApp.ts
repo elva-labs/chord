@@ -5,19 +5,30 @@ export const appFrames = Symbol("MCP app frames");
 /** Rows with a live sandbox stay mounted. Releasing a slot never starts
     another app, even if the old row comes back into view. */
 export class AppFrames {
-  private running = new SvelteMap<() => void, string>();
+  private running = new Set<() => void>();
 
-  keep(row: string, close: () => void) {
-    if (this.running.size >= 3) this.running.keys().next().value?.();
-    this.running.set(close, row);
-    return () => this.running.delete(close);
-  }
-
-  rows() {
-    return new Set(this.running.values());
+  thread() {
+    const rows = new SvelteMap<() => void, string>();
+    return {
+      rows: () => new Set(rows.values()),
+      keep: (row: string, close: () => void, automatic = false) => {
+        if (this.running.size >= 3) {
+          if (automatic) return undefined;
+          this.running.values().next().value?.();
+        }
+        this.running.add(close);
+        rows.set(close, row);
+        return () => {
+          this.running.delete(close);
+          rows.delete(close);
+        };
+      },
+    };
   }
 }
 
+export const windowFrames = new AppFrames();
+export const appVisible = Symbol("MCP app visibility");
 export const appSession = Symbol("MCP app session");
 export interface View {
   html: string;

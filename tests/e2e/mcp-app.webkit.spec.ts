@@ -216,7 +216,7 @@ test("present_app keeps its state across the virtual window and stays closed aft
   await expect(button).toHaveText("One day");
 });
 
-test("loading apps reserve space and the fourth closes the oldest", async ({ page }) => {
+test("only Open can replace a running app when the window is full", async ({ page }) => {
   await installFakeCore(page, { open: [PROJECT], agents: ["codex"], integrable: ["codex"], settings: { integrated: ["codex"] } });
   await page.goto("/");
   await page.getByTestId("start-agent").click();
@@ -235,12 +235,45 @@ test("loading apps reserve space and the fourth closes the oldest", async ({ pag
     f.endTurn(id);
   })()`);
   const apps = page.getByTestId("mcp-app");
-  await expect(apps.first().getByTestId("app-open")).toBeVisible();
+  await expect(apps.last().getByTestId("app-open")).toBeVisible();
   await expect(page.getByTestId("app-close")).toHaveCount(3);
+  await apps.last().getByTestId("app-open").click();
+  await expect(apps.first().getByTestId("app-open")).toBeVisible();
   await expect.poll(async () => (await apps.last().boundingBox())?.height).toBeGreaterThanOrEqual(300);
   await page.evaluate("window.fail.forEach(reject=>reject(Error('expired')))");
   await expect(apps.last()).toContainText("App unavailable. Estimate 3");
   await expect(apps.first()).not.toContainText("unavailable");
   await expect(page.getByTestId("app-close")).toHaveCount(0);
   await expect(page.getByTestId("app-frame")).toHaveCount(0);
+});
+
+test("background presentations wait for their conversation and share the window limit", async ({ page }) => {
+  await installFakeCore(page, { open: [PROJECT], agents: ["codex"], integrable: ["codex"], settings: { integrated: ["codex"] } });
+  await page.goto("/");
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  const first = await page.getByTestId("session-row").evaluate(node => node.closest("[data-row]")!.getAttribute("data-row"));
+  await page.locator(`[data-row="project:${PROJECT}"]`).getByTestId("project-new-session").click();
+  await startNew(page);
+  await expect(page.getByTestId("conversation")).toHaveCount(2);
+  await page.evaluate(`(()=>{
+    const f=window.__integrated;
+    window.__CHORD_CORE__.integratedMcpApp=()=>new Promise(()=>{});
+    for(const id of ["int-1","int-2"]){
+      f.send(id,crypto.randomUUID(),"Compare estimates");
+      f.startTurn(id);
+      for(let i=0;i<2;i++){
+        const call=f.startTool(id,"mcp__chord__present_app",{},{kind:"mcp"});
+        f.finishTool(id,call,"Estimate "+i);
+        f.emit(id,{type:"mcpApp",call,token:id+i,server:"chord",tool:"present_app",autoOpen:true});
+      }
+      f.endTurn(id);
+    }
+  })()`);
+  const loading = page.getByTestId("app-close");
+  await expect(page.getByTestId("mcp-app")).toHaveCount(4);
+  await expect(loading).toHaveCount(2);
+  await page.locator(`[data-row="${first}"]`).getByTestId("session-row").click();
+  await expect(loading).toHaveCount(3);
+  await expect(page.getByTestId("app-open")).toBeVisible();
 });

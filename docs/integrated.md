@@ -345,8 +345,9 @@ Claude Code, Antigravity CLI and Codex share an inline host for
 [the MCP Apps protocol](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx).
 The window receives a handle to a view in the running session. The core
 marks only a confirmed call to Chord's `present_app` for automatic
-startup. Other views wait for Open. The window keeps the rows of up to
-three running views mounted even when the thread scrolls past them.
+startup. The conversation must be on screen and the window must have
+room for another view. Other views wait for Open. The window keeps up
+to three running views mounted even when the thread scrolls past them.
 [The conversation reference](reference/sessions.md#mcp-apps) covers
 closing a view and what happens when the view is unavailable.
 

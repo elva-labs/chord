@@ -56,14 +56,18 @@ it("bounds server labels and exposes control codes without changing routing name
 });
 
 it("keeps at most three views, counting views even when they share a row", () => {
-  const frames = new AppFrames();
+  const pool = new AppFrames();
+  const frames = pool.thread();
+  const other = pool.thread();
   const first = vi.fn(() => release());
   const release = frames.keep("one", first);
   const second = frames.keep("two", vi.fn());
   frames.keep("two", vi.fn());
   expect(first).not.toHaveBeenCalled();
-  frames.keep("three", vi.fn());
+  expect(other.keep("one", vi.fn(), true)).toBeUndefined();
+  expect(first).not.toHaveBeenCalled();
+  other.keep("one", vi.fn());
   expect(first).toHaveBeenCalledOnce();
   second();
-  expect(frames.rows()).toEqual(new Set(["two", "three"]));
+  expect(frames.rows()).toEqual(new Set(["two"]));
 });

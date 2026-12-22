@@ -1063,9 +1063,11 @@ could use a project's own server wait for Open. Other views show the tool and
 server names and wait for you to choose Open. Open only views you trust.
 The tool step keeps the original text.
 
-Up to three views can run in a conversation. Scrolling past one keeps its
-state. Close stops it and leaves an Open button. Starting a fourth closes
-the oldest. Tall views scroll inside the conversation.
+A view starts automatically only once its conversation is on screen.
+Up to three views can run in a window. A fourth waits for Open, which
+closes the oldest running view. Scrolling past a view keeps its state.
+Close stops it and leaves an Open button. Tall views scroll inside the
+conversation.
 
 When a view fails, expires or takes more than 15 seconds to start, its
 line shows that it is unavailable and gives the start of the text result.

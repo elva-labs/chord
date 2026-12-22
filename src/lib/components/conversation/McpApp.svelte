@@ -5,11 +5,13 @@
   import AskChoices from "$lib/components/AskChoices.svelte";
   import { core } from "$lib/core";
   import type { AppView } from "$lib/conversation.svelte";
-  import { appFrames, AppFrames, appDocument, appServerName, appSession, bridge, type Pending, type View } from "$lib/mcpApp";
+  import { appFrames, appVisible, type AppFrames, appDocument, appServerName, appSession, bridge, type Pending, type View } from "$lib/mcpApp";
   import { serveFrame } from "$lib/pageFrame";
 
   let { app, row, result }: { app: AppView; row: string; result: string } = $props();
-  const frames = getContext<AppFrames>(appFrames);
+  const frames = getContext<ReturnType<AppFrames["thread"]>>(appFrames);
+  const visible = getContext<(() => boolean) | undefined>(appVisible);
+  let foreground = $state(!document.hidden);
   let unpin: (() => void) | undefined;
   const questionId = $props.id();
   const fullName = $derived(appServerName(app.server, Infinity));
@@ -78,15 +80,16 @@
       untrack(() => close());
       app.token = null;
       owner = "";
-    } else if (available && app.takeAutomaticStart()) {
-      untrack(() => void open());
+    } else if (available && visible?.() && foreground && app.takeAutomaticStart()) {
+      untrack(() => void open(true));
     }
   });
 
-  async function open() {
+  async function open(automatic = false) {
     const id = session?.();
     if (!id || !app.token || status !== "closed") return;
-    unpin = frames.keep(row, close);
+    unpin = frames.keep(row, close, automatic);
+    if (!unpin) return;
     app.failed = false;
     owner = id;
     refusal = "";
@@ -118,6 +121,7 @@
 </script>
 
 <svelte:window onmessage={receive} />
+<svelte:document onvisibilitychange={() => foreground = !document.hidden} />
 <section data-testid="mcp-app" data-app-owner={questionId}>
   {#if !available}
     <span class="expired">This app is no longer running.</span>
@@ -129,7 +133,7 @@
         <span class="fallback" role="status">App unavailable.{#if result}{" "}<Plain text={result.slice(0, 256)} />{/if}</span>
       {/if}
       {#if status === "closed"}
-        <button onclick={open} data-thread-item data-testid="app-open">Open</button>
+        <button onclick={() => open()} data-thread-item data-testid="app-open">Open</button>
       {:else}
         {#if status === "loading"}<span>Loading…</span>{/if}
         <button onclick={dismiss} data-thread-item aria-label="Close app" data-testid="app-close">Close</button>
