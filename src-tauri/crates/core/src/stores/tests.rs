@@ -76,6 +76,13 @@ const WRITTEN: &[(&str, i64, &str, &str, &str)] = &[
     ),
     (
         "runs",
+        6,
+        "starting checkouts",
+        "3f6a3b8318cb0b2e",
+        "14cad4dc95b6f8ba",
+    ),
+    (
+        "runs",
         5,
         "review attempts",
         "3b549ca24f3dde3c",
