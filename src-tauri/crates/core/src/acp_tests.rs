@@ -2915,4 +2915,34 @@ mod overlap_tests {
             end(&mut d, cmd);
         }
     }
+
+    #[test]
+    fn cancelled_turn_retires_writers() {
+        let root = crate::scratch::Scratch::new("cancel");
+        let mut d = permission_driver(&root, Some(Auto));
+        for _ in 0..2 {
+            progress(&mut d, "a", "edit", json!({"filePath":"notes"}));
+        }
+        d.interrupt();
+        d.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"cancelled"},"id":3}"#);
+        d.message("next", "next", &[]).unwrap();
+        assert_eq!(read(&mut d).writes.len(), 1);
+    }
+
+    #[test]
+    fn normal_turn_end_keeps_an_approved_writer_until_its_late_status() {
+        let root = crate::scratch::Scratch::new("late-writer");
+        let mut d = permission_driver(&root, Some(Auto));
+        progress(&mut d, "a", "edit", json!({"filePath":"notes"}));
+        assert_eq!(
+            ask(&mut d, "a", "edit", json!({"filePath":"notes"}))
+                .writes
+                .len(),
+            1
+        );
+        d.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":3}"#);
+        d.message("next", "next", &[]).unwrap();
+        assert!(read(&mut d).again.is_some());
+        assert_eq!(end(&mut d, "a").writes.len(), 1);
+    }
 }

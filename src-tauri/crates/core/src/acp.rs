@@ -623,6 +623,18 @@ impl Call {
         error
     }
 
+    fn observe_progress(&mut self, update: &Value) {
+        // A step can announce all its calls in progress before asking for any.
+        if update["status"] == "in_progress" {
+            self.progress = self.progress.saturating_add(1);
+        }
+        if !update["rawOutput"].is_null()
+            || update["content"].as_array().is_some_and(|c| !c.is_empty())
+        {
+            self.progress = 2;
+        }
+    }
+
     /// Takes what an update says of the call's output, and whether the call
     /// failed, where the update ends it.
     fn took(&mut self, update: &Value) -> Option<bool> {
@@ -2017,7 +2029,24 @@ impl AcpDriver {
                 out.events.push(started(&registry, id, call, names));
             }
         }
-        self.left.extend(self.calls.drain());
+        // An interrupt alone does not establish that the agent stopped its tools.
+        // A cancellation acknowledgement covers only calls from this turn.
+        if self.policy.is_some() && matches!(outcome, Outcome::Interrupted) {
+            for (id, call) in self.calls.drain() {
+                out.events.push(finished(&id, &call, true));
+            }
+        } else {
+            for (id, mut call) in self.calls.drain() {
+                if self.requested.contains(&id) {
+                    // Only approved writers can outlive their permission request.
+                    call.read_only_tool = !self.writers.contains_key(&Some(id.clone()));
+                    if !call.read_only_tool {
+                        call.progress = 2;
+                    }
+                }
+                self.left.insert(id, call);
+            }
+        }
         self.cancel_by = None;
         self.requested.clear();
         self.writers.clear();
@@ -2369,6 +2398,7 @@ impl AcpDriver {
         let Some(call) = self.left.get_mut(id) else {
             return false;
         };
+        call.observe_progress(update);
         if let Some(error) = call.took(update) {
             let call = self.left.remove(id).expect("the call");
             out.events.push(finished(id, &call, error));
@@ -2399,15 +2429,7 @@ impl AcpDriver {
             let evidence = call.evidence.get_or_insert_with(Default::default);
             evidence.observe(update);
             call.read_only_tool = evidence.read_only_tool(&self.project);
-            // A step can announce all its calls in progress before asking for any.
-            if update["status"] == "in_progress" {
-                call.progress = call.progress.saturating_add(1);
-            }
-            if !update["rawOutput"].is_null()
-                || update["content"].as_array().is_some_and(|c| !c.is_empty())
-            {
-                call.progress = 2;
-            }
+            call.observe_progress(update);
             for asked in self.asked.values_mut() {
                 if let Asking::Permission {
                     pending: Some(p), ..
