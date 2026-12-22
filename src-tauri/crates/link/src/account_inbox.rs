@@ -49,8 +49,7 @@ pub enum Alert {
 }
 
 impl Delivery {
-    /// A tap can open the starter, but only the event's own session
-    /// can show the request or finished turn.
+    /// Only the event's own session can show the request or finished turn.
     pub fn suppress_visible(&mut self, visible: impl FnOnce(&str, &str, &Alert) -> bool) {
         if let Some((host, token, alert)) = &self.alert {
             if visible(&host.to_string(), token, alert) {
@@ -378,8 +377,14 @@ impl Cache {
                         "kind": b.kind, "title": b.title, "text": b.text.filter(|_|choices.text!=Some(false)),
                         "harness": harness, "name": name, "project": project, "remaining": expires-now
                     }));
+                    // The desktop can also show the request in its starter's
+                    // dock. The phone answers it in the asking session.
+                    let token = match b.kind {
+                        NotificationKind::Permission | NotificationKind::Question => b.session,
+                        _ => b.conversation.unwrap_or(b.session),
+                    };
                     out.destination = Some(serde_json::json!({
-                        "machine": host, "token": b.conversation.unwrap_or(b.session),
+                        "machine": host, "token": token,
                         "request": b.request, "title": b.title, "name": name, "project": project
                     }));
                 }
