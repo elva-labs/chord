@@ -436,7 +436,9 @@ history. A read under an account runs with the account's folder in
 Chord shows the pages it received. A failed start, failed request,
 timeout or page limit leaves the reading incomplete for that project.
 Only a complete listing from the same harness and login folder on the
-same machine can confirm that a conversation is gone. A final page
+same machine can confirm that a conversation is gone. Chord keeps the
+permission record when it cannot identify that login or when saved
+records disagree about the harness. A final page
 with no sessions confirms an empty list for that login alone. An older
 remote host can supply rows without confirming completeness.
 

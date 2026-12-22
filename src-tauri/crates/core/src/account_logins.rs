@@ -83,14 +83,13 @@ impl Core {
             .map(|kept| kept.token.as_str());
         let token_key = token.or(kept_token).map(|token| format!("token:{token}"));
         let logins = data.data.extra.get("sessionLogins");
+        // A chat can switch harnesses before its first message while
+        // retaining its token. Only this harness's login can follow it.
         let kept = id_key
-            .as_ref()
-            .and_then(|key| logins.and_then(|v| v.get(key)))
-            .or_else(|| {
-                token_key
-                    .as_ref()
-                    .and_then(|key| logins.and_then(|v| v.get(key)))
-            });
+            .iter()
+            .chain(token_key.iter())
+            .filter_map(|key| logins?.get(key))
+            .find(|value| value["harness"] == harness);
         let login: Login = match kept {
             Some(value) => serde_json::from_value(value.clone())
                 .map_err(|e| format!("The saved login cannot be read: {e}"))?,
@@ -253,7 +252,8 @@ pub(crate) fn capture_at(
                                 .get("sessionLogins")
                                 .and_then(|logins| logins.get(token))
                         })
-                        .and_then(|value| serde_json::from_value::<Login>(value.clone()).ok());
+                        .and_then(|value| serde_json::from_value::<Login>(value.clone()).ok())
+                        .filter(|saved| saved.harness == login.harness);
                     proposed
                         .entry(key)
                         .or_insert_with(|| kept.unwrap_or_else(|| login.clone()));
@@ -302,6 +302,26 @@ mod tests {
     use super::*;
     use crate::{events::testing::Recorder, scratch::Scratch, session_store::SessionStore};
     use std::sync::Arc;
+
+    #[test]
+    fn switching_a_chat_before_its_first_message_rebinds_the_token_login() {
+        let home = Scratch::new("login-switch");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.to_path_buf());
+        let start = |agent, id, directory| {
+            core.session_login(agent, id, Some("chat"), directory, None, false)
+                .unwrap()
+        };
+        let first = start("claude-code", None, Some("~/first"));
+        let second = start("codex", None, Some("~/second"));
+        assert_eq!(second.harness, "codex");
+        assert_ne!(second.folder, first.folder);
+        assert_eq!(second.directory.as_deref(), Some("~/second"));
+        assert_eq!(start("codex", Some("x"), None), second);
+        let data = core.session_store().unwrap().get().unwrap().data;
+        for key in ["token:chat", "codex:x"] {
+            assert_eq!(data.extra["sessionLogins"][key], serde_json::json!(second));
+        }
+    }
 
     #[test]
     fn resume_uses_the_captured_folder_after_an_account_changes_or_leaves() {

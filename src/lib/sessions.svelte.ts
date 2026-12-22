@@ -71,7 +71,7 @@ import { isReady } from "$lib/harness.svelte";
 import { claim, resetExits } from "$lib/exits";
 import { canIntegrate, kindFor, type SessionKind } from "$lib/sessionKind.svelte";
 import { hearsTurns } from "$lib/hook.svelte";
-import { keepRun, ranOn, pruneModels, choseDefault } from "$lib/sessionModels";
+import { keepRun, ranOn, pruneModels, recordedHarness, choseDefault } from "$lib/sessionModels";
 import { holdMode, modeOf, terminalEnded } from "$lib/sessionModes";
 import { chosenFor, modelOffered, modelToStart, narrowTo } from "$lib/lastChosen.svelte";
 import { carriedOver } from "$lib/modeFit";
@@ -732,7 +732,7 @@ export async function loadHistories(projects: string[]) {
   await Promise.all(
     [...groupByHost(projects).values()].map(async (group) => {
       const owner = await readLoginStore(group[0]);
-      await Promise.all(HARNESSES.map(agent => resolveChoices(group[0], agent)));
+      await Promise.all(HARNESSES.map(agent => resolveChoices(group[0], agent, true)));
       // Each batch belongs to one host. Account aliases on that host
       // share a source only when they resolve to the same folder.
       const sourceKey = (agent: string, folder: string) => JSON.stringify([agent, folder]);
@@ -780,7 +780,7 @@ export async function loadHistories(projects: string[]) {
           const unread = [...statuses.values()].includes("unread");
           if (!unread) pruneDormant(project);
           pruneKept(project, (id) => {
-            const login = owner(id, sessions.tokens[id]?.token);
+            const login = owner(id, sessions.tokens[id]?.token, recordedHarness(id, project));
             if (login === null) return "keep";
             if (!login) return unread ? "keep" : "plain";
             const status = statuses.get(sourceKey(login.harness, login.folder));
@@ -797,7 +797,7 @@ export async function loadHistories(projects: string[]) {
           const key = login ? sourceKey(agent, login.folder) : `unresolved:${index}`;
           try {
             // A retained directory may now point at another login.
-            if (retained) await resolveDirectory(group[0], agent, dir ?? "");
+            if (retained) await resolveDirectory(group[0], agent, dir ?? "", true);
             const resolved = !retained || loginForDirectory(group[0], agent, dir ?? "")?.folder === retained.folder;
             const answer = await core().transcriptsMany(group, agent, dir);
             lists[index] = group.map((_, at) => {
@@ -1263,7 +1263,6 @@ function pruneKept(project: string, reading: (id: string) => "keep" | "plain" | 
   ]);
   const expired = (id: string, owner?: string) =>
     !protectedIds.has(id) && gone(id, owner ?? sessions.tokens[id]?.project ?? sessions.workflows[id]?.project ?? null);
-  pruneModels(expired);
   for (const [id, mark] of waitingBack) {
     if (expired(id, mark.project)) {
       waitingBack.delete(id);
@@ -1276,6 +1275,9 @@ function pruneKept(project: string, reading: (id: string) => "keep" | "plain" | 
   const tokens = Object.entries(sessions.tokens)
     .filter(([id, kept]) => gone(id, kept.project))
     .map(([id]) => id);
+  // Check ownership before pruning the run that identifies a bare token.
+  const confirmed = new Set(tokens.filter(id => !protectedIds.has(id) && reading(id) === "complete"));
+  pruneModels(expired);
   if (workflows.length === 0 && tokens.length === 0) return;
   // What else is kept for them is kept under their tokens, and for a
   // session from before there were tokens under its id as well. A token a
@@ -1283,7 +1285,6 @@ function pruneKept(project: string, reading: (id: string) => "keep" | "plain" | 
   // on from its notes keeps its token under the fresh conversation's id,
   // and its old conversation's going is not its own.
   const ids = [...new Set([...workflows, ...tokens])];
-  const confirmed = new Set(tokens.filter(id => !protectedIds.has(id) && reading(id) === "complete"));
   const going = new Set(tokens);
   const held = new Set([
     ...sessions.all.flatMap((session) => [session.token, ...(session.id === null ? [] : [session.id])]),

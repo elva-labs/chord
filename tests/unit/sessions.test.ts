@@ -290,6 +290,7 @@ beforeEach(() => {
   agentHolds = {};
   agentAnswers = {};
   listings = undefined;
+  unreadable = null;
   sessionLogins = {};
   historyAnswer = [];
   historyByDir = {};
@@ -3751,6 +3752,7 @@ describe("following a workflow", () => {
     const keep = (id: string, harness: string, directory: string | null = null, project = P) => {
       sessions.tokens[id] = { token: `token-${id}`, project };
       sessionLogins[`token:token-${id}`] = login(harness, directory);
+      keepRun(id, harness, "model", null, project);
     };
     beforeEach(() => {
       describeHarnesses([madeUp("kestrel", {}, { requiresCompleteHistory: true })]);
@@ -3759,6 +3761,44 @@ describe("following a workflow", () => {
     afterEach(() => {
       forgetHarnesses();
       describeHarnesses(fakeIntegrated().harnesses());
+    });
+
+    it.each(["another-added", "codex"])("keeps conflicting ownership when the chat switched to %s", async (agent) => {
+      if (agent === "codex") unreadable = agent;
+      else describeHarnesses([madeUp(agent, {}, { requiresCompleteHistory: true })]);
+      listings = [{ complete: [] }];
+      const ids = ["wrong-key", "wrong-token", "unconfirmed"];
+      for (const id of ids) {
+        sessions.tokens[id] = { token: id, project: P };
+        sessions.workflows[id] = { workflow: defaultWorkflow(), told: null, project: P };
+        sessionLogins[`token:${id}`] = login("kestrel");
+      }
+      sessionLogins[`${agent}:wrong-key`] = login("kestrel");
+      keepRun("wrong-token", agent, "model", null, P);
+      const changes = vi.spyOn(await import("$lib/sessionStore"), "sendSessionStoreChange");
+      await loadHistory(P);
+      const calls = changes.mock.calls;
+      changes.mockRestore();
+      expect(calls.filter(([, c]) => c.op === "removeTokens")).toEqual([]);
+      expect(Object.keys(sessions.tokens)).toEqual(ids);
+      expect(Object.keys(sessions.workflows)).toEqual(ids);
+      expect(ranOn("wrong-token", agent)?.model).toBe("model");
+    });
+
+    it("treats a mismatched id key as uncertain even beside a matching run and token", async () => {
+      keep("conflict", "kestrel");
+      sessionLogins["codex:conflict"] = login("kestrel");
+      listings = [{ complete: [] }];
+      await loadHistory(P);
+      expect(sessions.tokens.conflict).toBeDefined();
+    });
+
+    it("accepts a matching qualified login without a saved model", async () => {
+      sessions.tokens.named = { token: "named", project: P };
+      sessionLogins["kestrel:named"] = login("kestrel");
+      listings = [{ complete: [] }];
+      await loadHistory(P);
+      expect(sessions.tokens.named).toBeUndefined();
     });
 
     it("keeps a plain empty harness beside a conversation from another harness", async () => {

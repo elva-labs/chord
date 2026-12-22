@@ -55,6 +55,11 @@ export function restoreModels(records: unknown, preferWindow = false) {
   write();
 }
 
+export function recordedHarness(id: string, project: string): HarnessId | undefined {
+  const run = read().get(id);
+  return run?.project === project ? run.agent : undefined;
+}
+
 export function choseDefault(id: string, agent: HarnessId) {
   const run = read().get(id);
   return run?.agent === agent && run.choseDefault === true;

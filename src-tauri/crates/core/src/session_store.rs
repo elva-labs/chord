@@ -1357,7 +1357,7 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Keeps the first login for each key in one write and one announcement.
+    /// Keeps the first login for each key while its harness stays the same.
     pub fn keep_logins(
         &self,
         proposed: &[(String, crate::account_logins::Login)],
@@ -1393,6 +1393,9 @@ impl SessionStore {
                 }
                 None => login.clone(),
             };
+            if kept.harness != login.harness {
+                kept = login.clone();
+            }
             if !kept.existed && Path::new(&kept.folder).is_dir() {
                 kept.existed = true;
             }
