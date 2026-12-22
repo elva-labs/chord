@@ -1231,6 +1231,23 @@ impl Scan<'_> {
         if lfs {
             self.path(&child, Read, repo.commondir().join("lfs/objects"));
         }
+        // Git can substitute objects that libgit2's history walk never sees.
+        if matches!(op, "show" | "diff" | "log" | "blame" | "stash") {
+            let replacements = repo.commondir().join("refs/replace");
+            self.depend(&replacements);
+            self.depend(&repo.commondir().join("packed-refs"));
+            let loose = match fs::read_dir(replacements) {
+                Ok(mut entries) => entries.next().is_some(),
+                Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+            };
+            if loose
+                || repo
+                    .references_glob("refs/replace/*")
+                    .map_or(true, |mut refs| refs.next().is_some())
+            {
+                self.effect(Secret);
+            }
+        }
         // A blob selected by object ID is printed even with --stat.
         if op == "show"
             && summary

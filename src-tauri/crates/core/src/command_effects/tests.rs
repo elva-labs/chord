@@ -4247,3 +4247,38 @@ fn push_requires_a_direct_branch() {
         &["git push", "git push origin HEAD"],
     );
 }
+
+#[test]
+fn replacement_refs_make_history_uncertain() {
+    let (_d, mut h) = fixture();
+    let repo = git2::Repository::init(&h.cwd).unwrap();
+    main_branch(&repo);
+    let id = repo.head().unwrap().peel_to_commit().unwrap().id();
+    let sig = git2::Signature::now("Fixture", "test@example.org").unwrap();
+    let tree = repo.find_commit(id).unwrap().tree().unwrap();
+    let other = repo
+        .commit(None, &sig, &sig, "replacement", &tree, &[])
+        .unwrap();
+    repo.reference(&format!("refs/replace/{id}"), other, false, "fixture")
+        .unwrap();
+    for platform in [Platform::Bsd, Platform::Gnu] {
+        h.platform = platform;
+        cases(
+            &h,
+            Mode::AllowInProject,
+            Ask,
+            &["git show HEAD", "git diff", "git log -p", "git blame file"],
+        );
+        cases(&h, Mode::Plan, Allow, &["git status"]);
+    }
+    repo.find_reference(&format!("refs/replace/{id}"))
+        .unwrap()
+        .delete()
+        .unwrap();
+    fs::write(
+        repo.commondir().join("packed-refs"),
+        format!("{other} refs/replace/{id}\n"),
+    )
+    .unwrap();
+    cases(&h, Mode::AllowInProject, Ask, &["git show HEAD"]);
+}
