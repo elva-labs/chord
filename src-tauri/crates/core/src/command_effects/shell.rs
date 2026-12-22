@@ -139,7 +139,7 @@ impl Scan<'_> {
                     _ => value == "/dev/null",
                 };
             if !sink {
-                self.path(s, k, value);
+                self.data_path(s, k, &value);
                 self.prior = self.report.changes.len();
             }
         } else if pattern {

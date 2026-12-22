@@ -298,6 +298,7 @@ impl Scan<'_> {
 
     fn git_input(&mut self, s: &State, repo: &Repository, root: &Path, name: &str) -> bool {
         let path = root.join(name);
+        self.depend(&path);
         let present = match fs::symlink_metadata(&path) {
             Ok(_) => true,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
@@ -957,6 +958,7 @@ impl Scan<'_> {
         let metadata_start = self.report.effects.len();
         self.git_metadata = true;
         self.path(&child, Read, root);
+        let index_start = self.report.changes.len();
         self.path(
             &child,
             // Status may refresh cached stat data without changing staged content.
@@ -967,6 +969,11 @@ impl Scan<'_> {
             },
             repo.path().join("index"),
         );
+        if add {
+            self.report
+                .ordinary
+                .extend(index_start..self.report.changes.len());
+        }
         if lfs {
             self.path(&child, Read, repo.commondir().join("lfs/objects"));
         }

@@ -2596,7 +2596,7 @@ fn add_can_create_a_gitlink_before_the_next_command() {
     let (_dir, h) = fixture();
     git2::Repository::init(&h.cwd).unwrap();
     fs::write(h.cwd.join("file"), "x").unwrap();
-    check(&h, Posix, "git add -A && git commit -m x", Ask);
+    check(&h, Posix, "git add -A && git commit -m x", Allow);
     let embedded = git2::Repository::init(h.cwd.join("pkg/sub")).unwrap();
     let sig = git2::Signature::now("Fixture", "test@example.org").unwrap();
     let tree = embedded
@@ -3474,4 +3474,34 @@ fn pipeline_conflicts_are_symmetric() {
         assert!(read.depends_on(&a(other)) && a(other).depends_on(&read));
     }
     assert!(!read.depends_on(&a("touch elsewhere")));
+}
+
+#[test]
+fn ordinary_data_does_not_replace_command_inputs() {
+    let (_d, h) = fixture();
+    git2::Repository::init(&h.cwd).unwrap();
+    for name in ["file", "n.txt"] {
+        fs::write(h.cwd.join(name), "x").unwrap();
+    }
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Allow,
+        &[
+            "git add file && git commit -m x",
+            "mkdir foo && touch foo/a",
+            "rm n.txt && git status",
+            "echo x > n.txt && cat n.txt",
+        ],
+    );
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Ask,
+        &[
+            "echo x > Makefile && make",
+            "echo x > package.json && npm test",
+            "echo x > n.txt | cat n.txt",
+        ],
+    );
 }

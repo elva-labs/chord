@@ -389,7 +389,11 @@ impl Scan<'_> {
                         self.list_tree(s, p, list_hidden);
                         continue;
                     }
-                    let target = self.path(s, k, p);
+                    let target = if matches!(name, "mkdir" | "touch" | "rm") {
+                        self.data_path(s, k, p)
+                    } else {
+                        self.path(s, k, p)
+                    };
                     if k == Delete && (target.is_dir() || p.contains('*')) {
                         self.effect(Bulk)
                     }

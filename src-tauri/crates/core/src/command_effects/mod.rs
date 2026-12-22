@@ -97,6 +97,8 @@ pub struct Analysis {
     pub dependencies: Vec<PathBuf>,
     /// Paths whose contents or directory entries may change.
     pub changes: Vec<PathBuf>,
+    // Simple data changes do not replace links or executable identities.
+    ordinary: std::collections::BTreeSet<usize>,
     pub effects: Vec<Effect>,
     pub unresolved: Vec<String>,
     pub ambiguous: Vec<String>,
@@ -341,9 +343,13 @@ pub fn analyze(host: &Host, input: Input<'_>) -> Analysis {
 }
 impl Scan<'_> {
     fn depend(&mut self, path: &Path) {
+        self.input_path(path, false)
+    }
+    fn input_path(&mut self, path: &Path, data: bool) {
         if self.report.changes[..self.prior]
             .iter()
-            .any(|p| overlaps(p, path))
+            .enumerate()
+            .any(|(i, p)| overlaps(p, path) && !(data && self.report.ordinary.contains(&i)))
         {
             self.opaque("earlier command may change path resolution");
         }
@@ -460,6 +466,19 @@ impl Scan<'_> {
             .any(|config| under(path, config) || recursive && under(config, path))
     }
 
+    fn data_path(&mut self, s: &State, k: Kind, name: &str) -> PathBuf {
+        let start = self.report.changes.len();
+        let target = self.path(s, k, name);
+        if target == s.cwd.join(name)
+            && !target.iter().any(|c| c.to_string_lossy().starts_with('.'))
+            && (k != Delete || target.is_file())
+        {
+            self.report
+                .ordinary
+                .extend(start..self.report.changes.len());
+        }
+        target
+    }
     fn path(&mut self, s: &State, k: Kind, name: impl AsRef<Path>) -> PathBuf {
         let name = name.as_ref();
         let raw = name.to_string_lossy();
@@ -513,7 +532,10 @@ impl Scan<'_> {
             }
         }
         for path in [&full, &p] {
-            self.depend(path);
+            self.input_path(
+                path,
+                !link && (self.git_metadata || matches!(k, Read | List | Write | Delete)),
+            );
             if matches!(k, Write | Delete | MoveFrom | MoveTo) {
                 self.report.changes.push(path.clone());
             }
