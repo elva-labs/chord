@@ -106,6 +106,10 @@ impl ShortLived {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
+        #[cfg(all(test, unix))]
+        if !errors {
+            testing::observe(&mut command);
+        }
         let mut child = command.spawn().map_err(|e| e.to_string())?;
         let (stdin, stdout) = match (child.stdin.take(), child.stdout.take()) {
             (Some(stdin), Some(stdout)) => (stdin, stdout),
@@ -410,5 +414,44 @@ mod tests {
         assert_eq!(input.position(), 128 * 1024);
         assert!(matches!(recv.try_recv(), Ok(Line::Long(None))));
         assert!(recv.try_recv().is_err());
+    }
+}
+
+#[cfg(all(test, unix))]
+pub(crate) mod testing {
+    use super::*;
+    use std::cell::RefCell;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+
+    thread_local! {
+        static READERS: RefCell<Option<Vec<UnixStream>>> = const { RefCell::new(None) };
+    }
+
+    /// The stand-ins and their descendants inherit stderr from spawn until exit.
+    pub(super) fn observe(command: &mut Command) {
+        READERS.with_borrow_mut(|readers| {
+            if let Some(readers) = readers {
+                let (reader, writer) = UnixStream::pair().unwrap();
+                command.stderr(OwnedFd::from(writer));
+                readers.push(reader);
+            }
+        });
+    }
+
+    /// Wait for every stand-in started by this read to close its last copy.
+    pub(crate) fn check_cleanup<T>(read: impl FnOnce() -> T) -> T {
+        READERS.set(Some(Vec::new()));
+        let result = read();
+        let readers = READERS.take().unwrap();
+        assert!(!readers.is_empty(), "the read started no process");
+        for mut reader in readers {
+            reader
+                .set_read_timeout(Some(Duration::from_secs(30)))
+                .unwrap();
+            std::io::copy(&mut reader, &mut std::io::sink())
+                .expect("a stand-in or its child outlived the read");
+        }
+        result
     }
 }

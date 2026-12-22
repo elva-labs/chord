@@ -3433,20 +3433,22 @@ mod tests {
     fn a_codex_that_does_not_answer_in_time_is_asked_again() {
         let dir = Scratch::new("adapter-codex-slow-version");
         let bin = dir.join("codex");
-        let asked = dir.join("asked");
-        let script = format!(
-            "#!/bin/sh\necho again >> '{}'\nexec /bin/sleep 60\n",
-            asked.display()
-        );
+        let script = r#"#!/bin/sh
+if [ -f answer ]; then
+    echo 'codex-cli 0.169.0'
+else
+    exec /bin/sleep 300
+fi
+"#;
         crate::executable::write(&bin, script.as_bytes()).unwrap();
         let vars = vars_with_path(&dir);
-        // Long enough for a loaded machine to start the shell and reach its
-        // first line, and shorter than the sleep, which must outlast it.
-        let within = std::time::Duration::from_secs(6);
-        let first = codex_version_within(&bin, &dir, &vars, within);
-        let second = codex_version_within(&bin, &dir, &vars, within);
-        assert_eq!((first, second), (None, None));
-        assert_eq!(std::fs::read_to_string(&asked).unwrap(), "again\nagain\n");
+        let first = codex_version_within(&bin, &dir, &vars, std::time::Duration::from_millis(100));
+        assert_eq!(first, None);
+
+        // The same binary can answer the next probe without changing its cache key.
+        std::fs::write(dir.join("answer"), "").unwrap();
+        let second = codex_version_within(&bin, &dir, &vars, std::time::Duration::from_secs(60));
+        assert_eq!(second, Some((0, 169, 0)));
     }
 
     #[test]

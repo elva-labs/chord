@@ -8,7 +8,7 @@
 //! request last expected, `has` ends with code 1 unless the line last
 //! expected holds the given text, `lacks` where it does, `sleep`, `exit`
 //! and `die` do what they say, `drain` reads until stdin closes, `err` writes a line to stderr, `bg`
-//! runs a command in the background, writing its pid beside it, `shell`
+//! runs a command in the background, `shell`
 //! runs one in the background in a process group of its own, as Codex runs
 //! a command of the user's, and `await` waits until a file of that name is
 //! beside the scenario. It
@@ -54,7 +54,7 @@ while IFS= read -r step || [ -n "$step" ]; do
     "exit "*) exit "${step#exit }" ;;
     "die") kill -9 $$ ;;
     "err "*) printf '%s\n' "${step#err }" >&2 ;;
-    "bg "*) sh -c "${step#bg }" & printf '%s\n' "$!" > "$dir/bg" ;;
+    "bg "*) sh -c "${step#bg }" & ;;
     # Job control would give the job a group only where the shell allows it
     # without a terminal, which dash does not; perl makes the group, then
     # becomes the command's shell under the same pid.
@@ -3677,14 +3677,16 @@ fn a_history_is_read_through_an_app_server_of_its_own_under_the_account_s_home()
         // A request of Codex's own, which the read turns down.
         r#"say {"id":90,"method":"item/tool/call","params":{"tool":"lookup","arguments":{}}}"#.into(),
         r#"expect "method":"thread/turns/list""#.into(),
+        // The background job starts before the reply can trigger cleanup.
+        "bg : > started; exec sleep 300".into(),
+        "await started".into(),
         r#"reply {"id":@ID@,"result":{"data":[{"id":"turn-1","status":"completed","startedAt":1000,"completedAt":1001,"durationMs":900,"error":null,"itemsView":"full","items":[{"type":"userMessage","id":"u1","clientId":"m-1","content":[{"type":"text","text":"Hello","text_elements":[]}],"startedAtMs":1000000},{"type":"agentMessage","id":"msg-1","text":"Hi.","startedAtMs":1000400,"completedAtMs":1000500}]}],"nextCursor":null}}"#.into(),
-        // Something Codex starts that would outlive it, as its plugin sync
-        // does when plugins are on.
-        "bg sleep 37".into(),
         "drain".into(),
     ]
     .join("\n");
-    let (history, dir) = history_within("read", &scenario, Duration::from_secs(30));
+    let (history, dir) = crate::short_lived::testing::check_cleanup(|| {
+        history_within("read", &scenario, Duration::from_secs(30))
+    });
     let history = history.unwrap();
     let kinds: Vec<String> = history
         .items
@@ -3728,27 +3730,6 @@ fn a_history_is_read_through_an_app_server_of_its_own_under_the_account_s_home()
             .any(|line| line == format!("CODEX_HOME={}", dir.join("codex-home").display())),
         "{env}"
     );
-    // What Codex started goes with it.
-    let pid = loop {
-        if let Some(pid) = std::fs::read_to_string(dir.join("bg"))
-            .ok()
-            .and_then(|pid| pid.trim().parse::<i32>().ok())
-        {
-            break pid;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "nothing was started in the background"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    while unsafe { libc::kill(pid, 0) } == 0 {
-        assert!(
-            Instant::now() < deadline,
-            "what Codex started outlived the read"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
 }
 
 #[test]
@@ -3798,11 +3779,11 @@ fn a_codex_that_does_not_answer_or_ends_is_an_error_in_time() {
         "drain".into(),
     ]
     .join("\n");
-    let began = Instant::now();
-    let (history, _) = history_within("silent", &scenario, Duration::from_millis(500));
+    let (history, _) = crate::short_lived::testing::check_cleanup(|| {
+        history_within("silent", &scenario, Duration::from_millis(500))
+    });
     let error = history.unwrap_err();
     assert!(error.contains("did not answer in time"), "{error}");
-    assert!(began.elapsed() < Duration::from_secs(20));
 
     let scenario = [
         HISTORY_OPENING.to_string(),
