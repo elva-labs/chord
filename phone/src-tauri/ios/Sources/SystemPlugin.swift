@@ -102,7 +102,8 @@ class SystemPlugin: Plugin {
       window.windowLevel = .alert + 1
       cover = window
     }
-    cover?.isHidden = false
+    // The keyboard is drawn above every window of the app, with its suggestions, and leaves with the key window.
+    UIView.performWithoutAnimation { cover?.makeKeyAndVisible() }
     page?.accessibilityElementsHidden = true
   }
 
@@ -181,6 +182,7 @@ class SystemPlugin: Plugin {
   private func lift(_ number: Int32) {
     guard number == covers else { return }
     cover?.isHidden = true
+    page?.window?.makeKey()
     page?.accessibilityElementsHidden = false
   }
 
