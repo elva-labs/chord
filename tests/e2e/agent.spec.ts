@@ -542,6 +542,8 @@ const onSession = (page: Page, number: number) => sessionBox(page, number).and(p
 async function open(page: Page, options: FakeOptions = {}) {
   await installFakeCore(page, options);
   await page.goto("/");
+  // The window registers its drag handler on mount, with the keyboard ready.
+  await page.waitForFunction(() => window.__fake.drag !== null);
   await expect(page.locator(AGENT)).toBeVisible();
 }
 
@@ -2765,6 +2767,7 @@ test.describe("a new session from the palette", () => {
     await page.getByTestId("new-session").click();
     await expect(ready(page)).toBeVisible();
     await expect(page.getByTestId("palette")).toHaveAttribute("data-mode", "new");
+    await expect(field(page)).toBeFocused();
     expect(await spawnCount(page)).toBe(0);
     await page.keyboard.press("Enter");
     await expect.poll(() => spawnCount(page)).toBe(1);
@@ -2778,11 +2781,13 @@ test.describe("a new session from the palette", () => {
   test("opens on the defaults in the project on screen from its own command", async ({ page }) => {
     await open(page, { open: [ONE, TWO], noWorkflows: true });
     await page.keyboard.press(COMMANDS);
+    await expect(field(page)).toBeFocused();
     await page.keyboard.type("new session in");
     await expect(entries(page)).toHaveCount(1);
     await expect(entries(page).first()).toContainText("New session in one");
     await page.keyboard.press("Enter");
     await expect(ready(page)).toBeVisible();
+    await expect(field(page)).toBeFocused();
     expect(await spawnCount(page)).toBe(0);
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("palette")).toHaveCount(0);
@@ -2793,10 +2798,12 @@ test.describe("a new session from the palette", () => {
   test("opens on the defaults from go to with the modifier and Enter on a project", async ({ page }) => {
     await open(page, { open: [ONE, TWO], noWorkflows: true });
     await page.keyboard.press(GOTO);
+    await expect(field(page)).toBeFocused();
     await page.keyboard.type("tw");
     await expect(entries(page)).toHaveCount(1);
     await page.keyboard.press(`${MOD}+Enter`);
     await expect(ready(page)).toBeVisible();
+    await expect(field(page)).toBeFocused();
     expect(await spawnCount(page)).toBe(0);
     await page.keyboard.press("Enter");
     await expect.poll(() => spawnCount(page)).toBe(1);

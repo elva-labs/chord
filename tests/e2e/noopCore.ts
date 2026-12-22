@@ -367,5 +367,8 @@ declare global {
 
 /** Puts the no-op core on the page before the scripts added after this one. */
 export async function installNoopCore(page: import("@playwright/test").Page) {
+  // A Vite reload discards the in-memory core. Keep the dev client's
+  // socket local to this page, including when reusing a running server.
+  await page.routeWebSocket(/^wss?:\/\/localhost:\d+\/\?token=/, () => {});
   await page.addInitScript(`window.__NOOP_CORE__ = (${noopCore.toString()})();`);
 }

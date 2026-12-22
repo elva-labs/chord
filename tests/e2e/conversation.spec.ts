@@ -465,6 +465,7 @@ test.describe("an integrated session", () => {
 
   test("resumes a session nothing was said in with no word of earlier messages", async ({ page }) => {
     await openIntegrated(page);
+    await expect.poll(async () => (await calls(page)).filter((call) => call.method === "start").length).toBe(1);
     await agent(page, `f.end("${H}", false);`);
     await page.getByTestId("resume-session").click();
     await expect(page.getByTestId("session-ended")).toHaveCount(0);

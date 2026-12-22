@@ -6,8 +6,6 @@ import { PROJECT, SETTINGS_FILE, backgroundAtRest, installFakeCore } from "./fak
 // and the sliders are stops; the harmonies and the ready-made row are one
 // stop each, walked with the arrows.
 
-const MOD = "ControlOrMeta";
-
 const kept = (page: Page) =>
   page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? "null")?.backgrounds?.teal ?? null, SETTINGS_FILE);
 
@@ -45,8 +43,8 @@ const differing = (page: Page, a: Buffer, b: Buffer) =>
 async function open(page: Page, settings: Record<string, unknown> = {}) {
   await installFakeCore(page, { open: [PROJECT], settings: { appearance: "light", ...settings } });
   await page.goto("/");
-  await expect(page.locator("section[data-pane='agent']")).toBeVisible();
-  await page.keyboard.press(`${MOD}+,`);
+  await page.waitForFunction(() => "__openSettings" in window);
+  await page.evaluate(() => (window as unknown as { __openSettings: () => void }).__openSettings());
   {
     const more = page.getByTestId("background-fold");
     if ((await more.getAttribute("aria-expanded")) === "false") await more.click();
