@@ -11,10 +11,9 @@
   import { focusPane } from "$lib/layout.svelte";
   import { goTo, restoreChatBehind } from "$lib/workspace.svelte";
   import { compact } from "$lib/compact.svelte";
-  import { handleOf, launch, linkFor, unspoken, interrupt } from "$lib/integrated.svelte";
+  import { handleOf, launch, linkFor, interrupt } from "$lib/integrated.svelte";
   import { itemsFor, presentationTurn } from "$lib/media.svelte";
   import ConversationView from "./conversation/ConversationView.svelte";
-  import ChatStartChip from "./ChatStartChip.svelte";
   import SessionDot from "./SessionDot.svelte";
   import PresentedCard from "./PresentedCard.svelte";
   import Icon from "./conversation/Icon.svelte";
@@ -283,10 +282,6 @@
   {/if}
 {/snippet}
 
-{#snippet chatControls()}
-  {#if current && unspoken(current)}<ChatStartChip session={current}/>{/if}
-{/snippet}
-
 {#if chats.dir !== null}
   <div class="launcher" data-drop="" class:window-open={quickChats.open} class:compact={compact.on} style:bottom={`${bubbleBottom}px`} style:max-width={`${compact.on ? 400 : Math.max(34, paneWidth - 24)}px`}>
     <button bind:this={bubble} class="bubble" class:asking class:pressed={quickChats.open}
@@ -344,7 +339,7 @@
       </div>
     {:else if current}
       {#key current.key}
-      <ConversationView session={current} active={true} floating={true} {chatControls} {chatCards}/>
+      <ConversationView session={current} active={true} floating={true} {chatCards}/>
 
       {/key}
     {/if}

@@ -10,7 +10,7 @@ const row = (room: number, more: Partial<Row> = {}): Row => ({
   always: [26, 28],
   chips: [chip("agent", 90), chip("effort", 62), chip("mode", 94), chip("resume", 98), chip("fast", 70)],
   model: { width: 113, least: 50 },
-  plus: { bare: 25, counting: 36 },
+  plus: { bare: 25, counting: 36, digit: 8 },
   offers: true,
   context: 36,
   after: null,
@@ -23,6 +23,7 @@ function taken(of: Row) {
   const fitted = fitRow(of);
   const parts = [
     ...of.always,
+    ...(of.account == null ? [] : [of.account]),
     fitted.short ? of.model.least : of.model.width,
     ...of.chips.filter((one) => !fitted.behind.includes(one.key)).map((one) => one.width),
     ...(fitted.count > 0 ? [of.plus.counting] : of.offers ? [of.plus.bare] : []),
@@ -67,6 +68,34 @@ describe("what the composer's row has room for", () => {
       for (const step of steps) if (!seen.includes(step)) seen.push(step);
     }
     expect(seen).toEqual(["brief", "effort", "agent", "short", "cut"]);
+  });
+
+  it("reserves the whole account and its gap without changing which settings leave first", () => {
+    const whole = taken(row(900));
+    const room = whole + 80 + 6;
+    expect(fitRow(row(room, { account: 80 })).behind).toEqual([]);
+    expect(fitRow(row(room - 1, { account: 80 })).behind).toEqual(["fast"]);
+    expect(fitRow(row(room - 1, { account: null })).behind).toEqual([]);
+    for (let width = 300; width <= room; width += 20) {
+      const expected = fitRow(row(width - 86));
+      expect(fitRow(row(width, { account: 80 }))).toMatchObject({
+        behind: expected.behind, count: expected.count, context: expected.context,
+      });
+    }
+  });
+
+  it("cuts the account only when the shortest model and the fixed controls need room", () => {
+    const options = { account: 280, chips: [chip("mode", 94)], context: null, always: [26, 28, 28] };
+    const least = 280 + 50 + 26 + 28 + 28 + 36 + 5 * 6;
+    expect(fitRow(row(least, options))).toMatchObject({ short: true, cut: false, behind: ["mode"] });
+    expect(fitRow(row(least - 1, options))).toMatchObject({ cut: true, behind: ["mode"], count: 1 });
+  });
+
+  it("allows for the second digit when ten settings leave", () => {
+    const chips = Array.from({ length: 10 }, (_, i) => chip(String(i), 90));
+    const whole = 26 + 28 + 113 + 36 + 8 + 3 * 6;
+    expect(fitRow(row(whole, { chips, context: null }))).toMatchObject({ count: 10, short: false });
+    expect(fitRow(row(whole - 1, { chips, context: null }))).toMatchObject({ count: 10, short: true });
   });
 
   it("counts the settings behind the plus, and not the context", () => {

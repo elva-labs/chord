@@ -1,7 +1,7 @@
 <script lang="ts">
   import ImageOf from "./ImageOf.svelte";
   import { runs } from "$lib/runs.svelte";
-  import { tick, untrack, type Snippet } from "svelte";
+  import { tick, untrack } from "svelte";
   import { core, type IntegratedImage } from "$lib/core";
   import type { Attached } from "$lib/integrated.svelte";
   import type { Conversation } from "$lib/conversation.svelte";
@@ -58,6 +58,9 @@
   } from "$lib/settingChoices";
   import { asksFirst } from "$lib/lastChosen.svelte";
   import { modeAbout } from "$lib/modeFit";
+  import ChatStartChip from "../ChatStartChip.svelte";
+  import { isChat } from "$lib/chats.svelte";
+  import { accountLabel } from "$lib/accounts.svelte";
   import { fitRow } from "$lib/chipRow";
   import type { Choice } from "$lib/settingChoices";
   import type { AgentSetting, HarnessId, IntegratedCommand, Workflow } from "$lib/core";
@@ -208,7 +211,6 @@
    * a mode ends it.
    */
   interface Props {
-    chatControls?: Snippet;
     floating?: boolean;
     sessionKey: string;
     conversation: Conversation;
@@ -273,7 +275,6 @@
   }
 
   let {
-    chatControls,
     floating = false,
     sessionKey,
     conversation,
@@ -2211,6 +2212,7 @@
   });
   $effect(() => () => sizes.disconnect());
   function measured(node: HTMLElement) {
+    if (!node.dataset.width) return;
     sizes.observe(node);
     return { destroy: () => sizes.unobserve(node) };
   }
@@ -2226,9 +2228,11 @@
       written while a turn runs. */
   let stops = $derived(running && offLine === null);
   let sends = $derived(!stops || hasWords);
+  let chat = $derived(fresh && row !== null && isChat(row) ? row : null);
   let fitted = $derived(
     fitRow({
       room: wide("row"),
+      account: chat ? wide("account") : null,
       gap: GAP,
       always: [wide("attach"), ...(stops ? [wide("round")] : []), ...(sends ? [wide("round")] : [])],
       chips: chips
@@ -2240,7 +2244,7 @@
           ...(chip.brief === undefined ? {} : { stays: { brief: wide("brief") } }),
         })),
       model: { width: wide("model"), least: wide("least") },
-      plus: { bare: wide("plus"), counting: wide("counting") },
+      plus: { bare: wide("plus"), counting: wide("counting"), digit: wide("digit") },
       offers: actions || (palette && shell === null) || chips.some((chip) => !chip.shows && chip.offered),
       context: aside === null ? null : wide(aside),
       after: afterWords === null ? null : wide("after"),
@@ -2340,8 +2344,13 @@
   >{#if chip.held === undefined && (chip.key !== "agent" || leading === null || fresh)}<Icon name="down" size={12} />{/if}
 {/snippet}
 
-{#snippet plusFace(count: number)}
-  <Icon name="plus" size={13} />{#if count > 0}<span class="num">{count}</span>{/if}
+{#snippet accountFace(label: string)}
+  <Icon name="agent" size={13} /><span class="text">{label}</span><Icon name="down" size={12} />
+{/snippet}
+
+{#snippet plusFace(count: number, measure = false)}
+  <Icon name="plus" size={13} />
+  {#if count > 0}<span class="num" data-width={measure ? "digit" : undefined} use:measured>{count}</span>{/if}
 {/snippet}
 
 {#snippet whereFace()}<Icon name="folder" size={12} />{whereName}{/snippet}
@@ -2911,7 +2920,11 @@
     >
     {#each inTheRow.filter((chip) => chip.key === "agent") as chip (chip.key)}{@render picker(chip)}{/each}
     {@render picker(modelChip)}
-    {@render chatControls?.()}
+    {#if chat}
+      <div class="picker chat-start" class:short={fitted.cut}>
+        <ChatStartChip session={chat} within={box}>{@render accountFace(accountLabel(chat.account))}</ChatStartChip>
+      </div>
+    {/if}
     {#if afterWords !== null && fitted.after}
       <span class="after" data-testid="model-after-turn"><Plain text={afterWords} /></span>
     {/if}
@@ -2985,9 +2998,12 @@
       <span class="chip" data-width={chip.key} use:measured>{@render face(chip)}</span>
       {#if chip.brief !== undefined}<span class="chip" data-width="brief" use:measured>{@render face(chip, true)}</span>{/if}
     {/each}
+    {#if chat}
+      <span class="chip" data-width="account" use:measured>{@render accountFace(accountLabel(chat.account))}</span>
+    {/if}
     <span class="chip" data-width="least" use:measured><span>A…</span><Icon name="down" size={12} /></span>
     <span class="chip bare" data-width="plus" use:measured>{@render plusFace(0)}</span>
-    <span class="chip counting" data-width="counting" use:measured>{@render plusFace(8)}</span>
+    <span class="chip counting" data-width="counting" use:measured>{@render plusFace(8, true)}</span>
     <span class="round" data-width="round" use:measured></span>
     {#if afterWords !== null}<span class="after" data-width="after" use:measured><Plain text={afterWords} /></span>{/if}
     {#if context !== null}<span class="ctx" data-width="context" use:measured>{context.text}</span>{/if}
@@ -3540,8 +3556,7 @@
     grid-area: 1 / 1;
   }
 
-  :global(.chat-start) { position: relative; flex: none; }
-  .chip, :global(.chat-start .chip) {
+  .chip, .chat-start :global(.chip) {
     display: flex;
     flex: none;
     align-items: center;
@@ -3559,7 +3574,7 @@
     cursor: pointer;
   }
 
-  .chip:hover:not(:disabled, [aria-disabled="true"]), :global(.chat-start .chip:hover) {
+  .chip:hover:not(:disabled, [aria-disabled="true"]), .chat-start :global(.chip:hover) {
     color: var(--ink);
     background: var(--paint-surface);
   }
@@ -3624,14 +3639,13 @@
     flex: none;
   }
 
-  /* The model's name, which is cut short before the mode goes, and the
-     mode's beside it while the session reads only, whose lock stays. */
+  /* The model, account and locked mode can give up space for the controls. */
   .picker.short {
     flex: 0 1 auto;
     min-width: 0;
   }
 
-  .short .chip {
+  .short .chip, .short.chat-start :global(.chip) {
     max-width: 100%;
   }
 

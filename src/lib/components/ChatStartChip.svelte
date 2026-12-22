@@ -1,17 +1,15 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { tick, type Snippet } from "svelte";
   import { accountLabel, accountOf, names } from "$lib/accounts.svelte";
   import { installed, harnessLabel } from "$lib/harness.svelte";
   import { settleChatStart } from "$lib/integrated.svelte";
   import type { Session } from "$lib/sessions.svelte";
   import type { Choice } from "$lib/settingChoices";
   import ChoiceMenu from "./ChoiceMenu.svelte";
-  import Icon from "./conversation/Icon.svelte";
 
-  let { session }: { session: Session } = $props();
+  let { session, within, children }: { session: Session; within: HTMLElement | null; children: Snippet } = $props();
   let open = $state(false);
   let button: HTMLButtonElement;
-  let holder = $state<HTMLDivElement>();
   let choices = $derived<Choice[]>([
     ...[accountOf(session.project), ...names(), null].filter((value, at, all) => all.indexOf(value) === at).map(account => ({
       value: `account:${account ?? ""}`, name: accountLabel(account), about: null,
@@ -35,13 +33,12 @@
   }
 </script>
 
-<div class="picker chat-start" bind:this={holder}>
-  <button class="chip" bind:this={button} aria-label="Chat account" aria-haspopup="menu" aria-expanded={open}
-    data-testid="chat-account-chip" onclick={() => open = !open}>
-    <Icon name="agent" size={13}/><span>{accountLabel(session.account)}</span><Icon name="down" size={12}/>
-  </button>
-  {#if open}
-    <ChoiceMenu label="Start this chat" {choices} onpick={pick} onclose={close} within={holder?.closest<HTMLElement>('[role="dialog"]') ?? null}
-      leadingChecks testid="chat-account-menu" optionTestid="chat-account-option"/>
-  {/if}
-</div>
+<button class="chip" bind:this={button} aria-label="Chat account: {accountLabel(session.account)}"
+  title={accountLabel(session.account)} aria-haspopup="menu" aria-expanded={open}
+  data-testid="chat-account-chip" onclick={() => open = !open}>
+  {@render children()}
+</button>
+{#if open}
+  <ChoiceMenu label="Start this chat" {choices} onpick={pick} onclose={close} {within}
+    leadingChecks testid="chat-account-menu" optionTestid="chat-account-option"/>
+{/if}

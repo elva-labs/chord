@@ -70,7 +70,7 @@ async function oneLine(page: Page) {
     expect(Math.abs(one.middle - parts[0].middle), `${one.id} is on the line`).toBeLessThan(1.5);
     expect(one.left).toBeGreaterThanOrEqual(composer.x);
     if (at > 0) expect(one.left, `${one.id} is clear of ${parts[at - 1].id}`).toBeGreaterThanOrEqual(parts[at - 1].right);
-    if (one.id !== "model-chip") expect(one.cut, `${one.id} is whole`).toBe(false);
+    if (!["model-chip", "chat-account-chip"].includes(one.id)) expect(one.cut, `${one.id} is whole`).toBe(false);
   }
   const last = parts.at(-1)!;
   expect(last.id).toBe("send");
@@ -261,4 +261,118 @@ test("a model for the next turn is said over the row where the row has no room f
   await expect(after).toHaveText("Haiku from the next turn");
   const [said, bar] = [(await after.boundingBox())!, (await page.locator(`${COMPOSER} .bar`).boundingBox())!];
   expect(said.y + said.height).toBeLessThanOrEqual(bar.y);
+});
+
+const longAccount = "International product development and infrastructure engineering department";
+
+async function quickChat(page: Page, initial = "Work") {
+  await page.addInitScript(() => localStorage.setItem("chord.quickChatGeometry", JSON.stringify({
+    left: 20, bottom: 60, width: 455, height: 520, moved: true,
+  })));
+  await installFakeCore(page, { open: [PROJECT], settings: { accounts: {
+    list: {
+      Work: { directories: { "claude-code": "/accounts/work" } },
+      [longAccount]: { directories: { "claude-code": "/accounts/long" } },
+    },
+    everywhere: initial, overrides: {},
+  } } });
+  await page.goto("/");
+  await page.getByTestId("quick-chats-bubble").click();
+  const panel = page.getByTestId("quick-chats-window");
+  await expect(panel.getByTestId("chat-account-chip")).toHaveText(initial);
+  await expect(panel.getByTestId("model-chip")).toBeEnabled();
+  await panel.evaluate(async el => { await Promise.all(el.getAnimations().map(a => a.finished)); });
+  return panel;
+}
+
+test("quick chat counts the account before Send", async ({ page }) => {
+  const panel = await quickChat(page);
+  await agent(page, `f.configure("int-1", { model: "Opus 5.6", effort: "medium", mode: "auto" });
+    f.limits("int-1", [{ kind: "session", percent: 40, resetsAt: now + 3600 }]);`);
+  await panel.getByTestId("more-chip").click();
+  await option(page, "Auto-resume").click();
+  await page.getByTestId("resume-option").filter({ hasText: "On" }).first().click();
+  await page.mouse.move(5, 5);
+  await expect(panel.getByTestId("composer-input")).toBeFocused();
+  await expect(panel.getByTestId("model-chip")).toHaveText("Opus 5.6");
+  await expect(panel.getByTestId("mode-chip")).toHaveText("Auto");
+  await expect(panel.getByTestId("more-chip")).toHaveAttribute("title", /Effort Medium, Auto-resume On/);
+  await oneLine(page);
+  await sweep(panel);
+  await agent(page, `f.startTurn("int-1");`);
+  await panel.getByTestId("composer-input").fill("and the tests");
+  await expect(panel.getByTestId("stop")).toBeVisible();
+  await expect(panel.getByTestId("chat-account-chip")).toHaveCount(0);
+  await sweep(panel);
+});
+
+async function sweep(panel: Locator) {
+  await panel.getByTestId("conversation").evaluate(el => {
+    el.style.setProperty("--conv-size", "22px");
+    el.style.setProperty("--conv-meta", "18px");
+  });
+  for (let width = 320; width <= 740; width += 20) {
+    await panel.evaluate((el, width) => {
+      el.style.width = width + "px";
+      return new Promise<void>(resolve => {
+        const observer = new ResizeObserver(() => {
+          observer.disconnect();
+          requestAnimationFrame(() => resolve());
+        });
+        observer.observe(el);
+      });
+    }, width);
+    await oneLine(panel.page());
+  }
+}
+
+test("quick chat shortens a changed account and keeps its menu inside both composers", async ({ page }) => {
+  const panel = await quickChat(page);
+  const account = page.getByTestId("chat-account-chip");
+  const menu = page.getByTestId("chat-account-menu");
+  await account.click();
+  await inside(page, menu);
+  await menu.getByText(longAccount, { exact: true }).click();
+  await expect(account).toHaveAccessibleName(`Chat account: ${longAccount}`);
+  await expect(account).toHaveAttribute("title", longAccount);
+  const label = account.locator(".text");
+  await expect(label).toHaveCSS("text-overflow", "ellipsis");
+  expect(await label.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
+  await sweep(panel);
+  await panel.getByRole("button", { name: "Open in the middle" }).click();
+  await expect(panel).toBeHidden();
+  await page.setViewportSize({ width: 1000, height: 900 });
+  await expect(account).toHaveText(longAccount);
+  await oneLine(page);
+  await account.click();
+  await inside(page, menu);
+  await menu.getByText("Work", { exact: true }).click();
+  await expect(account).toHaveText("Work");
+  await oneLine(page);
+});
+
+test("quick chat fits a long account on the first frame", async ({ page }) => {
+  await page.addInitScript(() => {
+    const observer = new MutationObserver(() => {
+      const account = document.querySelector('[data-testid="chat-account-chip"]');
+      const composer = account?.closest('[data-testid="composer"]');
+      if (!composer) return;
+      observer.disconnect();
+      const size = new ResizeObserver(() => {
+        size.disconnect();
+        requestAnimationFrame(() => {
+          const send = composer.querySelector('[data-testid="send"]')!;
+          const gap = composer.getBoundingClientRect().right - send.getBoundingClientRect().right;
+          composer.setAttribute("data-first-gap", String(gap));
+        });
+      });
+      size.observe(composer);
+    });
+    observer.observe(document, { childList: true, subtree: true });
+  });
+  const panel = await quickChat(page, longAccount);
+  const composer = panel.getByTestId("composer");
+  await expect(composer).toHaveAttribute("data-first-gap", /.+/);
+  expect(Number(await composer.getAttribute("data-first-gap"))).toBeGreaterThan(10);
+  await oneLine(page);
 });
