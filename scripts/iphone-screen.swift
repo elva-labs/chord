@@ -14,6 +14,8 @@ while Date() < deadline {
     guard capture.terminationStatus == 0 else { exit(1) }
 
     let request = VNRecognizeTextRequest()
+    // The accurate level cannot run on GitHub's virtual Macs.
+    request.recognitionLevel = .fast
     try VNImageRequestHandler(url: image).perform([request])
     let text = (request.results ?? []).compactMap {
         $0.topCandidates(1).first?.string
