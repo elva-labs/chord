@@ -130,17 +130,12 @@ fn same_component(x: &std::ffi::OsStr, y: &std::ffi::OsStr) -> bool {
     let (Some(x), Some(y)) = (x.to_str(), y.to_str()) else {
         return true;
     };
-    if x.to_uppercase() == y.to_uppercase() {
-        return true;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        mac_names_equal(x, y)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        false
-    }
+    x.to_uppercase() == y.to_uppercase() || mac_names_equal(x, y)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn mac_names_equal(_: &str, _: &str) -> bool {
+    false
 }
 
 #[cfg(target_os = "macos")]
