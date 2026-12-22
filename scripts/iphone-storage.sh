@@ -75,7 +75,7 @@ xcrun simctl spawn "$device" defaults write com.apple.springboard FBLaunchWatchd
 for crate in link phone; do
   bundle="com.elvalabs.chord.storage.$crate"
   xcrun simctl install "$device" "$scratch/$crate.app"
-  xcrun simctl launch --console "$device" "$bundle" ios_storage | tee "$scratch/output"
+  xcrun simctl launch --console "$device" "$bundle" ios_storage | tee "$scratch/output" || true
   if ! grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$scratch/output"; then
     xcrun simctl spawn "$device" log show --last 5m --style compact \
       --predicate "process IN {'SpringBoard', 'runningboardd'} AND eventMessage CONTAINS '$bundle'" | tail -40
