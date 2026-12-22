@@ -1465,7 +1465,26 @@ impl Scan<'_> {
             | "dlx" => self.effect(Network),
             _ => {}
         }
+        let mut forwarded = false;
+        let mut files = vec![];
         for x in it {
+            if name == "npx" {
+                continue;
+            }
+            if x == "--" {
+                forwarded = true;
+                continue;
+            }
+            if forwarded
+                && explicit_script
+                && name == "npm"
+                && !x.starts_with('-')
+                && x.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"./_-".contains(&b))
+            {
+                files.push(x);
+                continue;
+            }
             if npm_publish && x == "--dry-run" {
                 continue;
             }
@@ -1508,6 +1527,14 @@ impl Scan<'_> {
             self.opaque("invalid package");
             return;
         };
+        if !files.is_empty() {
+            if pkg["scripts"][script].as_str() != Some("vitest run") {
+                self.opaque("unverified script arguments");
+            }
+            for file in files {
+                self.path(&child, Read, file);
+            }
+        }
         child.globs = None;
         child.package_script = true;
         if name == "npm" && child.shell == Shell::Posix {
@@ -1550,6 +1577,23 @@ impl Scan<'_> {
                     }
                 }
             }
+        }
+        if name == "npx" {
+            let bin = root.join("node_modules/.bin").join(script);
+            self.depend(&bin);
+            if root != s.cwd
+                || self.host.platform == Platform::Windows
+                || !shell::project_tool(script)
+                || !shell::project_executable(&bin)
+                || !dunce::canonicalize(&bin).is_ok_and(|p| p.starts_with(&root))
+            {
+                self.opaque("unverified package runner");
+                self.effect(Downloaded);
+                self.effect(Network);
+                return;
+            }
+            self.command(&mut child, args, d + 1);
+            return;
         }
         // Package managers can replace their executable or load plugins
         // before selecting a package script.

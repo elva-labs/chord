@@ -105,7 +105,7 @@ fn literal_document(line: &str) -> Option<&str> {
     lines.next().is_none().then_some(reader)
 }
 
-fn project_tool(name: &str) -> bool {
+pub(super) fn project_tool(name: &str) -> bool {
     matches!(
         name,
         "vitest" | "tsc" | "eslint" | "prettier" | "vite" | "svelte-check" | "svelte-kit"
@@ -272,8 +272,25 @@ impl Scan<'_> {
         }
         // A chain of literal checks shares the package execution scope.
         // Each tool still goes through executable and argument validation.
+        if !s.package_script {
+            s.build_chain = s.shell == Posix
+                && line.contains("&&")
+                && line.split("&&").all(|step| {
+                    matches!(
+                        step.trim(),
+                        "cargo fmt"
+                            | "cargo fmt --all"
+                            | "cargo clippy"
+                            | "cargo check"
+                            | "cargo build"
+                            | "cargo test"
+                            | "npm run check"
+                            | "npm run test:unit"
+                    )
+                });
+        }
         s.tool_chain = s.package_script
-            && line.contains("&&")
+            && (line.contains("&&") || s.build_chain)
             && line.split("&&").all(|step| {
                 let mut words = step.split_ascii_whitespace();
                 words.next().is_some_and(project_tool)
@@ -294,7 +311,7 @@ impl Scan<'_> {
                     })
             });
         self.shell_body(s, line, d);
-        if s.tool_chain {
+        if s.tool_chain && !s.build_chain || s.build_chain && !s.package_script {
             self.paths.changes.push(s.cwd.clone());
         }
         self.paths.prior = self.paths.changes.len();
@@ -332,7 +349,7 @@ impl Scan<'_> {
         self.report.commands.push(line.into());
         // A complete literal here-document supplies stdin to one reader.
         // Leave expansions, additional statements and redirections opaque.
-        let line = if sh == Posix {
+        let line = if s.shell == Posix {
             literal_document(line).unwrap_or(line)
         } else {
             line
@@ -1260,12 +1277,12 @@ impl Scan<'_> {
 }
 
 #[cfg(unix)]
-fn project_executable(path: &Path) -> bool {
+pub(super) fn project_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 #[cfg(not(unix))]
-fn project_executable(_: &Path) -> bool {
+pub(super) fn project_executable(_: &Path) -> bool {
     false
 }

@@ -374,6 +374,7 @@ struct State {
     interpreter: Option<PathBuf>,
     package_script: bool,
     tool_chain: bool,
+    build_chain: bool,
     // An export can persist even when its value matches a temporary assignment.
     assignments: usize,
     globs: Option<GlobOptions>,
@@ -435,6 +436,7 @@ pub fn analyze(host: &Host, input: Input<'_>) -> Analysis {
         interpreter: None,
         package_script: false,
         tool_chain: false,
+        build_chain: false,
         assignments: 0,
         globs: host.globs,
     };

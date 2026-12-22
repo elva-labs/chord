@@ -3263,6 +3263,7 @@ fn review_scripts() {
     let tools = h.cwd.parent().unwrap().join("tools");
     fs::create_dir(&tools).unwrap();
     std::os::unix::fs::symlink("/bin/sh", tools.join("npm")).unwrap();
+    std::os::unix::fs::symlink("/bin/sh", tools.join("npx")).unwrap();
     h.environment
         .insert("PATH".into(), tools.display().to_string());
     let bin = h.cwd.join("node_modules/.bin");
@@ -3275,7 +3276,7 @@ fn review_scripts() {
     }
     fs::write(
         h.cwd.join("package.json"),
-        r#"{"scripts":{"test":"vitest run","hello":"echo hi","install":"echo hi","types":"tsc --noEmit && vitest run","check":"svelte-kit sync && svelte-check --tsconfig ./tsconfig.json"}}"#,
+        r#"{"scripts":{"test":"vitest run","hello":"echo hi","install":"echo hi","test:unit":"vitest run","types":"tsc --noEmit && vitest run","check":"svelte-kit sync && svelte-check --tsconfig ./tsconfig.json"}}"#,
     )
     .unwrap();
     cases(
@@ -3293,7 +3294,23 @@ fn review_scripts() {
         &h,
         Mode::AllowInProject,
         Ask,
-        &["npm install", "npm test && cat file"],
+        &[
+            "npm install",
+            "npm test && cat file",
+            "npm run test:unit -- ../external",
+            "npx vitest run ../external",
+        ],
+    );
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Allow,
+        &[
+            "npm run check && npm run test:unit",
+            "npm run test:unit -- tests/unit/tabs.test.ts",
+            "npx vitest run tests/unit/tabs.test.ts",
+            "npx svelte-check",
+        ],
     );
     fs::set_permissions(bin.join("vitest"), fs::Permissions::from_mode(0o644)).unwrap();
     cases(&h, Mode::AllowInProject, Ask, &["npm test"]);
@@ -3941,6 +3958,33 @@ fn literal_documents_stop_at_the_first_delimiter() {
             "cat <<X\n$(cat ../out)\nX",
             "cat <<X\nhello\nX\ncat ../out",
             "sh <<X\ncat ../out\nX",
+        ],
+    );
+}
+
+#[test]
+fn local_build_sequences() {
+    let (_d, h) = fixture();
+    fs::write(h.cwd.join("a"), "").unwrap();
+    cases(
+        &h,
+        Mode::Auto,
+        Allow,
+        &[
+            "cargo fmt --all",
+            "cargo fmt && cargo clippy",
+            "cargo build && cargo test",
+            "cp a b && cat b",
+        ],
+    );
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Ask,
+        &[
+            "cp a Makefile && make",
+            "cargo build && cat target/x",
+            "cargo build && cargo test --manifest-path ../Cargo.toml",
         ],
     );
 }

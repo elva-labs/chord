@@ -255,6 +255,10 @@ impl Scan<'_> {
                 self.unknown("remote transfer");
                 return;
             }
+            "npx" if args.first().is_some_and(|v| shell::project_tool(v)) => {
+                self.package(s, name, args, d);
+                return;
+            }
             "npx" | "bunx" => {
                 self.opaque("unverified package runner");
                 self.effect(Network);
@@ -430,7 +434,16 @@ impl Scan<'_> {
                     return;
                 }
                 let mv = name == "mv";
-                let dest = self.path(s, if mv { MoveTo } else { Write }, paths.pop().unwrap());
+                let destination = paths.pop().unwrap();
+                let dest = if !mv
+                    && paths.len() == 1
+                    && !s.cwd.join(destination).is_dir()
+                    && !args.iter().any(|a| a.starts_with('-'))
+                {
+                    self.data_path(s, Write, destination)
+                } else {
+                    self.path(s, if mv { MoveTo } else { Write }, destination)
+                };
                 for p in paths {
                     self.path(s, if mv { MoveFrom } else { Read }, p);
                     if dest.is_dir() {
@@ -598,7 +611,7 @@ impl Scan<'_> {
                     }
                 }
                 ("cargo", _) if !forwarded && x.starts_with("--features=") && x.len() > 11 => {}
-                ("cargo", "--check") if operation == "fmt" => {}
+                ("cargo", "--check" | "--all") if !forwarded && operation == "fmt" => {}
                 ("cargo", "--") => forwarded = true,
                 ("cargo", "-D" | "-W" | "-A") if forwarded && operation == "clippy" => {
                     if it.next().is_none_or(|v| v.starts_with('-')) {
@@ -687,7 +700,11 @@ impl Scan<'_> {
             return;
         }
         if name == "cargo" {
+            let start = self.paths.changes.len();
             self.path(&child, Write, "target");
+            if s.build_chain && !s.package_script {
+                self.paths.changes.truncate(start);
+            }
         } else {
             self.path(&child, Execute, ".");
             self.path(&child, Write, ".");
