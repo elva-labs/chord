@@ -974,8 +974,14 @@ impl Scan<'_> {
             roots.push(".")
         }
         roots.retain(|p| {
-            let path = self.path(s, Read, p);
-            self.roots.iter().any(|root| path.starts_with(root))
+            // Walk every root whose own path counts as the project's, shared
+            // tools of a linked checkout included. Others ask by themselves.
+            let before = self.report.effects.len();
+            self.path(s, Read, p);
+            self.report.effects[before..]
+                .iter()
+                .filter_map(|e| e.target.as_ref())
+                .any(|t| t.project.is_some())
         });
         enum Action<'a> {
             Print,

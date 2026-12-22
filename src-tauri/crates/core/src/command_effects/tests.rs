@@ -816,6 +816,10 @@ fn shared_tools_do_not_authorize_main_checkout_writes() {
     check(&h, Posix, "npm run check", Allow);
     check(&h, Posix, "cat node_modules/.bin/tsc", Allow);
     check(&h, Posix, "rm node_modules/.bin/tsc", Ask);
+    let find = "find node_modules/ -name '*.pem' -exec cat {} +";
+    check(&h, Posix, find, Allow);
+    fs::write(modules.join("key.pem"), "fixture").unwrap();
+    check(&h, Posix, find, Ask);
     fs::remove_file(link).unwrap();
     let other = Scratch::new("foreign-tools");
     fs::create_dir_all(other.path().join(".bin")).unwrap();
