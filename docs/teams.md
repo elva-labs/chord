@@ -1013,10 +1013,17 @@ and the starting commits and local branch tips recorded in that
 repository. A commit in any of those histories needs no further review.
 New commits on a branch the owner already had are subject to review.
 
-For other tips, Chord compares the tip with the latest known starting
-commit in its history. A gate limited to paths applies only when that
-comparison shows a change on those paths, or Chord cannot establish
-the starting commit or read the comparison.
+For other tips, a gate limited to paths applies when the plan or the
+branch's change touches those paths. Chord compares the tip with the
+latest known starting commit in its history. That can be the newest
+commit it shares with the confirmed default branch. Work brought in
+by merging the default branch then stays out of the comparison even
+after the default branch moves on.
+
+The gate also applies when Chord cannot establish the starting commit
+or read the comparison. A merge of two starting commits that diverged
+can leave Chord without a single starting point, so the gate can still
+hold even when neither side changed its paths.
 
 Each applicable change gate needs a standing waiver or an approval of
 the tip's exact tree in that repository. The latest verdict on that
@@ -1034,8 +1041,10 @@ When the user waives a change gate, Chord records the local branch tips
 and the commits checked out in the run's folders, by repository. For a
 commit no folder of the run is on, the waiver must still stand and the
 commit must be one of those tips or in its history in that repository.
-A waiver with no recorded tips still covers the changes in the folders
-where it was given.
+Committing work after the waiver can therefore leave a push held once
+the folder switches branches, even when the user waived the same edits
+in that folder. A waiver with no recorded tips still covers the changes
+in the folders where it was given.
 
 Only commits go out, so a push or a pull request is held as well while
 the files in a folder it may send from differ from that folder's last

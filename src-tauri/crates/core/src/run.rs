@@ -349,6 +349,16 @@ pub struct RunGate {
     pub added: bool,
 }
 
+impl RunGate {
+    /// The paths the change must touch for this gate to apply. An
+    /// unrestricted gate or one the plan already triggers always applies.
+    fn paths_to_check(&self, plan: Option<&Plan>) -> Option<&[String]> {
+        self.touches
+            .as_deref()
+            .filter(|globs| !plan.is_some_and(|plan| team::plan_touches(globs, &plan.paths)))
+    }
+}
+
 /// One version of the plan.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -1464,32 +1474,44 @@ impl State {
                 if pending.is_empty() {
                     continue;
                 }
-                let known: Vec<_> =
-                    here.filter_map(|p| p.tip.as_ref())
-                        .chain(self.run.base.iter().filter(|_| {
-                            git::common_dir(&self.run.folder).as_ref() == Some(&common)
-                        }))
-                        .chain(local.into_iter().flatten())
-                        .chain(self.run.checkouts.iter().filter_map(|(root, start)| {
-                            let head = &start.as_ref()?.head;
-                            (git::common_dir(root).as_ref() == Some(&common)).then_some(head)
-                        }))
-                        .filter_map(|tip| git2::Oid::from_str(tip).ok())
-                        .collect();
+                let confirmed: BTreeSet<_> = here
+                    .filter_map(|p| git2::Oid::from_str(p.tip.as_deref()?).ok())
+                    .collect();
+                let starts = self
+                    .run
+                    .base
+                    .iter()
+                    .filter(|_| git::common_dir(&self.run.folder).as_ref() == Some(&common))
+                    .chain(local.into_iter().flatten())
+                    .chain(self.run.checkouts.iter().filter_map(|(root, start)| {
+                        let head = &start.as_ref()?.head;
+                        (git::common_dir(root).as_ref() == Some(&common)).then_some(head)
+                    }))
+                    .filter_map(|tip| git2::Oid::from_str(tip).ok());
+                let mut known: Vec<_> = confirmed.iter().copied().chain(starts).collect();
                 if known.iter().any(|tip| git::from_start(&repo, *tip, id)) {
                     continue;
                 }
                 let paths = std::cell::LazyCell::new(|| {
+                    // The default branch may have advanced since the merge.
+                    // Only its confirmed history can supply a shared base.
+                    known.extend(
+                        confirmed
+                            .into_iter()
+                            .filter_map(|tip| git::newest_shared(&repo, id, tip)),
+                    );
                     let base = git::outgoing_base(&repo, id, &known)?;
                     let from = git::prefix(&self.run.folder).ok()?;
                     git::changed_paths(&common, &from, Some(&base.to_string()), &tree).ok()
                 });
                 if pending.iter().any(|gate| {
-                    gate.gate.touches.as_ref().is_none_or(|globs| {
-                        paths
-                            .as_ref()
-                            .is_none_or(|paths| team::touches(globs, paths))
-                    })
+                    gate.gate
+                        .paths_to_check(self.plan.as_ref())
+                        .is_none_or(|globs| {
+                            paths
+                                .as_ref()
+                                .is_none_or(|paths| team::touches(globs, paths))
+                        })
                 }) {
                     return Some(format!(
                         "Sending is held. Chord cannot account for {name} in {}. Check out the commit in a folder of the run for review.",
@@ -4707,14 +4729,8 @@ fn by_verdicts(
     state: impl Fn(Standing, u32, (u32, Option<i64>), bool, String, Vec<FolderStanding>) -> GateState,
 ) -> GateState {
     let who = gate.who.clone();
-    let planned: &[String] = plan.map_or(&[], |plan| &plan.paths);
-    // A gate on some paths holds for a place when the plan or the change
-    // there touches one of them.
-    let touched = |changed: &[String]| {
-        gate.touches
-            .as_ref()
-            .is_none_or(|globs| team::plan_touches(globs, planned) || team::touches(globs, changed))
-    };
+    let paths = gate.paths_to_check(plan);
+    let touched = |changed: &[String]| paths.is_none_or(|globs| team::touches(globs, changed));
     if gate.when == When::Plan {
         let from = since(
             passes,

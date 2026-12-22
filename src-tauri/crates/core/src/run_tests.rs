@@ -9713,7 +9713,7 @@ fn hook_held(home: &Path, dir: &Path, rev: &str) -> Option<String> {
 }
 
 #[test]
-fn a_branch_without_a_worktree_needs_only_reviews_for_paths_it_changes() {
+fn a_branch_without_a_worktree_needs_reviews_for_planned_or_changed_paths() {
     let mut t = team(SHIP_WITH_CHECKS);
     t.gates = team(QUICK_FIX).gates;
     let mut infra = t.gates[0].clone();
@@ -9740,6 +9740,12 @@ fn a_branch_without_a_worktree_needs_only_reviews_for_paths_it_changes() {
     assert!(hook_held(home.path(), &dir, "member").is_some());
     assert_eq!(push_held(home.path(), "code"), None);
     assert_eq!(hook_held(home.path(), &dir, "code"), None);
+
+    plan(home.path(), "lead", "Deploy", &["infra/x".into()]).unwrap();
+    given(home.path(), "test", When::Change, true, "", None).unwrap();
+    assert_eq!(push_held(home.path(), "main"), None);
+    assert!(push_held(home.path(), "code").is_some());
+    assert!(hook_held(home.path(), &dir, "code").is_some());
 }
 
 #[test]
@@ -9832,4 +9838,44 @@ fn a_waiver_without_tips_still_covers_the_folder_only() {
     assert_eq!(push_held(home.path(), "main"), None);
     assert!(push_held(home.path(), "one").is_some());
     assert!(hook_held(home.path(), &dir, "one").is_some());
+}
+
+#[test]
+fn an_outgoing_branch_counts_only_its_own_paths_after_main_moves_on() {
+    let home = Scratch::new("run-home-push-merged-main");
+    let dir = repo("push-merged-main");
+    write(&dir, "base", "base");
+    commit(&dir);
+    follows(&dir, &dir);
+    git(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&dir, &["checkout", "-qb", "lead"]);
+    let mut t = team(QUICK_FIX);
+    t.gates[0].touches = Some(vec!["infra/**".into()]);
+    test_begin(home.path(), "lead", &t, &dir).unwrap();
+
+    git(&dir, &["checkout", "-qb", "code"]);
+    write(&dir, "code", "feature");
+    commit(&dir);
+    main_moves(&dir, &[("infra/deploy", "from main")]);
+    git(&dir, &["merge", "-q", "--no-edit", "origin/main"]);
+    git(&dir, &["checkout", "-qb", "also-infra"]);
+    write(&dir, "infra/deploy", "unreviewed");
+    commit(&dir);
+    main_moves(&dir, &[("later", "from main")]);
+    git(&dir, &["checkout", "-q", "lead"]);
+    let known = state(home.path(), "lead").unwrap().unwrap();
+    assert_eq!(known.places[0].tip, Some(git(&dir, &["rev-parse", "main"])));
+    assert_eq!(known.handing_over_held(), None);
+    assert!(push_held(home.path(), "also-infra").is_some());
+    assert!(hook_held(home.path(), &dir, "also-infra").is_some());
+    assert_eq!(push_held(home.path(), "code"), None);
+    assert_eq!(hook_held(home.path(), &dir, "code"), None);
+
+    // A local tracking ref alone cannot make the branch's edit known.
+    git(
+        &dir,
+        &["update-ref", "refs/remotes/origin/main", "also-infra"],
+    );
+    assert!(push_held(home.path(), "also-infra").is_some());
+    assert!(hook_held(home.path(), &dir, "also-infra").is_some());
 }
