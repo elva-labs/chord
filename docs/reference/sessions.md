@@ -1132,6 +1132,10 @@ where it happened. The sessions an agent started with Chord's start
 tool show under its run as rows, each with its state, name and model and a
 way to open it.
 
+The error under a failed turn keeps its line breaks. When the error
+repeats the agent's last message, the thread says only that the harness
+reported a failure.
+
 Five things in the thread can be copied whole, each with a quiet Copy that
 shows while the pointer is over it or the keyboard is on the Copy: the
 user's message, a reply as Markdown, a code block, a command and a

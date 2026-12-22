@@ -1018,6 +1018,24 @@ test.describe("the composer", () => {
   });
 });
 
+test("shows a failed turn's answer once and keeps line breaks in a distinct error", async ({ page }) => {
+  await openIntegrated(page);
+  await agent(page, `
+    f.startTurn("${H}");
+    f.emit("${H}", { type: "text", block: "a", parent: null, text: "All done.", done: true });
+    f.endTurn("${H}", "failed", "All done.");
+    f.startTurn("${H}");
+    f.endTurn("${H}", "failed", "Connection lost\\nTry again.");
+  `);
+  const outcomes = page.getByTestId("turn-outcome");
+  await expect(page.getByText("All done.", { exact: true })).toBeVisible();
+  await expect(outcomes.first()).toHaveText("The harness reported a failure.");
+  await expect(outcomes.last()).toHaveText("The turn failed: Connection lost Try again.");
+  await expect.poll(async () => outcomes.evaluateAll(([one, two]) =>
+    two.getBoundingClientRect().height > one.getBoundingClientRect().height,
+  )).toBe(true);
+});
+
 test("says nothing is at work under a run that was interrupted, though a message still waits", async ({ page }) => {
   await openIntegrated(page);
   await page.getByTestId("composer-input").fill("go");
