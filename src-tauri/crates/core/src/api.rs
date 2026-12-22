@@ -4605,6 +4605,7 @@ impl Core {
                             at,
                             model: None,
                             event: Event::PermissionDecision {
+                                mode_label: decision.mode.label(),
                                 call: call.clone(),
                                 decision,
                             },
@@ -6852,6 +6853,43 @@ pub(crate) mod tests {
         assert_eq!(answer.unwrap_err(), "that message was sent already");
         assert_eq!(core.authors.get("m"), Some(author));
         core.authors.flush();
+    }
+
+    #[test]
+    fn permission_decisions_join_replayed_manifest_calls_after_a_restart() {
+        use crate::conversation_policy::{Decision, Outcome, Policy, Rule};
+        use crate::integrated::Event;
+        let home = Scratch::new("policy-history");
+        core_at(&home)
+            .session_store()
+            .unwrap()
+            .keep_decision(
+                "added",
+                "s",
+                "a",
+                Decision {
+                    mode: Policy::Auto,
+                    outcome: Outcome::Allowed,
+                    rule: Rule::Write,
+                    targets: vec!["retry.ts".into()],
+                    elapsed_ms: 2,
+                },
+            )
+            .unwrap();
+        let mut history = crate::manifest_records::replayed(
+            &crate::adapter::Registry::default(),
+            &[
+                serde_json::json!({"sessionUpdate":"tool_call","toolCallId":"a","kind":"edit","rawInput":{"path":"retry.ts"}}),
+                serde_json::json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"failed"}),
+            ],
+        );
+        let restarted = core_at(&home);
+        restarted.history_decisions("added", "other", &mut history);
+        restarted.history_decisions("added", "s", &mut history);
+        let events: Vec<_> = history.items.iter().map(|s| &s.event).collect();
+        assert!(
+            matches!(&events[..],[Event::TurnStarted{..},Event::ToolStarted{..},Event::PermissionDecision{call,mode_label:"Auto",..},Event::ToolInput{..},Event::ToolFinished{error:true,..},Event::TurnEnded{..}] if call=="a")
+        );
     }
 
     #[test]

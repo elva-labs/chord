@@ -307,6 +307,7 @@ pub enum Event {
         done: bool,
     },
     PermissionDecision {
+        mode_label: &'static str,
         call: String,
         decision: crate::conversation_policy::Decision,
     },

@@ -1881,7 +1881,7 @@ fn added_permissions_require_policy_and_a_real_one_shot_option() {
         out.writes,
         [acp_rpc::answer(&json!(42), asks::selected("one"))]
     );
-    let [Event::PermissionDecision { call, decision }] = &out.events[..] else {
+    let [Event::PermissionDecision { call, decision, .. }] = &out.events[..] else {
         panic!("missing decision")
     };
     assert_eq!(call, "a");

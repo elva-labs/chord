@@ -60,3 +60,26 @@ test("labels terminal permissions", async ({ page }) => {
   await expect(page.getByTestId("mode-chip")).toHaveCount(0);
   await shot(page, "terminal");
 });
+
+test("keeps permission separate from the failed execution", async ({ page }) => {
+  await open(page);
+  await expect(page.getByTestId("mode-chip")).toHaveText("Ask first");
+  await page.evaluate(`(() => {
+    const f = window.__integrated, id = "int-1";
+    f.send(id, crypto.randomUUID(), "Fix the retry timer");
+    f.startTurn(id);
+    const call = f.startTool(id, "Edit", { file_path: "src/retry.ts" }, { kind: "edit" });
+    f.emit(id, {type:"permissionDecision", call, modeLabel:"Auto", decision:{mode:"auto", outcome:"allowed",rule:"write",targets:["src/retry.ts"],elapsedMs:2}});
+    f.finishTool(id, call, "File changed on disk", { error: true });
+  })()`);
+  const line = page.getByTestId("tool-permission-line");
+  await page.getByTestId("work-line").last().click();
+  await expect(line).toHaveText("Auto allowed · writes inside the project");
+  await expect(page.getByTestId("step-status")).toBeVisible();
+  await shot(page, "allowed");
+  await line.click();
+  const detail = page.getByTestId("tool-permission-detail");
+  await expect(detail).toContainText("Writes src/retry.ts inside the project · Rule · 2 ms · No model call");
+  await expect(detail).toBeInViewport();
+  await shot(page, "expanded");
+});

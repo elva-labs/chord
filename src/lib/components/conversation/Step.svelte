@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { effect, explanation } from "$lib/permissionRules";
   import type { TextPart, ToolCall } from "$lib/conversation.svelte";
   import { openFolds, toggle } from "$lib/folds";
   import {
@@ -206,6 +207,15 @@
     {/if}
   </div>
 
+  {#if part.kind === "tool"}
+    {#each part.decisions ?? [] as decision, index (index)}
+      <details class="permission" class:refused={decision.outcome === "refused"} data-testid="tool-permission">
+        <summary data-testid="tool-permission-line">{decision.modeLabel} {decision.outcome} · {effect[decision.rule]}</summary>
+        <div data-testid="tool-permission-detail">{explanation(decision)} · Rule · {decision.elapsedMs} ms · No model call</div>
+      </details>
+    {/each}
+  {/if}
+
   {#if open}
     <div class="detail" data-testid="step-detail" data-find={part.kind === "tool" ? `${part.call}:shows` : part.block}>
       {#if part.kind !== "tool"}
@@ -302,6 +312,16 @@
 </div>
 
 <style>
+  .permission {
+    margin: 0 0 5px 32px;
+    font-size: var(--conv-meta);
+    color: var(--ink-2);
+    overflow-wrap: anywhere;
+  }
+  .permission summary { cursor: pointer; color: var(--accent); }
+  .permission.refused summary { color: var(--warn); }
+  .permission div { margin: 4px 0 6px 13px; }
+
   .step {
     min-width: 0;
   }

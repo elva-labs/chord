@@ -556,7 +556,7 @@ struct Block {
 
 /// A tool call that has not finished.
 #[derive(Debug, Default)]
-struct Call {
+pub(crate) struct Call {
     evidence: Option<Box<permissions::Evidence>>,
     kind: Option<String>,
     /// The agent's own name for the tool and its title for the call.
@@ -575,6 +575,51 @@ struct Call {
 }
 
 impl Call {
+    pub(crate) fn update(
+        &mut self,
+        registry: &crate::adapter::Registry,
+        id: &str,
+        update: &Value,
+        names: Option<NamesCall>,
+        events: &mut Vec<Event>,
+    ) -> Option<bool> {
+        if let Some(kind) = text(&update["kind"]) {
+            self.kind = Some(kind);
+        }
+        if let Some(name) = text(&update["name"]) {
+            self.name.get_or_insert(name);
+        }
+        if let Some(title) = text(&update["title"]) {
+            self.title.get_or_insert(title);
+        }
+        let mut input_changed = false;
+        if let Some(raw) = given_input(update) {
+            self.raw_input = Some(raw.clone());
+            input_changed = true;
+        }
+        if let Some(locations) = update["locations"].as_array().filter(|l| !l.is_empty()) {
+            self.locations = Some(Value::Array(locations.clone()));
+            input_changed = true;
+        }
+        let error = self.took(update);
+        let waits = names.is_some() && self.name.is_some() && self.raw_input.is_none();
+        let starts = !self.started && (!waits || error.is_some());
+        if starts {
+            events.push(started(registry, id, self, names));
+        }
+        let has_input = self.raw_input.is_some() || self.locations.is_some();
+        if self.started && (input_changed || starts && has_input) {
+            events.push(Event::ToolInput {
+                call: id.to_string(),
+                parent: None,
+                delta: None,
+                input: Some(tool_input(registry, self, update, names)),
+                truncated: false,
+            });
+        }
+        error
+    }
+
     /// Takes what an update says of the call's output, and whether the call
     /// failed, where the update ends it.
     fn took(&mut self, update: &Value) -> Option<bool> {
@@ -2317,40 +2362,7 @@ impl AcpDriver {
                 }
             }
         }
-        if let Some(kind) = text(&update["kind"]) {
-            call.kind = Some(kind);
-        }
-        if let Some(name) = text(&update["name"]) {
-            call.name.get_or_insert(name);
-        }
-        if let Some(title) = text(&update["title"]) {
-            call.title.get_or_insert(title);
-        }
-        let mut input_changed = false;
-        if let Some(raw) = given_input(update) {
-            call.raw_input = Some(raw.clone());
-            input_changed = true;
-        }
-        if let Some(locations) = update["locations"].as_array().filter(|l| !l.is_empty()) {
-            call.locations = Some(Value::Array(locations.clone()));
-            input_changed = true;
-        }
-        let error = call.took(update);
-        let waits = names.is_some() && call.name.is_some() && call.raw_input.is_none();
-        let starts = !call.started && (!waits || error.is_some());
-        if starts {
-            out.events.push(started(&registry, &id, call, names));
-        }
-        let has_input = call.raw_input.is_some() || call.locations.is_some();
-        if call.started && (input_changed || starts && has_input) {
-            out.events.push(Event::ToolInput {
-                call: id.clone(),
-                parent: None,
-                delta: None,
-                input: Some(tool_input(&registry, call, update, names)),
-                truncated: false,
-            });
-        }
+        let error = call.update(&registry, &id, update, names, &mut out.events);
         let Some(error) = error else {
             return;
         };
@@ -2516,6 +2528,7 @@ impl AcpDriver {
                 (self.policy_state(), call_id.as_ref().filter(|_| !foreign))
             {
                 out.events.push(Event::PermissionDecision {
+                    mode_label: state.effective.label(),
                     call: call.clone(),
                     decision: Record {
                         mode: state.effective,
@@ -3183,7 +3196,7 @@ fn tool_input(
 }
 
 /// The end of a call, with its output and the files it changed.
-fn finished(id: &str, call: &Call, error: bool) -> Event {
+pub(crate) fn finished(id: &str, call: &Call, error: bool) -> Event {
     Event::ToolFinished {
         call: id.to_string(),
         parent: None,

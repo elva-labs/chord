@@ -307,14 +307,16 @@ impl Records for AcpRecords {
             "session/load",
             json!({ "sessionId": session, "cwd": folder.to_string_lossy(), "mcpServers": [] }),
         )?;
-        Ok(replayed(&updates))
+        Ok(replayed(ctx.registry, &updates))
     }
 }
 
 /// A conversation as the updates of its replay tell it: the user's
-/// messages, each beginning a turn, and what the agent said and thought in
+/// messages, each beginning a turn, and what the agent said, thought and did in
 /// it.
-pub(crate) fn replayed(updates: &[Value]) -> History {
+pub(crate) fn replayed(registry: &crate::adapter::Registry, updates: &[Value]) -> History {
+    let mut calls = std::collections::HashMap::<&str, crate::acp::Call>::new();
+    let mut finished = std::collections::HashSet::new();
     let mut told = Told::default();
     for update in updates {
         let text = update["content"]["text"].as_str().unwrap_or_default();
@@ -322,6 +324,26 @@ pub(crate) fn replayed(updates: &[Value]) -> History {
             Some("user_message_chunk") => told.user(text),
             Some("agent_message_chunk") => told.said(false, text),
             Some("agent_thought_chunk") => told.said(true, text),
+            Some("tool_call" | "tool_call_update") => {
+                let Some(id) = update["toolCallId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty() && !finished.contains(id))
+                else {
+                    continue;
+                };
+                told.close();
+                told.begin();
+                let call = calls.entry(id).or_default();
+                let mut events = vec![];
+                if let Some(error) = call.update(registry, id, update, None, &mut events) {
+                    events.push(crate::acp::finished(id, call, error));
+                    calls.remove(id);
+                    finished.insert(id);
+                }
+                for event in events {
+                    told.push(event);
+                }
+            }
             _ => {}
         }
     }

@@ -134,6 +134,14 @@ export interface HarnessCaps {
 /** A harness as the core describes it: every list and label naming a
     harness in the window is built from these. */
 export type Policy = "plan" | "askFirst" | "acceptEdits" | "auto" | "allowInProject";
+export type PolicyRule = "read" | "write" | "delete" | "move" | "execute" | "publish" | "network" | "sensitive" | "outside" | "unknown" | "gate" | "readOnly";
+export interface PermissionDecision {
+  mode: Policy;
+  outcome: "allowed" | "refused";
+  rule: PolicyRule;
+  targets: string[];
+  elapsedMs: number;
+}
 export interface PolicyState {
   selected: Policy;
   effective: Policy;
@@ -988,6 +996,7 @@ export type MessageSender =
     requests carry `parent`: the tool call that started the subagent they
     belong to, or null in the main conversation. */
 export type IntegratedEventBody =
+  | { type: "permissionDecision"; call: string; modeLabel: string; decision: PermissionDecision }
   | { type: "conversationPolicy"; policy: PolicyState }
   /** Sent once, before anything else. `sessionId` is the agent's id for
       the conversation, the one resuming takes, whatever the start said.

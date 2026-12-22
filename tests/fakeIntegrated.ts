@@ -2481,6 +2481,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       case "plan":
         if (session.agent !== "codex" || body.text !== null) write(body);
         break;
+      case "permissionDecision":
       case "toolStarted":
       case "toolFinished":
       case "turnEnded":

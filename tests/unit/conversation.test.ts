@@ -1681,3 +1681,14 @@ it("keeps the host's effective policy separate from the native mode across confi
   expect(conversation.settings.policy).toEqual(policy);
   expect(conversation.settings.mode).toBe("native");
 });
+
+it("joins decisions on either side of the tool start without marking it finished", () => {
+  const conversation = new Conversation();
+  const decision = { mode: "auto", outcome: "allowed", rule: "write", targets: ["retry.ts"], elapsedMs: 2 } as const;
+  const event = { type: "permissionDecision" as const, call: "edit", modeLabel: "Auto", decision: { ...decision, targets: [...decision.targets] } };
+  conversation.apply(event);
+  conversation.apply({ type: "toolStarted", call: "edit", name: "Edit", kind: "edit", parent: null });
+  conversation.apply(event);
+  expect(conversation.call("edit")?.decisions).toHaveLength(2);
+  expect(conversation.call("edit")?.done).toBe(false);
+});

@@ -24,6 +24,16 @@ pub struct Description {
 
 use Policy::*;
 
+impl Policy {
+    pub fn label(self) -> &'static str {
+        MODES
+            .iter()
+            .find(|mode| mode.id == self)
+            .expect("every policy has a label")
+            .label
+    }
+}
+
 pub const MODES: &[Description] = &[
     Description { id: Plan, standing: 0, label: "Plan", description: "Read only. Changes are blocked." },
     Description { id: AskFirst, standing: 1, label: "Ask first", description: "Default · Send every permission request to me." },
