@@ -1,0 +1,8 @@
+xcuserdata/
+build/
+Externals/
+assets/
+*.xcodeproj/
+*.xcworkspace/
+chord-phone_iOS/Info.plist
+chord-phone_iOS/chord-phone_iOS.entitlements

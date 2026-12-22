@@ -76,7 +76,7 @@ jobs:
   # a pull request. A pull request also learns here which areas its changed
   # files touch, so the jobs they cannot affect are skipped; every other
   # event, the merge queue and the release among them, runs everything, but
-  # the merge queue builds the phone's APK and runs the phone on an emulator
+  # the merge queue selects the phone builds and device checks
   # only when what the group changes, from the commit it is based on, can
   # affect each. A change to the shared frontend alone runs the phone's page
   # job, which builds the page with the production bundler, and leaves the
@@ -99,6 +99,7 @@ jobs:
       phone: ${{ steps.areas.outputs.phone }}
       apk: ${{ steps.areas.outputs.apk }}
       emulator: ${{ steps.areas.outputs.emulator }}
+      simulator: ${{ steps.areas.outputs.simulator }}
       stress_rust: ${{ steps.tests.outputs.rust_filter }}
       stress_rust_tests: ${{ steps.tests.outputs.rust_tests }}
       stress_unit: ${{ steps.tests.outputs.unit_files }}
@@ -147,13 +148,13 @@ jobs:
             echo "Changed files: $(wc -l < changed.txt)"
             scripts/ci-areas.sh < changed.txt | tee -a "$GITHUB_OUTPUT"
           elif [ "$EVENT" = "merge_group" ]; then
-            # Everything runs apart from the phone's two Android jobs, which
+            # Everything runs apart from the phone builds and device checks, which
             # run when the files the group changes affect them.
             git fetch --depth=1 origin "$BASE"
             git diff --name-only --no-renames "$BASE" HEAD > changed.txt
             echo "Files the group changes: $(wc -l < changed.txt)"
-            android=$(scripts/ci-areas.sh < changed.txt | grep -E '^(apk|emulator)=')
-            { scripts/ci-areas.sh --all | grep -vE '^(apk|emulator)='; echo "$android"; } | tee -a "$GITHUB_OUTPUT"
+            mobile=$(scripts/ci-areas.sh < changed.txt | grep -E '^(apk|emulator|simulator)=')
+            { scripts/ci-areas.sh --all | grep -vE '^(apk|emulator|simulator)='; echo "$mobile"; } | tee -a "$GITHUB_OUTPUT"
           else
             scripts/ci-areas.sh --all | tee -a "$GITHUB_OUTPUT"
           fi
@@ -747,6 +748,33 @@ jobs:
           path: phone/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
           retention-days: 7
 
+  phone-simulator:
+    name: Phone on an iPhone simulator
+    runs-on: xcode-27
+    timeout-minutes: 45
+    needs: gate
+    if: github.event_name == 'merge_group' && needs.gate.outputs.simulator == 'true'
+    env:
+      # Tauri builds only with an Xcode whose own simulator runtime is installed,
+      # and 27.2 is the newest the image has both for.
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: phone-simulator
+      - run: brew install xcodegen
+      - run: npm ci
+      - run: scripts/iphone-simulator.sh
+
   # The phone app on an Android emulator: a debug x86_64 APK installed on an
   # x86_64 image under KVM. Instrumentation tests exercise the notification
   # worker and notice withdrawal. The device check then drives the app through
@@ -973,14 +1001,14 @@ jobs:
   # the merge queue, the release and a manual run, the jobs that always run
   # there must have passed too: a skip would otherwise let the gate pass
   # without them. The stress jobs and the Windows lint exist for pull
-  # requests, the Windows app runs only when asked, and the phone's APK and
-  # the phone on an emulator only when the gate says so. On a push to main
+  # requests, the Windows app runs only when asked, and the phone builds
+  # and device checks run when the gate and event select them. On a push to main
   # it says the warming builds succeeded and their caches are saved.
   passed:
     name: CI passed
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    needs: [gate, signing, frontend, words, browser, phone, core, core-windows, lint-windows, stress-rust, stress-unit, account-contract, daemon, link-mobile, phone-apk, phone-emulator, driver, driver-windows]
+    needs: [gate, signing, frontend, words, browser, phone, core, core-windows, lint-windows, stress-rust, stress-unit, account-contract, daemon, link-mobile, phone-apk, phone-emulator, phone-simulator, driver, driver-windows]
     if: always()
     steps:
       - env:
@@ -990,6 +1018,7 @@ jobs:
           OTHER: ${{ needs.gate.outputs.other }}
           APK: ${{ needs.gate.outputs.apk }}
           EMULATOR: ${{ needs.gate.outputs.emulator }}
+          SIMULATOR: ${{ needs.gate.outputs.simulator }}
         run: |
           results=$(jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<< "$NEEDS")
           echo "$results"
@@ -1003,6 +1032,9 @@ jobs:
             [ "$APK" = "true" ] && required="$required phone-apk"
             [ "$OTHER" = "true" ] && required="$required driver-windows"
             [ "$EMULATOR" = "true" ] && required="$required phone-emulator"
+            if [ "$EVENT" = "merge_group" ] && [ "$SIMULATOR" = "true" ]; then
+              required="$required phone-simulator"
+            fi
             for job in $required; do
               if ! grep -qx "$job success" <<< "$results"; then
                 echo "::error::$job must run here and did not pass."
