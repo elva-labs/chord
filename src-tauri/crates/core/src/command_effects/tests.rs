@@ -3169,3 +3169,33 @@ fn review_names() {
         );
     }
 }
+
+#[test]
+fn review_include() {
+    let (_d, h) = fixture();
+    git2::Repository::init(&h.cwd).unwrap();
+    let global = Path::new(&h.environment["GIT_CONFIG_GLOBAL"]);
+    fs::write(
+        global,
+        "[includeIf \"gitdir:**/project/.git\"]\n path = settings\n",
+    )
+    .unwrap();
+    let settings = global.with_file_name("settings");
+    fs::write(&settings, "[user]\n name = Test\n").unwrap();
+    cases(&h, Mode::AllowInProject, Allow, &["git status"]);
+    fs::write(&settings, "[core]\n fsmonitor = dangerous\n").unwrap();
+    cases(&h, Mode::AllowInProject, Ask, &["git status"]);
+
+    fs::write(
+        global,
+        "[includeIf \"gitdir:**/unrelated/.git\"]\n path = settings\n",
+    )
+    .unwrap();
+    cases(&h, Mode::AllowInProject, Allow, &["git status"]);
+    fs::write(
+        global,
+        "[includeIf \"gitdir:**/project/\"]\n path = missing\n",
+    )
+    .unwrap();
+    cases(&h, Mode::AllowInProject, Ask, &["git status"]);
+}

@@ -111,6 +111,118 @@ fn fetch_setting(key: &str, value: &str) -> bool {
 impl Scan<'_> {
     // Build the levels per request. libgit2's default search paths belong
     // to the desktop process and are shared by all sessions.
+    // Standalone libgit2 config levels have no repository for includeIf.
+    // Resolve literal paths relative to their declaring file and inspect
+    // matching identity files without changing process-wide Git settings.
+    fn conditional_config(
+        &mut self,
+        s: &State,
+        repo: &Repository,
+        file: &Path,
+        condition: &str,
+        value: &str,
+        depth: usize,
+    ) -> Option<()> {
+        if depth > 10 || !self.spend(depth) {
+            return None;
+        }
+        let parent = file.parent()?;
+        let expand = |v: &str| -> Option<PathBuf> {
+            if let Some(tail) = v.strip_prefix("~/") {
+                Some(Path::new(s.env.get("HOME")?).join(tail))
+            } else if let Some(tail) = v.strip_prefix("./") {
+                Some(dunce::canonicalize(parent).ok()?.join(tail))
+            } else if v.is_empty() || v.starts_with(['~', '%']) {
+                None
+            } else {
+                Some(parent.join(v))
+            }
+        };
+        let (kind, pattern) = condition.split_once(':')?;
+        let (mut pattern, targets) = match kind {
+            "gitdir" | "gitdir/i" => {
+                let mut p = if pattern.starts_with("~/") || pattern.starts_with("./") {
+                    expand(pattern)?.to_str()?.replace('\\', "/")
+                } else if Path::new(pattern).is_absolute() {
+                    pattern.into()
+                } else {
+                    pattern
+                        .strip_prefix("**/")
+                        .map_or_else(|| format!("**/{pattern}"), |_| pattern.into())
+                };
+                if pattern.ends_with('/') && !p.ends_with('/') {
+                    p.push('/');
+                }
+                let real = dunce::canonicalize(repo.path()).ok()?;
+                (
+                    p,
+                    vec![repo.path().to_str()?.to_owned(), real.to_str()?.to_owned()],
+                )
+            }
+            "onbranch" => {
+                let head = repo.find_reference("HEAD").ok()?;
+                self.depend(&repo.path().join("HEAD"));
+                (
+                    pattern.into(),
+                    vec![head
+                        .symbolic_target()
+                        .ok()??
+                        .strip_prefix("refs/heads/")?
+                        .into()],
+                )
+            }
+            _ => return None,
+        };
+        if pattern.ends_with('/') {
+            pattern.push_str("**");
+        }
+        if !pattern.is_ascii() || pattern.contains(['[', '\\']) || pattern.contains("/../") {
+            return None;
+        }
+        let glob = glob::Pattern::new(&pattern).ok()?;
+        let opts = glob::MatchOptions {
+            case_sensitive: kind != "gitdir/i",
+            require_literal_separator: true,
+            require_literal_leading_dot: false,
+        };
+        if !targets
+            .iter()
+            .any(|t| glob.matches_with(t.replace('\\', "/").trim_end_matches('/'), opts))
+        {
+            return Some(());
+        }
+        let path = expand(value)?;
+        self.body(&path)?;
+        let config = git2::Config::open(&path).ok()?;
+        let mut entries = config.entries(None).ok()?;
+        while let Some(entry) = entries.next() {
+            let entry = entry.ok()?;
+            let key = entry.name().ok()?;
+            if let Some(cond) = key
+                .strip_prefix("includeif.")
+                .and_then(|v| v.strip_suffix(".path"))
+            {
+                if entry.include_depth() != 0 || !entry.has_value() {
+                    return None;
+                }
+                self.conditional_config(s, repo, &path, cond, entry.value().ok()?, depth + 1)?;
+            } else if !matches!(
+                key,
+                "user.name"
+                    | "user.email"
+                    | "user.signingkey"
+                    | "user.useconfigonly"
+                    | "init.defaultbranch"
+                    | "core.autocrlf"
+                    | "core.ignorecase"
+                    | "core.precomposeunicode"
+            ) && !key.starts_with("color.")
+            {
+                return None;
+            }
+        }
+        Some(())
+    }
     fn git_config(&mut self, s: &State, repo: &Repository) -> Result<git2::Config, git2::Error> {
         use git2::{Config, ConfigLevel};
         let mut config = Config::new()?;
@@ -155,7 +267,32 @@ impl Scan<'_> {
             self.hash
                 .update(format!("{level:?} {path:?} {:?}", fs::read_link(&path)));
             match path.try_exists() {
-                Ok(true) => config.add_file(&path, level, false)?,
+                Ok(true) => {
+                    config.add_file(&path, level, false)?;
+                    let level_config = config.open_level(level)?;
+                    let mut entries = level_config.entries(None)?;
+                    while let Some(entry) = entries.next() {
+                        let entry = entry?;
+                        if let Some(condition) = entry
+                            .name()?
+                            .strip_prefix("includeif.")
+                            .and_then(|v| v.strip_suffix(".path"))
+                        {
+                            if entry.include_depth() != 0
+                                || !entry.has_value()
+                                || entry
+                                    .value()
+                                    .ok()
+                                    .and_then(|value| {
+                                        self.conditional_config(s, repo, &path, condition, value, 1)
+                                    })
+                                    .is_none()
+                            {
+                                self.opaque("unresolved or executable Git include");
+                            }
+                        }
+                    }
+                }
                 Ok(false) if !path.is_symlink() => {}
                 _ => self.opaque("inaccessible Git configuration"),
             }
@@ -426,9 +563,7 @@ impl Scan<'_> {
                 {
                     self.opaque("configured submodule diff");
                 }
-                if key.starts_with("includeif.")
-                    || key == "include.path" && value.is_ok_and(|v| v.starts_with('~'))
-                {
+                if key == "include.path" && value.is_ok_and(|v| v.starts_with('~')) {
                     self.opaque("environment-dependent Git include")
                 }
                 custom_lfs |= key.starts_with("lfs.") || key.ends_with(".lfsurl");
@@ -448,7 +583,10 @@ impl Scan<'_> {
                             && (key.ends_with(".vcs")
                                 || key.ends_with(".uploadpack")
                                 || key.ends_with(".lfsurl"));
-                if (push || op == "fetch") && !fetch_setting(key, value.unwrap_or_default()) {
+                if (push || op == "fetch")
+                    && !key.starts_with("includeif.")
+                    && !fetch_setting(key, value.unwrap_or_default())
+                {
                     self.opaque(if key == "core.alternaterefscommand" {
                         "Git alternate refs command"
                     } else {
