@@ -747,6 +747,15 @@ export type IntegratedTrustOptions = Pick<
   "agent" | "project" | "cwd" | "configDir"
 >;
 
+export interface IntegratedTrustStatus {
+  trusted: boolean;
+  resolved: string;
+  foreign: string[] | null;
+  target?: string;
+  /** Present for a repository grant, null for a folder, absent on older hosts. */
+  worktree?: { inside: boolean; scope: string } | null;
+}
+
 /** What `signIn` runs: the agent's own sign-in for the account whose
     directory is given, the agent's own with none, under an id the window
     chose, which `signInCancel` names. */
@@ -4416,9 +4425,9 @@ export interface Core {
       not trust. */
   integratedStart(options: IntegratedStartOptions): Promise<IntegratedStarted>;
   /** Reads trust and resolves the folder on the project machine. */
-  integratedTrustStatus(options: IntegratedTrustOptions): Promise<{ trusted: boolean; resolved: string; foreign: string[] | null }>;
-  /** Records that the user trusts the folder a session would run in. */
-  integratedTrust(options: IntegratedTrustOptions): Promise<void>;
+  integratedTrustStatus(options: IntegratedTrustOptions): Promise<IntegratedTrustStatus>;
+  /** Confirms the target shown on the card. Older hosts only know the working folder. */
+  integratedTrust(options: IntegratedTrustOptions & { expected?: string }): Promise<void>;
   /** Runs the agent's own sign-in for an account on this machine, which
       opens the browser, and resolves once it has ended and the agent has
       said whether the account is signed in. */

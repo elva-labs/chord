@@ -241,8 +241,8 @@ test.describe("delete account", () => {
     const dialog = page.getByTestId("account-delete-dialog");
     await dialog.getByTestId("account-delete-typed").fill("maja-lind");
     await dialog.getByTestId("account-delete-confirm").click();
-    await expect(page.getByTestId("chord-account-deleted")).toContainText(
-      "could not be removed from this machine's keychain",
+    await expect(page.getByTestId("chord-account-deleted").locator("small")).toHaveText(
+      "Everything stored on it is removed. This machine is signed out, and its settings and sessions stay as they are. Its key and sign-in could not be removed from this machine's keychain; they open nothing now.",
     );
   });
 

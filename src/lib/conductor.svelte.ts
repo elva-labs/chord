@@ -70,6 +70,7 @@ import { modelTier, offeredHarnesses } from "$lib/models";
 import { lastSegment } from "$lib/paths";
 import { untrack } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
+import { trustPlace, type TrustPlace } from "$lib/trust";
 import { delegated } from "$lib/delegatedStart";
 import { keepMode } from "$lib/sessionModes";
 
@@ -552,7 +553,7 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** The question on screen: which call it holds, who asked, and what for. */
 export interface Ask {
-  trust?: { key: string; folder: string; agent: HarnessId; account: string | null; resolved: string; foreign: string[] | null };
+  trust?: TrustPlace & { key: string; agent: HarnessId; account: string | null; foreign: string[] | null };
   request: Placed;
   /** What the calling session is called, for the title. */
   caller: string;
@@ -5980,14 +5981,14 @@ function settles<T>(
           const folder = target.cwd ?? target.project;
           const row = byKey(key)!;
           const trust: NonNullable<Ask["trust"]> = {
-            key, folder, agent: target.agent, resolved: folder, foreign: null,
+            key, ...trustPlace(folder), agent: target.agent, foreign: null,
             account: loginCount(row.project, row.agent) > 1 ? loginLabel(row) : null,
           };
           let trusted = false;
           const answer = await askUser(request, target.project, "", false, null, null, null, true, trust, async () => {
             try {
               const status = await core().integratedTrustStatus(target);
-              trust.resolved = status.resolved;
+              Object.assign(trust, trustPlace(folder, status));
               trust.foreign = status.foreign;
               trusted = status.trusted;
               return !trusted;
@@ -5999,8 +6000,8 @@ function settles<T>(
           waitingForTrust.delete(id);
           check();
           if (trusted) return;
-          if (answer !== "once") throw new Error(`The user chose Don't trust for ${folder}.`);
-          await core().integratedTrust(target);
+          if (answer !== "once") throw new Error(`The user chose Don't trust for ${trust.folder}.`);
+          await core().integratedTrust({ ...target, expected: trust.target });
           check();
         } finally {
           waitingForTrust.delete(id);

@@ -408,6 +408,31 @@ impl Protocol for ClaudeStream {
         )
     }
 
+    fn worktree_trust_scope(&self) -> &'static str {
+        "covers the repository, its current and future worktrees, and the folders inside them."
+    }
+
+    fn trust_target(
+        &self,
+        home: &Path,
+        config_dir: Option<&Path>,
+        env: &HashMap<String, String>,
+        folder: &Path,
+    ) -> PathBuf {
+        claude_install::claude_trust_target(home, &state_file(home, config_dir, env), folder)
+    }
+
+    fn trust_confirmed(
+        &self,
+        home: &Path,
+        config_dir: Option<&Path>,
+        env: &HashMap<String, String>,
+        folder: &Path,
+        expected: &Path,
+    ) -> Result<(), String> {
+        claude_install::confirm_trust(home, &state_file(home, config_dir, env), folder, expected)
+    }
+
     fn trust(
         &self,
         home: &Path,
