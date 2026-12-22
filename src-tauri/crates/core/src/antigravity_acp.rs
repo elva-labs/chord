@@ -79,9 +79,9 @@ pub static ANTIGRAVITY: Profile = Profile {
         names_asked: Some(crate::antigravity_history::asked_call),
     }),
     trust: Some(Trust {
-        project: crate::git::main_worktree,
+        project: crate::antigravity::trust_project,
         trusted: crate::antigravity::user_trusts,
-        trust: crate::antigravity::trust_folder,
+        record: crate::antigravity::record_folder,
     }),
     compact: Some("/compact"),
     account_home: Some(crate::antigravity::conversation_signed_in),

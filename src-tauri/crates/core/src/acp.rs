@@ -289,8 +289,9 @@ pub struct OwnTools {
 #[derive(Debug, Clone, Copy)]
 pub struct Trust {
     pub trusted: fn(&Path, &Path) -> bool,
-    pub project: fn(&Path) -> Option<PathBuf>,
-    pub trust: fn(&Path, &Path) -> Result<(), String>,
+    pub project: fn(&Path, &Path) -> Option<PathBuf>,
+    /// Appends a resolved path without following it again.
+    pub record: fn(&Path, &Path) -> Result<(), String>,
 }
 
 /// An agent that speaks ACP, as its profile describes it.
@@ -383,17 +384,37 @@ impl Protocol for Acp {
             .is_none_or(|trust| (trust.trusted)(home, folder))
     }
 
+    fn worktree_trust_scope(&self) -> &'static str {
+        "covers the project and all its worktrees, including later ones."
+    }
+
     fn trust_target(
         &self,
-        _home: &Path,
+        home: &Path,
         _config_dir: Option<&Path>,
         _env: &HashMap<String, String>,
         folder: &Path,
     ) -> PathBuf {
         self.profile
             .trust
-            .and_then(|trust| (trust.project)(folder))
-            .unwrap_or_else(|| dunce::canonicalize(folder).unwrap_or_else(|_| folder.to_owned()))
+            .and_then(|trust| (trust.project)(home, folder))
+            .unwrap_or_else(|| crate::trust::resolved(folder))
+    }
+
+    fn trust_confirmed(
+        &self,
+        home: &Path,
+        config_dir: Option<&Path>,
+        env: &HashMap<String, String>,
+        folder: &Path,
+        expected: &Path,
+    ) -> Result<(), String> {
+        let target = self.trust_target(home, config_dir, env, folder);
+        crate::integrated::check_trust_target(&target, expected)?;
+        if let Some(trust) = self.profile.trust {
+            (trust.record)(home, &target)?;
+        }
+        Ok(())
     }
 
     fn trust(
@@ -404,7 +425,7 @@ impl Protocol for Acp {
         folder: &Path,
     ) -> Result<(), String> {
         match self.profile.trust {
-            Some(trust) => (trust.trust)(home, folder),
+            Some(trust) => (trust.record)(home, &crate::trust::resolved(folder)),
             None => Ok(()),
         }
     }
