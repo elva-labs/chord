@@ -3024,9 +3024,10 @@ whose each one is. Resuming one adopts it.
 A session started by another stays in Earlier once its row is gone,
 regardless of its login or whether a restart left its end unrecorded.
 A project opened through the relay follows the same rule using the
-starts the other desktop remembers. Conversations with the same
-unambiguous session token there stay together even without a link
-between their conversation ids.
+starts the other desktop remembers. When that desktop supplies no
+list, the machine running the project checks its [usage log](#usage-log).
+Conversations can share a session token, so a shared token alone
+does not put a conversation in Earlier.
 Resuming the session while its starter is open puts it under that starter.
 When a fresh run from notes left no transcript, the earlier conversation
 stays in Earlier too. Opening that earlier conversation by hand gives it
@@ -3296,8 +3297,6 @@ bound.
 On other machines lists the main sessions of a project switched on for
 sync. A session another started stays off the list even when its starter
 is in another project, has continued on another machine or is gone.
-Continuing the started session itself on another machine makes it a
-main session there.
 
 For older account records without a starter, the machine that ran the
 session checks its [usage log](#usage-log) and the starts its desktop

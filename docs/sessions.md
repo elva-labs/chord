@@ -113,8 +113,7 @@ uploads Claude Code, Codex and Antigravity CLI conversations, encrypted,
 alongside work snapshots.
 See [conversations in the account](reference/sessions.md#conversations-in-the-account).
 
-On other machines lists only main sessions. Continuing a session
-another started makes it a main session on its new machine.
+On other machines lists only main sessions.
 The card of a Claude Code, Codex or Antigravity CLI session lets you
 continue it here. Antigravity CLI needs the same project folder on
 both machines. Chord moves the conversation and its work to
