@@ -2906,6 +2906,8 @@ impl AcpDriver {
                 "Chord will not be asked about what this subagent does."
             } else if options.answer(Choice::Allow).is_none() {
                 "The agent offers no one-time approval. Chord cannot grant persistent access."
+            } else if snapshot.search_limited() {
+                "Chord could not check every search result. Allow covers the whole search, including any protected files."
             } else if overlap {
                 "Another tool may still be changing the files this request depends on."
             } else if incomplete {

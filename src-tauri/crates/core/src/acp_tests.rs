@@ -2642,6 +2642,23 @@ fn review_plan_input_deadline() {
     assert!(advance_acp(&mut d, 2000).writes[0].contains("reject"));
 }
 #[test]
+fn search_approval_rechecks_protected_files_and_ignores_ordinary_churn() {
+    let root = crate::scratch::Scratch::new("grep-approval");
+    let mut d = permission_driver(&root, Some(crate::conversation_policy::Policy::AskFirst));
+    let file = root.path().join("notes");
+    std::fs::write(&file, "before").unwrap();
+    let p =
+        permission_request(json!({"toolCallId":"g","kind":"search","rawInput":{"pattern":"foo"}}));
+    decide_request(&mut d, &p);
+    let key = d.asked.keys().next().unwrap().clone();
+    std::fs::write(file, "after").unwrap();
+    std::fs::write(root.path().join("more"), "").unwrap();
+    assert!(d.approval_held(&key).is_none());
+    std::fs::write(root.path().join("prod.env"), "").unwrap();
+    assert!(d.answer(&key, Choice::Allow, None).is_err());
+}
+
+#[test]
 fn review_grep_secrets() {
     use crate::conversation_policy::Policy::*;
     let temp = crate::scratch::Scratch::new("grep");
@@ -2774,5 +2791,23 @@ mod overlap_tests {
             progress(&mut d, "a", "execute", input("sudo rm -rf /"));
             assert!(d.answer(&key, Choice::Allow, None).is_err());
         }
+    }
+
+    #[test]
+    fn search_honors_local_excludes() {
+        let temp = crate::scratch::Scratch::new("exclude");
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        git2::Repository::init(&root).unwrap();
+        std::fs::create_dir_all(root.join(".git/info")).unwrap();
+        std::fs::write(root.join(".git/info/exclude"), "private/\n").unwrap();
+        std::fs::create_dir(root.join("private")).unwrap();
+        std::fs::write(root.join("private/.env"), "x").unwrap();
+        let mut d = permission_driver(&root, Some(Auto));
+        assert_eq!(
+            ask(&mut d, "g", "search", json!({"pattern":"x"}))
+                .writes
+                .len(),
+            1
+        );
     }
 }

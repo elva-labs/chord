@@ -1456,9 +1456,18 @@ fn filtered_recursive_readers_still_check_selected_secrets() {
             "rg --glob=*.rs --hidden KEY",
         ] {
             let a = check(&h, Posix, line, Allow);
-            assert!(a.effects.iter().any(
-                |e| e.kind == Read && e.target.as_ref().unwrap().resolved.ends_with("code.rs")
-            ));
+            let targets: Vec<_> = a
+                .effects
+                .iter()
+                .filter(|e| e.kind == Read)
+                .map(|e| &e.target.as_ref().unwrap().resolved)
+                .collect();
+            assert_eq!(targets, [&h.cwd]);
+            let protected = h.cwd.join("pkg/id_test.rs");
+            fs::write(&protected, "").unwrap();
+            let selected = check(&h, Posix, line, Ask);
+            assert!(selected.effects.iter().any(|e| e.kind == Secret));
+            fs::remove_file(protected).unwrap();
         }
         for line in [
             "grep -r --include=*.pem KEY .",
@@ -4296,4 +4305,38 @@ fn standalone_pat_is_a_credential() {
             &["echo $PAT", "curl https://x/$PAT"],
         );
     }
+}
+
+#[test]
+fn recursive_search_tracks_exceptions_instead_of_every_file() {
+    let (_dir, h) = fixture();
+    for i in 0..1100 {
+        fs::write(h.cwd.join(format!("{i}.txt")), "").unwrap();
+    }
+    let scan = |line| analyze(&h, Input::Text(Posix, line));
+    for line in ["rg foo", "grep -rn foo ."] {
+        let a = scan(line);
+        assert!(!a.search_limited(), "{line}");
+        assert_eq!(a.decide(Mode::Auto, false, true, None).verdict, Allow);
+        assert!(a.effects.len() < 10);
+    }
+    fs::create_dir(h.cwd.join("secrets")).unwrap();
+    fs::write(h.cwd.join("secrets/data.txt"), "").unwrap();
+    check(&h, Posix, "rg foo", Ask);
+}
+
+#[cfg(unix)]
+#[test]
+fn followed_search_links_are_revalidated() {
+    use std::os::unix::fs::symlink;
+    let (dir, h) = fixture();
+    let path = h.cwd.join("link");
+    fs::write(h.cwd.join("data"), "").unwrap();
+    symlink("data", &path).unwrap();
+    let before = check(&h, Posix, "rg -L foo", Allow);
+    fs::remove_file(&path).unwrap();
+    symlink(dir.path().join("empty.gitconfig"), &path).unwrap();
+    let after = check(&h, Posix, "rg -L foo", Ask);
+    assert_ne!(before.fingerprint, after.fingerprint);
+    check(&h, Posix, "rg foo", Allow);
 }

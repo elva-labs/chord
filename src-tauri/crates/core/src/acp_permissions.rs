@@ -439,6 +439,13 @@ impl Request<'_> {
                 host.lookup = effects::Lookup::Supplied;
                 host.identities.insert("rg".into(), "ACP grep".into());
                 let mut report = effects::analyze(host, Input::Argv(&argv));
+                if report.search_limited() {
+                    // A partial traversal has no stable fingerprint. Recheck the search
+                    // root on approval and leave the unverified selection to the user.
+                    let mut root = effects::analyze(host, Input::File(Kind::Read, Path::new(path)));
+                    root.ambiguous.append(&mut report.ambiguous);
+                    report = root;
+                }
                 for effect in &mut report.effects {
                     if effect.kind == Kind::Read
                         && effect
@@ -694,6 +701,10 @@ impl Snapshot {
             })
     }
 
+    pub(super) fn search_limited(&self) -> bool {
+        self.reports.iter().any(Analysis::search_limited)
+    }
+
     pub(super) fn fingerprints(&self) -> Vec<[u8; 32]> {
         self.reports.iter().map(|r| r.fingerprint).collect()
     }
@@ -748,6 +759,10 @@ impl Snapshot {
             AllowOnce
         };
         for report in &self.reports {
+            if self.grep && report.search_limited() {
+                decision = Ask;
+                continue;
+            }
             let result = report.decide(mode, read_only, false, None);
             match result.verdict {
                 Verdict::Refuse => return Refuse(result.reason),

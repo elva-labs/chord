@@ -1,6 +1,35 @@
 use super::*;
 use glob::Pattern;
 use ignore::WalkBuilder;
+use std::time::{Duration, Instant};
+
+const LIMIT: &str = "recursive search limit";
+struct WalkBudget {
+    remaining: usize,
+    deadline: Instant,
+}
+
+impl WalkBudget {
+    fn new() -> Self {
+        Self {
+            remaining: 100_000,
+            deadline: Instant::now() + Duration::from_millis(500),
+        }
+    }
+    fn take(&mut self) -> bool {
+        if self.remaining == 0 || Instant::now() >= self.deadline {
+            return false;
+        }
+        self.remaining -= 1;
+        true
+    }
+}
+
+impl Analysis {
+    pub(crate) fn search_limited(&self) -> bool {
+        self.ambiguous.iter().any(|why| why == LIMIT)
+    }
+}
 
 #[derive(Default)]
 struct Search {
@@ -147,11 +176,15 @@ impl Scan<'_> {
         if !pattern && !operands.is_empty() {
             operands.remove(0);
         }
+        let mut budget = WalkBudget::new();
         if operands.is_empty() && rules.recursive {
-            self.search_root(s, ".", &rules)
+            self.search_root(s, ".", &rules, &mut budget)
         }
         for path in operands {
-            self.search_root(s, path, &rules)
+            self.search_root(s, path, &rules, &mut budget);
+            if self.report.search_limited() {
+                break;
+            }
         }
     }
 
@@ -165,10 +198,11 @@ impl Scan<'_> {
                 hidden,
                 ..Search::default()
             },
+            &mut WalkBudget::new(),
         )
     }
 
-    fn search_root(&mut self, s: &State, path: &str, rules: &Search) {
+    fn search_root(&mut self, s: &State, path: &str, rules: &Search, budget: &mut WalkBudget) {
         let kind = if rules.names_only { List } else { Read };
         let root = self.path(s, kind, path);
         if !rules.recursive || !root.is_dir() || !self.roots.iter().any(|r| root.starts_with(r)) {
@@ -179,10 +213,9 @@ impl Scan<'_> {
         // the desktop process's global Git excludes for a session search.
         walk.standard_filters(rules.ignore)
             .git_global(false)
-            .git_exclude(false)
+            .git_exclude(rules.ignore)
             .hidden(!rules.hidden)
-            .follow_links(rules.follow)
-            .sort_by_file_name(|a, b| a.cmp(b));
+            .follow_links(rules.follow);
         if rules.ignore {
             walk.add_custom_ignore_filename(".rgignore");
         }
@@ -217,45 +250,94 @@ impl Scan<'_> {
             }
             true
         });
-        for (i, item) in walk.build().enumerate() {
-            if i >= 250_000
-                || self
-                    .report
-                    .effects
-                    .len()
-                    .saturating_mul(self.source.len() + 128)
-                    > 64 * 1024 * 1024
-            {
-                self.opaque("recursive search limit");
-                break;
+        // A recursive read covers ordinary files under its root. Only exceptions
+        // need individual targets in the approval fingerprint. The depth-first
+        // walk lets us check each directory name once for all its descendants.
+        let mut protected_depth = root
+            .iter()
+            .any(|part| protected_name(part, false))
+            .then_some(0);
+        let mut paths = Vec::new();
+        for item in walk.build() {
+            if !budget.take() {
+                self.report.ambiguous.push(LIMIT.into());
+                return;
             }
             let Ok(entry) = item else {
                 self.opaque("incomplete search walk");
                 break;
             };
+            let depth = entry.depth();
+            if depth == 0 || entry.path_is_symlink() && !rules.follow {
+                continue;
+            }
+            if protected_depth.is_some_and(|parent| depth <= parent) {
+                protected_depth = None;
+            }
+            let name = entry.file_name();
+            let ambiguous = name.to_str().is_none_or(|n| {
+                self.host.platform == Platform::Windows
+                    && (n.contains(':') || n.ends_with([' ', '.']))
+            });
+            let directory = entry.file_type().is_some_and(|t| t.is_dir());
+            if directory {
+                if entry.path_is_symlink() || ambiguous {
+                    self.path(s, kind, entry.path());
+                    self.opaque("ambiguous recursive directory or link");
+                    break;
+                }
+                if !rules.names_only && protected_depth.is_none() && protected_name(name, false) {
+                    protected_depth = Some(depth);
+                }
+                continue;
+            }
+            if name.to_str().is_some_and(|v| !rules.selected(v)) {
+                continue;
+            }
             if entry.path_is_symlink()
-                && rules.follow
-                && entry.file_type().is_some_and(|t| t.is_dir())
+                || ambiguous
+                || entry.file_type().is_none()
+                || !rules.names_only
+                    && (protected_depth.is_some() || protected_name(name, false))
+                    && protected_path(entry.path())
             {
-                self.path(s, kind, entry.path());
-                self.opaque("recursive directory link");
-                break;
+                if paths
+                    .len()
+                    .saturating_add(self.report.effects.len())
+                    .saturating_mul(self.source.len() + 128)
+                    > 64 * 1024 * 1024
+                {
+                    self.report.ambiguous.push(LIMIT.into());
+                    return;
+                }
+                paths.push(entry.into_path());
             }
-            if entry.depth() == 0 || entry.file_type().is_some_and(|t| t.is_dir()) {
-                continue;
-            }
-            if entry.path_is_symlink() && !rules.follow {
-                continue;
-            }
-            if entry
-                .file_name()
-                .to_str()
-                .is_some_and(|v| !rules.selected(v))
-            {
-                continue;
+        }
+        paths.sort_unstable();
+        for path in paths {
+            if Instant::now() >= budget.deadline {
+                self.report.ambiguous.push(LIMIT.into());
+                return;
             }
             self.budget += 1;
-            self.path(s, kind, entry.path());
+            self.path(s, kind, path);
         }
+        if Instant::now() >= budget.deadline {
+            self.report.ambiguous.push(LIMIT.into());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn search_stops_on_either_limit() {
+        let mut budget = WalkBudget::new();
+        budget.remaining = 0;
+        assert!(!budget.take());
+        budget.remaining = 10;
+        budget.deadline = Instant::now();
+        assert!(!budget.take());
     }
 }
