@@ -970,6 +970,9 @@ impl Place {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct State {
+    /// Earlier trees in a stack can still be sent after a later review.
+    #[serde(skip)]
+    verdicts: Vec<Verdict>,
     pub attempts: Vec<attempts::Attempt>,
     pub run: Run,
     pub plan: Option<Plan>,
@@ -1311,7 +1314,20 @@ impl State {
                         .map(|(place, _)| place)
                         .collect()
                 }
-                Sent::Other => return None,
+                Sent::Commit { dir, id } => {
+                    let repository = git::common_dir(dir)?;
+                    let commit = id.to_string();
+                    self.places
+                        .iter()
+                        .zip(&repositories)
+                        .filter(|(place, of)| {
+                            of.as_ref() == Some(&repository)
+                                && git::head(&place.folder).as_ref() == Some(&commit)
+                        })
+                        .map(|(place, _)| place)
+                        .collect()
+                }
+                Sent::Other | Sent::Repository(_) => return None,
                 Sent::Head(dir) => self
                     .places
                     .iter()
@@ -1326,13 +1342,53 @@ impl State {
         Some(from)
     }
 
-    /// All gates can pass after switching away from an unreviewed
-    /// branch. A named local branch outside the judged folders needs
-    /// independent evidence for every commit it sends.
+    fn outside_run(&self, dir: &Path) -> bool {
+        let Some(common) = git::common_dir(dir) else {
+            return false;
+        };
+        !self
+            .places
+            .iter()
+            .any(|p| git::common_dir(&p.folder).as_ref() == Some(&common))
+            && !self.members.iter().any(|m| {
+                !m.reads_only
+                    && m.apart
+                        .as_ref()
+                        .is_some_and(|a| Path::new(&a.repository) == common)
+            })
+    }
+
+    /// The last verdict on this exact tree wins. Reviewing the next tree
+    /// in a stack does not revoke the previous one's approval.
+    fn approved_tree(&self, gate: &RunGate, repository: &Path, tree: &str) -> bool {
+        self.verdicts
+            .iter()
+            .rev()
+            .find(|v| {
+                v.gate == gate.id
+                    && v.repository.as_deref() == Some(repository)
+                    && v.tree.as_deref() == Some(tree)
+            })
+            .is_some_and(|v| v.approved && v.agent.eq_ignore_ascii_case(&gate.who))
+    }
+
+    /// A branch left behind by a switch can carry work no current
+    /// folder shows. Each change gate needs evidence for the tip.
     fn unchecked_branch(&self, sent: &[Sent]) -> Option<String> {
+        let gates: Vec<_> = self
+            .gates
+            .iter()
+            .filter(|g| g.gate.when == When::Change && g.standing != Standing::Waived)
+            .collect();
+        if gates.is_empty() {
+            return None;
+        }
         for source in sent {
-            let Sent::Branch { name, dir } = source else {
-                continue;
+            let (name, dir) = match source {
+                Sent::Branch { name, dir } => (name.clone(), dir.as_ref()),
+                Sent::Commit { dir, id } => (id.to_string(), Some(dir)),
+                Sent::Head(dir) => ("HEAD".to_string(), Some(dir)),
+                Sent::Other | Sent::Repository(_) => continue,
             };
             let folders = self
                 .places
@@ -1341,40 +1397,59 @@ impl State {
                 .filter(|_| dir.is_none())
                 .chain(dir);
             for folder in folders {
+                if dir.is_some() && self.outside_run(folder) {
+                    continue;
+                }
                 let Ok(repo) = git::open(folder) else {
                     continue;
                 };
-                let Ok(branch) = repo.find_branch(name, git2::BranchType::Local) else {
+                let commit = match source {
+                    Sent::Commit { id, .. } => repo.find_commit(*id),
+                    Sent::Branch { .. } => repo
+                        .find_branch(&name, git2::BranchType::Local)
+                        .and_then(|branch| branch.get().peel_to_commit())
+                        .or_else(|_| repo.revparse_single(&name)?.peel_to_commit()),
+                    _ => repo.head().and_then(|head| head.peel_to_commit()),
+                };
+                let Ok(commit) = commit else { continue };
+                let Some(common) = git::common_dir(folder) else {
                     continue;
                 };
-                let common = git::common_dir(folder);
+                let id = commit.id();
+                let tip = id.to_string();
+                let tree = commit.tree_id().to_string();
+                let local = self.run.branch_tips.get(&common);
+                if local.is_some_and(|tips| tips.contains(&tip)) {
+                    continue;
+                }
                 let here = self
                     .places
                     .iter()
-                    .filter(|p| git::common_dir(&p.folder) == common);
+                    .filter(|p| git::common_dir(&p.folder).as_ref() == Some(&common));
                 if here
                     .clone()
-                    .any(|p| git::branch(&p.folder).as_ref() == Some(name))
+                    .any(|p| git::head(&p.folder).as_ref() == Some(&tip))
+                    || gates
+                        .iter()
+                        .all(|gate| self.approved_tree(&gate.gate, &common, &tree))
                 {
                     continue;
                 }
-                let mut known = here
-                    .filter_map(|p| p.tip.as_ref())
-                    .chain(&self.run.base)
-                    .chain(
-                        self.run
-                            .checkouts
-                            .values()
-                            .flatten()
-                            .map(|start| &start.head),
-                    );
-                if !branch.get().target().is_some_and(|id| {
-                    known.any(|tip| {
-                        git2::Oid::from_str(tip).is_ok_and(|tip| git::from_start(&repo, tip, id))
-                    })
+                let mut known =
+                    here.filter_map(|p| p.tip.as_ref())
+                        .chain(self.run.base.iter().filter(|_| {
+                            git::common_dir(&self.run.folder).as_ref() == Some(&common)
+                        }))
+                        .chain(local.into_iter().flatten())
+                        .chain(self.run.checkouts.iter().filter_map(|(root, start)| {
+                            let head = &start.as_ref()?.head;
+                            (git::common_dir(root).as_ref() == Some(&common)).then_some(head)
+                        }));
+                if !known.any(|tip| {
+                    git2::Oid::from_str(tip).is_ok_and(|tip| git::from_start(&repo, tip, id))
                 }) {
                     return Some(format!(
-                        "Sending is held. No folder of the run is on {name} in {}, and Chord cannot account for its commits. Check out the branch in a folder of the run for review.",
+                        "Sending is held. Chord cannot account for {name} in {}. Check out the commit in a folder of the run for review.",
                         folder.display()
                     ));
                 }
@@ -1389,6 +1464,18 @@ impl State {
     /// what it sends is not known, or is in no place, every place is
     /// judged, as handing over is.
     fn sending_held(&self, sent: Option<&[Sent]>) -> Option<String> {
+        if sent.is_some_and(|sources| {
+            !sources.is_empty()
+                && sources.iter().all(|source| match source {
+                    Sent::Branch { dir: Some(dir), .. }
+                    | Sent::Head(dir)
+                    | Sent::Repository(dir)
+                    | Sent::Commit { dir, .. } => self.outside_run(dir),
+                    _ => false,
+                })
+        }) {
+            return None;
+        }
         let Some(from) = self.sent_from(sent) else {
             return self
                 .handing_over_held()
@@ -4035,6 +4122,7 @@ fn state_in(runs: &Runs, lead: &str, known: Known) -> Result<Option<State>, Stri
         })
         .collect();
     let mut state = State {
+        verdicts,
         attempts: attempts::list_in(runs, &run.lead)?,
         run,
         plan,
