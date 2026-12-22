@@ -118,9 +118,9 @@ See [conversations in the account](reference/sessions.md#conversations-in-the-ac
 Select a session under On other machines to [open its live
 conversation](reference/sessions.md#opening-a-session-on-its-machine)
 where it runs. Both windows can follow and answer the same turn.
-When the machine cannot be reached or opened, the
-session's card appears. A session started by another session there
-is listed through its starter while both are in the same project.
+When the machine cannot be reached or opened, the session's card
+appears. The list shows a starter in place of the sessions it started
+in the same project. Opening it here shows only its own conversation.
 
 To continue here, choose Take over here… in the row's menu.
 The card can bring a Claude Code, Codex or Antigravity CLI conversation

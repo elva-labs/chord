@@ -244,6 +244,18 @@ describe("opening a session on its machine", () => {
     expect(elsewhere.open).toBeNull();
   });
 
+  it("keeps the original pick through discovery and ignores repeated presses", async () => {
+    showElsewhere("t-relay");
+    const pick = elsewhere.at;
+    const opening = openOnMachine(one());
+    showElsewhere("t-relay");
+    expect(elsewhere.at).toBe(pick);
+    expect(elsewhere.at?.mode).toBe("opening");
+    closeElsewhere();
+    expect(await opening).toBeNull();
+    expect(fake.calls).toEqual(["open d-studio"]);
+  });
+
   it("does not put a failure over a later pick of the same session", async () => {
     fake.refuse = "disconnected";
     const opening = openOnMachine(one());

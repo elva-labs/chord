@@ -72,7 +72,7 @@
   import ElsewhereCard from "$lib/components/ElsewhereCard.svelte";
   import MachineTag from "$lib/components/MachineTag.svelte";
   import { apart } from "$lib/relay.svelte";
-  import { actionFor, openOnMachine, openOnOf } from "$lib/openOn.svelte";
+  import { actionFor, openOn, openOnMachine, openOnOf } from "$lib/openOn.svelte";
   import {
     closeElsewhere,
     closeElsewhereIfMoved,
@@ -111,15 +111,57 @@
     const action = actionFor(session);
     untrack(() => {
       if (action === "card") showElsewhere(session.token, "card");
-      if (action === "open") void openOnMachine(session).then((row) => {
-        if (row !== null) focusPane("agent");
-      });
+      if (action === "open") void openOnMachine(session);
     });
   });
-  let cancelOpening = $state<HTMLButtonElement>();
+  // The pick stays the same while the relay discovers the machine,
+  // opens its project and reads the conversation.
+  let pending = $derived(elsewhere.at?.mode === "card" ? null : elsewhere.at);
+  let showOpening = $state(false);
   $effect(() => {
-    if (cancelOpening && !overlayHoldsKeyboard()) cancelOpening.focus({ preventScroll: true });
+    const pick = pending;
+    const token = elsewhere.open;
+    if (!pick || !token) return;
+    showOpening = false;
+    const reveal = setTimeout(() => { showOpening = true; }, 300);
+    const deadline = setTimeout(() => {
+      if (elsewhere.at !== pick) return;
+      openOn.failed[token] = "Opening the session timed out. Try again, or continue here.";
+      showElsewhere(token, "card");
+    }, 20_000);
+    return () => {
+      clearTimeout(reveal);
+      clearTimeout(deadline);
+    };
   });
+
+  // Moving to another pane leaves the selection behind. A completed
+  // opening takes focus through the active session's usual focus rule.
+  $effect(() => {
+    if (pending && layout.focus !== "agent") untrack(closeElsewhere);
+  });
+
+  function focusOpening(node: HTMLDivElement) {
+    if (!overlayHoldsKeyboard()) node.focus({ preventScroll: true });
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      cancelOpen();
+    };
+    const left = (event: FocusEvent) => {
+      const next = event.relatedTarget;
+      if (next instanceof Node && !node.contains(next) && pending) closeElsewhere();
+    };
+    node.addEventListener("keydown", key);
+    node.addEventListener("focusout", left);
+    return {
+      destroy() {
+        node.removeEventListener("keydown", key);
+        node.removeEventListener("focusout", left);
+      },
+    };
+  }
 
   function cancelOpen() {
     closeElsewhere();
@@ -304,7 +346,7 @@
     layout.focusRequest;
     untrack(() => {
       if (layout.focus !== "agent" || !agentVisible() || wrap === null) return;
-      if (current !== null || blocked !== null || workspace.active === null) return;
+      if (away !== null || current !== null || blocked !== null || workspace.active === null) return;
       if (overlayHoldsKeyboard()) return;
       const owner = document.activeElement;
       const pane = wrap.closest("section");
@@ -458,9 +500,11 @@
       {#if elsewhere.at?.mode === "card"}
         <ElsewhereCard session={away.session} project={away.project} />
       {:else}
-        <div class="opening" data-testid="elsewhere-opening">
-          <p class="message" role="status">Opening on {openOnOf(away.session)?.name ?? machineName(away.session)}…</p>
-          <button class="quiet" bind:this={cancelOpening} onclick={cancelOpen} data-testid="elsewhere-cancel">Cancel</button>
+        <div class="opening" tabindex="-1" use:focusOpening data-testid="elsewhere-opening">
+          {#if showOpening}
+            <p class="message" role="status">Opening on {openOnOf(away.session)?.name ?? machineName(away.session)}…</p>
+            <button class="quiet" onclick={cancelOpen} data-testid="elsewhere-cancel">Cancel</button>
+          {/if}
         </div>
       {/if}
     {:else if current !== null && subThread !== null}

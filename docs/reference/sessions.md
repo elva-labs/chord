@@ -48,7 +48,8 @@ tag when that is not the harnesses' own, and a button that starts a session in
 it. Beside that button, while the pointer is on the header, a ⋯ opens the
 project's own menu, New session and, set apart below a separator and in the
 colour of a removal, Close project; a right click on the header opens it
-too. Closing a project stops everything running in it. The header stays in
+too. Closing a project stops the sessions this window started and leaves
+those started elsewhere running. The header stays in
 view while the project's rows scroll under it, until the next project's
 pushes it out, and the list's scroll bar is drawn over the headers as it is
 over the rows. A hairline separates one project from the next. A new
@@ -3438,11 +3439,16 @@ and the card says why.
 ### Opening a session on its machine
 
 A click or Enter on a session under On other machines opens its live
-conversation on the machine that holds it. While Chord looks for the
-machine and connects, the conversation's place shows one line, such as
-“Opening on Studio…”, with Cancel. Chord runs no checks for continuing
-here. Cancel or selecting another session stops the switch. A project
-already opening can finish opening in the background.
+conversation on the machine that holds it. After 300 milliseconds the
+conversation's place shows a line such as “Opening on Studio…” with
+Cancel. Chord runs no checks for continuing here. Finding the machine,
+connecting and opening the conversation share a 20-second limit. When
+time runs out, the card says so.
+
+Cancel, Escape, choosing another session or switching panes stops the
+switch. A project can finish opening in the background. Once Chord has
+asked the other machine to resume a session, that session still starts
+there even if you cancel here.
 
 When the machine cannot be opened, the session's card appears. What it offers
 depends on whether the machine [lets other machines open
@@ -3467,15 +3473,18 @@ A session running in a terminal opens that same terminal here.
 Even in the middle of a turn, both windows follow the same run. Chord
 reads the conversation and the run's current state, then follows its
 events. You can send a message, answer a question or interrupt from either
-window. Both show the result and see the run end.
+window. Both show the result and see the run end. A message sent during
+a turn waits for its turn. A pending question or permission can be
+answered here even after this app restarts. Sessions the other window
+started under this session do not appear under its row here.
 
 When an integrated session has no run, its machine resumes the
 conversation. Only one start can claim the session. When another window
 is already starting it, Chord waits briefly for the run and joins it.
 A stopped terminal session must be started on its machine first.
-When opening fails, the card says why
-under the buttons. A machine too old to list the sessions it holds needs
-an update before Chord can open one here.
+When opening fails, the card says why under the buttons. A machine too
+old to list the sessions it holds needs an update before Chord can open
+one here.
 
 Once open, the session leaves the fold while its row is live, as
 [continuing a session here](#continuing-a-session-here) says.

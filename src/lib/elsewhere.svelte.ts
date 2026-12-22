@@ -213,7 +213,11 @@ export function openElsewhere(): { session: ElsewhereSession; project: string } 
 }
 
 export function showElsewhere(token: string, mode: Mode = "pick") {
-  if (mode === "pick" && elsewhere.open === token && elsewhere.at?.mode === "opening") return;
+  if (elsewhere.open === token && elsewhere.at && elsewhere.at.mode !== "card" && mode !== "card") {
+    // Discovery and connecting share one pick, including its deadline.
+    if (mode === "opening") elsewhere.at.mode = mode;
+    return;
+  }
   elsewhere.open = token;
   elsewhere.at = { session: sessions.active, project: workspace.active, mode };
   elsewhere.asking = null;

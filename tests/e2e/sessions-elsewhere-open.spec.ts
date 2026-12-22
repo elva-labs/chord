@@ -210,7 +210,7 @@ test("returning to a local session while the project opens leaves it in front", 
   await page.waitForFunction((path) => (window as unknown as { __describing: (path: string) => boolean }).__describing(path), THERE);
   await expect(page.getByTestId("elsewhere-opening")).toBeVisible();
   await expect(local).toBeHidden();
-  await expect(page.getByTestId("elsewhere-cancel")).toBeFocused();
+  await expect(page.getByTestId("elsewhere-opening")).toBeFocused();
   await expect(page.getByTestId("elsewhere-card")).toHaveCount(0);
   await page.getByTestId("session-row").click();
   await expect(page.getByTestId("elsewhere-opening")).toHaveCount(0);
@@ -383,4 +383,59 @@ test("stopping a followed session explicitly stops it on Studio", async ({ page 
   await expect(page.getByTestId("session-row")).toHaveCount(0);
   const calls = await page.evaluate(() => (window as unknown as StudioWindow).__integrated.calls);
   expect(calls.filter(c => c.method === "stop")).toMatchObject([{ id: run }]);
+});
+
+test("Enter twice keeps the opening in front and Escape cancels it", async ({ page }) => {
+  await setup(page, looking());
+  await page.getByTestId("sessions-nav").focus();
+  await page.keyboard.press("End");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("elsewhere-cancel")).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("elsewhere-opening")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("start-agent")).toBeFocused();
+  await found(page);
+  expect(await remoteCalls(page)).not.toContain("relay open d-studio");
+});
+
+test("switching panes while opening leaves the keyboard in the other pane", async ({ page }) => {
+  const row = await setup(page, studio("online", true), [THERE]);
+  await row.click();
+  await expect(page.getByTestId("elsewhere-cancel")).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+1");
+  const nav = page.getByTestId("sessions-nav");
+  await expect(nav).toBeFocused();
+  await page.evaluate((path) => (window as unknown as { __describe: (path: string) => void }).__describe(path), THERE);
+  await expect(page.getByTestId("elsewhere-opening")).toHaveCount(0);
+  await expect(page.getByTestId("inactive-fold")).toContainText("1 project");
+  await expect(nav).toBeFocused();
+  expect(await remoteCalls(page)).not.toContain("sessions_held_resume t-relay");
+});
+
+test("one deadline includes discovery and opening, with no flash on a quick pick", async ({ page }) => {
+  await page.clock.install();
+  const row = await setup(page, looking(), [THERE]);
+  await page.clock.pauseAt(new Date(Date.now() + 60_000));
+  await row.click();
+  const opening = page.getByTestId("elsewhere-opening");
+  await expect(opening).toBeFocused();
+  await page.clock.fastForward(299);
+  await expect(opening.getByRole("status")).toHaveCount(0);
+  await expect(page.getByTestId("elsewhere-cancel")).toHaveCount(0);
+  await page.clock.fastForward(1);
+  await expect(opening.getByRole("status")).toHaveText("Opening on Studio…");
+  await page.clock.fastForward(19_000);
+  await found(page);
+  await expect.poll(() => page.evaluate((path) => (window as unknown as {
+    __describing: (path: string) => boolean;
+  }).__describing(path), THERE)).toBe(true);
+  await noChecks(page);
+  await page.clock.fastForward(700);
+  await expect(page.getByTestId("open-on-failed")).toContainText("timed out");
+  await page.evaluate((path) => (window as unknown as { __describe: (path: string) => void }).__describe(path), THERE);
+  await expect(page.getByTestId("inactive-fold")).toContainText("1 project");
+  await expect(page.getByTestId("elsewhere-card")).toBeVisible();
+  expect(await remoteCalls(page)).not.toContain("sessions_held_resume t-relay");
 });
