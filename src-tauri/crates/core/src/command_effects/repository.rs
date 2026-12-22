@@ -412,58 +412,133 @@ impl Scan<'_> {
         }
         false
     }
-    // A patch may contain a deletion, so the current index alone cannot
-    // rule out disclosure. Inspect paths without loading blob contents.
+    fn protected_diff(&mut self, diff: git2::Diff<'_>) -> bool {
+        for delta in diff.deltas() {
+            for file in [delta.old_file(), delta.new_file()] {
+                let Some(path) = file.path() else {
+                    return true;
+                };
+                self.hash.update(path.as_os_str().as_encoded_bytes());
+                if path.to_str().is_none() || protected_path(path) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    // Check both sides of each patch. Deleted files need not exist in
+    // either the working directory or the current index.
     fn protected_history(
         &mut self,
         repo: &Repository,
+        op: &str,
         args: &[String],
     ) -> Result<bool, git2::Error> {
-        let mut walk = repo.revwalk()?;
-        walk.push_glob("refs/*")?;
-        // Explicit objects can outlive every reference to their commits.
-        // A bare blob has no path with which to prove it is public.
-        for arg in args
-            .iter()
-            .take_while(|arg| arg.as_str() != "--")
-            .filter(|arg| !arg.starts_with('-'))
-        {
-            for rev in arg
-                .split("..")
-                .map(|v| v.trim_start_matches('.'))
-                .filter(|v| !v.is_empty() && !v.contains(':'))
-            {
-                if let Ok(object) = repo.revparse_single(rev) {
-                    walk.push(object.peel_to_commit()?.id())?;
+        let mut revisions = Vec::new();
+        let mut limit = None;
+        let mut it = args.iter();
+        while let Some(arg) = it.next() {
+            let v = arg.as_str();
+            if v == "--" {
+                if op == "log" && limit.is_some() {
+                    return Ok(true);
                 }
+                break;
             }
-        }
-        if repo.head().is_ok() {
-            walk.push_head()?;
-        }
-        let mut remaining = 100_000usize;
-        for (i, id) in walk.take(2049).enumerate() {
-            if i >= 2048 {
-                return Ok(true);
+            if op == "log" && v == "-n" {
+                limit = it.next().and_then(|n| n.parse::<usize>().ok());
+                continue;
             }
-            let commit = repo.find_commit(id?)?;
-            let tree = commit.tree()?;
-            self.hash.update(tree.id().as_bytes());
-            let mut sensitive = false;
-            tree.walk(git2::TreeWalkMode::PreOrder, |_, entry| {
-                remaining = remaining.saturating_sub(1);
-                if remaining == 0
-                    || entry.name().is_err()
-                    || entry.name().is_ok_and(|n| protected_path(Path::new(n)))
-                {
-                    sensitive = true;
-                    git2::TreeWalkResult::Abort
+            if v.starts_with('-') {
+                if op == "log" {
+                    if let Ok(n) = v[1..].parse::<usize>() {
+                        limit = Some(n);
+                    } else if !matches!(v, "--patch" | "-p" | "--oneline" | "--stat") {
+                        return Ok(true);
+                    }
+                }
+                continue;
+            }
+            if let Some((left, right)) = v.split_once("..") {
+                if op != "diff" || !revisions.is_empty() {
+                    return Ok(true);
+                }
+                let resolve = |rev: &str| {
+                    repo.revparse_single(if rev.is_empty() { "HEAD" } else { rev })?
+                        .peel_to_commit()
+                };
+                let triple = right.starts_with('.');
+                let right = resolve(right.strip_prefix('.').unwrap_or(right))?;
+                let left = resolve(left)?;
+                let base = if triple {
+                    repo.find_commit(repo.merge_base(left.id(), right.id())?)?
                 } else {
-                    git2::TreeWalkResult::Ok
-                }
-            })?;
-            if sensitive {
+                    left
+                };
+                revisions.extend([base, right]);
+            } else if let Ok(obj) = repo.revparse_single(v) {
+                revisions.push(obj.peel_to_commit()?);
+            } else if op == "log" {
                 return Ok(true);
+            }
+        }
+        let head = match repo.head() {
+            Ok(h) => Some(h.peel_to_commit()?),
+            Err(e) if e.code() == git2::ErrorCode::UnbornBranch => None,
+            Err(e) => return Err(e),
+        };
+        if op == "diff" {
+            let cached = args
+                .iter()
+                .any(|a| matches!(a.as_str(), "--cached" | "--staged"));
+            let diff = match revisions.as_slice() {
+                [a, b] if !cached => {
+                    repo.diff_tree_to_tree(Some(&a.tree()?), Some(&b.tree()?), None)?
+                }
+                [] | [_] if cached => {
+                    let base = revisions
+                        .first()
+                        .or(head.as_ref())
+                        .map(|c| c.tree())
+                        .transpose()?;
+                    repo.diff_tree_to_index(base.as_ref(), None, None)?
+                }
+                [a] => repo.diff_tree_to_workdir_with_index(Some(&a.tree()?), None)?,
+                [] => repo.diff_index_to_workdir(None, None)?,
+                _ => return Ok(true),
+            };
+            return Ok(self.protected_diff(diff));
+        }
+        if revisions.is_empty() {
+            revisions.extend(head);
+        }
+        if op == "log" {
+            if revisions.len() != 1 {
+                return Ok(!revisions.is_empty());
+            }
+            let mut walk = repo.revwalk()?;
+            walk.push(revisions[0].id())?;
+            revisions.clear();
+            for id in walk.take(limit.unwrap_or(2049).min(2049)) {
+                if revisions.len() == 2048 {
+                    return Ok(true);
+                }
+                revisions.push(repo.find_commit(id?)?);
+            }
+        }
+        for commit in revisions {
+            self.hash.update(commit.id().as_bytes());
+            let tree = commit.tree()?;
+            for i in 0..commit.parent_count().max(1) {
+                let old = if commit.parent_count() == 0 {
+                    None
+                } else {
+                    Some(commit.parent(i)?.tree()?)
+                };
+                if self.protected_diff(repo.diff_tree_to_tree(old.as_ref(), Some(&tree), None)?) {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)
@@ -763,7 +838,7 @@ impl Scan<'_> {
                             | "switch"
                             | "restore"
                     );
-                let driver = matches!(op, "diff" | "log" | "show")
+                let driver = matches!(op, "diff" | "log" | "show" | "blame")
                     && (key == "diff.external"
                         || key.starts_with("diff.")
                             && (key.ends_with(".command") || key.ends_with(".textconv")));
@@ -853,12 +928,17 @@ impl Scan<'_> {
         let alias = aliases
             .remove(op)
             .or_else(|| config.get_string(&format!("alias.{op}")).ok());
+        if op == "blame" && !matches!(rest,[file] if !file.starts_with('-') && !file.contains(':'))
+        {
+            self.opaque("unsupported blame arguments");
+        }
         if !fetch
             && !matches!(
                 op,
                 "commit"
                     | "add"
                     | "push"
+                    | "blame"
                     | "status"
                     | "diff"
                     | "log"
@@ -938,6 +1018,11 @@ impl Scan<'_> {
             }
             if options && x.starts_with('-') {
                 match (op, x.as_str()) {
+                    ("log", "-n") => {
+                        if it.next().is_none_or(|n| n.parse::<u32>().is_err()) {
+                            self.opaque("invalid log count");
+                        }
+                    }
                     ("log", "-S" | "--grep") => {
                         if it.next().is_none() {
                             self.unknown("missing log pattern")
@@ -998,7 +1083,7 @@ impl Scan<'_> {
                     ("commit", "--edit" | "-e") => self.opaque("explicit commit editor"),
                     ("commit", "-S" | "--gpg-sign" | "--amend" | "--no-verify")
                     | ("push", "-u" | "--set-upstream")
-                    | ("status", "--short" | "-s" | "--porcelain")
+                    | ("status", "-sb" | "--short" | "-s" | "--porcelain")
                     | ("diff", "--cached" | "--stat" | "--staged") => {}
                     (
                         "log",
@@ -1120,25 +1205,22 @@ impl Scan<'_> {
         if lfs {
             self.path(&child, Read, repo.commondir().join("lfs/objects"));
         }
-        let patch = matches!(op, "show" | "diff")
-            || op == "log" && rest.iter().any(|v| matches!(v.as_str(), "-p" | "--patch"));
-        if patch
-            && (op != "diff"
-                || rest
-                    .iter()
-                    .any(|v| !v.starts_with('-') || matches!(v.as_str(), "--cached" | "--staged")))
-            && self.protected_history(&repo, rest).unwrap_or(true)
+        let flags = rest.iter().take_while(|v| v.as_str() != "--");
+        let explicit_patch = flags
+            .clone()
+            .any(|v| matches!(v.as_str(), "-p" | "--patch"));
+        let summary = !rest.iter().any(|a| a == "--output")
+            && flags
+                .clone()
+                .any(|v| matches!(v.as_str(), "--stat" | "--name-only" | "--name-status"));
+        if matches!(op, "show" | "diff" | "log")
+            && (explicit_patch || op != "log" && !summary)
+            && self.protected_history(&repo, op, rest).unwrap_or(true)
         {
             self.effect(Secret);
         }
         if let Ok(index) = repo.index() {
             for entry in index.iter() {
-                if patch
-                    && std::str::from_utf8(&entry.path)
-                        .map_or(true, |name| protected_path(Path::new(name)))
-                {
-                    self.effect(Secret);
-                }
                 self.hash.update(entry.id.as_bytes());
                 self.hash.update(entry.path)
             }
@@ -1177,6 +1259,16 @@ impl Scan<'_> {
             // libgit2 can classify an unregistered embedded repository
             // as ignored. Git add can stage that directory as a gitlink.
             let stages_new = add && !update_only;
+            if add
+                && !all
+                && !specs.is_empty()
+                && specs.iter().all(|p| p.is_file() && p.starts_with(root))
+            {
+                opts.disable_pathspec_match(true);
+                for p in &specs {
+                    opts.pathspec(p.strip_prefix(root).unwrap());
+                }
+            }
             opts.include_untracked(add || include_untracked)
                 .include_ignored(stages_new)
                 .recurse_ignored_dirs(force_add)

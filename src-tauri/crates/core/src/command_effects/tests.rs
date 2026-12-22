@@ -3582,6 +3582,17 @@ fn patch_output_includes_protected_index_and_history() {
     let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
     repo.commit(Some("HEAD"), &sig, &sig, "fixture", &tree, &[])
         .unwrap();
+    fs::write(h.cwd.join(".env"), "changed").unwrap();
+    cases(
+        &h,
+        Mode::Plan,
+        Allow,
+        &[
+            "git show --stat",
+            "git diff --name-only",
+            "git diff --name-status",
+        ],
+    );
     cases(
         &h,
         Mode::AllowInProject,
@@ -3787,5 +3798,62 @@ fn push_requires_a_local_branch_and_same_name() {
         Mode::AllowInProject,
         Allow,
         &["git push", "git push origin main", "git push origin HEAD"],
+    );
+}
+
+#[test]
+fn patch_scope_uses_changed_paths() {
+    let (_d, h) = fixture();
+    let repo = git2::Repository::init(&h.cwd).unwrap();
+    let sig = git2::Signature::now("Fixture", "test@example.org").unwrap();
+    let mut index = repo.index().unwrap();
+    for name in [".env", "file"] {
+        fs::write(h.cwd.join(name), "x").unwrap();
+        index.add_path(Path::new(name)).unwrap();
+        index.write().unwrap();
+        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+        let old = repo.head().ok().map(|r| r.peel_to_commit().unwrap());
+        repo.commit(
+            Some("HEAD"),
+            &sig,
+            &sig,
+            "fixture",
+            &tree,
+            &old.iter().collect::<Vec<_>>(),
+        )
+        .unwrap();
+    }
+    cases(
+        &h,
+        Mode::Plan,
+        Allow,
+        &[
+            "git show HEAD",
+            "git diff",
+            "git diff HEAD~1...HEAD",
+            "git log -p -1",
+            "git log -n 5",
+            "git status -sb",
+        ],
+    );
+    cases(&h, Mode::Plan, Ask, &["git show HEAD~1", "git log -p -5"]);
+}
+
+#[test]
+fn git_named_add_and_blame() {
+    let (_d, h) = fixture();
+    git2::Repository::init(&h.cwd).unwrap();
+    fs::write(h.cwd.join("README.md"), "a").unwrap();
+    cases(
+        &h,
+        Mode::Auto,
+        Allow,
+        &["git add README.md", "git blame README.md"],
+    );
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Ask,
+        &["git blame .env", "git blame --contents ../x README.md"],
     );
 }
