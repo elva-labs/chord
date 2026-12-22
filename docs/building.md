@@ -40,6 +40,11 @@ scripts/iphone-simulator.sh /tmp/chord-iphone.png
 
 The check builds the debug app (`com.elvalabs.chord.dev`), creates an iPhone, opens Chord, switches to Settings and returns. Chord says it cannot open secure storage and stays closed. The check saves the returned screen at the path you give it and deletes the simulator. Omit the path to run without saving a picture.
 
+Run `scripts/iphone-storage.sh` from the repository root to test storage
+on a fresh simulator. The tests check the keychain class, service deletion
+and the data folder's backup exclusion after a save. They use temporary
+keychain services. The check deletes the simulator when it finishes.
+
 ## Verifying it
 
 ```

@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Run Rust storage tests as apps so Security sees a simulator app container.
+set -euo pipefail
+
+cd "$(dirname "$0")/../src-tauri"
+export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
+export IPHONEOS_DEPLOYMENT_TARGET=18.0
+scratch=$(mktemp -d)
+device=
+cleanup() {
+  if [ -n "$device" ]; then
+    xcrun simctl shutdown "$device" || true
+    xcrun simctl delete "$device"
+  fi
+  rm -rf "$scratch"
+}
+trap cleanup EXIT
+
+for crate in link phone; do
+  app="$scratch/$crate.app"
+  bundle="com.elvalabs.chord.storage.$crate"
+  # The simulator reads the app identifier from the executable's entitlement
+  # sections. This gives each test app its own default keychain group.
+  cat > "$scratch/$crate.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>application-identifier</key><string>CHORDTESTS.$bundle</string>
+</dict></plist>
+PLIST
+  derq query -f xml -i "$scratch/$crate.plist" -o "$scratch/$crate.der" --raw
+  binary=$(cargo rustc --locked --target aarch64-apple-ios-sim -p "chord-$crate" \
+    --lib --profile test --message-format=json-render-diagnostics -- \
+    -C "link-arg=-Wl,-sectcreate,__TEXT,__entitlements,$scratch/$crate.plist" \
+    -C "link-arg=-Wl,-sectcreate,__TEXT,__ents_der,$scratch/$crate.der" |
+    jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable')
+  mkdir "$app"
+  cp "$binary" "$app/Tests"
+  cat > "$app/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleExecutable</key><string>Tests</string>
+  <key>CFBundleIdentifier</key><string>$bundle</string>
+  <key>CFBundleName</key><string>$crate</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>MinimumOSVersion</key><string>18.0</string>
+  <key>UIDeviceFamily</key><array><integer>1</integer></array>
+</dict></plist>
+PLIST
+done
+
+runtime=$(xcrun simctl list runtimes -j | jq -er '
+  [.runtimes[] | select(.isAvailable and (.identifier | contains(".iOS-27-")))]
+  | max_by(.version | split(".") | map(tonumber)) | .identifier')
+device=$(xcrun simctl create "Chord storage $$" com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")
+xcrun simctl bootstatus "$device" -b
+for crate in link phone; do
+  bundle="com.elvalabs.chord.storage.$crate"
+  xcrun simctl install "$device" "$scratch/$crate.app"
+  xcrun simctl launch --console "$device" "$bundle" ios_storage | tee "$scratch/output"
+  grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$scratch/output"
+done
