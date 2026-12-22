@@ -3104,6 +3104,11 @@ mod overlap_tests {
         let mut d = permission_driver(&root, Some(Auto));
         ask(&mut d, "w", "edit", json!({"path":"notes"}));
         read(&mut d);
+        update(
+            &mut d,
+            r#"{"sessionUpdate":"tool_call","toolCallId":"x","status":"pending","kind":"execute","rawInput":{}}"#,
+        );
+        advance_acp(&mut d, 300);
         let command = json!({"command":"touch notes","cwd":root.path()});
         progress(&mut d, "x", "execute", command.clone());
         let o = end(&mut d, "w");

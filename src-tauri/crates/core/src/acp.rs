@@ -624,7 +624,12 @@ impl Call {
         error
     }
 
-    fn observe_progress(&mut self, update: &Value) {
+    fn observe_progress(&mut self, update: &Value, now: std::time::Instant) {
+        // A pending announcement may precede the first execution signal by an
+        // arbitrary interval. Give that signal its own window for a follow-up.
+        if self.probe_until.is_none() || self.progress == 0 && update["status"] == "in_progress" {
+            self.probe_until = Some(now + std::time::Duration::from_millis(100));
+        }
         // A step can announce all its calls in progress before asking for any.
         if update["status"] == "in_progress" {
             self.progress = self.progress.saturating_add(1);
@@ -2402,7 +2407,7 @@ impl AcpDriver {
         let Some(call) = self.left.get_mut(id) else {
             return false;
         };
-        call.observe_progress(update);
+        call.observe_progress(update, (self.now)());
         if let Some(error) = call.took(update) {
             let call = self.left.remove(id).expect("the call");
             out.events.push(finished(id, &call, error));
@@ -2433,9 +2438,7 @@ impl AcpDriver {
             let evidence = call.evidence.get_or_insert_with(Default::default);
             evidence.observe(update);
             call.read_only_tool = evidence.read_only_tool(&self.project);
-            call.observe_progress(update);
-            call.probe_until
-                .get_or_insert_with(|| (self.now)() + std::time::Duration::from_millis(100));
+            call.observe_progress(update, (self.now)());
         }
         let error = call.update(&registry, &id, update, names, &mut out.events);
         if call.evidence.as_ref().is_some_and(|e| e.subagent)
@@ -2978,6 +2981,7 @@ impl AcpDriver {
                 && !p.evidence.input_changed
                 && !self.awaiting_hold()
                 && !overlap
+                && !announced
                 && check != Check::Refresh
             {
                 if let Some(allow) = options.answer(Choice::Allow) {
