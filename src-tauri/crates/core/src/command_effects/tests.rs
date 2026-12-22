@@ -3249,3 +3249,41 @@ fn review_reads() {
         ],
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn review_scripts() {
+    let (_d, mut h) = fixture();
+    h.lookup = Lookup::Session {
+        interpreter: Some("/bin/sh".into()),
+    };
+    let tools = h.cwd.parent().unwrap().join("tools");
+    fs::create_dir(&tools).unwrap();
+    std::os::unix::fs::symlink("/bin/sh", tools.join("npm")).unwrap();
+    h.environment
+        .insert("PATH".into(), tools.display().to_string());
+    let bin = h.cwd.join("node_modules/.bin");
+    fs::create_dir_all(&bin).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(bin.join("vitest"), "").unwrap();
+    fs::set_permissions(bin.join("vitest"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        h.cwd.join("package.json"),
+        r#"{"scripts":{"test":"vitest run","hello":"echo hi","install":"echo hi"}}"#,
+    )
+    .unwrap();
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Allow,
+        &["npm test", "npm run hello"],
+    );
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Ask,
+        &["npm install", "npm test && cat file"],
+    );
+    fs::set_permissions(bin.join("vitest"), fs::Permissions::from_mode(0o644)).unwrap();
+    cases(&h, Mode::AllowInProject, Ask, &["npm test"]);
+}

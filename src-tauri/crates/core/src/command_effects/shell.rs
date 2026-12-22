@@ -857,7 +857,17 @@ impl Scan<'_> {
             return;
         }
         if let Some(bin) = self.project_bin(s, name) {
-            if matches!(self.host.lookup, Lookup::Session { .. }) {
+            if matches!(self.host.lookup, Lookup::Session { .. })
+                && !(s.package_script
+                    && matches!(
+                        name,
+                        "vitest" | "tsc" | "eslint" | "prettier" | "vite" | "svelte-check"
+                    )
+                    && self.host.platform != Platform::Windows
+                    && project_executable(&bin)
+                    && bin.starts_with(&s.cwd)
+                    && dunce::canonicalize(&bin).is_ok_and(|p| p.starts_with(&s.cwd)))
+            {
                 self.unknown("project-local executable")
             }
             if matches!(
@@ -878,6 +888,7 @@ impl Scan<'_> {
             }
             self.path(s, Execute, bin);
             self.local_tool(s, tail);
+            self.report.changes.push(s.cwd.clone());
             return;
         }
         if s.shell == Posix && name == "set" {
@@ -1115,4 +1126,15 @@ impl Scan<'_> {
             self.path(s, Write, ".");
         }
     }
+}
+
+#[cfg(unix)]
+fn project_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn project_executable(_: &Path) -> bool {
+    false
 }

@@ -1213,6 +1213,7 @@ impl Scan<'_> {
             script.as_str(),
             "install" | "ci" | "i" | "add" | "update" | "cit" | "install-test"
         ) {
+            self.opaque("dependency lifecycle scripts");
             self.path(&child, Write, "node_modules");
         }
         let manifest = root.join("package.json");
@@ -1226,6 +1227,9 @@ impl Scan<'_> {
         };
         child.globs = None;
         child.package_script = true;
+        if name == "npm" && child.shell == Shell::Posix {
+            child.interpreter = Some("/bin/sh".into());
+        }
         if s.env
             .keys()
             .any(|k| k.to_ascii_lowercase().starts_with("npm_config_"))
