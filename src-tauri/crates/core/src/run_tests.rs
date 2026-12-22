@@ -8989,3 +8989,51 @@ fn an_undo_on_an_integration_branch_cannot_extend_an_approval() {
     });
     assert_eq!(change_standing(home.path()), Standing::OutOfDate);
 }
+
+#[test]
+fn moving_a_merged_members_file_then_undoing_it_requires_review() {
+    let (home, dir) = on_a_branch("move-then-undo", &[("x", SQUASH_LINES)]);
+    approved_now(home.path());
+    let dev = worktree(&dir, "dev");
+    builds_in(home.path(), &dev);
+    let mine = SQUASH_LINES.replace("c\n", "UNSEEN\n");
+    write(&dev, "x", &mine);
+    commit(&dev);
+    main_moves(&dir, &[("x", &mine)]);
+    change_main(&dir, || {
+        git(&dir, &["mv", "x", "y"]);
+    });
+    assert!(now_in(home.path(), &dev).merged);
+    main_moves(&dir, &[("y", SQUASH_LINES)]);
+    assert_undo_held(home.path(), &dev);
+    let _ = std::fs::remove_dir_all(dev);
+}
+
+#[test]
+fn an_edit_undone_at_the_name_the_work_gave_it_requires_review() {
+    let (home, dir) = on_a_branch("work-rename-undo", &[("x", SQUASH_LINES)]);
+    let rename = || {
+        git(&dir, &["mv", "x", "y"]);
+        write(&dir, "y", &SQUASH_LINES.replace("c\n", "UNSEEN\n"));
+    };
+    rename();
+    commit(&dir);
+    change_main(&dir, || {
+        rename();
+        write(&dir, "extra", "other");
+    });
+    assert!(now_in(home.path(), &dir).merged);
+    main_moves(&dir, &[("y", SQUASH_LINES)]);
+    assert_undo_held(home.path(), &dir);
+}
+
+#[test]
+fn a_move_without_an_undo_keeps_the_work_merged() {
+    let mine = SQUASH_LINES.replace("c\n", "UNSEEN\n");
+    let (home, dir) = landed_with_extra_work("move-kept", Some(&mine));
+    change_main(&dir, || {
+        git(&dir, &["mv", "x", "y"]);
+    });
+    assert!(now_in(home.path(), &dir).merged);
+    assert_eq!(change_standing(home.path()), Standing::Approved);
+}

@@ -2458,13 +2458,7 @@ struct ChangedPath {
     path: PathBuf,
     base: Entry,
     work: Entry,
-    versions: Vec<Version>,
-}
-
-struct Version {
-    file: Entry,
-    parent: git2::Oid,
-    tree: git2::Oid,
+    versions: Vec<Entry>,
 }
 
 #[derive(Clone, Copy)]
@@ -2560,42 +2554,118 @@ fn conflict_leaves_work(
     Some(missing.contains(&true))
 }
 
-// Versions are newest first. The first definite match or undo decides
-// each path. A later edit alone cannot cancel an earlier undo.
+// Only additions and deletions in the same step can form a rename.
+fn renames(
+    repo: &Repository,
+    from: &git2::Tree,
+    to: &git2::Tree,
+) -> Result<Option<HashMap<PathBuf, PathBuf>>, git2::Error> {
+    let mut diff = repo.diff_tree_to_tree(Some(from), Some(to), None)?;
+    if !diff.deltas().any(|d| d.status() == git2::Delta::Added) {
+        return Ok(Some(HashMap::new()));
+    }
+    let odb = repo.odb()?;
+    let mut count = 0;
+    for delta in diff.deltas() {
+        let file = match delta.status() {
+            git2::Delta::Added => delta.new_file(),
+            git2::Delta::Deleted => delta.old_file(),
+            _ => continue,
+        };
+        count += 1;
+        if count > 512
+            || (file.mode() != git2::FileMode::Commit
+                && odb.read_header(file.id())?.0 > 2 * 1024 * 1024)
+        {
+            return Ok(None);
+        }
+    }
+    diff.find_similar(Some(
+        git2::DiffFindOptions::new()
+            .renames(true)
+            .copies(false)
+            .rename_limit(512),
+    ))?;
+    let mut names = HashMap::new();
+    for delta in diff.deltas().filter(|d| d.status() == git2::Delta::Renamed) {
+        if let (Some(old), Some(new)) = (delta.old_file().path(), delta.new_file().path()) {
+            names.insert(old.to_owned(), new.to_owned());
+        }
+    }
+    Ok(Some(names))
+}
+
+// Follow names forward from the landing, including its own result. A
+// merge can leave a first-parent file unchanged and omit the work.
 fn still_landed(
     repo: &Repository,
-    paths: &[ChangedPath],
+    paths: &mut [ChangedPath],
+    before: &git2::Tree,
+    work: &git2::Tree,
+    history: &[git2::Oid],
     expired: &impl Fn() -> bool,
 ) -> Option<Landing> {
+    if paths.iter().any(|p| p.work.is_none()) && paths.iter().any(|p| p.base.is_none()) {
+        let Some(names) = renames(repo, before, work).ok()? else {
+            return Some(Landing::Limited);
+        };
+        for (old, new) in names {
+            if let Some(change) = paths.iter_mut().find(|p| p.path == new) {
+                change.base = entry(before, &old).ok()?;
+            }
+        }
+    }
+    let mut previous = None;
+    let mut touched = 0;
+    for &id in history.iter().rev() {
+        if expired() {
+            return Some(Landing::Limited);
+        }
+        let tree = repo.find_tree(id).ok()?;
+        let mut moves = None;
+        let mut changed = false;
+        for change in paths.iter_mut() {
+            let mut file = entry(&tree, &change.path).ok()?;
+            if file.is_none() && change.versions.last().is_some_and(Option::is_some) {
+                if moves.is_none() {
+                    moves = renames(repo, previous.as_ref()?, &tree).ok()?;
+                    if moves.is_none() {
+                        return Some(Landing::Limited);
+                    }
+                }
+                if let Some(name) = moves.as_ref()?.get(&change.path) {
+                    change.path = name.clone();
+                    file = entry(&tree, name).ok()?;
+                }
+            }
+            if change.versions.last() != Some(&file) {
+                changed = true;
+                change.versions.push(file);
+            }
+        }
+        if changed {
+            touched += 1;
+            if touched > 128 {
+                return Some(Landing::Limited);
+            }
+        }
+        previous = Some(tree);
+    }
+
+    // The newest definite match or undo decides each path.
     for change in paths {
         let (old, new) = (change.base, change.work);
-        for version in &change.versions {
+        for &now in change.versions.iter().rev() {
             if expired() {
                 return Some(Landing::Limited);
             }
-            let now = version.file;
             if now == new {
                 break;
             }
             if now == old {
                 return Some(Landing::Open);
             }
-            if now.is_none() {
-                // A move can restore the original blob under a new name.
-                let parent = repo.find_tree(version.parent).ok()?;
-                let tree = repo.find_tree(version.tree).ok()?;
-                let diff = repo
-                    .diff_tree_to_tree(Some(&parent), Some(&tree), None)
-                    .ok()?;
-                if diff.deltas().any(|delta| {
-                    !delta.old_file().exists()
-                        && old == Some((delta.new_file().id(), i32::from(delta.new_file().mode())))
-                }) {
-                    return Some(Landing::Open);
-                }
-                continue;
-            }
-            if old.is_none() || new.is_none() {
+            if now.is_none() || old.is_none() || new.is_none() {
                 continue;
             }
             match compare_file(repo, old, new, now).ok()? {
@@ -2653,13 +2723,17 @@ fn scan_history(
     let mut current = repo.find_commit(id).ok()?.tree().ok()?;
     let mut candidates = 0;
     let mut entries = Vec::new();
+    let mut history = Vec::new();
     for _ in 0..8192 {
         if expired() {
             return Some(Landing::Limited);
         }
+        history.push(current.id());
         match boundary {
             Boundary::Squash(floor) if id == floor => return Some(Landing::Open),
-            Boundary::Reachable(head) if id == head => return still_landed(repo, &paths, expired),
+            Boundary::Reachable(head) if id == head => {
+                return still_landed(repo, &mut paths, &before, work, &history, expired)
+            }
             _ => (),
         }
         let (_, parents) = date_and_parents(&odb, id)?;
@@ -2668,17 +2742,7 @@ fn scan_history(
             Boundary::Squash(floor) => Some(floor),
             Boundary::Reachable(head) => {
                 if parents.len() > 1 && !from_start(repo, parent, head) {
-                    // A merge can omit work from its second parent even
-                    // where the first parent's file stayed unchanged.
-                    let previous = repo.find_commit(parent).ok()?.tree_id();
-                    for change in &mut paths {
-                        change.versions.push(Version {
-                            file: entry(&current, &change.path).ok()?,
-                            parent: previous,
-                            tree: current.id(),
-                        });
-                    }
-                    return still_landed(repo, &paths, expired);
+                    return still_landed(repo, &mut paths, &before, work, &history, expired);
                 }
                 None
             }
@@ -2736,16 +2800,7 @@ fn scan_history(
                         return Some(Landing::Open);
                     }
                 }
-                return still_landed(repo, &paths, expired);
-            }
-        }
-        for (change, &(from, to)) in paths.iter_mut().zip(&entries) {
-            if from != to {
-                change.versions.push(Version {
-                    file: to,
-                    parent: previous.id(),
-                    tree: current.id(),
-                });
+                return still_landed(repo, &mut paths, &before, work, &history, expired);
             }
         }
         id = parent;

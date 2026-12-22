@@ -200,24 +200,25 @@ far as the default branch recorded at the start of the run. The lead's
 change must have been absent there and present in the parent of the
 member's squash. The two squashes must have landed in that order.
 
-After a squash, Chord checks the versions of each changed path on the
-default branch, newest first. The most recent version that clearly
-contains or undoes the change decides whether it still counts as merged.
+Chord follows each changed file from the landing through later commits.
+When a file disappears, Chord looks for a rename among files added in
+the same commit. A file renamed by the work itself is compared with its
+contents under the old name. The latest version that clearly contains
+or undoes the change decides whether it still counts as merged.
+
 Restoring the original file or lines, or removing a file the work added,
 brings the work back into review until the change lands again. A later
-edit to the same lines leaves merged work merged. Deleting or renaming
-a file that existed before the work began preserves the last decision
-for that path. An earlier approval cannot cover extra work that the
-default branch has undone, even when the folder's commit is in its history.
+edit to the same lines or removal of a file that existed before the work
+began leaves merged work merged. An earlier approval cannot cover extra
+work the merge omitted or the default branch later undid.
 
-A conflict in one part of a file can leave changes elsewhere in the file
-that still apply. Chord keeps the default branch's lines at the conflict
-and checks whether applying the rest would change the file. It also checks
-for original lines the work removed. A single commit can make an undo
-hard to distinguish from an edit. Chord recognises a rename that restores
-the exact original file under a new name, but can miss a restoration
-combined with other edits during the move. Edits to neighbouring lines
-in the same commit can also obscure which lines were restored.
+A conflict in one part of a file can leave changes elsewhere that still
+apply. Chord keeps the default branch's lines at the conflict and checks
+whether applying the rest would change the file. Edits to neighbouring
+lines can hide a restoration or the removal of an inserted line, even
+across commits. Later work on the default branch that replaces part of
+the change can also bring the folder back into review. The user can
+waive the gate in the window.
 
 Chord compares the folder's net change. A commit that takes part of it
 back can leave a smaller change already covered by the same squash.
