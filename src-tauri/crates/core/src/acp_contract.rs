@@ -444,6 +444,10 @@ impl Driver for Checked {
         self.inner.awaiting_hold()
     }
 
+    fn interrupt_timeout(&self) -> Option<std::time::Duration> {
+        self.inner.interrupt_timeout()
+    }
+
     fn later(&mut self) -> Reading {
         self.inner.later()
     }

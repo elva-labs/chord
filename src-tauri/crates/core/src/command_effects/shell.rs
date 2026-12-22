@@ -71,6 +71,47 @@ fn error_options(args: &[String]) -> bool {
     !args.is_empty()
 }
 
+fn literal_document(line: &str) -> Option<&str> {
+    let (header, body) = line.split_once('\n')?;
+    let (reader, marker) = header.split_once("<<")?;
+    if !header.is_ascii() {
+        return None;
+    }
+    let reader = reader.trim_matches([' ', '\t']);
+    let valid = matches!(
+        reader,
+        "cat" | "wc" | "wc -l" | "head" | "tail" | "sort" | "uniq"
+    ) || reader.strip_prefix("cat >").is_some_and(|p| {
+        !p.trim().is_empty()
+            && p.trim()
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"./_-".contains(&b))
+    });
+    if !valid {
+        return None;
+    }
+    let marker = marker.trim_matches([' ', '\t']);
+    let quoted = marker.strip_prefix('\'').and_then(|s| s.strip_suffix('\''));
+    let tag = quoted.unwrap_or(marker);
+    if tag.is_empty()
+        || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        || quoted.is_none() && body.contains(['$', '`', '\\'])
+        || body.contains('\r')
+    {
+        return None;
+    }
+    let mut lines = body.lines();
+    lines.find(|v| *v == tag)?;
+    lines.next().is_none().then_some(reader)
+}
+
+pub(super) fn project_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "vitest" | "tsc" | "eslint" | "prettier" | "vite" | "svelte-check" | "svelte-kit"
+    )
+}
+
 fn interpreter(s: &State) -> Option<&str> {
     s.interpreter
         .as_deref()?
@@ -139,7 +180,8 @@ impl Scan<'_> {
                     _ => value == "/dev/null",
                 };
             if !sink {
-                self.path(s, k, value);
+                self.data_path(s, k, &value);
+                self.paths.prior = self.paths.changes.len();
             }
         } else if pattern {
             if quoted_meta {
@@ -148,7 +190,36 @@ impl Scan<'_> {
             if args.first().is_some_and(|x| x == "rm") {
                 self.effect(Bulk)
             }
-            for path in self.expand(s, &value) {
+            let paths = if s.globs.is_none()
+                && matches!(args.first().map(String::as_str), Some("ls" | "cat" | "wc"))
+                && value
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|leaf| leaf.starts_with("*.") && leaf.len() > 2)
+                && value.bytes().filter(|b| *b == b'*').count() == 1
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"*./_-".contains(&b))
+            {
+                // Unknown shell options can add hidden or case-insensitive matches,
+                // or leave the literal word in place.
+                let mut possible = s.clone();
+                possible.globs = Some(GlobOptions {
+                    dotglob: true,
+                    ..Default::default()
+                });
+                let mut paths = self.expand_read(&possible, &value);
+                if !cfg!(windows) {
+                    paths.push(value.clone());
+                }
+                for p in &paths {
+                    self.path(s, Read, p);
+                }
+                paths
+            } else {
+                self.expand(s, &value)
+            };
+            for path in paths {
                 if path.starts_with('-') && path != value {
                     self.opaque("option from glob")
                 }
@@ -199,9 +270,75 @@ impl Scan<'_> {
                 }
             }
         }
-        self.shell_body(s, line, d)
+        // A chain of literal checks shares the package execution scope.
+        // Each tool still goes through executable and argument validation.
+        if !s.package_script {
+            s.build_chain = s.shell == Posix
+                && line.contains("&&")
+                && line.split("&&").all(|step| {
+                    matches!(
+                        step.trim(),
+                        "cargo fmt"
+                            | "cargo fmt --all"
+                            | "cargo clippy"
+                            | "cargo check"
+                            | "cargo build"
+                            | "cargo test"
+                            | "npm run check"
+                            | "npm run test:unit"
+                    )
+                });
+        }
+        s.tool_chain = s.package_script
+            && (line.contains("&&") || s.build_chain)
+            && line.split("&&").all(|step| {
+                let mut words = step.split_ascii_whitespace();
+                words.next().is_some_and(project_tool)
+                    && words.all(|arg| {
+                        matches!(
+                            arg,
+                            "run"
+                                | "sync"
+                                | "--tsconfig"
+                                | "./tsconfig.json"
+                                | "--run"
+                                | "--noEmit"
+                                | "--check"
+                                | "--watch=false"
+                                | "."
+                                | "--no-color"
+                        )
+                    })
+            });
+        self.shell_body(s, line, d);
+        if s.tool_chain && !s.build_chain || s.build_chain && !s.package_script {
+            self.paths.changes.push(s.cwd.clone());
+        }
+        self.paths.prior = self.paths.changes.len();
     }
 
+    fn boundary(&self) -> (usize, usize, usize) {
+        (
+            self.paths.dependencies.len(),
+            self.paths.changes.len(),
+            self.report.effects.len(),
+        )
+    }
+    fn check_pipeline(&mut self, start: (usize, usize, usize), stage: (usize, usize, usize)) {
+        let a = &self.paths;
+        if conflict(&a.dependencies[start.0..stage.0], &a.changes[stage.1..])
+            || conflict(&a.dependencies[stage.0..], &a.changes[start.1..stage.1])
+            || self.report.effects[stage.2..]
+                .iter()
+                .any(|e| matches!(e.kind, Execute | Downloaded))
+            || self.report.effects.len() > stage.2
+                && self.report.effects[start.2..stage.2]
+                    .iter()
+                    .any(|e| matches!(e.kind, Execute | Downloaded))
+        {
+            self.opaque("concurrent pipeline effects");
+        }
+    }
     // Parenthesized subshells inherit shell variables. New interpreters
     // receive only exported variables.
     fn shell_body(&mut self, s: &mut State, line: &str, d: usize) {
@@ -210,6 +347,13 @@ impl Scan<'_> {
             return;
         }
         self.report.commands.push(line.into());
+        // A complete literal here-document supplies stdin to one reader.
+        // Leave expansions, additional statements and redirections opaque.
+        let line = if s.shell == Posix {
+            literal_document(line).unwrap_or(line)
+        } else {
+            line
+        };
         let original = self.source.clone();
         self.source = line.into();
         let sh = s.shell;
@@ -231,6 +375,8 @@ impl Scan<'_> {
         let mut args = vec![];
         let mut redirect = None;
         let mut piped = false;
+        let mut pipeline = self.boundary();
+        let mut stage = pipeline;
         let mut conditional = false;
         let mut any = false;
         let mut expanded_bytes = 0;
@@ -335,9 +481,20 @@ impl Scan<'_> {
                 if sh == PowerShell {
                     name = name.strip_prefix("env:").unwrap_or(&name).into()
                 }
-                if name.to_lowercase().contains("token")
-                    || name.to_lowercase().contains("password")
-                    || name.to_lowercase().contains("secret")
+                let key = name.to_ascii_lowercase();
+                if [
+                    "key",
+                    "credential",
+                    "passwd",
+                    "auth",
+                    "token",
+                    "password",
+                    "secret",
+                ]
+                .iter()
+                .any(|part| key.contains(part))
+                    || key == "pat"
+                    || key.ends_with("_pat")
                 {
                     self.effect(Secret)
                 }
@@ -433,8 +590,20 @@ impl Scan<'_> {
                     }
                     if iter.peek() == Some(&'&') {
                         iter.next();
-                        if !matches!(iter.next(), Some('0' | '1' | '2')) {
-                            self.opaque("dynamic descriptor")
+                        let descriptor: String = iter
+                            .clone()
+                            .take_while(|c| !c.is_whitespace() && !"|;&<>".contains(*c))
+                            .collect();
+                        if descriptor == "-"
+                            || !descriptor.is_empty()
+                                && descriptor.bytes().all(|b| b.is_ascii_digit())
+                        {
+                            for _ in descriptor.chars() {
+                                iter.next();
+                            }
+                        } else {
+                            self.opaque("ambiguous descriptor or file redirect");
+                            redirect = Some(if c == '>' { Write } else { Read });
                         }
                         continue;
                     }
@@ -509,6 +678,14 @@ impl Scan<'_> {
                     } else if matches!(c, '|' | '&') && !any {
                         self.opaque("empty stage")
                     }
+                    self.paths.prior = self.paths.changes.len();
+                    if piped {
+                        self.check_pipeline(pipeline, stage);
+                    }
+                    stage = self.boundary();
+                    if !pipe {
+                        pipeline = stage;
+                    }
                     piped = pipe;
                     conditional = double;
                     continue;
@@ -523,7 +700,9 @@ impl Scan<'_> {
                 {
                     self.opaque("unsupported expansion")
                 }
-                if matches!(c, '*' | '?' | '[') {
+                if matches!(c, '*' | '?' | '[')
+                    && !(c == '[' && !w.started && args.is_empty() && iter.peek() == Some(&' '))
+                {
                     if sh == Posix {
                         w.pattern = true
                     } else {
@@ -548,6 +727,9 @@ impl Scan<'_> {
         }
         if !args.is_empty() {
             self.command(s, &args, d + 1)
+        }
+        if piped {
+            self.check_pipeline(pipeline, stage);
         }
         self.source = original
     }
@@ -825,7 +1007,14 @@ impl Scan<'_> {
             return;
         }
         if let Some(bin) = self.project_bin(s, name) {
-            if matches!(self.host.lookup, Lookup::Session { .. }) {
+            if matches!(self.host.lookup, Lookup::Session { .. })
+                && !(s.package_script
+                    && project_tool(name)
+                    && self.host.platform != Platform::Windows
+                    && project_executable(&bin)
+                    && bin.starts_with(&s.cwd)
+                    && dunce::canonicalize(&bin).is_ok_and(|p| p.starts_with(&s.cwd)))
+            {
                 self.unknown("project-local executable")
             }
             if matches!(
@@ -846,6 +1035,9 @@ impl Scan<'_> {
             }
             self.path(s, Execute, bin);
             self.local_tool(s, tail);
+            if !s.tool_chain {
+                self.paths.changes.push(s.cwd.clone());
+            }
             return;
         }
         if s.shell == Posix && name == "set" {
@@ -931,8 +1123,10 @@ impl Scan<'_> {
                 };
                 if tail.len() == 2
                     && matches!(
-                        (child.shell, tail[0].to_ascii_lowercase().as_str()),
-                        (Cmd, "/c") | (PowerShell, "-command" | "-c") | (Posix, "-c" | "-lc")
+                        (child.shell, tail[0].as_str()),
+                        (Cmd, "/c")
+                            | (PowerShell, "-Command" | "-command" | "-c")
+                            | (Posix, "-c" | "-lc")
                     )
                 {
                     if child.shell == Posix && !matches!(tail[0].as_str(), "-c" | "-lc") {
@@ -961,7 +1155,7 @@ impl Scan<'_> {
                     .filter(|x| x.starts_with('-') || name == "start" && x.starts_with('/'))
                 {
                     rest = &rest[1..];
-                    match flag.to_ascii_lowercase().as_str() {
+                    match flag.as_str() {
                         "--" => break,
                         "-o" | "-e" | "-i" if name == "stdbuf" => {
                             rest = rest.get(1..).unwrap_or_default()
@@ -1030,7 +1224,7 @@ impl Scan<'_> {
 }
 
 impl Scan<'_> {
-    fn project_bin(&self, s: &State, name: &str) -> Option<PathBuf> {
+    fn project_bin(&mut self, s: &State, name: &str) -> Option<PathBuf> {
         // Session PATH lookup also checks empty directories before a match.
         if !s.package_script && matches!(self.host.lookup, Lookup::Session { .. }) {
             return None;
@@ -1054,6 +1248,7 @@ impl Scan<'_> {
             let dir = s.cwd.join(dir);
             for file in [name.to_owned(), format!("{name}.cmd")] {
                 let p = dir.join(file);
+                self.depend(&p);
                 if p.is_file() {
                     return dir.ends_with("node_modules/.bin").then_some(p);
                 }
@@ -1080,4 +1275,15 @@ impl Scan<'_> {
             self.path(s, Write, ".");
         }
     }
+}
+
+#[cfg(unix)]
+pub(super) fn project_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+pub(super) fn project_executable(_: &Path) -> bool {
+    false
 }

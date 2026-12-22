@@ -557,6 +557,7 @@ struct Block {
 /// A tool call that has not finished.
 #[derive(Debug, Default)]
 pub(crate) struct Call {
+    warned_subagent: bool,
     evidence: Option<Box<permissions::Evidence>>,
     kind: Option<String>,
     /// The agent's own name for the tool and its title for the call.
@@ -641,6 +642,8 @@ impl Call {
 /// decision and compare dependencies. Each held request is recorded once.
 #[derive(Debug)]
 struct PendingPermission {
+    incomplete: Option<Value>,
+    overlap: Option<Value>,
     refused: std::cell::Cell<bool>,
     evidence: permissions::Evidence,
     call: Option<String>,
@@ -649,10 +652,28 @@ struct PendingPermission {
     fingerprints: Vec<[u8; 32]>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Check {
+    Initial,
+    InputReady,
+    Retry(std::time::Instant),
+    Expired,
+    Refresh,
+}
+
+struct WaitingInput {
+    writers: bool,
+    id: Value,
+    params: Value,
+    deadline: std::time::Instant,
+}
+
 /// One session's side of ACP.
 struct AcpDriver {
     policy: Option<crate::conversation_policy::Selection>,
     now: Box<dyn Fn() -> std::time::Instant + Send>,
+    cancel_by: Option<std::time::Instant>,
+    waiting: Vec<WaitingInput>,
     reassert_by: Option<std::time::Instant>,
     /// Validated cards in arrival order. Their requests count against ASKED_KEEP.
     paused: Vec<(String, Event)>,
@@ -758,6 +779,7 @@ struct AcpDriver {
     /// The tool calls of the running turn that have not finished, and
     /// those that have.
     calls: HashMap<String, Call>,
+    writers: HashMap<Option<String>, Option<PathBuf>>,
     finished: HashSet<String>,
     /// The calls still open when their turn ended, whose end may come yet.
     left: HashMap<String, Call>,
@@ -797,6 +819,8 @@ impl AcpDriver {
         Self {
             policy: launch.policy,
             now: Box::new(std::time::Instant::now),
+            cancel_by: None,
+            waiting: Vec::new(),
             reassert_by: None,
             paused: Vec::new(),
             registry: launch.registry.clone(),
@@ -861,6 +885,7 @@ impl AcpDriver {
             blocks: 0,
             embedded: Default::default(),
             calls: HashMap::new(),
+            writers: HashMap::new(),
             finished: HashSet::new(),
             left: HashMap::new(),
             refusals: 0,
@@ -1980,6 +2005,8 @@ impl AcpDriver {
             }
         }
         self.left.extend(self.calls.drain());
+        self.cancel_by = None;
+        self.writers.clear();
         self.finished.clear();
         if turn.compacting {
             out.events.push(match outcome {
@@ -2331,8 +2358,15 @@ impl AcpDriver {
         if let Some(error) = call.took(update) {
             let call = self.left.remove(id).expect("the call");
             out.events.push(finished(id, &call, error));
+            self.reconsider(None, out);
         }
         true
+    }
+
+    fn subagent_open(&self) -> bool {
+        self.calls
+            .values()
+            .any(|c| c.evidence.as_ref().is_some_and(|e| e.subagent))
     }
 
     fn tool(&mut self, update: &Value, out: &mut Reading) {
@@ -2363,11 +2397,33 @@ impl AcpDriver {
             }
         }
         let error = call.update(&registry, &id, update, names, &mut out.events);
+        if call.evidence.as_ref().is_some_and(|e| e.subagent)
+            && !call.warned_subagent
+            && !self.writers.contains_key(&Some(id.clone()))
+            // ACP can announce in_progress before asking for permission.
+            && (error == Some(false) || (error.is_none() && update.get("rawOutput").is_some_and(|v|!v.is_null())))
+        {
+            call.warned_subagent = true;
+            out.events.push(Event::Notice {
+                level: NoticeLevel::Warning,
+                message:
+                    "Chord did not approve this subagent. Its actions can run without asking Chord."
+                        .into(),
+            });
+        }
+        if self.policy.is_some() && permissions::complete_input(update) {
+            self.reconsider(Some(&id), out);
+        }
         let Some(error) = error else {
             return;
         };
         let call = self.calls.remove(&id).expect("the call");
+        if self.cancel_by.is_some() && !self.subagent_open() {
+            self.cancel_by = None;
+        }
+        self.writers.remove(&Some(id.clone()));
         self.finished.insert(id.clone());
+        self.reconsider(None, out);
         out.events.push(finished(&id, &call, error));
         if !error {
             if let Some((name, input)) = renamed(&registry, names, &call) {
@@ -2399,7 +2455,9 @@ impl AcpDriver {
     // The agent's requests of the client.
 
     fn asked(&mut self, id: Value, method: &str, params: &Value, out: &mut Reading) {
-        if self.asked.values().any(|asked| asked.id == id) {
+        if self.asked.values().any(|asked| asked.id == id)
+            || self.waiting.iter().any(|w| w.id == id)
+        {
             out.writes.push(acp_rpc::refuse(
                 &id,
                 acp_rpc::INVALID_REQUEST,
@@ -2461,14 +2519,7 @@ impl AcpDriver {
         self.refusals += 1;
     }
 
-    fn assess(&self, p: &PendingPermission) -> (permissions::Decision, permissions::Snapshot) {
-        let state = self.policy_state().expect("permission policy");
-        let registry = self.registry.current();
-        let held = p
-            .command
-            .as_ref()
-            .zip(self.run.as_ref())
-            .and_then(|(cmd, (home, token))| crate::run::command_held(&registry, home, token, cmd));
+    fn analysis_host(&self) -> crate::command_effects::Host {
         let mut roots = vec![self.project.clone()];
         if let Some(main) = crate::git::main_worktree(&self.project) {
             if self.projects.lock().expect("open projects").contains(&main) {
@@ -2478,16 +2529,62 @@ impl AcpDriver {
         roots.retain(|p| {
             p.is_absolute() && dunce::canonicalize(p).is_ok_and(|current| current == *p)
         });
-        let host = permissions::host(
+        permissions::host(
             &self.project,
             roots,
             self.environment.clone(),
             self.profile.binary,
             self.profile.config_paths,
+        )
+    }
+
+    fn overlaps(&self, call: &Option<String>, candidate: &permissions::Snapshot) -> bool {
+        // Only direct edits of independent targets may proceed alongside another writer.
+        let conflicts = |other: Option<&Path>| match (candidate.edit_target(), other) {
+            (Some(a), Some(b)) => {
+                a.starts_with(b)
+                    || b.starts_with(a)
+                    || a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+            }
+            _ => true,
+        };
+        if self
+            .writers
+            .iter()
+            .any(|(key, target)| (key.is_none() || key != call) && conflicts(target.as_deref()))
+        {
+            return true;
+        }
+        self.calls.iter().chain(&self.left).any(|(id, open)| {
+            if Some(id) == call.as_ref() {
+                return false;
+            }
+            let Some(e) = open.evidence.as_ref() else {
+                return true;
+            };
+            let snapshot = e.inspect(
+                self.analysis_host(),
+                false,
+                self.profile.binary == "opencode",
+            );
+            snapshot.may_write() && conflicts(snapshot.edit_target())
+        })
+    }
+
+    fn assess(&self, p: &PendingPermission) -> (permissions::Decision, permissions::Snapshot) {
+        let state = self.policy_state().expect("permission policy");
+        let registry = self.registry.current();
+        let held = p
+            .command
+            .as_ref()
+            .zip(self.run.as_ref())
+            .and_then(|(cmd, (home, token))| crate::run::command_held(&registry, home, token, cmd));
+        let host = self.analysis_host();
+        let snapshot = p.evidence.inspect(
+            host,
+            p.foreign || p.incomplete.is_some(),
+            self.profile.binary == "opencode",
         );
-        let snapshot = p
-            .evidence
-            .inspect(host, p.foreign, self.profile.binary == "opencode");
         let held = held.or_else(|| {
             self.run
                 .as_ref()
@@ -2507,6 +2604,60 @@ impl AcpDriver {
     }
 
     fn permission(&mut self, id: Value, params: &Value, out: &mut Reading) {
+        self.judge_permission(id, params, out, Check::Initial)
+    }
+
+    fn reconsider(&mut self, input: Option<&str>, out: &mut Reading) {
+        // A replacement gets a fresh key so a click on the earlier card cannot approve it.
+        let cards: Vec<_> = self
+            .asked
+            .iter()
+            .filter_map(|(key, asked)| {
+                let Asking::Permission {
+                    pending: Some(p), ..
+                } = &asked.asking
+                else {
+                    return None;
+                };
+                let params = match input {
+                    Some(id) if p.call.as_deref() == Some(id) => p.incomplete.as_ref()?,
+                    Some(_) => return None,
+                    None => p.overlap.as_ref()?,
+                };
+                Some((key.clone(), params.clone()))
+            })
+            .collect();
+        for (request, params) in cards {
+            let asked = self.asked.remove(&request).expect("pending permission");
+            if let Some(at) = self.paused.iter().position(|(key, _)| key == &request) {
+                self.paused.remove(at);
+            } else {
+                out.events.push(Event::Withdrawn { request });
+            }
+            self.judge_permission(asked.id, &params, out, Check::Refresh);
+        }
+        let mut ready = Vec::new();
+        for w in std::mem::take(&mut self.waiting) {
+            if match input {
+                Some(id) => !w.writers && w.params["toolCall"]["toolCallId"] == id,
+                None => w.writers,
+            } {
+                ready.push(w);
+            } else {
+                self.waiting.push(w);
+            }
+        }
+        for w in ready {
+            let check = if w.writers {
+                Check::Retry(w.deadline)
+            } else {
+                Check::InputReady
+            };
+            self.judge_permission(w.id, &w.params, out, check);
+        }
+    }
+
+    fn judge_permission(&mut self, id: Value, params: &Value, out: &mut Reading, check: Check) {
         let registry = self.registry.current();
         let label = self.profile.label;
         use crate::conversation_policy::{Decision as Record, Outcome, Review, Rule};
@@ -2647,7 +2798,25 @@ impl AcpDriver {
                 .cloned()
                 .unwrap_or_default();
             evidence.observe(call);
+            let incomplete =
+                !foreign && call_id.is_some() && evidence.needs_input(open.is_some(), call);
+            if incomplete
+                && check == Check::Initial
+                && self.asked.len() + self.waiting.len() < ASKED_KEEP
+            {
+                let delay = std::time::Duration::from_millis(if self.plan() { 2000 } else { 250 });
+                self.waiting.push(WaitingInput {
+                    writers: false,
+                    id,
+                    params: params.clone(),
+                    deadline: (self.now)() + delay,
+                });
+                out.again = Some(delay);
+                return;
+            }
             let mut p = Box::new(PendingPermission {
+                overlap: None,
+                incomplete: incomplete.then(|| params.clone()),
                 refused: Default::default(),
                 evidence,
                 call: call_id.clone().filter(|_| !foreign),
@@ -2657,13 +2826,54 @@ impl AcpDriver {
             });
             let (mut decision, mut snapshot) = self.assess(&p);
             p.fingerprints = snapshot.fingerprints();
-            if decision == Decision::AllowOnce && !self.awaiting_hold() {
+            let overlap = self.overlaps(&p.call, &snapshot);
+            if overlap
+                && !incomplete
+                && !matches!(decision, Decision::Refuse(_))
+                && !p.foreign
+                && !p.evidence.subagent
+                && state.effective != crate::conversation_policy::Policy::AskFirst
+                && options.answer(Choice::Allow).is_some()
+                && self.asked.len() + self.waiting.len() < ASKED_KEEP
+            {
+                let now = (self.now)();
+                let deadline = match check {
+                    Check::Retry(d) => d,
+                    Check::Initial | Check::InputReady => now + std::time::Duration::from_secs(2),
+                    _ => now,
+                };
+                if deadline > now {
+                    self.waiting.push(WaitingInput {
+                        writers: true,
+                        id,
+                        params: params.clone(),
+                        deadline,
+                    });
+                    let delay = deadline - now;
+                    if !matches!(check, Check::Retry(_)) {
+                        out.again = Some(out.again.map_or(delay, |other| other.min(delay)));
+                    }
+                    return;
+                }
+            }
+            if overlap {
+                p.overlap = Some(params.clone());
+            }
+            if decision == Decision::AllowOnce
+                && !self.awaiting_hold()
+                && !overlap
+                && check != Check::Refresh
+            {
                 if let Some(allow) = options.answer(Choice::Allow) {
                     (decision, snapshot) = self.assess(&p);
                     if decision == Decision::AllowOnce && snapshot.fingerprints() == p.fingerprints
                     {
                         let (rule, paths) = snapshot.summary(&self.project);
                         record(out, Outcome::Allowed, rule, paths);
+                        if snapshot.may_write() {
+                            self.writers
+                                .insert(p.call.clone(), snapshot.edit_target().map(Path::to_owned));
+                        }
                         out.writes.push(acp_rpc::answer(&id, allow));
                         return;
                     }
@@ -2684,8 +2894,14 @@ impl AcpDriver {
                 self.turn_down(acp_rpc::answer(&id, options.refusal()), reason, out);
                 return;
             }
-            let reason = if options.answer(Choice::Allow).is_none() {
+            let reason = if p.evidence.subagent {
+                "Chord will not be asked about what this subagent does."
+            } else if options.answer(Choice::Allow).is_none() {
                 "The agent offers no one-time approval. Chord cannot grant persistent access."
+            } else if overlap {
+                "Another tool may still be changing the files this request depends on."
+            } else if incomplete {
+                "The agent has not confirmed the final tool input. The working directory may differ."
             } else if state.effective == crate::conversation_policy::Policy::AskFirst {
                 "Ask first sends every permission request to you."
             } else if matches!(rule, Rule::Publish | Rule::Push) {
@@ -2742,7 +2958,7 @@ impl AcpDriver {
             out.writes.push(acp_rpc::answer(&id, allow));
             return;
         }
-        if self.asked.len() >= ASKED_KEEP {
+        if self.asked.len() + self.waiting.len() >= ASKED_KEEP {
             record(out, Outcome::Refused, Rule::QueueFull, vec![]);
             let why = format!(
                 "{label} asked to use {tool} while {ASKED_KEEP} of its requests wait for you, so Chord refused it."
@@ -2831,7 +3047,7 @@ impl AcpDriver {
     fn question(&mut self, id: Value, params: &Value, out: &mut Reading) {
         let label = self.profile.label;
         let read = asks::form(params).and_then(|read| {
-            if self.asked.len() >= ASKED_KEEP {
+            if self.asked.len() + self.waiting.len() >= ASKED_KEEP {
                 Err(format!("{ASKED_KEEP} of its requests wait for you"))
             } else {
                 Ok(read)
@@ -2869,6 +3085,11 @@ impl AcpDriver {
     /// the protocol asks, and the window stops asking.
     fn withdrawn(&mut self, params: &Value, out: &mut Reading) {
         let id = &params["requestId"];
+        if let Some(at) = self.waiting.iter().position(|w| w.id == *id) {
+            self.waiting.remove(at);
+            out.writes.push(acp_rpc::answer(id, asks::cancelled()));
+            return;
+        }
         let found = self
             .asked
             .iter()
@@ -2895,6 +3116,14 @@ impl AcpDriver {
         let Some(turn) = self.turn.as_mut() else {
             return vec![];
         };
+        if !turn.cancelling
+            && self
+                .calls
+                .values()
+                .any(|c| c.evidence.as_ref().is_some_and(|e| e.subagent))
+        {
+            self.cancel_by = Some((self.now)() + std::time::Duration::from_secs(5));
+        }
         turn.cancelling = true;
         let mut lines = vec![acp_rpc::notification(
             "session/cancel",
@@ -2905,6 +3134,9 @@ impl AcpDriver {
     }
 
     fn cancel_paused(&mut self, out: &mut Reading) {
+        for w in self.waiting.drain(..) {
+            out.writes.push(acp_rpc::answer(&w.id, asks::cancelled()));
+        }
         for (request, _) in self.paused.drain(..) {
             if let Some(asked) = self.asked.remove(&request) {
                 out.writes.push(asked.cancelled());
@@ -3378,6 +3610,11 @@ impl Driver for AcpDriver {
                 || self.current_mode() != self.mode_for_agent())
     }
 
+    fn interrupt_timeout(&self) -> Option<std::time::Duration> {
+        self.cancel_by
+            .map(|due| due.saturating_duration_since((self.now)()))
+    }
+
     fn later(&mut self) -> Reading {
         let mut out = Reading::default();
         if let Some(deadline) = self.reassert_by {
@@ -3393,6 +3630,17 @@ impl Driver for AcpDriver {
                     ))
                 }
             }
+        }
+        let now = (self.now)();
+        if self.cancel_by.is_some_and(|deadline| now >= deadline) && self.subagent_open() {
+            out.fatal=Some((ErrorKind::Agent,"The agent did not stop its subagent after cancellation. Chord stopped the session.".into()));
+        }
+        while out.fatal.is_none() {
+            let Some(at) = self.waiting.iter().position(|w| w.deadline <= now) else {
+                break;
+            };
+            let w = self.waiting.remove(at);
+            self.judge_permission(w.id, &w.params, &mut out, Check::Expired);
         }
         if out.fatal.is_some() {
             self.cancel_paused(&mut out);
@@ -3565,7 +3813,7 @@ impl Driver for AcpDriver {
                     options,
                     switches,
                     edits,
-                    ..
+                    pending,
                 },
         }) = self.asked.get(request)
         else {
@@ -3584,6 +3832,11 @@ impl Driver for AcpDriver {
             .ok_or_else(|| format!("{} did not offer that choice", self.profile.label))?;
         let line = acp_rpc::answer(id, answer);
         let switches = *switches;
+        if choice == Choice::Allow {
+            if let Some(p) = pending {
+                self.writers.insert(p.call.clone(), None);
+            }
+        }
         self.asked.remove(request);
         if switches && matches!(choice, Choice::Allow | Choice::AllowAlways) {
             if let Some(turn) = self.turn.as_mut() {

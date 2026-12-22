@@ -14,8 +14,8 @@ mod repository;
 mod search;
 mod shell;
 #[cfg(test)]
-mod tests;
-pub const PROFILE_VERSION: u32 = 30;
+pub(crate) mod tests;
+pub const PROFILE_VERSION: u32 = 32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
     Gnu,
@@ -119,6 +119,145 @@ pub enum Verdict {
 pub struct Decision {
     pub verdict: Verdict,
     pub reason: String,
+}
+fn same_component(x: &std::ffi::OsStr, y: &std::ffi::OsStr) -> bool {
+    if x.eq_ignore_ascii_case(y) {
+        return true;
+    }
+    if x.is_ascii() && y.is_ascii() {
+        return false;
+    }
+    let (Some(x), Some(y)) = (x.to_str(), y.to_str()) else {
+        return true;
+    };
+    x.to_uppercase() == y.to_uppercase() || mac_names_equal(x, y)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn mac_names_equal(_: &str, _: &str) -> bool {
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn mac_names_equal(x: &str, y: &str) -> bool {
+    use std::ffi::c_void;
+    type StringRef = *const c_void;
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFStringCreateWithBytes(
+            allocator: *const c_void,
+            bytes: *const u8,
+            len: isize,
+            encoding: u32,
+            external: u8,
+        ) -> StringRef;
+        fn CFStringCompare(a: StringRef, b: StringRef, flags: usize) -> isize;
+        fn CFRelease(value: StringRef);
+    }
+    const UTF8: u32 = 0x08000100;
+    const CASE_INSENSITIVE: usize = 1;
+    const NON_LITERAL: usize = 16;
+    // SAFETY: CF copies the live UTF-8 slices. Each non-null created
+    // string remains owned through comparison and is released once.
+    unsafe {
+        let make = |s: &str| {
+            CFStringCreateWithBytes(std::ptr::null(), s.as_ptr(), s.len() as isize, UTF8, 0)
+        };
+        let (a, b) = (make(x), make(y));
+        let equal = a.is_null()
+            || b.is_null()
+            || CFStringCompare(a, b, CASE_INSENSITIVE | NON_LITERAL) == 0;
+        for v in [a, b] {
+            if !v.is_null() {
+                CFRelease(v);
+            }
+        }
+        equal
+    }
+}
+
+fn protected_path(path: &Path) -> bool {
+    let source = path
+        .extension()
+        .and_then(|v| v.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "rs" | "ts"
+                    | "tsx"
+                    | "js"
+                    | "jsx"
+                    | "mjs"
+                    | "cjs"
+                    | "svelte"
+                    | "vue"
+                    | "go"
+                    | "md"
+                    | "java"
+                    | "kt"
+                    | "swift"
+                    | "rb"
+                    | "c"
+                    | "h"
+                    | "cpp"
+                    | "hpp"
+                    | "cs"
+                    | "css"
+                    | "html"
+            )
+        });
+    path.iter()
+        .any(|component| protected_name(component, source))
+}
+fn protected_name(component: &std::ffi::OsStr, source: bool) -> bool {
+    let n = component.to_string_lossy().to_uppercase().to_lowercase();
+    n.starts_with(".env")
+        || n.ends_with(".env")
+        || n.contains(".env.")
+        || !source && n.contains("credential")
+        || n.starts_with("id_")
+        || n.starts_with("service-account") && n.ends_with(".json")
+        || !source
+            && ["secret", "secrets"].iter().any(|stem| {
+                n.strip_prefix(stem)
+                    .is_some_and(|tail| tail.is_empty() || tail.starts_with(['.', '-', '_']))
+            })
+        || matches!(
+            n.as_str(),
+            ".pypirc"
+                | ".htpasswd"
+                | ".vault-token"
+                | ".docker"
+                | "kubeconfig"
+                | "serviceaccountkey.json"
+                | ".ssh"
+                | ".aws"
+                | ".npmrc"
+                | ".netrc"
+                | ".pgpass"
+                | ".kube"
+        )
+        || [
+            ".pem",
+            ".key",
+            ".keystore",
+            ".p12",
+            ".pfx",
+            ".jks",
+            ".tfstate",
+            ".tfstate.backup",
+        ]
+        .iter()
+        .any(|suffix| n.ends_with(suffix))
+}
+fn overlaps(a: &Path, b: &Path) -> bool {
+    a.iter().zip(b).all(|(x, y)| same_component(x, y))
+}
+
+fn conflict(inputs: &[PathBuf], changes: &[PathBuf]) -> bool {
+    inputs
+        .iter()
+        .any(|p| changes.iter().any(|q| overlaps(p, q)))
 }
 impl Analysis {
     /// A cached answer is usable only with the same fingerprint. Recompute
@@ -227,10 +366,23 @@ struct State {
     shell: Shell,
     interpreter: Option<PathBuf>,
     package_script: bool,
+    tool_chain: bool,
+    build_chain: bool,
     // An export can persist even when its value matches a temporary assignment.
     assignments: usize,
     globs: Option<GlobOptions>,
 }
+#[derive(Default, Debug)]
+struct LinePaths {
+    /// Lexical and resolved inputs, including absent files used in lookup.
+    dependencies: Vec<PathBuf>,
+    /// Paths whose contents or directory entries may change.
+    changes: Vec<PathBuf>,
+    // Simple data changes do not replace links or executable identities.
+    ordinary: std::collections::BTreeSet<usize>,
+    prior: usize,
+}
+
 struct Scan<'a> {
     host: &'a Host,
     programs: BTreeMap<(PathBuf, String), bool>,
@@ -238,6 +390,7 @@ struct Scan<'a> {
     roots: Vec<PathBuf>,
     report: Analysis,
     hash: Sha256,
+    paths: LinePaths,
     budget: usize,
     git_metadata: bool,
     probe_depth: Option<usize>,
@@ -251,6 +404,7 @@ pub fn analyze(host: &Host, input: Input<'_>) -> Analysis {
         roots: vec![],
         report: Analysis::default(),
         hash: Sha256::new(),
+        paths: LinePaths::default(),
         budget: 4096,
         git_metadata: false,
         probe_depth: None,
@@ -274,6 +428,8 @@ pub fn analyze(host: &Host, input: Input<'_>) -> Analysis {
         shell: Shell::Posix,
         interpreter: None,
         package_script: false,
+        tool_chain: false,
+        build_chain: false,
         assignments: 0,
         globs: host.globs,
     };
@@ -306,11 +462,24 @@ pub fn analyze(host: &Host, input: Input<'_>) -> Analysis {
             a.path(&s, k, p);
         }
     }
-    a.hash.update(format!("{:?}", a.report));
+    a.hash.update(format!("{:?} {:?}", a.report, a.paths));
     a.report.fingerprint = a.hash.finalize().into();
     a.report
 }
 impl Scan<'_> {
+    fn depend(&mut self, path: &Path) {
+        self.input_path(path, false)
+    }
+    fn input_path(&mut self, path: &Path, data: bool) {
+        if self.paths.changes[..self.paths.prior]
+            .iter()
+            .enumerate()
+            .any(|(i, p)| overlaps(p, path) && !(data && self.paths.ordinary.contains(&i)))
+        {
+            self.opaque("earlier command may change path resolution");
+        }
+        self.paths.dependencies.push(path.into());
+    }
     fn opaque(&mut self, why: &str) {
         self.report
             .ambiguous
@@ -331,6 +500,12 @@ impl Scan<'_> {
         }
     }
     fn effect(&mut self, kind: Kind) {
+        if kind == Publish {
+            self.opaque("publication requires approval");
+        }
+        self.record_effect(kind)
+    }
+    fn record_effect(&mut self, kind: Kind) {
         self.report.effects.push(Effect {
             kind,
             source: self.source.clone(),
@@ -408,7 +583,7 @@ impl Scan<'_> {
         let under = |path: &Path, root: &Path| {
             let mut parts = path.iter();
             root.iter()
-                .all(|part| parts.next().is_some_and(|p| p.eq_ignore_ascii_case(part)))
+                .all(|part| parts.next().is_some_and(|p| same_component(p, part)))
         };
         self.host
             .config_paths
@@ -416,6 +591,19 @@ impl Scan<'_> {
             .any(|config| under(path, config) || recursive && under(config, path))
     }
 
+    fn data_path(&mut self, s: &State, k: Kind, name: &str) -> PathBuf {
+        let start = self.paths.changes.len();
+        let target = self.path(s, k, name);
+        if target == s.cwd.join(name)
+            && !Path::new(name)
+                .iter()
+                .any(|c| c.to_string_lossy().starts_with('.'))
+            && (k != Delete || target.is_file())
+        {
+            self.paths.ordinary.extend(start..self.paths.changes.len());
+        }
+        target
+    }
     fn path(&mut self, s: &State, k: Kind, name: impl AsRef<Path>) -> PathBuf {
         let name = name.as_ref();
         let raw = name.to_string_lossy();
@@ -447,6 +635,9 @@ impl Scan<'_> {
                     p.push(x);
                     match fs::symlink_metadata(&p) {
                         Ok(m) => {
+                            if m.is_symlink() {
+                                self.depend(&p);
+                            }
                             link |= m.is_symlink();
                             self.hash.update(format!(
                                 "{p:?} {:?} {:?}",
@@ -463,6 +654,18 @@ impl Scan<'_> {
                     }
                 }
                 _ => p.push(part),
+            }
+        }
+        for path in [&full, &p] {
+            self.input_path(
+                path,
+                !link && (self.git_metadata || matches!(k, Read | List | Write | Delete)),
+            );
+            if matches!(k, Write | Delete | MoveFrom | MoveTo) {
+                self.paths.changes.push(path.clone());
+            }
+            if full == p {
+                break;
             }
         }
         let project = self
@@ -497,25 +700,12 @@ impl Scan<'_> {
             self.effect(Security);
         }
         for x in [&full, &p] {
+            if k != List && protected_path(x) {
+                self.effect(Secret);
+            }
             for c in x.iter() {
-                let n = c.to_string_lossy().to_ascii_lowercase();
-                if k != List
-                    && (n.starts_with(".env")
-                        || n.contains("credential")
-                        || matches!(
-                            n.as_str(),
-                            ".ssh"
-                                | ".aws"
-                                | ".npmrc"
-                                | ".netrc"
-                                | "id_rsa"
-                                | "id_ed25519"
-                                | "secrets"
-                        )
-                        || n.ends_with(".pem"))
-                {
-                    self.effect(Secret)
-                }
+                let n = c.to_string_lossy().to_uppercase().to_lowercase();
+
                 if !matches!(k, List | Read)
                     && matches!(
                         n.as_str(),
@@ -548,6 +738,10 @@ impl Scan<'_> {
         p
     }
     fn body(&mut self, p: &Path) -> Option<String> {
+        self.depend(p);
+        if let Ok(real) = dunce::canonicalize(p) {
+            self.depend(&real);
+        }
         self.hash.update(format!(
             "{p:?} {:?}",
             fs::symlink_metadata(p).map(|m| m.modified())

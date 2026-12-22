@@ -114,6 +114,12 @@ impl Scan<'_> {
         s.globs = Some(opts)
     }
     pub(super) fn expand(&mut self, s: &State, value: &str) -> Vec<String> {
+        self.expand_pattern(s, value, false)
+    }
+    pub(super) fn expand_read(&mut self, s: &State, value: &str) -> Vec<String> {
+        self.expand_pattern(s, value, true)
+    }
+    fn expand_pattern(&mut self, s: &State, value: &str, fold: bool) -> Vec<String> {
         let opts = s.globs.unwrap_or_else(|| {
             self.opaque("unknown shell glob options");
             GlobOptions {
@@ -177,10 +183,12 @@ impl Scan<'_> {
                     return vec![];
                 }
                 let base = s.cwd.join(&prefix);
+                self.depend(&base);
                 let Ok(real) = dunce::canonicalize(&base) else {
                     self.opaque("unresolved glob directory");
                     continue;
                 };
+                self.depend(&real);
                 if !self.roots.iter().any(|r| real.starts_with(r)) {
                     self.opaque("external glob directory");
                     continue;
@@ -213,7 +221,12 @@ impl Scan<'_> {
                     if !name.is_ascii() && part.contains(['?', '[']) {
                         self.opaque("locale-dependent glob")
                     }
-                    if !re.is_match(&name) {
+                    if !re.is_match(&name)
+                        && !(fold
+                            && name
+                                .to_ascii_lowercase()
+                                .ends_with(&part[1..].to_ascii_lowercase()))
+                    {
                         continue;
                     }
                     let matched = format!("{prefix}{name}");

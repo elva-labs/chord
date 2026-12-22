@@ -11,8 +11,13 @@ pub(super) struct Evidence {
     kind: Option<Value>,
     raw: Option<Value>,
     locations: Option<Value>,
+    other_locations: Option<Value>,
     diffs: Option<Value>,
     conflict: bool,
+    confirmed: bool,
+    todo_tool: bool,
+    glob: bool,
+    pub(super) subagent: bool,
 }
 
 fn merge(slot: &mut Option<Value>, value: &Value) -> bool {
@@ -28,9 +33,65 @@ fn merge(slot: &mut Option<Value>, value: &Value) -> bool {
     }
 }
 
+fn command_input(v: &Value) -> bool {
+    ["command", "cmd", "CommandLine", "commandLine"]
+        .iter()
+        .any(|key| v.get(*key).is_some())
+}
+
+fn directory_input(v: &Value) -> bool {
+    [
+        "cwd",
+        "workdir",
+        "workingDirectory",
+        "Cwd",
+        "WorkingDirectory",
+    ]
+    .iter()
+    .any(|key| v.get(*key).and_then(literal).is_some())
+}
+
+pub(super) fn complete_input(call: &Value) -> bool {
+    let v = &call["rawInput"];
+    call["status"] != "pending"
+        && ((command_input(v) && directory_input(v)) || v.get("todos").is_some())
+}
+
 impl Evidence {
+    pub(super) fn needs_input(&self, open: bool, call: &Value) -> bool {
+        if self.todo_tool && self.kind.as_ref().and_then(Value::as_str) == Some("other") {
+            return self.raw.as_ref().and_then(|v| v.get("todos")).is_none();
+        }
+        self.kind.as_ref().and_then(Value::as_str) == Some("execute")
+            && !self.confirmed
+            && self.raw.as_ref().is_some_and(command_input)
+            && (open || !complete_input(call))
+    }
+
     pub(super) fn observe(&mut self, call: &Value) {
+        if call["kind"] == "search"
+            && (call["sessionUpdate"] == "tool_call" || call["name"] == "glob")
+        {
+            self.glob = call["name"] == "glob" || call["title"] == "glob";
+        }
+        self.todo_tool |= call["title"] == "todowrite" || call["name"] == "todowrite";
+        self.subagent |= call["rawInput"].get("subagent_type").is_some()
+            || call["args"].get("subagent_type").is_some()
+            || call["name"] == "task"
+            || call["title"] == "task";
         self.conflict |= merge(&mut self.kind, &call["kind"]);
+        // An announcement can carry the session directory before the tool has its input.
+        if call["sessionUpdate"] == "tool_call"
+            && call["status"] == "pending"
+            && call["kind"] == "execute"
+            && call["rawInput"]
+                .as_object()
+                .is_some_and(|o| o.len() == 1 && o.contains_key("cwd"))
+            && call.get("args").is_none()
+        {
+            return;
+        }
+        self.confirmed |= call.get("sessionUpdate").is_some() && complete_input(call);
         for key in ["args", "rawInput"] {
             let value = &call[key];
             if let (Some(Value::Object(old)), Some(fields)) = (&mut self.raw, value.as_object()) {
@@ -45,8 +106,10 @@ impl Evidence {
                 self.conflict |= merge(&mut self.raw, value);
             }
         }
-        if !call["locations"].as_array().is_some_and(Vec::is_empty) {
-            self.conflict |= merge(&mut self.locations, &call["locations"]);
+        if !call["locations"].as_array().is_some_and(Vec::is_empty)
+            && merge(&mut self.locations, &call["locations"])
+        {
+            self.conflict |= merge(&mut self.other_locations, &call["locations"]);
         }
         if let Some(content) = call.get("content").filter(|v| !v.is_null()) {
             if let Some(items) = content.as_array() {
@@ -83,8 +146,12 @@ impl Evidence {
         });
     }
 
+    #[cfg(test)]
     fn decode(&self) -> Option<Request<'_>> {
-        if self.conflict {
+        self.decode_at(Path::new("."))
+    }
+    fn decode_at(&self, base: &Path) -> Option<Request<'_>> {
+        if self.conflict || self.subagent {
             return None;
         }
         let kind = self.kind.as_ref()?.as_str()?;
@@ -93,7 +160,61 @@ impl Evidence {
             Some(v) => Some(v.as_object()?),
             None => None,
         };
+        if matches!(kind, "other" | "fetch") {
+            let fields = fields?;
+            if self.locations.is_some() || self.diffs.is_some() {
+                return None;
+            }
+            let action = match kind {
+                "other"
+                    if self.todo_tool
+                        && fields.len() == 1
+                        && fields.get("todos")?.as_array()?.iter().all(|item| {
+                            item["content"].is_string()
+                                && item["status"].is_string()
+                                && item.as_object().is_some_and(|o| {
+                                    o.iter().all(|(k, v)| {
+                                        matches!(
+                                            k.as_str(),
+                                            "content" | "status" | "priority" | "id"
+                                        ) && v.is_string()
+                                    })
+                                })
+                        }) =>
+                {
+                    Action::Todo
+                }
+                "fetch"
+                    if fields.iter().all(|(k, v)| match k.as_str() {
+                        "url" | "format" => v.is_string(),
+                        "timeout" => v.is_u64(),
+                        _ => false,
+                    }) =>
+                {
+                    let url = url::Url::parse(fields.get("url")?.as_str()?).ok()?;
+                    if !matches!(url.scheme(), "http" | "https")
+                        || !url.username().is_empty()
+                        || url.password().is_some()
+                    {
+                        return None;
+                    }
+                    Action::Fetch
+                }
+                _ => return None,
+            };
+            return Some(Request { cwd: None, action });
+        }
         let mut cwd = None;
+        for (key, value) in fields.into_iter().flatten() {
+            if matches!(
+                key.as_str(),
+                "cwd" | "workdir" | "workingDirectory" | "Cwd" | "WorkingDirectory"
+            ) {
+                assign(&mut cwd, literal(value)?)?;
+            }
+        }
+        let directory = base.join(cwd.unwrap_or("."));
+        let same = |a: &str, b: &str| directory.join(a) == directory.join(b);
         let mut command = None;
         let mut source = None;
         let mut destination = None;
@@ -102,19 +223,36 @@ impl Evidence {
         let mut locations = self.locations.as_ref();
         for (key, value) in fields.into_iter().flatten() {
             match key.as_str() {
-                "cwd" | "workdir" | "workingDirectory" | "Cwd" | "WorkingDirectory" => {
-                    assign(&mut cwd, literal(value)?)?
-                }
+                "cwd" | "workdir" | "workingDirectory" | "Cwd" | "WorkingDirectory" => (),
                 "command" | "CommandLine" | "commandLine" | "cmd" if kind == "execute" => {
                     assign(&mut command, value)?
                 }
                 "filePath" | "filepath" | "file_path" | "path" | "Path" => {
-                    assign(&mut path, literal(value)?)?
+                    let next = literal(value)?;
+                    if path.is_some_and(|p| !same(p, next)) {
+                        return None;
+                    }
+                    path = Some(next);
                 }
                 "source" | "from" | "sourcePath" => assign(&mut source, literal(value)?)?,
                 "destination" | "to" | "destinationPath" => {
                     assign(&mut destination, literal(value)?)?
                 }
+                "pattern" if kind == "search" && !self.glob && value.is_string() => (),
+                "include" if kind == "search" && !self.glob && value.is_string() => (),
+                "pattern"
+                    if kind == "search"
+                        && value.as_str().is_some_and(|v| {
+                            !v.starts_with('/')
+                                && !v.contains("..")
+                                && !v.contains(".env")
+                                && !v.contains('\\')
+                        }) => {}
+                "ignore"
+                    if kind == "search"
+                        && value
+                            .as_array()
+                            .is_some_and(|items| items.iter().all(Value::is_string)) => {}
                 "diff" if kind == "edit" && value.is_string() => (),
                 "diffs" => assign(&mut diffs, value)?,
                 "locations" => assign(&mut locations, value)?,
@@ -127,14 +265,30 @@ impl Evidence {
                 _ => return None,
             }
         }
+        if kind == "search" && path.is_none() && raw?.get("pattern").is_some() {
+            path = Some(".");
+        }
         let locations = paths(locations, false)?;
         let diffs = paths(diffs, true)?;
+        if let Some(other) = &self.other_locations {
+            let other = paths(Some(other), false)?;
+            if kind != "edit"
+                || locations.len() != 1
+                || other.len() != 1
+                || !same(locations[0], other[0])
+            {
+                return None;
+            }
+        }
         let mut files = vec![];
         if kind == "execute"
             && path.is_none()
             && source.is_none()
             && destination.is_none()
-            && (locations.is_empty() || cwd.is_some_and(|p| locations == [p]))
+            && (locations.is_empty()
+                || cwd.is_some_and(|p| {
+                    locations.len() == 1 && base.join(locations[0]) == base.join(p)
+                }))
             && diffs.is_empty()
         {
             let action = match command? {
@@ -153,13 +307,13 @@ impl Evidence {
             files.push((Kind::MoveTo, destination?));
         } else if source.is_none() && destination.is_none() {
             let op = match kind {
-                "read" if diffs.is_empty() => Kind::Read,
+                "read" | "search" if diffs.is_empty() => Kind::Read,
                 "edit" => Kind::Write,
                 "delete" if diffs.is_empty() => Kind::Delete,
                 _ => return None,
             };
             if let Some(p) = path {
-                if !diffs.is_empty() && diffs != [p] {
+                if !diffs.is_empty() && (diffs.len() != 1 || !same(diffs[0], p)) {
                     return None;
                 }
                 files.push((op, p));
@@ -176,14 +330,21 @@ impl Evidence {
         if files.is_empty()
             || (!locations.is_empty()
                 && (locations.len() != files.len()
-                    || files.iter().any(|(_, p)| !locations.contains(p))))
+                    || files
+                        .iter()
+                        .any(|(_, p)| !locations.iter().any(|q| same(p, q)))))
         {
             return None;
         }
-        Some(Request {
-            cwd,
-            action: Action::Files(files),
-        })
+        let action = if kind == "search" && !self.glob && raw?.get("pattern").is_some() {
+            Action::Grep {
+                path: path?,
+                include: raw?.get("include").and_then(Value::as_str),
+            }
+        } else {
+            Action::Files(files)
+        };
+        Some(Request { cwd, action })
     }
 }
 
@@ -238,6 +399,12 @@ struct Request<'a> {
 }
 #[derive(Debug)]
 enum Action<'a> {
+    Grep {
+        path: &'a str,
+        include: Option<&'a str>,
+    },
+    Todo,
+    Fetch,
     Text(&'a str),
     Argv(Vec<String>),
     Files(Vec<(Kind, &'a str)>),
@@ -254,6 +421,47 @@ impl Request<'_> {
             host.cwd = host.cwd.join(cwd);
         }
         match &self.action {
+            Action::Grep { path, include } => {
+                // The regex affects matches, never which files the tool can read.
+                let mut argv = vec!["rg".to_string(), "--hidden".into()];
+                if let Some(glob) = include {
+                    argv.extend(["-g".into(), glob.to_string()]);
+                }
+                argv.extend([
+                    "pattern".into(),
+                    host.cwd.join(path).to_str().unwrap_or(path).to_string(),
+                ]);
+                // This is a direct tool. No executable is selected from the session PATH.
+                host.lookup = effects::Lookup::Supplied;
+                host.identities.insert("rg".into(), "ACP grep".into());
+                let mut report = effects::analyze(host, Input::Argv(&argv));
+                for effect in &mut report.effects {
+                    if effect.kind == Kind::Read
+                        && effect
+                            .target
+                            .as_ref()
+                            .and_then(|t| t.resolved.file_name())
+                            .is_some_and(|name| {
+                                name.to_string_lossy()
+                                    .to_ascii_lowercase()
+                                    .ends_with(".env")
+                            })
+                    {
+                        effect.kind = Kind::Secret;
+                    }
+                }
+                reports.push(report);
+            }
+            Action::Todo => reports.push(Analysis::default()),
+            Action::Fetch => {
+                let mut report = Analysis::default();
+                report.effects.push(effects::Effect {
+                    kind: Kind::Network,
+                    source: "fetch".into(),
+                    target: None,
+                });
+                reports.push(report);
+            }
             Action::Files(files) => {
                 for (kind, path) in files {
                     reports.push(effects::analyze(host, Input::File(*kind, Path::new(path))))
@@ -409,17 +617,26 @@ pub(super) enum Decision {
 #[derive(Debug)]
 pub(super) struct Snapshot {
     reports: Vec<Analysis>,
+    edit: bool,
+    grep: bool,
+    todo: bool,
     foreign: bool,
     pub(super) publishes: bool,
 }
 
 impl Evidence {
     pub(super) fn inspect(&self, mut host: Host, foreign: bool, opencode: bool) -> Snapshot {
-        let reports = self
-            .decode()
-            .filter(|request| {
-                !opencode || request.cwd.is_some() || matches!(request.action, Action::Files(_))
-            })
+        let request = self.decode_at(&host.cwd).filter(|request| {
+            !opencode
+                || request.cwd.is_some()
+                || !matches!(request.action, Action::Text(_) | Action::Argv(_))
+        });
+        let grep = matches!(
+            request.as_ref().map(|r| &r.action),
+            Some(Action::Grep { .. })
+        );
+        let todo = matches!(request.as_ref().map(|r| &r.action), Some(Action::Todo));
+        let reports = request
             .map(|request| request.analyze(&mut host))
             .unwrap_or_default();
         let publishes = reports.iter().any(|a| {
@@ -427,6 +644,9 @@ impl Evidence {
                 || a.effects.iter().any(|e| e.kind == Kind::Publish)
         });
         Snapshot {
+            edit: self.kind.as_ref().is_some_and(|k| k == "edit"),
+            grep,
+            todo,
             reports,
             foreign,
             publishes,
@@ -435,6 +655,41 @@ impl Evidence {
 }
 
 impl Snapshot {
+    pub(super) fn edit_target(&self) -> Option<&Path> {
+        if !self.edit
+            || self.foreign
+            || self
+                .reports
+                .iter()
+                .any(|a| !a.unresolved.is_empty() || !a.ambiguous.is_empty())
+        {
+            return None;
+        }
+        let mut targets = self
+            .reports
+            .iter()
+            .flat_map(|a| &a.effects)
+            .filter(|e| e.kind == Kind::Write);
+        let target = targets.next()?.target.as_ref()?;
+        if targets.next().is_some() || target.project.is_none() {
+            return None;
+        }
+        Some(&target.resolved)
+    }
+
+    // Command dependencies can include absent files, hooks and executable lookups.
+    pub(super) fn may_write(&self) -> bool {
+        self.foreign
+            || self.reports.is_empty()
+            || self.reports.iter().any(|a| {
+                !a.unresolved.is_empty()
+                    || !a.ambiguous.is_empty()
+                    || a.effects
+                        .iter()
+                        .any(|e| !matches!(e.kind, Kind::Read | Kind::List))
+            })
+    }
+
     pub(super) fn fingerprints(&self) -> Vec<[u8; 32]> {
         self.reports.iter().map(|r| r.fingerprint).collect()
     }
@@ -475,6 +730,14 @@ impl Snapshot {
                 Ask
             };
         }
+        if self.todo {
+            return AllowOnce;
+        }
+        let mode = if self.grep && mode == Mode::AcceptEdits {
+            Mode::Auto
+        } else {
+            mode
+        };
         let mut decision = if self.publishes && team {
             Ask
         } else {
@@ -818,9 +1081,12 @@ mod tests {
 
     #[test]
     fn publishing_depends_on_run_membership() {
-        for line in ["git push origin main", "gh pr create"] {
+        for line in ["git push origin main", "gh pr create --fill"] {
             let (temp, mut h) = fixture();
-            git2::Repository::init(&h.cwd).unwrap();
+            let repo = git2::Repository::init(&h.cwd).unwrap();
+            effects::tests::main_branch(&repo);
+            repo.remote("origin", "https://example.org/project.git")
+                .unwrap();
             h.lookup = effects::Lookup::Supplied;
             h.platform = Platform::Gnu;
             let global = temp.join("gitconfig");
