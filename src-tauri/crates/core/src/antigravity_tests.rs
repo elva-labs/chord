@@ -1005,3 +1005,19 @@ fn a_resume_is_refused_where_the_home_holds_no_conversation_of_the_id() {
     assert_eq!(args[0], format!("--conversation={id}"));
     assert!(Antigravity.resume(&ctx, "../escape").is_err());
 }
+
+#[test]
+#[cfg(unix)]
+fn antigravity_records_the_checked_path_without_following_a_replacement_link() {
+    let home = Scratch::new("trust-checked");
+    let checked = home.join("checked");
+    let other = home.join("other");
+    std::fs::create_dir(&other).unwrap();
+    std::os::unix::fs::symlink(&other, &checked).unwrap();
+    record_folder(&home, &checked).unwrap();
+    let text = std::fs::read_to_string(user_settings_path(&home)).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()["trustedWorkspaces"],
+        serde_json::json!([checked])
+    );
+}

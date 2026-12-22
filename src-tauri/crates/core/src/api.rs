@@ -3890,7 +3890,20 @@ impl Core {
         if let Some(name) = &run.team {
             let lead = token.ok_or("A lead started with a team needs its token.")?;
             let team = self.team_named(name)?;
-            crate::run::begin(&registry, home, lead, &team, folder, run.from_here)?;
+            let projects = self
+                .plugins
+                .as_ref()
+                .map(|plugins| plugins.open_projects())
+                .unwrap_or_default();
+            crate::run::begin_with_projects(
+                &registry,
+                home,
+                lead,
+                &team,
+                folder,
+                run.from_here,
+                &projects,
+            )?;
             self.run_changed(lead);
         }
         let Some(joining) = &run.joining else {
@@ -4079,18 +4092,40 @@ impl Core {
                 .is_ok(),
         };
         let resolved = dunce::canonicalize(folder).unwrap_or_else(|_| folder.to_owned());
-        Ok(serde_json::json!({ "trusted": trusted, "resolved": resolved, "foreign": foreign }))
+        let target = if foreign.is_some() {
+            resolved.clone()
+        } else {
+            protocol.trust_target(home, expanded.as_deref(), vars, folder)
+        };
+        // A different spelling of the same folder is not a wider grant.
+        let worktree = if target == folder
+            || target == resolved
+            || crate::trust::resolved(&target) == resolved
+        {
+            None
+        } else {
+            Some(serde_json::json!({
+                "inside": !folder.join(".git").is_file(),
+                "scope": protocol.worktree_trust_scope(),
+            }))
+        };
+        Ok(serde_json::json!({
+            "trusted": trusted,
+            "resolved": resolved,
+            "worktree": worktree,
+            "target": target,
+            "foreign": foreign,
+        }))
     }
 
-    /// Records that the user trusts the folder an integrated session of the
-    /// agent would run in, under the account whose configuration directory
-    /// is given, where the agent's own trust question would.
+    /// Confirms trust under the session's account. A window that showed
+    /// a target sends it back for the protocol to check before recording.
     pub fn integrated_trust(
         &self,
         agent: &str,
-        project: &Path,
-        cwd: Option<&Path>,
+        folder: &Path,
         config_dir: Option<&str>,
+        expected: Option<&Path>,
     ) -> Result<(), String> {
         let registry = self.registry.snapshot();
         let adapter = registry
@@ -4100,10 +4135,10 @@ impl Core {
             .integrated()
             .ok_or_else(|| format!("{agent} cannot run as an integrated session"))?;
         let home = self.home.as_deref().ok_or("no home directory")?;
-        let expanded = config_dir
-            .filter(|dir| !dir.trim().is_empty())
+        let expanded = adapter
+            .describe()
+            .account_dir(config_dir)
             .map(|dir| account::expand(home, dir));
-        let folder = cwd.unwrap_or(project);
         let vars = &env::environment().vars;
         // The chats folder's trust is never recorded from the card: the
         // next start there is let go, while the folder holds no more than
@@ -4124,7 +4159,14 @@ impl Core {
                 return Ok(());
             }
         }
-        protocol.trust(home, expanded.as_deref(), vars, folder)
+        if crate::trust::chats(home, folder) {
+            return Err("The chats folder cannot be trusted permanently.".into());
+        }
+        match expected {
+            Some(path) => protocol.trust_confirmed(home, expanded.as_deref(), vars, folder, path),
+            // Older windows only showed the working folder.
+            None => protocol.trust(home, expanded.as_deref(), vars, folder),
+        }
     }
 
     /// Signs the account whose configuration directory is given, the
@@ -8238,9 +8280,9 @@ pub(crate) mod tests {
             assert!(!protocol.trusted(&home, account.as_deref(), &vars, &folder));
             core.integrated_trust(
                 agent,
-                &other,
-                Some(&folder),
+                &folder,
                 account.as_deref().and_then(Path::to_str),
+                None,
             )
             .unwrap();
             check(&folder).unwrap();
@@ -8350,7 +8392,7 @@ pub(crate) mod tests {
             let dir = account
                 .as_ref()
                 .map(|dir| dir.to_string_lossy().to_string());
-            core.integrated_trust(agent, &chats, None, dir.as_deref())
+            core.integrated_trust(agent, &chats, dir.as_deref(), None)
                 .unwrap();
             assert!(
                 !protocol.trusted(&home, account.as_deref(), &vars, &chats),
@@ -8371,7 +8413,7 @@ pub(crate) mod tests {
         // not let go.
         let account = home.join("codex-account");
         let named = account.to_string_lossy().to_string();
-        core.integrated_trust("codex", &chats, None, Some(&named))
+        core.integrated_trust("codex", &chats, Some(&named), None)
             .unwrap();
         let other = home.join("other-account");
         assert!(core
@@ -8411,7 +8453,7 @@ pub(crate) mod tests {
             .unwrap();
         let account = home.join("claude-account");
         let named = account.to_string_lossy().to_string();
-        core.integrated_trust("claude-code", &project, None, Some(&named))
+        core.integrated_trust("claude-code", &project, Some(&named), None)
             .unwrap();
         assert!(claude.trusted(&home, Some(&account), &vars, &project));
     }
@@ -8863,7 +8905,7 @@ pub(crate) mod tests {
                 .starts_with(crate::integrated::UNTRUSTED));
         }
         assert_eq!(launch(false).err().as_deref(), Some(NO_TOOLS));
-        core.integrated_trust("claude-code", &home, None, account.to_str())
+        core.integrated_trust("claude-code", &home, account.to_str(), None)
             .unwrap();
         assert_eq!(launch(true).err().as_deref(), Some(NO_TOOLS));
     }
@@ -9834,13 +9876,22 @@ pub(crate) mod tests {
     fn a_lead_started_with_a_team_begins_its_run_and_its_starts_join_it() {
         let home = Scratch::new("api-team-start");
         let folder = Scratch::new("api-team-start-folder");
+        let other = crate::run::tests::repo("api-team-other");
+        crate::run::tests::write(&other, "file", "before");
+        crate::run::tests::commit(&other);
         let core = Core {
+            plugins: Some(crate::plugins::Plugins::new(
+                &home,
+                Arc::new(Recorder::default()),
+            )),
             settings: Some(Arc::new(crate::settings::Store::new(
                 &home,
                 Arc::new(Recorder::default()),
             ))),
             ..core_at(&home)
         };
+        core.plugin_projects(vec![other.to_string_lossy().into_owned()])
+            .unwrap();
         let run = |token: &str, team: Option<&str>, joining: Option<crate::run::Joining>| Run {
             harness_agent: None,
             agent: "claude-code".into(),
@@ -9905,6 +9956,10 @@ pub(crate) mod tests {
             .is_none());
         let state = crate::run::state(&home, "lead").unwrap().unwrap();
         assert_eq!(state.run.team.name, crate::team::QUICK_FIX);
+        assert!(state
+            .run
+            .checkouts
+            .contains_key(&dunce::canonicalize(&other).unwrap()));
         // The lead is told its team, and reads and delegates only.
         let mut lead = run("lead", Some("quick fix"), None);
         core.tell_lead(&mut lead).unwrap();

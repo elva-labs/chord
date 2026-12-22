@@ -186,8 +186,13 @@ export class Outbox {
   /** The delivery of the last message written. */
   #last: Promise<void> = Promise.resolve();
   #cleared = false;
-  notice = $state<string | null>(null);
-  #draftImagesMissing = false;
+  get notice() {
+    return this.images.length > 0 ? "Images are kept while Chord is open. Attach them again after reopening." : null;
+  }
+
+  get pending() {
+    return this.unsent.length > 0 || this.text !== "" || this.attachments.needsReattachment;
+  }
 
   constructor(machine: string, token: string) {
     this.machine = machine;
@@ -355,8 +360,6 @@ export class Outbox {
       again first where it runs no process. Resolves once it is sent or
       marked as not sent. */
   send(phone: Phone, id: string, text: string, images: IntegratedImage[], alike: number, prepare?: () => Promise<unknown>): Promise<void> {
-    this.#draftImagesMissing = false;
-    this.notice = null;
     const behind = this.#unsent.some((message) => message.state === "sending" || message.state === "waiting");
     let message: Unsent = { at: Date.now(), id, text, images, state: behind ? "waiting" : "sending", error: null, alike, doubtful: false, asked: false };
     this.#unsent.push(message);
@@ -600,7 +603,7 @@ export class Outbox {
   /** Tracks edits without encoding large attachments on each keystroke. */
   edited() {
     void this.text;
-    void this.images.length;
+    void this.attachments.needsReattachment;
     for (const message of this.#unsent) {
       void message.state; void message.error; void message.doubtful; void message.asked;
     }
@@ -613,18 +616,15 @@ export class Outbox {
       return { ...message, images: kept, missingImages: message.missingImages === true || kept.length !== message.images.length };
     };
     const kept: IntegratedImage[] = [];
-    if (this.images.length > 0) this.#draftImagesMissing = false;
-    if (kept.length !== this.images.length) this.notice = "Images are kept while Chord is open. Attach them again after reopening.";
     return { machine: this.machine, token: this.token, text: this.text, images: kept,
-      missingImages: this.#draftImagesMissing || kept.length !== this.images.length, unsent: this.#unsent.map(keep), doubts: this.#doubts.map(keep) };
+      missingImages: this.attachments.needsReattachment, unsent: this.#unsent.map(keep), doubts: this.#doubts.map(keep) };
   }
 
   /** Restores words and checks uncertain deliveries before any retry. */
   restore(phone: Phone, saved: ReturnType<Outbox["saved"]>) {
     this.text = [saved.text, this.text].filter((text) => text !== "").join("\n");
     const pending = [...this.#unsent];
-    this.#draftImagesMissing ||= saved.missingImages || saved.images.length > 0;
-    this.notice = this.#draftImagesMissing ? "Attach the images again. Their words were kept." : null;
+    if (saved.missingImages || saved.images.length > 0) this.attachments.failed = true;
     this.#doubts = [...saved.doubts.filter((saved) => !this.#doubts.some((live) => live.id === saved.id)), ...this.#doubts];
     const restored = saved.unsent.filter((saved) => !pending.some((live) => live.id === saved.id)).map((message) => {
       if ((message.missingImages || message.images.length > 0) && message.state !== "held") return { ...message, images: [], missingImages: true, state: "dropped" as const, error: "Attach the images again. Their words were kept.", doubtful: true };
@@ -771,5 +771,5 @@ export function followOutgoing(phone: Phone): () => void {
 /** Sessions whose words still need the person, even when absent from the list. */
 export function pendingOutboxes() {
   void revision;
-  return [...boxes.values()].filter((box) => box.unsent.length > 0 || box.text !== "");
+  return [...boxes.values()].filter((box) => box.pending);
 }

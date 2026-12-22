@@ -37,6 +37,15 @@ pub enum Sent {
     },
     /// The commit checked out in a folder, by the folder's absolute path.
     Head(std::path::PathBuf),
+    /// The commit Git is actually sending, after peeling any tag.
+    Commit {
+        dir: std::path::PathBuf,
+        id: git2::Oid,
+    },
+    /// A push with a known repository but no usable refspec.
+    Repository(std::path::PathBuf),
+    /// A pre-push line that requires checking every place.
+    Other,
 }
 
 /// Commands that write nothing, which may take a pipe's output in a
@@ -53,7 +62,8 @@ const WRITE_NOTHING: &[&str] = &["cat", "head", "tail"];
 /// hand-over may move it first. None, for every folder to be judged, when
 /// the command hands nothing over, runs any other command, or has a
 /// here-document read for what it substitutes, or any hand-over in it says
-/// no more than that: a push with no refspec, whose branches the
+/// no more than that. An absolute Git folder still identifies the repository.
+/// Otherwise this includes a push with no refspec, whose branches the
 /// configuration decides, or with `--all`, `--mirror`, `--tags`,
 /// `--delete`, an option not known here, a refspec that is not a plain
 /// branch or `-C` with a path that is not absolute; a pull request merged
@@ -138,6 +148,12 @@ fn git_sends(words: &[&str]) -> Option<Vec<Sent>> {
         Some(Some(dir)) => Some(dir),
         None => None,
     };
+    git_sources(rest.as_slice(), dir.as_ref())
+        .or_else(|| dir.map(|dir| vec![Sent::Repository(dir)]))
+}
+
+fn git_sources(words: &[&str], dir: Option<&std::path::PathBuf>) -> Option<Vec<Sent>> {
+    let mut rest = words.iter();
     let mut named = Vec::new();
     while let Some(&word) = rest.next() {
         if word == "--" {
@@ -206,11 +222,11 @@ fn git_sends(words: &[&str]) -> Option<Vec<Sent>> {
                 .split_once(':')
                 .map_or(refspec, |(source, _)| source);
             if source == "HEAD" {
-                return dir.clone().map(Sent::Head);
+                return dir.cloned().map(Sent::Head);
             }
             plain_branch(source).map(|name| Sent::Branch {
                 name,
-                dir: dir.clone(),
+                dir: dir.cloned(),
             })
         })
         .collect()

@@ -69,7 +69,19 @@ test("durable words keep text, bound images and exclude every request answer", a
   boxes.push(restored);
   restored.restore(fake.phone, saved);
   expect(restored.text).toBe(saved.text);
-  expect(restored.notice).toContain("Attach the images again");
+  expect(restored.attachments.needsChoice).toBe(true);
+  restored.attachments.continueWithout();
+  expect(restored.saved().missingImages).toBe(false);
+});
+
+test("an image-only draft remains reachable while choosing and clears its saved flag on cancel", () => {
+  const { box } = setup();
+  box.attachments.openPicker();
+  expect(box.pending).toBe(true);
+  expect(box.saved().missingImages).toBe(true);
+  document.querySelector('[data-testid="attach-input"]')!.dispatchEvent(new Event("cancel"));
+  expect(box.pending).toBe(false);
+  expect(box.saved().missingImages).toBe(false);
 });
 
 test("drafts restore from the sealed bridge after a debounce and a fresh realm", async () => {

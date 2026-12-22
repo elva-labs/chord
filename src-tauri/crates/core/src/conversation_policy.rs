@@ -1,7 +1,7 @@
 //! Permission choices for manifest conversations. Native mode ids stay with ACP.
 use serde::{Deserialize, Serialize};
 
-pub(crate) const ENABLED: bool = false;
+pub(crate) const ENABLED: bool = true;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

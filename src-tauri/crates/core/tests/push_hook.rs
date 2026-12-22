@@ -194,3 +194,93 @@ cat > .git/refs-seen"#,
         "{refused:?}"
     );
 }
+
+#[test]
+fn the_hook_checks_the_git_directory_even_from_an_outside_checkout() {
+    let home = Scratch::new("git-dir-home");
+    let repo = Scratch::new("git-dir-work");
+    let out = Scratch::new("git-dir-outside");
+    let remote = Scratch::new("git-dir-target");
+    let linked = Scratch::new("git-dir-linked");
+    git(&remote, &["init", "--bare"]);
+    for r in [&repo, &out] {
+        git(r, &["init", "-b", "main"]);
+        git(
+            r,
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "start",
+            ],
+        );
+    }
+    let team = team::shipped()
+        .into_iter()
+        .find(|t| t.name == team::QUICK_FIX)
+        .unwrap();
+    run::begin(&Registry::default(), &home, "lead", &team, &repo, false).unwrap();
+    fs::write(repo.join("work"), "work").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-m",
+            "work",
+        ],
+    );
+    git(
+        &repo,
+        &["worktree", "add", "-b", "linked", linked.to_str().unwrap()],
+    );
+    let check = |cwd: &Path, git_dir: Option<&Path>, work_tree: Option<&Path>, held: bool| {
+        let mut cmd = Command::new("git");
+        cmd.current_dir(&repo)
+            .env("CHORD_SESSION", "lead")
+            .arg("-C")
+            .arg(cwd);
+        if let Some(dir) = git_dir {
+            cmd.arg(format!("--git-dir={}", dir.display()));
+        }
+        if let Some(tree) = work_tree {
+            cmd.env("GIT_WORK_TREE", tree);
+        }
+        push_hook::install(
+            &mut cmd,
+            &HashMap::new(),
+            &home,
+            Path::new(env!("CARGO_BIN_EXE_chord-remote")),
+        )
+        .unwrap();
+        let result = cmd
+            .arg("push")
+            .arg(&*remote)
+            .arg("HEAD:refs/heads/sent")
+            .output()
+            .unwrap();
+        assert_eq!(result.status.success(), !held, "{cmd:?} {result:?}");
+        if held {
+            assert!(
+                String::from_utf8_lossy(&result.stderr).contains("Handing over is held"),
+                "{result:?}"
+            );
+        }
+    };
+    check(&repo, None, None, true);
+    check(&out, Some(&repo.join(".git")), None, true);
+    let relative = Path::new("..").join(repo.file_name().unwrap()).join(".git");
+    check(&out, Some(&relative), None, true);
+    check(&repo, None, Some(&out), true);
+    check(&linked, None, Some(&out), true);
+    check(&out, Some(&linked.join(".git")), None, true);
+    check(&out, None, None, false);
+}
