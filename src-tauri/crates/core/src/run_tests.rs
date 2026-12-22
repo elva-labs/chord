@@ -6428,11 +6428,11 @@ fn switching_to_an_older_branch_holds_and_offers_a_waiver() {
         holds(home.path()),
         "nothing proves the commit is not the run's"
     );
-    let clears = "The user can waive the gate";
+    let clears = "Approval by the gate's agent clears the gate";
     let refused = test_hand_over(home.path(), "lead", "the pull request").unwrap_err();
     assert!(refused.contains(clears), "{refused}");
     assert!(refused.contains(&dir.display().to_string()), "{refused}");
-    assert!(!refused.contains("approving them"));
+    assert!(refused.contains("the user can waive the gate"));
     let now = state(home.path(), "lead").unwrap().unwrap();
     let told = crate::mcp::gates_text(&now);
     assert!(told.contains(clears), "{told}");
@@ -6735,7 +6735,7 @@ fn work_pushed_straight_to_the_default_branch_is_held_after_a_later_fetch() {
     main_gains(&dir, &bare, "src/theirs.rs");
     at_remote(&dir, &bare, &["fetch", "-q", "origin"]);
     let why = format!(
-        "Commit {} was pushed there from a repository of the run. The user can waive the gate.",
+        "Commit {} was pushed there from a repository of the run. To clear the gate, have its agent approve the change.",
         &commit[..7]
     );
     held_in(home.path(), &tree_dir, &why);
@@ -6961,7 +6961,7 @@ fn a_file_that_gives_commits_other_parents_leaves_nothing_out() {
     for (file, why) in [
         (
             shared.join("info/grafts"),
-            "can make git count any commit as merged. To clear the gate, remove that file, or the user can waive it.",
+            "can make git count any commit as merged. To clear the gate, remove that file, or have its agent approve the change.",
         ),
         (
             shared.join("shallow"),
@@ -7946,7 +7946,7 @@ fn joining_an_unknown_repository_without_a_remote_cannot_hide_work() {
     builds_in(home.path(), &other);
     assert_eq!(now_in(home.path(), &other).base, None);
     assert!(held_there(home.path(), &other));
-    assert!(gates_say(home.path()).contains("The user can waive the gate"));
+    assert!(gates_say(home.path()).contains("the user can waive the gate"));
     given_in(home.path(), Some(&other)).unwrap();
     assert!(!held_there(home.path(), &other));
 
@@ -8134,7 +8134,7 @@ fn followed_to_a_server_of_its_own(dir: &Path) {
 
 #[test]
 fn a_branch_that_could_not_be_followed_as_a_member_joined_is_never_followed() {
-    let only = "The user can waive the gate";
+    let only = "The gate's agent can approve the change";
     for older in [false, true] {
         for what in ["path", "unfetched", "copy"] {
             let label = format!("apart-final-{what}-{older}");
@@ -8183,7 +8183,7 @@ fn a_branch_that_could_not_be_followed_as_a_member_joined_is_never_followed() {
 
 #[test]
 fn a_repository_put_where_a_member_joined_in_none_of_its_own_is_never_followed() {
-    let only = "The user can waive the gate";
+    let only = "The gate's agent can approve the change";
     for what in ["plain", "unrelated", "unopened"] {
         for read_between in [true, false] {
             let label = format!("apart-later-{what}-{read_between}");
@@ -9129,7 +9129,7 @@ fn an_older_run_never_learns_a_start_from_a_late_join() {
     Runs::open(home.path())
         .unwrap()
         .conn
-        .execute("UPDATE runs SET checkouts = NULL", [])
+        .execute("UPDATE runs SET checkouts = NULL, at = at + 60", [])
         .unwrap();
     test_begin(home.path(), "lead", &team(QUICK_FIX), &dir).unwrap();
     builds_in(home.path(), &other);
@@ -9140,8 +9140,8 @@ fn an_older_run_never_learns_a_start_from_a_late_join() {
         test_stop_held(home.path(), "lead").unwrap(),
     ] {
         assert!(why.contains(other.to_str().unwrap()), "{why}");
-        assert!(why.contains("The user can waive the gate"), "{why}");
-        assert!(!why.contains("Ask for the verdicts"), "{why}");
+        assert!(why.contains("the user can waive the gate"), "{why}");
+        assert!(why.contains("Approval by the gate's agent"), "{why}");
     }
     waived(home.path(), 1, "This is my branch.").unwrap();
     assert!(!held_there(home.path(), &other));
@@ -9235,4 +9235,46 @@ fn taking_up_a_team_again_keeps_unreviewed_work_in_scope() {
     joins_as(home.path(), "dev2", &w);
     assert!(held_there(home.path(), &w));
     assert!(test_command_held(home.path(), "lead", "git push origin w").is_some());
+}
+
+#[test]
+fn a_new_worktree_sends_the_lead_to_the_reviewer() {
+    let home = Scratch::new("run-home-rv1");
+    let dir = repo("rv1");
+    write(&dir, "src/main.rs", "x\n");
+    commit(&dir);
+    begun_with(home.path(), &dir, &[]);
+    let w = worktree(&dir, "fresh");
+    joins_as(home.path(), "dev", &w);
+    write(&w, "src/new.rs", "new\n");
+    commit(&w);
+    let held = test_stop_hold(home.path(), "lead").unwrap();
+    assert!(held
+        .told
+        .contains("Ask for the verdicts it names and wait for them"));
+    for why in [held.told, refusal(home.path()), gates_say(home.path())] {
+        assert!(!why.contains("predates the run"), "{why}");
+        assert!(!why.contains("unrelated work"), "{why}");
+    }
+    given_in(home.path(), Some(&w)).unwrap();
+    assert!(test_stop_held(home.path(), "lead").is_none());
+    assert!(test_hand_over(home.path(), "lead", "done").is_ok());
+}
+
+#[test]
+fn approval_clears_the_gate_even_without_a_record() {
+    let (home, _dir, other) = open_feature("owner-approval", |_| {});
+    Runs::open(home.path())
+        .unwrap()
+        .conn
+        .execute("UPDATE runs SET checkouts = NULL, at = at + 60", [])
+        .unwrap();
+    builds_in(home.path(), &other);
+    let held = test_stop_hold(home.path(), "lead").unwrap();
+    assert!(held
+        .told
+        .contains("Ask for the verdicts it names and wait for them"));
+    given_in(home.path(), Some(&other)).unwrap();
+    assert!(!held_there(home.path(), &other));
+    assert!(test_stop_held(home.path(), "lead").is_none());
 }

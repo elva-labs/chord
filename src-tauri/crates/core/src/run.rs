@@ -1117,23 +1117,14 @@ impl State {
     /// branch is held too, and what clears the gate; see
     /// [`State::landed_held`] and [`State::commits_held`].
     pub fn handing_over_held(&self) -> Option<String> {
-        self.hand_over_hold().map(|(held, _)| held)
-    }
-
-    /// The reason and whether it names work that may predate the run.
-    fn hand_over_hold(&self) -> Option<(String, bool)> {
         let gate = self.first_open(None)?;
         let mut held = vec![format!("Handing over is held: {}.", gate.reason)];
-        let mut uncertain = false;
         if gate.gate.when == When::Change {
             held.extend(self.landed_held());
-            if let Some(why) = self.commits_held() {
-                uncertain = true;
-                held.push(why);
-            }
+            held.extend(self.commits_held());
             held.extend(self.merged_folders());
         }
-        Some((held.join(" "), uncertain))
+        Some(held.join(" "))
     }
 
     /// Why what is new on the remote's default branch is not left out of
@@ -1170,18 +1161,14 @@ impl State {
             if !open || !place.changed_any() {
                 continue;
             }
-            let recorded = checkout_root(&place.folder)
-                .is_some_and(|root| self.run.checkouts.contains_key(&root));
-            if !recorded
-                || git::committed_before(
-                    &place.folder,
-                    place.base.as_deref(),
-                    place.tip.as_deref(),
-                    self.run.at,
-                )
-            {
+            if git::committed_before(
+                &place.folder,
+                place.base.as_deref(),
+                place.tip.as_deref(),
+                self.run.at,
+            ) {
                 messages.push(format!(
-                    "Chord cannot tell which work in {} predates the run. The user can waive the gate in the window.",
+                    "Chord cannot tell which work in {} predates the run. Approval by the gate's agent clears the gate. For unrelated work the user can waive the gate in the window.",
                     place.folder.display()
                 ));
             }
@@ -5356,10 +5343,8 @@ fn stop_hold(registry: &crate::adapter::Registry, home: &Path, state: &State) ->
     if state.waits_for_the_user() || paused(registry, home) {
         return None;
     }
-    let (held, uncertain) = state.hand_over_hold()?;
-    let next = if uncertain {
-        "Ask the user about work that may be unrelated to the run."
-    } else if state.keepable() {
+    let held = state.handing_over_held()?;
+    let next = if state.keepable() {
         "Ask for the verdicts it names and wait for them, keep an approval that is out of date where the change since needs no second look, or stop to ask the user."
     } else {
         "Ask for the verdicts it names and wait for them, or stop to ask the user."

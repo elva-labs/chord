@@ -504,19 +504,20 @@ fn held(name: &str, why: &str, clears: Option<&str>) -> String {
     )
 }
 
-/// What the lead can do to confirm the branch, where anything can.
+/// How to clear the gate, including how to confirm the branch where possible.
 pub(crate) fn cleared(first: Option<&str>) -> String {
     match first {
         Some(first) => {
-            format!("To clear the gate, {first}, or the user can waive it.")
+            format!("To clear the gate, {first}, or have its agent approve the change.")
         }
-        None => FOR_GOOD.into(),
+        None => "To clear the gate, have its agent approve the change.".into(),
     }
 }
 
 /// What clears a gate that holds for what nothing in the repository can
 /// change any more.
-pub(crate) const FOR_GOOD: &str = "The user can waive the gate.";
+pub(crate) const FOR_GOOD: &str =
+    "The gate's agent can approve the change. For unrelated work the user can waive the gate.";
 
 /// Why the branch as it is here is not taken for the remote's.
 enum Untaken {
