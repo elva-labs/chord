@@ -322,6 +322,42 @@ impl Scan<'_> {
         }
         false
     }
+    // A patch may contain a deletion, so the current index alone cannot
+    // rule out disclosure. Inspect paths without loading blob contents.
+    fn protected_history(&mut self, repo: &Repository) -> Result<bool, git2::Error> {
+        let mut walk = repo.revwalk()?;
+        walk.push_glob("refs/*")?;
+        if repo.head().is_ok() {
+            walk.push_head()?;
+        }
+        let mut remaining = 100_000usize;
+        for id in walk.take(2049).enumerate() {
+            let (i, id) = id;
+            if i >= 2048 {
+                return Ok(true);
+            }
+            let commit = repo.find_commit(id?)?;
+            let tree = commit.tree()?;
+            self.hash.update(tree.id().as_bytes());
+            let mut sensitive = false;
+            tree.walk(git2::TreeWalkMode::PreOrder, |_, entry| {
+                remaining = remaining.saturating_sub(1);
+                if remaining == 0
+                    || entry.name().is_err()
+                    || entry.name().is_ok_and(|n| protected_name(n.as_ref()))
+                {
+                    sensitive = true;
+                    git2::TreeWalkResult::Abort
+                } else {
+                    git2::TreeWalkResult::Ok
+                }
+            })?;
+            if sensitive {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
     pub(super) fn git(&mut self, s: &State, args: &[String], d: usize) {
         let mut child = s.clone();
         if s.env.iter().any(|(k, v)| {
@@ -977,8 +1013,25 @@ impl Scan<'_> {
         if lfs {
             self.path(&child, Read, repo.commondir().join("lfs/objects"));
         }
+        let patch = matches!(op, "show" | "diff")
+            || op == "log" && rest.iter().any(|v| matches!(v.as_str(), "-p" | "--patch"));
+        if patch
+            && (op != "diff"
+                || rest
+                    .iter()
+                    .any(|v| !v.starts_with('-') || matches!(v.as_str(), "--cached" | "--staged")))
+            && self.protected_history(&repo).unwrap_or(true)
+        {
+            self.effect(Secret);
+        }
         if let Ok(index) = repo.index() {
             for entry in index.iter() {
+                if patch
+                    && std::str::from_utf8(&entry.path)
+                        .map_or(true, |name| Path::new(name).iter().any(protected_name))
+                {
+                    self.effect(Secret);
+                }
                 self.hash.update(entry.id.as_bytes());
                 self.hash.update(entry.path)
             }

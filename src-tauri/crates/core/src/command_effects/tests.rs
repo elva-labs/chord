@@ -3539,3 +3539,31 @@ fn secrets_in_paths_and_expansions() {
     fs::write(h.cwd.join("docs/år.md"), "").unwrap();
     cases(&h, Mode::Plan, Allow, &["cat docs/år.md"]);
 }
+
+#[test]
+fn patch_output_includes_protected_index_and_history() {
+    let (_d, h) = fixture();
+    let repo = git2::Repository::init(&h.cwd).unwrap();
+    fs::write(h.cwd.join("prod.env"), "fixture").unwrap();
+    let mut index = repo.index().unwrap();
+    index.add_path(Path::new("prod.env")).unwrap();
+    index.write().unwrap();
+    let sig = git2::Signature::now("Fixture", "test@example.org").unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    repo.commit(Some("HEAD"), &sig, &sig, "fixture", &tree, &[])
+        .unwrap();
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Ask,
+        &["git show", "git diff", "git log -p"],
+    );
+    index.remove_path(Path::new("prod.env")).unwrap();
+    index.write().unwrap();
+    cases(
+        &h,
+        Mode::Plan,
+        Ask,
+        &["git show", "git diff --cached", "git log -p"],
+    );
+}
