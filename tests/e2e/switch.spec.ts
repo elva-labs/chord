@@ -40,7 +40,18 @@ async function names(page: Page): Promise<string[]> {
 }
 
 function row(page: Page, name: string) {
-  return page.locator(ROW).filter({ hasText: name });
+  return page.locator(ROW).filter({ has: page.locator(".label").filter({ hasText: name }) });
+}
+
+/** The agent can start a turn once it has received the message. */
+async function send(page: Page, handle: string, words: string) {
+  await composer(page).fill(words);
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(([handle, words]) => {
+    type Call = { method: string; id: string; text?: string };
+    const { calls } = (window as unknown as { __integrated: { calls: Call[] } }).__integrated;
+    return calls.some((call) => call.method === "send" && call.id === handle && call.text === words);
+  }, [handle, words]);
 }
 
 /** A new conversation in the project, named by its first message and
@@ -49,9 +60,8 @@ async function conversation(page: Page, handle: string, words: string) {
   await page.locator(`[data-row="project:${PROJECT}"]`).getByTestId("project-new-session").click();
   await startNew(page);
   await expect(composer(page)).toBeVisible();
-  await composer(page).fill(words);
-  await page.keyboard.press("Enter");
-  await agent(page, `f.startTurn("${handle}"); f.turn("${handle}", "Done."); `);
+  await send(page, handle, words);
+  await agent(page, `f.turn("${handle}", "Done.");`);
   await expect(row(page, words)).toHaveCount(1);
 }
 
@@ -73,12 +83,10 @@ test("moves a session at rest at once, one at work or asking once shown at rest,
   await conversation(page, "int-3", "Asking");
   // One goes back to work, another asks a question.
   await row(page, "Working").click();
-  await composer(page).fill("Once more");
-  await page.keyboard.press("Enter");
+  await send(page, "int-2", "Once more");
   await agent(page, `f.startTurn("int-2");`);
   await row(page, "Asking").click();
-  await composer(page).fill("Which one?");
-  await page.keyboard.press("Enter");
+  await send(page, "int-3", "Which one?");
   await agent(
     page,
     `f.startTurn("int-3"); f.question("int-3", [{ header: "Stage", question: "Which stage?", options: [{ label: "dev", description: null }, { label: "prod", description: null }], multiple: false }]);`,
