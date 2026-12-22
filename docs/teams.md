@@ -1067,10 +1067,12 @@ turn interrupt. The reviewer can decide before the interrupt arrives.
 For conversations started in a run, Chord sets
 Git's hooks directory in the process environment. The pre-push hook
 checks the run again just before Git sends the changes, including when
-a script runs Git. It checks the object id Git supplies, following a
-tag to its commit. A push by commit id gets the same checks as a push
-by branch. Chord checks every folder for a deletion or an unknown
-source. It explains a refusal. A waiver, a new verdict or leaving
+a script runs Git. Chord identifies the repository by the Git directory
+Git gives the hook, even when the working tree is elsewhere. It uses
+the hook's current directory when Git gives none. It checks the object
+id Git supplies, following a tag to its commit. A push by commit id
+gets the same checks as a push by branch. Chord checks every folder
+for a deletion or an unknown source. It explains a refusal. A waiver, a new verdict or leaving
 the run takes effect on the next push.
 
 Once the push is free, the repository's pre-push hook receives the same

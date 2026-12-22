@@ -5634,7 +5634,16 @@ pub fn check_push(
     let held = match push_state(home, token) {
         Ok(None) => return Ok(()),
         Ok(Some(state)) => {
-            let dir = std::env::current_dir().map_err(|e| e.to_string())?;
+            let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+            // Git can run the hook in a different working tree. Open its
+            // Git directory directly, including a linked worktree's gitfile.
+            let dir = match std::env::var_os("GIT_DIR") {
+                Some(path) => git2::Repository::open(cwd.join(path))
+                    .map_err(|e| e.to_string())?
+                    .path()
+                    .to_path_buf(),
+                None => cwd,
+            };
             if state.outside_run(&dir) {
                 return Ok(());
             }
