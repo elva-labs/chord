@@ -476,6 +476,20 @@ test.describe("an integrated session", () => {
     expect((await calls(page)).filter((call) => call.method === "history")).toEqual([]);
   });
 
+  test("names the repository the core will trust on the conversation card", async ({ page }) => {
+    await installFakeCore(page, { open: [PROJECT], agents: ["codex"], integrable: ["codex"], settings: { integrated: ["codex"] } });
+    await page.goto("/");
+    await agent(page, `f.untrusted.add("${PROJECT}"); f.trustTargets.set("${PROJECT}", "/repo");`);
+    await page.getByTestId("start-agent").click();
+    await startNew(page);
+    const gate = page.getByTestId("trust-gate");
+    await expect(gate.locator("code")).toHaveText("/repo");
+    await expect(gate).toContainText("Trust in a repository root also applies to its folders and linked worktrees without their own record.");
+    await page.getByTestId("trust-folder").click();
+    await expect(page.getByTestId("thread")).toBeVisible();
+    expect((await calls(page))[0]).toMatchObject({ method: "trust", options: { project: PROJECT, expected: "/repo" } });
+  });
+
   test("asks before a folder that is not trusted, and starts once trusted", async ({ page }) => {
     await openIntegrated(page, { untrusted: true });
     const gate = page.getByTestId("trust-gate");

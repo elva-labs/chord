@@ -2423,6 +2423,20 @@ describe("an integrated session behind its row", () => {
     expect(fake.calls).toEqual([]);
   });
 
+  it("confirms the folder shown by the core and retries in the original working folder", async () => {
+    fake.untrusted.add(PROJECT);
+    const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    core.integratedTrustStatus = async () => ({ trusted: false, resolved: PROJECT, target: "/repo", foreign: null });
+    const session = create(PROJECT, null, "codex", null, null, null, null, undefined, "integrated");
+    await launch(session.key);
+    expect(linkFor(session.key).trustTarget).toBe("/repo");
+    await trust(session.key);
+    expect(fake.calls).toMatchObject([
+      { method: "trust", options: { project: PROJECT, expected: "/repo" } },
+      { method: "start", options: { project: PROJECT } },
+    ]);
+  });
+
   it("asks before a folder that is not trusted, and starts once trusted", async () => {
     fake.untrusted.add(PROJECT);
     const session = create(PROJECT, null, "claude-code", null, null, null, null, undefined, "integrated");

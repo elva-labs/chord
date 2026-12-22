@@ -4416,9 +4416,9 @@ export interface Core {
       not trust. */
   integratedStart(options: IntegratedStartOptions): Promise<IntegratedStarted>;
   /** Reads trust and resolves the folder on the project machine. */
-  integratedTrustStatus(options: IntegratedTrustOptions): Promise<{ trusted: boolean; resolved: string; foreign: string[] | null }>;
-  /** Records that the user trusts the folder a session would run in. */
-  integratedTrust(options: IntegratedTrustOptions): Promise<void>;
+  integratedTrustStatus(options: IntegratedTrustOptions): Promise<{ trusted: boolean; resolved: string; target?: string; foreign: string[] | null }>;
+  /** Confirms the target shown on the card. Older hosts only know the working folder. */
+  integratedTrust(options: IntegratedTrustOptions & { expected?: string }): Promise<void>;
   /** Runs the agent's own sign-in for an account on this machine, which
       opens the browser, and resolves once it has ended and the agent has
       said whether the account is signed in. */

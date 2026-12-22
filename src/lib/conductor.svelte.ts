@@ -5984,10 +5984,13 @@ function settles<T>(
             account: loginCount(row.project, row.agent) > 1 ? loginLabel(row) : null,
           };
           let trusted = false;
+          let expected: string | undefined;
           const answer = await askUser(request, target.project, "", false, null, null, null, true, trust, async () => {
             try {
               const status = await core().integratedTrustStatus(target);
-              trust.resolved = status.resolved;
+              expected = status.target;
+              trust.folder = expected ?? folder;
+              trust.resolved = expected ?? status.resolved;
               trust.foreign = status.foreign;
               trusted = status.trusted;
               return !trusted;
@@ -5999,8 +6002,8 @@ function settles<T>(
           waitingForTrust.delete(id);
           check();
           if (trusted) return;
-          if (answer !== "once") throw new Error(`The user chose Don't trust for ${folder}.`);
-          await core().integratedTrust(target);
+          if (answer !== "once") throw new Error(`The user chose Don't trust for ${trust.folder}.`);
+          await core().integratedTrust({ ...target, expected });
           check();
         } finally {
           waitingForTrust.delete(id);

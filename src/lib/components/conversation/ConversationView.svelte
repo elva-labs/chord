@@ -1,7 +1,7 @@
 <script lang="ts">
   import { setContext } from "svelte";
   import { appSession } from "$lib/mcpApp";
-  import { capsOf, harnessProfile } from "$lib/harness.svelte";
+  import { capsOf, harnessDescriptor, harnessProfile } from "$lib/harness.svelte";
   import { dirFor } from "$lib/accounts.svelte";
   import { core } from "$lib/core";
   import { elsewhere } from "$lib/computers.svelte";
@@ -618,10 +618,12 @@
           </p>
         {:else}
           <p>
-            {agent} has not been told that the files in <code>{folder}</code> can be trusted. A trusted
+            {agent} has not been told that the files in <code>{link.trustTarget ?? folder}</code> can be trusted. A trusted
             folder's settings can run hooks and MCP servers on this machine, so trust it only if you know
             where its files came from.
           </p>
+          {@const scope = harnessDescriptor(session.agent)?.trustScope}
+          {#if scope}<p>{scope}</p>{/if}
         {/if}
         <div class="buttons">
           <button class="primary" tabindex="0" disabled={link.busy} onclick={() => trust(session.key)} data-testid="trust-folder"

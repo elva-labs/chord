@@ -1383,6 +1383,8 @@ describe("a start that is refused", () => {
     accounts.list = { Work: { codex: "~/.codex-work" }, Other: { codex: "~/.other" } };
     accounts.everywhere = "Work";
     fake.untrusted.add(A);
+    const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    core.integratedTrustStatus = async () => ({ trusted: false, resolved: A, target: "/repo", foreign: null });
     const spawn = vi.fn(async () => {
       if (fake.untrusted.has(A)) throw new Error("untrusted: folder");
       return { sessionId: "codex-terminal", ptyId: "pty-codex" };
@@ -1395,9 +1397,13 @@ describe("a start that is refused", () => {
     const row = forProject(A)[0];
     const starting = terminalLaunch(row.key, 80, 24, () => {});
     await answering;
-    await vi.waitFor(() => expect(conductor.asking?.trust).toMatchObject({ agent: "codex", account: "Work" }));
+    await vi.waitFor(() => expect(conductor.asking?.trust).toMatchObject({ agent: "codex", account: "Work", folder: "/repo" }));
     once();
+
     expect(await starting).toBe(true);
+    expect(fake.calls.find((call) => call.method === "trust")).toMatchObject({
+      options: { project: A, expected: "/repo", configDir: "~/.codex-work" },
+    });
     expect(spawn).toHaveBeenCalledTimes(2);
     expect(spawn.mock.calls[0]).toMatchObject([{ delegated: true, configDir: "~/.codex-work" }, expect.any(Function)]);
     expect(spawn.mock.calls[1]).toMatchObject([spawn.mock.calls[0].at(0), expect.any(Function)]);

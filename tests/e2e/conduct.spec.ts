@@ -126,8 +126,9 @@ test("names the project and account on a delegated worktree trust card", async (
   await startNew(page);
   await hooksSay(page);
   await page.evaluate((folder) => {
-    const fake = (window as unknown as { __integrated: { untrusted: Set<string> } }).__integrated;
+    const fake = (window as unknown as { __integrated: { untrusted: Set<string>; trustTargets: Map<string, string> } }).__integrated;
     fake.untrusted.add(folder);
+    fake.trustTargets.set(folder, "/repo");
   }, `${OTHER}/.claude/worktrees/fix-it`);
   await push(page, {
     id: "tree", tool: "start", session: "session-1",
@@ -137,7 +138,7 @@ test("names the project and account on a delegated worktree trust card", async (
   await expect(page.getByTestId("conduct-trust")).toBeVisible();
   await expect(page.locator("#conduct-ask-what")).toHaveText(`New session wants to start a session in ${OTHER}`, { useInnerText: true });
   await expect(page.locator("#conduct-ask-fact")).toHaveText(
-    `Trust ${OTHER}/.claude/worktrees/fix-it in Codex under Work? Trust in a repository root also applies to its folders and linked worktrees without their own record.`,
+    "Trust /repo in Codex under Work? Trust in a repository root also applies to its folders and linked worktrees without their own record.",
     { useInnerText: true },
   );
 });

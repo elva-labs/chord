@@ -1855,7 +1855,7 @@ export async function installFakeCore(
         integratedTrustStatus: async ({ cwd, project }: Parameters<FakeIntegrated["trust"]>[0]) => {
           const resolved = cwd ?? project;
           const foreign = integrated().everyStart.has(resolved) ? ["foreign"] : null;
-          return { resolved, foreign, trusted: !foreign && !integrated().untrusted.has(resolved) };
+          return { resolved, target: integrated().trustTargets.get(resolved) ?? resolved, foreign, trusted: !foreign && !integrated().untrusted.has(resolved) };
         },
         integratedTrust: async (options: Parameters<FakeIntegrated["trust"]>[0]) =>
           integrated().trust(options),
