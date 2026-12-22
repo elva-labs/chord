@@ -26,6 +26,8 @@ pub mod conversation;
 pub mod edge;
 pub mod gate;
 mod history_cache;
+#[cfg(any(target_os = "ios", test))]
+pub mod ios_storage;
 mod outgoing;
 pub mod pairing;
 pub mod platform;
@@ -931,12 +933,22 @@ fn pairing_while_open(gate: Arc<Gate>, told: pairing::Told) -> pairing::Told {
     })
 }
 
+#[cfg(target_os = "ios")]
+fn data_folder(_app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+    ios_storage::no_backup_folder().ok()
+}
+
+#[cfg(not(target_os = "ios"))]
+fn data_folder(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+    app.path().app_data_dir().ok()
+}
+
 /// How the phone reaches the account service this build talks to, keeping
 /// what it keeps in the app's folder: none when the build talks to none,
 /// or the stores did not open.
 fn account(app: &tauri::AppHandle, platform: &dyn Platform) -> Option<pairing::Account> {
     account::open(
-        &app.path().app_data_dir().ok()?,
+        &data_folder(app)?,
         platform.keychain().ok()?,
         Arc::new(chord_link::account_signin::http::Ureq::new()),
     )
@@ -963,10 +975,7 @@ async fn probe_key(
     phone: State<'_, Phone>,
 ) -> Result<probe::KeyProbe, Failure> {
     guarded(&phone, "probe_key", || {
-        let folder = app
-            .path()
-            .app_data_dir()
-            .map_err(|_| Failure::new("No app folder."))?;
+        let folder = data_folder(&app).ok_or_else(|| Failure::new("No app folder."))?;
         probe::key(phone.platform.as_ref(), &folder.join("probe"))
             .map_err(|error| Failure::new(format!("{error:?}")))
     })

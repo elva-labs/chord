@@ -231,7 +231,12 @@ mod system {
             // machine.
             #[cfg(target_os = "windows")]
             let modifiers = Some(std::collections::HashMap::from([("persistence", "local")]));
-            #[cfg(not(target_os = "windows"))]
+            #[cfg(target_os = "ios")]
+            let modifiers = Some(std::collections::HashMap::from([(
+                "access-policy",
+                "when-unlocked-this-device-only",
+            )]));
+            #[cfg(not(any(target_os = "windows", target_os = "ios")))]
             let modifiers: Option<std::collections::HashMap<&str, &str>> = None;
             self.store
                 .build(&self.service, name, modifiers.as_ref())
@@ -259,7 +264,10 @@ mod system {
 
     #[cfg(target_os = "ios")]
     fn platform_store() -> Result<Arc<CredentialStore>, KeychainError> {
-        let store = apple_native_keyring_store::protected::Store::new().map_err(unavailable)?;
+        let store = apple_native_keyring_store::protected::Store::new_with_configuration(
+            &std::collections::HashMap::from([("cloud-sync", "false")]),
+        )
+        .map_err(unavailable)?;
         Ok(store)
     }
 
@@ -281,7 +289,7 @@ mod system {
     }
 
     /// The Security framework's code for an error.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     fn status(why: &(dyn std::error::Error + Send + Sync + 'static)) -> Option<i32> {
         why.downcast_ref::<security_framework::base::Error>()
             .map(|why| why.code())
@@ -293,7 +301,7 @@ mod system {
         match error {
             // `errSecInteractionNotAllowed`: the keychain is locked and the
             // system could not ask the user.
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
             Error::PlatformFailure(why) if status(&*why) == Some(-25308) => {
                 KeychainError::Locked(why.to_string())
             }
@@ -325,7 +333,71 @@ mod system {
         }
     }
 
+    #[cfg(target_os = "ios")]
+    impl SystemKeychain {
+        fn service_query(&self) -> security_framework::item::ItemSearchOptions {
+            use security_framework::item::{CloudSync, ItemClass, ItemSearchOptions};
+
+            let mut query = ItemSearchOptions::new();
+            query
+                .class(ItemClass::generic_password())
+                .service(&self.service)
+                .cloud_sync(CloudSync::MatchSyncAny);
+            query
+        }
+
+        fn clear_ios(&self, retain: &[&str]) -> Result<(), KeychainError> {
+            use security_framework::item::Limit;
+
+            fn checked<T: Default>(
+                result: security_framework::base::Result<T>,
+            ) -> Result<T, KeychainError> {
+                match result {
+                    Ok(value) => Ok(value),
+                    Err(error) if error.code() == objc2_security::errSecItemNotFound => {
+                        Ok(T::default())
+                    }
+                    Err(error) => Err(explain(Error::PlatformFailure(Box::new(error)))),
+                }
+            }
+
+            // First launch deletes the whole service in a single SecItemDelete,
+            // without reading any item or relying on the account index.
+            if retain.is_empty() {
+                return checked(self.service_query().delete());
+            }
+
+            // Account recovery keeps its markers until the wipe completes.
+            // Ask only for attributes, including items requiring authentication.
+            let items = checked(
+                self.service_query()
+                    .load_attributes(true)
+                    .limit(Limit::All)
+                    .search(),
+            )?;
+            // SAFETY: Security provides this immutable string for the process lifetime.
+            let account: &objc2_core_foundation::CFString =
+                unsafe { objc2_security::kSecAttrAccount };
+            let account = account.to_string();
+            for item in items {
+                let name = item
+                    .simplify_dict()
+                    .and_then(|mut attrs| attrs.remove(&account))
+                    .ok_or_else(|| KeychainError::Failed("a service item has no account".into()))?;
+                if !retain.contains(&name.as_str()) {
+                    checked(self.service_query().account(&name).delete())?;
+                }
+            }
+            Ok(())
+        }
+    }
+
     impl Keychain for SystemKeychain {
+        #[cfg(target_os = "ios")]
+        fn clear_service(&self, retain: &[&str]) -> Option<Result<(), KeychainError>> {
+            Some(self.clear_ios(retain))
+        }
+
         #[cfg(target_os = "android")]
         fn clear_service(&self, retain: &[&str]) -> Option<Result<(), KeychainError>> {
             Some((|| {
@@ -381,6 +453,70 @@ mod system {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[cfg(target_os = "ios")]
+        #[test]
+        fn ios_storage_device_only_and_service_wipe() {
+            use objc2_security::{
+                kSecAttrAccessible, kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            };
+            use security_framework::item::CloudSync;
+
+            struct Scratch(SystemKeychain);
+            impl Drop for Scratch {
+                fn drop(&mut self) {
+                    let _ = self.0.service_query().delete();
+                }
+            }
+            let scratch = || {
+                Scratch(
+                    SystemKeychain::for_service(format!("chord.test.{}", uuid::Uuid::new_v4()))
+                        .unwrap(),
+                )
+            };
+            let first = scratch();
+            let other = scratch();
+            let chain = &first.0;
+            other.0.set("one", b"other").unwrap();
+            for value in [b"new", b"two"] {
+                chain.set("one", value).unwrap();
+                let items = chain
+                    .service_query()
+                    .account("one")
+                    .cloud_sync(CloudSync::MatchSyncNo)
+                    .load_attributes(true)
+                    .search()
+                    .unwrap();
+                let attrs = items[0].simplify_dict().unwrap();
+                // SAFETY: Both are immutable Security framework string constants.
+                let (key, class) = unsafe {
+                    (
+                        kSecAttrAccessible,
+                        kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+                    )
+                };
+                assert_eq!(attrs.get(&key.to_string()), Some(&class.to_string()));
+                assert_eq!(chain.get("one").unwrap().unwrap().as_slice(), value);
+            }
+            chain.set("marker", b"keep").unwrap();
+            chain.clear_service(&["marker"]).unwrap().unwrap();
+            assert!(chain.get("one").unwrap().is_none());
+            assert!(chain.get("marker").unwrap().is_some());
+            chain.set("unindexed", b"leftover").unwrap();
+            chain.clear_service(&[]).unwrap().unwrap();
+            assert_eq!(
+                chain
+                    .service_query()
+                    .load_attributes(true)
+                    .search()
+                    .unwrap_err()
+                    .code(),
+                objc2_security::errSecItemNotFound
+            );
+            chain.clear_service(&[]).unwrap().unwrap();
+            assert_eq!(other.0.get("one").unwrap().unwrap().as_slice(), b"other");
+            other.0.clear_service(&[]).unwrap().unwrap();
+        }
 
         type Kind = fn(String) -> KeychainError;
 
