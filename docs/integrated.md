@@ -879,8 +879,7 @@ as a plan event first.
 
 ### Chord permission modes
 
-Chord permission modes for added ACP harnesses are disabled by default.
-When enabled, a terminal says “Handled by the agent”. A conversation on
+For added ACP harnesses, a terminal says “Handled by the agent”. A conversation on
 a host without the full catalogue uses the harness's native modes.
 A host offering the catalogue
 keeps the agent asking first, or in its read-only mode where appropriate.
@@ -892,7 +891,7 @@ agent takes silently can bypass these checks in every mode.
 | Plan | Allows verified project reads. Refuses changes and actions it cannot verify as read-only. |
 | Ask first | Sends every ordinary request to the user. This is the default. |
 | Accept edits | Allows project reads and file changes. Asks for commands. |
-| Auto | Also allows commands the rules identify as low risk. Asks about publishing and uncertain effects. |
+| Auto | Also allows commands the rules identify as low risk. Asks about publishing and anything the rules cannot settle. No model reviews the request. |
 | Allow in project | Allows project work including network access and publishing. Asks about outside paths, secrets and uncertain effects. |
 
 Chord remembers an explicit choice per harness except Plan, which lasts
