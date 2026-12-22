@@ -342,6 +342,31 @@ how Chord answers requests. The agent stays in the manifest's
 Chord checks the native mode before sending work, including on resume.
 An older host without these controls uses the agent's native modes.
 
+#### What OpenCode sends to Chord
+
+The name of a mode does not set the agent's permissions. With OpenCode
+1.19.6, setting only `edit` and `bash` to `ask` lets the agent read project
+files without asking Chord, even in Ask first. Reading outside the
+project can first trigger a separate directory request. OpenCode can also
+delegate a task without asking. A native mode that denies edits and shell
+commands can still read files and delegate tasks. The `general` subagent
+can run shell commands and write files without asking Chord, even when
+the parent asks before each command. A delegated agent can also wait for
+directory access without sending the request to Chord, leaving the
+conversation waiting without an approval card.
+
+OpenCode can write an approved change itself. Chord declines requests
+to write files on the agent's behalf. That reply does not revoke the
+permission already given for the edit.
+
+Set `read`, `external_directory`, `edit` and `bash` to `ask` in the
+OpenCode agent that the manifest marks as `asks_first`. Check the
+permissions of the read-only agent too. Deny delegation through `task`
+unless the agents it can start have suitable restrictions. Check other
+tools, plugins, remembered grants and project overrides. Chord can only
+answer requests the agent sends. Use filesystem and network restrictions
+where the agent must stay within a boundary.
+
 #### An agent that offers no modes
 
 Some agents offer no modes over ACP at all. For such an agent, set
