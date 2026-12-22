@@ -55,6 +55,11 @@ struct Device {
     name: String,
 }
 
+#[derive(Deserialize)]
+struct Unlocked {
+    waited: bool,
+}
+
 impl Iphone {
     /// The iPhone's platform, or none when the app's Swift plugin did not
     /// register.
@@ -71,15 +76,28 @@ impl Iphone {
         self.keychain.get().ok_or(PlatformError::Unavailable)
     }
 
+    /// Waits until the app is on the screen of an unlocked phone, and says
+    /// whether it was not at first.
+    fn unlocked(&self) -> Result<bool, PlatformError> {
+        self.system
+            .run_mobile_plugin::<Unlocked>("unlocked", ())
+            .map(|unlocked| unlocked.waited)
+            .map_err(|error| PlatformError::Refused(error.to_string()))
+    }
+
     fn state(&self) -> Option<ToldByIphone> {
         self.system.run_mobile_plugin("state", ()).ok()
     }
 }
 
 impl Platform for Iphone {
+    /// iOS can start the app while the phone is locked, when the keychain
+    /// cannot be read. This then waits for the phone to be unlocked, and
+    /// the app says meanwhile that it is starting.
     fn open(&self) -> Result<(), PlatformError> {
         if self.keychain.get().is_none() {
-            let _ = self.keychain.set(ios_storage::keychain()?);
+            let opened = ios_storage::open_unlocked(|| self.unlocked(), ios_storage::keychain)?;
+            let _ = self.keychain.set(opened);
         }
         Ok(())
     }

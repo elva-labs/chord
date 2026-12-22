@@ -48,6 +48,25 @@ fn prepare(folder: &Path, chain: &dyn Keychain) -> Result<(), PlatformError> {
     Ok(())
 }
 
+/// Opens the stores once the phone is unlocked. `unlocked` answers when it
+/// is, with whether that took waiting. The phone can lock between that
+/// answer and the opening, so one failure is tried again, and only a
+/// failure on a phone that was unlocked all along is final.
+pub fn open_unlocked<T>(
+    mut unlocked: impl FnMut() -> Result<bool, PlatformError>,
+    mut open: impl FnMut() -> Result<T, PlatformError>,
+) -> Result<T, PlatformError> {
+    let mut failed = false;
+    loop {
+        let waited = unlocked()?;
+        match open() {
+            Err(error) if failed && !waited => return Err(error),
+            Err(_) => failed = true,
+            opened => return opened,
+        }
+    }
+}
+
 #[cfg(target_os = "ios")]
 pub fn keychain() -> Result<std::sync::Arc<dyn Keychain>, PlatformError> {
     use chord_link::account_store::keychain::SystemKeychain;
@@ -198,6 +217,43 @@ mod tests {
         chain.refuse(None);
         prepare(&home, &chain).unwrap();
         assert!(chain.items().is_empty());
+    }
+
+    /// Opens with these answers to whether it waited for the phone to
+    /// unlock and to each opening, and counts the openings.
+    fn opened(
+        waits: &[Result<bool, PlatformError>],
+        openings: &[Result<u8, PlatformError>],
+    ) -> (Result<u8, PlatformError>, usize) {
+        let (mut waits, mut left) = (waits.iter().cloned(), openings.iter().cloned());
+        let end = open_unlocked(|| waits.next().unwrap(), || left.next().unwrap());
+        (end, openings.len() - left.len())
+    }
+
+    #[test]
+    fn a_phone_that_locks_while_the_stores_open_is_waited_for_again() {
+        let locked = || Err(PlatformError::Refused("locked".into()));
+        assert_eq!(opened(&[Ok(true)], &[Ok(1)]), (Ok(1), 1));
+        assert_eq!(
+            opened(
+                &[Ok(false), Ok(true), Ok(true)],
+                &[locked(), locked(), Ok(1)]
+            ),
+            (Ok(1), 3)
+        );
+    }
+
+    #[test]
+    fn stores_that_fail_on_an_unlocked_phone_stay_closed() {
+        let broken = || Err(PlatformError::Refused("broken".into()));
+        assert_eq!(
+            opened(&[Ok(true), Ok(false)], &[broken(), broken()]),
+            (broken(), 2)
+        );
+        assert_eq!(
+            opened(&[Err(PlatformError::Unavailable)], &[]),
+            (Err(PlatformError::Unavailable), 0)
+        );
     }
 
     #[test]

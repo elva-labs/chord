@@ -45,8 +45,9 @@ private class CoverController: UIViewController {
 ///
 /// The page is covered from the moment its scene stops being active, which is before the system takes the app
 /// switcher's picture. The prompt and the app switcher itself make the scene inactive without the app leaving the
-/// screen, and that locks nothing. As the scene becomes active the plugin reports what changed and then the cover's number. The Rust passes it
-/// on behind those changes, and the cover is lifted once the page has drawn what they left it at.
+/// screen, and that locks nothing. As the scene becomes active the plugin reports what changed and then the cover's
+/// number. The Rust passes it on behind those changes, and the cover is lifted once the page has drawn what they left it
+/// at.
 ///
 /// Everything here is read and written on the main thread.
 class SystemPlugin: Plugin {
@@ -59,6 +60,9 @@ class SystemPlugin: Plugin {
   private var lockedSince = false
   /// The last certain answer reported.
   private var secured: Bool?
+
+  /// Asked to answer once the phone is unlocked with the app on its screen.
+  private var waiting: [Invoke] = []
 
   private let monitor = NWPathMonitor()
   private var online = false
@@ -125,9 +129,16 @@ class SystemPlugin: Plugin {
     send(["kind": "lock", "locked": true])
   }
 
+  private var usable: Bool {
+    UIApplication.shared.isProtectedDataAvailable
+      && UIApplication.shared.connectedScenes.contains { $0.activationState == .foregroundActive }
+  }
+
   @objc private func reportUnlocked() {
-    let active = UIApplication.shared.connectedScenes.contains { $0.activationState == .foregroundActive }
-    guard lockedSince, active, UIApplication.shared.isProtectedDataAvailable else { return }
+    guard usable else { return }
+    for invoke in waiting { invoke.resolve(["waited": true]) }
+    waiting = []
+    guard lockedSince else { return }
     lockedSince = false
     send(["kind": "lock", "locked": false])
   }
@@ -183,6 +194,13 @@ class SystemPlugin: Plugin {
           online: online,
           metered: metered,
           identity: identity))
+    }
+  }
+
+  /// Answers once the phone is unlocked with the app on its screen, and says whether it was not when asked.
+  @objc func unlocked(_ invoke: Invoke) {
+    DispatchQueue.main.async { [self] in
+      if usable { invoke.resolve(["waited": false]) } else { waiting.append(invoke) }
     }
   }
 
