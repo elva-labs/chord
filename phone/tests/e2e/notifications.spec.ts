@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { installFakePhone, heard, setSessions, type FakePhone } from "./fake";
+import { installFakePhone, heard, setSessions, tellEvent, type FakePhone } from "./fake";
 import { mockupList, STUDIO } from "../lists";
 import { ASKS_TO_RUN, relaySnapshot, relayHistory } from "../conversations";
 
@@ -225,4 +225,37 @@ test("a notice waits for connection and only protects the original turn", async 
   await setSessions(page, sessions);
   await expect.poll(reads).toHaveLength(1);
   await expect(page.locator("body")).toHaveAttribute("data-flashes", "1");
+});
+
+test("the visible permission and the turn after it are reported only in front", async ({ page }) => {
+  const sessions = mockupList();
+  sessions.machines[0].notifications = true;
+  await installFakePhone(page, {
+    sessions,
+    resolutions: [target],
+    conversations: { relay: {
+      snapshot: { ...relaySnapshot(), state: "asking", requests: [ASKS_TO_RUN] },
+      history: relayHistory(),
+    } },
+  });
+  const visibility = (value: string) => page.evaluate(value => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, value);
+  const last = async () => (await heard(page)).calls.filter(c => c.method === "conversation_shown").at(-1)?.params;
+  await page.goto("/");
+  await expect(page.getByTestId("conversation-ask")).toBeInViewport();
+  await expect.poll(last).toEqual({ open: true, active: true, request: "r1", finished: false });
+  await page.getByTestId("choice-allow").click();
+  await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
+  await visibility("hidden");
+  await expect.poll(last).toEqual({ open: false });
+  await tellEvent(page, { type: "turnEnded", outcome: "done", error: null, totalCostUsd: null, durationMs: null, usage: null });
+  await tellEvent(page, { type: "state", state: "idle" });
+  await visibility("visible");
+  await expect(page.getByTestId("conversation-card")).toBeVisible();
+  await expect.poll(last).toEqual({ open: true, active: true, request: null, finished: true });
+  await page.getByTestId("back").click();
+  await expect(page.getByTestId("conversation")).toHaveCount(0);
+  await expect.poll(last).toEqual({ open: false });
 });

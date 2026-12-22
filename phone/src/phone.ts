@@ -157,6 +157,7 @@ export type ConversationMethod =
   | "integrated_answer"
   | "integrated_reply"
   | "integrated_interrupt"
+  | "conversation_shown"
   | "sessions_held_read"
   | "sessions_held_resume";
 

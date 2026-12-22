@@ -42,6 +42,7 @@
     },
   });
 
+  import { followPresence } from "../presence.svelte";
   import {message,type Destination} from "../notifications.svelte";
   let { machine, token, notice }: { notice?:Destination; machine: string; token: string } = $props();
 
@@ -155,6 +156,17 @@
   const asked = $derived(target ? conversation?.open.find(ask => ask.request === target) ?? null : conversation?.open.find((ask) => ask.request === chosen) ?? conversation?.open.find((ask) => !onlyOnTheMachine(conversation!, ask)) ?? conversation?.open[0] ?? null);
   $effect(() => { chosen = asked?.request ?? null; });
   const onlyThere = $derived(conversation !== null && asked !== null && onlyOnTheMachine(conversation, asked));
+  $effect(() => followPresence(phone(), machine, token, () => {
+    if (!talk?.followed || !conversation || terminal || where?.notifications === false) return null;
+    const current = reachable && talk.caughtUp && !menu;
+    return {
+      finished: current && !conversation.working && !session?.running && !asked,
+      request: current && !onlyThere ? asked?.request ?? null : null,
+      lastTurn: session?.lastTurn,
+      waits: session?.waits,
+    };
+  }));
+
   let settled = $state(false);
   $effect(() => {
     void talk?.run;

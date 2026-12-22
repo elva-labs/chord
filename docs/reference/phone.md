@@ -529,6 +529,14 @@ Open takes you through App lock to the conversation. A tap does not
 answer a request or mark it read. The machine must still have the
 request open to accept an answer.
 
+While App lock is open and the conversation is in front, the phone
+[reports it open](../remote.md#notification-reports) and marks the
+finished turn or request it shows as seen. This clears the notice on
+the account's other phones too. Leaving the conversation, locking the
+app, going into the background or three minutes without input ends
+the open report. The phone also skips a late alert when it can identify
+the conversation in front from the sealed event.
+
 ## Host notifications
 
 The machine that runs a session keeps track of each question or permission
