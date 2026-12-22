@@ -2632,6 +2632,24 @@ impl AcpDriver {
         )
     }
 
+    // Canonical paths collapse symbolic links. Hard links have different
+    // canonical paths but share a file identity.
+    fn share_file(a: &Path, b: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            match (a.metadata(), b.metadata()) {
+                (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+                (Err(e), _) | (_, Err(e)) => e.kind() != std::io::ErrorKind::NotFound,
+            }
+        }
+        #[cfg(windows)]
+        {
+            same_file::is_same_file(a, b)
+                .unwrap_or_else(|e| e.kind() != std::io::ErrorKind::NotFound)
+        }
+    }
+
     fn overlaps(
         &self,
         call: &Option<String>,
@@ -2643,6 +2661,7 @@ impl AcpDriver {
                 a.starts_with(b)
                     || b.starts_with(a)
                     || a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+                    || Self::share_file(a, b)
             }
             _ => true,
         };
@@ -2658,6 +2677,14 @@ impl AcpDriver {
         for (id, open) in self.calls.iter().chain(&self.left) {
             if Some(id) == call.as_ref() || self.requested.contains(id) || open.read_only_tool {
                 continue;
+            }
+            if candidate.edit_target().is_some() && open.kind.as_deref() == Some("edit") {
+                if let Some(evidence) = &open.evidence {
+                    let edit = evidence.inspect_request(self.analysis_host(), false, false, false);
+                    if !conflicts(edit.edit_target()) {
+                        continue;
+                    }
+                }
             }
             if open.progress >= 2 {
                 blockers.insert(id.clone());

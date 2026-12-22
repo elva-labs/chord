@@ -2811,6 +2811,48 @@ mod overlap_tests {
         );
     }
 
+    #[test]
+    fn announced_edits_can_proceed_only_for_distinct_targets() {
+        let root = crate::scratch::Scratch::new("parallel-edits");
+        let edit = |path: &str| json!({"filePath":path,"oldString":"a","newString":"b"});
+        for mode in [AcceptEdits, Auto, AllowInProject] {
+            let mut d = permission_driver(&root, Some(mode));
+            for id in ["a", "b", "c"] {
+                progress(&mut d, id, "edit", edit(id));
+            }
+            for id in ["a", "b", "c"] {
+                let out = ask(&mut d, id, "edit", edit(id));
+                assert!(
+                    out.writes.iter().any(|line| line.contains("\"one\"")),
+                    "{mode:?} {id} {out:?}"
+                );
+            }
+        }
+        let mut others = vec![
+            ("edit", edit("a")),
+            ("edit", json!({})),
+            ("execute", json!({"command":"touch a","cwd":root.path()})),
+        ];
+        std::fs::write(root.join("a"), "a").unwrap();
+        std::fs::hard_link(root.join("a"), root.join("hard")).unwrap();
+        others.push(("edit", edit("hard")));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("a", root.join("alias")).unwrap();
+            others.push(("edit", edit("alias")));
+        }
+        for (kind, input) in others {
+            let mut d = permission_driver(&root, Some(Auto));
+            progress(&mut d, "other", kind, input.clone());
+            progress(&mut d, "other", kind, input);
+            progress(&mut d, "x", "edit", edit("a"));
+            let out = ask(&mut d, "x", "edit", edit("a"));
+            assert!(out.writes.is_empty());
+            advance_acp(&mut d, 2100);
+            card(&d);
+        }
+    }
+
     fn ask(d: &mut AcpDriver, id: &str, kind: &str, input: Value) -> Reading {
         decide_request(
             d,
