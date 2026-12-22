@@ -167,6 +167,7 @@ let cwdAsks = 0;
 let givenNames: Record<string, string> = {};
 /** The agent whose history directory cannot be read, if any. */
 let unreadable: string | null = null;
+let listings: import("$lib/coreTypes").TranscriptListing[] | undefined;
 const spawned: SpawnOptions[] = [];
 /** What each spawn gives the terminal's output to, in the order spawned. */
 const sinks: ((bytes: Uint8Array) => void)[] = [];
@@ -245,6 +246,7 @@ vi.mock("$lib/core", () => ({
     // made, whenever the answer arrives.
     transcriptsMany: async (projects: string[], agent: string, dir?: string) => {
       manyCalls.push(projects);
+      if (agent === "codex" && listings) return listings;
       if (agent === unreadable) throw new Error("could not read");
       const answer =
         agent !== "claude-code"
@@ -281,6 +283,7 @@ beforeEach(() => {
   holds = {};
   agentHolds = {};
   agentAnswers = {};
+  listings = undefined;
   historyAnswer = [];
   historyByDir = {};
   cwdAnswer = null;
@@ -3734,6 +3737,20 @@ describe("following a workflow", () => {
     expect(Object.keys(JSON.parse(localStorage.getItem("chord.tokens")!)).sort()).toEqual(["elsewhere", "here"]);
     // Off the list for good, their sessions leave the account.
     expect([...gone].sort()).toEqual(["token-gone", "token-plain"]);
+  });
+
+  it("prunes only the projects with a complete reading, including a confirmed empty history", async () => {
+    const other = "/other";
+    sessions.tokens.kept = { token: "kept", project: P };
+    sessions.tokens.gone = { token: "gone", project: other };
+    historyAnswer = [{ id: "another", title: "Listed", modified: 1, size: 1, cwd: null }];
+    listings = [{ unread: [] }, { complete: [] }];
+    await loadHistories([P, other]);
+    expect(Object.keys(sessions.tokens)).toEqual(["kept"]);
+    historyAnswer = [];
+    listings = [{ complete: [] }];
+    await loadHistory(P);
+    expect(sessions.tokens).toEqual({});
   });
 
   it("lets go of nothing kept while one source of history cannot be read", async () => {

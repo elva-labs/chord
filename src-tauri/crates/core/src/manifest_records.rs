@@ -30,7 +30,7 @@ use serde_json::{json, Value};
 use crate::acp::Profile;
 use crate::adapter::{prepare_process, process};
 use crate::integrated::{Event, History, MessageState, Outcome, Said};
-use crate::records::{Records, RecordsCtx};
+use crate::records::{Listing, Records, RecordsCtx};
 use crate::transcripts::Transcript;
 
 /// How long the agent has to start and answer each request of a listing.
@@ -164,6 +164,9 @@ impl Agent {
         let mut updates = Vec::new();
         loop {
             let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(format!("{} did not answer {method} in time", self.label));
+            }
             let line = self
                 .lines
                 .recv_timeout(left)
@@ -211,15 +214,14 @@ impl AcpRecords {
     /// The conversations the agent lists in `project`, newest first, read
     /// before `until`.
     fn listed(
-        &self,
-        agent: &mut Agent,
+        mut page: impl FnMut(Duration, Value) -> Result<Value, String>,
         project: &Path,
         until: Instant,
-    ) -> Result<Vec<Transcript>, String> {
+    ) -> Listing {
         let folder = resolved(project);
         let mut found = Vec::new();
         let mut cursor: Option<String> = None;
-        for _ in 0..PAGES_MOST {
+        'pages: for _ in 0..PAGES_MOST {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 break;
@@ -228,10 +230,15 @@ impl AcpRecords {
             if let Some(cursor) = &cursor {
                 params["cursor"] = json!(cursor);
             }
-            let (answer, _) = agent.call(left.min(LIST_DEADLINE), "session/list", params)?;
-            for session in answer["sessions"].as_array().into_iter().flatten() {
-                let Some(id) = session["sessionId"].as_str() else {
-                    continue;
+            let Ok(answer) = page(left.min(LIST_DEADLINE), params) else {
+                break;
+            };
+            let Some(sessions) = answer["sessions"].as_array() else {
+                break;
+            };
+            for session in sessions {
+                let Some(id) = session["sessionId"].as_str().filter(|id| !id.is_empty()) else {
+                    break 'pages;
                 };
                 let modified = session["updatedAt"]
                     .as_str()
@@ -254,32 +261,56 @@ impl AcpRecords {
                     cwd,
                 });
             }
-            cursor = answer["nextCursor"].as_str().map(str::to_string);
-            if cursor.is_none() {
-                break;
+            match &answer["nextCursor"] {
+                Value::Null => {
+                    found.sort_by_key(|t| std::cmp::Reverse(t.modified));
+                    return Listing::Complete { complete: found };
+                }
+                Value::String(next) => cursor = Some(next.clone()),
+                _ => break,
             }
         }
-        found.sort_by_key(|transcript| std::cmp::Reverse(transcript.modified));
-        Ok(found)
+        found.sort_by_key(|t| std::cmp::Reverse(t.modified));
+        Listing::Unread { unread: found }
     }
 }
 
 impl Records for AcpRecords {
     fn list_many(&self, ctx: &RecordsCtx, projects: &[PathBuf]) -> Vec<Vec<Transcript>> {
+        self.listings(ctx, projects)
+            .into_iter()
+            .map(Listing::rows)
+            .collect()
+    }
+
+    fn listings(&self, ctx: &RecordsCtx, projects: &[PathBuf]) -> Vec<Listing> {
         let Some(first) = projects.first() else {
             return Vec::new();
         };
         let until = Instant::now() + LIST_BUDGET;
         let Ok(mut agent) = Agent::start(self.profile, self.identity, ctx, first, LIST_DEADLINE)
         else {
-            return vec![Vec::new(); projects.len()];
+            return projects
+                .iter()
+                .map(|_| Listing::Unread { unread: vec![] })
+                .collect();
         };
         if agent.caps["sessionCapabilities"].get("list").is_none() {
-            return vec![Vec::new(); projects.len()];
+            return projects.iter().map(|_| Listing::Listed(vec![])).collect();
         }
         projects
             .iter()
-            .map(|project| self.listed(&mut agent, project, until).unwrap_or_default())
+            .map(|project| {
+                Self::listed(
+                    |deadline, params| {
+                        agent
+                            .call(deadline, "session/list", params)
+                            .map(|(answer, _)| answer)
+                    },
+                    project,
+                    until,
+                )
+            })
             .collect()
     }
 
@@ -468,5 +499,58 @@ impl Told {
             usage: None,
             activity: None,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_exhausted_budget_leaves_the_project_unread() {
+        let until = Instant::now();
+        assert!(matches!(
+            AcpRecords::listed(|_, _| unreachable!(), Path::new("."), until),
+            Listing::Unread { .. }
+        ));
+    }
+
+    #[test]
+    fn a_failed_request_marks_the_pages_already_read_as_incomplete() {
+        let result = AcpRecords::listed(
+            |deadline, params| {
+                assert!(deadline <= LIST_DEADLINE);
+                if params.get("cursor").is_none() {
+                    Ok(json!({"sessions":[{"sessionId":"a"}],"nextCursor":"more"}))
+                } else {
+                    Err("session/list timed out".into())
+                }
+            },
+            Path::new("."),
+            Instant::now() + LIST_BUDGET,
+        );
+        assert!(
+            matches!(result, Listing::Unread { unread } if unread.len() == 1 && unread[0].id == "a")
+        );
+    }
+
+    #[test]
+    fn only_a_final_page_confirms_an_empty_listing() {
+        for count in [1, PAGES_MOST, PAGES_MOST + 1] {
+            let mut calls = 0;
+            let result = AcpRecords::listed(
+                |_, _| {
+                    calls += 1;
+                    Ok(json!({"sessions":[], "nextCursor":(calls<count).then_some("more")}))
+                },
+                Path::new("."),
+                Instant::now() + LIST_BUDGET,
+            );
+            assert_eq!(calls, count.min(PAGES_MOST));
+            assert_eq!(
+                matches!(result, Listing::Complete { complete } if complete.is_empty()),
+                count <= PAGES_MOST
+            );
+        }
     }
 }

@@ -433,6 +433,12 @@ that does not advertise listing or loading has no past conversations or
 history. A read under an account runs with the account's folder in
 `dir_var`, so each account reads its own conversations.
 
+Chord shows the pages it received. A failed start, failed request,
+timeout or page limit leaves the reading incomplete for that project.
+Chord keeps saved sessions and permission records until every source
+can be read. A final page with no sessions confirms an empty list.
+An older remote host can supply rows without confirming completeness.
+
 ### `[limits]`
 
 | Key | What it does |

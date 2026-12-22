@@ -5841,11 +5841,14 @@ impl Core {
         projects: &[PathBuf],
         agent: &str,
         config_dir: Option<&str>,
-    ) -> Vec<Vec<transcripts::Transcript>> {
+    ) -> Vec<crate::records::Listing> {
         let registry = self.registry.snapshot();
         match self.records(&registry, agent, config_dir) {
-            Some((records, ctx)) => records.list_many(&ctx, projects),
-            None => vec![Vec::new(); projects.len()],
+            Some((records, ctx)) => records.listings(&ctx, projects),
+            None => projects
+                .iter()
+                .map(|_| crate::records::Listing::Listed(vec![]))
+                .collect(),
         }
     }
 
@@ -11231,7 +11234,8 @@ pub(crate) mod tests {
 
         let many = core.sessions_list_many(&projects, "fixed", Some("~/elsewhere"));
         let titles: Vec<_> = many
-            .iter()
+            .into_iter()
+            .map(crate::records::Listing::rows)
             .map(|list| list[0].title.clone().unwrap())
             .collect();
         let elsewhere = home.join("elsewhere");
@@ -11273,7 +11277,7 @@ pub(crate) mod tests {
             assert!(core.sessions_list(&projects[0], agent, None).is_empty());
             let many = core.sessions_list_many(&projects, agent, None);
             assert_eq!(many.len(), 2);
-            assert!(many.iter().all(Vec::is_empty));
+            assert!(many.into_iter().all(|list| list.rows().is_empty()));
             assert_eq!(core.session_title(agent, "s-1", None), None);
             assert!(core
                 .integrated_history(agent, &projects[0], None, "s-1", None)

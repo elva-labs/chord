@@ -938,6 +938,8 @@ struct SessionsParams {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionsManyParams {
+    #[serde(default)]
+    checked: bool,
     projects: Vec<PathBuf>,
     agent: String,
     #[serde(default)]
@@ -1565,7 +1567,24 @@ fn run(
         }
         "sessions_list_many" => {
             let p: SessionsManyParams = parse(params)?;
-            value(core.sessions_list_many(&p.projects, &p.agent, p.config_dir.as_deref()))
+            let lists = core.sessions_list_many(&p.projects, &p.agent, p.config_dir.as_deref());
+            if p.checked {
+                value(serde_json::json!({ "listings": lists }))
+            } else {
+                // Older windows catch a non-list as an unread source. A
+                // transport error instead becomes an empty list on old hosts.
+                value(
+                    lists
+                        .into_iter()
+                        .map(|list| match list {
+                            crate::records::Listing::Complete { complete } => {
+                                crate::records::Listing::Listed(complete)
+                            }
+                            other => other,
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            }
         }
         "session_title" => {
             let p: TitleParams = parse(params)?;
@@ -2346,7 +2365,11 @@ mod tests {
             "agent": "claude-code",
             "configDir": dir.to_string_lossy(),
         });
-        let many = dispatch(&core(), "sessions_list_many", params, no_output).unwrap();
+        let many = dispatch(&core(), "sessions_list_many", params.clone(), no_output).unwrap();
+        let mut checked = params;
+        checked["checked"] = json!(true);
+        let guarded = dispatch(&core(), "sessions_list_many", checked, no_output).unwrap();
+        assert_eq!(guarded["listings"], many);
         let lists = many.as_array().unwrap();
         assert_eq!(lists.len(), 2);
         assert!(lists[0].as_array().unwrap().is_empty());

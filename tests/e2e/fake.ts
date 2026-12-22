@@ -3610,14 +3610,17 @@ export async function installFakeCore(
         ) => {
           // A test holds the answer back with a promise in `__historyHeld`,
           // as a core slow to list a folder's transcripts does.
-          const w = window as unknown as { __historyReads?: string[][]; __historyHeld?: Promise<void> };
+          const w = window as unknown as { __historyReads?: string[][]; __historyHeld?: Promise<void>; __historyUnread?: string[] };
           (w.__historyReads ??= []).push(projects);
           await w.__historyHeld;
-          return projects.map((project) =>
-            pastIn(project).filter(
+          const manifest = integrated().harnesses().some(h => h.id === agent && h.added !== undefined);
+          return projects.map((project) => {
+            const rows = pastIn(project).filter(
               (transcript) => normalizedDirectory(agent, transcript.configDir) === normalizedDirectory(agent, configDir) && (transcript.agent ?? "claude-code") === agent,
-            ),
-          );
+            );
+            if (w.__historyUnread?.includes(agent)) return { unread: rows };
+            return manifest ? { complete: rows } : rows;
+          });
         },
         sessionTitle: async () => null,
         // What is on disk, as a test sets it in `__hookStatus`; none by

@@ -744,9 +744,9 @@ export async function loadHistories(projects: string[]) {
           sources.push({ agent: login.harness, account: login.account !== null && names().includes(login.account) ? login.account : null, dir: login.directory ?? undefined, login });
       }
       const before = group.map((project) => sessions.history[project] ?? []);
-      /** Each source's answer by project, or null where it could not be
-          read, in source order; undefined while it is awaited. */
-      const lists: (HistoryEntry[][] | null | undefined)[] = sources.map(() => undefined);
+      const lists: (HistoryEntry[][] | undefined)[] = sources.map(() => undefined);
+      const unread = new Set<number>();
+      const confirmed = new Set<number>();
       let storeAsked = false;
       const putIn = (all: boolean) => {
         const awaited = new Set(
@@ -770,33 +770,45 @@ export async function loadHistories(projects: string[]) {
           // nothing that shows it is drawn again.
           if (!sameHistory(sessions.history[project], next))
             sessions.history[project] = next;
-          pruneDormant(project);
           if (!all) return;
           readFrom.set(project, signature);
-          // A source that could not be read may hold sessions the others
-          // do not list, so nothing kept is let go of on this reading.
-          if (lists.every((source) => source !== null)) pruneKept(project);
+          if (!unread.has(at)) {
+            pruneDormant(project);
+            pruneKept(project, confirmed.has(at));
+          }
         });
       };
       await Promise.all(
         sources.map(async ({ agent, account, dir }, index) => {
           try {
             const answer = await core().transcriptsMany(group, agent, dir);
-            lists[index] = group.map((_, at) =>
-              (answer[at] ?? []).map((transcript) => ({
+            lists[index] = group.map((_, at) => {
+              const listing = answer[at] ?? { unread: [] };
+              let rows;
+              if (Array.isArray(listing)) rows = listing;
+              else if ("complete" in listing) {
+                confirmed.add(at);
+                rows = listing.complete;
+              } else {
+                unread.add(at);
+                rows = listing.unread;
+              }
+              return rows.map((transcript) => ({
                 ...transcript,
                 agent,
                 account,
                 login: sources[index].login ?? loginForChoice(group[0], agent, account),
-              })),
-            );
+              }));
+            });
             if (!storeAsked && group.length > 0 && hostOf(group[0]) !== null) {
               storeAsked = true;
               void ensureSessionStoreIfNeeded(group[0]);
             }
           } catch {
-            // No history is a shorter list, never an error.
-            lists[index] = null;
+            lists[index] = group.map((_, at) => {
+              unread.add(at);
+              return [];
+            });
           }
           putIn(false);
         }),
@@ -1212,11 +1224,11 @@ function toldAfresh(id: string, workflow: Workflow | null): boolean {
 
 /** Lets go of what is kept for the sessions of a project that are gone
     from its history, their workflows and their tokens: no row has them,
-    and the agent lists them no more. A history that came back empty may be
-    one that could not be read, and takes nothing away. */
-function pruneKept(project: string) {
+    and the agent lists them no more. An empty history needs an explicit
+    confirmation that the reader reached the end. */
+function pruneKept(project: string, confirmed: boolean) {
   const listed = new Set((sessions.history[project] ?? []).map((entry) => entry.id));
-  if (listed.size === 0) return;
+  if (!confirmed && listed.size === 0) return;
   const rows = new Set(sessions.all.map((session) => session.id));
   const gone = (id: string, of: string | null) => of === project && !listed.has(id) && !rows.has(id);
   const protectedIds = new Set([

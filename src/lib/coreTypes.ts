@@ -2540,6 +2540,10 @@ export interface FileWritten {
   stamp: string | null;
 }
 
+/** A reader can confirm the last page or report a partial reading.
+    Plain lists are the native and legacy response. */
+export type TranscriptListing = Transcript[] | { complete: Transcript[] } | { unread: Transcript[] };
+
 export interface Transcript {
   /** The Claude Code session id, which is what `claude --resume` takes. */
   id: string;
@@ -5245,7 +5249,7 @@ export interface Core {
     projects: string[],
     agent: HarnessId,
     configDir?: string,
-  ): Promise<Transcript[][]>;
+  ): Promise<TranscriptListing[]>;
   /** What the agent calls a session now, for agents that keep that in an
       index of their own rather than in the terminal title. */
   sessionTitle(

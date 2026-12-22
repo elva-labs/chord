@@ -1233,13 +1233,31 @@ impl SessionStore {
         {
             return Err("conversation permission record is full".into());
         }
-        Self::make_decision_room(&path, line.len() as u64).map_err(|e| e.to_string())?;
+        Self::reserve_decision_bytes(&path, line.len() as u64).map_err(|e| e.to_string())?;
         file.write_all(&line).map_err(|e| e.to_string())
+    }
+
+    /// Reserve under the session lock before appending. An interrupted
+    /// append can only overcount. Recount before evicting anything and
+    /// whenever the fixed-width counter is absent or incomplete.
+    fn reserve_decision_bytes(current: &Path, incoming: u64) -> std::io::Result<()> {
+        let index = current.with_file_name("bytes");
+        let reserved = std::fs::read(&index)
+            .ok()
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(u64::from_le_bytes)
+            .and_then(|n| n.checked_add(incoming))
+            .filter(|&n| n <= TOTAL_DECISION_BYTES);
+        let total = match reserved {
+            Some(total) => total,
+            None => Self::make_decision_room(current, incoming)?,
+        };
+        std::fs::write(index, total.to_le_bytes())
     }
 
     /// The caller holds the session lock. The current log is about to be
     /// the newest, even when several writes have the same timestamp.
-    fn make_decision_room(current: &Path, incoming: u64) -> std::io::Result<()> {
+    fn make_decision_room(current: &Path, incoming: u64) -> std::io::Result<u64> {
         let mut total = incoming;
         let mut logs = Vec::new();
         for entry in std::fs::read_dir(current.parent().unwrap())? {
@@ -1271,7 +1289,7 @@ impl SessionStore {
                 }
             }
         }
-        Ok(())
+        Ok(total)
     }
 
     pub(crate) fn decisions(
@@ -1609,10 +1627,13 @@ impl SessionStore {
             write_atomic_resolved(&target, &render(&data)?)?;
             if let Change::RemoveTokens { ids, expired: true } = change {
                 for id in ids {
-                    if let Err(e) = std::fs::remove_file(self.decision_path(id)) {
-                        if e.kind() != std::io::ErrorKind::NotFound {
-                            eprintln!("Could not remove permission record: {e}");
+                    let path = self.decision_path(id);
+                    match std::fs::remove_file(&path) {
+                        Ok(()) => {
+                            let _ = std::fs::remove_file(path.with_file_name("bytes"));
                         }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => eprintln!("Could not remove permission record: {e}"),
                     }
                 }
             }
@@ -2088,6 +2109,37 @@ mod tests {
     }
 
     #[test]
+    fn cores_share_the_reservation_and_recount_before_eviction() {
+        let (home, sink, store) = make_store();
+        let other = SessionStore::new(home.path(), sink);
+        let log = store.decision_path("one");
+        let index = log.with_file_name("bytes");
+        let count = || u64::from_le_bytes(std::fs::read(&index).unwrap().try_into().unwrap());
+        store
+            .keep_decision("added", "one", "c", decision())
+            .unwrap();
+        let size = log.metadata().unwrap().len();
+        assert_eq!(count(), size);
+        // A writer reserved a line but stopped before the append.
+        SessionStore::reserve_decision_bytes(&log, size).unwrap();
+        other
+            .keep_decision("added", "two", "c", decision())
+            .unwrap();
+        assert_eq!(count(), 3 * size);
+        std::fs::write(&index, TOTAL_DECISION_BYTES.to_le_bytes()).unwrap();
+        store
+            .keep_decision("added", "one", "c", decision())
+            .unwrap();
+        assert_eq!(count(), 3 * size);
+        assert!(store.decision_path("two").exists());
+        std::fs::write(&index, [0; 3]).unwrap();
+        other
+            .keep_decision("added", "two", "c", decision())
+            .unwrap();
+        assert_eq!(count(), 4 * size);
+    }
+
+    #[test]
     fn decision_limits_keep_the_current_log_and_evict_by_last_write() {
         let (_home, _, store) = make_store();
         store
@@ -2102,6 +2154,8 @@ mod tests {
             )
             .unwrap();
         }
+        // The large fixtures were written outside the store.
+        std::fs::remove_file(store.decision_path("current").with_file_name("bytes")).unwrap();
         assert!(store.keep_decision("added", "0", "c", decision()).is_err());
         assert!(store.decision_path("7").exists());
         store

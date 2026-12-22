@@ -253,6 +253,57 @@ const INITIALIZED: [&str; 2] = [
     r#"reply {"jsonrpc":"2.0","id":@ID@,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{}}}}}"#,
 ];
 
+#[test]
+fn an_agent_that_cannot_start_leaves_each_project_unread() {
+    let dir = Scratch::new("manifest-list-missing");
+    let kestrel = harness(FULL, "kestrel");
+    let held = crate::rewind::Held::new(None);
+    let registry = crate::adapter::Registry::default();
+    let description = kestrel.describe().clone();
+    let vars = HashMap::from([("PATH".into(), dir.to_string_lossy().to_string())]);
+    let ctx = crate::records::RecordsCtx::new(&registry, &description, &dir, None, &vars, &held);
+    let lists = kestrel
+        .records()
+        .unwrap()
+        .listings(&ctx, &[dir.join("a"), dir.join("b")]);
+    assert_eq!(
+        serde_json::to_value(lists).unwrap(),
+        serde_json::json!([{"unread":[]},{"unread":[]}])
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_empty_listing_and_a_failed_listing_are_distinct_in_one_batch() {
+    let dir = Scratch::new("manifest-list-failed");
+    let kestrel = harness(FULL, "kestrel");
+    let held = crate::rewind::Held::new(None);
+    let registry = crate::adapter::Registry::default();
+    let description = kestrel.describe().clone();
+    let vars = stand_in(
+        &dir,
+        "kestrel",
+        &[
+            INITIALIZED[0],
+            INITIALIZED[1],
+            r#"expect "method":"session/list""#,
+            r#"reply {"jsonrpc":"2.0","id":@ID@,"result":{"sessions":[]}}"#,
+            r#"expect "method":"session/list""#,
+            r#"reply {"jsonrpc":"2.0","id":@ID@,"error":{"code":-1,"message":"failed"}}"#,
+            "drain",
+        ],
+    );
+    let ctx = crate::records::RecordsCtx::new(&registry, &description, &dir, None, &vars, &held);
+    let lists = kestrel
+        .records()
+        .unwrap()
+        .listings(&ctx, &[dir.to_path_buf(), dir.join("b")]);
+    assert_eq!(
+        serde_json::to_value(lists).unwrap(),
+        serde_json::json!([{"complete":[]},{"unread":[]}])
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn its_records_are_listed_and_replayed_through_acp() {

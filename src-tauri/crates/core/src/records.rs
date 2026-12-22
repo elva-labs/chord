@@ -98,6 +98,26 @@ impl<'a> RecordsCtx<'a> {
     }
 }
 
+/// A plain list makes no claim about completeness. ACP can confirm
+/// that it reached the last page, even when there were no sessions.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+pub enum Listing {
+    Listed(Vec<Transcript>),
+    Complete { complete: Vec<Transcript> },
+    Unread { unread: Vec<Transcript> },
+}
+
+impl Listing {
+    pub fn rows(self) -> Vec<Transcript> {
+        match self {
+            Self::Listed(rows)
+            | Self::Complete { complete: rows }
+            | Self::Unread { unread: rows } => rows,
+        }
+    }
+}
+
 /// How a harness's past sessions and what was said in them are read.
 pub trait Records: Send + Sync {
     /// The sessions the harness has had in `project`, newest first.
@@ -111,6 +131,14 @@ pub trait Records: Send + Sync {
     /// read of the harness's records serves them all, since a call per
     /// project is too slow for the sessions pane.
     fn list_many(&self, ctx: &RecordsCtx, projects: &[PathBuf]) -> Vec<Vec<Transcript>>;
+
+    /// The sessions pane uses this reading to decide what it can forget.
+    fn listings(&self, ctx: &RecordsCtx, projects: &[PathBuf]) -> Vec<Listing> {
+        self.list_many(ctx, projects)
+            .into_iter()
+            .map(Listing::Listed)
+            .collect()
+    }
 
     /// What the harness calls a session now, where it keeps a name for it.
     fn title(&self, ctx: &RecordsCtx, session: &str) -> Option<String>;

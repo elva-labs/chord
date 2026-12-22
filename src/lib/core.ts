@@ -149,6 +149,7 @@ import {
   type TeamProblem,
   type TerminalRequest,
   type Transcript,
+  type TranscriptListing,
   type TreeRead,
   type UserStyles,
   type Worktree,
@@ -802,7 +803,7 @@ const tauriCore: Core = {
   transcripts: (project, agent, configDir) =>
     invoke<Transcript[]>("sessions_list", { project, agent, configDir }),
   transcriptsMany: (projects, agent, configDir) =>
-    invoke<Transcript[][]>("sessions_list_many", {
+    invoke<TranscriptListing[]>("sessions_list_many", {
       projects,
       agent,
       configDir,
