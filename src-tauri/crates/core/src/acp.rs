@@ -643,6 +643,7 @@ impl Call {
 #[derive(Debug)]
 struct PendingPermission {
     incomplete: Option<Value>,
+    overlap: Option<Value>,
     refused: std::cell::Cell<bool>,
     evidence: permissions::Evidence,
     call: Option<String>,
@@ -651,7 +652,17 @@ struct PendingPermission {
     fingerprints: Vec<[u8; 32]>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Check {
+    Initial,
+    InputReady,
+    Retry(std::time::Instant),
+    Expired,
+    Refresh,
+}
+
 struct WaitingInput {
+    writers: bool,
     id: Value,
     params: Value,
     deadline: std::time::Instant,
@@ -768,7 +779,7 @@ struct AcpDriver {
     /// The tool calls of the running turn that have not finished, and
     /// those that have.
     calls: HashMap<String, Call>,
-    writers: HashSet<Option<String>>,
+    writers: HashMap<Option<String>, Option<PathBuf>>,
     finished: HashSet<String>,
     /// The calls still open when their turn ended, whose end may come yet.
     left: HashMap<String, Call>,
@@ -874,7 +885,7 @@ impl AcpDriver {
             blocks: 0,
             embedded: Default::default(),
             calls: HashMap::new(),
-            writers: HashSet::new(),
+            writers: HashMap::new(),
             finished: HashSet::new(),
             left: HashMap::new(),
             refusals: 0,
@@ -2347,6 +2358,7 @@ impl AcpDriver {
         if let Some(error) = call.took(update) {
             let call = self.left.remove(id).expect("the call");
             out.events.push(finished(id, &call, error));
+            self.reconsider(None, out);
         }
         true
     }
@@ -2387,7 +2399,7 @@ impl AcpDriver {
         let error = call.update(&registry, &id, update, names, &mut out.events);
         if call.evidence.as_ref().is_some_and(|e| e.subagent)
             && !call.warned_subagent
-            && !self.writers.contains(&Some(id.clone()))
+            && !self.writers.contains_key(&Some(id.clone()))
             // ACP can announce in_progress before asking for permission.
             && (error == Some(false) || (error.is_none() && update.get("rawOutput").is_some_and(|v|!v.is_null())))
         {
@@ -2400,7 +2412,7 @@ impl AcpDriver {
             });
         }
         if self.policy.is_some() && permissions::complete_input(update) {
-            self.input_arrived(&id, out);
+            self.reconsider(Some(&id), out);
         }
         let Some(error) = error else {
             return;
@@ -2411,6 +2423,7 @@ impl AcpDriver {
         }
         self.writers.remove(&Some(id.clone()));
         self.finished.insert(id.clone());
+        self.reconsider(None, out);
         out.events.push(finished(&id, &call, error));
         if !error {
             if let Some((name, input)) = renamed(&registry, names, &call) {
@@ -2506,14 +2519,7 @@ impl AcpDriver {
         self.refusals += 1;
     }
 
-    fn assess(&self, p: &PendingPermission) -> (permissions::Decision, permissions::Snapshot) {
-        let state = self.policy_state().expect("permission policy");
-        let registry = self.registry.current();
-        let held = p
-            .command
-            .as_ref()
-            .zip(self.run.as_ref())
-            .and_then(|(cmd, (home, token))| crate::run::command_held(&registry, home, token, cmd));
+    fn analysis_host(&self) -> crate::command_effects::Host {
         let mut roots = vec![self.project.clone()];
         if let Some(main) = crate::git::main_worktree(&self.project) {
             if self.projects.lock().expect("open projects").contains(&main) {
@@ -2523,13 +2529,57 @@ impl AcpDriver {
         roots.retain(|p| {
             p.is_absolute() && dunce::canonicalize(p).is_ok_and(|current| current == *p)
         });
-        let host = permissions::host(
+        permissions::host(
             &self.project,
             roots,
             self.environment.clone(),
             self.profile.binary,
             self.profile.config_paths,
-        );
+        )
+    }
+
+    fn overlaps(&self, call: &Option<String>, candidate: &permissions::Snapshot) -> bool {
+        // Only direct edits of independent targets may proceed alongside another writer.
+        let conflicts = |other: Option<&Path>| match (candidate.edit_target(), other) {
+            (Some(a), Some(b)) => {
+                a.starts_with(b)
+                    || b.starts_with(a)
+                    || a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+            }
+            _ => true,
+        };
+        if self
+            .writers
+            .iter()
+            .any(|(key, target)| (key.is_none() || key != call) && conflicts(target.as_deref()))
+        {
+            return true;
+        }
+        self.calls.iter().chain(&self.left).any(|(id, open)| {
+            if Some(id) == call.as_ref() {
+                return false;
+            }
+            let Some(e) = open.evidence.as_ref() else {
+                return true;
+            };
+            let snapshot = e.inspect(
+                self.analysis_host(),
+                false,
+                self.profile.binary == "opencode",
+            );
+            snapshot.may_write() && conflicts(snapshot.edit_target())
+        })
+    }
+
+    fn assess(&self, p: &PendingPermission) -> (permissions::Decision, permissions::Snapshot) {
+        let state = self.policy_state().expect("permission policy");
+        let registry = self.registry.current();
+        let held = p
+            .command
+            .as_ref()
+            .zip(self.run.as_ref())
+            .and_then(|(cmd, (home, token))| crate::run::command_held(&registry, home, token, cmd));
+        let host = self.analysis_host();
         let snapshot = p.evidence.inspect(
             host,
             p.foreign || p.incomplete.is_some(),
@@ -2554,10 +2604,10 @@ impl AcpDriver {
     }
 
     fn permission(&mut self, id: Value, params: &Value, out: &mut Reading) {
-        self.judge_permission(id, params, out, true)
+        self.judge_permission(id, params, out, Check::Initial)
     }
 
-    fn input_arrived(&mut self, id: &str, out: &mut Reading) {
+    fn reconsider(&mut self, input: Option<&str>, out: &mut Reading) {
         // A replacement gets a fresh key so a click on the earlier card cannot approve it.
         let cards: Vec<_> = self
             .asked
@@ -2569,10 +2619,12 @@ impl AcpDriver {
                 else {
                     return None;
                 };
-                if p.call.as_deref() != Some(id) {
-                    return None;
-                }
-                Some((key.clone(), p.incomplete.clone()?))
+                let params = match input {
+                    Some(id) if p.call.as_deref() == Some(id) => p.incomplete.as_ref()?,
+                    Some(_) => return None,
+                    None => p.overlap.as_ref()?,
+                };
+                Some((key.clone(), params.clone()))
             })
             .collect();
         for (request, params) in cards {
@@ -2582,19 +2634,30 @@ impl AcpDriver {
             } else {
                 out.events.push(Event::Withdrawn { request });
             }
-            self.judge_permission(asked.id, &params, out, false);
+            self.judge_permission(asked.id, &params, out, Check::Refresh);
         }
-        while let Some(at) = self
-            .waiting
-            .iter()
-            .position(|w| w.params["toolCall"]["toolCallId"] == id)
-        {
-            let w = self.waiting.remove(at);
-            self.judge_permission(w.id, &w.params, out, false);
+        let mut ready = Vec::new();
+        for w in std::mem::take(&mut self.waiting) {
+            if match input {
+                Some(id) => !w.writers && w.params["toolCall"]["toolCallId"] == id,
+                None => w.writers,
+            } {
+                ready.push(w);
+            } else {
+                self.waiting.push(w);
+            }
+        }
+        for w in ready {
+            let check = if w.writers {
+                Check::Retry(w.deadline)
+            } else {
+                Check::InputReady
+            };
+            self.judge_permission(w.id, &w.params, out, check);
         }
     }
 
-    fn judge_permission(&mut self, id: Value, params: &Value, out: &mut Reading, wait: bool) {
+    fn judge_permission(&mut self, id: Value, params: &Value, out: &mut Reading, check: Check) {
         let registry = self.registry.current();
         let label = self.profile.label;
         use crate::conversation_policy::{Decision as Record, Outcome, Review, Rule};
@@ -2737,9 +2800,13 @@ impl AcpDriver {
             evidence.observe(call);
             let incomplete =
                 !foreign && call_id.is_some() && evidence.needs_input(open.is_some(), call);
-            if incomplete && wait && self.asked.len() + self.waiting.len() < ASKED_KEEP {
+            if incomplete
+                && check == Check::Initial
+                && self.asked.len() + self.waiting.len() < ASKED_KEEP
+            {
                 let delay = std::time::Duration::from_millis(if self.plan() { 2000 } else { 250 });
                 self.waiting.push(WaitingInput {
+                    writers: false,
                     id,
                     params: params.clone(),
                     deadline: (self.now)() + delay,
@@ -2748,6 +2815,7 @@ impl AcpDriver {
                 return;
             }
             let mut p = Box::new(PendingPermission {
+                overlap: None,
                 incomplete: incomplete.then(|| params.clone()),
                 refused: Default::default(),
                 evidence,
@@ -2758,8 +2826,44 @@ impl AcpDriver {
             });
             let (mut decision, mut snapshot) = self.assess(&p);
             p.fingerprints = snapshot.fingerprints();
-            let overlap = !self.writers.is_empty();
-            if decision == Decision::AllowOnce && !self.awaiting_hold() && !overlap {
+            let overlap = self.overlaps(&p.call, &snapshot);
+            if overlap
+                && !incomplete
+                && !matches!(decision, Decision::Refuse(_))
+                && !p.foreign
+                && !p.evidence.subagent
+                && state.effective != crate::conversation_policy::Policy::AskFirst
+                && options.answer(Choice::Allow).is_some()
+                && self.asked.len() + self.waiting.len() < ASKED_KEEP
+            {
+                let now = (self.now)();
+                let deadline = match check {
+                    Check::Retry(d) => d,
+                    Check::Initial | Check::InputReady => now + std::time::Duration::from_secs(2),
+                    _ => now,
+                };
+                if deadline > now {
+                    self.waiting.push(WaitingInput {
+                        writers: true,
+                        id,
+                        params: params.clone(),
+                        deadline,
+                    });
+                    let delay = deadline - now;
+                    if !matches!(check, Check::Retry(_)) {
+                        out.again = Some(out.again.map_or(delay, |other| other.min(delay)));
+                    }
+                    return;
+                }
+            }
+            if overlap {
+                p.overlap = Some(params.clone());
+            }
+            if decision == Decision::AllowOnce
+                && !self.awaiting_hold()
+                && !overlap
+                && check != Check::Refresh
+            {
                 if let Some(allow) = options.answer(Choice::Allow) {
                     (decision, snapshot) = self.assess(&p);
                     if decision == Decision::AllowOnce && snapshot.fingerprints() == p.fingerprints
@@ -2767,7 +2871,8 @@ impl AcpDriver {
                         let (rule, paths) = snapshot.summary(&self.project);
                         record(out, Outcome::Allowed, rule, paths);
                         if snapshot.may_write() {
-                            self.writers.insert(p.call.clone());
+                            self.writers
+                                .insert(p.call.clone(), snapshot.edit_target().map(Path::to_owned));
                         }
                         out.writes.push(acp_rpc::answer(&id, allow));
                         return;
@@ -3535,7 +3640,7 @@ impl Driver for AcpDriver {
                 break;
             };
             let w = self.waiting.remove(at);
-            self.judge_permission(w.id, &w.params, &mut out, false);
+            self.judge_permission(w.id, &w.params, &mut out, Check::Expired);
         }
         if out.fatal.is_some() {
             self.cancel_paused(&mut out);
@@ -3729,7 +3834,7 @@ impl Driver for AcpDriver {
         let switches = *switches;
         if choice == Choice::Allow {
             if let Some(p) = pending {
-                self.writers.insert(p.call.clone());
+                self.writers.insert(p.call.clone(), None);
             }
         }
         self.asked.remove(request);

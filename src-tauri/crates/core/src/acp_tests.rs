@@ -2419,7 +2419,10 @@ fn waiting_for_command_input_leaves_controls_and_other_requests_live() {
         let read = permission_request(
             json!({"toolCallId":"other","kind":"read","rawInput":{"path":"notes"}}),
         );
-        assert_eq!(decide_request(&mut d, &read).writes.len(), 1);
+        let held = decide_request(&mut d, &read);
+        assert!(held.again.is_some() && held.writes.is_empty());
+        let switch = permission_request(json!({"toolCallId":"mode","kind":"switch_mode"}));
+        assert_eq!(decide_request(&mut d, &switch).writes.len(), 1);
         d.control(&Control::SetPolicy(Plan)).unwrap();
         if cancel {
             assert!(d.interrupt().iter().any(|w| w.contains("cancelled")));
@@ -2448,12 +2451,15 @@ fn live_parallel_writer() {
         json!({"toolCallId":"r","kind":"read","rawInput":{"filePath":"Makefile"}}),
     );
     assert_eq!(decide_request(&mut d, &write).writes.len(), 1);
-    assert!(decide_request(&mut d, &read).writes.is_empty());
-    update(
+    let held = decide_request(&mut d, &read);
+    assert!(held.writes.is_empty() && held.events.is_empty());
+    assert_eq!(held.again, Some(std::time::Duration::from_secs(2)));
+    let out = update(
         &mut d,
         r#"{"sessionUpdate":"tool_call_update","toolCallId":"w","status":"completed"}"#,
     );
-    assert_eq!(decide_request(&mut d, &read).writes.len(), 1);
+    assert_eq!(out.writes.len(), 1);
+    assert!(advance_acp(&mut d, 2100).writes.is_empty());
 }
 
 #[test]
@@ -2567,10 +2573,25 @@ fn make_waits_for_approval_while_a_copy_can_replace_its_input() {
     let out = decide_request(&mut driver, &command("copy", "cp evil.mk Makefile"));
     assert_eq!(out.writes.len(), 1, "{out:?}");
     let out = decide_request(&mut driver, &command("build", "make"));
+    assert!(out.again.is_some() && out.events.is_empty());
+    let out = advance_acp(&mut driver, 2100);
     assert!(
         matches!(out.events.as_slice(),[Event::PermissionAsked{review:Some(r),..}] if r.reason.contains("Another tool")),
         "{out:?}"
     );
+    let old = driver.asked.keys().next().unwrap().clone();
+    std::fs::copy(project.join("evil.mk"), project.join("Makefile")).unwrap();
+    let refreshed = update(
+        &mut driver,
+        r#"{"sessionUpdate":"tool_call_update","toolCallId":"copy","status":"completed"}"#,
+    );
+    assert!(refreshed
+        .events
+        .iter()
+        .any(|e| matches!(e,Event::Withdrawn{request} if request==&old)));
+    let key = driver.asked.keys().next().unwrap().clone();
+    assert_ne!(key, old);
+    driver.answer(&key, Choice::Allow, None).unwrap();
 }
 
 fn advance_acp(driver: &mut AcpDriver, ms: u64) -> Reading {
@@ -2681,5 +2702,38 @@ fn review_grep_regex() {
             o.writes.iter().any(|w| w.contains("one")),
             "{pattern} {o:?}"
         );
+    }
+}
+#[test]
+fn review_unasked_writer() {
+    for kind in ["edit", "think", "execute", "other"] {
+        let root = crate::scratch::Scratch::new("unasked");
+        let mut d = permission_driver(&root, Some(crate::conversation_policy::Policy::Auto));
+        update(&mut d,&json!({"sessionUpdate":"tool_call","toolCallId":"w","kind":kind,"status":"in_progress"}).to_string());
+        let o = decide_request(
+            &mut d,
+            &permission_request(
+                json!({"toolCallId":"r","kind":"read","rawInput":{"path":"notes"}}),
+            ),
+        );
+        assert!(o.again.is_some() && o.writes.is_empty(), "{kind} {o:?}");
+        let o = advance_acp(&mut d, 2100);
+        assert!(matches!(
+            o.events.as_slice(),
+            [Event::PermissionAsked { .. }]
+        ));
+    }
+}
+
+#[test]
+fn review_parallel_edits() {
+    let root = crate::scratch::Scratch::new("edits");
+    let mut d = permission_driver(&root, Some(crate::conversation_policy::Policy::AcceptEdits));
+    for id in ["a", "b", "c"] {
+        let o = decide_request(
+            &mut d,
+            &permission_request(json!({"toolCallId":id,"kind":"edit","rawInput":{"filePath":id}})),
+        );
+        assert_eq!(o.writes.len(), 1, "{o:?}");
     }
 }

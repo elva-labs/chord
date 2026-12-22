@@ -617,6 +617,7 @@ pub(super) enum Decision {
 #[derive(Debug)]
 pub(super) struct Snapshot {
     reports: Vec<Analysis>,
+    edit: bool,
     grep: bool,
     todo: bool,
     foreign: bool,
@@ -643,6 +644,7 @@ impl Evidence {
                 || a.effects.iter().any(|e| e.kind == Kind::Publish)
         });
         Snapshot {
+            edit: self.kind.as_ref().is_some_and(|k| k == "edit"),
             grep,
             todo,
             reports,
@@ -653,6 +655,28 @@ impl Evidence {
 }
 
 impl Snapshot {
+    pub(super) fn edit_target(&self) -> Option<&Path> {
+        if !self.edit
+            || self.foreign
+            || self
+                .reports
+                .iter()
+                .any(|a| !a.unresolved.is_empty() || !a.ambiguous.is_empty())
+        {
+            return None;
+        }
+        let mut targets = self
+            .reports
+            .iter()
+            .flat_map(|a| &a.effects)
+            .filter(|e| e.kind == Kind::Write);
+        let target = targets.next()?.target.as_ref()?;
+        if targets.next().is_some() || target.project.is_none() {
+            return None;
+        }
+        Some(&target.resolved)
+    }
+
     // Command dependencies can include absent files, hooks and executable lookups.
     pub(super) fn may_write(&self) -> bool {
         self.foreign
