@@ -108,25 +108,27 @@ Once a conversation has begun, Goal under the composer's plus, or `/goal` with t
 
 A file dropped on a terminal types its path there. Dropped on a session in Chord, an image goes with the next message and any other file appears as a card for its path. A drop anywhere in the quick chats window goes to the chat shown there. The list and bubble ignore drops. See [dropping files](reference/sessions.md#dropping-files).
 
-For projects switched on for sync, the machine's Sessions switch also
+## Sessions on other machines
+
+For projects switched on for sync, the machine's Sessions switch
 uploads Claude Code, Codex and Antigravity CLI conversations, encrypted,
 alongside work snapshots.
 See [conversations in the account](reference/sessions.md#conversations-in-the-account).
 
-A Claude Code, Codex or Antigravity CLI session from another machine
-shows in its project under On other machines, a session another session
-started there only through its starter, and its card continues it
-here, an Antigravity CLI one only where the project is in the same
-folder on both machines: the conversation and its work are placed in
-this checkout or a new worktree, and it opens in Chord with one line
-told to the agent ahead of your first message. A question or permission
-it waited on there comes back on its card, as after a restart of Chord.
-Where that machine lets
-other machines open it and is there, the card leads with Open on that
-machine instead, which opens the session live there; see [opening a
-session on its machine](reference/sessions.md#opening-a-session-on-its-machine).
-A run of continuing that
-waits on you and has no project in use to show under sits in a fold
-named Waits on you at the foot of the sessions pane, above the chat bubble.
-See
+Select a session under On other machines to [open its live
+conversation](reference/sessions.md#opening-a-session-on-its-machine)
+where it runs. When the machine cannot be reached or opened, the
+session's card appears. A session started by another session there
+is listed through its starter while both are in the same project.
+
+To continue here, choose Move to this machine… in the row's menu.
+The card can bring a Claude Code, Codex or Antigravity CLI conversation
+and its work into this checkout or a new worktree. Antigravity CLI
+needs the same folder on both machines. The session opens in Chord with
+one line told to the agent ahead of your first message. A question or
+permission it waited on there comes back on its card, as after a restart
+of Chord. Selecting a session being moved or waiting on you opens its card.
+
+A move waiting on you with no project in use appears under Waits on you
+at the foot of the sessions pane, above the chat bubble. See
 [continuing a session here](reference/sessions.md#continuing-a-session-here).

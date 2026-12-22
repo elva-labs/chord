@@ -18,6 +18,7 @@ const fake = {
   /** The conversations the machine's history lists, by id with when each
       was last written. */
   history: {} as Record<string, number>,
+  historyGate: null as Promise<void> | null,
   /** What the machine's core lists as running, as its `running` says. */
   hostRuns: [] as unknown[],
 };
@@ -30,7 +31,7 @@ vi.mock("$lib/core", async (actual) => ({
       if (fake.refuse !== null) throw new Error(fake.refuse);
       return { host: STUDIO, version: "1.0.0" };
     },
-    relayMachines: async () => ({ relay: { state: "connected" }, machines: [] }),
+    relayMachines: async () => ({ relay: { state: "connected" }, machines: [machine()] }),
     setWindowTitle: async () => {},
     remoteRunning: async () => fake.hostRuns,
     projectInfo: async (path: string) => ({ path, name: path.split("/").pop(), repository: path, isGit: true }),
@@ -52,6 +53,7 @@ vi.mock("$lib/sessions.svelte", async (actual) => {
     ...real,
     loadHistory: async (project: string) => {
       fake.calls.push(`history ${project}`);
+      if (fake.historyGate) await fake.historyGate;
       real.sessions.history[project] = Object.entries(fake.history).map(
         ([id, modified]) => ({ id, modified, agent: "claude-code", account: null }) as never,
       );
@@ -84,7 +86,8 @@ vi.mock("$lib/clients.svelte", () => ({
 
 import { chordAccount } from "$lib/chordAccount.svelte";
 import { closeElsewhere, elsewhere, elsewhereFor, showElsewhere } from "$lib/elsewhere.svelte";
-import { folderOn, openOn, openOnFor, openOnMachine, resetOpenOn } from "$lib/openOn.svelte";
+import { continuing } from "$lib/continuing.svelte";
+import { actionFor, folderOn, openOn, openOnFor, openOnMachine, openOnOf, resetOpenOn } from "$lib/openOn.svelte";
 import { relay, resetRelay } from "$lib/relay.svelte";
 import { closeProject, reset as resetSessions, sessions } from "$lib/sessions.svelte";
 import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
@@ -135,6 +138,8 @@ beforeEach(() => {
   fake.stopped = [];
   fake.refuse = null;
   fake.history = {};
+  fake.historyGate = null;
+  continuing.runs = {};
   fake.hostRuns = [];
   resetOpenOn();
   resetRelay();
@@ -191,8 +196,9 @@ describe("what the card offers of opening a session on its machine", () => {
     expect(openOnFor(one(), { state: "upgrade" }, [], NOW)).toMatchObject({ kind: "off", line: expect.stringContaining("too old") });
   });
 
-  it("offers nothing while nothing is known of the machine", () => {
-    expect(openOnFor(one(), { state: "starting" }, [], NOW)).toBeNull();
+  it("distinguishes discovery from a machine missing from the list", () => {
+    expect(openOnFor(one(), { state: "starting" }, [], NOW)?.kind).toBe("looking");
+    expect(openOnFor(one(), CONNECTED, [machine({ machine: null, state: "looking" })], NOW)?.kind).toBe("looking");
     expect(openOnFor(one(), CONNECTED, [], NOW)).toBeNull();
     expect(openOnFor(one(), CONNECTED, [machine({ machine: "m-other" })], NOW)).toBeNull();
     expect(openOnFor(one({ machineId: "" }), CONNECTED, [machine()], NOW)).toBeNull();
@@ -203,6 +209,54 @@ describe("opening a session on its machine", () => {
   beforeEach(() => {
     relay.standing = CONNECTED;
     relay.machines = [machine()];
+  });
+
+  it("waits for discovery, then uses the answer for the picked machine", () => {
+    relay.standing = { state: "connecting" };
+    expect(actionFor(one())).toBe("wait");
+    relay.standing = CONNECTED;
+    relay.machines = [machine({ state: "offline", looking: true, choosable: false })];
+    expect(actionFor(one())).toBe("wait");
+    expect(openOnOf(one())?.kind).toBe("looking");
+    relay.machines = [machine({ state: "offline", choosable: false })];
+    expect(actionFor(one())).toBe("card");
+    relay.machines = [machine()];
+    expect(actionFor(one())).toBe("open");
+    expect(actionFor(one({ machineId: "absent" }))).toBe("card");
+  });
+
+  it("keeps a run waiting for an answer on its card even when the machine is online", () => {
+    continuing.runs["t-relay"] = {
+      phase: "unsure", acting: null, left: null, reason: "offline", checkout: "/here",
+      kept: null, whole: true, onlyForget: false, worktree: false, backOn: null,
+    };
+    expect(actionFor(one())).toBe("card");
+  });
+
+  it("leaves a later selection in front when history arrives", async () => {
+    fake.store = { "conv-t-relay": { token: "t-relay", project: THERE } };
+    fake.history = { "conv-t-relay": 100 };
+    let release!: () => void;
+    fake.historyGate = new Promise((resolve) => { release = resolve; });
+    workspace.active = "/local";
+    const opening = openOnMachine(one());
+    await vi.waitFor(() => expect(fake.calls).toContain(`history ${THERE}`));
+    expect(workspace.active).toBe("/local");
+    sessions.active = "other";
+    release();
+    expect(await opening).toBeNull();
+    expect(sessions.active).toBe("other");
+    expect(fake.calls).not.toContain("resume conv-t-relay");
+    expect(elsewhere.open).toBeNull();
+  });
+
+  it("does not put a failure over a later pick of the same session", async () => {
+    fake.refuse = "disconnected";
+    const opening = openOnMachine(one());
+    showElsewhere("t-relay", "card");
+    expect(await opening).toBeNull();
+    expect(elsewhere.at?.mode).toBe("card");
+    expect(openOn.failed["t-relay"]).toBeUndefined();
   });
 
   it("finds the session's folder in the machine's session store by its token", () => {
@@ -222,7 +276,8 @@ describe("opening a session on its machine", () => {
     expect(row?.token).toBe("t-relay");
     expect(sessions.active).toBe(row?.key);
     expect(elsewhere.open).toBeNull();
-    expect(openOn.opening).toBeNull();
+    expect(elsewhere.at).toBeNull();
+    expect(workspace.active).toBe(THERE);
   });
 
   it("takes up a session no other machine runs there from that machine's history", async () => {

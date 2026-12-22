@@ -557,6 +557,7 @@ export async function installFakeCore(
         );
       }
       const answers = new Map<string, () => void>();
+      (window as unknown as Record<string, unknown>).__describing = (path: string) => answers.has(path);
       (window as unknown as Record<string, unknown>).__describe = (path: string) => {
         answers.get(path)?.();
         answers.delete(path);

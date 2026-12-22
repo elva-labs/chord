@@ -700,7 +700,7 @@
       started it, and stopping it. It opens upwards near the
       pane's foot, and its keyboard cursor walks the items while it is
       open. */
-  let sessionMenu = $state<{ key: string; up: boolean } | null>(null);
+  let sessionMenu = $state<{ id: string; up: boolean } | null>(null);
   let sessionMenuAt = $state(0);
   /** The submenu of the item the cursor is on is open, and the item its
       keyboard cursor is on: -1 while the keyboard is still in the menu. */
@@ -712,7 +712,12 @@
 
   let sessionItems = $derived.by((): MenuItem[] => {
     if (sessionMenu === null) return [];
-    const session = byKey(sessionMenu.key);
+    const { id } = sessionMenu;
+    if (id.startsWith("away:")) {
+      const run = rows.find((row) => row.id === id)?.moveHere;
+      return run ? [{ id: "session-menu-move-here", label: "Move to this machine…", disabled: false, run }] : [];
+    }
+    const session = byKey(id.slice("session:".length));
     if (session === null) return [];
     const other = otherWayFor(session);
     const live = isLive(session);
@@ -833,9 +838,9 @@
     ];
   });
 
-  function openSessionMenu(key: string, e: MouseEvent | null) {
+  function openSessionMenu(id: string, e: MouseEvent | null) {
     e?.preventDefault();
-    const row = nav?.querySelector<HTMLElement>(`[data-row="${CSS.escape(`session:${key}`)}"]`) ?? null;
+    const row = nav?.querySelector<HTMLElement>(`[data-row="${CSS.escape(id)}"]`) ?? null;
     const tree = nav?.querySelector<HTMLElement>(".tree");
     // Upwards at the foot of the tree. A chat's foot row, outside the tree,
     // goes up only where the window leaves no room under it.
@@ -846,17 +851,17 @@
     menuOpen = false;
     sortOpen = false;
     projectMenu = null;
-    sessionMenu = { key, up };
+    sessionMenu = { id, up };
     sessionMenuAt = 0;
     sessionSubOpen = false;
     sessionSubAt = -1;
     sessionMenuNotes = null;
-    const session = byKey(key);
+    const session = id.startsWith("session:") ? byKey(id.slice("session:".length)) : null;
     if (session !== null)
       void hasNotes(session).then((kept) => {
-        if (kept && sessionMenu?.key === key) sessionMenuNotes = key;
+        if (kept && sessionMenu?.id === id) sessionMenuNotes = session.key;
       });
-    cursor = `session:${key}`;
+    cursor = id;
     nav?.focus();
   }
 
@@ -1236,6 +1241,7 @@
   interface Row {
     id: string;
     run: () => void;
+    moveHere?: () => void;
   }
 
   /** Every row but the subagents', in the order the pane shows them. */
@@ -1388,7 +1394,6 @@
   function openSubagent(key: string, one: Subagent) {
     const session = byKey(key);
     const thread = session !== null && capsOf(session.agent).subagentThreads ? one.thread : null;
-    closeElsewhere();
     if (!goTo(key)) return;
     if (thread !== null) openSubagentThread({ key, call: one.call, thread });
     else {
@@ -1495,7 +1500,11 @@
       const fold = `elsewhere:${path}`;
       out.push({ id: fold, run: () => toggleElsewhere(path, there) });
       if (elsewhereOpen(path, there))
-        for (const one of there) out.push({ id: `away:${one.token}`, run: () => pickAway(path, one) });
+        for (const one of there) out.push({
+          id: `away:${one.token}`,
+          run: () => pickAway(path, one),
+          moveHere: () => pickAway(path, one, "card"),
+        });
     }
     return out;
   }
@@ -1511,11 +1520,10 @@
     setElsewhereFold(path, !elsewhereOpen(path, there));
   }
 
-  /** Shows another machine's session as a card in the conversation's
-      place, bringing forward the project it is shown under, if any. */
-  function pickAway(path: string | null, one: ElsewhereSession) {
+  /** A pick opens the session on its machine. Moving it here opens its card. */
+  function pickAway(path: string | null, one: ElsewhereSession, mode: "pick" | "card" = "pick") {
     if (path !== null && workspace.active !== path) bringForward(path);
-    showElsewhere(one.token);
+    showElsewhere(one.token, mode);
     focusPane("agent");
   }
 
@@ -1676,7 +1684,6 @@
   function choose(key: string) {
     const session = byKey(key);
     if (session !== null) takeFromEarlier(session);
-    closeElsewhere();
     closeSubagentThread();
     if (!goTo(key)) return;
     focusPane("agent");
@@ -1778,7 +1785,7 @@
     // The menu key, or Shift+F10 where there is none, opens the menu of
     // the session or project under the cursor, as a right click on it does.
     if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
-      if (current?.startsWith("session:")) openSessionMenu(current.slice("session:".length), null);
+      if (current && (current.startsWith("session:") || rows[at]?.moveHere)) openSessionMenu(current, null);
       else if (current?.startsWith("project:")) openProjectMenu(current.slice("project:".length), null);
       e.preventDefault();
       return;
@@ -2329,7 +2336,7 @@
       tabindex="-1"
       onclick={(e) =>
         choose(byChat !== null && (e.target as Element).closest(".chat-tag") !== null ? byChat.key : session.key)}
-      oncontextmenu={(e) => openSessionMenu(session.key, e)}
+      oncontextmenu={(e) => openSessionMenu(`session:${session.key}`, e)}
       title={shownName(session)}
       data-testid="session-row"
     >
@@ -2517,13 +2524,13 @@
         >
       </span>
     {/if}
-    {@render sessionMenuFor(session.key)}
+    {@render sessionMenuFor(`session:${session.key}`)}
   </div>
 {/snippet}
 
 <!-- A session's own menu, under its row, or over it near the pane's foot. -->
-{#snippet sessionMenuFor(key: string)}
-  {#if sessionMenu?.key === key}
+{#snippet sessionMenuFor(id: string)}
+  {#if sessionMenu?.id === id}
     <div
       class="menu session-menu"
       data-card
@@ -2720,7 +2727,7 @@
             class="row kid-row"
             tabindex="-1"
             onclick={() => choose(kid.key)}
-            oncontextmenu={(e) => openSessionMenu(kid.key, e)}
+            oncontextmenu={(e) => openSessionMenu(`session:${kid.key}`, e)}
             data-testid="started-session"
           >
             <span
@@ -2789,7 +2796,7 @@
               data-testid="close-session">×</button
             >
           </span>
-          {@render sessionMenuFor(kid.key)}
+          {@render sessionMenuFor(`session:${kid.key}`)}
         </div>
         {@render subagents(kid, true, index < kids.length - 1, false)}
       {/each}
@@ -3220,6 +3227,7 @@
       class="row line two"
       tabindex="-1"
       onclick={() => pickAway(path, one)}
+      oncontextmenu={path === null ? undefined : (e) => openSessionMenu(`away:${one.token}`, e)}
       title={elsewhereName(one)}
       data-testid="elsewhere-row"
     >
@@ -3243,6 +3251,7 @@
         >
       </span>
     </button>
+    {@render sessionMenuFor(`away:${one.token}`)}
   </div>
 {/snippet}
 

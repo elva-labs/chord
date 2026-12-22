@@ -3301,9 +3301,14 @@ open through the relay does not take that machine's list. The fold
 stands open by itself while one of those sessions runs on its machine or
 has work not pushed, or while its card shows the run of continuing it
 here. Once you open or close it, that project's fold stays as you left
-it, after a restart too. Selecting a session shows its card: the
-machine, the agent and its account, when it last ran, its notes and how
-its work stands there. Sessions of Claude Code, Codex and Antigravity
+it, after a restart too.
+
+Selecting a session [opens it on its machine](#opening-a-session-on-its-machine).
+To continue it here, choose Move to this machine… in the row's menu.
+This opens its card, which shows the machine, the agent and its account,
+when it last ran, its notes and how its work stands there. Selecting a
+session already being continued here or waiting on an answer opens that
+card directly. Sessions of Claude Code, Codex and Antigravity
 CLI can be continued. For any other the card says it cannot carry the
 conversation and offers to go on from its notes instead. It stays
 listed while that machine's project is open here through the relay,
@@ -3417,7 +3422,7 @@ fold is pinned at the foot of the sessions pane, below the projects and
 Inactive and above the chat bubble, and is there whether or not any project
 is open. It stands open until you close it, opens again once it has
 emptied, and is not there while no run waits in it. Selecting a row in it
-shows the run's card in the conversation's place, as from any other row.
+shows the run's card in the conversation's place.
 A run that is let go or undone loses its row at once, and the fold goes
 with its last row; its card says how it ended until you leave it. A run
 whose project is opened moves to that project. Claiming a run of a
@@ -3427,12 +3432,17 @@ and the card says why.
 
 ### Opening a session on its machine
 
-The card of a session on another machine offers Open on that machine when
-the account's relay lists the machine as letting other machines open it,
-as [letting other machines open the
-desktop](../remote.md#letting-other-machines-open-the-desktop) describes.
-The relay's list says, by the machine's id, whether it may be opened and
-whether it is there now:
+A click or Enter on a session under On other machines opens its live
+conversation on the machine that holds it. While Chord looks for the
+machine and connects, the conversation's place shows one line, such as
+“Opening on Studio…”, with Cancel. Chord runs no checks for continuing
+here. Cancel or selecting another session stops the switch. A project
+already opening can finish opening in the background.
+
+When the machine cannot be opened, the session's card appears. What it offers
+depends on whether the machine [lets other machines open
+it](../remote.md#letting-other-machines-open-the-desktop) and whether
+the relay can reach it.
 
 - open to others and there: Open on leads the card's ways, filled,
   Continue here comes second, and Tell me when it stops is left out;
@@ -3443,8 +3453,8 @@ whether it is there now:
 - not open to others: there is no Open on, only a line saying how to turn
   it on there.
 
-Open on opens the machine through the relay, as Open a project on another
-machine does, and reads its session store, which keeps each session's
+Selecting the row and choosing Open on from the card both open the
+machine through the relay and read its session store, which keeps each session's
 token with the project it is listed under there. That project opens here
 as any project on another machine does, and its session is selected with
 the focus in its composer: the row another computer runs there, or else
@@ -3454,8 +3464,7 @@ session's token, one each after a /clear or a resume, the newest in that
 history is taken up. A session that machine's own window holds open, idle
 or running, is not taken up, so as not to run it twice: its running list
 names it without a start from another computer. The card says so and the
-project stays open. While it opens the button says Opening and the other ways are
-off; a failure keeps the card and says why under the buttons.
+project stays open. When opening fails, the card says why under the buttons.
 
 Once open, the session leaves the fold while its row is live, as
 [continuing a session here](#continuing-a-session-here) says.

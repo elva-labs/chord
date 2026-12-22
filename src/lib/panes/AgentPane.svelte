@@ -29,7 +29,7 @@
     unavailableReason,
     harnessAt,
   } from "$lib/harness.svelte";
-  import { agentVisible, layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
+  import { agentVisible, focusPane, layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
   import {
     activeSession,
     byKey,
@@ -72,7 +72,16 @@
   import ElsewhereCard from "$lib/components/ElsewhereCard.svelte";
   import MachineTag from "$lib/components/MachineTag.svelte";
   import { apart } from "$lib/relay.svelte";
-  import { closeElsewhereIfMoved, elsewhereName, openElsewhere } from "$lib/elsewhere.svelte";
+  import { actionFor, openOnMachine, openOnOf } from "$lib/openOn.svelte";
+  import {
+    closeElsewhere,
+    closeElsewhereIfMoved,
+    elsewhere,
+    elsewhereName,
+    machineName,
+    openElsewhere,
+    showElsewhere,
+  } from "$lib/elsewhere.svelte";
   import MovedAwayView from "$lib/components/MovedAwayView.svelte";
   import SubagentThreadView from "$lib/components/SubagentThreadView.svelte";
   import Plain from "$lib/components/conversation/Plain.svelte";
@@ -94,6 +103,29 @@
     void workspace.active;
     untrack(closeElsewhereIfMoved);
   });
+  // Only a fresh pick follows discovery. A card stays a card when
+  // the relay changes, and an opening runs once.
+  $effect(() => {
+    if (away === null || elsewhere.at?.mode !== "pick") return;
+    const { session } = away;
+    const action = actionFor(session);
+    untrack(() => {
+      if (action === "card") showElsewhere(session.token, "card");
+      if (action === "open") void openOnMachine(session).then((row) => {
+        if (row !== null) focusPane("agent");
+      });
+    });
+  });
+  let cancelOpening = $state<HTMLButtonElement>();
+  $effect(() => {
+    if (cancelOpening && !overlayHoldsKeyboard()) cancelOpening.focus({ preventScroll: true });
+  });
+
+  function cancelOpen() {
+    closeElsewhere();
+    focusPane("agent");
+  }
+
   let blocked = $derived(unavailableReason());
 
   /** A subagent's own conversation open over the session on screen. */
@@ -403,7 +435,7 @@
         <TerminalView
           id={session.key}
           ptyId={session.ptyId}
-          active={session.key === sessions.active && !leaving(session) && !heldAway(session.token)}
+          active={away === null && session.key === sessions.active && !leaving(session) && !heldAway(session.token)}
           shown={agentVisible()}
           focused={layout.focus === "agent"}
           start={(cols, rows, onOutput) => launch(session.key, cols, rows, onOutput)}
@@ -416,14 +448,21 @@
       {:else if session.status !== "dormant" && !(quickChats.open && quickChats.key === session.key)}
         <ConversationView
           {session}
-          active={session.key === sessions.active && !heldAway(session.token)}
+          active={away === null && session.key === sessions.active && !heldAway(session.token)}
           covered={subThread !== null && subThread.key === session.key}
         />
       {/if}
     {/each}
 
     {#if away !== null}
-      <ElsewhereCard session={away.session} project={away.project} />
+      {#if elsewhere.at?.mode === "card"}
+        <ElsewhereCard session={away.session} project={away.project} />
+      {:else}
+        <div class="opening" data-testid="elsewhere-opening">
+          <p class="message" role="status">Opening on {openOnOf(away.session)?.name ?? machineName(away.session)}…</p>
+          <button class="quiet" bind:this={cancelOpening} onclick={cancelOpen} data-testid="elsewhere-cancel">Cancel</button>
+        </div>
+      {/if}
     {:else if current !== null && subThread !== null}
       {#key subThread.thread}<SubagentThreadView session={current} open={subThread} />{/key}
     {:else if current !== null && moved !== null && covered}
@@ -641,6 +680,18 @@
     background: none;
     color: var(--ink-3);
     cursor: pointer;
+  }
+
+  .opening {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    background: var(--surface);
+    font-family: var(--chrome);
   }
 
   .message {

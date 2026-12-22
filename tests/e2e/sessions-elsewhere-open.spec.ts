@@ -1,11 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { installFakeCore, remoteCalls } from "./fake";
-
-// Opening another machine's session live from its card: Open on that
-// machine where it lets others open it and is there, off with why where it
-// is asleep, only a line where it is closed to others. Once open, the
-// machine's project is listed with the session selected in it, and the
-// fold leaves out what is now a live row.
+import { installFakeCore, remoteCalls, startNew } from "./fake";
 
 const CHORD = "/home/ada/chord";
 const IDENTITY = { remote: "github.com/elva-labs/chord" };
@@ -42,9 +36,10 @@ function studio(state: string, choosable: boolean) {
   };
 }
 
-async function setup(page: Page, relay: unknown) {
+async function setup(page: Page, relay: unknown, held: string[] = []) {
   await installFakeCore(page, {
     open: [CHORD],
+    held,
     projectIdentities: { [CHORD]: { identity: IDENTITY } },
     settings: { integrated: ["claude-code"] },
   });
@@ -79,15 +74,20 @@ async function setup(page: Page, relay: unknown) {
     },
   );
   await page.getByTestId("elsewhere-fold").click();
-  await page.getByTestId("elsewhere-row").first().click();
-  await expect(page.getByTestId("elsewhere-card")).toBeVisible();
+  return page.getByTestId("elsewhere-row").filter({ hasText: relayOn.title });
 }
 
 const filled = (page: Page, testid: string) =>
   page.getByTestId(testid).evaluate((button) => getComputedStyle(button).backgroundColor);
 
-test("a machine that lets others open it leads with Open on, and opening lands on the live session", async ({ page }) => {
-  await setup(page, studio("online", true));
+test("Move to this machine opens the card, which can still open the live session", async ({ page }) => {
+  const row = await setup(page, studio("online", true));
+  await row.click({ button: "right" });
+  const move = page.getByTestId("session-menu-move-here");
+  await expect(move).toHaveText("Move to this machine…");
+  await move.click();
+  await expect(page.getByTestId("session-menu")).toHaveCount(0);
+  expect(await remoteCalls(page)).not.toContain("relay open d-studio");
   const ways = page.getByTestId("elsewhere-card").locator(".ways button");
   await expect(ways).toHaveText(["Open on Studio", "Continue here", "Go on from its notes"]);
   await expect(page.getByTestId("open-on")).toHaveClass(/\bpri\b/);
@@ -96,8 +96,18 @@ test("a machine that lets others open it leads with Open on, and opening lands o
   await expect(page.getByTestId("open-on-line")).toHaveCount(0);
 
   await page.getByTestId("open-on").click();
+  await expect(page.getByTestId("composer-input")).toBeFocused();
   await expect(page.getByTestId("elsewhere-card")).toHaveCount(0);
-  expect(await remoteCalls(page)).toContain("relay open d-studio");
+});
+
+async function noChecks(page: Page) {
+  const calls = await page.evaluate(() => (window as unknown as { __accountCalls: unknown[][] }).__accountCalls);
+  expect(calls.some(([name]) => name === "continueChecks")).toBe(false);
+}
+
+test("a press opens the picked conversation without continuing checks", async ({ page }) => {
+  const pick = await setup(page, studio("online", true));
+  await pick.click();
   // Studio's project is listed as any opened project is, with the session
   // selected in it.
   const heads = page.getByTestId("project-head");
@@ -107,16 +117,24 @@ test("a machine that lets others open it leads with Open on, and opening lands o
   await expect(row).toHaveCount(1);
   await expect(page.locator(".session.on [data-testid=session-row]")).toHaveText(/Relay frame queue limits/);
   await expect(page.getByTestId("composer-input")).toBeFocused();
+  await expect(page.getByTestId("elsewhere-card")).toHaveCount(0);
+  await noChecks(page);
+  expect(await remoteCalls(page)).toContain("relay open d-studio");
+  const started = () => page.evaluate(() => {
+    const { calls } = (window as unknown as { __integrated: { calls: { method: string; options?: unknown }[] } }).__integrated;
+    return calls.find((call) => call.method === "start")?.options;
+  });
+  await expect.poll(started).toMatchObject({ project: THERE, session: "conv-relay" });
   // The fold keeps only what is not on screen as a live row.
   await expect(page.getByTestId("elsewhere-fold")).toContainText("On other machines · 1");
   await expect(page.getByTestId("elsewhere-row")).toHaveCount(1);
   await expect(page.getByTestId("elsewhere-row")).toHaveText(/Linux keyring fallback/);
 });
 
-test("a failed opening keeps the card and says why", async ({ page }) => {
-  await setup(page, studio("online", true));
+test("a failed opening shows the card and says why", async ({ page }) => {
+  const row = await setup(page, studio("online", true));
   await page.evaluate(() => localStorage.setItem("fake.relayOpenFails", "it stopped answering"));
-  await page.getByTestId("open-on").click();
+  await row.click();
   await expect(page.getByTestId("open-on-failed")).toHaveText(
     "Couldn't open Studio: it stopped answering. Try again, or continue here.",
   );
@@ -126,7 +144,8 @@ test("a failed opening keeps the card and says why", async ({ page }) => {
 });
 
 test("a machine closed to others has no Open on, only the quiet line", async ({ page }) => {
-  await setup(page, studio("closed", false));
+  const row = await setup(page, studio("closed", false));
+  await row.click();
   await expect(page.getByTestId("open-on")).toHaveCount(0);
   await expect(page.getByTestId("continue-here")).toHaveClass(/\bpri\b/);
   await expect(page.getByTestId("open-on-line")).toHaveText(
@@ -135,7 +154,8 @@ test("a machine closed to others has no Open on, only the quiet line", async ({ 
 });
 
 test("an asleep machine keeps Open on off beside Continue here, saying when it was last seen", async ({ page }) => {
-  await setup(page, studio("asleep", false));
+  const row = await setup(page, studio("asleep", false));
+  await row.click();
   const ways = page.getByTestId("elsewhere-card").locator(".ways button");
   await expect(ways).toHaveText(["Continue here", "Open on Studio", "Go on from its notes"]);
   await expect(page.getByTestId("open-on")).toBeDisabled();
@@ -144,4 +164,70 @@ test("an asleep machine keeps Open on off beside Continue here, saying when it w
   // The line stands in line with the buttons above it.
   const left = async (testid: string) => (await page.getByTestId(testid).boundingBox())!.x;
   expect(await left("open-on-line")).toBe(await left("continue-here"));
+});
+
+function looking() {
+  const read = studio("offline", false);
+  return { ...read, machines: [{ ...read.machines[0], looking: true }] };
+}
+
+async function found(page: Page) {
+  await page.evaluate(
+    (read) => (window as unknown as { __setRelay: (read: unknown) => void }).__setRelay(read),
+    studio("online", true),
+  );
+}
+
+test("a pick waits quietly for discovery and opens when the machine answers", async ({ page }) => {
+  const row = await setup(page, looking());
+  await row.click();
+  await expect(page.getByTestId("elsewhere-opening").getByRole("status")).toHaveText("Opening on Studio…");
+  await expect(page.getByTestId("elsewhere-card")).toHaveCount(0);
+  await found(page);
+  await expect(page.getByTestId("composer-input")).toBeFocused();
+  await noChecks(page);
+});
+
+test("Cancel returns to the previous view and ignores discovery", async ({ page }) => {
+  const row = await setup(page, looking());
+  await row.click();
+  await page.getByTestId("elsewhere-cancel").click();
+  await found(page);
+  await expect(page.getByTestId("start-agent")).toBeVisible();
+  await expect(page.getByTestId("elsewhere-opening")).toHaveCount(0);
+  expect(await remoteCalls(page)).not.toContain("relay open d-studio");
+});
+
+test("returning to a local session while the project opens leaves it in front", async ({ page }) => {
+  const row = await setup(page, studio("online", true), [THERE]);
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  const local = page.getByTestId("composer-input");
+  await local.fill("Keep this draft");
+  await row.click();
+  await page.waitForFunction((path) => (window as unknown as { __describing: (path: string) => boolean }).__describing(path), THERE);
+  await expect(page.getByTestId("elsewhere-opening")).toBeVisible();
+  await expect(local).toBeHidden();
+  await expect(page.getByTestId("elsewhere-cancel")).toBeFocused();
+  await expect(page.getByTestId("elsewhere-card")).toHaveCount(0);
+  await page.getByTestId("session-row").click();
+  await expect(page.getByTestId("elsewhere-opening")).toHaveCount(0);
+  await page.evaluate((path) => (window as unknown as { __describe: (path: string) => void }).__describe(path), THERE);
+  await expect(page.getByTestId("project-head")).toHaveCount(2);
+  await expect(local).toBeFocused();
+  await expect(local).toHaveValue("Keep this draft");
+  await noChecks(page);
+});
+
+test("the keyboard opens the row menu or the session itself", async ({ page }) => {
+  await setup(page, studio("online", true));
+  await page.getByTestId("sessions-nav").focus();
+  await page.keyboard.press("End");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Shift+F10");
+  await expect(page.getByTestId("session-menu-move-here")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("composer-input")).toBeFocused();
+  await noChecks(page);
 });
