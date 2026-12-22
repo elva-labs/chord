@@ -1100,10 +1100,16 @@ and gives the view its answer. Deny refuses it. Closing the view discards
 its state. A call already sent can still take effect.
 
 Views must work inline with the scripts and styles they carry. They run
-in two sandboxed frames with the restrictions of a
-[presented page](../hooks.md), including the limits on blocking network
-hints and WebRTC. Chord grants no file access, external links, forms,
-storage, popups or access to the conversation. A view cannot ask Chord
+in two sandboxed frames. Chord asks the browser to disable DNS prefetching
+and block WebRTC. Browsers can ignore these directives, so network hints
+may still reach a host. Chord also removes the WebRTC connection and
+transport constructors before app scripts run. The script policy follows
+nested frames and prevents them from running fresh scripts.
+
+Put JavaScript in inline script blocks and attach event listeners there.
+HTML event attributes and scripts generated at runtime cannot run.
+Chord grants no file access, external links, forms, storage, popups or
+access to the conversation. A view cannot ask Chord
 to send a message or switch to full screen.
 
 What the agent did between two things it said folds into one line, such as

@@ -132,3 +132,53 @@ test("after a click the app cannot focus its input while the user types", async 
   await page.keyboard.type("inside");
   await expect(input).toHaveValue("inside");
 });
+
+test("the app cannot create a peer connection directly or in a nested document", async ({ page, browserName }) => {
+  const app = await openApp(page);
+  const button = app.getByRole("button");
+  const direct = await button.evaluate(() => {
+    try {
+      new RTCPeerConnection().close();
+      return "connected";
+    } catch {
+      return ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel", "RTCDtlsTransport",
+        "RTCIceTransport", "RTCSctpTransport"].every(key => {
+          const descriptor = Object.getOwnPropertyDescriptor(window, key);
+          return descriptor && !descriptor.configurable && !descriptor.writable && descriptor.value === undefined;
+        });
+    }
+  });
+  expect(direct).toBe(true);
+
+  for (const kind of ["about:blank", "srcdoc", "javascript:"]) {
+    // Chromium rejects the javascript: navigation without firing load.
+    const rejected = browserName === "chromium" && kind === "javascript:"
+      ? page.waitForEvent("console", message => /JavaScript URL.*Content Security Policy/i.test(message.text()))
+      : null;
+    const access = await button.evaluate(async (_, { kind, loads }) => {
+      const child = document.createElement("iframe");
+      child.name = kind;
+      const code = `window.name = "ran"; new RTCPeerConnection().close(); window.name = "connected";`;
+      if (kind === "srcdoc") child.srcdoc = "<script>" + code + "</script>";
+      else child.src = kind === "javascript:" ? kind + code : kind;
+      const loaded = new Promise<void>(resolve => child.onload = () => resolve());
+      document.body.append(child);
+      function attempt() {
+        try {
+          const win = child.contentWindow as Window & typeof globalThis;
+          new win.RTCPeerConnection().close();
+          return "connected";
+        } catch (error) {
+          return (error as Error).name;
+        }
+      }
+      const initial = attempt();
+      if (loads) await loaded;
+      return [initial, attempt()];
+    }, { kind, loads: !rejected });
+    await rejected;
+    expect(access).toEqual(["SecurityError", "SecurityError"]);
+    const nested = app.locator(`iframe[name="${kind}"]`).contentFrame();
+    expect(await nested.locator("html").evaluate(() => window.name)).toBe(kind);
+  }
+});

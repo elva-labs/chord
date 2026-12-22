@@ -133,7 +133,9 @@
       host = bridge(view, message => frame?.contentWindow?.postMessage(message, "*"),
         () => { clearTimeout(timer); status = "ready"; },
         size => { if (!pending) height = size; }, request => pending = request);
-      release = serveFrame(appDocument(view.html, name), address => src = address, () => close(true));
+      const document = await appDocument(view.html, name);
+      if (run !== generation) return;
+      release = serveFrame(document, address => src = address, () => close(true));
     } catch {
       if (run === generation) close(true);
     }

@@ -72,10 +72,11 @@ it("keeps at most three views, counting views even when they share a row", () =>
   expect(frames.rows()).toEqual(new Set(["two"]));
 });
 
-it("disables DNS prefetching in both app documents", () => {
-  const page = new DOMParser().parseFromString(appDocument("<p>App</p>"), "text/html");
+it("restricts WebRTC and DNS prefetching in both app documents", async () => {
+  const page = new DOMParser().parseFromString(await appDocument("<p>App</p>"), "text/html");
   const inner = new DOMParser().parseFromString(page.querySelector("iframe")!.srcdoc, "text/html");
   for (const doc of [page, inner]) {
+    expect(doc.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute("content")).toContain("webrtc 'block'");
     expect(doc.querySelector('meta[http-equiv="x-dns-prefetch-control"]')?.getAttribute("content")).toBe("off");
   }
 });
