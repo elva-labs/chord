@@ -48,7 +48,47 @@ impl Scan<'_> {
         };
         let flags = match name {
             "ls" => "laAh1dtSrR",
-            "head" => "qv",
+            "head" | "tail" => "qv",
+            "wc" => "clmwL",
+            "pwd" if args.is_empty() => {
+                self.path(s, List, ".");
+                return;
+            }
+            "which"
+                if !args.is_empty()
+                    && args.iter().all(|v| {
+                        !v.is_empty()
+                            && !v.starts_with('-')
+                            && v.bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+                    }) =>
+            {
+                return
+            }
+            "jq" => {
+                let mut it = args.iter().peekable();
+                while it
+                    .next_if(|v| matches!(v.as_str(), "-r" | "-c" | "-e" | "-M"))
+                    .is_some()
+                {}
+                static FIELD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                    regex::Regex::new(
+                        r"^\.(?:[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)?$",
+                    )
+                    .unwrap()
+                });
+                if !it.next().is_some_and(|v| FIELD.is_match(v)) {
+                    self.opaque("unsupported jq filter or option");
+                }
+                for file in it {
+                    if file.starts_with('-') {
+                        self.opaque("jq option");
+                    } else {
+                        self.path(s, Read, file);
+                    }
+                }
+                return;
+            }
             "grep" | "rg" | "ag" => return self.search(s, name, args),
             "cat" => "nbEsuvt",
             "mkdir" => "p",
@@ -243,7 +283,7 @@ impl Scan<'_> {
                 continue;
             }
             if options
-                && name == "head"
+                && matches!(name, "head" | "tail")
                 && arg
                     .strip_prefix('-')
                     .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
@@ -251,7 +291,7 @@ impl Scan<'_> {
                 continue;
             }
             if options
-                && name == "head"
+                && matches!(name, "head" | "tail")
                 && (arg.starts_with("-n") || arg == "--lines" || arg.starts_with("--lines="))
             {
                 let count = match arg.as_str() {
@@ -707,6 +747,14 @@ impl Scan<'_> {
                 } else {
                     op
                 };
+                if op.strip_suffix('p').is_some_and(|range| {
+                    range.split(',').count() <= 2
+                        && range
+                            .split(',')
+                            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                }) {
+                    continue;
+                }
                 if let Some(p) = op.strip_prefix("w ") {
                     self.path(s, Write, p);
                 } else if let Some(p) = op.strip_prefix("r ") {
@@ -758,7 +806,12 @@ impl Scan<'_> {
                         self.unknown("find type")
                     }
                 }
-                "-iname" => {
+                "-not" if it.next_if(|x| x.as_str() == "-path").is_some() => {
+                    if it.next().is_none() {
+                        self.opaque("missing find exclusion");
+                    }
+                }
+                "-iname" | "-path" => {
                     if it.next().is_none() {
                         self.unknown(a)
                     }

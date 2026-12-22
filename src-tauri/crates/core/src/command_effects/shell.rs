@@ -149,7 +149,36 @@ impl Scan<'_> {
             if args.first().is_some_and(|x| x == "rm") {
                 self.effect(Bulk)
             }
-            for path in self.expand(s, &value) {
+            let paths = if s.globs.is_none()
+                && matches!(args.first().map(String::as_str), Some("ls" | "cat"))
+                && value
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|leaf| leaf.starts_with("*.") && leaf.len() > 2)
+                && value.bytes().filter(|b| *b == b'*').count() == 1
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"*./_-".contains(&b))
+            {
+                // Unknown shell options can add hidden or case-insensitive matches,
+                // or leave the literal word in place.
+                let mut possible = s.clone();
+                possible.globs = Some(GlobOptions {
+                    dotglob: true,
+                    ..Default::default()
+                });
+                let mut paths = self.expand_read(&possible, &value);
+                if !cfg!(windows) {
+                    paths.push(value.clone());
+                }
+                for p in &paths {
+                    self.path(s, Read, p);
+                }
+                paths
+            } else {
+                self.expand(s, &value)
+            };
+            for path in paths {
                 if path.starts_with('-') && path != value {
                     self.opaque("option from glob")
                 }

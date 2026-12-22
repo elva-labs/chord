@@ -3211,3 +3211,41 @@ fn review_status() {
         .unwrap();
     cases(&h, Mode::Plan, Refuse, &["git status"]);
 }
+
+#[test]
+fn review_reads() {
+    let (_d, mut h) = fixture();
+    h.globs = None;
+    for name in ["pwd", "tail", "wc", "jq", "which"] {
+        h.identities.insert(name.into(), "fixture".into());
+    }
+    fs::write(h.cwd.join("pkg/a.txt"), "").unwrap();
+    cases(
+        &h,
+        Mode::Plan,
+        Allow,
+        &[
+            "pwd",
+            "tail -20 file",
+            "wc -l file",
+            "jq . package.json",
+            "which node",
+            "sed -n '1,40p' file",
+            "find . -not -path './node_modules/*'",
+            "ls pkg/*.txt",
+        ],
+    );
+    cases(
+        &h,
+        Mode::AllowInProject,
+        Ask,
+        &[
+            "jq env",
+            "jq '$ENV'",
+            "jq --rawfile var ../x .",
+            "sed -n '1,40w ../x' file",
+            "tail ../x",
+            "wc .env",
+        ],
+    );
+}
