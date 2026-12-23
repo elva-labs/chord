@@ -330,6 +330,18 @@ account has the offer. The destination can ask to interrupt the current
 turn or cancel the claim. A machine that signs in again keeps its sessions
 under its new device id, and settles a hold made under the earlier one.
 
+A desktop advertising `sessionTakeIn` takes in a session [sent from
+another machine](reference/sessions.md#moving-a-session-to-another-machine).
+The sending desktop holds the session itself, for the device id the other
+one gives. `session_take_in` names the session token. Without a claim it
+answers that device id and what continuing the session there would run
+into. With the claim of the hold it starts the move, once for a claim, and
+each further call says how far it is or how it ended, which is kept for ten
+minutes. It also takes another agent account to use, the warnings the user
+went on past, and a cancel. `session_move_back` gives a session back that
+nothing was done in since. A machine without the capability needs a newer
+Chord before a session can be sent to it.
+
 ### Notification reports
 
 After writing its sealed notification choices, a phone sends

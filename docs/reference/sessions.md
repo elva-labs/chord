@@ -3604,10 +3604,71 @@ shows the move's line in the conversation's place, and opens the project
 when the account has the session here. A move whose project is opened goes
 to that project.
 
+### Moving a session to another machine
+
+Move to in the menu of a session's row lists your other machines and sends
+the session to the one you pick. It is there for a session of this machine
+that you started yourself and that has a conversation to go on with, in a
+project whose sessions sync, once your account has another machine. A
+session in a terminal can be sent as well.
+
+A machine that can take the session is listed first. One that cannot is
+grey, with the reason under its name, such as since when it is asleep or
+offline, that it is not open to your other machines, that it is a server or
+needs a newer Chord, or that the agent or the project is not there. Chord asks each machine that is online when the menu
+opens. One that has not answered can still be picked, and the line says
+why if it could not take the session.
+
+A move this way is the same move as [one made from the other
+machine](#moving-a-session-here), and the line above the composer says how
+it stands in the same way. A running turn finishes first, and so do the
+sessions this one started, unless you choose Move now. You can go on
+writing until then. Queued messages go along and are sent there. The line
+asks before the move goes on when:
+
+- files cannot move, or the work is not carried at all. Move without it
+  leaves them on this machine;
+- the account the session uses is not on the other machine. Your Default
+  account there can be used instead, unless it is the one missing. Signing
+  in to another account has to be done on that machine;
+- placing the conversation replaces an older copy the agent has there.
+
+What can be asked is asked before the session stops. Anything found once
+it has stopped is asked after it was let go again, so it can be used here
+while the question stands.
+
+The other machine places the conversation and the work, and goes on with
+that if the connection is lost. When it has not been heard from for a
+while, this machine ends [the hold](#holding-a-session-for-a-move), and the
+account's answer says where the session is. Until the account answers, the
+session goes on nowhere here. A move that did not happen says that the
+session is still here, with the reason in the tip and Try again, and a
+session that was running goes on.
+
+The row of a session that went stays in its place, with the machine's name
+as a tag and what the session is doing there. It is not listed under On
+other machines as well. Selecting it [opens the session live
+there](#opening-a-session-on-its-machine), and a session on screen when it
+moves opens there by itself. Move here, in the menu of the row and of the
+tag in the header, brings it back.
+
+A line in the conversation says when it moved and where, with Undo. Undo
+asks the other machine to give the session back, by the rules an [Undo
+there](#moving-a-session-here) has: files and a conversation changed there
+since stay on that machine, and the line says so. It is offered, after a
+restart too, until the first message sent there, and not for a session that
+took queued messages along. When the session went on there in another way,
+that machine refuses. A machine that cannot be reached cannot give the
+session back, and the line says that the session is still there. Move here
+then goes on from the copy in the account.
+
 ### Holding a session for a move
 
-When both desktops support a hold and can reach each other, the desktop
-taking a session asks its current machine to stop it first. You can leave
+When both desktops support a hold and can reach each other, the machine a
+session is on stops it before the other takes it. The desktop taking the
+session asks for that, and a desktop [sending
+one](#moving-a-session-to-another-machine) does it itself, for the machine
+the session goes to. You can leave
 the turn to finish, choose Move now to interrupt it or Cancel. The move
 also waits for running sessions this one started. A question or permission
 ends the wait. Chord saves the request and ends the process without
@@ -3633,10 +3694,9 @@ the move.
 Take back on the source cancels a hold. Cancel and Take back each write
 to the same version of the account record as the claim. Only one write
 can succeed. A lost connection leaves the session held until the account
-answers. After a restart or when the destination stops renewing the hold,
-the source checks the home and cancels any outstanding claim before it
-allows a new start. The destination renews the hold every 30 seconds, and
-again after 5 seconds when a renewal fails. After 90 seconds without
+answers. After a restart or when the hold is no longer renewed, the source checks the home and cancels any outstanding claim before it
+allows a new start. The desktop the move was made on renews the hold every
+30 seconds, and again after 5 seconds when a renewal fails. After 90 seconds without
 renewal the source tries to cancel it. A timeout alone never releases the
 session.
 
@@ -3763,9 +3823,11 @@ a restart:
   stays marked here, naming the third. Nothing of it came from here, so
   its newer work is only offered, never laid by itself.
 
-The session's row stays where it was, its name in the quieter hand and
-the other machine as a dashed tag beside how its work here stands.
-Selected, it does not start. Once its turn here is over it takes no keys
+The session's row stays where it was, with the other machine as a tag.
+While that machine can be reached, selecting the row [opens the session
+there](#moving-a-session-to-another-machine), and taking the newer work is
+in the menu of the tag in its header. Otherwise the row shows what was
+left here. Selected, it does not start. Once its turn here is over it takes no keys
 and no messages, whether a plugin, another session or the board sends
 them, and nothing starts or wakes it here; a session that tries is told
 it continues on the other machine. Its conversation reads as it was when

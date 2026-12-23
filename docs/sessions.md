@@ -136,6 +136,13 @@ back until work goes on here, such as your first message from any device.
 The agent is told in one line what came along, and a question or permission
 it waited on comes back on its card.
 
+To send a session to another machine, choose Move to in its row's menu and
+pick the machine. One that cannot take it is grey and says why. The same
+line follows the move, and queued messages go along. The row stays where it
+was, with the machine's name, and opens the session live there. Undo brings
+it back until your first message there. See [moving a session to another
+machine](reference/sessions.md#moving-a-session-to-another-machine).
+
 A reachable desktop can [hold the session for the move](reference/sessions.md#holding-a-session-for-a-move).
 Take back on that desktop cancels a pending move. A sleeping or unreachable
 machine can still run the session until it sees the new home.
