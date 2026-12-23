@@ -134,7 +134,7 @@ fn target_files(
     carried.check_unique_paths()?;
     let (id, folder, primary) = handle(&carried.conversation)?;
     if carried.files.len() > MAX_FILES || !carried.files.iter().any(|f| f.path == primary) {
-        return Err(Error::Failed("The conversation is incomplete".into()));
+        return Err(Error::Malformed("The conversation is incomplete".into()));
     }
     let target_folder = crate::claude_records::writing_name(&to.folder);
     let conversation = Conversation::new(1, serde_json::json!({"id": id, "folder": target_folder}));

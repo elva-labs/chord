@@ -1463,6 +1463,11 @@ pub enum Error {
     /// The conversation was written by a harness version or format that this
     /// machine cannot place.
     Incompatible(String),
+    /// The carried conversation is not whole, or does not read as one of
+    /// its harness's.
+    Malformed(String),
+    /// The conversation can go on in no folder of this machine.
+    NotHere(String),
     /// Placing would overwrite a conversation already on this machine that
     /// has content the carried conversation lacks.
     Conflict(String),
@@ -1489,6 +1494,8 @@ impl fmt::Display for Error {
             }
             Error::NotFound(reason)
             | Error::Incompatible(reason)
+            | Error::Malformed(reason)
+            | Error::NotHere(reason)
             | Error::Conflict(reason)
             | Error::Unavailable(reason)
             | Error::Io(reason)

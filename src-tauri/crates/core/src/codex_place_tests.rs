@@ -496,7 +496,7 @@ fn a_history_that_does_not_line_up_with_its_base_is_refused_before_writing() {
                 file(&leaf, &leaf_text),
             ]))
             .unwrap_err();
-        assert!(matches!(refused, Error::Incompatible(_)), "{refused}");
+        assert!(matches!(refused, Error::Malformed(_)), "{refused}");
     }
     assert!(!machine.home.join("sessions").exists());
     assert!(machine.codex.asked().is_empty());
@@ -1173,11 +1173,11 @@ fn a_history_codex_does_not_know_or_that_did_not_all_come_is_refused_before_writ
     let forked = first(ID, "/Users/a/repo", Some(BASE), "paginated");
     assert!(matches!(
         machine.place(&one(&forked)),
-        Err(Error::Incompatible(_))
+        Err(Error::Malformed(_))
     ));
     assert!(matches!(
         machine.place(&one("not a rollout\n")),
-        Err(Error::Incompatible(_))
+        Err(Error::Malformed(_))
     ));
     assert!(!machine.home.join("sessions").exists());
     assert!(!machine.journal());
@@ -1374,7 +1374,7 @@ fn a_workspace_root_with_no_place_on_another_platform_is_refused_naming_it() {
     let refused = machine
         .place_from(&one(&with_root), &from, &macos)
         .unwrap_err();
-    assert!(matches!(refused, Error::Incompatible(_)), "{refused}");
+    assert!(matches!(refused, Error::NotHere(_)), "{refused}");
     assert!(refused.to_string().contains(r"D:\shared\lib"), "{refused}");
     assert!(!machine.home.join("sessions").exists());
 

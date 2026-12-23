@@ -699,6 +699,9 @@ struct Inner {
     /// Told of each conversation seen to go on on another machine, so that
     /// what its sessions here wait on the user for is withdrawn.
     went_elsewhere: OnceLock<WentElsewhere>,
+    /// Where the copies read here are laid out, when not in the system's
+    /// temporary folder.
+    copies_in: OnceLock<PathBuf>,
     moves: holding::Moves,
     last_recovery: Mutex<Option<u64>>,
     /// The homes of sessions under an earlier device id of this machine are
@@ -905,6 +908,7 @@ impl AccountHere {
                 life: Mutex::new(()),
                 seq: Mutex::new(0),
                 went_elsewhere: OnceLock::new(),
+                copies_in: OnceLock::new(),
                 moves: Default::default(),
                 last_recovery: Default::default(),
                 taking_up: Default::default(),
@@ -947,6 +951,7 @@ impl AccountHere {
         let spawned = thread::Builder::new()
             .name("account-launch".into())
             .spawn(move || {
+                inner.sweep_copies();
                 let wired = inner.wiring().map(|_| ());
                 if let Err(error) = &wired {
                     eprintln!("account: {error}");
@@ -1310,6 +1315,7 @@ impl AccountHere {
     /// `within` to finish. Answers whether they did.
     pub fn ending(&self, within: Duration) -> bool {
         let started = Instant::now();
+        self.last_copies_done();
         // Before the store stops refreshes, which the cancel may need.
         self.inner
             .leave_phone(phones::PHONE_CANCEL_WAIT.min(within / 4));

@@ -355,17 +355,23 @@ fn carried_database(bytes: &[u8], id: &str, state_dir: &Path) -> Result<Database
     let scratch = Scratch::new(state_dir)?;
     let copy = scratch.0.join("carried.db");
     std::fs::write(&copy, bytes).map_err(|e| Error::io("copy the carried conversation", e))?;
-    let connection = Connection::open(&copy)
-        .map_err(|e| Error::Failed(format!("The carried conversation could not be read: {e}")))?;
+    let connection = Connection::open(&copy).map_err(|e| {
+        Error::Malformed(format!("The carried conversation could not be read: {e}"))
+    })?;
     let checked: String = connection
         .query_row("PRAGMA integrity_check", [], |row| row.get(0))
-        .map_err(|e| Error::Failed(format!("The carried conversation could not be read: {e}")))?;
+        .map_err(|e| {
+            Error::Malformed(format!("The carried conversation could not be read: {e}"))
+        })?;
     if checked != "ok" {
-        return Err(Error::Failed(
+        return Err(Error::Malformed(
             "The carried conversation's database is damaged".into(),
         ));
     }
-    read_database(&connection, id)
+    read_database(&connection, id).map_err(|error| match error {
+        Error::Failed(why) => Error::Malformed(why),
+        error => error,
+    })
 }
 
 /// The brain folder's files, by their paths under the harness's folder,
@@ -609,7 +615,7 @@ pub(crate) fn place(
     let _guard = carry_files::lock();
     let (id, bound) = handle(&carried.conversation)?;
     if !bound.is_some_and(|bound| same_folder(bound, &to.folder)) {
-        return Err(Error::Incompatible(not_here(bound, &to.folder)));
+        return Err(Error::NotHere(not_here(bound, &to.folder)));
     }
     let conversation = carried.conversation.clone();
     let database = database(id)?;
@@ -668,7 +674,7 @@ fn target_files(
         files.push((file.path.clone(), file.bytes.clone()));
     }
     if !files.iter().any(|(path, _)| path == database) {
-        return Err(Error::Failed(format!(
+        return Err(Error::Malformed(format!(
             "The conversation {id} came without its database"
         )));
     }

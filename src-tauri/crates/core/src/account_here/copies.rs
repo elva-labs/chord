@@ -9,10 +9,11 @@
 //! Nothing is claimed and no record is written: the session stays its
 //! home's.
 //!
-//! The folder goes once the window lets go of the copy, when this machine
-//! signs out, or when newer copies take its place. One left by a Chord
-//! that ended without letting go is removed as the next copy is read,
-//! which a lock its owner holds tells from one in use.
+//! The folder goes once the window lets go of the copy. It goes as well
+//! when the window closes or loads its page again, when this machine signs
+//! out and when Chord ends, whatever the window said. One left by a Chord
+//! that could not end so is removed as Chord starts and as the next copy
+//! is read, which a lock its owner holds tells from one in use.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -26,12 +27,11 @@ use super::{AccountHere, Inner};
 use crate::account_signin::Cancel;
 use crate::carry::{CarryCtx, Error as CarryError, Platform, Target};
 
-/// The most copies held at once; past it the oldest goes. The window lets
-/// go of each as it leaves it, but for one that is loaded again.
-const HELD_MOST: usize = 4;
-
 /// What the copies' folders are named from.
 const PREFIX: &str = "chord-copy-";
+
+/// The file in a copy's folder its owner holds locked.
+const LOCK: &str = "lock";
 
 /// The newest version of a harness's handle on a conversation that the
 /// harnesses here read.
@@ -45,7 +45,8 @@ const HANDLE_NEWEST: u32 = 1;
     tag = "state"
 )]
 pub enum LastCopy {
-    /// Whose history it reads as, and the head of the conversation it is.
+    /// Whose history it reads as, the head of the conversation it is, and
+    /// when its machine published it, in milliseconds, where that is known.
     Here {
         agent: String,
         project: String,
@@ -53,6 +54,7 @@ pub enum LastCopy {
         session: String,
         config_dir: String,
         head: String,
+        at: Option<u64>,
     },
     /// `reason` says it in the words of what failed, where something did.
     None { why: NoCopy, reason: Option<String> },
@@ -70,8 +72,11 @@ pub enum NoCopy {
     Damaged,
     /// A newer Chord or agent wrote it in a way this one does not read.
     Newer,
+    /// What the account holds is not what the session's record names, as
+    /// while a newer copy is on its way.
+    Changing,
     /// Its agent is not one whose conversations are read here, or cannot
-    /// be run here to read it.
+    /// be run here to read it, or cannot go on with it on this machine.
     Agent,
     /// The account could not be asked.
     Unreached,
@@ -89,9 +94,9 @@ struct CopyFolder {
 }
 
 impl CopyFolder {
-    fn new() -> std::io::Result<Self> {
-        sweep(&std::env::temp_dir());
-        let at = std::env::temp_dir().join(format!("{PREFIX}{}", uuid::Uuid::new_v4()));
+    fn new(temp: &Path) -> std::io::Result<Self> {
+        sweep(temp);
+        let at = temp.join(format!("{PREFIX}{}", uuid::Uuid::new_v4()));
         let builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         let builder = {
@@ -102,9 +107,13 @@ impl CopyFolder {
         };
         builder.create(&at)?;
         let mut folder = CopyFolder { at, lock: None };
-        let lock = File::create(folder.at.join("lock"))?;
+        // It takes its name once it is locked, so a lock by its name that
+        // is free is one whose owner is gone.
+        let made = folder.at.join("lock.new");
+        let lock = File::create(&made)?;
         lock.lock()?;
         folder.lock = Some(lock);
+        std::fs::rename(&made, folder.at.join(LOCK))?;
         // Agents name a folder by its resolved path.
         folder.at = dunce::canonicalize(&folder.at)?;
         Ok(folder)
@@ -120,31 +129,49 @@ impl Drop for CopyFolder {
 }
 
 /// Removes the copies in `temp` that no Chord holds any more. One with no
-/// lock file is being made, or is no copy's.
-fn sweep(temp: &Path) {
+/// lock is being made, or is no copy's.
+pub(super) fn sweep(temp: &Path) {
     for entry in std::fs::read_dir(temp).into_iter().flatten().flatten() {
-        if !entry.file_name().to_string_lossy().starts_with(PREFIX)
-            || !entry.file_type().is_ok_and(|kind| kind.is_dir())
-        {
+        if !is_copy(&entry) {
             continue;
         }
-        let Ok(lock) = File::options().write(true).open(entry.path().join("lock")) else {
+        let Ok(lock) = File::options().write(true).open(entry.path().join(LOCK)) else {
             continue;
         };
-        if lock.try_lock().is_ok() && is_old(&lock) {
+        if lock.try_lock().is_ok() {
+            // Windows removes no file that is open.
             drop(lock);
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
 }
 
-/// Whether the lock was made long enough ago that its owner has taken it.
-fn is_old(lock: &File) -> bool {
-    lock.metadata()
-        .and_then(|meta| meta.modified())
-        .ok()
-        .and_then(|at| at.elapsed().ok())
-        .is_some_and(|age| age > std::time::Duration::from_secs(60))
+/// Whether `entry` is a folder [`CopyFolder::new`] made for this user: a
+/// folder of its exact name, no link, and the user's own.
+fn is_copy(entry: &std::fs::DirEntry) -> bool {
+    let name = entry.file_name();
+    let named = name
+        .to_str()
+        .and_then(|name| name.strip_prefix(PREFIX))
+        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok_and(|read| read.to_string() == id));
+    // The metadata is the entry's own, never that of what a link names.
+    named
+        && entry
+            .metadata()
+            .is_ok_and(|meta| meta.is_dir() && is_own(&meta))
+}
+
+#[cfg(unix)]
+fn is_own(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    meta.uid() == unsafe { libc::geteuid() }
+}
+
+/// The temporary folder is the user's own there.
+#[cfg(not(unix))]
+fn is_own(_: &std::fs::Metadata) -> bool {
+    true
 }
 
 /// A copy the window reads, by the id the window gave it.
@@ -186,11 +213,31 @@ impl AccountHere {
         // The folder is removed with the slot free.
         drop(gone);
     }
+
+    /// Lets go of every copy: the window that read them is gone, or loads
+    /// its page again, or Chord ends.
+    pub fn last_copies_done(&self) {
+        let gone = std::mem::take(&mut self.inner.slot().copies);
+        drop(gone);
+    }
 }
 
 type Refused = (NoCopy, Option<String>);
 
 impl Inner {
+    /// Where the copies' folders are made.
+    pub(super) fn copies_in(&self) -> PathBuf {
+        self.copies_in
+            .get()
+            .cloned()
+            .unwrap_or_else(std::env::temp_dir)
+    }
+
+    /// Removes the copies an earlier Chord left behind.
+    pub(super) fn sweep_copies(&self) {
+        sweep(&self.copies_in());
+    }
+
     fn last_copy(
         &self,
         id: &str,
@@ -198,18 +245,20 @@ impl Inner {
         project: Option<&Path>,
     ) -> Result<LastCopy, Refused> {
         let cancel = Cancel::new();
-        let dropped = {
+        let replaced = {
             let mut slot = self.slot();
-            slot.copies.retain(|held| held.id != id);
+            let (replaced, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut slot.copies)
+                .into_iter()
+                .partition(|held| held.id == id);
+            slot.copies = kept;
             slot.copies.push(Held {
                 id: id.into(),
                 cancel: cancel.clone(),
                 folder: None,
             });
-            let over = slot.copies.len().saturating_sub(HELD_MOST);
-            slot.copies.drain(..over).collect::<Vec<_>>()
+            replaced
         };
-        drop(dropped);
+        drop(replaced);
         let read = self.lay_copy(token, project, &cancel);
         let mut slot = self.slot();
         let at = slot.copies.iter().position(|held| held.id == id);
@@ -266,7 +315,8 @@ impl Inner {
         let carried =
             fetch_carried(&engine, &carrying, &|_, _| cancel.is_cancelled()).map_err(refused)?;
 
-        let folder = CopyFolder::new().map_err(|e| (NoCopy::Failed, Some(e.to_string())))?;
+        let folder = CopyFolder::new(&self.copies_in())
+            .map_err(|e| (NoCopy::Failed, Some(e.to_string())))?;
         // The account's own directory as the settings name one, and the
         // harness's folder in it, which some keep a level below.
         let config_dir = folder.at.join("account");
@@ -293,14 +343,17 @@ impl Inner {
         };
         // Files the conversation names open from the project here. A harness
         // that keeps a conversation to its folder has it as it was there.
+        let listed = self.elsewhere().into_iter().find(|one| one.token == token);
+        // The listing may name a newer copy than the one fetched.
+        let at = listed
+            .as_ref()
+            .and_then(|one| one.copy.as_ref())
+            .filter(|copy| copy.head == stream.head)
+            .map(|copy| copy.at);
         let mapped = project.map(|project| {
             let repo = crate::git::workdir(project).unwrap_or_else(|_| project.to_path_buf());
-            let worktree = self
-                .elsewhere()
-                .into_iter()
-                .find(|one| one.token == token)
-                .and_then(|one| one.worktree);
-            folder_here(origin, worktree.as_deref(), project, &repo, &repo, false)
+            let worktree = listed.as_ref().and_then(|one| one.worktree.as_deref());
+            folder_here(origin, worktree, project, &repo, &repo, false)
         });
         let (project_root, cwd) = mapped
             .filter(|(_, folder)| carry.goes_on_in(&carried.conversation, folder).is_ok())
@@ -322,9 +375,12 @@ impl Inner {
             .map_err(|error| {
                 let why = match &error {
                     CarryError::Incompatible(_) => NoCopy::Newer,
-                    CarryError::Unavailable(_) => NoCopy::Agent,
-                    CarryError::Io(_) => NoCopy::Failed,
-                    _ => NoCopy::Damaged,
+                    CarryError::Malformed(_) | CarryError::InvalidPath { .. } => NoCopy::Damaged,
+                    CarryError::Unavailable(_) | CarryError::NotHere(_) => NoCopy::Agent,
+                    CarryError::NotFound(_)
+                    | CarryError::Conflict(_)
+                    | CarryError::Io(_)
+                    | CarryError::Failed(_) => NoCopy::Failed,
                 };
                 (why, Some(error.to_string()))
             })?;
@@ -338,6 +394,7 @@ impl Inner {
                 session: placed.session,
                 config_dir: said(&config_dir),
                 head: stream.head,
+                at,
             },
         ))
     }
@@ -350,7 +407,7 @@ fn refused(error: Unfetched) -> Refused {
         Unfetched::Stream(FetchError::Gone) => (NoCopy::Removed, None),
         Unfetched::Stream(FetchError::Cancelled) => (NoCopy::Cancelled, None),
         Unfetched::Stream(FetchError::Api(error)) => (NoCopy::Unreached, Some(error.to_string())),
-        Unfetched::Stream(FetchError::Stale) => (NoCopy::Damaged, None),
+        Unfetched::Stream(FetchError::Stale) => (NoCopy::Changing, None),
         Unfetched::Stream(FetchError::Broken(why)) => (NoCopy::Damaged, Some(why.into())),
         Unfetched::Unread(Unread::Newer) => (NoCopy::Newer, None),
         Unfetched::Unread(Unread::Broken(why)) => (NoCopy::Damaged, Some(why)),
@@ -363,32 +420,47 @@ mod tests {
     use crate::scratch::Scratch;
 
     #[test]
-    fn a_folder_in_use_is_kept_and_one_left_behind_goes() {
+    fn only_a_copys_own_folder_left_behind_goes() {
         let temp = Scratch::new("copies-sweep");
         let make = |name: &str| {
             let at = temp.join(name);
             std::fs::create_dir(&at).unwrap();
-            let lock = File::create(at.join("lock")).unwrap();
-            lock.set_modified(std::time::SystemTime::UNIX_EPOCH)
-                .unwrap();
+            let lock = File::create(at.join(LOCK)).unwrap();
             (at, lock)
         };
-        let (used, held) = make("chord-copy-used");
-        held.lock().unwrap();
-        let (left, _) = make("chord-copy-left");
-        let (other, _) = make("chord-continue-other");
-        let making = temp.join("chord-copy-making");
+        let id = || uuid::Uuid::new_v4().to_string();
+        let used = CopyFolder::new(&temp).unwrap();
+        let (left, _) = make(&format!("{PREFIX}{}", id()));
+        let kept: Vec<_> = [
+            format!("{PREFIX}notes"),
+            format!("{PREFIX}{}", id().to_uppercase()),
+            format!("{PREFIX}{}", id().replace('-', "")),
+            format!("{PREFIX}{}-old", id()),
+            format!("chord-continue-{}", id()),
+        ]
+        .iter()
+        .map(|name| make(name).0)
+        .collect();
+        let making = temp.join(format!("{PREFIX}{}", id()));
         std::fs::create_dir(&making).unwrap();
+        let linked = temp.join("elsewhere");
+        std::fs::create_dir(&linked).unwrap();
+        File::create(linked.join(LOCK)).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&linked, temp.join(format!("{PREFIX}{}", id()))).unwrap();
         sweep(&temp);
-        assert!(used.exists() && other.exists() && making.exists());
         assert!(!left.exists());
+        assert!(used.at.exists() && making.exists());
+        assert!(kept.iter().all(|at| at.exists()), "{kept:?}");
+        assert!(linked.join(LOCK).exists());
     }
 
     #[cfg(unix)]
     #[test]
     fn a_folder_is_the_users_alone_and_goes_when_dropped() {
         use std::os::unix::fs::PermissionsExt;
-        let folder = CopyFolder::new().unwrap();
+        let temp = Scratch::new("copies-own");
+        let folder = CopyFolder::new(&temp).unwrap();
         let at = folder.at.clone();
         let mode = std::fs::metadata(&at).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);

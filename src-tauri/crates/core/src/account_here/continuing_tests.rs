@@ -482,6 +482,9 @@ impl Two {
         let here = AccountHere::with_time(&home, settings, None, sink, clock);
         here.connect(store_for(&home, &key, &keys, 2), fake.clone(), BASE)
             .unwrap();
+        let temp = home.join("temp");
+        copies::leave_behind(&temp);
+        here.inner().copies_in.set(temp).unwrap();
         here.launch();
         until("sync running", || {
             matches!(here.overview().sync, crate::account_here::SyncView::Running)

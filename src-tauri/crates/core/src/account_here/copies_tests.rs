@@ -81,6 +81,7 @@ fn the_last_copy_reads_as_a_history_and_the_session_stays_where_it_is() {
         session,
         config_dir,
         head,
+        at,
     } = two.copy("one")
     else {
         panic!("no copy");
@@ -91,7 +92,8 @@ fn the_last_copy_reads_as_a_history_and_the_session_stays_where_it_is() {
     // The folder it ran in there is the one of the project here.
     assert_eq!(Path::new(&cwd), repo.join("src"));
     let shown = listed.copy.unwrap();
-    assert_eq!((shown.head, shown.at), (head, T0 + 200));
+    assert_eq!((shown.head, Some(shown.at)), (head, at));
+    assert_eq!(at, Some(T0 + 200));
 
     let config = PathBuf::from(&config_dir);
     let core = crate::api::Core::at_home_with_registry(
@@ -144,27 +146,109 @@ fn the_last_copy_reads_as_a_history_and_the_session_stays_where_it_is() {
     assert!(!config.parent().unwrap().exists());
 }
 
-#[test]
-fn a_copy_let_go_of_leaves_no_folder_and_the_oldest_of_many_goes() {
-    let two = Two::new("copy-many");
-    two.publish_claude(None);
-    let folder = |copy: LastCopy| match copy {
+/// Leaves a copy in `temp` whose Chord ended without letting go of it.
+pub(super) fn leave_behind(temp: &Path) {
+    let left = temp.join(format!("chord-copy-{SESSION}"));
+    fs::create_dir_all(&left).unwrap();
+    fs::write(left.join("lock"), "").unwrap();
+}
+
+fn folder(copy: LastCopy) -> PathBuf {
+    match copy {
         LastCopy::Here { config_dir, .. } => PathBuf::from(config_dir),
         none => panic!("{none:?}"),
-    };
-    let all: Vec<_> = (0..5).map(|n| folder(two.copy(&n.to_string()))).collect();
-    assert!(!all[0].exists());
-    assert!(all[1..].iter().all(|at| at.exists()));
-    // Reading one again under its id takes its place.
-    let again = folder(two.copy("4"));
-    assert!(again.exists() && !all[4].exists());
-    // Signing out keeps none of them.
-    two.here.inner().slot().copies.clear();
-    assert!(all.iter().chain([&again]).all(|at| !at.exists()));
+    }
 }
 
 #[test]
-fn a_copy_that_is_missing_removed_damaged_or_too_new_says_which() {
+fn a_copy_left_behind_goes_as_chord_starts() {
+    let two = Two::new("copy-left");
+    let left = two
+        .here
+        .inner()
+        .copies_in()
+        .join(format!("chord-copy-{SESSION}"));
+    assert!(left.parent().unwrap().exists());
+    until("the copy left behind to go", || !left.exists());
+}
+
+#[test]
+fn no_copy_goes_while_the_window_reads_it_and_all_go_with_the_window_or_chord() {
+    let two = Two::new("copy-many");
+    two.publish_claude(None);
+    let read = || -> Vec<_> { (0..8).map(|n| folder(two.copy(&n.to_string()))).collect() };
+    let all = read();
+    assert!(all.iter().all(|at| at.exists()));
+    // Reading one again under its id takes its place.
+    let again = folder(two.copy("4"));
+    assert!(again.exists() && !all[4].exists());
+    two.here.last_copies_done();
+    assert!(all.iter().chain([&again]).all(|at| !at.exists()));
+
+    let all = read();
+    two.here.ending(Duration::from_secs(5));
+    assert!(all.iter().all(|at| !at.exists()));
+}
+
+/// Why a thread of Codex's published as `text` has no copy to read.
+fn codex_refuses(label: &str, text: impl Fn(&str) -> String) -> NoCopy {
+    let two = Two::new(label);
+    let folder = dunce::canonicalize(&two.a_repo).unwrap().join("src");
+    let cwd = folder.to_string_lossy();
+    let home = two._a_home.join("codex");
+    let path = RelativePath::new(format!("sessions/2026/12/01/{}", codex_rollout_name())).unwrap();
+    let file = path.join_under(&home);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(
+        &file,
+        crate::codex_carry::tests::first(CODEX_THREAD, &cwd, None, "legacy"),
+    )
+    .unwrap();
+    let vars = std::collections::HashMap::new();
+    let ctx = CarryCtx {
+        account_dir: &home,
+        state_dir: &two._a_home,
+        vars: &vars,
+    };
+    let conversation = crate::adapter::Codex
+        .conversation(&ctx, CODEX_THREAD, &folder)
+        .unwrap();
+    fs::write(&file, text(&cwd)).unwrap();
+    let taken = TakenOut {
+        root: home.clone(),
+        entries: vec![Entry {
+            path,
+            growth: Growth::Append,
+            content: Content::File,
+        }],
+    };
+    two.publish_as(
+        false,
+        "codex",
+        CODEX_THREAD,
+        &taken,
+        &conversation,
+        &codex_version(),
+    );
+    two.no_copy()
+}
+
+#[test]
+fn a_copy_says_newer_only_when_it_is() {
+    use crate::codex_carry::tests::first;
+    let form = |cwd: &str| first(CODEX_THREAD, cwd, None, "segmented");
+    assert_eq!(codex_refuses("copy-form", form), NoCopy::Newer);
+    let part = |cwd: &str| {
+        let base = "019a1111-2222-7333-8444-555566660000";
+        first(CODEX_THREAD, cwd, Some(base), "paginated")
+    };
+    assert_eq!(codex_refuses("copy-part", part), NoCopy::Damaged);
+    let other = |_: &str| "not a rollout\n".to_string();
+    assert_eq!(codex_refuses("copy-other", other), NoCopy::Damaged);
+}
+
+#[test]
+fn a_copy_that_is_missing_removed_changing_or_too_new_says_which() {
     let two = Two::new("copy-none");
     two.publish_claude(Some(Conversation::new(2, json!({ "id": SESSION }))));
     assert_eq!(two.no_copy(), NoCopy::Newer);
@@ -187,7 +271,7 @@ fn a_copy_that_is_missing_removed_damaged_or_too_new_says_which() {
             }
         }
     }
-    assert_eq!(two.no_copy(), NoCopy::Damaged);
+    assert_eq!(two.no_copy(), NoCopy::Changing);
     two.server
         .state()
         .transcripts

@@ -5607,6 +5607,12 @@ pub fn run() {
                 if let Some(watch) = view.try_state::<Arc<page_watch::Watch>>() {
                     watch.navigating();
                 }
+                // The page that read the copies is gone with them.
+                if let Some(core) = view.try_state::<Arc<Core>>() {
+                    if let Ok(account) = core.account() {
+                        account.last_copies_done();
+                    }
+                }
             }
             // Before the first page's scripts run, so no frame is drawn yet.
             #[cfg(target_os = "macos")]
@@ -5621,6 +5627,7 @@ pub fn run() {
                     core.sessions_held_here(Vec::new());
                     if let Ok(account) = core.account() {
                         account.window_closed();
+                        account.last_copies_done();
                     }
                 }
             }
