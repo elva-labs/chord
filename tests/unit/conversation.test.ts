@@ -436,6 +436,19 @@ describe("a conversation, from the core's events", () => {
     expect(currentSteps(conversation)).toMatchObject({ label: "Read", count: "1 of 3", still: false });
   });
 
+  it("lets a finished list go with the turn that finished it, not one the agent begins after", () => {
+    const { conversation, fake, id, send } = played();
+    send(M1, "go");
+    fake.startTurn(id);
+    const done = { text: "Read", status: "done" } as const;
+    fake.plan(id, [done, done]);
+    expect(currentSteps(conversation)?.until).toBeNull();
+    fake.endTurn(id);
+    expect(currentSteps(conversation)?.until).not.toBeNull();
+    fake.startTurn(id, []);
+    expect(currentSteps(conversation)?.until).not.toBeNull();
+  });
+
   it("keeps the line through a refusal and while a command runs on in the background", () => {
     const { conversation, fake, id, send } = played();
     send(M1, "go");

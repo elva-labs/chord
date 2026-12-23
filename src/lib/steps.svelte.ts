@@ -41,8 +41,9 @@ const isList = (part: Part): part is PlanPart => part.kind === "plan" && part.te
 /** The latest top-level list since the user last wrote. */
 export function currentSteps(conversation: Conversation) {
   const { runs } = sinceMessage(conversation);
-  const plan = runs.flatMap(({ run }) => run.parts.find(isList) ?? [])[0];
-  if (!plan) return null;
+  const held = runs.find(({ run }) => run.parts.some(isList));
+  if (!held) return null;
+  const plan = held.run.parts.find(isList)!;
   const latest = runs[0].turn;
   const n = plan.steps.length;
   if (n < 2) return null;
@@ -52,6 +53,9 @@ export function currentSteps(conversation: Conversation) {
   const name = plan.progress ?? plan.steps.findLast((step) => step.status === "done")?.text;
   if (name === undefined) return null;
   const stopped = latest.outcome === "interrupted";
+  // A finished list goes with the turn that finished it: one the agent
+  // begins by itself after does not hold it.
+  const over = held.turn.endedAt ?? latest.endedAt;
   const waiting = conversation.tasks.some((task) => !task.ambient && task.status === "running");
   const ended = latest.endedAt !== null && !stopped && !waiting && conversation.current === null;
   const count = `${done + Number(active)} of ${n}`;
@@ -64,7 +68,7 @@ export function currentSteps(conversation: Conversation) {
     plan, n, done, complete, label, count,
     prefix: complete || ended ? "" : stopped ? `Stopped at ${count}` : count,
     still: !complete && (stopped || ended),
-    until: complete && latest.endedAt !== null ? latest.endedAt + LINGER : null,
+    until: complete && over !== null ? over + LINGER : null,
   };
 }
 
@@ -138,7 +142,7 @@ export class Steps {
   #ended: { key: string; at: number } | null = null;
   #going: { key: string; timer: ReturnType<typeof setTimeout> } | null = null;
   leaving = $state(false);
-  line = $derived(this.#key === this.#gone && this.#current?.until !== null ? null : this.#current);
+  line = $derived(this.#key === this.#gone && this.#current?.complete !== false ? null : this.#current);
   open = $derived.by(() => {
     const plan = this.line?.plan;
     return !!plan && !this.asked() && (this.#key === this.#expanded || this.found(plan));
@@ -154,6 +158,8 @@ export class Steps {
       const current = this.#current;
       const key = this.#key;
       const over = current !== null && current.until !== null;
+      // Taken up again, a list that left finishes anew.
+      if (current && !current.complete) this.#gone = null;
       if (current && !over) {
         this.#met = key;
         this.#ended = null;
