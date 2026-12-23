@@ -423,6 +423,17 @@ computer is reachable. A refusal keeps the words and images together.
 For an older message saved without its image, **Try again** opens the
 picker so the writer can supply the missing image.
 
+A failed message stands where it was written. After five minutes its
+writing time appears beside **You**. Messages the agent takes stay in
+the order the agent read them.
+
+**Remove** discards a failed message or one still waiting on the phone.
+**Undo** restores the last removal for five seconds. Removal updates
+the sealed outbox immediately. Only the message id remains there so a
+repeated refusal from the computer cannot restore the message. The copy
+for Undo stays in memory. A saved message with neither words nor image
+data is discarded on opening the outbox.
+
 Every attempt uses the same message id. After an unanswered attempt the
 phone checks the run's receipts, then history, before sending again, also
 when the run ended or the desktop restarted. A receipt or a matching
