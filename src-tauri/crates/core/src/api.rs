@@ -3627,9 +3627,7 @@ impl Core {
         )
         .inspect(|started| {
             if let (Some(home), Some(token)) = (self.home(), token) {
-                if let Err(error) = self.deliver_queue(home, token, &started.id) {
-                    eprintln!("Could not restore the session queue: {error}");
-                }
+                self.deliver_queue(home, token, &started.id);
             }
         })
         .map(|started| crate::integrated::Started {
@@ -12189,6 +12187,42 @@ pub(crate) mod tests {
         assert!(crate::integrated::given(&core.integrated, &started.id, msg));
         assert_eq!(core.authors.get(msg), Some(sender));
         assert_eq!(runs_of_held(&core), std::slice::from_ref(&started.id));
+        crate::integrated::stop(&core.integrated, &started.id).unwrap();
+    }
+
+    #[test]
+    #[cfg(all(unix, not(target_env = "musl")))]
+    fn a_queued_message_that_cannot_be_sent_is_kept_and_said_and_the_next_one_goes() {
+        let (core, recorder, home, project) = held_by_a_window("bad-queue");
+        let good = "00000000-0000-4000-8000-000000000004";
+        let queue = [
+            serde_json::json!({"message": "bad", "text": "of a later version", "images": [{"new": 1}]}),
+            serde_json::json!({"message": good, "text": "keep going", "images": []}),
+        ];
+        crate::held_moves::save_queue(&home, "t-held", &queue).unwrap();
+        let started = window_starts_it(&core, &project).unwrap();
+        assert!(crate::integrated::given(
+            &core.integrated,
+            &started.id,
+            good
+        ));
+        assert_eq!(
+            crate::held_moves::queued(&home, "t-held").unwrap(),
+            queue[..1]
+        );
+        let by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let said = || {
+            recorder.events.lock().unwrap().iter().any(|(_, payload)| {
+                payload["type"] == "notice"
+                    && payload["message"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("of a later version"))
+            })
+        };
+        while !said() {
+            assert!(std::time::Instant::now() < by, "the conversation says so");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         crate::integrated::stop(&core.integrated, &started.id).unwrap();
     }
 

@@ -158,3 +158,16 @@ pub(crate) fn replay(
 ) -> Result<(), String> {
     deliver_as(sessions, id, message, text, images, &[], None, sender)
 }
+
+/// Says in the session's conversation what became of its queue.
+pub(crate) fn warn(sessions: &Sessions, id: &str, message: String) {
+    if let Ok(live) = sessions.get(id) {
+        let machine = live.machine.lock().expect("machine lock");
+        if !machine.ended {
+            live.emit(&[Event::Notice {
+                level: NoticeLevel::Warning,
+                message,
+            }]);
+        }
+    }
+}

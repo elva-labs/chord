@@ -36,22 +36,46 @@ impl Core {
     }
 
     /// Sends the messages that wait for the session `token` to its run `id`,
-    /// in the order they were queued.
-    pub(super) fn deliver_queue(&self, home: &Path, token: &str, id: &str) -> Result<(), String> {
-        let queue = held_moves::queued(home, token)?;
+    /// in the order they were queued. One that cannot be sent is said in the
+    /// conversation and keeps waiting for the next start, and those after it
+    /// go.
+    pub(super) fn deliver_queue(&self, home: &Path, token: &str, id: &str) {
+        let warn = |message| integrated::moving::warn(&self.integrated, id, message);
+        let queue = match held_moves::queued(home, token) {
+            Ok(queue) => queue,
+            Err(why) => return warn(why),
+        };
+        let mut kept: Vec<serde_json::Value> = Vec::new();
         for (i, event) in queue.iter().enumerate() {
-            let message = event["message"]
-                .as_str()
-                .ok_or("Missing queued message id")?;
-            let text = event["text"].as_str().ok_or("Missing queued text")?;
-            let images: Vec<integrated::Image> =
-                serde_json::from_value(event["images"].clone()).map_err(|e| e.to_string())?;
-            let sender =
-                serde_json::from_value(event["sender"].clone()).map_err(|e| e.to_string())?;
-            self.replay_message(id, message, text, &images, sender)?;
-            held_moves::save_queue(home, token, &queue[i + 1..])?;
+            if let Err(why) = self.deliver(id, event) {
+                kept.push(event.clone());
+                let text: String = event["text"]
+                    .as_str()
+                    .unwrap_or("with no text")
+                    .chars()
+                    .take(80)
+                    .collect();
+                warn(format!(
+                    "A queued message could not be sent ({why}). It is kept for the next start of this session: {text}"
+                ));
+                continue;
+            }
+            let waiting = [&kept, &queue[i + 1..]].concat();
+            if let Err(why) = held_moves::save_queue(home, token, &waiting) {
+                return warn(format!(
+                    "The queued messages could not be written ({why}), so those left were not sent."
+                ));
+            }
         }
-        Ok(())
+    }
+
+    fn deliver(&self, id: &str, event: &serde_json::Value) -> Result<(), String> {
+        let message = event["message"].as_str().ok_or("it has no id")?;
+        let text = event["text"].as_str().ok_or("it has no text")?;
+        let images: Vec<integrated::Image> =
+            serde_json::from_value(event["images"].clone()).map_err(|e| e.to_string())?;
+        let sender = serde_json::from_value(event["sender"].clone()).map_err(|e| e.to_string())?;
+        self.replay_message(id, message, text, &images, sender)
     }
 
     #[cfg(all(
