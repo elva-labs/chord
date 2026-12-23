@@ -431,8 +431,8 @@ the order the agent read them.
 When a send reply went missing, the phone stops retrying and asks the
 computer to withdraw the message. Without confirmation the phone warns
 that the message may still arrive.
-**Undo** restores the last removal for five seconds. Removal updates
-the sealed outbox immediately. Only the message id remains there so a
+The phone immediately saves the removal and retries failed saves while
+open. **Undo** restores the last removal for five seconds after it saves. Only the message id remains there so a
 repeated refusal from the computer cannot restore the message. The copy
 for Undo stays in memory. A saved message with neither words nor image
 data is discarded on opening the outbox.

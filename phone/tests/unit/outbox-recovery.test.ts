@@ -71,6 +71,35 @@ test.each([true, false])("Remove waits for withdrawal after a lost reply, confir
   }
 });
 
+test("a failed removal save retries without another edit before offering Undo", async () => {
+  const fake = fakePhone();
+  let sealed = JSON.stringify(beta35);
+  let refuse = true;
+  fake.phone.outgoing = async words => {
+    if (words === undefined) return sealed;
+    if (refuse) throw new Error("storage full");
+    sealed = words;
+    return null;
+  };
+  const stop = followOutgoing(fake.phone);
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    const saved = beta35.boxes[0];
+    const b = outboxOf(saved.machine, saved.token);
+    b.remove(ID);
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(b.undoable).toBeUndefined();
+    expect(JSON.parse(sealed).boxes[0].unsent.length).toBeGreaterThan(0);
+    refuse = false;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(b.undoable?.id).toBe(ID);
+    const restored = box();
+    restored.restore(fake.phone, JSON.parse(sealed).boxes[0]);
+    expect(restored.unsent).toEqual([]);
+    expect(restored.removed).toContain(ID);
+  } finally { stop(); }
+});
+
 test("beta.35 drops the empty image record and removes the caption before Undo expires", async () => {
   const fake = fakePhone();
   fake.setSessions(UP);

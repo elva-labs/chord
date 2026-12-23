@@ -198,7 +198,7 @@ export class Outbox {
   /** A snapshot or cached receipt can repeat a refusal after dismissal.
       Only its id survives. The last removal can be undone in memory. */
   #removed = $state<string[]>([]);
-  #undo = $state.raw<{ message: Unsent; index: number; timer: ReturnType<typeof setTimeout> } | null>(null);
+  #undo = $state.raw<{ message: Unsent; index: number; timer: ReturnType<typeof setTimeout> | null } | null>(null);
   /** The delivery of the last message written. */
   #last: Promise<void> = Promise.resolve();
   #cleared = false;
@@ -219,10 +219,21 @@ export class Outbox {
   }
 
   get removed() { return this.#removed; }
-  get undoable() { return this.#undo?.message; }
+  get undoable() { return this.#undo?.timer != null ? this.#undo.message : undefined; }
+  get undoImages() { return this.#undo?.message.images ?? []; }
+
+  /** A save can finish after a second removal or a change of account. */
+  get pendingRemoval() {
+    const undo = this.#undo;
+    if (!undo || undo.timer !== null) return null;
+    return () => {
+      if (this.#undo !== undo) return;
+      this.#undo = { ...undo, timer: setTimeout(() => this.#expireUndo(), 5000) };
+    };
+  }
 
   #expireUndo() {
-    if (this.#undo) clearTimeout(this.#undo.timer);
+    if (this.#undo?.timer != null) clearTimeout(this.#undo.timer);
     this.#undo = null;
   }
 
@@ -268,8 +279,9 @@ export class Outbox {
     this.#withdrawals.delete(id);
     this.settle(id);
     this.shown?.removed?.(id);
-    this.#undo = { message, index, timer: setTimeout(() => this.#expireUndo(), 5000) };
-    void persistNow?.().catch(() => {});
+    this.#undo = { message, index, timer: null };
+    if (persistNow) void persistNow().catch(() => {});
+    else if (!loadingWords) this.pendingRemoval?.();
     return true;
   }
 
@@ -806,7 +818,7 @@ function fits(owner: Outbox, extra: IntegratedImage) {
   let count = 1;
   let bytes = extra.data.length;
   for (const box of new Set([...boxes.values(), owner])) {
-    for (const image of [...box.images, ...box.unsent.flatMap(message => message.images), ...(box.undoable?.images ?? [])]) {
+    for (const image of [...box.images, ...box.unsent.flatMap(message => message.images), ...box.undoImages]) {
       count++;
       bytes += image.data.length;
     }
@@ -871,6 +883,7 @@ export function followOutgoing(phone: Phone, list?: () => SessionsList | null): 
   let previous: unknown[] = [];
   let failedReads = 0;
   let checkpoint: ReturnType<typeof setTimeout> | null = null;
+  let retryRemoval: ReturnType<typeof setTimeout> | null = null;
 
   const flush = () => {
     if (!loaded || stopped) return Promise.resolve();
@@ -878,14 +891,17 @@ export function followOutgoing(phone: Phone, list?: () => SessionsList | null): 
     timer = null;
     if (checkpoint !== null) clearTimeout(checkpoint);
     checkpoint = null;
+    if (retryRemoval !== null) clearTimeout(retryRemoval);
+    retryRemoval = null;
     const words = untrack(savedOutboxes);
-    const drafts = untrack(() => [...boxes.values()].map(box => ({ box, images: box.images })));
+    const drafts = untrack(() => [...boxes.values()].map(box => ({ box, images: box.images, removed: box.pendingRemoval })));
     const write = writes.then(async () => {
       try {
         await scoped.outgoing?.(words);
         if (!stopped) {
           outgoing.error = null;
-          for (const { box, images } of drafts) {
+          for (const { box, images, removed } of drafts) {
+            removed?.();
             for (const image of images) confirmed.add(image);
             box.notice = null;
           }
@@ -900,7 +916,15 @@ export function followOutgoing(phone: Phone, list?: () => SessionsList | null): 
         throw error;
       }
     });
-    writes = write.catch(() => { if (!stopped) outgoing.error = "What is written could not be kept on this phone. Keep Chord open and try again."; });
+    writes = write.catch(() => {
+      if (stopped) return;
+      if (drafts.some(({ box }) => box.pendingRemoval)) {
+        outgoing.error = "Couldn’t save the removal. Keep Chord open while it tries again.";
+        retryRemoval ??= setTimeout(() => void flush().catch(() => {}), 2000);
+      } else {
+        outgoing.error = "What is written could not be kept on this phone. Keep Chord open and try again.";
+      }
+    });
     return write;
   };
   const hidden = () => { if (document.visibilityState === "hidden") void flush().catch(() => {}); };
