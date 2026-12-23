@@ -3152,6 +3152,7 @@ fn a_claim_whose_record_stayed_is_not_taken_in_twice() {
     // The run's record as it stood before the claim, as a restart finds it
     // when it could not be removed.
     let unsure = Unsure {
+        went_on: false,
         account_dir: two._home._home.join("account"),
         home: two.a.this_device().unwrap(),
         laid: None,
@@ -4643,6 +4644,81 @@ fn a_session_is_taken_in_by_one_run_at_a_time() {
 /// The file `name` in the state folder of this machine.
 fn kept_in(two: &Two, name: &str) -> PathBuf {
     crate::home::dir(two._home._home.path()).join(name)
+}
+
+/// The window's retry of a run that waits, as after its answer was lost.
+fn retried(two: &Two) -> ContinueOutcome {
+    two.here.continue_claim(TOKEN).unwrap()
+}
+
+#[test]
+fn a_session_sent_here_is_not_lost_when_its_arrival_cannot_be_written() {
+    for queue in [vec![message("next")], vec![]] {
+        let two = Two::new("arrival-unwritten");
+        let undo = queue.is_empty();
+        let (source, asked, _) = two.sent(queue);
+        // A folder of its name lets nothing be written there.
+        let file = kept_in(
+            &two,
+            if undo {
+                crate::held_moves::MOVED_HERE
+            } else {
+                crate::held_moves::STAYS_HERE
+            },
+        );
+        fs::create_dir_all(file.join("in the way")).unwrap();
+        let answer = two.taken(&asked);
+        assert!(
+            matches!(&answer, TakenIn::Ended { outcome } if matches!(**outcome, ContinueOutcome::Unsure { whole: true, .. })),
+            "{answer:?}"
+        );
+        assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Moved));
+
+        // It waits, also after a restart, for as long as nothing is written.
+        two.reread();
+        let waiting = two.here.continue_waiting();
+        assert_eq!((waiting.len(), waiting[0].taken_in), (1, true));
+        assert!(matches!(retried(&two), ContinueOutcome::Unsure { .. }));
+        assert!(two.here.continue_undo(TOKEN).is_err());
+        assert!(two.here.continue_forget(TOKEN).is_err());
+
+        fs::remove_dir_all(&file).unwrap();
+        assert!(matches!(retried(&two), ContinueOutcome::Continued(_)));
+        assert!(two.here.continue_waiting().is_empty());
+        let listed = two.here.moved_here();
+        assert_eq!((listed.len(), listed[0].undo), (1, undo));
+        if !undo {
+            two.only_here(&source);
+        }
+    }
+}
+
+#[test]
+fn a_session_that_went_on_before_its_arrival_was_written_is_not_undone() {
+    let two = Two::new("arrival-went-on");
+    let (_source, asked, _) = two.sent(Vec::new());
+    let file = kept_in(&two, crate::held_moves::MOVED_HERE);
+    fs::create_dir_all(file.join("in the way")).unwrap();
+    two.taken(&asked);
+    two.here.stay_here(TOKEN).unwrap();
+    two.reread();
+    fs::remove_dir_all(&file).unwrap();
+    assert!(matches!(retried(&two), ContinueOutcome::Continued(_)));
+    assert!(two.here.moved_here().is_empty());
+    assert!(two.undo().is_err());
+}
+
+#[test]
+fn a_damaged_record_of_the_moves_here_does_not_hide_a_new_one() {
+    let two = Two::new("arrival-damaged");
+    let file = kept_in(&two, crate::held_moves::MOVED_HERE);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "{").unwrap();
+    let (_source, asked, _) = two.sent(Vec::new());
+    assert!(continued(&two.taken(&asked)));
+    assert_eq!(two.here.moved_here().len(), 1);
+    let aside = fs::read_to_string(file.with_extension("damaged")).unwrap();
+    assert_eq!(aside, "{");
 }
 
 #[test]

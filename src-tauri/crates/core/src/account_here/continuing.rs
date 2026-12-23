@@ -222,6 +222,9 @@ pub struct WaitingRun {
     pub harness_account: Option<String>,
     pub machine_id: Option<String>,
     pub machine: Option<String>,
+    /// The session is here with all it brought, and only listing it among
+    /// those that moved here is left.
+    pub taken_in: bool,
     pub waiting: Waiting,
 }
 
@@ -616,6 +619,9 @@ pub(super) struct Unsure {
     /// claiming and undoing it are off and only letting it go is offered.
     #[serde(default)]
     doubt: Option<String>,
+    /// The session goes on here already, so that its move cannot be undone.
+    #[serde(default)]
+    went_on: bool,
     /// A claim or undo of it is under way.
     #[serde(skip)]
     busy: bool,
@@ -754,6 +760,7 @@ impl Unsure {
             harness_account: continued.harness_account.clone(),
             machine_id: Some(continued.machine_id.clone()),
             machine: continued.machine.clone(),
+            taken_in: false,
             waiting: self.waiting(self.reason()),
         }
     }
@@ -781,6 +788,7 @@ fn broken_run(token: &str, raw: &serde_json::Value, error: &str) -> WaitingRun {
         harness_account: text(&["continued", "harnessAccount"]),
         machine_id: text(&["continued", "machineId"]),
         machine: text(&["continued", "machine"]),
+        taken_in: false,
         waiting: Waiting {
             reason: format!(
                 "What continuing it here did could not be read back from the state folder ({error}). Undo is off: {look}, then let it go."
@@ -1469,7 +1477,14 @@ impl Inner {
     pub(super) fn continue_claim(&self, token: &str) -> Result<ContinueOutcome, String> {
         let mut unsure = self.take_unsure(token)?;
         if self.took_in(&unsure.continued) {
-            // Only its record was left to take away.
+            // Only its arrival or its own record was left to write.
+            if unsure.settled.is_none() {
+                if let Err(reason) = self.arrive(token, &unsure) {
+                    let outcome = unsure.outcome(reason);
+                    self.settle_unsure(token, Some(unsure));
+                    return Ok(outcome);
+                }
+            }
             let continued = unsure.continued.clone();
             let _ = self.settle_done(token, unsure);
             return Ok(ContinueOutcome::Continued(continued));
@@ -1502,12 +1517,14 @@ impl Inner {
         let undo = |unsure: Unsure| self.undo_waiting(token, unsure).left;
         Ok(match claim {
             Ok(Claim::Claimed) => {
-                if let Err(reason) = self.keep_transfer(&unsure.continued) {
+                let kept = self
+                    .keep_transfer(&unsure.continued)
+                    .and_then(|()| self.claimed(token, &unsure, &placed));
+                if let Err(reason) = kept {
                     let outcome = unsure.outcome(reason);
                     self.settle_unsure(token, Some(unsure));
                     return Ok(outcome);
                 }
-                self.claimed(token, &unsure, &placed);
                 let continued = unsure.continued.clone();
                 // A record that cannot be removed stays listed, done with,
                 // and is read back after a restart as ending, so only
@@ -1586,6 +1603,13 @@ impl Inner {
             return Err("Check the session’s home before undoing the move.".into());
         }
 
+        if unsure.settled.is_none() && self.took_in(&unsure.continued) {
+            if let Err(error) = self.arrive(token, &unsure) {
+                self.settle_unsure(token, None);
+                return Err(error);
+            }
+            return self.settle_done(token, unsure);
+        }
         if unsure.settled.is_none() {
             self.mark_ending(token, &mut unsure)?;
         }
@@ -1610,7 +1634,10 @@ impl Inner {
         let mut runs: Vec<WaitingRun> = waits
             .runs
             .iter()
-            .map(|(token, unsure)| unsure.run(token))
+            .map(|(token, unsure)| WaitingRun {
+                taken_in: self.took_in(&unsure.continued),
+                ..unsure.run(token)
+            })
             .chain(
                 waits
                     .broken
@@ -1715,9 +1742,11 @@ impl Inner {
             return;
         };
         let mut slot = self.waits();
+        let went_on = unsure.went_on || slot.waits.runs.get(token).is_some_and(|run| run.went_on);
         slot.waits.runs.insert(
             token.to_string(),
             Unsure {
+                went_on,
                 busy: false,
                 unsaved: None,
                 ending: false,
@@ -1816,6 +1845,7 @@ impl Inner {
     fn mark_ending(&self, token: &str, unsure: &mut Unsure) -> Result<(), String> {
         let mut slot = self.waits();
         let mut marked = Unsure {
+            went_on: unsure.went_on || slot.waits.runs.get(token).is_some_and(|run| run.went_on),
             ending: true,
             ..unsure.clone()
         };
@@ -1957,21 +1987,16 @@ impl Inner {
         Ok(())
     }
 
-    fn claimed(&self, token: &str, unsure: &Unsure, (harness, placed): &(String, Placed)) {
+    /// Finishes a move the account has here now. An error says why the move
+    /// is not kept yet: its record stays then, and [`Inner::arrive`] is
+    /// tried again.
+    fn claimed(
+        &self,
+        token: &str,
+        unsure: &Unsure,
+        (harness, placed): &(String, Placed),
+    ) -> Result<(), String> {
         self.brought_back(token);
-        // Messages that came along are sent as the session starts, and what
-        // was said here is not moved back.
-        let queued = unsure
-            .continued
-            .transfer
-            .as_ref()
-            .is_some_and(|ticket| !ticket.queue.is_empty());
-        // Kept either way, so that a window that did not make the move
-        // gives the session its row.
-        if self.keep_arrival(token, unsure, queued).is_err() || queued {
-            // A receipt left behind is only ever read to undo a placing.
-            let _ = self.keep_placing(&unsure.account_dir, harness, placed);
-        }
         // The record as claimed: a request answered on the machine it came
         // from before the claim is no longer in it.
         let asks = self
@@ -1984,7 +2009,35 @@ impl Inner {
         if let Some(runner) = self.slot().runner.as_ref() {
             runner.wake();
         }
+        let arrived = self.arrive(token, unsure);
+        if arrived.is_err() && unsure.continued.transfer.is_none() {
+            // The window that made this move hears how it ended, and gives
+            // the session its row. A receipt left behind is only ever read
+            // to undo a placing.
+            let _ = self.keep_placing(&unsure.account_dir, harness, placed);
+            return Ok(());
+        }
+        arrived
+    }
+
+    /// Lists the session `token` among those that moved here, which is what
+    /// gives it a row where no window made the move.
+    fn arrive(&self, token: &str, unsure: &Unsure) -> Result<(), String> {
+        // Messages that came along are sent as the session starts, and what
+        // was said here is not moved back.
+        let queued = unsure
+            .continued
+            .transfer
+            .as_ref()
+            .is_some_and(|ticket| !ticket.queue.is_empty());
+        if !self.keep_arrival(token, unsure, queued)? {
+            if let Some((harness, placed)) = &unsure.placed {
+                // A receipt left behind is only ever read to undo a placing.
+                let _ = self.keep_placing(&unsure.account_dir, harness, placed);
+            }
+        }
         self.poke();
+        Ok(())
     }
 
     /// Edits what is kept of the moves here, in the state folder, until
@@ -2053,8 +2106,9 @@ impl Inner {
     }
 
     /// Keeps the move of `token` here, in place of an earlier one. One that
-    /// `stays` is not undone.
-    fn keep_arrival(&self, token: &str, unsure: &Unsure, stays: bool) -> Result<(), String> {
+    /// `stays` is not undone, and one that went on here meanwhile is not
+    /// kept. Answers whether it can be undone.
+    fn keep_arrival(&self, token: &str, unsure: &Unsure, stays: bool) -> Result<bool, String> {
         let mut value = serde_json::to_value(unsure).map_err(|e| e.to_string())?;
         value["movedAt"] = self.time.now().into();
         if stays {
@@ -2063,8 +2117,36 @@ impl Inner {
         if let Ok(engine) = self.engine_now() {
             value["account"] = engine.account_id().to_string().into();
         }
-        self.moves_here(|all| all.insert(token.to_string(), value))
-            .map(|_| ())
+        self.edit_moves(true, |all| {
+            let went_on = unsure.went_on
+                || self
+                    .waits()
+                    .waits
+                    .runs
+                    .get(token)
+                    .is_some_and(|run| run.went_on);
+            if went_on {
+                all.remove(token);
+            } else {
+                all.insert(token.to_string(), value);
+            }
+            !went_on && !stays
+        })
+    }
+
+    /// Notes that the session `token` goes on here in the record of its
+    /// move, where that still waits.
+    fn note_went_on(&self, token: &str) {
+        let mut slot = self.waits();
+        let Some(run) = slot.waits.runs.get_mut(token).filter(|run| !run.went_on) else {
+            return;
+        };
+        run.went_on = true;
+        if let Err(error) = self.write_waits(&slot.waits) {
+            if let Some(run) = slot.waits.runs.get_mut(token) {
+                run.unsaved = Some(error);
+            }
+        }
     }
 
     fn moved_here(&self) -> Vec<MovedHere> {
@@ -2377,6 +2459,7 @@ impl Inner {
     fn stay_here(&self, token: &str) -> Result<(), String> {
         // Moves that do not read are never undone, so nothing is at stake.
         if self.moves_here(|_| ()).is_err() {
+            self.note_went_on(token);
             return Ok(());
         }
         self.keep_move(token)
@@ -2391,7 +2474,10 @@ impl Inner {
                 Some(value) if crate::held_moves::returning(value) => {
                     Err(crate::held_moves::returning_words(value))
                 }
-                _ => Ok(all.remove(token)),
+                _ => {
+                    self.note_went_on(token);
+                    Ok(all.remove(token))
+                }
             })??
             // What one that brought messages placed is kept already.
             .filter(|value| !crate::held_moves::stays(value))
@@ -2646,7 +2732,13 @@ impl Run<'_> {
                 let (Some(laid), Some(placed)) = (self.laid.take(), self.placed.take()) else {
                     return Err("A run with no work laid cannot be unsure of its home".into());
                 };
+                let mut slot = self.inner.waits();
                 let mut unsure = Unsure {
+                    went_on: slot
+                        .waits
+                        .runs
+                        .get(&self.token)
+                        .is_some_and(|run| run.went_on),
                     account_dir: self.account_dir.clone(),
                     home,
                     back_on: laid.was_on(),
@@ -2660,7 +2752,6 @@ impl Run<'_> {
                     ending: false,
                     doubt: None,
                 };
-                let mut slot = self.inner.waits();
                 slot.waits.runs.insert(self.token.clone(), unsure.clone());
                 if let Err(error) = self.inner.write_waits(&slot.waits) {
                     unsure.unsaved = Some(error.clone());
@@ -3023,6 +3114,7 @@ impl Run<'_> {
             placed: self.placed.clone(),
             continued: Box::new(continued.clone()),
             title: view.title.clone(),
+            went_on: false,
             busy: true,
             unsaved: None,
             settled: None,
@@ -3043,14 +3135,16 @@ impl Run<'_> {
         }
         let claim = self.claim(carrying.home, &continued);
         if let Ok(Claim::Claimed) = claim {
-            if let Err(reason) = self.inner.keep_transfer(&continued) {
+            let kept = self.inner.keep_transfer(&continued).and_then(|()| {
+                self.inner.claimed(
+                    &self.token,
+                    &pending,
+                    &(continued.harness.clone(), placed.clone()),
+                )
+            });
+            if let Err(reason) = kept {
                 return Err(Stop::Unsure(reason, carrying.home, Box::new(continued)));
             }
-            self.inner.claimed(
-                &self.token,
-                &pending,
-                &(continued.harness.clone(), placed.clone()),
-            );
         }
         if saved && claim.is_ok() {
             let _ = self.inner.settle_done(&self.token, pending);

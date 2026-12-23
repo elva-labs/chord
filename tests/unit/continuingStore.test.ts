@@ -736,6 +736,16 @@ describe("a move whose home is not known", () => {
     fake.accountContinueWaiting.mockResolvedValue([]);
   });
 
+  it("goes into its project once it is here, also where that is not open", async () => {
+    workspace.open = [];
+    fake.accountContinueWaiting.mockResolvedValue([{ ...RUN, takenIn: true }]);
+    await refreshWaiting();
+    await settleUnsure("t1");
+    expect(workspace.open.map((one) => one.path)).toEqual([PROJECT]);
+    expect(fake.accountContinueClaim).toHaveBeenCalled();
+    fake.accountContinueWaiting.mockResolvedValue([]);
+  });
+
   it("takes back the rest where an undo stopped partway", async () => {
     fake.accountContinueWaiting.mockResolvedValueOnce([{ ...RUN, waiting: { ...WAITING, whole: false } }]).mockResolvedValue([]);
     await refreshWaiting();

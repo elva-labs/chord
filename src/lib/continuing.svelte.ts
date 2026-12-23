@@ -705,7 +705,8 @@ export async function settleUnsure(token: string): Promise<void> {
   const project = run?.project ?? "";
   const open = workspace.open.find((one) => samePath(one.path, project))?.path ?? null;
   move.tries += 1;
-  if (move.waiting.whole && project !== "" && open === null && !onScreen(token)) return askAgain(token);
+  // One that is here already has no other row to be opened from.
+  if (move.waiting.whole && run?.takenIn !== true && project !== "" && open === null && !onScreen(token)) return askAgain(token);
   move.acting = true;
   listing += 1;
   try {

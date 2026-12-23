@@ -3560,6 +3560,9 @@ export interface ContinueWaitingRun {
   harnessAccount: string | null;
   machineId: string | null;
   machine: string | null;
+  /** The session is here with all it brought, and only listing it among
+      those that moved here is left. */
+  takenIn?: boolean;
   waiting: ContinueWaiting;
 }
 
