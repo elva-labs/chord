@@ -2840,6 +2840,7 @@ fn moving_recovers_on_the_source_after_a_crash_at_each_boundary() {
             now: false,
             cancel: false,
             renew: false,
+            takes_messages: true,
         };
         let answer = source.hold(&req, &row, |save| {
             save(
@@ -2983,6 +2984,7 @@ impl Two {
             now: false,
             cancel: false,
             renew: false,
+            takes_messages: true,
         }
     }
 
@@ -4411,7 +4413,7 @@ impl Two {
             token: TOKEN.into(),
             ..Default::default()
         };
-        let TakenIn::Checks { device, checks } = self.asks(&asked) else {
+        let TakenIn::Checks { device, checks, .. } = self.asks(&asked) else {
             panic!("no checks");
         };
         let checks = checks.expect("the session is seen here");
@@ -4896,6 +4898,7 @@ mod copies;
 const PHONE: &str = "0707070707070707070707070707070707070707070707070707070707070707";
 const ONE: &str = "00000000-0000-4000-8000-000000000001";
 const TWO: &str = "00000000-0000-4000-8000-000000000002";
+const THREE: &str = "00000000-0000-4000-8000-000000000003";
 
 /// The messages of other devices as a machine with the state folder `home`
 /// reads them when it starts.
@@ -4967,7 +4970,6 @@ fn messages_no_agent_has_go_along_in_the_order_written() {
     // The source has them until it reads that they were carried.
     assert_eq!(state_in(&taken, ONE), Some(State::Held));
 
-    // A version that knows no such entries sends them as any other.
     let entry = crate::held_moves::queued(here, TOKEN).unwrap().remove(0);
     assert_eq!(entry["message"], ONE);
     assert_eq!(entry["images"], json!([]));
@@ -5100,4 +5102,48 @@ fn messages_that_went_to_a_machine_that_deleted_the_session_are_unknown() {
     two.deleted_late();
     assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Moved));
     assert_eq!(state_in(&taken, ONE), Some(State::Unknown));
+}
+
+#[test]
+fn a_machine_that_does_not_know_phone_messages_is_sent_none_and_the_phone_is_told() {
+    let two = Two::new("phone-older");
+    two.publish(true);
+    let (source, taken) = two.source_with();
+    // One waits for the next run, one is in the run's queue, and one came
+    // along with an earlier move and has no row here yet.
+    waits_in(&taken, ONE, 2_000);
+    waits_in(&taken, TWO, 1_000);
+    let there = messages_of(two._home._home.path());
+    waits_in(&there, THREE, 3_000);
+    let earlier = there.joins(TOKEN, vec![]).unwrap().unwrap();
+    crate::held_moves::save_queue(two._a_home.path(), TOKEN, &earlier).unwrap();
+    let asked = json!({"token": TOKEN, "claim": uuid::Uuid::new_v4().to_string(), "target": id(9).to_string()});
+    let older: Request = serde_json::from_value(asked).unwrap();
+    let queue = vec![message(TWO), message("typed")];
+    two.held(&source, &older, queue.clone());
+    let mark = crate::held_moves::read(two._a_home.path(), TOKEN)
+        .unwrap()
+        .unwrap();
+    assert_eq!(mark.queue.len(), 1);
+    assert_eq!(mark.queue[0]["message"], "typed");
+
+    // Undone, all of them wait here.
+    assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Released));
+    let left: Vec<_> = taken.left(TOKEN).unwrap();
+    assert_eq!(left.len(), 3);
+
+    let older = Request {
+        takes_messages: false,
+        ..two.request(two.engine().this_device().unwrap())
+    };
+    two.held(&source, &older, queue);
+    assert!(matches!(
+        two.take_here(Some(&older.claim)),
+        ContinueOutcome::Continued(_)
+    ));
+    assert_eq!(queued_in(two._home._home.path()), ["typed"]);
+    assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Moved));
+    for message in [ONE, TWO, THREE] {
+        assert_eq!(state_in(&taken, message), Some(State::Refused));
+    }
 }

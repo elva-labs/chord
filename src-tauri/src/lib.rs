@@ -4073,6 +4073,7 @@ async fn session_hold(
             return Ok(json!({"state":"legacy"}));
         }
         params["target"] = Value::String(core.account()?.hold_destination()?);
+        params["takesMessages"] = Value::Bool(true);
         connection.call("session_hold", params)
     })
     .await

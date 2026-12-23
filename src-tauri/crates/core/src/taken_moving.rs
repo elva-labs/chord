@@ -1,8 +1,8 @@
 //! The messages of other devices that go along as their session moves.
 //!
 //! One that no agent has travels in the queue of the move, as an entry like
-//! those of a run's own queue, so that a machine of an earlier Chord sends
-//! it as one of them. The entry also names the device it is from. Its row
+//! those of a run's own queue that also names the device it is from. One goes
+//! only to a machine that says it knows such entries. Its row
 //! stays `held` while the session is held for the move, and becomes `moved`
 //! once the account says that the queue was carried. Until then the move can
 //! be undone, and the row has the message. On the other machine the entry
@@ -111,6 +111,25 @@ impl Taken {
             queue.insert(at, entry);
         }
         Ok(Some(queue))
+    }
+
+    /// `queue` without the messages of other devices, for a machine that
+    /// does not know them as such and could lose one or give it twice. They
+    /// wait here, those that came along with an earlier move too, until the
+    /// session is back or has left without them.
+    pub(crate) fn leaves_behind(
+        &self,
+        session: &str,
+        harness: &str,
+        queue: Vec<Value>,
+    ) -> Result<Vec<Value>, String> {
+        let (stay, go): (Vec<Value>, Vec<Value>) = queue
+            .into_iter()
+            .partition(|entry| device_of(entry).is_some());
+        for entry in &stay {
+            self.arrived(session, harness, entry)?;
+        }
+        Ok(go)
     }
 
     /// Takes the messages of other devices that came to their end here out

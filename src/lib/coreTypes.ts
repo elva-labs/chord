@@ -3638,7 +3638,7 @@ export type MovedBack =
     device id an offer to it names, before it is given a claim; then how
     far it is, and how it ended. `older` and `server` cannot take one in. */
 export type TakenIn =
-  | { state: "checks"; device: string; checks: ContinueChecks | null }
+  | { state: "checks"; device: string; checks: ContinueChecks | null; takesMessages?: boolean }
   | { state: "working"; progress: ContinueProgress | null; late: boolean }
   | { state: "ended"; outcome: ContinueOutcome }
   | { state: "failed"; reason: string }
@@ -5263,7 +5263,7 @@ export interface Core {
   accountStayHere(token: string): Promise<void>;
   /** Holds a session for a move: one on the host of `project` for this
       machine, or this machine's own for the device `target`. */
-  sessionHold(project: string, request: { token: string; claim: string; target?: string; now?: boolean; cancel?: boolean; renew?: boolean }):
+  sessionHold(project: string, request: { token: string; claim: string; target?: string; now?: boolean; cancel?: boolean; renew?: boolean; takesMessages?: boolean }):
     Promise<{ state: "held" | "waiting" | "uploading" | "released" | "moved" | "legacy" }>;
   /** Asks the machine `host` to take in a session of this one, or how far
       it is. */

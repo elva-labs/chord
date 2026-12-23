@@ -1072,15 +1072,18 @@ before it gives it to an agent, and then takes its entry out of the queue. A
 crash in between finds the message by its id and does not give it again. The
 destination asks the account whether the phone was removed, also where other
 devices may not open it, and drops the message of one that was. Where the
-account does not answer, the message waits. A destination with an earlier
-version of Chord that does not know such entries sends them as any other
-queued message.
+account does not answer, the message waits.
+
+A destination says that it takes in such entries when it asks for the hold,
+or in its answer to the checks where the source sends the session. An
+earlier version of Chord says nothing of it and is sent none of them, since
+it could lose one or give it twice. The messages stay on the source.
 
 A message that is still `held` on the source once the session is on another
 machine becomes `refused`, so that its phone says that it was not sent. This
-happens to one that came after the session was frozen, and to those of a
-session that was continued elsewhere without asking the source. Where the
-machine that took the session deleted its record, the messages that went
+happens to one that came after the session was frozen, to those left behind
+for a destination that does not take them in, and to those of a session that
+was continued elsewhere without asking the source. Where the machine that took the session deleted its record, the messages that went
 along become `unknown`. A message the source has not claimed in the account
 yet stays there until it expires or its phone takes it back.
 

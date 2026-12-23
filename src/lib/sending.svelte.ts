@@ -427,7 +427,7 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
       if (first.state !== "checks") throw new Error(`${atStart(name)} did not say whether it can take it.`);
       question = ways(first.checks?.lines ?? [], "sends");
       if (question === null && !cancelled(token)) {
-        const claim = await holdOn(token, row.project, first.device, () => cancelled(token));
+        const claim = await holdOn(token, row.project, first.device, () => cancelled(token), first.takesMessages);
         held = claim !== undefined;
         offered = { claim: claim ?? "", target: first.device };
         if (claim !== undefined && !cancelled(token)) {

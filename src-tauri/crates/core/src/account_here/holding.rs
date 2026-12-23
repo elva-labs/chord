@@ -25,6 +25,10 @@ pub struct Request {
     pub cancel: bool,
     #[serde(default)]
     pub renew: bool,
+    /// The destination takes in the messages of other devices as such. An
+    /// earlier Chord does not say so.
+    #[serde(default)]
+    pub takes_messages: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -300,6 +304,9 @@ impl AccountHere {
             let mut queue = held_moves::joined(&waiting, &queue);
             if let Some(taken) = inner.taken.get() {
                 queue = taken.joins(&req.token, queue)?.ok_or(HANDED_OVER)?;
+                if !req.takes_messages {
+                    queue = taken.leaves_behind(&req.token, &row.harness, queue)?;
+                }
             }
             let path = crate::kept_asks::path(&inner.home);
             for request in requests {
