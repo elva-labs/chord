@@ -180,6 +180,7 @@ import {
 } from "$lib/sessions.svelte";
 import { orchestratorPrompt, startsOnly } from "$lib/workflowInstructions";
 import { workflowNamed } from "$lib/workflows.svelte";
+import { trustPlace, type TrustPlace } from "$lib/trust";
 import { launchWithTrust } from "$lib/delegatedStart";
 import type { AgentSetting, AgentValues, HarnessId } from "$lib/core";
 import { onAgentsSwitched, switches } from "$lib/switches.svelte";
@@ -232,6 +233,8 @@ export class Link {
   conversation = $state() as Conversation;
   /** The start was refused because the folder is not trusted yet. */
   untrusted = $state(false);
+  /** The paths shown for the failed start, kept until the answer. */
+  trustPlace = $state<TrustPlace>();
   /** A start, a trust or an attach is on its way. */
   busy = $state(false);
   /** The sign-in the not-signed-in card runs. */
@@ -1082,7 +1085,7 @@ export async function launch(key: string): Promise<void> {
     }
     await begin(key, link, starting, told);
   } catch (error) {
-    startFailed(key, link, error);
+    await startFailed(key, link, error);
   }
   settleRun(key);
 }
@@ -1349,7 +1352,7 @@ export function onForks(hooks: ForkHooks) {
     device is starting again at that moment. */
 const STARTED_ELSEWHERE = "being started again on another device";
 
-function startFailed(key: string, link: Link, error: unknown) {
+async function startFailed(key: string, link: Link, error: unknown) {
   link.busy = false;
   // The core tells of the other device's run before it lets the start
   // that lost go: a row already taking that run up follows it, and fails
@@ -1362,8 +1365,19 @@ function startFailed(key: string, link: Link, error: unknown) {
       });
     return;
   }
-  if (byKey(key) === null || forks.failed(key, message(error))) return;
+  const session = byKey(key);
+  if (session === null || forks.failed(key, message(error))) return;
   if (isUntrusted(error)) {
+    link.busy = true;
+    const folder = session.startIn ?? session.project;
+    try {
+      link.trustPlace = trustPlace(folder, await core().integratedTrustStatus(trustOptions(session)));
+    } catch {
+      // Hosts without a status command record the working folder.
+      link.trustPlace = trustPlace(folder);
+    }
+    link.busy = false;
+    if (links.get(key) !== link || byKey(key) === null || link.handle !== null) return;
     link.untrusted = true;
     failed(key, "The folder is not trusted yet.");
   } else failed(key, message(error));
@@ -1596,7 +1610,7 @@ export async function leadFromHere(key: string, name: string | null, held: numbe
     await begin(key, link, session, toldFor(session));
     if (left !== null) void readRun(key);
   } catch (error) {
-    startFailed(key, link, error);
+    await startFailed(key, link, error);
     link.after = null;
     upAgain(link, error);
     return false;
@@ -1681,7 +1695,7 @@ async function restart(key: string, session: Session, link: Link) {
     }
     await begin(key, link, session, toldFor(session));
   } catch (error) {
-    startFailed(key, link, error);
+    await startFailed(key, link, error);
     link.after = null;
     upAgain(link, error);
     return;
@@ -1909,8 +1923,16 @@ function keepRunMode(session: Session, link: Link) {
   if (session.id !== null) keepMode(session.id, mode, mode !== null && offers(link, mode));
 }
 
-/** The user trusts the folder: recorded where the agent's own question
-    would have recorded it, and the session starts. */
+function trustOptions(session: Session) {
+  return {
+    agent: session.agent,
+    project: session.project,
+    cwd: session.startIn ?? undefined,
+    configDir: sessionDir(session),
+  };
+}
+
+/** Confirm the folder shown and retry the original start. */
 export async function trust(key: string): Promise<void> {
   const session = byKey(key);
   if (session === null || session.kind !== "integrated") return;
@@ -1918,14 +1940,10 @@ export async function trust(key: string): Promise<void> {
   if (link.busy) return;
   link.busy = true;
   try {
-    await core().integratedTrust({
-      agent: session.agent,
-      project: session.project,
-      cwd: session.startIn ?? undefined,
-      configDir: sessionDir(session),
-    });
+    await core().integratedTrust({ ...trustOptions(session), expected: link.trustPlace?.target });
   } catch (error) {
     link.busy = false;
+    link.untrusted = false;
     failed(key, message(error));
     return;
   }
@@ -2782,7 +2800,7 @@ async function startAnew(key: string, link: Link, figure: { said: string }): Pro
     const error = new Error(why);
     link.after = null;
     // A row closed or reopened meanwhile is no longer this run's to mark.
-    if (ours) startFailed(key, link, error);
+    if (ours) await startFailed(key, link, error);
     else link.busy = false;
     upAgain(link, error);
     return;
@@ -2798,7 +2816,7 @@ async function startAnew(key: string, link: Link, figure: { said: string }): Pro
     await begin(key, link, row, toldFor(row));
   } catch (error) {
     if (mode !== undefined) link.conversation.settings = { ...link.conversation.settings, mode: before };
-    startFailed(key, link, error);
+    await startFailed(key, link, error);
     link.after = null;
     upAgain(link, error);
     return;
@@ -3136,7 +3154,7 @@ async function startFresh(
   try {
     await begin(key, link, row, toldFor(row));
   } catch (error) {
-    startFailed(key, link, error);
+    await startFailed(key, link, error);
     link.after = null;
     upAgain(link, error);
     return false;
@@ -3395,7 +3413,7 @@ export async function resumeWhole(key: string): Promise<boolean> {
   try {
     await begin(key, link, session, toldFor(session));
   } catch (error) {
-    startFailed(key, link, error);
+    await startFailed(key, link, error);
     return false;
   }
   return true;

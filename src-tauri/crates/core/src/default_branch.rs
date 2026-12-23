@@ -133,8 +133,7 @@ pub struct Apart {
     /// is counted from that commit until then.
     pub sure: bool,
     /// Whether the repository had no remote at all as the first member
-    /// joined there, so its change counts from the commit it was at then. A
-    /// remote added later changes nothing.
+    /// joined there. A remote added later changes nothing.
     #[serde(default)]
     pub no_remote: bool,
     /// The newest commit known to be on the branch at the remote, once one
@@ -505,8 +504,7 @@ fn held(name: &str, why: &str, clears: Option<&str>) -> String {
     )
 }
 
-/// What clears a gate that holds for that: `first`, where something does,
-/// or its agent's approval.
+/// How to clear the gate, including how to confirm the branch where possible.
 pub(crate) fn cleared(first: Option<&str>) -> String {
     match first {
         Some(first) => {
@@ -518,7 +516,8 @@ pub(crate) fn cleared(first: Option<&str>) -> String {
 
 /// What clears a gate that holds for what nothing in the repository can
 /// change any more.
-pub(crate) const FOR_GOOD: &str = "Only its agent's approval or the user's waiver clears the gate.";
+pub(crate) const FOR_GOOD: &str =
+    "The gate's agent can approve the change. For unrelated work the user can waive the gate.";
 
 /// Why the branch as it is here is not taken for the remote's.
 enum Untaken {

@@ -55,7 +55,9 @@ also says whether the harness holds a folder as trusted, and records that the
 user trusts one, in the way the harness's own question would; these two have
 no defaults, and are not what `trust_start` does for a terminal start. A
 protocol may also give the mode a conversation resumed with none named starts
-in, and say whether trust in one folder reaches another. Where the harness
+in, and say whether trust in one folder reaches another. The protocol
+names the [folder to trust](integrated.md#trust) for the card and checks
+that the answer still applies when it records it. Where the harness
 reaches Chord's tool server only through its own configuration, so that a
 start cannot give it the server, the protocol says why a session that
 follows a workflow is not started where the configuration does not name it.

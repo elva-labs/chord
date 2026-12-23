@@ -1852,10 +1852,17 @@ export async function installFakeCore(
             unsaidForks.set(started.id, { project: options.project, id, ...forked, at: options.forked?.at ?? Date.now() });
           return started;
         },
-        integratedTrustStatus: async ({ cwd, project }: Parameters<FakeIntegrated["trust"]>[0]) => {
+        integratedTrustStatus: async ({ agent, cwd, project }: Parameters<FakeIntegrated["trust"]>[0]) => {
           const resolved = cwd ?? project;
           const foreign = integrated().everyStart.has(resolved) ? ["foreign"] : null;
-          return { resolved, foreign, trusted: !foreign && !integrated().untrusted.has(resolved) };
+          const target = integrated().trustTargets.get(resolved) ?? resolved;
+          const scope = agent === "codex"
+            ? "covers the whole repository and all its worktrees, including later ones. Folders and worktrees with their own records keep them."
+            : agent === "antigravity"
+              ? "covers the project and all its worktrees, including later ones."
+              : "covers the repository, its current and future worktrees, and the folders inside them.";
+          const worktree = target === resolved ? null : { inside: false, scope };
+          return { resolved, target, worktree, foreign, trusted: !foreign && !integrated().untrusted.has(resolved) };
         },
         integratedTrust: async (options: Parameters<FakeIntegrated["trust"]>[0]) =>
           integrated().trust(options),

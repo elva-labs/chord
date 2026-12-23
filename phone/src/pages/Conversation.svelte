@@ -105,7 +105,7 @@
   // through a drop of the connection.
   $effect(() => {
     if (talk === null || talk.machine !== machine || talk.token !== token) talk = shownTalk(machine, token);
-    if ((talk === null || (talk.closed && listed !== undefined) || talk.machine !== machine || talk.token !== token) && !terminal && (session !== undefined || kept !== undefined || outbox.unsent.length > 0 || outbox.text !== "")) talk = talkFor(phone(), machine, token);
+    if ((talk === null || (talk.closed && listed !== undefined) || talk.machine !== machine || talk.token !== token) && !terminal && (session !== undefined || kept !== undefined || outbox.pending)) talk = talkFor(phone(), machine, token);
   });
 
   let omitted = false;
