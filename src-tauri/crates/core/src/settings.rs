@@ -2355,6 +2355,12 @@ fn render_over(
     });
     if let Some((file, read)) = earlier {
         newer_keys::keep(NEWER, &file, &read, &mut value);
+        // A file without the opt-in already gives the tools to the model.
+        if settings.step_tools && file.get("stepTools").is_none() {
+            if let Some(fields) = value.as_object_mut() {
+                fields.remove("stepTools");
+            }
+        }
     }
     if let Some(fields) = value.as_object_mut() {
         with_earlier_keys(fields, settings);
