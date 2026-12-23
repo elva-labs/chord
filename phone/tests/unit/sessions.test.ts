@@ -289,6 +289,7 @@ describe("followSessions", () => {
 });
 
 it("looks for an unheard machine before showing it offline", () => {
+  expect(awayOf(machine(STUDIO, "Studio", { follows: "connecting" }), NOW)).toMatchObject({ text: "Studio is online but isn’t answering.", quiet: true, tryNow: true });
   expect(awayOf(machine(STUDIO, "Studio", { state: "looking" }), NOW)?.text).toContain("Looking for");
   expect(awayOf(machine(STUDIO, "Studio", { state: "offline" }), NOW)?.text).toContain("is offline");
 });

@@ -491,7 +491,7 @@ test("cold discovery keeps nested rows and chips quiet", async ({ page }) => {
   await expect(page.getByTestId("machine-chip").locator(".away")).toBeVisible();
 });
 
-test("online opening says connecting only after grace", async ({ page }) => {
+test("online opening reports an unanswered request only after grace", async ({ page }) => {
   const list = mockupList();
   list.sessions = [];
   list.machines = [machine(STUDIO, "studio", { follows: "connecting" })];
@@ -499,7 +499,7 @@ test("online opening says connecting only after grace", async ({ page }) => {
   await expect(page.getByTestId("away-card")).toHaveCount(0);
   await expect(page.getByText(/No sessions yet/)).toHaveCount(0);
   await page.clock.fastForward(12000);
-  await expect(page.getByTestId("away-card")).toContainText("Connecting to studio…");
+  await expect(page.getByTestId("away-card")).toContainText("studio is online but isn’t answering.");
   await expect(page.getByTestId("away-try")).toBeVisible();
 });
 
@@ -542,4 +542,28 @@ test("an offline card and dimmed row survive unlock", async ({ page }) => {
   await tellGate(page, { state: "open", ask: false });
   await expect(card).toContainText("studio is offline");
   await expect(rowNamed(page, "Saved")).toHaveCSS("opacity", "0.62");
+});
+
+test("an online computer with two projects gets one quiet retry line after grace", async ({ page }) => {
+  const list = mockupList();
+  list.machines = [machine(STUDIO, "studio")];
+  list.sessions = [session("one", "First"), session("two", "Second", { project: "/second", projectName: "Second project" })];
+  await open(page, list);
+  const first = rowNamed(page, "First");
+  const before = await box(first);
+  await setSessions(page, { ...list, machines: [machine(STUDIO, "studio", { follows: "connecting" })],
+    sessions: list.sessions.map(row => ({ ...row, held: false })) });
+  const line = page.getByTestId("away-card");
+  await page.clock.fastForward(8000);
+  await expect(line).toHaveCount(0);
+  await expect(first).toHaveCSS("opacity", "1");
+  expect((await box(first)).y).toBe(before.y);
+  await page.clock.fastForward(4000);
+  await expect(line).toHaveCount(1);
+  await expect(line).toContainText("studio is online but isn’t answering.");
+  expect((await box(line)).height).toBeLessThanOrEqual(40);
+  await line.getByTestId("away-try").click();
+  await expect.poll(async () => (await heard(page)).tried).toBe(1);
+  await setSessions(page, list);
+  await expect(line).toHaveCount(0);
 });

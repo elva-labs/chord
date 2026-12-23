@@ -203,6 +203,7 @@ export interface Away {
   /** When it was last seen, where that says anything. */
   seen: string | null;
   tryNow: boolean;
+  quiet?: boolean;
   /** It says only that the machine is asleep or offline. */
   closable: boolean;
 }
@@ -214,9 +215,10 @@ export function awayOf(machine: FollowedMachine, now: number): Away | null {
     text,
     seen: seen ? lastSeenLine(machine.lastSeen, now) : null,
     tryNow: true,
+    quiet: machine.follows === "connecting" || machine.state === "looking" || machine.state === "offline",
     closable,
   });
-  if (machine.follows === "connecting") return card(`Connecting to ${name}…`, false, false);
+  if (machine.follows === "connecting") return card(`${atStart(name)} is online but isn’t answering.`, false, false);
   if (machine.state === "looking") return card(`Looking for ${name}…`, false, false);
   if (machine.state === "app_update")
     return card(`This app is too old for Chord on ${name}. Update it to see all of ${name}'s sessions here.`, false, false);
@@ -230,7 +232,7 @@ export function awayOf(machine: FollowedMachine, now: number): Away | null {
     return card(`${atStart(name)} is asleep. Its sessions wait there and come back when it wakes.`, true, true);
   if (machine.state === "offline")
     return card(
-      `${atStart(name)} is offline. Once it is on and Chord runs there, its sessions come back here.`,
+      `${atStart(name)} is offline.`,
       true,
       true,
     );
@@ -390,6 +392,13 @@ export function drawn(
         ? a.name.localeCompare(b.name) || machineName(a.machine).localeCompare(machineName(b.machine))
         : b.activeAt - a.activeAt || a.key.localeCompare(b.key),
     );
+  // Keep the notice beside the first visible project of each computer.
+  const reported = new Set<string>();
+  for (const group of ordered) {
+    if (!group.away?.quiet) continue;
+    if (reported.has(group.away.device)) group.away = null;
+    else reported.add(group.away.device);
+  }
   function liveTree(node: SessionTree): boolean {
     return needsYou(node.session) || node.session.running === true || node.children.some(liveTree);
   }
@@ -405,8 +414,8 @@ export function drawn(
   return {
     needs,
     needsTrees,
-    projects: ordered.filter(inUse),
-    inactive: ordered.filter((group) => !inUse(group)),
+    projects: ordered.filter(group => (group.trees.length || group.away) && inUse(group)),
+    inactive: ordered.filter((group) => group.trees.length && !inUse(group)),
     relay,
   };
 }

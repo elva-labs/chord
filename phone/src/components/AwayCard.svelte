@@ -12,13 +12,13 @@
   let { away, onTry, onClose }: { away: Away; onTry: () => void; onClose: () => void } = $props();
 </script>
 
-<div class="away" class:light={!screen.dark} class:closable={away.closable} data-testid="away-card" data-device={away.device}>
+<div class="away" class:quiet={away.quiet} class:light={!screen.dark} class:closable={away.closable} data-testid="away-card" data-device={away.device}>
   {#if away.closable}
     <button class="x" aria-label="Put away" data-testid="away-close" onclick={onClose}><Icon name="x" size={16} /></button>
   {/if}
-  <p>{away.text}</p>
+  <p title={away.seen ?? undefined}>{away.text}</p>
   <div class="foot">
-    <span>{away.seen ?? ""}</span>
+    {#if !away.quiet}<span>{away.seen ?? ""}</span>{/if}
     {#if away.tryNow}
       <button class="btn" data-testid="away-try" onclick={onTry}>Try now</button>
     {/if}
@@ -88,4 +88,19 @@
     font-size: 14px;
     font-weight: 500;
   }
+
+  .away.quiet {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    background: transparent;
+    padding: 0 4px;
+    color: var(--ground-quiet);
+  }
+
+  .quiet.closable { padding-right: 34px; }
+  .quiet .foot { margin: 0; flex-shrink: 0; }
+  .quiet .btn { padding: 0 6px; box-shadow: none; font-size: 13px; }
+  .quiet p { overflow-wrap: anywhere; }
 </style>
