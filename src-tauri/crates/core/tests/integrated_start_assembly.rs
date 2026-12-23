@@ -179,8 +179,9 @@ impl Bench {
         let out = self.home.join("bin").join("out");
         let args = out.join(format!("args.{number}"));
         let deadline = Instant::now() + Duration::from_secs(30);
-        while !args.exists() {
-            assert!(Instant::now() < deadline, "the stand-in was not started");
+        // A resume reuses the token once the core has observed the stand-in's exit.
+        while !args.exists() || self.core.integrated_running() {
+            assert!(Instant::now() < deadline, "the stand-in did not finish");
             std::thread::sleep(Duration::from_millis(20));
         }
         let env = std::fs::read_to_string(out.join(format!("env.{number}"))).unwrap();
