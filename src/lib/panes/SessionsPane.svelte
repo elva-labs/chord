@@ -55,8 +55,6 @@
     midTurn,
     reopenOtherWay,
     historyFor,
-    everyPast,
-    pastStarter,
     rowStarter,
     mainOrActive,
     historyLabel,
@@ -102,7 +100,7 @@
   import { runs, stepNow } from "$lib/runs.svelte";
   import { memberWords, rowStep, waitingOnYou } from "$lib/runSteps";
   import { switches } from "$lib/switches.svelte";
-  import { chatLine, chatOf, chatStarted, childrenOf, conducting, isAsking, ownFor, parentOf, stateWord } from "$lib/orchestrator.svelte";
+  import { finishedBy, type FinishedChild, chatLine, chatOf, chatStarted, childrenOf, conducting, isAsking, ownFor, parentOf, stateWord } from "$lib/orchestrator.svelte";
   import { chats, isChat, isChatsFolder } from "$lib/chats.svelte";
   import { bringsBack, heldNow, holdWords, listed, reopenEnds } from "$lib/sessionMoves.svelte";
   import { folderShown, folderToRead, startsIn } from "$lib/orchestratorFolder.svelte";
@@ -1470,41 +1468,13 @@
     }
   }
 
-  /** Index finished children once across projects. A starter can have
-      children in several projects and on several machines. */
-  const finished = $derived.by(() => {
-    type Finished = { id: string; at: number; label: () => string; run: () => void };
-    const groups = new Map<string, Finished[]>();
-    function add(owner: string, child: Finished) {
-      const rows = groups.get(owner) ?? [];
-      rows.push(child);
-      groups.set(owner, rows);
-    }
-    // A dormant child can outlast the starter's open row. Its past row
-    // opens that same child, without resuming the transcript twice.
-    for (const row of sessions.all) {
-      if (mainOrActive(row) || isAsking(row) || parentOf(row)) continue;
-      const owner = rowStarter(row);
-      if (owner) add(owner, {
-        id: row.key, at: lastActive(row), label: () => shownName(row), run: () => choose(row.key),
-      });
-    }
-    for (const path of Object.keys(sessions.history)) {
-      for (const transcript of everyPast(path)) {
-        const owner = pastStarter(path, transcript.id);
-        if (owner) add(owner, {
-          id: transcript.id, at: turnAt(transcript),
-          label: () => historyLabel(transcript), run: () => resume(path, transcript),
-        });
-      }
-    }
-    for (const rows of groups.values()) rows.sort((a, b) => b.at - a.at);
-    return groups;
-  });
-
   function finishedUnder(entry: Entry) {
-    const token = entry.kind === "session" ? entry.session.token : sessions.tokens[entry.transcript.id]?.token;
-    return token ? finished.get(token) ?? [] : [];
+    return finishedBy(entry.kind === "session" ? entry.session : entry.transcript);
+  }
+
+  function openFinished(child: FinishedChild) {
+    if ("session" in child) choose(child.session.key);
+    else resume(child.path, child.transcript);
   }
 
   /** A project's rows in the order drawn: its sessions, each with the
@@ -1529,7 +1499,7 @@
       const fold = `done:${entry.id}`;
       out.push({ id: fold, run: () => toggle(fold) });
       if (opened[fold]) for (const child of done) {
-        out.push({ id: `${fold}:${child.id}`, run: child.run });
+        out.push({ id: `${fold}:${child.id}`, run: () => openFinished(child) });
       }
     };
     entries.forEach(walkEntry);
@@ -3326,9 +3296,9 @@
         {#each done as child}
           {@const id = `${fold}:${child.id}`}
           <button class="fold tail" tabindex="-1" class:cursor={current === id} data-row={id}
-            data-testid="finished-session" onclick={child.run}>
+            data-testid="finished-session" onclick={() => openFinished(child)}>
             <span class="dot"></span>
-            <span class="fold-text">{child.label()}</span>
+            <span class="fold-text">{child.label}</span>
           </button>
         {/each}
       {/if}

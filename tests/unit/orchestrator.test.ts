@@ -11,6 +11,7 @@ import {
   cleanQuestion,
   cleanWorktrees,
   childrenOf,
+  finishedBy,
   isAsking,
   leftBehind,
   ownFor,
@@ -254,6 +255,20 @@ describe("a project's sessions", () => {
 });
 
 describe("the sessions a chat starts", () => {
+  it("offers a quick chat's dormant and closed children through Done", () => {
+    const chat = live(CHATS, "pty-chat", "lead");
+    const child = startedIn(A, chat, "pty-child", "kid");
+    child.status = "dormant";
+    child.unread = false;
+    sessions.active = chat.key;
+    conductor.started[chat.token] = [
+      { id: "past", project: B, worktree: null, agent: "claude-code", name: null, left: "done" },
+    ];
+    sessions.history[B] = [{ id: "past", title: "Past", modified: 100, size: 1, agent: "claude-code", account: null }];
+    expect(ownFor(A)).toEqual([]);
+    expect(finishedBy(chat).map(row => row.id).sort()).toEqual([child.key, "past"].sort());
+  });
+
   it("are drawn in their own projects as rows of their own, tagged with the chat", () => {
     const chat = live(CHATS, "pty-1", "sid-1");
     const one = startedIn(A, chat, "pty-2", "sid-2");

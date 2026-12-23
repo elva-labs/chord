@@ -32,7 +32,10 @@ import {
 import { linkFor, send as sendIntegrated, takesMessage } from "$lib/integrated.svelte";
 import { lastSegment } from "$lib/paths";
 import { isChatsFolder } from "$lib/chats.svelte";
-import { activeShown, isLive, mainOrActive, rowStarter, shownName, sessions, since, statusLabel, type Session } from "$lib/sessions.svelte";
+import {
+  activeShown, everyPast, historyLabel, isLive, lastActive, mainOrActive, pastStarter,
+  rowStarter, shownName, sessions, since, statusLabel, turnAt, type HistoryEntry, type Session,
+} from "$lib/sessions.svelte";
 import { shown } from "$lib/unseen";
 import { projectLabel, workspace } from "$lib/workspace.svelte";
 import { drawnWith } from "$lib/projects.svelte";
@@ -194,6 +197,44 @@ export function ownFor(project: string): Session[] {
   return (tree.own.get(project) ?? []).filter(row =>
     mainOrActive(row) || isAsking(row) || childrenOf(row).some(child => mainOrActive(child) || isAsking(child)),
   );
+}
+
+export type FinishedChild = { id: string; at: number; label: string } &
+  ({ session: Session } | { path: string; transcript: HistoryEntry });
+
+/** A starter can have children in several projects and on several machines.
+    Quick chats have no project rail, so their Done list includes dormant rows. */
+const finished = $derived.by(() => {
+  const groups = new Map<string, FinishedChild[]>();
+  function add(owner: string, child: FinishedChild) {
+    const rows = groups.get(owner) ?? [];
+    rows.push(child);
+    groups.set(owner, rows);
+  }
+  for (const row of sessions.all) {
+    if (mainOrActive(row) || isAsking(row)) continue;
+    const parent = parentOf(row);
+    if (parent && !isChatsFolder(parent.project)) continue;
+    const owner = rowStarter(row);
+    if (owner) add(owner, {
+      id: row.key, at: lastActive(row), label: shownName(row), session: row,
+    });
+  }
+  for (const path of Object.keys(sessions.history)) {
+    for (const transcript of everyPast(path)) {
+      const owner = pastStarter(path, transcript.id);
+      if (owner) add(owner, {
+        id: transcript.id, at: turnAt(transcript), label: historyLabel(transcript), path, transcript,
+      });
+    }
+  }
+  for (const rows of groups.values()) rows.sort((a, b) => b.at - a.at);
+  return groups;
+});
+
+export function finishedBy(starter: Session | HistoryEntry): FinishedChild[] {
+  const token = "key" in starter ? starter.token : sessions.tokens[starter.id]?.token;
+  return token ? finished.get(token) ?? [] : [];
 }
 
 /** The chat that started a session drawn in its own project, while the
