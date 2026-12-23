@@ -43,9 +43,10 @@ function nextPoll(token: string): Promise<void> {
   });
 }
 
-/** Only an unreachable machine uses the last copy without a live check.
+/** Answers the claim the source offered the session under.
+    Only an unreachable machine uses the last copy without a live check.
     A failure after connecting leaves the result to the account. */
-export async function holdSource(one: ElsewhereSession, cancelled: () => boolean): Promise<unknown> {
+export async function holdSource(one: ElsewhereSession, cancelled: () => boolean): Promise<string | undefined> {
   const offered = openOnOf(one);
   if (offered?.kind === "looking") throw new Error("Still looking for this machine.");
   if (offered?.kind !== "open") return undefined;
@@ -62,7 +63,7 @@ export async function holdSource(one: ElsewhereSession, cancelled: () => boolean
     if (result.state === "held") {
       source.waiting = false;
       renew(token, source);
-      return result.transfer;
+      return source.claim;
     }
     if (result.state !== "waiting") throw new Error("The session is no longer on this machine.");
     source.waiting = true;

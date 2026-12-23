@@ -755,7 +755,7 @@ impl Two {
 
     fn choice(&self) -> ContinueChoice {
         ContinueChoice {
-            transfer: None,
+            claim: None,
             token: TOKEN.into(),
             folders: self.folders(),
             into: None,
@@ -2769,6 +2769,14 @@ fn a_record_that_carries_no_requests_leaves_none_waiting_here() {
     assert!(two.engine().carried_asks(TOKEN).unwrap().is_empty());
 }
 
+/// An offer made for the machine that takes it.
+fn made(offer: &Transfer) -> Taking<'_> {
+    Taking {
+        offer,
+        found: false,
+    }
+}
+
 impl Two {
     fn source(&self) -> AccountHere {
         let home = self._a_home.path();
@@ -2825,18 +2833,24 @@ fn moving_recovers_on_the_source_after_a_crash_at_each_boundary() {
             assert_eq!(answer.unwrap_err(), "crash");
             None
         } else {
-            let Status::Held { transfer } = answer.unwrap() else {
-                panic!("not held")
-            };
+            assert!(matches!(answer.unwrap(), Status::Held));
+            two.engine().pull(T0 + 55_000).unwrap();
+            let transfer = two
+                .engine()
+                .carrying(TOKEN)
+                .unwrap()
+                .unwrap()
+                .offer
+                .unwrap();
             assert_eq!(transfer.queue[0]["text"], "next");
             assert_eq!(transfer.asks[0]["asked"]["request"], "q1");
-            Some(*transfer)
+            Some(transfer)
         };
         let claimed = matches!(phase, "claim" | "lost reply");
         if claimed {
             two.engine().pull(T0 + 60_000).unwrap();
             let choice = ContinueChoice {
-                transfer: transfer.clone(),
+                claim: Some(req.claim.clone()),
                 ..two.choice()
             };
             let outcome = two
@@ -2863,7 +2877,7 @@ fn moving_recovers_on_the_source_after_a_crash_at_each_boundary() {
                         .change_home(
                             TOKEN,
                             from,
-                            Change::Take(transfer.as_ref(), None),
+                            Change::Take(transfer.as_ref().map(made), None),
                             T0 + 61_000
                         )
                         .unwrap(),
@@ -2917,11 +2931,87 @@ fn moving_recovers_on_the_source_after_a_crash_at_each_boundary() {
                 .change_home(
                     TOKEN,
                     two.a.this_device().unwrap(),
-                    Change::Take(Some(&ticket), None),
+                    Change::Take(Some(made(&ticket)), None),
                     T0 + 70_000,
                 )
                 .unwrap();
             assert_eq!(retry == Claim::Claimed, here);
         }
     }
+}
+
+impl Two {
+    fn moving_row(&self) -> crate::sessions_held::HeldRow {
+        serde_json::from_value(json!({
+            "token":TOKEN,"harness":HARNESS,"project":self.a_repo,
+            "cwd":self.a_repo.join("src"),"conversation":"c0ffee","running":false
+        }))
+        .unwrap()
+    }
+
+    /// A move of the session to the machine `target`.
+    fn request(&self, target: Id) -> crate::account_here::holding::Request {
+        crate::account_here::holding::Request {
+            token: TOKEN.into(),
+            claim: uuid::Uuid::new_v4().to_string(),
+            target: target.to_string(),
+            now: false,
+            cancel: false,
+            renew: false,
+        }
+    }
+
+    /// Holds the session on `source` with `queue` waiting, for `req`.
+    fn held(
+        &self,
+        source: &AccountHere,
+        req: &crate::account_here::holding::Request,
+        queue: Vec<serde_json::Value>,
+    ) {
+        let answer = source
+            .hold(req, &self.moving_row(), |save| {
+                save(queue, &[])?;
+                Ok(true)
+            })
+            .unwrap();
+        assert!(matches!(answer, crate::account_here::holding::Status::Held));
+    }
+
+    /// Moves the session here, under `claim` when its machine offered one.
+    fn take_here(&self, claim: Option<&str>) -> ContinueOutcome {
+        self.engine().pull(T0 + 60_000).unwrap();
+        let choice = ContinueChoice {
+            claim: claim.map(str::to_string),
+            ..self.choice()
+        };
+        self.here
+            .continue_here(&choice, |_| {}, &Cancel::new())
+            .unwrap()
+    }
+}
+
+fn message(id: &str) -> serde_json::Value {
+    json!({"message": id, "text": id, "images": []})
+}
+
+fn queued_in(home: &Path) -> Vec<String> {
+    crate::held_moves::queued(home, TOKEN)
+        .unwrap()
+        .iter()
+        .map(|one| one["text"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn an_offer_left_for_another_machine_goes_along_with_a_plain_move_here() {
+    let two = Two::new("left-offer");
+    two.publish(true);
+    let source = two.source();
+    two.held(&source, &two.request(id(9)), vec![message("next")]);
+    let outcome = two.take_here(None);
+    assert!(
+        matches!(outcome, ContinueOutcome::Continued(_)),
+        "{outcome:?}"
+    );
+    assert_eq!(queued_in(two._home._home.path()), ["next"]);
 }

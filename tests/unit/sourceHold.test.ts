@@ -15,7 +15,7 @@ afterEach(async () => {
 it("renews only the original hold until the claim finishes", async () => {
   install();
   vi.useFakeTimers();
-  hold.mockResolvedValue({ state: "held", transfer: {} });
+  hold.mockResolvedValue({ state: "held" });
   await holdSource(one, () => false);
   await vi.advanceTimersByTimeAsync(30_000);
   expect(hold.mock.calls[1][1]).toEqual({ token: one.token, claim: hold.mock.calls[0][1].claim, renew: true });
@@ -33,12 +33,11 @@ function install() {
 
 it("uses the same claim when Move now interrupts the source", async () => {
   install();
-  const ticket = { stream: "final" };
-  hold.mockImplementation(async (_, request) => request.now ? { state: "held", transfer: ticket } : { state: "waiting" });
+  hold.mockImplementation(async (_, request) => request.now ? { state: "held" } : { state: "waiting" });
   const result = holdSource(one, () => false);
   await vi.waitFor(() => expect(sources.session?.waiting).toBe(true));
   moveNow(one.token);
-  expect(await result).toEqual(ticket);
+  expect(await result).toBe(hold.mock.calls[0][1].claim);
   expect(hold.mock.calls.at(-1)?.[1]).toMatchObject({ now: true, claim: hold.mock.calls[0][1].claim });
 });
 

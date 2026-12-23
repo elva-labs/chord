@@ -3558,7 +3558,8 @@ export interface ContinueUndone {
 
 /** What the window chose on the card. */
 export interface ContinueChoice {
-  transfer?: unknown;
+  /** The claim its machine offered it under, when that machine held it. */
+  claim?: string;
   token: string;
   /** The project folders the window has open. */
   folders: string[];
@@ -5100,7 +5101,7 @@ export interface Core {
       read, keeping the conversation and the work as they are. */
   accountContinueForget(token: string): Promise<void>;
   sessionHold(project: string, request: { token: string; claim: string; now?: boolean; cancel?: boolean; renew?: boolean }):
-    Promise<{ state: "held"; transfer: unknown } | { state: "waiting" | "released" | "moved" | "legacy" }>;
+    Promise<{ state: "held" | "waiting" | "released" | "moved" | "legacy" }>;
   sessionTakeBack(token: string): Promise<{ state: "released" | "moved" }>;
   /** Takes the newer work of this machine's session `token`, which went
       on on another machine, into its checkout, keeping what it holds

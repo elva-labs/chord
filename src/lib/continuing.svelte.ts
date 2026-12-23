@@ -202,7 +202,7 @@ export async function continueHere(token: string, project: string, title: string
   let cancel = true;
   try {
     const one = chordAccount.overview.elsewhere?.find((row) => row.token === token);
-    const transfer = one && await holdSource(one, () => {
+    const claim = one && await holdSource(one, () => {
       const current = continuing.runs[token];
       return current?.phase !== "running" || current.cancelling;
     });
@@ -216,7 +216,7 @@ export async function continueHere(token: string, project: string, title: string
     const outcome = await core().accountContinue(
       {
         token,
-        ...(transfer === undefined ? {} : { transfer }),
+        ...(claim === undefined ? {} : { claim }),
         folders: folders(),
         into,
         account: null,

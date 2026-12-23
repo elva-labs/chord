@@ -28,7 +28,8 @@ pub struct Request {
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum Status {
     Waiting,
-    Held { transfer: Box<Transfer> },
+    /// The account holds the offer for the claim that asked.
+    Held,
     Released,
     Moved,
 }
@@ -62,11 +63,9 @@ impl AccountHere {
                 return inner.resolve(&mark, true);
             }
             let mut active = inner.offers.lock().expect("offers");
-            if let Some((ticket, until)) = active.get_mut(&req.token) {
+            if let Some((_, until)) = active.get_mut(&req.token) {
                 *until = inner.time.now().saturating_add(90_000);
-                return Ok(Status::Held {
-                    transfer: Box::new(ticket.clone()),
-                });
+                return Ok(Status::Held);
             }
             return Err("The move was interrupted. Take it back on its machine.".into());
         }
@@ -137,11 +136,9 @@ impl AccountHere {
         let ticket = inner.publish(&engine, &mark, row)?;
         inner.offers.lock().expect("offers").insert(
             req.token.clone(),
-            (ticket.clone(), inner.time.now().saturating_add(90_000)),
+            (ticket, inner.time.now().saturating_add(90_000)),
         );
-        Ok(Status::Held {
-            transfer: Box::new(ticket),
-        })
+        Ok(Status::Held)
     }
 }
 
@@ -208,6 +205,7 @@ impl Inner {
             .map_err(|e| e.to_string())?;
         let ticket = Transfer {
             id: mark.claim.clone(),
+            from: mark.source.clone(),
             target: mark.target.clone(),
             stream,
             snapshot,
@@ -233,15 +231,17 @@ impl Inner {
             return Err("Sign in to the account that started the move.".into());
         }
         let change = if release {
-            Change::Release(&mark.claim)
+            Change::Release
         } else {
-            Change::Inspect(&mark.claim)
+            Change::Inspect
         };
         let status = match engine
             .change_home(&mark.token, source, change, self.time.now())
             .map_err(|e| e.to_string())?
         {
-            Claim::Gone => return Err("The account could not confirm the session’s home.".into()),
+            Claim::Gone | Claim::Changed => {
+                return Err("The account could not confirm the session’s home.".into())
+            }
             Claim::Claimed if !release => return Ok(Status::Waiting),
             Claim::Claimed => {
                 if !mark.queue.is_empty() {

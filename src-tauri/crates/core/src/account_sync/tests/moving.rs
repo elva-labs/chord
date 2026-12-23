@@ -292,6 +292,14 @@ fn the_requests_carried_leave_out_the_oldest_where_the_record_would_be_too_large
     assert_eq!(held.version, Some(Version::new("2.1.0")));
 }
 
+/// An offer made for the machine that takes it.
+fn made(offer: &crate::account_sync::moving::Transfer) -> crate::account_sync::moving::Taking<'_> {
+    crate::account_sync::moving::Taking {
+        offer,
+        found: false,
+    }
+}
+
 fn offer(a: &Machine, b: &Machine) -> crate::account_sync::moving::Transfer {
     use crate::account_sync::moving::{Change, Transfer};
     let project = a.engine.project_id(&chord()).unwrap();
@@ -323,6 +331,7 @@ fn offer(a: &Machine, b: &Machine) -> crate::account_sync::moving::Transfer {
     let stream = b.engine.carrying(TOKEN).unwrap().unwrap().stream.unwrap();
     let ticket = Transfer {
         id: uuid::Uuid::new_v4().to_string(),
+        from: a.engine.this_device().unwrap().to_string(),
         target: b.engine.this_device().unwrap().to_string(),
         stream: json!({"id":stream.id,"head":stream.head,"seq":stream.seq}),
         work: None,
@@ -355,27 +364,42 @@ fn two_movers_cannot_take_one_offer_or_substitute_their_own_heads() {
     wrong.queue.clear();
     assert_eq!(
         b.engine
-            .change_home(TOKEN, from, Change::Take(Some(&wrong), None), T0 + 11000)
+            .change_home(
+                TOKEN,
+                from,
+                Change::Take(Some(made(&wrong)), None),
+                T0 + 11000
+            )
             .unwrap(),
-        Claim::Gone
+        Claim::Changed
     );
     wrong = ticket.clone();
     wrong.stream["head"] = json!("0".repeat(64));
     assert_eq!(
         b.engine
-            .change_home(TOKEN, from, Change::Take(Some(&wrong), None), T0 + 11000)
+            .change_home(
+                TOKEN,
+                from,
+                Change::Take(Some(made(&wrong)), None),
+                T0 + 11000
+            )
             .unwrap(),
-        Claim::Gone
+        Claim::Changed
     );
     assert_eq!(
         c.engine.claim_home(TOKEN, from, T0 + 11000).unwrap(),
-        Claim::Gone
+        Claim::Changed
     );
     std::thread::scope(|scope| {
         let take = |machine: &Machine| {
             machine
                 .engine
-                .change_home(TOKEN, from, Change::Take(Some(&ticket), None), T0 + 12000)
+                .change_home(
+                    TOKEN,
+                    from,
+                    Change::Take(Some(made(&ticket)), None),
+                    T0 + 12000,
+                )
                 .unwrap()
         };
         let other = scope.spawn(move || take(&c));
@@ -385,20 +409,25 @@ fn two_movers_cannot_take_one_offer_or_substitute_their_own_heads() {
     let home = b.engine.this_device().unwrap();
     assert_eq!(
         a.engine
-            .change_home(TOKEN, from, Change::Release(&ticket.id), T0 + 13000)
+            .change_home(TOKEN, from, Change::Release, T0 + 13000)
             .unwrap(),
         Claim::Moved(home)
     );
     assert_eq!(
         b.engine
-            .change_home(TOKEN, from, Change::Take(Some(&ticket), None), T0 + 14000)
+            .change_home(
+                TOKEN,
+                from,
+                Change::Take(Some(made(&ticket)), None),
+                T0 + 14000
+            )
             .unwrap(),
         Claim::Claimed
     );
     let id = a.engine.ids().unwrap().id(&kinds::SESSION, TOKEN);
     assert_eq!(
-        value_of(&world.held_named("session", &id).unwrap(), "moved")["queue"],
-        json!(ticket.queue)
+        value_of(&world.held_named("session", &id).unwrap(), "carried"),
+        json!([ticket.id])
     );
 }
 
@@ -412,12 +441,17 @@ fn cancelling_and_claiming_the_same_move_choose_one_home_even_after_retry() {
         let ticket = offer(&a, &b);
         let cancel = || {
             a.engine
-                .change_home(TOKEN, from, Change::Release(&ticket.id), T0 + 11000)
+                .change_home(TOKEN, from, Change::Release, T0 + 11000)
                 .unwrap()
         };
         let take = || {
             b.engine
-                .change_home(TOKEN, from, Change::Take(Some(&ticket), None), T0 + 11000)
+                .change_home(
+                    TOKEN,
+                    from,
+                    Change::Take(Some(made(&ticket)), None),
+                    T0 + 11000,
+                )
                 .unwrap()
         };
         let (released, claimed) = if race {
@@ -443,4 +477,58 @@ fn cancelling_and_claiming_the_same_move_choose_one_home_even_after_retry() {
             json!(home.to_string())
         );
     }
+}
+
+#[test]
+fn a_plain_claim_takes_a_standing_offer_along_and_passes_over_a_stale_one() {
+    use crate::account_sync::moving::{Change, Taking};
+    let world = World::new();
+    let (a, b, c) = three(&world);
+    let from = a.engine.this_device().unwrap();
+    let ticket = offer(&a, &b);
+    c.engine.pull(T0 + 11000).unwrap();
+    let found = c.engine.carrying(TOKEN).unwrap().unwrap().offer.unwrap();
+    assert_eq!(found, ticket);
+    let taking = Taking {
+        offer: &found,
+        found: true,
+    };
+    assert_eq!(
+        c.engine
+            .change_home(TOKEN, from, Change::Take(Some(taking), None), T0 + 12000)
+            .unwrap(),
+        Claim::Claimed
+    );
+    assert_eq!(
+        b.engine
+            .change_home(
+                TOKEN,
+                from,
+                Change::Take(Some(made(&ticket)), None),
+                T0 + 13000
+            )
+            .unwrap(),
+        Claim::Moved(c.engine.this_device().unwrap())
+    );
+    a.engine.pull(T0 + 14000).unwrap();
+    assert!(a.engine.queue_carried(TOKEN, &ticket.id).unwrap());
+
+    // An earlier version leaves the offer in the record it claims.
+    let world = World::new();
+    let (a, b, c) = three(&world);
+    let ticket = offer(&a, &b);
+    b.engine.claim_leaving_the_offer(TOKEN, T0 + 12000).unwrap();
+    b.engine.flush(T0 + 20000, true).unwrap();
+    c.engine.pull(T0 + 21000).unwrap();
+    assert!(c.engine.carrying(TOKEN).unwrap().unwrap().offer.is_none());
+    let home = b.engine.this_device().unwrap();
+    assert_eq!(
+        c.engine.claim_home(TOKEN, home, T0 + 22000).unwrap(),
+        Claim::Claimed
+    );
+    a.engine.pull(T0 + 23000).unwrap();
+    assert!(!a.engine.queue_carried(TOKEN, &ticket.id).unwrap());
+    let id = a.engine.ids().unwrap().id(&kinds::SESSION, TOKEN);
+    let held = world.held_named("session", &id).unwrap();
+    assert_eq!(value_of(&held, "transfer"), json!(null));
 }

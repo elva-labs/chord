@@ -4429,7 +4429,7 @@ export async function installFakeCore(
           if (request.cancel) return { state: "released" };
           if ((window as unknown as { __waitForMove?: boolean }).__waitForMove && !request.now)
             return { state: "waiting" };
-          return { state: "held", transfer: { id: request.claim } };
+          return { state: "held" };
         },
         sessionTakeBack: async (token: string) => {
           accountCalls.push(["takeBack", token]);
