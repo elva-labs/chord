@@ -1052,7 +1052,11 @@ leaves out only a note that is word for word one Chord writes.
 A message that is `held` goes along when its session is
 [held for a move](reference/sessions.md#holding-a-session-for-a-move). It
 stands in the queue of the move among the messages of the session's run, in
-the order written, and its entry names the device it is from. Before the
+the order written, and its entry names the device it is from. A message
+written in the window takes its place by the time it was first sent, which
+goes along with it. A phone's entry also names the message the phone wrote
+before it where that goes along too, and stands behind it even where the
+phone's clock was set back between them. Before the
 session is frozen, a claim the message still owes in the account is
 answered, and one in `handing` is settled. Where Chord ended after the
 account gave it a message and before it kept the words, the words are kept

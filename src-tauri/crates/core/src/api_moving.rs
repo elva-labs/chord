@@ -90,14 +90,22 @@ impl Core {
         text: &str,
         images: &[integrated::Image],
         sender: Option<integrated::MessageSender>,
+        written: Option<u64>,
     ) -> Result<(), String> {
         let sender = sender.map(integrated::MessageSender::clean);
         let reservation = match self.authors.get(message) {
             Some(known) if sender.as_ref() == Some(&known) => None,
             _ => Some(self.authors.reserve(message, sender.as_ref())?),
         };
-        let result =
-            integrated::moving::replay(&self.integrated, id, message, text, images, sender);
+        let result = integrated::moving::replay(
+            &self.integrated,
+            id,
+            message,
+            text,
+            images,
+            sender,
+            written,
+        );
         if result.is_err() && !integrated::given(&self.integrated, id, message) {
             if let Some(reservation) = reservation {
                 self.authors.forget(message, reservation);
@@ -160,7 +168,14 @@ impl Core {
             serde_json::from_value(event["images"].clone()).map_err(|e| e.to_string())?;
         let sender = serde_json::from_value(event["sender"].clone()).map_err(|e| e.to_string())?;
         self.goes_on_here(id)?;
-        self.replay_message(id, message, text, &images, sender)
+        self.replay_message(
+            id,
+            message,
+            text,
+            &images,
+            sender,
+            event["written"].as_u64(),
+        )
     }
 
     /// Takes in a session another machine sends here, into the project of

@@ -20,6 +20,9 @@ use crate::integrated::{now_millis, Event, MessageState};
 /// a client that did not come by the account.
 const DEVICE: &str = "device";
 const ANSWERING: &str = "answering";
+/// The message its phone wrote before it, where that goes along too. One
+/// that does not would be waited for in vain on the other machine.
+const AFTER: &str = "after";
 
 fn id_of(entry: &Value) -> Option<&str> {
     entry["message"].as_str()
@@ -53,7 +56,39 @@ fn name(entry: &mut Value, row: &Row, body: &Body) -> Result<(), String> {
     if !body.answering.is_empty() {
         entry[ANSWERING] = body.answering.clone().into();
     }
+    if let Some(after) = &row.after {
+        entry[AFTER] = after.clone().into();
+    }
     Ok(())
+}
+
+/// Has every entry of `queue` stand behind the one it names before it, also
+/// where a phone's clock was set back, and name none that does not go along.
+pub(crate) fn keep_order(queue: &mut Vec<Value>) {
+    let mut at = 0;
+    // An entry that goes back is looked at again behind the one it names.
+    // Where two name each other the looks end all the same.
+    let mut looks = queue.len() * queue.len();
+    while at < queue.len() && looks > 0 {
+        looks -= 1;
+        let named = queue[at][AFTER].as_str().map(|after| {
+            let after = Some(after);
+            queue.iter().position(|entry| id_of(entry) == after)
+        });
+        match named {
+            Some(Some(before)) if before > at => {
+                let entry = queue.remove(at);
+                queue.insert(before, entry);
+            }
+            Some(None) => {
+                if let Some(entry) = queue[at].as_object_mut() {
+                    entry.remove(AFTER);
+                }
+                at += 1;
+            }
+            _ => at += 1,
+        }
+    }
 }
 
 impl Taken {
@@ -110,6 +145,7 @@ impl Taken {
             let at = queue.iter().position(later).unwrap_or(queue.len());
             queue.insert(at, entry);
         }
+        keep_order(&mut queue);
         Ok(Some(queue))
     }
 
@@ -216,11 +252,11 @@ impl Taken {
             conn.execute(
                 "INSERT INTO taken_messages
                     (message, phone, session, state, written, taken, harness, body, sender,
-                     along)
-                 VALUES (?1, ?2, ?3, 'held', ?4, ?5, ?6, ?7, ?8, 1)
+                     after, along)
+                 VALUES (?1, ?2, ?3, 'held', ?4, ?5, ?6, ?7, ?8, ?9, 1)
                  ON CONFLICT(message) DO UPDATE
                  SET state = 'held', session = ?3, taken = ?5, harness = ?6, body = ?7,
-                     sender = ?8, handed = NULL, agent = NULL, along = 1
+                     sender = ?8, after = ?9, handed = NULL, agent = NULL, along = 1
                  WHERE state = 'moved'",
                 params![
                     message,
@@ -230,7 +266,8 @@ impl Taken {
                     now as i64,
                     harness,
                     words,
-                    device
+                    device,
+                    entry[AFTER].as_str()
                 ],
             )
             .map(|_| ())

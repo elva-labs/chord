@@ -5020,6 +5020,51 @@ fn a_message_that_comes_back_with_its_session_is_taken_in_again() {
 }
 
 #[test]
+fn a_message_goes_along_behind_the_one_its_phone_wrote_before_it() {
+    let two = Two::new("phone-after");
+    two.publish(true);
+    let (source, taken) = two.source_with();
+    // The phone's clock was set back between the first two. The one before
+    // the third does not go along.
+    waits_in(&taken, ONE, 1_000);
+    for (message, ago, after) in [(TWO, 3_000, ONE), (THREE, 4_000, "gone")] {
+        let new = Incoming {
+            after: Some(after),
+            ..incoming(message, ago)
+        };
+        taken.take(&new).unwrap();
+        taken.leave(message);
+    }
+    two.moves(&source, vec![]);
+    let here = two._home._home.path();
+    assert_eq!(queued_in(here), [THREE, ONE, TWO]);
+
+    let there = messages_of(here);
+    for entry in crate::held_moves::queued(here, TOKEN).unwrap() {
+        there.arrived(TOKEN, HARNESS, &entry).unwrap();
+    }
+    let after = |message: &str| there.row(message).unwrap().unwrap().after;
+    assert_eq!(after(TWO).as_deref(), Some(ONE));
+    assert_eq!(after(THREE), None);
+}
+
+#[test]
+fn messages_that_name_each_other_all_go_along() {
+    let mut queue = vec![
+        json!({"message": ONE, "after": TWO}),
+        json!({"message": TWO, "after": ONE}),
+        json!({"message": THREE, "after": TWO}),
+    ];
+    crate::taken::moving::keep_order(&mut queue);
+    let mut ids: Vec<_> = queue
+        .iter()
+        .map(|e| e["message"].as_str().unwrap())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, [ONE, TWO, THREE]);
+}
+
+#[test]
 fn an_undone_move_leaves_the_messages_where_they_were() {
     let two = Two::new("phone-undone");
     two.publish(true);

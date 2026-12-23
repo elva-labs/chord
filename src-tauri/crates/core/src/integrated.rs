@@ -3316,6 +3316,9 @@ struct Machine {
     answering: Vec<String>,
     /// The user's messages not taken yet, each with when it was written.
     wrote: HashMap<String, Wrote>,
+    /// When each message not taken yet was sent, whoever it is from, for
+    /// its place among others as the session moves.
+    sent: HashMap<String, u64>,
     /// Where the messages from other devices are kept.
     taken: Option<Arc<Taken>>,
     /// The conversation it was launched in, where that has its id already.
@@ -3438,6 +3441,7 @@ impl Machine {
             allowed: Vec::new(),
             answering: Vec::new(),
             wrote: HashMap::new(),
+            sent: HashMap::new(),
             taken: None,
             launched: None,
         }
@@ -6013,6 +6017,9 @@ fn deliver_as(
             || (holding
                 && (machine.ready.is_some() || machine.tracker.turn || machine.handed.is_some()));
         let queued = machine.tracker.send(message)? || hold;
+        let Machine { sent, tracker, .. } = &mut *machine;
+        sent.retain(|message, _| tracker.pending.contains(message));
+        sent.insert(message.to_string(), now_millis());
         if sender.is_none() {
             let now = now_millis();
             machine.wrote.insert(
@@ -9789,7 +9796,7 @@ pub(crate) mod tests {
             };
             *before_restart = true;
         }
-        moving::replay(&bench.sessions, "int-bench", M1, "next", &[], None).unwrap();
+        moving::replay(&bench.sessions, "int-bench", M1, "next", &[], None, None).unwrap();
         let machine = bench.live.machine.lock().unwrap();
         assert!(machine.tracker.restored("p-build").is_some());
     }
@@ -9828,6 +9835,40 @@ pub(crate) mod tests {
             assert!(stopped.join().unwrap().unwrap());
         });
         assert!(answered(&bench).is_empty());
+    }
+
+    #[test]
+    fn a_queued_message_leaves_with_the_time_it_was_first_sent() {
+        let before = now_millis();
+        for first in [None, Some(5_000)] {
+            let bench = Bench::new(fake());
+            bench.send(M1, "start");
+            bench.live.take(&format!("start {M1}"));
+            match first {
+                None => bench.send(M2, "next"),
+                at => {
+                    moving::replay(&bench.sessions, "int-bench", M2, "next", &[], None, at).unwrap()
+                }
+            }
+            bench.live.take("permission build");
+            let mut sent = None;
+            let stopped = moving::freeze(
+                &bench.sessions,
+                "int-bench",
+                "claim",
+                false,
+                false,
+                |queue, _| {
+                    sent = queue[0]["written"].as_u64();
+                    Err("seen".into())
+                },
+            );
+            assert_eq!(stopped.unwrap_err(), "seen");
+            match first {
+                None => assert!(sent.is_some_and(|at| (before..=now_millis()).contains(&at))),
+                at => assert_eq!(sent, at),
+            }
+        }
     }
 
     #[test]

@@ -5,7 +5,7 @@ use crate::account_sync::moving::{Change, Claim, Transfer};
 use crate::account_sync::Engine;
 use crate::held_moves::{self, Mark};
 use crate::sessions_held::HeldRow;
-use crate::taken::moving::device_of;
+use crate::taken::moving::{device_of, keep_order};
 use crate::taken::{State, Vouched};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -487,6 +487,7 @@ impl Inner {
             }
             !removed
         });
+        keep_order(&mut queue);
         Ok(queue)
     }
 
