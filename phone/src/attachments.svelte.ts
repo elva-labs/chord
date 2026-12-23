@@ -4,6 +4,9 @@ import { readyImage } from "./images";
 /** A draft's picker, reads and images, kept through composer remounts.
     Clearing the draft's account discards even reads that finish later. */
 export class Attachments {
+  constructor(private readonly fits: (image: IntegratedImage) => boolean = () => true) {}
+
+  problem = $state<string | null>(null);
   images = $state<IntegratedImage[]>([]);
   reading = $state(0);
   failed = $state(false);
@@ -14,9 +17,9 @@ export class Attachments {
   get awaitingPicker() { return this.#closePicker !== null; }
   get needsChoice() { return this.failed || this.#timedOut; }
 
-  /** The sealed draft only records that an image will need picking again. */
+  /** An interrupted pick needs a decision even when earlier images survived. */
   get needsReattachment() {
-    return this.images.length > 0 || this.reading > 0 || this.awaitingPicker || this.needsChoice;
+    return this.reading > 0 || this.awaitingPicker || this.needsChoice;
   }
 
   /** Each chooser owns its input until Android answers or the writer
@@ -78,12 +81,14 @@ export class Attachments {
 
   continueWithout() {
     this.#closePicker?.();
+    this.problem = null;
     this.failed = false;
   }
 
   async pick(files: readonly Blob[]) {
     if (files.length === 0) { this.failed = true; return; }
     const generation = this.#generation;
+    this.problem = null;
     this.failed = false;
     this.reading += files.length;
     for (const file of files) {
@@ -93,7 +98,11 @@ export class Attachments {
         const image = await readyImage(file);
         if (generation !== this.#generation) return;
         if (image === null) this.failed = true;
-        else this.images = [...this.images, image];
+        else if (!this.fits(image)) {
+          this.failed = true;
+          const name = file instanceof File && file.name ? file.name : "This image";
+          this.problem = `${name} would exceed the phone’s limit for saved images.`;
+        } else this.images = [...this.images, image];
       } catch {
         if (generation === this.#generation) this.failed = true;
       } finally {
@@ -107,6 +116,7 @@ export class Attachments {
     this.#closePicker?.();
     this.images = [];
     this.reading = 0;
+    this.problem = null;
     this.failed = false;
   }
 }

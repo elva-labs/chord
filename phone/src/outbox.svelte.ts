@@ -46,6 +46,7 @@
  * leaves the account.
  */
 
+import type { SessionsList } from "./phone";
 import { untrack } from "svelte";
 import { Attachments } from "./attachments.svelte";
 import { outOfReach, unsure, accountPhone, connected } from "./phone";
@@ -169,7 +170,7 @@ export class Outbox {
   readonly token: string;
   /** What is written in the composer. */
   text = $state("");
-  readonly attachments = new Attachments();
+  readonly attachments = new Attachments((image) => fits(this, image));
   get images() { return this.attachments.images; }
   set images(value: IntegratedImage[]) { this.attachments.images = value; }
   /** The session is being started again. */
@@ -186,12 +187,10 @@ export class Outbox {
   /** The delivery of the last message written. */
   #last: Promise<void> = Promise.resolve();
   #cleared = false;
-  get notice() {
-    return this.images.length > 0 ? "Images are kept while Chord is open. Attach them again after reopening." : null;
-  }
+  notice = $state<string | null>(null);
 
   get pending() {
-    return this.unsent.length > 0 || this.text !== "" || this.attachments.needsReattachment;
+    return this.unsent.length > 0 || this.text !== "" || this.images.length > 0 || this.attachments.needsReattachment;
   }
 
   constructor(machine: string, token: string) {
@@ -261,6 +260,7 @@ export class Outbox {
   /** The agent took the message, or the user took it back. */
   settle(id: string) {
     this.#unsent = this.#unsent.filter((message) => message.id !== id);
+    this.#doubts = this.#doubts.filter((message) => message.id !== id);
     this.#wake?.(id);
   }
 
@@ -609,25 +609,45 @@ export class Outbox {
     }
   }
 
-  /** The durable words exclude all answers to requests. */
+  /** Track attachment edits separately from typing so a new pick, removal
+      or change of ownership goes to disk immediately. */
+  imageState() {
+    return [...(this.attachments.needsReattachment ? [this] : []), ...this.images,
+      ...this.#unsent.flatMap((message) => message.images.length ? [message.id, ...message.images] : [])];
+  }
+
+  /** A retry record carries evidence only. Its pictures belong to the
+      draft or the pending message and disappear when that owner goes. */
   saved() {
-    const keep = (message: Unsent) => {
-      const kept: IntegratedImage[] = [];
-      return { ...message, images: kept, missingImages: message.missingImages === true || kept.length !== message.images.length };
-    };
-    const kept: IntegratedImage[] = [];
-    return { machine: this.machine, token: this.token, text: this.text, images: kept,
-      missingImages: this.attachments.needsReattachment, unsent: this.#unsent.map(keep), doubts: this.#doubts.map(keep) };
+    const doubts = this.#doubts.map((message) => ({
+      ...message, images: [] as IntegratedImage[], missingImages: message.missingImages || message.images.length > 0,
+    }));
+    return { machine: this.machine, token: this.token, text: this.text, images: this.images,
+      missingImages: this.attachments.needsReattachment, unsent: this.#unsent, doubts };
+  }
+
+  forgetImages() {
+    this.attachments.clear();
+    this.#withdrawals.clear();
+    for (const message of [...this.#unsent, ...this.#doubts]) {
+      if (!message.images.length) continue;
+      message.images = [];
+      message.missingImages = true;
+      message.state = "dropped";
+      message.error = "Session gone. Its images were removed.";
+    }
+    this.#wake?.();
   }
 
   /** Restores words and checks uncertain deliveries before any retry. */
   restore(phone: Phone, saved: ReturnType<Outbox["saved"]>) {
     this.text = [saved.text, this.text].filter((text) => text !== "").join("\n");
     const pending = [...this.#unsent];
-    if (saved.missingImages || saved.images.length > 0) this.attachments.failed = true;
+    this.images = [...saved.images, ...this.images];
+    if (saved.missingImages) this.attachments.failed = true;
     this.#doubts = [...saved.doubts.filter((saved) => !this.#doubts.some((live) => live.id === saved.id)), ...this.#doubts];
     const restored = saved.unsent.filter((saved) => !pending.some((live) => live.id === saved.id)).map((message) => {
-      if ((message.missingImages || message.images.length > 0) && message.state !== "held") return { ...message, images: [], missingImages: true, state: "dropped" as const, error: "Attach the images again. Their words were kept.", doubtful: true };
+      if (message.missingImages && message.state !== "held") return { ...message, missingImages: true, state: "dropped" as const, error: "Attach the images again. Their words were kept.", doubtful: true };
       if (message.state === "sending" || message.state === "waiting" || message.state === "held") {
         return { ...message, state: "waiting" as const, doubtful: message.doubtful || message.state === "held", heldBefore: message.state === "held" || message.heldBefore };
       }
@@ -657,6 +677,21 @@ export class Outbox {
     this.text = "";
     this.attachments.clear();
   }
+}
+
+/** The budget counts the base64 strings as they appear in the sealed file. */
+const MAX_IMAGES = 12;
+const MAX_DATA = 8 * 1024 * 1024;
+function fits(owner: Outbox, extra: IntegratedImage) {
+  let count = 1;
+  let bytes = extra.data.length;
+  for (const box of new Set([...boxes.values(), owner])) {
+    for (const image of [...box.images, ...box.unsent.flatMap(message => message.images)]) {
+      count++;
+      bytes += image.data.length;
+    }
+  }
+  return count <= MAX_IMAGES && bytes <= MAX_DATA;
 }
 
 const boxes = new Map<string, Outbox>();
@@ -703,7 +738,7 @@ export function savedOutboxes() {
 const READS_BEFORE_SENDING = 3;
 
 /** Loads sealed words before editing, then writes after a pause and on background. */
-export function followOutgoing(phone: Phone): () => void {
+export function followOutgoing(phone: Phone, list?: () => SessionsList | null): () => void {
   const scoped = accountPhone(phone);
   let stopped = false;
   if (!loaded && loadingWords === null) loadingWords = new Promise<void>((resolve) => { finishLoading = resolve; });
@@ -711,6 +746,8 @@ export function followOutgoing(phone: Phone): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let writes = Promise.resolve();
   let tracked = false;
+  let previous: unknown[] = [];
+  const absent = new Map<Outbox, ReturnType<typeof setTimeout>>();
   let failedReads = 0;
   let checkpoint: ReturnType<typeof setTimeout> | null = null;
 
@@ -721,7 +758,23 @@ export function followOutgoing(phone: Phone): () => void {
     if (checkpoint !== null) clearTimeout(checkpoint);
     checkpoint = null;
     const words = untrack(savedOutboxes);
-    const write = writes.then(async () => { await scoped.outgoing?.(words); if (!stopped) outgoing.error = null; });
+    const drafts = untrack(() => [...boxes.values()].map(box => ({ box, images: box.images })));
+    const write = writes.then(async () => {
+      try {
+        await scoped.outgoing?.(words);
+        if (!stopped) {
+          outgoing.error = null;
+          for (const { box } of drafts) box.notice = null;
+        }
+      } catch (error) {
+        for (const { box, images } of drafts) {
+          if (!stopped && images.length && images === box.images) {
+            box.notice = `Image ${images.length} could not be saved on this phone. Keep Chord open to send it.`;
+          }
+        }
+        throw error;
+      }
+    });
     writes = write.catch(() => { if (!stopped) outgoing.error = "What is written could not be kept on this phone. Keep Chord open and try again."; });
     return write;
   };
@@ -755,8 +808,29 @@ export function followOutgoing(phone: Phone): () => void {
     dispose = $effect.root(() => {
       $effect(() => {
         void revision;
+        const live = list?.();
+        for (const box of boxes.values()) {
+          const gone = live?.inAccount && connected(live, box.machine) &&
+            !live.sessions.some(row => row.machine === box.machine && row.token === box.token);
+          if (!gone || !box.pending) {
+            clearTimeout(absent.get(box));
+            absent.delete(box);
+          } else if (!absent.has(box)) {
+            absent.set(box, setTimeout(() => box.forgetImages(), 5000));
+          }
+        }
+      });
+      $effect(() => {
+        void revision;
         for (const box of boxes.values()) box.edited();
         tracked = true;
+        const images = [...boxes.values()].flatMap(box => box.imageState());
+        const changed = images.length !== previous.length || images.some((item, index) => previous[index] !== item);
+        previous = images;
+        if (changed) {
+          void flush().catch(() => {});
+          return;
+        }
         if (timer !== null) clearTimeout(timer);
         timer = setTimeout(() => void flush().catch(() => {}), 300);
         checkpoint ??= setTimeout(() => void flush().catch(() => {}), 3000);
@@ -765,7 +839,7 @@ export function followOutgoing(phone: Phone): () => void {
     document.addEventListener("visibilitychange", hidden);
   };
   void load();
-  return () => { if (loaded && tracked) void flush().catch(() => {}); persistNow = null; stopped = true; dispose(); document.removeEventListener("visibilitychange", hidden); if (timer !== null) clearTimeout(timer); if (checkpoint !== null) clearTimeout(checkpoint); };
+  return () => { absent.forEach(clearTimeout); if (loaded && tracked) void flush().catch(() => {}); persistNow = null; stopped = true; dispose(); document.removeEventListener("visibilitychange", hidden); if (timer !== null) clearTimeout(timer); if (checkpoint !== null) clearTimeout(checkpoint); };
 }
 
 /** Sessions whose words still need the person, even when absent from the list. */

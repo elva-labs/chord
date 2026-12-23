@@ -80,7 +80,7 @@
     if (open && pairing.view.state === "paired") return followAppearance(phone());
   });
 
-  $effect(() => { if (open && pairing.view.state === "paired" && following.list?.inAccount) return followOutgoing(phone()); });
+  $effect(() => { if (open && pairing.view.state === "paired" && following.list?.inAccount) return followOutgoing(phone(), () => following.list); });
 
   const paired = $derived(pairing.view);
   /** The app has not said yet where the pairing stands, or a paired phone

@@ -861,6 +861,8 @@ for (const queued of [false, true]) {
     const away = list({ held: false, live: false }, { state: "asleep", follows: "synced" });
     const conversation = { snapshot: relaySnapshot(false), history: relayDone() };
     await openConversation(page, conversation, { sessions: away });
+    await pick(page, photo);
+    await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
     await page.getByTestId("composer-field").fill("Words that survive closing");
     if (queued) {
       await page.getByTestId("send").click();
@@ -875,12 +877,18 @@ for (const queued of [false, true]) {
     await installFakePhone(reopened, { sessions: away, outgoing: sealed, conversations: { [RELAY]: conversation } });
     await reopened.goto("/");
     await reopened.locator(`[data-testid="session-row"][data-token="${RELAY}"]`).click();
-    if (!queued) await expect(reopened.getByTestId("composer-field")).toHaveValue("Words that survive closing");
+    if (!queued) {
+      await expect(reopened.getByTestId("composer-field")).toHaveValue("Words that survive closing");
+      await expect(reopened.getByTestId("composer-images").locator("img")).toBeVisible();
+      await reopened.getByTestId("remove-image").click();
+      await expect.poll(async () => (await heard(reopened)).outgoing).not.toContain(PIXEL);
+    }
     else {
       await expect(reopened.getByTestId("message-waiting")).toBeVisible();
       await setSessions(reopened, list());
       await reopened.clock.runFor(2000);
       await expect.poll(async () => (await heard(reopened)).calls.filter((call) => call.method === "integrated_send").length).toBe(1);
+      expect((await sent(reopened))[0].params.images).toEqual([{ mediaType: "image/png", data: PIXEL }]);
     }
     await reopened.close();
   });
@@ -1076,6 +1084,8 @@ test("a missing picker result holds Send until the late photo arrives", async ({
 test("a fresh page asks for an interrupted pick before sending restored words", async ({ page, context }) => {
   const conversation = { snapshot: relaySnapshot(false), history: relayDone() };
   await openConversation(page, conversation);
+  await pick(page, photo);
+  await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
   await page.getByTestId("composer-field").fill("Include the photo");
   await openPicker(page);
   await page.clock.runFor(300);
@@ -1088,6 +1098,7 @@ test("a fresh page asks for an interrupted pick before sending restored words", 
   await reopened.goto("/");
   await row(reopened, RELAY).click();
   await expect(reopened.getByTestId("composer-field")).toHaveValue("Include the photo");
+  await expect(reopened.getByTestId("composer-images").locator("img")).toBeVisible();
   await expect(reopened.getByTestId("attach-error")).toBeVisible();
   await expect(reopened.getByTestId("send")).toBeDisabled();
   await reopened.getByRole("button", { name: "continue without it" }).click();
