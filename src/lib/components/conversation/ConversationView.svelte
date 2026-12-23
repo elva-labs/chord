@@ -2,6 +2,7 @@
   import MoveLine from "$lib/components/MoveLine.svelte";
   import { continuing, onItsWay, undoMove } from "$lib/continuing.svelte";
   import { hearUndo, sentOf, undoSent, wentOnThere } from "$lib/sending.svelte";
+  import { movedAwayOf } from "$lib/movedAway.svelte";
   import { arrivedTip } from "$lib/moveWords";
   import { setContext } from "svelte";
   import { appSession, appVisible } from "$lib/mcpApp";
@@ -771,7 +772,7 @@
       {forkLines}
       machine={remote}
       arrived={sent !== null
-        ? { ...sent, to: true, tip: arrivedTip(sent), onUndo: sent.undo && !onWay ? () => void undoSent(session.token) : null }
+        ? { ...sent, at: sent.at ?? movedAwayOf(session.token)?.at ?? Date.now(), to: true, tip: arrivedTip(sent), onUndo: sent.undo && !onWay ? () => void undoSent(session.token) : null }
         : arrived === null
         ? null
         : { ...arrived, tip: arrivedTip(arrived), onUndo: arrived.undo && !onWay ? () => void undoMove(session.token) : null }}

@@ -17,7 +17,8 @@ import { closeElsewhere, isHosted, projectShowing, rowParts } from "$lib/elsewhe
 import { harnesses } from "$lib/harness.svelte";
 import { bringUnsent, linkFor } from "$lib/integrated.svelte";
 import { relay } from "$lib/relay.svelte";
-import { askTargets, moveTo, opensThere, resetSending, sending, sendingAway, sentOf, targetsFor, undoSent, wentOnThere } from "$lib/sending.svelte";
+import { reopen } from "$lib/reopen.svelte";
+import { askTargets, followSent, moveTo, opensThere, resetSending, sending, sendingAway, sentOf, targetsFor, undoSent, wentOnThere } from "$lib/sending.svelte";
 import { close, create, reset as resetSessions, sessions, type Session } from "$lib/sessions.svelte";
 import { workspace } from "$lib/workspace.svelte";
 
@@ -213,6 +214,28 @@ describe("sending a session to another machine", () => {
     await settled();
     expect(move()?.phase).toBe("failed");
     expect(resumed).not.toHaveBeenCalled();
+  });
+
+  it("brings along what was being written when the account lists the move late", async () => {
+    const stop = followSent();
+    linkFor(row.key).draft = "half a thought";
+    fake.sessionHold.mockImplementationOnce(async () => ({ state: "held" })).mockImplementationOnce(async () => ({ state: "moved" }));
+    const went = moveTo(token, "d2");
+    await settled();
+    expect(await went).toBe(true);
+    // Nothing says yet that it is there, so nothing of it is shown.
+    expect(sentOf(token)).toBeNull();
+    chordAccount.overview.movedAway = [away()];
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sentOf(token)).toMatchObject({ at: T0, machine: "Juniper", checkout: "/u/jo/chord", undo: true });
+    const live = create("chord://m2/u/jo/chord", "conv", "claude-code", null, null, null, null, undefined, "integrated");
+    live.token = token;
+    bringUnsent(live);
+    expect(linkFor(live.key).draft).toBe("half a thought");
+    // It is that move, and no later one.
+    chordAccount.overview.movedAway = [away({ at: T0 + 5 })];
+    expect(sentOf(token)).toBeNull();
+    stop();
   });
 
   it("goes nowhere until the account says where it is", async () => {
@@ -511,6 +534,7 @@ describe("a session that went", () => {
     };
 
     it("starts where its work was placed, in place of the row it kept", async () => {
+      const stop = reopen();
       row.status = "exited";
       linkFor(row.key).draft = "half a thought";
       continuing.moves[token] = { phase: "failed", text: "", tip: null, again: false };
@@ -528,6 +552,7 @@ describe("a session that went", () => {
       expect(stored).toContain("c1");
       await back("c1");
       expect(sessions.all).toEqual([]);
+      stop();
     });
 
     it("comes in again under each new claim, also after it went on here", async () => {

@@ -161,6 +161,7 @@
   import { followSessionsHere } from "$lib/elsewhere.svelte";
   import { followReadMarks, heldRowOf, shareReadMarks } from "$lib/sessionsHeld.svelte";
   import { followContinuing } from "$lib/continuing.svelte";
+  import { followSent } from "$lib/sending.svelte";
   import { primeChime } from "$lib/chime";
   import { announce, clicked, seen } from "$lib/notify.svelte";
   import { heedAsks, openAsks } from "$lib/askNotices.svelte";
@@ -470,6 +471,7 @@
     offs.push(() => void reads.then((stop) => stop()));
     offs.push(shareReadMarks());
     offs.push(followContinuing());
+    offs.push(followSent());
     offs.push(primeChime());
     onWaiting(announce);
     offs.push(() => onWaiting(null));

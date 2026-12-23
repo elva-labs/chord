@@ -14,6 +14,7 @@
  * same one line. A session that went keeps its row, which opens it live on
  * its machine, and can be undone until its first message there.
  */
+import { untrack } from "svelte";
 import { OWN_LABEL } from "$lib/accounts.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
 import {
@@ -44,7 +45,9 @@ import { askedWhere, endHold, holdOn } from "$lib/sourceHold.svelte";
 import { goTo } from "$lib/workspace.svelte";
 
 /** A session sent from here, as the line says where it went. */
-export interface Sent extends Omit<Arrived, "checkout" | "undo"> {
+export interface Sent extends Omit<Arrived, "checkout" | "undo" | "at"> {
+  /** When it went, as the overview says; null until that lists the move. */
+  at: number | null;
   /** Where its work is there; none when that was not heard. */
   checkout: string | null;
   device: string;
@@ -79,7 +82,8 @@ export const sending = $state({
 const KEPT = 40;
 
 function save() {
-  const kept = Object.entries(sending.sent).sort(([, a], [, b]) => b.at - a.at).slice(0, KEPT);
+  const at = (one: Sent) => one.at ?? Number.MAX_SAFE_INTEGER;
+  const kept = Object.entries(sending.sent).sort(([, a], [, b]) => at(b) - at(a)).slice(0, KEPT);
   try {
     localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(kept)));
   } catch {
@@ -91,7 +95,25 @@ function save() {
     the last one it made. */
 export function sentOf(token: string): Sent | null {
   const one = sending.sent[token];
-  return one !== undefined && movedAwayOf(token)?.at === one.at ? one : null;
+  const moved = movedAwayOf(token);
+  return one !== undefined && moved !== null && (one.at === null || one.at === moved.at) ? one : null;
+}
+
+/** Ties what is kept of a session that went to its move once the overview
+    lists it, so that no later move is taken for it. Answers the way to
+    stop. */
+export function followSent(): () => void {
+  return $effect.root(() => {
+    $effect(() => {
+      for (const { token, at } of chordAccount.overview.movedAway ?? []) {
+        const one = sending.sent[token];
+        if (one === undefined || one.at !== null) continue;
+        one.at = at;
+        untrack(save);
+        void untrack(() => hearUndo(token));
+      }
+    });
+  });
 }
 
 /** The session `token` went on there, so it is not offered to come back. */
@@ -318,10 +340,10 @@ function whyStopped(outcome: Exclude<ContinueOutcome, { outcome: "refused" }>, n
   }
 }
 
-/** Keeps where the session `token` went, for its line and its Undo. */
+/** Keeps where the session `token` went, for its line, its Undo and what
+    stood in its composer, also before the overview lists the move. */
 function keepSent(token: string, sent: Pick<Sent, "device" | "machine" | "claim" | "target">, outcome: ContinueOutcome | null) {
-  const at = movedAwayOf(token)?.at;
-  if (at === undefined) return;
+  const at = movedAwayOf(token)?.at ?? null;
   const there = outcome?.outcome === "continued" ? outcome : null;
   sending.sent[token] = {
     ...sent,
