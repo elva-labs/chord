@@ -30,6 +30,7 @@ import { following } from "./sessions.svelte";
 import { Conversation, type Message, type Request } from "$lib/conversation.svelte";
 import { withImagesOf } from "$lib/historyImages";
 import { aroundSnapshot, runOf, seqOf, snapshotSeq } from "$lib/snapshotPlace";
+import { carrySteps } from "$lib/steps.svelte";
 import { isOwn, mcpName } from "$lib/thread";
 import type { Part } from "$lib/conversation.svelte";
 import type { HistoryOf, IntegratedHistory, IntegratedImage, IntegratedRunsOn, IntegratedSnapshot, IntegratedSettings, HarnessMode, ReadsOnlyHold, PermissionChoice } from "./core";
@@ -394,7 +395,7 @@ export class Talk {
       const entry = conversation.entries.findLast(e => e.kind === "compaction");
       if (entry) this.#provisional.add(entry.key);
     }
-    if ((conversation === this.conversation || body.type === "compacted") && ["message", "turnStarted", "turnEnded", "text", "thinking", "toolStarted", "toolInput", "toolFinished", "command", "commandOutput", "compacting", "compacted", "compactFailed"].includes(body.type)) {
+    if ((conversation === this.conversation || body.type === "compacted") && ["message", "turnStarted", "turnEnded", "text", "thinking", "toolStarted", "toolInput", "toolFinished", "command", "commandOutput", "plan", "compacting", "compacted", "compactFailed"].includes(body.type)) {
       if (!["compacted", "compacting"].includes(body.type)) this.#live.push({ at: Date.now(), event: body });
       if (body.type === "turnEnded") this.#saveNow(); else this.#keepHistory();
     }
@@ -592,6 +593,7 @@ export class Talk {
     this.#retryDelay = 1000;
     if (earlier.read !== null && !stays) { this.#history = earlier.read; this.#live = []; }
     this.hasEarlier = this.#history?.part?.before ?? false;
+    if (fresh !== this.conversation) carrySteps(this.conversation, fresh);
     this.conversation = fresh;
     this.#earlierState();
     this.running = snapshot !== null;
