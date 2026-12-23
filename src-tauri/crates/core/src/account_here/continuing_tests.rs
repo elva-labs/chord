@@ -4485,6 +4485,28 @@ fn a_session_sent_here_gets_a_row_and_its_messages_once() {
 }
 
 #[test]
+fn a_move_settled_before_it_is_cancelled_says_that_the_session_went() {
+    let two = Two::new("sent-settled");
+    let (source, asked, req) = two.sent(Vec::new());
+    assert!(continued(&two.taken(&asked)));
+    let there = two._a_home.path();
+    until("the move is settled there", || {
+        source.inner().last_recovery.lock().unwrap().take();
+        source.inner().recover_moves();
+        source.inner().act_on_moves_if_due();
+        crate::held_moves::read(there, TOKEN).unwrap().is_none()
+    });
+    let cancel = Request {
+        cancel: true,
+        ..req
+    };
+    let row = two.moving_row();
+    let answer = source.hold(&cancel, &row, |_| panic!("stopped")).unwrap();
+    assert!(matches!(answer, Status::Moved), "{answer:?}");
+    assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Moved));
+}
+
+#[test]
 fn a_session_sent_here_goes_back_until_it_goes_on() {
     let two = Two::new("sent-undo");
     let (source, asked, _) = two.sent(Vec::new());

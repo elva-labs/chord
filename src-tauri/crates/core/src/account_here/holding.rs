@@ -139,6 +139,13 @@ impl Drop for Uploading {
     }
 }
 
+/// Where a session no move holds any more is: a move settled in the
+/// background may have ended on the other machine.
+fn settled(engine: &Engine, token: &str) -> Result<Status, String> {
+    let elsewhere = engine.homed_elsewhere(token).map_err(|e| e.to_string())?;
+    Ok(elsewhere.map_or(Status::Released, |_| Status::Moved))
+}
+
 impl AccountHere {
     /// Starts a session here again that shows as gone to a machine which
     /// deleted its record, once the user confirmed that it is not there. An
@@ -177,7 +184,8 @@ impl AccountHere {
         let lock = self.inner.moves.session(token);
         let _guard = held(&lock);
         let Some(mark) = held_moves::read(&self.inner.home, token)? else {
-            return Ok(Status::Released);
+            let engine = self.inner.slot().engine.clone();
+            return engine.map_or(Ok(Status::Released), |engine| settled(&engine, token));
         };
         self.inner.resolve(&mark, true)
     }
@@ -220,7 +228,7 @@ impl AccountHere {
             return Err("The move was interrupted. Take it back on its machine.".into());
         }
         if req.cancel {
-            return Ok(Status::Released);
+            return settled(&engine, &req.token);
         }
         if req.renew {
             return Err("The session is no longer held.".into());
