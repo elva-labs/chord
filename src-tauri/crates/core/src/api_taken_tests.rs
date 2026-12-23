@@ -751,6 +751,39 @@ fn an_old_agent_that_ends_later_has_its_message_handed_over_with_nobody_asking()
 }
 
 #[test]
+fn a_message_an_old_agent_that_hangs_was_handed_is_unknown_after_hours() {
+    let place = Place::new("taken-hangs");
+    std::fs::remove_file(place.project.join("takes")).unwrap();
+    place.history(&[]);
+    let before = place.core();
+    let old = start(&before);
+    sends(&before, &old, M1, Some(now())).unwrap();
+    assert_eq!(place.given(1).len(), 1);
+    let core = Arc::new(place.core());
+    core.knows_itself();
+    let id = start(&core);
+    taken(&core).handed_earlier(M1, HANGS / 2);
+    assert_eq!(state(&core, M1), Some(State::Handing));
+    assert_eq!(core.old_agents.watching(), 1);
+    taken(&core).handed_earlier(M1, HANGS);
+    // Nobody asks: the look in the background tells the conversation.
+    let told = || {
+        let now = crate::integrated::snapshot(&core.integrated, &id).unwrap();
+        now.messages.iter().any(|event| {
+            matches!(event, Event::Message {
+                message, state: MessageState::Dropped, error: Some(error), ..
+            } if message == M1 && error == UNKNOWN)
+        })
+    };
+    assert!(until(told));
+    assert!(until(|| core.old_agents.watching() == 0));
+    assert_eq!(state(&core, M1), Some(State::Unknown));
+    assert_eq!(place.given(1).len(), 1);
+    stop(&core, &id);
+    stop(&before, &old);
+}
+
+#[test]
 fn watching_an_old_agent_ends_with_the_app() {
     let place = Place::new("taken-watch-ends");
     std::fs::remove_file(place.project.join("takes")).unwrap();

@@ -993,7 +993,7 @@ A message sent in the window of the machine itself does not go this way.
 | `given` | The agent took the message. |
 | `passed` | It was taken back, or its run ended without taking it. |
 | `refused` | The harness would not take it. |
-| `unknown` | Chord ended as the message was handed over, or the agent never confirmed it, and nothing tells whether the agent read it. |
+| `unknown` | Chord ended as the message was handed over, or the agent never confirmed it or hangs with it, and nothing tells whether the agent read it. |
 
 The words are kept with the id only while the message is `held` or
 `handing`, and only for a message that says when it was written. A sender
@@ -1024,7 +1024,9 @@ the run ends while it is being handed over.
 While the harness's process from before still runs, a message in `handing`
 is left alone. The core looks in the background for the end of that
 process, at most five seconds apart, and then settles the message as above.
-It stops looking when Chord ends.
+A process that hangs may never end, so a message it was handed more than six
+hours ago becomes `unknown` unless a history has it. The core stops looking
+when Chord ends.
 
 A session that is going back to an earlier point takes no message. It is
 handed what was left once it has gone back, or could not.

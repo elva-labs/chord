@@ -859,6 +859,18 @@ impl Taken {
         .unwrap();
     }
 
+    /// Has the message have gone to its agent `by` earlier.
+    #[cfg(test)]
+    pub(crate) fn handed_earlier(&self, message: &str, by: Duration) {
+        self.with(0, false, |conn| {
+            conn.execute(
+                "UPDATE taken_messages SET handed = handed - ?2 WHERE message = ?1",
+                params![message, by.as_millis() as i64],
+            )
+        })
+        .unwrap();
+    }
+
     /// Has the message have been signed at `written`.
     #[cfg(test)]
     pub(crate) fn signed_at(&self, message: &str, written: u64) {

@@ -33,6 +33,11 @@ const LET_GO: &str = "the session let go of that message before the agent took i
 /// and the longest it waits between two looks.
 const LOOKS: (Duration, Duration) = (Duration::from_millis(250), Duration::from_secs(5));
 
+/// How long an agent of an earlier process that still runs may take over a
+/// message it was handed. One that hangs may never say, so after this it
+/// can't be told whether the agent read the message.
+const HANGS: Duration = Duration::from_secs(6 * 60 * 60);
+
 /// The agents of earlier processes that still run with a message of a
 /// session here, watched in the background until they end.
 #[derive(Default)]
@@ -54,7 +59,8 @@ impl OldAgents {
 }
 
 /// Hands over what the old agents of the session `token` leave as each
-/// ends. It holds the core only while it looks, so it ends with the app.
+/// ends, and has what one keeps for longer than [`HANGS`] settled. It holds
+/// the core only while it looks, so it ends with the app.
 fn watch(core: &Weak<Core>, token: &str) {
     let mut wait = LOOKS.0;
     loop {
@@ -67,7 +73,7 @@ fn watch(core: &Weak<Core>, token: &str) {
         let ended: Vec<String> = agents
             .unwrap_or_default()
             .into_iter()
-            .filter(|agent| !crate::processes::runs(agent))
+            .filter(|agent| !crate::processes::runs(agent) || core.hangs(token, agent))
             .collect();
         if !ended.is_empty() {
             if let Some(agents) = core.old_agents.watched().get_mut(token) {
@@ -85,6 +91,12 @@ fn watch(core: &Weak<Core>, token: &str) {
             return;
         }
     }
+}
+
+/// Whether the agent of `row` had the message for longer than [`HANGS`].
+fn overdue(row: &Row) -> bool {
+    let since = crate::integrated::now_millis().saturating_sub(row.handed.unwrap_or(0));
+    since > HANGS.as_millis() as u64
 }
 
 /// Where a session's harness keeps its histories.
@@ -159,6 +171,21 @@ impl Core {
             }
             Err(error) => eprintln!("chord: an old agent is not watched: {error}"),
         }
+    }
+
+    /// Whether the old agent `agent` keeps a message of the session `token`
+    /// for longer than it may.
+    fn hangs(&self, token: &str, agent: &str) -> bool {
+        let left = self
+            .integrated
+            .taken
+            .as_ref()
+            .map(|taken| taken.left(token));
+        left.and_then(Result::ok).is_some_and(|rows| {
+            rows.iter().any(|row| {
+                row.state == State::Handing && row.agent.as_deref() == Some(agent) && overdue(row)
+            })
+        })
     }
 
     /// Takes in a message for the session `id`, from another device where
@@ -702,8 +729,9 @@ impl Core {
     }
 
     /// What became of a message whose process ended as it was handed over:
-    /// `held` only where the history shows the agent does not have it, and
-    /// `handing` while the agent it went to still runs.
+    /// `held` only where the history shows the agent does not have it,
+    /// `handing` while the agent it went to still runs, and `unknown` once
+    /// that had it for longer than [`HANGS`].
     fn fate(&self, row: &Row) -> State {
         let read = || -> Vec<Option<crate::integrated::History>> {
             let Some(place) = self.place_of(row) else {
@@ -724,6 +752,9 @@ impl Core {
             return State::Given;
         }
         if row.agent.as_deref().is_some_and(crate::processes::runs) {
+            if overdue(row) {
+                return State::Unknown;
+            }
             return State::Handing;
         }
         // The agent may have written it as it ended, after the read above.
