@@ -158,6 +158,12 @@
       await thread.reveal(hit.held.entry);
       range = paint();
     }
+    const list = range?.startContainer.parentElement?.closest("[data-find][data-testid=step-list]");
+    if (list && range) {
+      const match = range.getBoundingClientRect();
+      list.scrollTop += match.top - list.getBoundingClientRect().top - 62;
+      return;
+    }
     if (range !== null) await thread?.center(() => (finder.hit()?.key === hit.key ? paint() : null));
   }
 
@@ -178,13 +184,12 @@
   }
 
   function paint(): Range | null {
-    const scroller = host?.querySelector("[data-testid='thread']") ?? null;
-    if (!open || !active || scroller === null || finder.query === "") {
+    if (!open || !active || host === null || finder.query === "") {
       clearMatches();
       return null;
     }
     const hit = finder.hit();
-    return paintMatches(scroller, finder.query, new Set(finder.found.map((one) => one.held.key)), hit);
+    return paintMatches(host, finder.query, new Set(finder.found.map((one) => one.held.key)), hit);
   }
 
   let frame: number | null = null;
@@ -204,6 +209,8 @@
     if (scroller === null) return;
     const watch = new MutationObserver(paintSoon);
     watch.observe(scroller, { childList: true, subtree: true, characterData: true });
+    const lead = host.querySelector("[data-testid=lead-box]");
+    if (lead) watch.observe(lead, { childList: true, subtree: true, characterData: true });
     untrack(paintSoon);
     return () => {
       watch.disconnect();

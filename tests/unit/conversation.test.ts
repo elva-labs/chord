@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/svelte";
+import { currentSteps } from "$lib/steps.svelte";
 import Parts from "$lib/components/conversation/Parts.svelte";
 import { Conversation, type Entry, type ToolCall } from "$lib/conversation.svelte";
 import { segments } from "$lib/thread";
@@ -368,6 +369,79 @@ describe("a conversation, from the core's events", () => {
     const parts = agentParts(conversation);
     expect(parts.map((part) => part.kind)).toEqual(["plan"]);
     expect(parts[0]).toMatchObject({ steps: [{ status: "done" }, { status: "active" }] });
+  });
+
+  it("counts completed steps, holds between calls and keeps approval text separate", () => {
+    const { conversation, fake, id, send } = played();
+    send(M1, "go");
+    fake.startTurn(id);
+    const pending = { text: "Later", status: "pending" } as const;
+    const active = { text: "Now", status: "active" } as const;
+    const done = { text: "Read", status: "done" } as const;
+    fake.plan(id, [pending, pending]);
+    expect(currentSteps(conversation)).toBeNull();
+    fake.plan(id, [pending, active, active, done, done]);
+    expect(currentSteps(conversation)).toMatchObject({ count: "3 of 5", label: "Now" });
+    fake.plan(id, [pending, done, pending, done, done]);
+    expect(currentSteps(conversation)).toMatchObject({ count: "3 of 5", label: "Now" });
+    fake.plan(id, [], "Approve this");
+    expect(agentParts(conversation)).toHaveLength(2);
+    fake.plan(id, [active, done, done]);
+    const task = fake.task(id, null, { background: true });
+    fake.endTurn(id);
+    expect(currentSteps(conversation)).toMatchObject({ still: false, label: "Now" });
+    fake.finishTask(id, task);
+    expect(currentSteps(conversation)?.label).toBe("Ended with 1 of 3 steps left");
+    send(M2, "continue");
+    expect(currentSteps(conversation)).toBeNull();
+    fake.startTurn(id);
+    fake.plan(id, [done, active]);
+    expect(currentSteps(conversation)?.count).toBe("2 of 2");
+    fake.plan(id, []);
+    expect(currentSteps(conversation)).toBeNull();
+  });
+
+  it("starts a fresh count and shows steps completed without an active update", () => {
+    const { conversation, fake, id } = played();
+    fake.startTurn(id);
+    const pending = { text: "Next", status: "pending" } as const;
+    const done = { text: "Old", status: "done" } as const;
+    fake.plan(id, [done, { text: "Before", status: "active" }]);
+    fake.plan(id, [done, { text: "Before", status: "done" }]);
+    expect(currentSteps(conversation)?.label).toBe("All 2 steps done");
+    fake.plan(id, [pending]);
+    fake.plan(id, [pending, pending]);
+    expect(currentSteps(conversation)).toBeNull();
+    fake.plan(id, [pending, { text: "New", status: "done" }]);
+    expect(currentSteps(conversation)).toMatchObject({ label: "New", count: "1 of 2", done: 1 });
+    fake.plan(id, [pending, { text: "New", status: "active" }, pending]);
+    fake.plan(id, [pending, { text: "New", status: "done" }, done]);
+    expect(currentSteps(conversation)).toMatchObject({ label: "New", count: "2 of 3", done: 2 });
+  });
+
+  it("keeps the line through a refusal and while a command runs on in the background", () => {
+    const { conversation, fake, id, send } = played();
+    send(M1, "go");
+    fake.startTurn(id);
+    fake.plan(id, [{ text: "Try", status: "active" }, { text: "Test", status: "pending" }]);
+    send(M2, "more");
+    fake.drop(id, M2, "refused");
+    expect(currentSteps(conversation)?.label).toBe("Try");
+    fake.task(id, null, { kind: "shell", background: true, description: "npm run dev" });
+    fake.endTurn(id);
+    expect(currentSteps(conversation)).toMatchObject({ label: "Try", count: "1 of 2", still: false });
+  });
+
+  it("keeps child lists off the line, including a late child with no call", () => {
+    const { conversation, fake, id } = played();
+    fake.startTurn(id);
+    const child = fake.startTool(id, "helper", {}, { kind: "agent" });
+    for (const parent of [child, "unknown"]) {
+      fake.emit(id, { type: "plan", parent, call: null, text: null,
+        steps: [{ text: "First", status: "active" }, { text: "Next", status: "pending" }] });
+    }
+    expect(conversation.call(child)?.parts[0]?.kind).toBe("plan");
+    expect(currentSteps(conversation)).toBeNull();
   });
 
   it("keeps a turn's diff", () => {

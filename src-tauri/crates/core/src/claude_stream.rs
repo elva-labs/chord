@@ -305,6 +305,16 @@ impl Protocol for ClaudeStream {
         prepare_process(&mut command, launch.project, launch.env);
         command.env(SESSION_STATE_VAR, "1");
         command.env(CHECKPOINTS_VAR, "true");
+        // A start from the phone has no per-launch choice.
+        let step_tools = match launch.agent.get("stepTools") {
+            Some(value) => value != "off",
+            None => launch
+                .home
+                .is_none_or(|home| crate::settings::read_from(launch.registry, home).step_tools),
+        };
+        if step_tools {
+            command.env("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1");
+        }
         // The tool server the agent starts reads which session it serves,
         // whether that session directs the others, and that it is drawn as
         // a conversation, from these.
@@ -354,6 +364,13 @@ impl Protocol for ClaudeStream {
                 launch.project.to_path_buf(),
             )
         });
+        if launch.resume && launch.fork.is_none() {
+            if let Some(path) = stream.records_at.as_ref().and_then(|(config, project)| {
+                crate::claude_history::find(config, project, None, &stream.session)
+            }) {
+                stream.lists = crate::claude_history::resumed_lists(&path, launch.resume_at);
+            }
+        }
         Box::new(stream)
     }
 
@@ -709,6 +726,7 @@ struct Answer {
 
 /// One session's reading of the stream.
 struct Stream {
+    lists: crate::claude_steps::Lists,
     registry: crate::adapter::Registry,
     session: String,
     model: Option<String>,
@@ -1467,6 +1485,7 @@ impl Stream {
         effort: Option<&str>,
     ) -> Self {
         Self {
+            lists: Default::default(),
             registry: registry.clone(),
             session: session.to_string(),
             model: model.map(str::to_string),
@@ -2154,6 +2173,8 @@ impl Stream {
                             block["input"].clone(),
                         ));
                     }
+                    self.lists
+                        .input(parent.as_deref(), call, name, &block["input"]);
                     if name == TODO_TOOL {
                         out.events.push(Event::Plan {
                             call: Some(call.to_string()),
@@ -2195,6 +2216,14 @@ impl Stream {
                 continue;
             };
             self.calls.remove(call);
+            let result = if single {
+                &line["tool_use_result"]
+            } else {
+                &Value::Null
+            };
+            if let Some(plan) = self.lists.result(call, result, block) {
+                out.events.push(plan);
+            }
             out.events.push(Event::ToolFinished {
                 call: call.to_string(),
                 parent: parent.clone(),
@@ -5215,6 +5244,62 @@ mod tests {
             ("Skill", ToolKind::Other),
         ] {
             assert_eq!(tool_kind(name), kind, "{name}");
+        }
+    }
+
+    #[test]
+    fn session_steps_from_live_results() {
+        let lines = crate::claude_steps::tests::live();
+        crate::claude_steps::tests::check(events(&mut stream(), &lines));
+        let fork: Vec<Value> = include_str!("../fixtures/claude-steps/fork-live.jsonl")
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        crate::claude_steps::tests::check_fork(events(&mut stream(), &fork));
+    }
+
+    #[test]
+    fn session_steps_resume_at_compaction_with_the_creators_lists() {
+        let (_home, path) = crate::claude_steps::tests::session();
+        let lines = crate::claude_steps::tests::live();
+        let at = lines
+            .iter()
+            .position(|line| line["subtype"] == "compact_boundary")
+            .unwrap()
+            + 1;
+        let mut seen = events(&mut stream(), &lines[..at]);
+        let mut resumed = stream();
+        resumed.lists = crate::claude_history::resumed_lists(&path, Some("u10"));
+        seen.extend(events(&mut resumed, &lines[at..]));
+        crate::claude_steps::tests::check(seen);
+    }
+
+    #[test]
+    fn only_a_successful_deletion_removes_a_task() {
+        let mut stream = stream();
+        let lines = crate::claude_steps::tests::live();
+        events(&mut stream, &lines[..6]);
+        for success in [false, true] {
+            let removed = events(
+                &mut stream,
+                &[
+                    json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"remove","name":"TaskUpdate","input":{"taskId":"1","status":"deleted"}}]}}),
+                    json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"remove"}]},"tool_use_result":{"success":success}}),
+                ],
+            );
+            let lists: Vec<_> = removed
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Plan { steps, .. } => Some(steps),
+                    _ => None,
+                })
+                .collect();
+            if success {
+                assert_eq!(lists[0].len(), 1);
+                assert_eq!(lists[0][0].text, "Beta");
+            } else {
+                assert!(lists.is_empty());
+            }
         }
     }
 

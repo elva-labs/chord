@@ -250,6 +250,10 @@ export interface PlanPart extends Timed {
   call: string | null;
   text: string | null;
   steps: IntegratedPlanStep[];
+  /** Words held between finishing one step and starting another. */
+  progress?: string;
+  /** Distinguishes a list from a written plan recorded at the same time. */
+  listKey?: string;
 }
 
 export interface QuestionPart extends Timed {
@@ -994,6 +998,7 @@ export class Conversation {
     }
     this.order = [...from.order.filter((id) => said.has(id) || ran.has(id)), ...this.order];
     this.#inherited = from.sessionId;
+    this.#stepCount = Math.max(this.#stepCount, from.#stepCount);
     this.#turnCount = Math.max(this.#turnCount, ...ended);
     for (const entry of this.entries) {
       const n = Number(entry.key.slice(1));
@@ -1401,22 +1406,32 @@ export class Conversation {
           const call = this.#calls.get(event.call);
           if (call !== undefined) call.plan = true;
         }
-        const parts = this.#container(event.parent, now);
-        const plan = this.#planIn(parts);
-        if (plan !== null) {
-          plan.text = event.text;
-          plan.steps = event.steps;
-          plan.call = event.call;
-          plan.until = now;
-        } else
-          parts.push({
+        if (event.parent !== null && !this.#calls.has(event.parent)) break;
+        const list = event.text === null;
+        // A message taken mid-turn or a compaction can split the run.
+        const top = list && event.parent === null && this.current !== null;
+        const parts = top ? this.#listRun() ?? this.#container(null, now) : this.#container(event.parent, now);
+        let plan = this.#planIn(parts, list);
+        if (plan === null) {
+          plan = {
             kind: "plan",
             call: event.call,
             text: event.text,
             steps: event.steps,
             at: now,
             until: now,
-          });
+            ...(list ? { listKey: `steps-${++this.#stepCount}` } : {}),
+          };
+          parts.push(plan);
+        } else {
+          plan.text = event.text;
+          plan.steps = event.steps;
+          plan.call = event.call;
+          plan.until = now;
+        }
+        const active = event.steps.find((step) => step.status === "active");
+        if (active) plan.progress = active.text;
+        else if (event.steps.every((step) => step.status === "done")) delete plan.progress;
         break;
       }
       case "turnDiff": {
@@ -2136,11 +2151,23 @@ export class Conversation {
     return id;
   }
 
-  /** The plan already drawn in these parts in the running turn. */
-  #planIn(parts: Part[]): PlanPart | null {
+  #stepCount = 0;
+
+  #listRun(): Part[] | null {
+    for (let i = this.entries.length - 1; i >= 0; i--) {
+      const entry = this.entries[i];
+      if (entry.kind !== "agent") continue;
+      if (entry.turn !== this.current) break;
+      if (this.#planIn(entry.parts, true)) return entry.parts;
+    }
+    return null;
+  }
+
+  /** The list or written plan in a run. */
+  #planIn(parts: Part[], list: boolean): PlanPart | null {
     for (let at = parts.length - 1; at >= 0; at--) {
       const part = parts[at];
-      if (part.kind === "plan") return part;
+      if (part.kind === "plan" && (part.text === null) === list) return part;
     }
     return null;
   }

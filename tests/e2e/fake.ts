@@ -1223,6 +1223,7 @@ export async function installFakeCore(
         askEveryStart: false,
         notesOn: true,
         agentsOn: true,
+        stepTools: true,
         lastChosen: {},
         ownCompactAt: null,
         startedCompactAt: null,
@@ -4021,7 +4022,7 @@ export async function installFakeCore(
             } else if (field === "integrated") {
               if (!Array.isArray(value) || value.some((agent) => !integrable.includes(agent)))
                 throw new Error(`only ${integrable.join(", ")} can run integrated, not ${JSON.stringify(value)}`);
-            } else if (["userStyles", "notifications", "chime", "askEveryStart", "notesOn", "agentsOn", "compact", "autoResume", "wordWrap"].includes(field)) {
+            } else if (["userStyles", "notifications", "chime", "askEveryStart", "notesOn", "agentsOn", "stepTools", "compact", "autoResume", "wordWrap"].includes(field)) {
               if (typeof value !== "boolean") throw new Error(`${field} is true or false`);
             } else if (field === "ownCompactAt" || field === "startedCompactAt") {
               if (value !== null && value !== "none" && (!Number.isInteger(value) || (value as number) < 100_000 || (value as number) > 1_000_000))

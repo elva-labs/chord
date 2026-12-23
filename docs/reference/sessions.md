@@ -1946,6 +1946,42 @@ run began. That holds for an orchestrator's sessions and for an in-Chord
 session another session started, which comes back under its starter, as
 after a restart, when it waits to be resumed like any other.
 
+### The agent's steps
+
+When the agent starts work on a list of two or more steps, the desktop
+shows one line above the message box. It gives the first step under way
+in the agent’s words. “3 of 6” counts the two finished steps and one
+under way, wherever they come in the list. A step the agent marks done
+without announcing its start counts too. The words stay between steps.
+When Claude Code adds a task after finishing every step, a new list starts.
+
+Press the line to open the list upward at the current step. Long names
+wrap there and the list scrolls. A question closes the list until you
+answer and sits between the line and the message box.
+
+The steps share a box with a team’s run or a goal, on the second line.
+With both present, press the count on the goal line to see the list.
+Messages waiting to go and work in the background stay in the thread.
+A subagent’s list stays in its own run.
+
+Stopping leaves the line grey with “Stopped at 3 of 6” and marks work
+under way “Not finished”. A turn that ends with work left says how many
+steps remain. The line stays until your next message and returns when
+the agent takes up the list again. A refused message leaves it in place.
+While a subagent or a command still runs in the background, the line
+stays as it was.
+
+“All 6 steps done” stays through the answer and for about a second and
+a half after the turn ends. The line waits for you to close the list and
+move the pointer away. Closing the finished list with the keyboard puts
+focus back in the message box. With reduced motion the words change and
+the line leaves without a fade.
+
+“Planned 6 steps” stands where the agent made the list. Once the line
+leaves, press those words to see the final list. A plan the agent writes
+out for approval stays in full. [Claude Code’s list tools](settings.md#let-claude-code-list-its-steps)
+are a choice in Sessions.
+
 ### When the setting is switched
 
 The sessions already open follow a switch of the setting: each that runs
