@@ -643,6 +643,10 @@ impl Taken {
         })?;
         #[cfg(test)]
         self.reaches(Point::AfterHanding);
+        #[cfg(test)]
+        if self.dead() {
+            return Err("the process ended".into());
+        }
         if went == 1 {
             if let Some(at) = self.open().get_mut(message) {
                 *at = Some(handed);

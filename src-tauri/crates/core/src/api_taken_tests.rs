@@ -13,7 +13,9 @@ const M3: &str = "00000000-0000-4000-8000-000000000003";
 const MINUTE: u64 = 60_000;
 
 /// A harness whose agent writes each line it is given to `given` in the
-/// project's folder, and says it took a message where `takes` is there, and whose history is what the test wrote to
+/// project's folder, and says it took a message where `takes` is there. Where
+/// `busy` is there too the message begins a turn that lasts, with nothing
+/// read, until that is gone. Its history is what the test wrote to
 /// `history.json` there, or to one named after the conversation: `[id, text,
 /// at]` each, null where it is cut, and unreadable where the file is absent.
 struct Keeper;
@@ -40,7 +42,11 @@ impl crate::integrated::Protocol for Keeper {
             while read -r line; do
                 printf '%s\n' "$line" >> given
                 set -- $line
-                if [ "$1" = send ] && [ -f takes ]; then echo "took $2"; fi
+                if [ "$1" = send ] && [ -f busy ]; then
+                    echo "start $2"
+                    while [ -f busy ]; do sleep 0.02; done
+                    echo end
+                elif [ "$1" = send ] && [ -f takes ]; then echo "took $2"; fi
             done"#,
         ]);
         Ok(Prepared {
@@ -249,6 +255,20 @@ impl Place {
     fn forget_given(&self) {
         std::fs::remove_file(self.project.join("given")).ok();
     }
+
+    /// Has the next message begin a turn that lasts until [`Place::rests`].
+    fn keeps_busy(&self) {
+        std::fs::write(self.project.join("busy"), "").unwrap();
+    }
+
+    fn rests(&self) {
+        std::fs::remove_file(self.project.join("busy")).ok();
+    }
+}
+
+/// Whether the agent of the run `id` is in a turn.
+fn works(core: &Core, id: &str) -> bool {
+    crate::integrated::snapshot(&core.integrated, id).is_ok_and(|now| now.turn)
 }
 
 fn until(done: impl Fn() -> bool) -> bool {
@@ -320,6 +340,8 @@ fn ended_saying(place: &Place, point: Point, text: &str, written: Option<u64>) {
     assert!(until(|| taken(&core).dead()), "{point:?} is never reached");
     stop(&core, &id);
     drop(core);
+    let gave = matches!(point, Point::BeforeGiven | Point::AfterGiven);
+    assert_eq!(place.given(0).len(), usize::from(gave), "{point:?}");
     place.forget_given();
 }
 

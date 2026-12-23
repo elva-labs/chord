@@ -405,29 +405,24 @@ fn a_crash_at_any_moment_neither_loses_a_message_nor_gives_it_twice() {
         taken(&core).dies_at(point);
         visit(&core);
         assert!(until(|| taken(&core).dead()), "{point:?} is never reached");
-        let had = place.given(0).len();
         end(core);
-        // The harness's history has what the agent read.
-        match point {
-            Point::BeforeGiven | Point::AfterGiven => {
-                assert_eq!(had, 1);
-                place.history(&[(M1, "Open a PR", now())]);
-            }
-            _ => place.history(&[]),
+        // Only one that ended after the agent said so had handed it over,
+        // and the harness's history has what the agent read.
+        let gave = matches!(point, Point::BeforeGiven | Point::AfterGiven);
+        assert_eq!(place.given(0).len(), usize::from(gave), "{point:?}");
+        match gave {
+            true => place.history(&[(M1, "Open a PR", now())]),
+            false => place.history(&[]),
         }
-        place.forget_given();
 
         let core = collecting(&place, &account);
         visit(&core);
-        let gave_before = matches!(point, Point::BeforeGiven | Point::AfterGiven);
-        let expected = usize::from(!gave_before);
-        assert_eq!(place.given(expected).len(), expected, "{point:?}");
         assert!(
             until(|| state(&core, M1) == Some(State::Given)),
             "{point:?}"
         );
         visit(&core);
-        assert_eq!(place.given(expected).len(), expected, "{point:?}");
+        assert_eq!(place.given(1).len(), 1, "{point:?}");
         assert_eq!(account.stands(M1), Some(Stands::Taken));
         end(core);
     }
@@ -591,7 +586,6 @@ fn a_message_asked_back_after_it_was_taken_is_taken_from_the_queue() {
     taken(&core).dies_at(Point::BeforeHanding);
     let _ = direct(&core, &id, M1, &signed);
     end(core);
-    place.forget_given();
     account.take_back(M1);
     let core = collecting(&place, &account);
     visit(&core);
@@ -601,22 +595,39 @@ fn a_message_asked_back_after_it_was_taken_is_taken_from_the_queue() {
 }
 
 #[test]
-fn a_take_back_the_account_answers_too_late_is_still_acted_on() {
-    let place = Place::new("mail-late-back");
-    let account = Account::new();
-    let core = collecting(&place, &account);
-    let id = start(&core);
-    let signed = account.deposit(M1, "Open a PR", None);
-    account.take_back(M1);
-    account.now().slow = Duration::from_secs(3);
-    direct(&core, &id, M1, &signed).unwrap();
-    assert!(until(|| account.now().claims == 1));
-    // The claim is owed until a visit has seen to the message.
-    assert!(row(&core, M1).claim.unwrap().owed);
-    account.now().slow = Duration::ZERO;
-    visit(&core);
-    assert!(!row(&core, M1).claim.unwrap().owed);
-    end(core);
+fn a_take_back_the_account_answers_too_late_ends_only_what_the_agent_has_not_got() {
+    for busy in [false, true] {
+        let place = Place::new(&format!("mail-late-back-{busy}"));
+        let account = Account::new();
+        let core = collecting(&place, &account);
+        let id = start(&core);
+        if busy {
+            place.keeps_busy();
+            sends(&core, &id, M2, Some(now())).unwrap();
+            assert!(until(|| works(&core, &id)));
+        }
+        let before = usize::from(busy);
+        assert_eq!(place.given(before).len(), before);
+        let signed = account.deposit(M1, "Open a PR", None);
+        account.take_back(M1);
+        account.now().slow = Duration::from_secs(3);
+        direct(&core, &id, M1, &signed).unwrap();
+        assert!(until(|| account.now().claims == 1));
+        // The claim is owed until a visit has seen to the message.
+        assert!(row(&core, M1).claim.unwrap().owed);
+        account.now().slow = Duration::ZERO;
+        visit(&core);
+        assert!(!row(&core, M1).claim.unwrap().owed);
+        place.rests();
+        // The agent had the one it was free to take, and the phone is told
+        // so. The other waited behind the turn.
+        assert_eq!(place.given(1).len(), 1);
+        assert_eq!(place.given(1)[0].contains(M1), !busy);
+        let told = if busy { State::Passed } else { State::Given };
+        assert!(until(|| state(&core, M1) == Some(told)));
+        assert_eq!(take_back(&core, &id, M1, &signed).is_ok(), busy);
+        end(core);
+    }
 }
 
 #[test]
@@ -628,7 +639,6 @@ fn a_claimed_message_of_a_phone_removed_since_starts_nothing() {
     taken(&core).dies_at(Point::AfterClaimed);
     visit(&core);
     end(core);
-    place.forget_given();
     let core = collecting(&place, &account);
     account.now().phone = Phone::Gone;
     visit(&core);
@@ -779,7 +789,6 @@ fn a_message_its_phone_sends_again_itself_needs_no_account() {
     taken(&core).dies_at(Point::BeforeHanding);
     let _ = direct(&core, &id, M1, &signed);
     end(core);
-    place.forget_given();
     let core = collecting(&place, &account);
     account.now().down = true;
     let id = start(&core);
@@ -799,7 +808,6 @@ fn a_direct_message_left_waiting_is_checked_once_its_phone_is_gone() {
     taken(&core).dies_at(Point::BeforeHanding);
     let _ = direct(&core, &id, M1, &signed);
     end(core);
-    place.forget_given();
     let core = collecting(&place, &account);
     account.now().removed.push(PHONE);
     start(&core);
@@ -837,7 +845,6 @@ fn ended_unsigned(place: &Place, account: &Account, device: Option<Id>) {
     let _ = over(device, &core, &id, M1, None);
     assert!(until(|| taken(&core).dead()));
     end(core);
-    place.forget_given();
 }
 
 #[test]
@@ -946,7 +953,6 @@ fn the_words_that_wait_are_always_of_the_device_the_row_names() {
     taken(&core).dies_at(Point::BeforeHanding);
     let _ = over(Some(PHONE), &core, &id, M1, None);
     end(core);
-    place.forget_given();
     let core = collecting(&place, &account);
     account.now().removed.push(OTHER);
     start(&core);
@@ -1064,7 +1070,6 @@ fn a_message_of_a_phone_that_left_as_it_was_read_is_still_that_phones() {
     assert_eq!(hub.attached(), 0);
     assert!(until(|| taken(&core).dead()));
     stop(&core, &id);
-    place.forget_given();
 
     let core = collecting(&place, &account);
     assert_eq!(
