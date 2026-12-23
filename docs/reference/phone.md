@@ -41,12 +41,20 @@ development service; installing the preview does not update it.
 
 ## Account settings
 
-Settings shows the account's saved display name and login. Its picture is
-an address supplied by the sign-in issuer, as on the desktop. The phone
-loads web pictures only from `https://avatars.githubusercontent.com`.
-Raster data URLs can also supply a picture. Other addresses show an
-initial instead. The page's content policy permits that avatar host and
-local images, data URLs and blobs, with no other web image hosts.
+Settings shows the account's saved display name and login. The main
+screen's Settings button shows the account's picture, or a person in
+outline when there is none. Its picture is an address supplied by the
+sign-in issuer, as on the desktop. The app fetches web pictures only from
+`https://avatars.githubusercontent.com`, at most 256 KiB, and hands the
+page the picture's bytes. Raster data URLs can also supply a picture.
+Other addresses show an initial in Settings instead. The page's content
+policy permits local images, data URLs and blobs, with no web image hosts.
+
+Settings and the main screen open with what the phone last read, without
+waiting for the account service, and refresh it behind what is shown. A
+failed refresh keeps what is shown and says so at the foot of Settings.
+Which computers the account has is part of what is kept. Whether each is
+online, asleep or away is always what the phone sees now.
 
 Machines counts and lists computers, leaving phones out. The account's
 encrypted labels supply their names; the followed machines supply online,
@@ -80,8 +88,8 @@ a desktop. It cannot deliver that removal after deleting its credentials.
 Private settings, rename and appearance calls carry the account generation.
 A slow account call does not hold the pairing state lock. Its reply is
 checked against the generation again before use; a renamed label is kept
-only in the account that requested it. Settings data is discarded when its
-screen closes.
+only in the account that requested it. What Settings last read is discarded
+when the phone leaves the account.
 
 ## Account appearance on the phone
 
@@ -122,7 +130,9 @@ Drafts, untaken words and read conversation text are sealed in app-private
 storage excluded from backup. An independent random key lives in the
 phone's keychain. Conversation history uses a separate envelope
 bound to the account and purpose, under the same key as outgoing words.
-Images are never saved there. The app deletes that key before clearing
+Images are never saved there, apart from the account's own picture. The
+display name, login, picture, computer and phone names, and notification
+choices that Settings shows are kept there too. The app deletes that key before clearing
 saved words and history when it leaves the account, is removed, or the
 phone has no screen lock.
 

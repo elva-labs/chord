@@ -1,29 +1,71 @@
-import { describe, expect, it, vi } from 'vitest';
-import { addedDate, computersOf, computerSummary, profilePicture, settingsStore } from '../../src/settings.svelte';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { accountCopy, addedDate, computersOf, computerSummary, followSettings, forgetSettings, profilePicture, refreshSettings, renamePhone, signOutPhone } from '../../src/settings.svelte';
 import { fakePhone } from './fakePhone';
 
-describe('settings', () => {
-  it('discards a private read after its screen closes', async () => {
+const data = { name: 'Sample', login: null, picture: null, devices: [] };
+const self = { id: 'phone', name: 'Old', current: true, added: 0, lastSeen: 0, addedBy: null, platform: 'android' };
+
+describe('the copy of the account', () => {
+  beforeEach(forgetSettings);
+
+  it('shows what was kept before the account service answers', async () => {
     const { phone } = fakePhone();
-    let answer!: (value: Awaited<ReturnType<typeof phone.settings>>) => void;
-    phone.settings = () => new Promise(resolve => answer = resolve);
-    const store = settingsStore(phone);
-    const pending = store.load();
-    store.stop();
-    answer({ name: 'Sample', login: null, picture: null, devices: [] });
-    await pending;
-    expect(store.state.data).toBeNull();
+    phone.keptSettings = async () => data;
+    phone.settings = () => new Promise(() => {});
+    followSettings(phone);
+    await vi.waitFor(() => expect(accountCopy.ready).toBe(true));
+    expect(accountCopy.data).toEqual(data);
   });
+
+  it('keeps what is shown when a refresh fails, and clears the failure after', async () => {
+    const { phone } = fakePhone();
+    phone.settings = vi.fn().mockResolvedValueOnce(data).mockRejectedValueOnce({ message: 'Unavailable.' }).mockResolvedValue(data);
+    await refreshSettings(phone);
+    const shown = accountCopy.data;
+    await refreshSettings(phone);
+    expect(accountCopy.stale).toBe('Unavailable.');
+    expect(accountCopy.data).toBe(shown);
+    await refreshSettings(phone);
+    expect(accountCopy.stale).toBeNull();
+    // An equal answer replaces nothing.
+    expect(accountCopy.data).toBe(shown);
+  });
+
+  it('drops answers that come after the account is left', async () => {
+    const { phone } = fakePhone();
+    let kept!: (value: typeof data) => void;
+    let answer!: (value: typeof data) => void;
+    phone.keptSettings = () => new Promise(resolve => kept = resolve);
+    phone.settings = () => new Promise(resolve => answer = resolve);
+    followSettings(phone);
+    forgetSettings();
+    kept(data);
+    const pending = refreshSettings(phone);
+    forgetSettings();
+    answer(data);
+    await pending;
+    await Promise.resolve();
+    expect(accountCopy.data).toBeNull();
+    expect(accountCopy.ready).toBe(false);
+  });
+
+  it('shows a saved name even if the refresh after it fails', async () => {
+    const { phone } = fakePhone();
+    phone.settings = vi.fn().mockResolvedValueOnce({ ...data, devices: [{ ...self }] }).mockRejectedValue({ message: 'Unavailable.' });
+    await refreshSettings(phone);
+    await renamePhone(phone, 'New');
+    expect(accountCopy.data!.devices[0].name).toBe('New');
+  });
+
   it('keeps a failed sign out available for retry', async () => {
     const { phone } = fakePhone();
     phone.signOut = vi.fn().mockRejectedValueOnce({ message: 'Try again.' }).mockResolvedValue(undefined);
-    const store = settingsStore(phone);
-    await store.signOut();
-    expect(store.state.error).toBe('Try again.');
-    expect(store.state.busy).toBe(false);
-    await store.signOut();
+    await signOutPhone(phone);
+    expect(accountCopy.error).toBe('Try again.');
+    expect(accountCopy.busy).toBe(false);
+    await signOutPhone(phone);
     expect(phone.signOut).toHaveBeenCalledTimes(2);
-    expect(store.state.error).toBeNull();
+    expect(accountCopy.error).toBeNull();
   });
 });
 
@@ -38,18 +80,6 @@ describe('registration dates', () => {
   });
 });
 
-it('clears a failed load after a successful retry', async () => {
-  const { phone } = fakePhone();
-  const data = { name: 'Sample', login: null, picture: null, devices: [] };
-  phone.settings = vi.fn().mockRejectedValueOnce({ message: 'Unavailable.' }).mockResolvedValue(data);
-  const store = settingsStore(phone);
-  await store.load();
-  expect(store.state.error).toBe('Unavailable.');
-  await store.load();
-  expect(store.state.error).toBeNull();
-  expect(store.state.data).toEqual(data);
-});
-
 it('counts and describes computers without either phone', () => {
   const device = (id: string, platform: string) => ({ id, platform, name: id, current: false, added: 0, lastSeen: 0, addedBy: null });
   const devices = [device('studio', 'macos'), device('lab', 'linux'), device('nuc', 'windows'), device('phone', 'android'), device('other phone', 'ios')];
@@ -59,12 +89,14 @@ it('counts and describes computers without either phone', () => {
   expect(computerSummary(computers)).toBe('studio and lab online, nuc asleep');
 });
 
-it('restricts pictures to GitHub avatars and raster data URLs', () => {
-  expect(profilePicture('https://avatars.githubusercontent.com/u/123')).toBe('https://avatars.githubusercontent.com/u/123');
-  expect(profilePicture('https://unrelated.example/avatar')).toBeNull();
-  expect(profilePicture('https://avatars.githubusercontent.com.evil.example/a')).toBeNull();
+it('shows pictures only from their bytes', () => {
+  expect(profilePicture('https://avatars.githubusercontent.com/u/123')).toBeNull();
   expect(profilePicture('data:image/svg+xml,<svg/>')).toBeNull();
   expect(profilePicture('data:image/png;base64,AAAA')).toBe('data:image/png;base64,AAAA');
+});
+
+it('names computers whose state is not known', () => {
+  expect(computerSummary([{ id: 'a', name: 'studio', state: null }, { id: 'b', name: 'lab', state: null }])).toBe('studio, lab');
 });
 
 it('describes discovery without refusal advice', () => {

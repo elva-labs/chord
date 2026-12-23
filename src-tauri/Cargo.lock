@@ -811,6 +811,7 @@ name = "chord-phone"
 version = "1.0.0-beta.35"
 dependencies = [
  "android-native-keyring-store",
+ "base64 0.22.1",
  "chord-link",
  "getrandom 0.4.3",
  "jni 0.21.1",
