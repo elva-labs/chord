@@ -241,6 +241,14 @@ that line may hold a command or a path, it goes only over the encrypted
 connection and is in no record the account's service keeps. A terminal's row
 has no such line.
 
+A phone asks for `phoneList` in its greeting and list request. The greeting
+can omit the separate inventory of runs and terminals. The list includes
+the fields for display, grouping and actions. For rows with `historyByToken`,
+the computer looks up the current conversation, folder and harness account
+when the phone reads history or images by `heldToken`. Older computers send
+the complete rows. The [phone](reference/phone.md#connection-recovery)
+uses a complete event replay to resume a list it still holds.
+
 A desktop answers from what its window holds. The window tells its core of
 every session row it holds whenever one changes, the same report the
 account's [sessions sync](sessions.md) writes from, and the core keeps the
@@ -758,6 +766,23 @@ desktop attached shows the machine's Chord quit at once.
 A window that opens or loads while a machine is out of reach asks the desktop
 where it stands, so it shows the machine as Reconnecting or Disconnected from
 the start.
+
+### Frame repair
+
+When both the greeting and its answer advertise `frameRepair`, each side
+acknowledges the contiguous frames it has read and requests the first
+missing one. The sender retains the original sealed frames until acknowledged,
+up to 256 frames or 4,096,000 bytes per session direction. The oldest leave
+first. A requested frame goes ahead of new traffic at the usual pace.
+
+Controls use the session’s authenticated data frames with the high bit of
+the counter set and their own increasing sequence. A repeated or older
+control has no effect. Controls travel outside the ordered stream and need
+no acknowledgement. After 500 milliseconds without another publish, a
+sender still awaiting acknowledgement can report its last counter up to
+three times. This exposes loss even at the end of a reply. A gap exposed
+by later data still ends the session after two seconds or more than 256
+held frames. A peer without repair uses only the renewal cache.
 
 ## When the app opens again
 

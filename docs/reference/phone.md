@@ -159,16 +159,25 @@ its own 12 seconds. Discovery asks again after 1, 3 and 7 seconds. The
 interval also allows for a ten-second peer check, a one-second retry pause
 and a second for the reply.
 
-After 12 seconds the list dims the rows and offers Try now on the computer's
-card. “Looking for” means the computer has yet to answer discovery.
-“Connecting to” means the computer has answered and the phone is opening
-the connection or reading the first rows. While the relay itself is
+After 12 seconds the list dims the rows and shows one line with Try now
+per computer. “Looking for” means the computer has yet to answer discovery.
+When discovery succeeded but the connection or list is still pending, the
+line says the computer is online but isn’t answering. A computer reported
+offline has an offline notice. While the relay itself is
 unreachable, one line above the list replaces the individual cards.
 Settings observes the same grace. “Loading sessions…” appears only
 during initial discovery with no rows and an empty search. A reconnect
 leaves an empty list or search result in place. Removal, refusal, an
 incompatible version and an explicit sleep report take effect immediately.
 Each call needs an authorized live session throughout.
+
+The phone waits up to five seconds each for a relay session, the greeting
+and the list or replay. It retries an online computer after one second,
+then two, then four seconds between attempts. A successful replay from the
+same running computer updates the previous list in memory. The phone waits
+for a ping reply queued behind those events before using any run. Without
+a complete list or when replay is unavailable, the phone requests the
+[fields for the list](../remote.md#the-sessions-a-machine-holds).
 
 A foreground check waits at most 30 seconds altogether, including a queued
 upload. After the broker check is sent, only socket reads extend its three-second
@@ -189,7 +198,7 @@ underlying moves, so socket failure and foreground checks remain necessary.
 | Silent peer after a broker reply | 10 seconds after its probe leaves the outbox | The phone retries and keeps the conversation and draft open. |
 | Interrupted relay or computer connection | 12 seconds from the first interrupted list | The list and conversation report continuing trouble. |
 | Discovery after broker return | 31 seconds | An unheard computer shows as offline. |
-| Missing frame exposed by a later frame | 2 seconds | Session ends and retries. |
+| Missing frame exposed by a later frame | 2 seconds | An unrepaired gap ends the session and starts a retry. |
 | Background | 3 minutes | Connections close; returning retains rows and reconnects immediately. |
 | Explicit removal, refusal, sleep or incompatible version | Immediate | Machine state changes immediately. |
 
@@ -219,19 +228,22 @@ socket reads when full and resumes when the consumer releases space. A
 queue overflow never deliberately discards part of a reply. Ending the
 connection releases a paused producer without waiting for the consumer.
 
-A frame lost by the broker still ends the session at the gap deadline.
-There is no acknowledgement or retransmission request inside a session.
-Renewal republishes only the bounded three-second cache; it cannot repair
-an older gap. A large record and later replies share one ordered stream,
-so later replies wait for that record. A call's response timeout does not
-itself end the session.
+Devices that both advertise [frame repair](../remote.md#frame-repair)
+can fill a gap or recover a missing last frame without starting over.
+Older devices rely on renewal to resend recent frames. A large record and
+later replies share one ordered stream, so later replies wait for that
+record. A timeout opening or following a list closes that attempt.
 
 ### Connection records
 
 Both apps keep `relay-events.log`, at most 32 KiB, containing Unix millisecond
 times and fixed connection, renewal, lifecycle, network and session-ending
-categories. It contains no device names, identifiers, addresses or message
-contents. Older complete lines are discarded as the file fills. On a desktop
+categories. On the phone, `follow-open`, `follow-hello`, `follow-list`
+and `follow-replay` mark the start of each wait. The number beside
+`follow-hello` is the stream opening time in milliseconds. `follow-live` and
+`follow-retry` include the total time for that attempt. Attempts for
+different machines can overlap. The journal contains no device names,
+identifiers, addresses or message contents. Older complete lines are discarded as the file fills. On a desktop
 it sits beside the other relay state in `~/.chord/remote`; it can be read with
 `cat ~/.chord/remote/relay-events.log`. Android keeps it in the app's private
 no-backup folder. A debuggable build can read it with
