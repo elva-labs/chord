@@ -1,5 +1,5 @@
 import { core, type ElsewhereSession } from "$lib/core";
-import { openOnOf } from "$lib/openOn.svelte";
+import { openOnOf } from "$lib/openable";
 
 type Source = {
   host: string;

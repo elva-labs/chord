@@ -62,7 +62,8 @@
   import { accounts } from "$lib/accounts.svelte";
   import { installed } from "$lib/harness.svelte";
   import { openAgentAccounts, openSetup } from "$lib/settings.svelte";
-  import { openOn, openOnOf } from "$lib/openOn.svelte";
+  import { openOn } from "$lib/openOn.svelte";
+  import { openOnOf } from "$lib/openable";
   import { workspace } from "$lib/workspace.svelte";
 
   let { session, project }: { session: ElsewhereSession; project: string } = $props();
