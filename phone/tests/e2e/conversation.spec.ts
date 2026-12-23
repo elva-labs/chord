@@ -1548,6 +1548,15 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
+test("a temporary picture read failure retries while visible", async ({ page }) => {
+  const conversation = pagedPictures();
+  await openConversation(page, { ...conversation, imageError: "Reading the history timed out." });
+  await expect(page.getByTestId("image-unread")).toHaveText("Trying again…");
+  await setConversation(page, RELAY, conversation);
+  await page.clock.runFor(1000);
+  await expect(page.getByTestId("sent-image").locator("img")).toBeVisible();
+});
+
 test("a missing picture explains the loss without shifting the thread", async ({ page }) => {
   await openConversation(page, { ...pagedPictures(), thumbnails: {} });
   await expect(page.getByTestId("image-unread")).toHaveText("Gone from computer.");

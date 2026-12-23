@@ -141,10 +141,10 @@ impl Transfers {
             .into_iter()
             .find(|row| row.token == token && !row.terminal)
         else {
-            return Ok(Value::Null);
+            return Err("The conversation is unavailable.".into());
         };
         let Some(session) = row.conversation else {
-            return Ok(Value::Null);
+            return Err("The conversation is unavailable.".into());
         };
         let source = Source {
             connection: crate::caller::current(),
@@ -170,13 +170,13 @@ impl Transfers {
             }
             return Err("The image transfer expired.".into());
         }
-        let Some(image) = source.load(core) else {
+        let Some(image) = source.load(core)? else {
             return Ok(Value::Null);
         };
         if !full {
             return Ok(match thumbnail(&image.data) {
                 Some(data) => json!({"mediaType":"image/jpeg","data":data,"total":data.len()}),
-                None => Value::Null,
+                None => return Err("Cannot decode this image.".into()),
             });
         }
         let answer = part(&image, 0)?;
@@ -197,53 +197,58 @@ impl Transfers {
 }
 
 impl Source {
-    fn load(&self, core: &Core) -> Option<Image> {
+    fn load(&self, core: &Core) -> Result<Option<Image>, String> {
         let config = self
             .account
             .as_deref()
             .map(|name| core.account_dir(name, &self.agent))
-            .transpose()
-            .ok()?
+            .transpose()?
             .flatten();
         let project = Path::new(&self.project);
         let cwd = self.cwd.as_deref().map(Path::new);
         let history = core
-            .integrated_history_apart(&self.agent, project, cwd, &self.session, config.as_deref())
-            .ok()??;
-        let reference = history.items.iter().find_map(|said| {
+            .integrated_history_apart(&self.agent, project, cwd, &self.session, config.as_deref())?
+            .ok_or("The history is unavailable.")?;
+        let Some((picture, reference)) = history.items.iter().find_map(|said| {
             let Event::Message { images, .. } = &said.event else {
                 return None;
             };
-            images
-                .iter()
-                .find(|i| {
-                    i.picture.as_ref().is_some_and(|p| {
-                        p.id == self.picture
-                            && p.width != 0
-                            && p.height != 0
-                            && u64::from(p.width) * u64::from(p.height) <= MAX_PIXELS
-                    })
-                })?
-                .at
-                .clone()
-        })?;
-        let image = core
+            images.iter().find_map(|image| {
+                let picture = image.picture.as_ref()?;
+                (picture.id == self.picture).then_some((picture, &image.at))
+            })
+        }) else {
+            return Ok(None);
+        };
+        let pixels = u64::from(picture.width) * u64::from(picture.height);
+        if pixels == 0 || pixels > MAX_PIXELS {
+            return Err("Unsupported picture dimensions.".into());
+        }
+        let reference = reference.as_ref().ok_or("Missing picture reference.")?;
+        let Some(image) = core
             .history_images(
                 &self.agent,
                 project,
                 cwd,
                 &self.session,
                 config.as_deref(),
-                std::slice::from_ref(&reference),
-            )
-            .ok()?
-            .pop()??;
-        (identity(&reference, &image.data) == self.picture
-            && matches!(
-                image.media_type.as_str(),
-                "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-            ))
-        .then_some(image)
+                std::slice::from_ref(reference),
+            )?
+            .pop()
+            .flatten()
+        else {
+            return Ok(None);
+        };
+        if identity(reference, &image.data) != self.picture {
+            return Ok(None);
+        }
+        if !matches!(
+            image.media_type.as_str(),
+            "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+        ) {
+            return Err("Unsupported picture type.".into());
+        }
+        Ok(Some(image))
     }
 }
 

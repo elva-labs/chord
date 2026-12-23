@@ -2615,7 +2615,7 @@ mod tests {
         assert_eq!(picture["height"], 90);
         let ask = |params| dispatch(&core, "history_images", params, no_output);
         let mut params = json!({"token":"t","picture":picture["id"],"full":false,"offset":0});
-        assert_eq!(ask(params.clone()).unwrap(), Value::Null);
+        assert!(ask(params.clone()).is_err());
         core.sessions_held_here(vec![serde_json::from_value(json!({
             "token":"t","project":project,"harness":"claude-code","conversation":"s1","harnessAccount":"Work"
         })).unwrap()]);
@@ -2649,9 +2649,11 @@ mod tests {
             got.push_str(part);
         }
         assert_eq!(got, data);
-        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(&path).unwrap();
         params["offset"] = json!(0);
-        assert_eq!(ask(params).unwrap(), Value::Null);
+        assert!(ask(params.clone()).is_err());
+        std::fs::write(&path, format!("{entry}\n")).unwrap();
+        assert_eq!(ask(params).unwrap()["total"], data.len());
     }
 
     // A history asked for with its images apart carries none of their
