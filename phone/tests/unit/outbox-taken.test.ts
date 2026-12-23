@@ -92,6 +92,16 @@ test.each(["passed", "refused"] as const)("a message the computer says was %s ha
   expect(b.unsent.map(({ state, doubtful }) => ({ state, doubtful }))).toEqual([{ state: "dropped", doubtful: false }]);
 });
 
+test.each(["passed", "refused", "unknown"] as const)("a message the history has under its id was read, though the computer says it was %s", async (state) => {
+  const { fake, sent } = await computer({ [ID]: state });
+  fake.answerCall("integrated_history", () => ({ cut: false, items: [{ at: 1, event: { type: "message", message: ID, text: "Open a PR", images: [], state: "sent", error: null } }] }));
+  const b = box();
+  b.restore(fake.phone, kept("held") as never);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(sent).toEqual([]);
+  expect(b.unsent).toEqual([]);
+});
+
 test("a message the computer can't tell of is sent again only by the user, as another message", async () => {
   const { fake, sent } = await computer({ [ID]: "unknown" });
   const talk = new Talk(fake.phone, "m", "s");

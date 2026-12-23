@@ -14,6 +14,7 @@
  * Run says taken/withdrawn       Settled
  * Run says queued/sent           Held
  * Run says dropped              Dropped, words available
+ * History names it by id        Settled, whatever the computer says
  * Computer says given           Settled
  * Computer says held            Held, or sent on where no run is up
  * Computer says let go          Dropped, words available
@@ -143,19 +144,18 @@ function renumbered(event: IntegratedEventBody, message: Unsent) {
   return (writtenBefore(event.text)?.rest ?? event.text).trim() === message.text.trim();
 }
 
+/** Whether the history has `message` under its own id. */
+const named = (history: IntegratedHistory, { id }: Unsent) =>
+  history.items.some(({ event }) => event.type === "turnStarted" ? event.messages.includes(id) : event.type === "message" && event.message === id);
+
 /** Whether the history says the agent took `message`: under its id, or,
     where the harness keeps none of the ids it is given and numbers the
     messages itself, by its words, said once more than when it was
     written and than the `ahead` messages of the same words sent before it
     account for. */
 function took(history: IntegratedHistory, message: Unsent, ahead = 0): boolean {
-  let alike = 0;
-  for (const { event } of history.items) {
-    if (event.type === "turnStarted" && event.messages.includes(message.id)) return true;
-    if (event.type !== "message") continue;
-    if (event.message === message.id) return true;
-    if (renumbered(event, message)) alike += 1;
-  }
+  if (named(history, message)) return true;
+  const alike = history.items.filter(({ event }) => renumbered(event, message)).length;
   // A local attachment still waiting for its first attempt cannot be
   // another device's picture with the same caption (often no caption).
   if ((message.released || (message.images.length && message.state === "waiting")) && !message.doubtful && !message.heldBefore) return false;
@@ -171,6 +171,8 @@ export function deliveryDecision(message: Unsent, { waiting, history, partial, c
   if (receipt?.state === "taken" || receipt?.state === "withdrawn") return "taken";
   if (receipt?.state === "dropped") return "dropped";
   if (receipt !== undefined) return "held";
+  // The agent has it, whatever became of it before.
+  if (history !== null && named(history, message)) return "taken";
   switch (taken?.[message.id]) {
     case "given": return "taken";
     case "held": case "handing": return "held";
