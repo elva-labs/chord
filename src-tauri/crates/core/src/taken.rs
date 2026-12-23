@@ -203,7 +203,9 @@ pub(crate) struct Row {
     /// took it in, so it is given here also while other devices may not
     /// open this one.
     pub along: bool,
-    /// The device of the machine it went to with its session.
+    /// The device of the machine it went to with its session. On one that
+    /// is held, that it is being refused in the account, see
+    /// [`Row::refusing`].
     pub went: Option<String>,
 }
 
@@ -257,6 +259,14 @@ impl Row {
     /// nothing can be asked about it.
     pub(crate) fn of_nobody(&self) -> bool {
         self.state == State::Held && self.body.is_some() && self.sender == Sender::NotKept
+    }
+
+    /// Whether the account was asked to end it, since its session went to
+    /// another machine, and has not answered. The phone may have sent its
+    /// words there by now, so no agent here is given it before the account
+    /// says how it stands.
+    pub(crate) fn refusing(&self) -> bool {
+        self.state == State::Held && self.went.is_some()
     }
 
     /// Whether it waits for the mailbox to say it is this machine's.
@@ -531,15 +541,16 @@ impl Taken {
             if made == 1 {
                 return Ok(Found::Ours);
             }
-            let (state, others) = conn.query_row(
-                "SELECT state, signed IS NOT NULL AND sender <> ?2
+            let (state, others): (_, bool) = conn.query_row(
+                "SELECT state, (signed IS NOT NULL AND sender <> ?2) OR went IS NOT NULL
                  FROM taken_messages WHERE message = ?1",
                 [new.message, sender],
                 |row| Ok((State::read(&row.get::<_, String>(0)?), row.get(1)?)),
             )?;
             if state == State::Held {
                 if others {
-                    // The mailbox has it from another device, which signed it.
+                    // The mailbox has it from another device, which signed
+                    // it, or was asked to end it.
                     return Ok(Found::Known(state));
                 }
                 // One the mailbox gave first has no words here yet. Words
@@ -650,6 +661,7 @@ impl Taken {
             conn.execute(
                 "UPDATE taken_messages
                  SET claimed = 1, sealed = NULL,
+                     went = CASE WHEN state = 'moved' THEN went END,
                      harness = CASE WHEN harness = '' THEN ?3 ELSE harness END,
                      body = CASE WHEN state = 'held' THEN COALESCE(body, ?2) ELSE body END
                  WHERE message = ?1",
@@ -660,6 +672,19 @@ impl Taken {
         #[cfg(test)]
         self.reaches(Point::AfterClaimed);
         Ok(())
+    }
+
+    /// The account is about to be asked to end the message, whose session
+    /// went to the machine `to`. That holds until [`Taken::claimed`], also
+    /// after a restart.
+    pub(crate) fn refuses(&self, message: &str, to: Option<&str>) -> Result<(), String> {
+        self.with((), true, |conn| {
+            conn.execute(
+                "UPDATE taken_messages SET went = ?2 WHERE message = ?1 AND state = 'held'",
+                params![message, to.unwrap_or_default()],
+            )
+            .map(|_| ())
+        })
     }
 
     /// The messages that owe a claim in the mailbox, and those that wait

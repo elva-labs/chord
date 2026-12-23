@@ -992,7 +992,7 @@ A message sent in the window of the machine itself does not go this way.
 | `handing` | The words are going to the harness. This is written just before they do. |
 | `given` | The agent took the message. |
 | `passed` | It was taken back, or its run ended without taking it. |
-| `refused` | The harness would not take it. |
+| `refused` | The harness would not take it, or its session is on another machine. |
 | `unknown` | Chord ended as the message was handed over, or the agent never confirmed it or hangs with it, and nothing tells whether the agent read it. |
 | `moved` | It went to another machine along with its session. The answer to a phone calls this `unknown`, since nothing here tells what becomes of it, and names the machine it went to. |
 
@@ -1115,7 +1115,11 @@ for it. Once the account says that the session is on another machine, the
 source refuses it with that reason and the machine the session went to, and
 [its phone sends it there](reference/phone.md#when-the-session-moved). The
 source looks as soon as it sees the move. It gives the message to no agent
-from then on, also where it still comes directly.
+from then on, also where it still comes directly. Where the answer to the
+refusal is lost, that holds until the account says how the message stands,
+also after a restart and where the session is back here meanwhile. The
+message then becomes `refused` if the account ended it, and is given to the
+session's agent if the refusal never got there.
 
 ### Messages left in the account
 

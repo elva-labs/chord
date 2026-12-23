@@ -2125,7 +2125,10 @@ fn a_refusal_whose_answer_is_lost_ends_the_message_here_all_the_same() {
     end(core);
     let core = collecting(&place, &account);
     visit(&core);
-    assert_eq!(state(&core, M1), Some(State::Passed));
+    assert_eq!(state(&core, M1), Some(State::Refused));
+    // The phone asks the account why only of one that was refused.
+    let said = core.integrated_taken("t-1", &[M1.into()]).unwrap();
+    assert_eq!(said.states.get(M1), Some(&State::Refused));
     assert_eq!(account.now().refused.len(), 1);
     // It is no longer taken by the direct way either.
     std::fs::remove_file(crate::home::dir(&place.home).join("moved-away.json")).unwrap();
@@ -2134,6 +2137,68 @@ fn a_refusal_whose_answer_is_lost_ends_the_message_here_all_the_same() {
     let run = start(&core);
     assert_eq!(direct(&core, &run, M1, &signed), Err(LET_GO.into()));
     assert!(place.given(0).is_empty());
+    end(core);
+}
+
+/// Has the session `t-1` be this machine's again, in a core that starts.
+fn is_back(place: &Place, account: &Account, core: Core) -> Core {
+    let moved = crate::home::dir(&place.home).join("moved-away.json");
+    std::fs::remove_file(moved).unwrap();
+    end(core);
+    collecting(place, account)
+}
+
+#[test]
+fn a_message_whose_refusal_was_not_answered_goes_to_no_agent_that_is_back_first() {
+    let place = Place::new("mail-moved-unanswered");
+    let account = Account::new();
+    end(collecting(&place, &account));
+    is_elsewhere(&place);
+    let core = collecting(&place, &account);
+    let signed = account.deposit(M1, "Open a PR", None);
+    account.now().loses_refusal = true;
+    visit(&core);
+    assert_eq!(account.stands(M1), Some(Stands::Refused));
+
+    // The account can't be asked as it comes directly.
+    let core = is_back(&place, &account, core);
+    let run = start(&core);
+    account.now().down = true;
+    for _ in 0..2 {
+        assert_eq!(direct(&core, &run, M1, &signed), Err(ALREADY.into()));
+        visit(&core);
+    }
+    assert_eq!(state(&core, M1), Some(State::Held));
+
+    account.now().down = false;
+    visit(&core);
+    assert_eq!(state(&core, M1), Some(State::Refused));
+    assert_eq!(direct(&core, &run, M1, &signed), Err(LET_GO.into()));
+    assert!(place.given(0).is_empty());
+    end(core);
+}
+
+#[test]
+fn a_message_whose_refusal_never_got_there_is_given_once_by_the_session_that_is_back() {
+    let place = Place::new("mail-moved-unheard");
+    let account = Account::new();
+    end(collecting(&place, &account));
+    is_elsewhere(&place);
+    let core = collecting(&place, &account);
+    let signed = account.deposit(M1, "Open a PR", None);
+    account.now().loses_refusal = true;
+    visit(&core);
+    // The account never had it.
+    account.now().held[0].stands = Stands::Waiting;
+
+    let core = is_back(&place, &account, core);
+    let run = start(&core);
+    assert_eq!(direct(&core, &run, M1, &signed), Err(ALREADY.into()));
+    visit(&core);
+    assert_eq!(place.given(1).len(), 1);
+    assert_eq!(direct(&core, &run, M1, &signed), Err(ALREADY.into()));
+    visit(&core);
+    assert_eq!(place.given(1).len(), 1);
     end(core);
 }
 
