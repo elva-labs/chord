@@ -233,7 +233,7 @@ export const noopCore = (): Core => {
     sessionTakeBack: nothing,
     sessionStartHereAnyway: nothing,
     accountTakeNewerWork: nothing,
-    accountContinueWaiting: nothing,
+    accountContinueWaiting: async () => [],
     accountChoose: nothing,
     accountApprove: nothing,
     accountDecline: nothing,
