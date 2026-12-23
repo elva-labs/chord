@@ -7,8 +7,8 @@ import { conductor, PUT_AWAY_AFTER, resetConductor, startedFor, unheard, watchSt
 import { childrenOf } from "$lib/orchestrator.svelte";
 import { pluginStarted, pluginStartOf, resetPluginStarts } from "$lib/pluginStarts.svelte";
 import { keepFork, resetForkStore, startedForks, takeStoredForks } from "$lib/forkStore.svelte";
-import { restoreDesktop, appEnding, decided, newerVersion, reopen, settleWhen, startup } from "$lib/reopen.svelte";
-import { conversationOf, resetIntegrated } from "$lib/integrated.svelte";
+import { recoverySnapshot, restoreDesktop, appEnding, decided, newerVersion, reopen, settleWhen, startup } from "$lib/reopen.svelte";
+import { linkFor, conversationOf, resetIntegrated } from "$lib/integrated.svelte";
 import { relay, resetRelay } from "$lib/relay.svelte";
 import { GO_ON, resetCutTurns } from "$lib/cutTurn.svelte";
 import { resetReconnect, updateNote } from "$lib/reconnect.svelte";
@@ -1578,4 +1578,34 @@ describe("after the app restarts", () => {
     await decided();
     expect(far.status).toBe("dormant");
   });
+});
+
+it("recovers the selected session, unsent words and local terminals without starting a process", async () => {
+  resetShells();
+  takenUp.ids.length = 0;
+  const terminal = live(A, "local");
+  const shell = createShell({ project: A, session: terminal.key });
+  shellStarted(shell.key, "shell-id");
+  const chat = create(A, "chat", "codex", null, null, null, null, null, "integrated");
+  const link = linkFor(chat.key);
+  link.draft = "unfinished words";
+  link.mentions = ["one.txt"];
+  select(chat.key);
+  const snapshot = recoverySnapshot();
+  resetSessions();
+  resetIntegrated();
+  resetShells();
+  const runs = spawned.length;
+  stop = reopen(new Map(), null, null, snapshot);
+  flushSync();
+  expect(activeSession()?.id).toBe("chat");
+  expect(linkFor(activeSession()!.key)).toMatchObject({ draft: "unfinished words", mentions: ["one.txt"] });
+  expect(localStorage.getItem(KEY)).not.toContain("unfinished words");
+  const back = forProject(A).find(row => row.id === "local")!;
+  expect(await launch(back.key, 80, 24, () => {})).toBe(true);
+  expect(terminals.all[0].session).toBe(back.key);
+  expect(await launchShell(terminals.all[0].key, 80, 24, () => {})).toBe(true);
+  expect(takenUp.ids).toEqual(["pty-local", "shell-id"]);
+  expect(spawned.length).toBe(runs);
+  resetShells();
 });
