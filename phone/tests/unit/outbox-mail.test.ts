@@ -1119,3 +1119,22 @@ test("one that was refused for another reason is not sent on", async () => {
   expect(old().unsent).toMatchObject([{ state: "dropped", error: NOT_ACCEPTED }]);
   expect(it.texts()).toEqual([]);
 });
+
+test("reading the conversation sends on a message whose computer never heard that its refusal was taken", async () => {
+  const it = await account(BOTH);
+  const talk = new Talk(it.fake.phone, "m", "s");
+  await talk.open();
+  await settle();
+  void talk.send("Open a PR", [], A);
+  await settle();
+  expect(old().unsent).toMatchObject([{ id: A, state: "held" }]);
+  // What the computer says once the account told it that the message ended.
+  it.fake.answerCall("integrated_taken", (_, of) => ({ states: of.machine === "m" ? { [A]: "refused" } : {} }));
+  movesOn(it);
+  await talk.retry();
+  await settle(5000);
+  expect(talk.conversation.messages[A]).toBeUndefined();
+  expect(old().unsent).toEqual([]);
+  expect(there().unsent).toMatchObject([{ was: A, text: "Open a PR" }]);
+  talk.close();
+});
