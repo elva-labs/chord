@@ -10,6 +10,7 @@ export interface FakeConversation {
   partItems?: number;
   composerSupport?: boolean;
   images?: Record<string, IntegratedImage>;
+  thumbnails?: Record<string, IntegratedImage>;
   imageError?: string;
   snapshot: IntegratedSnapshot | null;
   history: IntegratedHistory | null;
@@ -17,6 +18,10 @@ export interface FakeConversation {
   historyError?: string;
   /** The machine never answers a send, so the message stays sending. */
   holdSends?: boolean;
+  /** The link disappears before a send is acknowledged. */
+  loseReply?: boolean;
+  /** Why the machine refuses to withdraw a message. */
+  withdrawError?: string;
   /** Why the machine refuses a send, where it does. */
   sendError?: string;
   /** The session starts again only once the spec says so. */
@@ -35,6 +40,12 @@ export interface FakePhone {
   resolutions?:import("../../src/notifications.svelte").Resolution[];
   oldService?:boolean;
   accountSettings?: AccountSettings;
+  /** What the phone kept of Settings from an earlier run. */
+  keptSettings?: AccountSettings;
+  /** The account service does not answer until `answerSettings`. */
+  settingsHeld?: boolean;
+  /** Why the account service cannot be reached. */
+  settingsError?: string;
   appearance?: AccountAppearance;
   signOutOffline?: boolean;
   stage?: Stage;
@@ -96,8 +107,11 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
     const heard: Heard = { bars: [], opened: [], unlocks: 0, settings: 0, refused: 0, tried: 0, calls: [], followed: null, codes: [], scans: 0, scanCancels: 0, pairCancels: 0 };
     const conversations = options.conversations ?? {};
     const histories = options.histories ?? {};
+    const pictures = new Map<string, IntegratedImage>();
     heard.outgoing = options.outgoing ?? null;
     const appearanceListeners = new Set<() => void>();
+    /** The reads of Settings under way, each ended by the spec. */
+    const held: (() => void)[] = [];
     const items: ConversationItem[] = [];
     const itemListeners = new Set<(item: ConversationItem) => void>();
     let machine = "";
@@ -131,6 +145,12 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
           return null;
         case "history_images":
           if (followed.imageError) throw { message: followed.imageError };
+          if (typeof params.picture === "string") {
+            const image = (params.full ? followed.images : followed.thumbnails)?.[params.picture];
+            if (!image) return null;
+            const start = params.offset as number;
+            return { mediaType: image.mediaType, data: image.data.slice(start, start + 32768), total: image.data.length };
+          }
           return (params.refs as string[]).map((ref) => followed.images?.[ref] ?? null);
         case "integrated_snapshot":
           if (followed.snapshot === null) throw notRunning;
@@ -169,6 +189,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         case "integrated_send": {
           if (followed.snapshot === null) throw notRunning;
           if (followed.holdSends) return new Promise(() => {});
+          if (followed.loseReply) throw { message: "The connection closed.", unsure: true };
           if (followed.sendError !== undefined) throw { message: followed.sendError };
           if (!told) return null;
           const queued = followed.snapshot.turn;
@@ -183,6 +204,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
           return null;
         }
         case "integrated_withdraw":
+          if (followed.withdrawError !== undefined) throw { message: followed.withdrawError, refused: true };
           tellEvent({ type: "message", message: params.message as string, state: "withdrawn", error: null, text: null, images: [] });
           return null;
         case "integrated_compact": return null;
@@ -227,9 +249,12 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
     const tellPairing = (view: PairingView) => {
       // The sealed outbox belongs to one pairing, even while the old
       // sessions list is still on screen.
-      if (pairing.state === "paired" && (view.state !== "paired" || view.account !== pairing.account))
+      if (pairing.state === "paired" && (view.state !== "paired" || view.account !== pairing.account)) {
         heard.outgoing = null;
+        pictures.clear();
+      }
       pairing = view;
+      if (view.state !== "paired") delete options.keptSettings;
       if (gate !== "open") return;
       for (const listener of pairingListeners) listener(view);
     };
@@ -268,11 +293,24 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         return structuredClone(prefs);
       },
       async destination(){requireOpen();return options.resolutions!.shift()!;},
+      async pictureCache(machine, token, id, full, image) {
+        requireOpen();
+        const key = JSON.stringify([machine, token, id, full]);
+        if (image) pictures.set(key, image);
+        return pictures.get(key) ?? null;
+      },
       async historyCache(machine, token, history) { requireOpen(); const key = `${machine}/${token}`; if (history) { histories[key] = history; return null; } return histories[key] ?? null; },
       async outgoing(words) { if (words !== undefined) { heard.outgoing = words; return null; } requireOpen(); return heard.outgoing ?? null; },
     onAppearance: async (heard) => { appearanceListeners.add(heard); return () => { appearanceListeners.delete(heard); }; },
     async appearance() { requireOpen(); return options.appearance ?? { look: null, themes: [] }; },
-    async settings() { requireOpen(); return options.accountSettings ?? { name: "Sample Person", login: "sample", picture: null, devices: [] }; },
+    async settings() {
+      requireOpen();
+      if (options.settingsHeld) await new Promise<void>((resolve) => held.push(resolve));
+      if (options.settingsError) throw { message: options.settingsError };
+      // The app answers null where the service has no notifications.
+      return structuredClone({ notifications: null, ...(options.accountSettings ?? { name: "Sample Person", login: "sample", picture: null, devices: [] }) });
+    },
+    async keptSettings() { requireOpen(); return options.keptSettings ?? null; },
     async rename(name) { requireOpen(); const current = options.accountSettings?.devices.find(d => d.current); if (current) current.name = name; },
       async signOut() { requireOpen(); tellPairing({ state: "unpaired", ended: options.signOutOffline ? "sign-out-offline" : "signed-out" }); },
       async gate() {
@@ -440,6 +478,10 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
     page.__TELL_EVENT__ = tellEvent;
     page.__SET_CONVERSATION__ = (token: string, next: FakeConversation) => { conversations[token] = next; };
     page.__TELL_AGAIN__ = () => tellItem({ again: "missed" });
+    page.__ANSWER_SETTINGS__ = () => {
+      options.settingsHeld = false;
+      held.splice(0).forEach((end) => end());
+    };
     page.__END_STARTS__ = () => starts.splice(0).forEach((end) => end());
     page.__SET_PAIRING__ = tellPairing;
     page.__SET_APPEARANCE__ = (value: AccountAppearance) => {
@@ -508,4 +550,9 @@ export async function setAppearance(page: Page, value: AccountAppearance) {
 
 export async function setConversation(page: Page, token: string, conversation: FakeConversation) {
   await page.evaluate(({ token, conversation }) => (window as unknown as { __SET_CONVERSATION__: (token: string, conversation: FakeConversation) => void }).__SET_CONVERSATION__(token, conversation), { token, conversation });
+}
+
+/** Lets the account service answer the reads of Settings it was holding. */
+export async function answerSettings(page: Page) {
+  await page.evaluate(() => (window as unknown as { __ANSWER_SETTINGS__: () => void }).__ANSWER_SETTINGS__());
 }

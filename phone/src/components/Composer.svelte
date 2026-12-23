@@ -8,7 +8,7 @@
   import ControlSheet from "./ControlSheet.svelte";
   import ChoiceSheet from "./ChoiceSheet.svelte";
   import type { IntegratedImage, IntegratedSettings, HarnessMode } from "../core";
-  import { Attachments } from "../attachments.svelte";
+  import { Attachments, MADE_ROOM } from "../attachments.svelte";
   import { screen } from "../screen.svelte";
 
   interface Props {
@@ -143,7 +143,7 @@
     </div>
   {/if}
   {#if attachError}
-    <p class="attach-error" role="alert" data-testid="attach-error">Could not attach an image. Pick it again, or <button onclick={() => attachments.continueWithout()}>continue without it</button>.</p>
+    <p class="attach-error" role="alert" data-testid="attach-error">{attachments.problem ?? (attachments.released ? MADE_ROOM : "Could not attach an image.")} Pick it again, or <button onclick={() => attachments.continueWithout()}>continue without it</button>.</p>
   {/if}
   <textarea
     bind:this={field}

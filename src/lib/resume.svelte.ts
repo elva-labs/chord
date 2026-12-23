@@ -16,7 +16,12 @@ import { touch } from "$lib/projects.svelte";
 import {
   openPast,
   historyLabel,
+  forProject,
+  select,
   outsideFor,
+  pastStarter,
+  starterName,
+  childSearchText,
   type HistoryEntry,
 } from "$lib/sessions.svelte";
 
@@ -52,12 +57,14 @@ function queryWords(): string[] {
     every agent's, newest first, narrowed to the ones holding every word of the query in
     their name, their id or the worktree they ran in. */
 export function offered(): HistoryEntry[] {
-  if (resume.project === null) return [];
-  const all = outsideFor(resume.project, resume.agent);
+  const project = resume.project;
+  if (project === null) return [];
   const words = queryWords();
+  const all = outsideFor(project, resume.agent, words.length > 0);
   if (words.length === 0) return all;
   return all.filter((entry) => {
-    const text = [
+    const child = pastStarter(project, entry.id) !== null;
+    const text = child ? childSearchText(entry).toLowerCase() : [
       historyLabel(entry),
       entry.title ?? "",
       entry.id,
@@ -69,12 +76,23 @@ export function offered(): HistoryEntry[] {
   });
 }
 
+/** Prefer the starter's current name, then its saved name or conversation id. */
+export function startedBy(entry: HistoryEntry): string | null {
+  if (resume.project === null) return null;
+  const owner = pastStarter(resume.project, entry.id);
+  return owner === null ? null : starterName(owner);
+}
+
 /** Starts the session as a live one and closes. */
 export function pickResume(entry: HistoryEntry) {
   if (resume.project === null) return;
   touch(resume.project);
-  const session = openPast(resume.project, entry);
-  session.madeTree = treeMadeFor(entry.id, entry.cwd ?? null);
+  const held = forProject(resume.project).find(row => row.id === entry.id);
+  if (held) select(held.key);
+  else {
+    const session = openPast(resume.project, entry);
+    session.madeTree = treeMadeFor(entry.id, entry.cwd ?? null);
+  }
   closeResume();
   focusPane("agent");
 }

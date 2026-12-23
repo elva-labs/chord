@@ -102,6 +102,11 @@ pub fn shape(
     }
     let row = row.ok_or_else(|| Failure::new("That session is no longer on the machine."))?;
     match method {
+        "history_images" if given.get("picture").is_some() => {
+            let mut params = taken(&["picture", "offset", "full"]);
+            params.insert("token".into(), json!(row.token));
+            Ok(Value::Object(params))
+        }
         "integrated_history" | "history_images" => {
             let mut params = if row.history_by_token {
                 json!({"heldToken":row.token})
@@ -410,6 +415,13 @@ mod tests {
 
     #[test]
     fn the_history_is_read_where_the_row_says_it_is_kept() {
+        let session = row(None);
+        let part =
+            json!({"picture":"opaque","offset":0,"full":false,"project":"/etc","token":"another"});
+        assert_eq!(
+            shape("history_images", &part, &followed(None), Some(&session)),
+            Ok(json!({"picture":"opaque","offset":0,"full":false,"token":session.token}))
+        );
         let given = json!({ "project": "/etc", "session": "someone-else's", "refs": ["i-1"] });
         assert_eq!(
             shape("history_images", &given, &followed(None), Some(&row(None))),

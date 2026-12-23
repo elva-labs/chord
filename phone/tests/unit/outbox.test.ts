@@ -62,15 +62,15 @@ test("durable words keep text, bound images and exclude every request answer", a
   box.keepAsk("secret", { own: ["never keep this"], secret: [true], deny: "nor this answer" });
   const saved = box.saved();
   expect(saved.text).toBe("Keep all of this text");
-  expect(saved.images).toEqual([]);
-  expect(saved.missingImages).toBe(true);
+  expect(saved.images).toEqual(box.images);
+  expect(saved.missingImages).toBe(false);
   expect(JSON.stringify(saved)).not.toContain("answer");
   const restored = new Outbox("m", "s");
   boxes.push(restored);
   restored.restore(fake.phone, saved);
   expect(restored.text).toBe(saved.text);
-  expect(restored.attachments.needsChoice).toBe(true);
-  restored.attachments.continueWithout();
+  expect(restored.attachments.needsChoice).toBe(false);
+  expect(restored.images).toEqual(box.images);
   expect(restored.saved().missingImages).toBe(false);
 });
 
@@ -112,7 +112,7 @@ test("drafts restore from the sealed bridge after a debounce and a fresh realm",
   clearOutboxes();
 });
 
-test("saved drafts retain words and omit images", () => {
+test("saved drafts retain words and images", () => {
   clearOutboxes();
   const first = outboxOf("a", "one");
   const second = outboxOf("b", "two");
@@ -123,8 +123,8 @@ test("saved drafts retain words and omit images", () => {
   second.images = [image];
   const saved = JSON.parse(savedOutboxes());
   expect(saved.boxes.map((box: { text: string }) => box.text)).toEqual(["First words", "Second words"]);
-  expect(saved.boxes.map((box: { images: unknown[] }) => box.images.length)).toEqual([0, 0]);
-  expect(saved.boxes[1].missingImages).toBe(true);
+  expect(saved.boxes.map((box: { images: unknown[] }) => box.images.length)).toEqual([1, 1]);
+  expect(saved.boxes[1].missingImages).toBe(false);
   clearOutboxes();
 });
 

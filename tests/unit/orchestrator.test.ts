@@ -11,6 +11,7 @@ import {
   cleanQuestion,
   cleanWorktrees,
   childrenOf,
+  finishedBy,
   isAsking,
   leftBehind,
   ownFor,
@@ -204,6 +205,47 @@ describe("a project's sessions", () => {
     }
   });
 
+  it("keeps a main row whose id also names a child on a different machine", () => {
+    const main = live(A, "pty-1", "same");
+    main.status = "dormant";
+    main.unread = false;
+    conductor.started.gone = [
+      { id: "same", project: "chord://lab" + A, worktree: null, agent: "claude-code", name: null, left: "done" },
+    ];
+    expect(keys(ownFor(A))).toEqual([main.key]);
+  });
+
+  it.each(["failed", "crashed"] as const)("keeps a %s child, and an ended one on screen", status => {
+    const child = live(A, "pty-1", "sid-1");
+    conductor.startedBy[child.key] = "gone";
+    child.status = status;
+    child.unread = false;
+    sessions.active = null;
+    expect(keys(ownFor(A))).toEqual([child.key]);
+    child.status = "exited";
+    sessions.active = child.key;
+    expect(keys(ownFor(A))).toEqual([child.key]);
+    sessions.active = null;
+    expect(ownFor(A)).toEqual([]);
+  });
+
+  it("hides finished children of a missing starter unless they need attention or were detached", () => {
+    const child = live(A, "pty-1", "sid-1");
+    conductor.startedBy[child.key] = "gone";
+    child.status = "dormant";
+    child.unread = false;
+    sessions.active = null;
+    expect(ownFor(A)).toEqual([]);
+    child.unread = true;
+    expect(keys(ownFor(A))).toEqual([child.key]);
+    child.unread = false;
+    child.needs = "permission";
+    expect(keys(ownFor(A))).toEqual([child.key]);
+    child.needs = null;
+    child.detached = true;
+    expect(keys(ownFor(A))).toEqual([child.key]);
+  });
+
   it("stands a session whose starter is gone in its own project", () => {
     const session = live(A, "pty-1", "sid-1");
     conductor.startedBy[session.key] = "sid-gone";
@@ -213,6 +255,20 @@ describe("a project's sessions", () => {
 });
 
 describe("the sessions a chat starts", () => {
+  it("offers a quick chat's dormant and closed children through Done", () => {
+    const chat = live(CHATS, "pty-chat", "lead");
+    const child = startedIn(A, chat, "pty-child", "kid");
+    child.status = "dormant";
+    child.unread = false;
+    sessions.active = chat.key;
+    conductor.started[chat.token] = [
+      { id: "past", project: B, worktree: null, agent: "claude-code", name: null, left: "done" },
+    ];
+    sessions.history[B] = [{ id: "past", title: "Past", modified: 100, size: 1, agent: "claude-code", account: null }];
+    expect(ownFor(A)).toEqual([]);
+    expect(finishedBy(chat).map(row => row.id).sort()).toEqual([child.key, "past"].sort());
+  });
+
   it("are drawn in their own projects as rows of their own, tagged with the chat", () => {
     const chat = live(CHATS, "pty-1", "sid-1");
     const one = startedIn(A, chat, "pty-2", "sid-2");

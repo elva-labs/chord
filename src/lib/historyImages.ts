@@ -92,5 +92,6 @@ async function read(key: string) {
     can return. The desktop has no such policy. */
 export const HISTORY_IMAGE_POLICY = Symbol("history-image-policy");
 export interface HistoryImagePolicy {
+  tile?: import("svelte").Component<{ image: IntegratedImage; name: string }>;
   unavailable(image: IntegratedImage): string | null;
 }

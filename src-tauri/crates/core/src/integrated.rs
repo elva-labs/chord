@@ -1121,6 +1121,8 @@ pub struct Image {
     pub data: String,
     #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
     pub at: Option<String>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<crate::history_picture::Picture>,
 }
 
 /// What starting a session hands back: the id the window addresses it by,
@@ -2036,8 +2038,7 @@ impl History {
             {
                 for (at, image) in images.iter_mut().enumerate() {
                     if image.at.is_none() && !image.data.is_empty() {
-                        image.data = String::new();
-                        image.at = Some(format!("{message}/{at}"));
+                        image.separate(format!("{message}/{at}"));
                     }
                 }
             }

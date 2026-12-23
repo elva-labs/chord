@@ -23,6 +23,87 @@ const PARTIAL: &str = "history.partial";
 pub const PER_CONVERSATION: usize = 1024 * 1024;
 pub const TOTAL: usize = 8 * 1024 * 1024;
 
+const PICTURES: &str = "pictures.sealed";
+const PICTURES_PARTIAL: &str = "pictures.partial";
+const PICTURE_BYTES: usize = 6 * 1024 * 1024;
+const PICTURE_COUNT: usize = 32;
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Picture {
+    id: String,
+    full: bool,
+    image: Option<Value>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CachedPicture {
+    machine: String,
+    token: String,
+    picture: Picture,
+}
+
+fn picture_cache(
+    folder: &Path,
+    account: &Id,
+    keys: &EpochKeys,
+    entries: &mut Option<Vec<CachedPicture>>,
+    request: CachedPicture,
+) -> Option<Value> {
+    let place = RecordPlace {
+        account,
+        kind: "phone-pictures",
+        id: "pictures",
+        version: 1,
+        schema: 1,
+    };
+    let entries = entries.get_or_insert_with(|| {
+        fs::metadata(folder.join(PICTURES))
+            .ok()
+            .filter(|m| m.len() <= (PICTURE_BYTES + 4096) as u64)
+            .and_then(|_| fs::read(folder.join(PICTURES)).ok())
+            .and_then(|data| open_record(keys, &place, &data).ok())
+            .and_then(|plain| serde_json::from_slice(&plain).ok())
+            .unwrap_or_default()
+    });
+    let key = &request.picture;
+    let found = entries.iter().position(|entry| {
+        entry.machine == request.machine
+            && entry.token == request.token
+            && entry.picture.id == key.id
+            && entry.picture.full == key.full
+    });
+    let Some(image) = &key.image else {
+        let entry = entries.remove(found?);
+        let value = entry.picture.image.clone();
+        entries.push(entry);
+        return value;
+    };
+    let limit = if key.full { 4 * 1024 * 1024 } else { 32 * 1024 };
+    if image["data"].as_str()?.len() > limit
+        || !matches!(
+            image["mediaType"].as_str()?,
+            "image/jpeg" | "image/png" | "image/webp" | "image/gif"
+        )
+    {
+        return None;
+    }
+    if let Some(at) = found {
+        entries.remove(at);
+    }
+    entries.push(request);
+    let mut size = entries
+        .iter()
+        .map(|entry| serde_json::to_vec(entry).map_or(PICTURE_BYTES, |v| v.len() + 1))
+        .sum::<usize>()
+        + 2;
+    while entries.len() > PICTURE_COUNT || size > PICTURE_BYTES {
+        size -= serde_json::to_vec(&entries.remove(0)).ok()?.len() + 1;
+    }
+    let bytes = seal_record(keys, &place, &serde_json::to_vec(entries).ok()?).ok()?;
+    replace(folder, PICTURES, PICTURES_PARTIAL, &bytes).ok()?;
+    None
+}
+
 pub struct Cache {
     pub generation: u64,
     alive: Arc<AtomicBool>,
@@ -32,6 +113,7 @@ pub struct Cache {
 }
 enum Work {
     Stop,
+    Picture(CachedPicture, mpsc::Sender<Option<Value>>),
     Read(String, String, mpsc::Sender<Option<Value>>),
     Save,
     #[cfg(test)]
@@ -91,6 +173,7 @@ impl Cache {
                 version: 1,
                 schema: 1,
             };
+            let mut pictures = None;
             let mut keys = load();
             let guard = io.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if !running.load(Ordering::SeqCst) {
@@ -122,7 +205,7 @@ impl Cache {
                     }
                 }
                 let Some(keys) = keys.as_ref() else {
-                    if let Work::Read(_, _, reply) = work {
+                    if let Work::Read(_, _, reply) | Work::Picture(_, reply) = work {
                         let _ = reply.send(None);
                     }
                     continue;
@@ -157,6 +240,19 @@ impl Cache {
                 }
                 let flushed: Option<mpsc::Sender<()>> = match work {
                     Work::Stop => break,
+                    Work::Picture(request, reply) => {
+                        let _ = reply.send(picture_cache(
+                            &folder,
+                            &account,
+                            keys,
+                            &mut pictures,
+                            request,
+                        ));
+                        if !changed {
+                            continue;
+                        }
+                        None
+                    }
                     #[cfg(test)]
                     Work::Flush(reply) => Some(reply),
                     Work::Read(machine, token, reply) => {
@@ -199,7 +295,7 @@ impl Cache {
                 if let Ok(plain) = serde_json::to_vec(&entries) {
                     if let Ok(bytes) = seal_record(keys, &place, &plain) {
                         if running.load(Ordering::SeqCst) {
-                            let _ = replace(&folder, &bytes);
+                            let _ = replace(&folder, FILE, PARTIAL, &bytes);
                         }
                     }
                 }
@@ -215,6 +311,33 @@ impl Cache {
             tx,
             pending,
         })
+    }
+
+    pub(crate) fn picture(
+        &self,
+        machine: String,
+        token: String,
+        picture: Picture,
+    ) -> Option<Value> {
+        if !self.enabled.load(Ordering::SeqCst) {
+            return None;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.tx
+            .send(Work::Picture(
+                CachedPicture {
+                    machine,
+                    token,
+                    picture,
+                },
+                tx,
+            ))
+            .ok()?;
+        let image = rx.recv().ok().flatten();
+        self.enabled
+            .load(Ordering::SeqCst)
+            .then_some(image)
+            .flatten()
     }
 
     pub fn read(&self, machine: String, token: String) -> Option<Value> {
@@ -282,7 +405,11 @@ fn strip_images(value: &mut Value) {
         Value::Object(values) => {
             for (key, value) in values {
                 if key == "images" {
-                    *value = Value::Array(vec![]);
+                    let images = value.as_array().into_iter().flatten()
+                        .filter(|image| image["data"] == "" && image["ref"].is_string())
+                        .map(|image| serde_json::json!({"data":"","ref":image["ref"],"mediaType":image["mediaType"],"picture":image["picture"]}))
+                        .collect();
+                    *value = Value::Array(images);
                 } else {
                     strip_images(value);
                 }
@@ -356,7 +483,7 @@ fn bound_history(history: &mut Value) -> bool {
         }
     }
 }
-fn replace(folder: &Path, bytes: &[u8]) -> std::io::Result<()> {
+fn replace(folder: &Path, name: &str, partial: &str, bytes: &[u8]) -> std::io::Result<()> {
     fs::create_dir_all(folder)?;
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -365,17 +492,17 @@ fn replace(folder: &Path, bytes: &[u8]) -> std::io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options.open(folder.join(PARTIAL))?;
+    let mut file = options.open(folder.join(partial))?;
     file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
-    fs::rename(folder.join(PARTIAL), folder.join(FILE))?;
+    fs::rename(folder.join(partial), folder.join(name))?;
     #[cfg(unix)]
     fs::File::open(folder)?.sync_all()?;
     Ok(())
 }
 pub fn clear_files(folder: &Path) -> Result<(), String> {
-    for name in [FILE, PARTIAL] {
+    for name in [FILE, PARTIAL, PICTURES, PICTURES_PARTIAL] {
         match fs::remove_file(folder.join(name)) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -438,6 +565,50 @@ pub(crate) mod tests {
         flush(&cache);
         assert!(cache.read(String::new(), String::new()).is_none());
         flush(&cache);
+    }
+
+    #[test]
+    fn history_keeps_only_references_for_offline_pictures() {
+        let mut history = json!({"images":[
+            {"data":"private","mediaType":"image/png"},
+            {"data":"","mediaType":"image/png","ref":"m/0","picture":{"id":"a","width":6,"height":3}}
+        ]});
+        strip_images(&mut history);
+        assert_eq!(history["images"].as_array().unwrap().len(), 1);
+        assert_eq!(history["images"][0]["picture"]["width"], 6);
+        assert!(!history.to_string().contains("private"));
+    }
+
+    #[test]
+    fn pictures_restart_sealed_and_evict_independently_of_history() {
+        let home = Scratch::new("cached-pictures");
+        let store = cache(&home, 1);
+        let image = json!({"mediaType":"image/png","data":"private-picture"});
+        let read = |cache: &Cache, id: usize, image: Option<Value>| {
+            cache.picture(
+                "host".into(),
+                "session".into(),
+                Picture {
+                    id: id.to_string(),
+                    full: false,
+                    image,
+                },
+            )
+        };
+        for id in 0..=PICTURE_COUNT {
+            read(&store, id, Some(image.clone()));
+        }
+        store.revoke();
+        let data = fs::read(home.path().join(PICTURES)).unwrap();
+        assert!(!data.windows(15).any(|w| w == b"private-picture"));
+        let reopened = cache(&home, 1);
+        assert_eq!(read(&reopened, 0, None), None);
+        assert_eq!(read(&reopened, 1, None), Some(image));
+        assert_eq!(read(&cache(&home, 2), 1, None), None);
+        reopened.revoke();
+        assert_eq!(read(&reopened, 1, None), None);
+        clear_files(home.path()).unwrap();
+        assert!(!home.path().join(PICTURES).exists());
     }
 
     #[test]

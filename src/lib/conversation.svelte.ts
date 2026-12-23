@@ -795,11 +795,14 @@ export class Conversation {
 
   /** A failed message or command is taken back, its words to be sent
       again, or one that waits was withdrawn. */
-  forget(id: string) {
+  forget(id: string, retryDropped = false) {
     this.#changed();
     const message = this.messages[id];
     const command = this.commands[id];
-    if (message !== undefined && !message.placed) delete this.messages[id];
+    if (retryDropped && message?.state === "dropped" && message.placed) {
+      this.entries = this.entries.filter(entry => entry.kind !== "user" || entry.message !== id);
+      delete this.messages[id];
+    } else if (message !== undefined && !message.placed) delete this.messages[id];
     else if (command !== undefined && !command.placed) delete this.commands[id];
     else return;
     this.order = this.order.filter((known) => known !== id);

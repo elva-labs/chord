@@ -84,6 +84,9 @@ The account's phones are in neither this list nor the one in Settings, since a
 phone runs no sessions. They are listed in Settings › Chord account, where one
 is [added](reference/settings.md#adding-a-phone). The
 [Android preview](reference/phone.md) has installation and privacy details.
+[Phone image reads](reference/phone.md#images-in-earlier-messages) use
+session tokens and picture ids. The host gives conversation traffic
+priority over queued picture parts.
 
 Settings › Remote machines says at its head whether the relay is on for the
 account and, when it is not, why. Under it are the account's machines with
@@ -229,7 +232,7 @@ own window started it. Only an integrated session without a run needs
 ### The sessions a machine holds
 
 Another device of the account that follows a machine's sessions asks it for
-`sessions_held`, which answers every session, and hears a `sessions_held`
+`sessions_held`, which answers with the list, and hears a `sessions_held`
 event each time they change, with the sessions that changed and the tokens
 of those that went. Each session comes with its token, project, title,
 harness, conversation, harness account, when it started and last had a
@@ -250,6 +253,14 @@ the computer looks up the current conversation, folder and harness account
 when the phone reads history or images by `heldToken`. Older computers send
 the complete rows. The [phone](reference/phone.md#connection-recovery)
 uses a complete event replay to resume a list it still holds.
+
+A finished child keeps its token and conversation details even when
+its starter is gone. Reading it sends the changed row, so other windows
+can clear their unread marks. Only a token the machine no longer holds
+is reported as gone. The [phone](reference/phone.md#sessions-started-by-sessions)
+uses the starter token to decide which rows to show. An empty starter
+identifies a start by an outside agent without sending its folder.
+An absent starter leaves the row visible as a main session.
 
 A desktop answers from what its window holds. The window tells its core of
 every session row it holds whenever one changes, the same report the

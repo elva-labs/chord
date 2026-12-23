@@ -220,6 +220,18 @@ fn what_a_session_waits_for_stays_out_of_the_synced_record_and_of_any_log() {
 }
 
 #[test]
+fn only_explicit_session_removals_reach_reconnecting_phones() {
+    let mut held = Held::default();
+    held.report(vec![row("a", false)], NOW);
+    held.report(vec![], NOW);
+    assert!(held.removed.is_empty());
+    held.forget(vec!["a".into()], NOW);
+    assert_eq!(held.removed, ["a"]);
+    held.report(vec![row("a", false)], NOW);
+    assert!(held.removed.is_empty());
+}
+
+#[test]
 fn rows_that_changed_are_written_once_they_settle() {
     // A pass just ended, so only the change makes one due.
     let mut held = Held {

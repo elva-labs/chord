@@ -8437,6 +8437,7 @@ mod tests {
                         media_type: "image/png".into(),
                         data: "AAAA".into(),
                         at: None,
+                        picture: None,
                     }],
                 )
                 .unwrap(),
@@ -8455,6 +8456,7 @@ mod tests {
                     media_type: "text/html".into(),
                     data: "AAAA".into(),
                     at: None,
+                    picture: None,
                 }]
             )
             .is_err());

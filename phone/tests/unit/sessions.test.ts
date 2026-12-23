@@ -301,7 +301,7 @@ describe("sub-session trees", () => {
     const roots = sessionForest(rows);
     expect(tokens(roots.map(n => n.session))).toEqual(["a", "x", "y", "z"]);
     expect(roots[0].children[0].children[0].session.token).toBe("c");
-    expect(startedWords([rows[1], { ...rows[2], unread: true }, rows[0]])).toBe("1 running, 1 needs you, 1 done");
+    expect(startedWords([rows[1], { ...rows[2], unread: true }, { ...rows[0], live: false }])).toBe("1 running, 1 needs you, 1 done");
   });
   it("search and machine filters expose children whose starter is filtered out", () => {
     const list = mockupList();
@@ -330,10 +330,51 @@ it("pins an asking child once while retaining its starter's count", async () => 
 });
 
 
-it("search exposes an old child instead of putting the result under Inactive", () => {
+it("search finds a folded child of a listed starter, never a finished orphan", () => {
   const list = mockupList();
   list.sessions = [session("old-child", "Old needle", { starter: "missing", lastTurn: NOW - 30 * DAY, running: false, live: false })];
+  expect(drawn(list, shown({ query: "needle" }), NOW).projects).toEqual([]);
+  list.sessions.push(session("missing", "Starter"));
   const result = drawn(list, shown({ query: "needle" }), NOW);
   expect(result.inactive).toEqual([]);
   expect(result.projects[0].trees[0].session.token).toBe("old-child");
+});
+
+it("keeps live, waiting and unread children of missing starters, and ambiguous main rows", () => {
+  const list = mockupList();
+  const old = { live: false, lastTurn: NOW - 30 * DAY, starter: "missing" };
+  list.sessions = [
+    session("done", "Done", old),
+    session("running", "Running", { ...old, running: true }),
+    session("idle", "Idle", { ...old, live: true }),
+    session("ask", "Asks", { ...old, waits: "question" }),
+    session("unread", "Unread", { ...old, unread: true }),
+    session("main", "Main", { ...old, starter: null }),
+  ];
+  const group = drawn(list, shown({ group: "project" }), NOW).projects[0];
+  expect(group.trees.map(n => n.session.token).sort()).toEqual(["ask", "idle", "running", "unread"]);
+  expect(group.earlier.map(n => n.session.token)).toEqual(["main"]);
+});
+
+it("reserves quiet places for unread rows and starters with work, even beyond fourteen days", () => {
+  const list = mockupList();
+  list.sessions = ["a", "b", "c"].map(id => session(id, id, { live: false }));
+  expect(drawn(list, shown(), NOW).projects[0].earlier).toEqual([]);
+  list.sessions.push(session("d", "Old", { live: false, lastTurn: NOW - 15 * DAY, unread: true }));
+  expect(drawn(list, shown(), NOW).projects[0].trees.map(n => n.session.token)).toEqual(["a"]);
+  list.sessions.push(session("kid", "Busy", { starter: "c", running: true }));
+  const result = drawn(list, shown(), NOW);
+  expect(result.projects[0].trees.map(n => n.session.token)).toEqual(["c"]);
+  expect(result.projects[0].earlier.map(n => n.session.token)).toEqual(["a", "b"]);
+});
+
+it("hides finished outside starts but keeps an unread one and an unknown main session", () => {
+  const list = mockupList();
+  list.sessions = [
+    session("done", "Outside", { starter: "", live: false }),
+    session("unread", "Outside", { starter: "", live: false, unread: true }),
+    session("main", "Unknown", { starter: undefined, live: false }),
+  ];
+  const group = drawn(list, shown({ group: "project" }), NOW).projects[0];
+  expect(group.trees.map(node => node.session.token).sort()).toEqual(["main", "unread"]);
 });

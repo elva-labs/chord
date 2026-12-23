@@ -170,8 +170,10 @@ test.describe("a past session under another account", () => {
     await expect(past.getByTestId("past-account")).toHaveText("login: Work");
     await past.click();
     await expect(page.getByTestId("session-row")).toBeVisible();
-    await page.getByTestId("earlier-fold").click();
-    const earlier = page.getByTestId("resume-row");
+    await expect(page.getByTestId("earlier-fold")).toHaveCount(0);
+    await expect(past).toHaveCount(0);
+    await page.getByTestId("finished-fold").click();
+    const earlier = page.getByTestId("finished-session");
     await expect(earlier).toHaveCount(2);
     await earlier.filter({ hasText: "first" }).click();
     const rows = page.getByTestId("session-row");

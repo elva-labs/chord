@@ -183,11 +183,10 @@ doing or waiting for now; each message in it, and each that waits for the
 turn, is said to be the user's or the session's that sent it. A message one
 session sends another shows in that session's thread under the sender's
 name, never as the user's. `stop`
-stops a session and files it with the earlier sessions to resume, behind
-their row, rather than leaving a row of it under the project, and its
-answer says the session is off the caller's list. A finished session needs
-no stop (see [when the work is over](#when-the-work-is-over)); `stop` is
-for work that is not wanted. A stop
+stops a session and takes it off the caller's list. The [past sessions
+dialog](reference/sessions.md#past-sessions) can still find its transcript.
+A finished session needs no stop. See [when the work is over](#when-the-work-is-over).
+Use `stop` for work that is no longer wanted. A stop
 naming a session the caller started that is not running says why it was
 not, and takes it off the caller's list all the same, since a stop says
 the caller is done with it. `read` naming such a session says
@@ -409,8 +408,7 @@ itself is at work or has come to rest without its hearing, so it is there
 to be woken for them; it is not the session on screen; the
 user has read it; and the user has no words in its terminal or its
 composer. Once that has held for at least five minutes without a break,
-its row closes and the session goes among the earlier sessions to resume,
-as a stopped one does. Claude Code says what it leaves running in the
+its row closes. Claude Code says what it leaves running in the
 background, in a terminal through its stop hook and in Chord through its
 events, so a session of it waiting on a command it started is not put away
 until a turn ends with nothing left running. A session in Chord that ended
@@ -1230,8 +1228,9 @@ also holds that request in its dock, to be answered there for that session,
 or for one in a terminal with the way to it (see
 [sessions](reference/sessions.md#sessions-in-chord)). Everything else they wait on, the
 starter hears, so the place to go is still the starter and not the
-session it started. A session whose starter the window no longer has
-stands in its own project like any other.
+session it started. When the window no longer has its starter, a session
+stands in its own project while it runs, asks or is unread. See
+[past sessions](reference/sessions.md#past-sessions) for finished sessions.
 
 In an in-Chord session's thread, the sessions a turn started stand as
 rows under it: the state dot, the step it was started for, the name, its

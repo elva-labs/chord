@@ -803,6 +803,7 @@ export function isHeld(error: unknown): boolean {
     it by from the history it came in; `from` is that history, which the
     window sets on it. */
 export interface IntegratedImage {
+  picture?: { id: string; width: number; height: number };
   mediaType: string;
   data: string;
   ref?: string;
@@ -3644,9 +3645,8 @@ export interface SessionSyncRow {
   lastTurn: number | null;
   running: boolean;
   cwd: string | null;
-  /** The token of the session that started it, for one another session
-      started. */
-  starter: string | null;
+  /** Empty for an outside starter, absent or null for a main session. */
+  starter?: string | null;
 }
 
 /** A session the window holds, as it tells the core: what the account's
@@ -3659,7 +3659,7 @@ export interface SessionHereRow extends SessionSyncRow {
   run: string | null;
   model: string | null;
   /** The permission mode it runs in, where it is known. */
-  mode: string | null;
+  mode?: string | null;
   unread: boolean;
   /** It runs in a terminal, not integrated. */
   terminal: boolean;
@@ -3670,11 +3670,11 @@ export interface SessionHereRow extends SessionSyncRow {
       this core's answer where nothing is said. */
   waitsFor?: string | null;
   /** The effort it runs at, where it is known. */
-  effort: string | null;
+  effort?: string | null;
   /** The Codex profile it runs under. */
   profile: string | null;
   /** Whether it starts reading only; null leaves it to the core. */
-  readsOnly: boolean | null;
+  readsOnly?: boolean | null;
 }
 
 /** Another device marked the session `token` read as of its turn at
@@ -4093,7 +4093,8 @@ export interface SessionContinuation {
 export interface SessionStoreData {
   /** Conversations identified by the serving core's usage logs. */
   usageStarters?: string[];
-  desktop?: { rows: unknown; waiting: unknown; models?: unknown; starters?: Record<string, string>; detached?: Record<string, string> };
+  usageOwners?: Record<string, string>;
+  desktop?: { rows: unknown; waiting: unknown; models?: unknown; starters?: Record<string, string>; detached?: Record<string, string>; remoteDetached?: Record<string, Record<string, string>> };
   continuations?: Record<string, SessionContinuation>;
   sessionLogins?: Record<string, SessionLogin>;
   version?: number;

@@ -64,6 +64,11 @@ import {
   otherWay,
   openPast,
   everyPast,
+  pastStarter,
+  childSearchText,
+  rowStarter,
+  starterName,
+  mainOrActive,
   pickedForStart,
   loadMissingHistories,
   rowName,
@@ -573,36 +578,36 @@ function chatItems(query: string, now: number): PaletteItem[] {
 /** The most past sessions of projects go to lists for one query. */
 const PAST_LISTED = 50;
 
-/** The past sessions of the open projects a query leaves, the latest
-    written first: the ones under each project's Earlier fold and behind
-    its older ones. They match on their name and project, as open sessions
-    do, and none is listed while nothing is typed, since every project
-    holds many. */
+/** Main sessions match on name or project. Finished children require
+    their name or id, just as in the dialog over past sessions. */
 function pastItems(query: string, now: number): PaletteItem[] {
   if (query.trim() === "") return [];
   return workspace.open
-    .map((project) => project.path)
-    .filter((path) => !isChatsFolder(path))
-    .flatMap((path) =>
-      everyPast(path).map((transcript) => ({
-        at: turnAt(transcript),
-        item: {
-          kind: "past",
-          id: `past:${transcript.id}`,
-          label: historyLabel(transcript),
-          unnamed: !hasName(transcript),
-          group: SESSIONS,
-          transcript,
-          path,
-          project: projectLabel(path),
-          when: since(turnAt(transcript), now),
-        } satisfies PaletteItem,
-      })),
-    )
+    .filter(({ path }) => !isChatsFolder(path))
+    .flatMap(({ path }) => {
+      const project = projectLabel(path);
+      return everyPast(path).flatMap(transcript => {
+        const owner = pastStarter(path, transcript.id);
+        const label = historyLabel(transcript);
+        const text = owner === null ? label + " " + project : childSearchText(transcript);
+        return matches(text, query)
+          ? [{ at: turnAt(transcript), path, project, label, owner, transcript }]
+          : [];
+      });
+    })
     .sort((a, b) => b.at - a.at)
-    .map(({ item }): PaletteItem => item)
-    .filter((item) => item.kind === "past" && matches(`${item.label} ${item.project}`, query))
-    .slice(0, PAST_LISTED);
+    .slice(0, PAST_LISTED)
+    .map(({ at, path, project, label, owner, transcript }) => ({
+      kind: "past",
+      id: `past:${transcript.id}`,
+      label,
+      unnamed: !hasName(transcript),
+      group: SESSIONS,
+      transcript,
+      path,
+      project: owner === null ? project : project + " · Started by " + starterName(owner),
+      when: since(at, now),
+    }));
 }
 
 /** Resumes a past session where it ran: in its worktree when it had one,
@@ -629,23 +634,26 @@ export function readPastForGoTo() {
 export function goToItems(query: string): PaletteItem[] {
   const now = Date.now();
   const rows = sessions.all
-    .filter((session) => !isChat(session))
+    .filter(session => !isChat(session))
     .sort((a, b) => lastChanged(b) - lastChanged(a))
-    .map((session): PaletteItem => ({
-      kind: "session",
-      id: `session:${session.key}`,
-      label: rowName(session) ?? "New session",
-      unnamed: rowName(session) === null,
-      group: SESSIONS,
-      session,
-      project: projectLabel(session.project),
-      when: since(activeShown(session, now), now),
-    }))
-    .filter(
-      (item) =>
-        item.kind === "session" &&
-        matches(`${item.label} ${item.project}`, query),
-    );
+    .flatMap((session): PaletteItem[] => {
+      const owner = mainOrActive(session) ? null : rowStarter(session);
+      const project = projectLabel(session.project);
+      const name = rowName(session);
+      const label = name ?? "New session";
+      if (owner === null ? !matches(label + " " + project, query)
+        : !query.trim() || !matches([name, session.id].join(" "), query)) return [];
+      return [{
+        kind: "session",
+        id: `session:${session.key}`,
+        label,
+        unnamed: name === null,
+        group: SESSIONS,
+        session,
+        project: owner === null ? project : project + " · Started by " + starterName(owner),
+        when: since(activeShown(session, now), now),
+      }];
+    });
   const earlier = pastItems(query, now);
   const talks = chatItems(query, now);
   const projects = projectsByUse()
