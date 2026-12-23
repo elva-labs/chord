@@ -784,6 +784,25 @@ fn a_message_an_old_agent_that_hangs_was_handed_is_unknown_after_hours() {
 }
 
 #[test]
+fn a_message_on_its_way_always_says_since_when_and_is_not_overdue_before() {
+    let place = Place::new("taken-handed");
+    std::fs::remove_file(place.project.join("takes")).unwrap();
+    place.history(&[]);
+    let before = place.core();
+    let old = start(&before);
+    let since = now();
+    sends(&before, &old, M1, Some(since)).unwrap();
+    assert_eq!(place.given(1).len(), 1);
+    let mut row = taken(&before).row(M1).unwrap().unwrap();
+    assert_eq!(row.state, State::Handing);
+    assert!(row.handed.is_some_and(|handed| handed >= since));
+    assert!(!overdue(&row));
+    row.handed = None;
+    assert!(!overdue(&row));
+    stop(&before, &old);
+}
+
+#[test]
 fn watching_an_old_agent_ends_with_the_app() {
     let place = Place::new("taken-watch-ends");
     std::fs::remove_file(place.project.join("takes")).unwrap();

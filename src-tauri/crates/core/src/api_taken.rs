@@ -94,9 +94,12 @@ fn watch(core: &Weak<Core>, token: &str) {
 }
 
 /// Whether the agent of `row` had the message for longer than [`HANGS`].
+/// Every row on its way says when it went. One that did not would not be
+/// taken for one that went long ago.
 fn overdue(row: &Row) -> bool {
-    let since = crate::integrated::now_millis().saturating_sub(row.handed.unwrap_or(0));
-    since > HANGS.as_millis() as u64
+    row.handed.is_some_and(|handed| {
+        crate::integrated::now_millis().saturating_sub(handed) > HANGS.as_millis() as u64
+    })
 }
 
 /// Where a session's harness keeps its histories.
