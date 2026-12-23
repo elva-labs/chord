@@ -271,7 +271,7 @@ test("a late message says when it was written, where the agent read it, and a wa
   const written = NOW - 26 * 60 * 60_000;
   const note = "From Chord, not the user: the user wrote the message below on their phone at 07:48 (2026-12-23T07:48+01:00), 2 hours 14 minutes before it reached you. Read it as said at that time. If what it asks is already done, answered or changed by something later, say so briefly and do not do it again. If you can't tell, ask before you do anything that is hard to undo.";
   history.items.push({ at: last + 1000, event: { ...said("late", `${note}\n\nCap the host side too`), written } as never });
-  await openConversation(page, { snapshot: { ...relaySnapshot(true), messages: [said("m-wait", "Then open a PR", "queued")] }, history });
+  await openConversation(page, { snapshot: { ...relaySnapshot(true), messages: [said("m-wait", "Then open a PR", "queued") as never] }, history });
   const late = page.getByTestId("user-message").filter({ hasText: "Cap the host side too" });
   await expect(late.getByTestId("written-at")).toHaveText(/^Written \S+ \d\d?[:.]\d\d/);
   await expect(late).not.toContainText("From Chord");

@@ -162,8 +162,11 @@ function took(history: IntegratedHistory, message: Unsent, ahead = 0): boolean {
   return message.alike >= 0 && alike > message.alike + ahead;
 }
 
-/** Delivery evidence is read in this order; an absent receipt alone proves nothing. */
-export function deliveryDecision(message: Unsent, { waiting, history, partial, covered, taken }: Read, sameRun = false, ahead = 0): "taken" | "held" | "dropped" | "unknown" | "ask" | "retry" {
+/** Delivery evidence is read in this order; an absent receipt alone proves
+    nothing. Of the `ahead` messages of the same words before this one,
+    `unclear` may never have got there: words that those would account for
+    may then be this one's. */
+export function deliveryDecision(message: Unsent, { waiting, history, partial, covered, taken }: Read, sameRun = false, ahead = 0, unclear = 0): "taken" | "held" | "dropped" | "unknown" | "ask" | "retry" {
   const receipt = waiting.find((receipt) => receipt.message === message.id);
   if (receipt?.state === "taken" || receipt?.state === "withdrawn") return "taken";
   if (receipt?.state === "dropped") return "dropped";
@@ -175,6 +178,7 @@ export function deliveryDecision(message: Unsent, { waiting, history, partial, c
     case "unknown": return "unknown";
   }
   if (history !== null && took(history, message, ahead)) return "taken";
+  if (!sameRun && history !== null && message.doubtful && unclear > 0 && took(history, message, ahead - unclear)) return "ask";
   if (partial && (message.heldBefore || message.state === "held")) return covered?.includes(message.id) ? "dropped" : "ask";
   const ambiguous = message.alike < 0 && history?.items.some(({ event }) => renumbered(event, message));
   if (ambiguous) return "ask";
@@ -299,10 +303,13 @@ export class Outbox {
       await this.#call(scoped, "integrated_withdraw", { message: id });
       if (this.#unsent.includes(message)) this.withdrawn(id);
     } catch (error) {
-      const fate = completed(error) ? "absent"
+      const fate = completed(error) ? "dropped"
         : refused(error) ? await this.#fate(scoped, message).catch(() => "unknown" as const) : "unknown";
       if (!this.#unsent.includes(message) || message.error !== MAY_ARRIVE) return;
-      if (fate === "absent") this.withdrawn(id);
+      if (fate === "dropped") this.withdrawn(id);
+      // The computer let go of nothing, and its history may be behind. Put
+      // back and sent again, it keeps its id, which is taken once.
+      else if (fate === "absent") this.withdrawn(id, true);
       else if (fate === "unknown") this.shown?.uncertain?.(id, MAY_ARRIVE);
       else {
         if (fate === "taken") this.#taken(id);
@@ -316,7 +323,7 @@ export class Outbox {
 
   /** What receipts and history say of a message whose withdrawal the
       computer refused. */
-  async #fate(phone: Phone, message: Unsent): Promise<"taken" | "held" | "absent" | "unknown"> {
+  async #fate(phone: Phone, message: Unsent): Promise<"taken" | "held" | "dropped" | "absent" | "unknown"> {
     const taken = await this.kept(phone, [message.id]);
     const snapshot = await this.#call<IntegratedSnapshot>(phone, "integrated_snapshot").catch((error) => {
       if (words(error) === NOT_RUNNING) return null;
@@ -327,8 +334,8 @@ export class Outbox {
       throw error;
     });
     const sameRun = snapshot?.run != null && snapshot.instance != null && snapshot.run === message.run && snapshot.instance === message.instance;
-    const next = deliveryDecision(message, { waiting: snapshot?.messages ?? [], history, taken }, sameRun, this.#ahead(message));
-    return next === "ask" || next === "unknown" ? "unknown" : next === "retry" || next === "dropped" ? "absent" : next;
+    const next = deliveryDecision(message, { waiting: snapshot?.messages ?? [], history, taken }, sameRun, this.#ahead(message), this.#unclear(message));
+    return next === "ask" || next === "unknown" ? "unknown" : next === "retry" ? "absent" : next;
   }
 
   remove(id: string) {
@@ -440,6 +447,13 @@ export class Outbox {
       item.state !== "failed" && (item.state !== "dropped" || item.doubtful)).length;
   }
 
+  /** How many of those ahead may never have got there. */
+  #unclear(message: Unsent) {
+    const at = this.#unsent.findIndex((item) => item.id === message.id);
+    return this.#unsent.slice(0, Math.max(0, at)).filter((item) => item.text.trim() === message.text.trim() &&
+      item.state !== "failed" && item.doubtful).length;
+  }
+
   /** The agent took the message. The history has it from now on, so it
       counts among the words those after it were written behind. */
   #taken(id: string) {
@@ -490,12 +504,12 @@ export class Outbox {
     return true;
   }
 
-  withdrawn(id: string) {
+  withdrawn(id: string, doubtful = false) {
     if (this.#removed.includes(id)) return;
     const message = this.#unsent.find(item => item.id === id);
     if (message && (this.removing(id) || message.error === MAY_ARRIVE)) {
       message.state = "dropped";
-      message.doubtful = false;
+      message.doubtful = doubtful;
       message.error = NOT_TAKEN;
       this.remove(id);
       return;
@@ -579,7 +593,7 @@ export class Outbox {
       const inHistory = read.history !== null && took(read.history, message, this.#ahead(message));
       // A read started before this delivery cannot declare its receipt missing.
       if (receipt === undefined && !inHistory && read.taken?.[message.id] === undefined && !(message.state === "held" && held.includes(message.id))) continue;
-      switch (deliveryDecision(message, read, false, this.#ahead(message))) {
+      switch (deliveryDecision(message, read, false, this.#ahead(message), this.#unclear(message))) {
         case "taken":
           if (receipt?.state === "withdrawn") this.withdrawn(message.id);
           else this.#taken(message.id);
@@ -828,7 +842,7 @@ export class Outbox {
     }
     if (message.error === MAY_ARRIVE) return true;
     const sameRun = run !== null && instance !== null && run === message.run && instance === message.instance;
-    const decisions = doubts.map((doubt) => ({ doubt, next: deliveryDecision(doubt, { waiting: waits, history, taken }, sameRun && doubt.id === message.id, this.#ahead(doubt)) }));
+    const decisions = doubts.map((doubt) => ({ doubt, next: deliveryDecision(doubt, { waiting: waits, history, taken }, sameRun && doubt.id === message.id, this.#ahead(doubt), this.#unclear(doubt)) }));
     for (const { doubt, next } of decisions) if (next === "taken") this.#taken(doubt.id);
     const got = decisions.filter(({ next }) => next === "taken" || next === "held").map(({ doubt }) => doubt);
     settled();

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { CANT_TELL, Outbox, clearOutboxes, type TakenStates } from "../../src/outbox.svelte";
+import { CANT_TELL, MAY_ARRIVE, Outbox, clearOutboxes, outboxOf, type TakenStates } from "../../src/outbox.svelte";
 import { lock } from "../../src/gate.svelte";
 import { Talk } from "../../src/talk.svelte";
 import { NOT_RUNNING, type SessionsList } from "../../src/phone";
@@ -95,7 +95,6 @@ test.each(["passed", "refused"] as const)("a message the computer says was %s ha
 test("a message the computer can't tell of is sent again only by the user, as another message", async () => {
   const { fake, sent } = await computer({ [ID]: "unknown" });
   const talk = new Talk(fake.phone, "m", "s");
-  const { outboxOf } = await import("../../src/outbox.svelte");
   const b = outboxOf("m", "s");
   boxes.push(b);
   b.restore(fake.phone, kept("held") as never);
@@ -129,4 +128,56 @@ test("words the harness renumbered are found behind the note on a late message",
   await vi.advanceTimersByTimeAsync(3000);
   expect(sent).toEqual([]);
   expect(b.unsent).toEqual([]);
+});
+
+// Issue #1038.
+
+const LATER = "22222222-2222-4222-8222-222222222222";
+const renumbered = (count: number) => ({ cut: false, items: Array.from({ length: count }, (_, at) => ({ at, event: { type: "message", message: `item-${at}`, text: "Go on", images: [], state: "sent", error: null } })) });
+
+/** An earlier message that may still arrive, and a later one of the same
+    words whose answer was lost, on a phone that starts again. */
+function twins() {
+  const later = { ...kept("waiting").unsent[0], id: LATER, text: "Go on" };
+  return { ...kept("waiting"), unsent: [{ ...later, id: ID, state: "dropped", error: MAY_ARRIVE }, later] };
+}
+
+test.each([[0, [LATER], ["dropped", "held"]], [1, [], ["dropped", "dropped"]], [2, [], ["dropped"]]] as const)(
+  "with the words of two messages %i times in a history that numbers its own, the later is sent %j",
+  async (count, expected, states) => {
+    const { fake, sent } = await computer(null);
+    fake.answerCall("integrated_history", () => renumbered(count));
+    const b = box();
+    b.restore(fake.phone, twins() as never);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(sent.map((params) => params.message)).toEqual(expected);
+    expect(b.unsent.map((message) => message.state)).toEqual(states);
+    if (count === 1) expect(b.unsent[1]).toMatchObject({ asked: true });
+  },
+);
+
+test("a message removed while the history lags keeps its id through Undo and Try again", async () => {
+  const { fake, sent } = await computer(null);
+  // The run has it, and its history does not say so yet.
+  fake.answerCall("integrated_snapshot", () => ({ run: "run", instance: "boot", messages: [] }));
+  fake.answerCall("integrated_send", (params) => {
+    sent.push(params as Record<string, unknown>);
+    throw { message: "lost", unsure: true };
+  });
+  fake.answerCall("integrated_withdraw", () => { throw { message: "the agent took that message", refused: true }; });
+  const talk = new Talk(fake.phone, "m", "s");
+  const b = outboxOf("m", "s");
+  boxes.push(b);
+  await talk.open();
+  void talk.send("Go on", [], ID);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(b.unsent[0]).toMatchObject({ state: "waiting", doubtful: true });
+  talk.removeMessage(ID);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(b.unsent).toEqual([]);
+  talk.undoRemoval();
+  talk.retryMessage(ID);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(sent.map((params) => params.message)).toEqual([ID, ID]);
+  talk.close();
 });
