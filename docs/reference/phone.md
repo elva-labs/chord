@@ -41,12 +41,20 @@ development service; installing the preview does not update it.
 
 ## Account settings
 
-Settings shows the account's saved display name and login. Its picture is
-an address supplied by the sign-in issuer, as on the desktop. The phone
-loads web pictures only from `https://avatars.githubusercontent.com`.
-Raster data URLs can also supply a picture. Other addresses show an
-initial instead. The page's content policy permits that avatar host and
-local images, data URLs and blobs, with no other web image hosts.
+Settings shows the account's saved display name and login. The main
+screen's Settings button shows the account's picture, or a person in
+outline when there is none. Its picture is an address supplied by the
+sign-in issuer, as on the desktop. The app fetches web pictures only from
+`https://avatars.githubusercontent.com`, at most 256 KiB, and hands the
+page the picture's bytes. Raster data URLs can also supply a picture.
+Other addresses show an initial in Settings instead. The page's content
+policy permits local images, data URLs and blobs, with no web image hosts.
+
+Settings and the main screen open with what the phone last read, without
+waiting for the account service, and refresh it behind what is shown. A
+failed refresh keeps what is shown and says so at the foot of Settings.
+Which computers the account has is part of what is kept. Whether each is
+online, asleep or away is always what the phone sees now.
 
 Machines counts and lists computers, leaving phones out. The account's
 encrypted labels supply their names; the followed machines supply online,
@@ -80,8 +88,8 @@ a desktop. It cannot deliver that removal after deleting its credentials.
 Private settings, rename and appearance calls carry the account generation.
 A slow account call does not hold the pairing state lock. Its reply is
 checked against the generation again before use; a renamed label is kept
-only in the account that requested it. Settings data is discarded when its
-screen closes.
+only in the account that requested it. What Settings last read is discarded
+when the phone leaves the account.
 
 ## Account appearance on the phone
 
@@ -122,7 +130,9 @@ Drafts, untaken words and read conversation text are sealed in app-private
 storage excluded from backup. An independent random key lives in the
 phone's keychain. Conversation history uses a separate envelope
 bound to the account and purpose, under the same key as outgoing words.
-Images are never saved there. The app deletes that key before clearing
+Images are never saved there, apart from the account's own picture. The
+display name, login, picture, computer and phone names, and notification
+choices that Settings shows are kept there too. The app deletes that key before clearing
 saved words and history when it leaves the account, is removed, or the
 phone has no screen lock.
 
@@ -621,3 +631,36 @@ end resolves a request. Starting the next turn resolves the previous turn's
 notice. The host keeps these changes together with the work left to send.
 When a create may still arrive after the wait ends, the host sends a resolve
 under the same id so that the late create wakes nobody.
+
+## On an iPhone
+
+The iPhone app runs on iOS 18 and later, on iPhone only, and is built from
+source. There is no download. It differs from the Android app as follows.
+
+**Unlocking.** The app asks for Face ID, Touch ID or the iPhone's passcode
+through iOS, and does not receive biometric data or the passcode. An iPhone
+without a passcode keeps the app closed until one is set. Open settings leads
+to the app's own page in Settings, since iOS gives apps no way to open the
+page where a passcode is set.
+
+**Locking.** The app locks whenever it leaves the screen, whether the iPhone
+locks or another app comes to the front, and asks again on the way back. The
+app switcher alone, opened and closed over the app, does not lock it. A prompt
+that is cancelled, fails or cannot be shown leaves it locked, and so does an
+iPhone that does not say whether it is locked or has a passcode. An open app
+locks when the iPhone does not say so on the way back, even from the app
+switcher or Control Center. An app that iOS starts while the iPhone is locked
+opens its secure storage once the iPhone is unlocked.
+
+**What others can see.** The page is covered in the app switcher, and
+the keyboard is put away. On the way back the cover stays until the page has
+been drawn again. iOS lets any app be photographed, so screenshots, screen
+recordings and mirroring show the app while it is open.
+
+**In the background.** iOS suspends the app soon after it leaves the screen,
+so its connections do not last there. It connects again on return.
+
+**Name.** iOS tells apps the model and not the name its owner chose, so the
+phone joins the account as "iPhone". The Name row in Settings renames it.
+
+**Adding the phone.** The pairing code is typed. The app does not scan.
