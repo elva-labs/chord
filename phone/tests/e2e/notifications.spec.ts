@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { installFakePhone, heard, setSessions, tellEvent, type FakePhone } from "./fake";
+import { endStarts, installFakePhone, heard, setSessions, tellEvent, type FakePhone } from "./fake";
 import { mockupList, session, STUDIO } from "../lists";
 import { ASKS_TO_RUN, relaySnapshot, relayHistory } from "../conversations";
 
@@ -197,6 +197,25 @@ test("a stale tap does not select a different live request", async ({ page }) =>
   await page.goto("/");
   await expect(page.getByTestId("notice-message")).toContainText("has expired");
   await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
+});
+
+test("an expired notification leaves the conversation with the list of steps open", async ({ page }) => {
+  const { items } = relayHistory();
+  const steps = ["Read", "Write", "Test"].map((text, i) => ({ text, status: i ? "pending" as const : "active" as const }));
+  const history = { items: [...items, { at: items[items.length - 1].at + 1, event: { type: "plan" as const, call: null, parent: null, text: null, steps } }], cut: false };
+  await installFakePhone(page, {
+    sessions: mockupList(),
+    resolutions: [{ ...target, request: "gone" }],
+    histories: { [`${STUDIO}/relay`]: history },
+    conversations: { relay: { snapshot: relaySnapshot(), history, holdSnapshot: true } },
+  });
+  await page.goto("/");
+  await page.getByTestId("step-line").tap();
+  await expect(page.getByTestId("step-list")).toBeVisible();
+  await endStarts(page);
+  await expect(page.getByTestId("notice-message")).toContainText("has expired");
+  await expect(page.getByTestId("conversation")).toHaveCount(0);
+  await expect(page.getByTestId("session-row").first()).toBeVisible();
 });
 
 test("turning off and opting in again preserves choices", async ({ page }) => {

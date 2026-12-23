@@ -188,7 +188,9 @@ impl Inner {
         let _life = self.life();
         let account = self.account()?;
         let api = wiring.api()?;
+        let moves = self.settle_moves();
         self.stop_runner();
+        drop(moves);
         let settled = match wiring.client.access_token() {
             Ok(_) => settle(
                 &api,
@@ -343,10 +345,14 @@ impl Inner {
         let wiring = self.wiring()?.clone();
         let _life = self.life();
         let api = wiring.api()?;
+        let account = self.account()?;
+        let moves = self.settle_moves();
         self.stop_runner();
+        drop(moves);
         let settled = settle(&api, api.delete_account(), account_gone, no_answer);
         let answer = match settled {
             Settled::Done => {
+                self.release_moves_of(&account);
                 let signed_out = wiring.client.sign_out(UnkeptKey::Delete);
                 let mut slot = self.slot();
                 let watching = slot.watching;

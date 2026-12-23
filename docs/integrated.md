@@ -53,7 +53,9 @@ that created the step, even when the update repeats its current status.
 Tasks survive compaction. On resume Chord reads the conversation and
 its subagent transcripts to recover who created each task and which
 steps belong together. A fork carries its source conversation but starts
-numbering tasks from one again. `TodoWrite` supplies a separate list and
+numbering tasks from one again. The subagents of the turns it carries keep
+their transcripts with the source, which the fork's transcript names, so
+Chord reads them from there. `TodoWrite` supplies a separate list and
 leaves those tasks alone.
 
 The harness is also asked, through its environment, to say when its session
@@ -819,6 +821,7 @@ the same way.
 | Start | Starts or resumes a session in a project, with a model, a mode, an effort, an account and, for a session that follows a workflow, its instructions, or forks a running session's conversation as described under [forking](#forking). Answers with the session's id and the conversation's id where Chord knows it then, or fails because the folder is not trusted or no tool server can reach a session under a workflow. |
 | Trust | Records trust for the folder named on the card or grants one start in the chats folder. |
 | Send | Sends the user's message, with any images, under an id the window chose: a UUID it has not used in the session. It may name questions the harness waits on that the message answers instead. Each one still open is settled with no answer in the same step as the message is written, and the harness reads the message as the user's reply in the same turn. Claude Code takes a message so. Codex takes it while its running turn waits on those questions and nothing else: the waiting messages are steered into the turn, and once Codex says it took the message, each question is declined with no answers, so the turn goes on and reads the message at its next step. A steer Codex refuses leaves the questions open and the message waiting for the turn to end. Otherwise the questions stay open, as they do when the message is held to go later, behind a command of the user's or its record. A question already answered or withdrawn is left as it is, and the message goes as any other. |
+| Taken | Says what became of messages other devices sent to a session, by the session's token and the messages' ids: `held`, `handing`, `given`, `passed`, `refused` or `unknown`, as described under [messages from another device](#messages-from-another-device). It leaves out an id it does not know. A message that waits for a run is handed over where the session has one. |
 | Interrupt | Stops the running turn. Messages already queued stay queued, and so does the record of a command the agent offered, which starts its turn after. |
 | Send now | Sends every message that waits for a turn now, in the order sent, as described under [sending now](#sending-now), and answers whether the turn was stopped for them, takes them in, or found none waiting. Fails saying why while a request waits for an answer, while the conversation is being compacted, when no turn runs, or when nothing waits. |
 | Run | Runs a command the user typed with a leading `!`, under an id the window chose: a UUID it has not used in the session. It waits for what was sent before it, as described under [commands the user runs](#commands-the-user-runs). Fails with nothing to run, or while the session goes back. |
@@ -829,7 +832,7 @@ the same way.
 | Answer | Answers a permission request with one of the choices it offered. |
 | Reply | Answers a question the harness asked: for each question, the options picked or, where the question takes them, the user's own words. It can also decline to answer. |
 | Configure | Switches the model, the mode or the effort, each that is given, all within 45 seconds, which is less than a call to another machine waits. A change that would be asked for once that time is up is not asked for at all. Answers with what the session now runs on. Codex takes the change with the next message. |
-| Snapshot | Says what a window that comes to the session late needs and no transcript holds: the session's state and whether a turn runs, its settings, what the harness said it offers when it was ready with its commands as they now are, every permission request and question still waiting for an answer, the messages no turn has taken yet, the user's commands that wait or run, the running one with its output so far, the account's limits as they were last told, every task still running, a subagent, a command in the background or another, as its start went out, and for a conversation it resumed when this run of it began. It answers once every event that went out before it has, so it reflects those events and none after. |
+| Snapshot | Says what a window that comes to the session late needs and no transcript holds: the session's state and whether a turn runs, its settings, what the harness said it offers when it was ready with its commands as they now are, every permission request and question still waiting for an answer, the messages no turn has taken yet, the user's commands that wait or run, the running one with its output so far, the list of steps the main agent made since the user last wrote, for a phone to show where its history lacks it, the account's limits as they were last told, every task still running, a subagent, a command in the background or another, as its start went out, and for a conversation it resumed when this run of it began. It answers once every event that went out before it has, so it reflects those events and none after. |
 | History | Reads what a conversation said and did before, from where its harness keeps it, as described under history. It is addressed by the project's path and the conversation's id rather than by a session, so it needs no session running. It answers with none for a harness whose history is not read, and fails with why where the harness could not read it. A client that knows the conversation only by its row may name the account instead of giving the folder, and the history and its images are then read from that account's folder for the harness; a folder given wins, and an account no settings name fails. A machine that reads them so says `historyByAccount` in the `can` of its answer to a `hello`; one that does not say it passes over the account and looks in the folder for the harness's own, so a client does not ask it for the history of a session under another account. |
 | Points | Says where a session's conversation can go back to: each message of the user's in it as the harness keeps it now, oldest first, whether the conversation can go back to before it, with why where it cannot, and whether the files can; or why none can. |
 | Preview | Says what putting the files back as they were before a message would change, as the harness's own dry run says: the files, and the lines that would come back and go. Changes nothing. Fails, in the harness's words, where it cannot put them back to there. |
@@ -974,6 +977,72 @@ project and branch when known. The card offers the agent's one-time
 answers. A team gate that holds a push or pull request takes precedence
 over every mode. Chord refuses it and shows the reason without offering
 approval.
+
+### Messages from another device
+
+A message that another device sends to a session here, a phone among them,
+is taken at most once, however often it comes and also where Chord ends
+partway. The core writes the message's id down before anything reaches the
+agent, in the database it keeps the runs in, which only the user can read.
+A message sent in the window of the machine itself does not go this way.
+
+| State | What it means |
+| --- | --- |
+| `held` | The core has the message and the agent does not. |
+| `handing` | The words are going to the harness. This is written just before they do. |
+| `given` | The agent took the message. |
+| `passed` | It was taken back, or its run ended without taking it. |
+| `refused` | The harness would not take it. |
+| `unknown` | Chord ended as the message was handed over, or the agent never confirmed it, and nothing tells whether the agent read it. |
+
+The words are kept with the id only while the message is `held` or
+`handing`, and only for a message that says when it was written. A sender
+that does not say sends such a message again itself, under the same id. The
+answer about what became of messages leaves out one that is `held` without
+its words, and one that is `passed`, `refused` or `unknown` is taken again
+from such a sender, though not by a run that was handed it before: that
+run answers that it was sent already. One that is `given` is never taken
+again. An id is kept for 60 days, and a message written longer ago than that
+is refused.
+
+A message the agent does not confirm in time becomes `unknown`, and no
+later run is handed it. Where the agent says after all that it took the
+message, it becomes `given`.
+
+The next run of the session is handed what an ended core left, in the order
+written. A `held` message goes unless the history has its id. One in
+`handing` is held against the harness's history of the conversation it was
+handed over in, and of the one the session is in now where that is another.
+Where a history has it, it was given. Where each whole history lacks both
+its id and its words since then, it is handed over again. Otherwise it
+becomes `unknown`: it is never handed over again, and the conversation
+shows it as not taken, saying why. So does a slash command that no history
+has, since a harness may write a command down as something else. A message
+left `held` can be taken back while no run is up. One stays `held` where
+the run ends while it is being handed over.
+
+While the harness's process from before still runs, a message in `handing`
+is left alone. The core looks in the background for the end of that
+process, at most five seconds apart, and then settles the message as above.
+It stops looking when Chord ends.
+
+A session that is going back to an earlier point takes no message. It is
+handed what was left once it has gone back, or could not.
+
+A message is late when the agent gets it five minutes or more after it was
+written, or after a newer message of the user's in the same session. The
+core decides this as it hands the message over, by the time the device sent
+with it; a time in the future counts as now. The agent is then given a note
+ahead of the words. It says when the message was written and how long before,
+how many turns have ended since, how many newer messages the agent was given
+already, and which newer ones are still to come. It asks the agent to read
+the message as said at that time. The conversation leaves the note out and
+shows the time beside **You**. A message that is a command to the harness
+gets no note, since the harness would no longer read it as a command. Nor
+does one sent in time to an agent that takes messages while it works, as
+Claude Code does, and read only once a long turn ends: the message is with
+the harness by then, and nothing can be put ahead of it. The conversation
+leaves out only a note that is word for word one Chord writes.
 
 ### Across a restart
 

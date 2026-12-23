@@ -13,7 +13,7 @@
    * The conversation stays followed while the app is locked over it, and
    * catches up once the screen is back.
    */
-  import { setContext } from "svelte";
+  import { setContext, untrack } from "svelte";
   import { innerWidth } from "svelte/reactivity/window";
   import { HISTORY_IMAGE_POLICY, type HistoryImagePolicy } from "$lib/historyImages";
   import { SETTLE } from "$lib/components/AskChoices.svelte";
@@ -23,10 +23,12 @@
   import Thread from "$lib/components/conversation/Thread.svelte";
   import type { Message } from "$lib/conversation.svelte";
   import type { RequestAnswers } from "$lib/requestAsk";
+  import { Steps, currentSteps, shownSteps } from "$lib/steps.svelte";
   import SessionMenu from "../components/SessionMenu.svelte";
   import Picture from "../components/Picture.svelte";
   import Composer from "../components/Composer.svelte";
-  import { MAY_ARRIVE, NO_IMAGE, outboxOf, outgoing, type Unsent } from "../outbox.svelte";
+  import StepsBox from "../components/StepsBox.svelte";
+  import { CANT_TELL, MAY_ARRIVE, NO_IMAGE, outboxOf, outgoing, type Unsent } from "../outbox.svelte";
   import { MADE_ROOM } from "../attachments.svelte";
   import { phone } from "../phone";
   import { back } from "../route.svelte";
@@ -133,12 +135,13 @@
   const outbox = $derived(outboxOf(machine, token));
 
   const failures = $derived.by(() => {
-    const actions = new Map<string, { reason: string; retry: () => void; remove: () => void }>();
+    const actions = new Map<string, { reason: string; again?: string; retry: () => void; remove: () => void }>();
     for (const pending of outbox.unsent) {
       if (pending.state !== "failed" && pending.state !== "dropped") continue;
       const { id } = pending;
       actions.set(id, {
         reason: failureReason(pending),
+        ...(pending.error === CANT_TELL ? { again: "Send again" } : {}),
         retry: () => talk?.retryMessage(id),
         remove: () => talk?.removeMessage(id),
       });
@@ -148,6 +151,7 @@
 
   function failureReason(pending: Unsent) {
     return pending.error === MAY_ARRIVE ? MAY_ARRIVE
+      : pending.error === CANT_TELL ? `${place} can’t tell whether ${agent} read it.`
       : pending.missingImages ? pending.released ? MADE_ROOM : NO_IMAGE
       : pending.error === "Not confirmed by the agent. It may still arrive." ? pending.error
       : pending.asked || (pending.state === "dropped" && pending.doubtful) ? "The computer didn’t confirm delivery. This message may still arrive."
@@ -185,6 +189,23 @@
   const target = $derived(notice?.request && !focused ? notice.request : null);
   const asked = $derived(target ? conversation?.open.find(ask => ask.request === target) ?? null : conversation?.open.find((ask) => ask.request === chosen) ?? conversation?.open.find((ask) => !onlyOnTheMachine(conversation!, ask)) ?? conversation?.open[0] ?? null);
   $effect(() => { chosen = asked?.request ?? null; });
+
+  let card = $state<HTMLElement | null>(null);
+  let stepsBox = $state<StepsBox | null>(null);
+  // The composer is no place to put the focus here: it raises the keyboard.
+  const toCard = () => card?.focus({ preventScroll: true });
+  const steps = new Steps(
+    () => conversation === null || (expired && listed === undefined) ? null : currentSteps(conversation),
+    () => asked !== null,
+    () => false,
+    toCard,
+  );
+  setContext(shownSteps, steps);
+
+  function leave() {
+    stepsBox?.release();
+    back();
+  }
   const onlyThere = $derived(conversation !== null && asked !== null && onlyOnTheMachine(conversation, asked));
   $effect(() => followPresence(phone(), machine, token, () => {
     if (!reachable || failed || !talk?.followed || !conversation || terminal || where?.notifications === false) return null;
@@ -227,10 +248,10 @@
   $effect(() => {
     if (opening && notice && followed && !listed?.held) {
       message(`This session is no longer on ${notice.name ?? place}.`);
-      back();
+      untrack(leave);
     } else if (target && reachable && talk?.requestsLoaded && asked === null) {
       message("This notification has expired. Open a session from the list.");
-      back();
+      untrack(leave);
     }
   });
   function focusRequest(node: HTMLElement) {
@@ -249,7 +270,7 @@
 
 <main class="conversation" data-testid="conversation" data-token={token}>
   <header class="top">
-    <button class="ib" aria-label="Back" data-testid="back" onclick={back}><Icon name="up" size={20} /></button>
+    <button class="ib" aria-label="Back" data-testid="back" onclick={leave}><Icon name="up" size={20} /></button>
     <span class="tt">
       <b dir="auto" data-testid="conversation-title">{session?.title ?? notice?.title ?? harness?.product ?? "Session"}</b>
       <small>{[session?.projectName ?? notice?.project, where ? place : notice?.name ?? place, harness?.product].filter(Boolean).join(" · ")}</small>
@@ -275,7 +296,7 @@
   {:else if talk === null}
     <div class="card plain"><p class="line" data-testid="conversation-away">Opens when {place} is back.</p></div>
   {:else if conversation !== null}
-    <div class="card" class:unread={conversation.entries.length === 0 && conversation.below.length === 0 && (talk.phase === "failed" || away)} data-card data-testid="conversation-card" data-phase={talk.phase}>
+    <div class="card" class:unread={conversation.entries.length === 0 && conversation.below.length === 0 && (talk.phase === "failed" || away)} data-card bind:this={card} tabindex="-1" data-testid="conversation-card" data-phase={talk.phase}>
       {#if expired && listed === undefined}<p class="note" data-testid="conversation-gone">This session is no longer on {place}.</p>{/if}
       {#if talk.phase === "failed"}
         <div class="status">
@@ -311,6 +332,7 @@
           <button onclick={() => talk?.undoRemoval()} data-testid="undo-remove">Undo</button>
         </div>
       {/if}
+      <StepsBox bind:this={stepsBox} {steps} onGone={toCard} />
       {#if asked !== null && onlyThere}
         <div class="dock">
           <div class="ask" data-testid="answer-there">
@@ -351,7 +373,7 @@
   {/if}
 </main>
 
-{#if menu && session}<SessionMenu session={{ ...session, run: talk?.run, instance: talk?.instance, running: conversation?.turn != null }} top onClose={() => (menu = false)} onUnread={back} />{/if}
+{#if menu && session}<SessionMenu session={{ ...session, run: talk?.run, instance: talk?.instance, running: conversation?.turn != null }} top onClose={() => (menu = false)} onUnread={leave} />{/if}
 
 <style>
   .undo {
@@ -409,6 +431,7 @@
 
   .ib,
   .again,
+  .card :global(button.planned),
   .card :global(.state .link) {
     position: relative;
   }
@@ -417,6 +440,7 @@
      drawn. */
   .ib::after,
   .again::after,
+  .card :global(button.planned)::after,
   .card :global(.state .link)::after {
     content: "";
     position: absolute;
@@ -494,6 +518,10 @@
     box-shadow: var(--card-cast), inset 0 2px 0 var(--accent);
   }
 
+  .card:focus {
+    outline: none;
+  }
+
   .card.plain {
     box-shadow: var(--card-cast);
     justify-content: center;
@@ -549,6 +577,9 @@
     overflow: hidden;
   }
 
+  /* The agent's steps keep their line over what it asks. */
+  :global([data-testid="steps-box"]) + .dock { max-height: calc(85% - 56px); }
+
   .dock :global(.ask-card) { flex: 1; min-height: 0; overflow: hidden; }
   .dock :global(.what), .dock :global(.actions), .dock :global(.means) { flex-shrink: 0; }
   .dock :global(.option) { padding: 9px 10px; border-radius: 9px; }
@@ -587,5 +618,22 @@
     margin-top: 6px;
     border-radius: 50%;
     box-shadow: inset 0 0 0 1.75px var(--accent);
+  }
+
+  @media (max-height: 500px) {
+    .top {
+      min-height: 44px;
+    }
+
+    /* The composer comes first where both have no room. */
+    .card :global(.frame) {
+      overflow: clip;
+    }
+
+    .note {
+      margin-bottom: 4px;
+      font-size: 12px;
+      line-height: 16px;
+    }
   }
 </style>

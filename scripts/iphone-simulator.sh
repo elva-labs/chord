@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build the phone's debug app and check its lock on a fresh iPhone, with a
-# simulated face answering the prompt.
+# Build the phone's debug app and check its lock and its pairing on
+# a fresh iPhone, with a simulated face answering the prompt.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -93,9 +93,19 @@ return_to_app() {
   test "$(xcrun simctl launch "$device" "$bundle")" = "$launch"
 }
 
-prompt="Face ID"
+# The prompt's title is a line of its own. Chord's lock page names Face ID too,
+# in a sentence, and shows before the prompt does.
+prompt="=Face ID"
 open="Your sessions, on your phone"
 locked="Chord is locked"
+
+for page in scripts/iphone-screens/locked-*.png; do
+  "$screen/read" --picture "$page" "$locked"
+  if "$screen/read" --picture "$page" "$prompt"; then
+    echo "The lock page in $page reads as the system's prompt"
+    exit 1
+  fi
+done
 
 face -s com.apple.BiometricKit.enrollmentChanged 1
 face -p com.apple.BiometricKit.enrollmentChanged
@@ -123,3 +133,10 @@ answer match "$open"
 if [ -n "${1:-}" ]; then
   cp "$screen/page.png" "$1"
 fi
+
+echo "A pairing code reaches the app, which refuses it as it talks to no account."
+# Nothing can type on a simulator, so the app's debug build enters the code.
+xcrun simctl terminate "$device" "$bundle"
+SIMCTL_CHILD_CHORD_PROBE_CODE=HX4F9KQ2 xcrun simctl launch "$device" "$bundle"
+check_screen "$prompt" "$open"
+answer match "Refused: This build of Chord talks to no account"

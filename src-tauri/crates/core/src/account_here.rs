@@ -479,6 +479,8 @@ pub struct Overview {
     pub elsewhere: Vec<elsewhere::ElsewhereView>,
     /// This machine's sessions that went on on another machine.
     pub moved_away: Vec<afterwards::MovedAwayView>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub moving: Vec<String>,
     /// The account's Sessions storage usage, once read.
     pub storage: Option<snapshots::StorageView>,
     pub switches: Switches,
@@ -537,6 +539,7 @@ impl Overview {
             projects: Vec::new(),
             elsewhere: Vec::new(),
             moved_away: Vec::new(),
+            moving: Vec::new(),
             storage: None,
             switches: Switches::default(),
             signed_out_everywhere: None,
@@ -696,6 +699,11 @@ struct Inner {
     /// Told of each conversation seen to go on on another machine, so that
     /// what its sessions here wait on the user for is withdrawn.
     went_elsewhere: OnceLock<WentElsewhere>,
+    moves: holding::Moves,
+    last_recovery: Mutex<Option<u64>>,
+    /// The homes of sessions under an earlier device id of this machine are
+    /// being written as this one's.
+    taking_up: std::sync::atomic::AtomicBool,
 }
 
 /// What is told of a conversation that went on on another machine.
@@ -895,6 +903,9 @@ impl AccountHere {
                 life: Mutex::new(()),
                 seq: Mutex::new(0),
                 went_elsewhere: OnceLock::new(),
+                moves: Default::default(),
+                last_recovery: Default::default(),
+                taking_up: Default::default(),
             }),
         }
     }
@@ -1077,6 +1088,17 @@ impl AccountHere {
 
     /// Turns a part of what syncs on or off.
     pub fn switch(&self, part: SyncPart, on: bool) -> Result<Overview, String> {
+        // With Sessions off the account can no longer be asked who has a
+        // session that is moving.
+        let _moves = if matches!(part, SyncPart::Sessions) && !on {
+            let (guard, settled) = self.inner.settle_moves()?;
+            settled.map_err(|why| {
+                format!("A session is moving to another machine, and the move could not be taken back: {why}")
+            })?;
+            Some(guard)
+        } else {
+            None
+        };
         self.inner
             .with_engine(|engine, now| engine.switch(part.into(), on, now).map(|_| ()))
     }
@@ -1696,11 +1718,15 @@ impl Inner {
         if record.as_ref().is_some_and(Account::key_only_here) {
             return Ok(SignOut::KeyNotKept);
         }
+        // A move that cannot be taken back now is once this machine is
+        // signed in to the account again.
+        let moves = self.settle_moves();
         let runner = {
             let mut slot = self.slot();
             slot.set_engine(None);
             slot.runner.take()
         };
+        drop(moves);
         if let Some(runner) = runner {
             let _ = stop_apart(runner).join();
         }
@@ -1942,6 +1968,7 @@ impl Inner {
                     inner.announce_version_if_due();
                     inner.write_sessions_if_due();
                     inner.act_on_moves_if_due();
+                    inner.recover_moves();
                     inner.run_snapshots_if_due();
                     inner.refresh_storage_if_moved();
                     let slot = inner.slot();
@@ -2091,6 +2118,12 @@ impl Inner {
         self.poke();
     }
 
+    /// The sessions here held for a move, signed in or not.
+    fn held_for_move(&self) -> Vec<String> {
+        let rows = self.slot().held.rows.clone();
+        holding::tokens(&self.home, &rows)
+    }
+
     /// The overview as it is now, numbered to emit or to answer a call.
     /// It is built under the number's lock, so one built later always
     /// carries a higher number.
@@ -2140,6 +2173,7 @@ impl Inner {
                 unreadable,
                 machine_name,
                 machines_read,
+                moving: self.held_for_move(),
                 ..Overview::signed_out(signing_in)
             };
         };
@@ -2229,6 +2263,7 @@ impl Inner {
             projects: Vec::new(),
             elsewhere: Vec::new(),
             moved_away: Vec::new(),
+            moving: self.held_for_move(),
             storage,
             switches,
             signed_out_everywhere,
@@ -2439,6 +2474,7 @@ mod conversations;
 mod elsewhere;
 #[path = "account_here/export.rs"]
 mod export;
+pub mod holding;
 #[path = "account_here/leaving.rs"]
 mod leaving;
 #[path = "account_here/phones.rs"]

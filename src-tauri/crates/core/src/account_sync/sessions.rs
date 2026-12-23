@@ -493,9 +493,17 @@ impl Engine {
         let home = Value::String(device.to_string());
         // A session another machine became the home of goes on there: this
         // machine writes nothing of it, its notes included, until it is
-        // continued here again.
+        // continued here again. Nor does it write anew the deleted record of
+        // one held for a move, whose claim may have come before.
         let away = |state: &State, token: &str| {
             let id = ids.id(&kinds::SESSION, token);
+            if state
+                .mirror(kinds::SESSION.kind, &id)
+                .is_some_and(|mirror| mirror.gone)
+                && crate::held_moves::check(&self.home, token).is_err()
+            {
+                return true;
+            }
             state
                 .mirror(kinds::SESSION.kind, &id)
                 .filter(|mirror| !mirror.gone && !mirror.deleting)
@@ -824,6 +832,7 @@ impl Engine {
                     .as_ref()
                     .is_some_and(|s| !s.is_empty() || !one.running)
                     || one.home == device
+                    || state.earlier_devices.contains(&one.home)
                     || !project_syncs(&state, &ids, &one.project)
                 {
                     return None;
@@ -854,6 +863,54 @@ impl Engine {
         Ok(any)
     }
 
+    /// Whether the session of the record `item` is moving from here, or here
+    /// with its claim not answered yet. Its record stays until the move is
+    /// settled, since the machines read from it where the session is.
+    fn holds(&self, item: &Fields) -> bool {
+        text(item, "token").is_some_and(|token| {
+            crate::held_moves::check(&self.home, &token).is_err()
+                || crate::held_moves::claim_waits(&self.home, &token)
+        })
+    }
+
+    /// Takes back the deletion of the session record `id` that waits in
+    /// `state` when the record names another machine as the home: only the
+    /// home deletes a session. Its note and its conversation's stream go on
+    /// with it. Answers whether it did.
+    pub(super) fn leave_to_its_home(
+        &self,
+        state: &mut State,
+        ids: &Ids,
+        device: Id,
+        id: &str,
+    ) -> bool {
+        let Some(item) = state
+            .mirror(kinds::SESSION.kind, id)
+            .filter(|mirror| mirror.deleting && !mirror.gone)
+            .and_then(|mirror| items::winning(&kinds::SESSION, id, &mirror.body, ids))
+        else {
+            return false;
+        };
+        let here = ids_here(state, device);
+        if text(&item, "home").is_none_or(|home| here.contains(&home)) {
+            return false;
+        }
+        state.mirror_mut(kinds::SESSION.kind, id).deleting = false;
+        if let Some(note) = text(&item, "token").map(|token| ids.id(&kinds::NOTE, &token)) {
+            if state.mirror(kinds::NOTE.kind, &note).is_some() {
+                state.mirror_mut(kinds::NOTE.kind, &note).deleting = false;
+            }
+        }
+        if let Some(stream) = item
+            .get("stream")
+            .and_then(|stream| stream["id"].as_str())
+            .and_then(|stream| stream.parse::<Id>().ok())
+        {
+            state.keep_stream(&stream);
+        }
+        true
+    }
+
     /// Marks this machine's records of projects switched off for deletion
     /// in `state`; see [`Engine::forget_switched_off`].
     pub(super) fn forget_unsynced(
@@ -862,40 +919,49 @@ impl Engine {
         ids: &Ids,
         now: u64,
     ) -> Result<bool, Error> {
-        let device = self.this_device()?.to_string();
+        let here = ids_here(state, self.this_device()?);
         let off = |item: &Fields| {
             text(item, "project").is_some_and(|project| projects::off(state, ids, &project))
         };
         let mut marked: Vec<(&Kind, String)> = Vec::new();
-        for (key, item) in ours(state, ids, &kinds::SESSION, "home", &device, off) {
+        let mut work_held = Vec::new();
+        for (key, item) in ours(state, ids, &kinds::SESSION, "home", &here, off) {
+            if self.holds(&item) {
+                work_held.extend(text(&item, "work"));
+                continue;
+            }
             marked.push((&kinds::SESSION, key));
             if let Some(token) = text(&item, "token") {
                 marked.push((&kinds::NOTE, ids.id(&kinds::NOTE, &token)));
             }
         }
-        for (key, _) in ours(state, ids, &kinds::WORK, "device", &device, off) {
-            marked.push((&kinds::WORK, key));
+        for (key, _) in ours(state, ids, &kinds::WORK, "device", &here, off) {
+            if !work_held.contains(&key) {
+                marked.push((&kinds::WORK, key));
+            }
         }
         Ok(mark_deleting(state, marked, now))
     }
 
     /// Deletes this machine's `session` and `note` records of the sessions
     /// `tokens`, archived or pruned off the list, and the `work` records
-    /// only they named. Answers whether any was marked; the runner writes them.
+    /// only they named, leaving those of a session that is moving. Answers
+    /// whether any was marked; the runner writes them.
     pub fn forget_sessions_here(&self, tokens: &[String], now: u64) -> Result<bool, Error> {
-        let device = self.this_device()?.to_string();
+        let device = self.this_device()?;
         let ids = self.ids()?;
         let mut locked = self.folder.lock()?;
         let state = &mut locked.state;
+        let here = ids_here(state, device);
         let wanted: Vec<String> = tokens
             .iter()
             .filter(|token| is_valid_record_id(token))
             .map(|token| ids.id(&kinds::SESSION, token))
             .collect();
-        let sessions = ours(state, &ids, &kinds::SESSION, "home", &device, |_| true);
+        let sessions = ours(state, &ids, &kinds::SESSION, "home", &here, |_| true);
         let (gone, kept): (Vec<_>, Vec<_>) = sessions
             .into_iter()
-            .partition(|(key, _)| wanted.contains(key));
+            .partition(|(key, item)| wanted.contains(key) && !self.holds(item));
         let still_named: Vec<String> = kept
             .iter()
             .filter_map(|(_, item)| text(item, "work"))
@@ -1056,14 +1122,23 @@ impl Elsewhere {
     }
 }
 
+/// The device ids that name this machine in a record: `device`, the one it
+/// syncs under, and those it had before it signed out.
+fn ids_here(state: &State, device: Id) -> Vec<String> {
+    std::iter::once(&device)
+        .chain(&state.earlier_devices)
+        .map(Id::to_string)
+        .collect()
+}
+
 /// This machine's records of `kind` not deleted, with their winning fields,
-/// whose `field` names this machine and that `keep` takes.
+/// whose `field` names one of `here` and that `keep` takes.
 fn ours(
     state: &State,
     ids: &Ids,
     kind: &Kind,
     field: &str,
-    device: &str,
+    here: &[String],
     keep: impl Fn(&Fields) -> bool,
 ) -> Vec<(String, Fields)> {
     state
@@ -1074,7 +1149,7 @@ fn ours(
         .filter(|(_, mirror)| !mirror.gone && !mirror.deleting)
         .filter_map(|(key, mirror)| {
             let item = items::winning(kind, key, &mirror.body, ids)?;
-            let mine = text(&item, field).as_deref() == Some(device) && keep(&item);
+            let mine = text(&item, field).is_some_and(|id| here.contains(&id)) && keep(&item);
             mine.then(|| (key.clone(), item))
         })
         .collect()

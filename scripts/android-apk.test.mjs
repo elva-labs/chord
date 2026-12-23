@@ -23,10 +23,11 @@ A: android:usesCleartextTraffic(0x010104ec)=false
 function withCheck(run) {
   const folder = mkdtempSync(join(tmpdir(), "chord-apk-check-"));
   try {
-    run((extra, xml = "", fcm = false) => {
+    run((extra, xml = "", fcm = false, library = "chord-phone: ") => {
       writeFileSync(join(folder, "aapt2"), `#!/usr/bin/env node\nprocess.stdout.write(process.argv.includes("badging") ? ${JSON.stringify(badging)} + ${JSON.stringify(extra)} : ${JSON.stringify(manifest + xml)});\n`, { mode: 0o700 });
+      writeFileSync(join(folder, "unzip"), `#!/usr/bin/env node\nprocess.stdout.write(process.argv.at(-1) === "lib/arm64-v8a/libchord_phone_lib.so" ? ${JSON.stringify(library)} : "");\n`, { mode: 0o700 });
       return spawnSync(process.execPath, ["scripts/check-android-apk.mjs", "test.apk"], {
-        env: { ...process.env, ANDROID_BUILD_TOOLS: folder, EXPECT_FCM: String(fcm) }, encoding: "utf8",
+        env: { ...process.env, PATH: `${folder}:${process.env.PATH}`, ANDROID_BUILD_TOOLS: folder, EXPECT_FCM: String(fcm) }, encoding: "utf8",
       });
     });
   } finally {
@@ -49,6 +50,15 @@ test("APK verification allows notifications and their scheduling, and names ever
     const result = check("uses-permission: name='android.permission.RECORD_AUDIO'\nuses-permission: name='android.permission.READ_CONTACTS'\n");
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /Unexpected permissions: android\.permission\.RECORD_AUDIO, android\.permission\.READ_CONTACTS/);
+  });
+});
+
+test("APK verification rejects the probe of a debug build and a library it cannot read", () => {
+  withCheck((check) => {
+    const probed = check("", "", false, "\0CHORD_PROBE_CODE\0");
+    assert.notEqual(probed.status, 0);
+    assert.match(probed.stderr, /holds a debug build's probe/);
+    assert.notEqual(check("", "", false, "").status, 0);
   });
 });
 

@@ -2397,3 +2397,36 @@ fn a_rename_whose_listing_after_fails_is_saved_and_known_here() {
         "listed again later"
     );
 }
+
+#[test]
+fn a_session_held_for_a_move_shows_signed_out_and_is_released_with_the_account() {
+    let world = World::new(true);
+    world.running();
+    let mark = |token: &str| crate::held_moves::Mark {
+        token: token.into(),
+        claim: "claim".into(),
+        target: id(9).to_string(),
+        conversation: "held".into(),
+        account: id(1).to_string(),
+        source: id(2).to_string(),
+        queue: vec![json!({"message": "next"})],
+        left: None,
+        deleted: false,
+        extra: Default::default(),
+    };
+    // The account has no record of the first, and does not answer for the
+    // second.
+    crate::held_moves::save(&world.home, &mark("released")).unwrap();
+    world.here.sign_out().unwrap();
+    assert!(world.here.overview().moving.is_empty());
+    assert_eq!(
+        crate::held_moves::queued(&world.home, "released").unwrap()[0]["message"],
+        "next"
+    );
+    crate::held_moves::save(&world.home, &mark("held")).unwrap();
+    assert_eq!(world.here.overview().moving, ["held"]);
+    world.here.inner().release_moves_of(&id(7));
+    assert_eq!(world.here.overview().moving, ["held"]);
+    world.here.inner().release_moves_of(&id(1));
+    assert!(world.here.overview().moving.is_empty());
+}

@@ -98,7 +98,7 @@ or the system preference, palette colours, and colour-dot backgrounds with
 grain and the cards' share. The desktop's painter supplies the contrast
 guard. A newer record schema is ignored. Unknown appearance values fall
 back to the phone's default. Custom CSS is removed before the appearance
-reaches the page. Text size follows Android's font size setting.
+reaches the page. Text size follows the phone's own setting.
 
 The account reader refreshes its feed every minute. The page reads the
 sealed cache once on unlock and when the follower reports changed records.
@@ -143,9 +143,9 @@ service can read those encrypted contents. They still receive the network
 addresses and routing information needed to deliver them. The agent and its
 provider receive messages on the machine under that agent's own terms.
 
-Camera access is requested only to read a pairing code. Scanning uses Google's
-ML Kit barcode scanner through Google Play services. Camera images and scan
-results are processed on the phone, as [Google's ML Kit privacy
+Camera access is requested only to read a pairing code. Scanning on Android
+uses Google's ML Kit barcode scanner through Google Play services. Camera
+images and scan results are processed on the phone, as [Google's ML Kit privacy
 terms](https://developers.google.com/ml-kit/terms#privacy) describe. The typed
 code works without a camera or Google Play services.
 
@@ -402,6 +402,14 @@ are shortened oldest first before splitting; spoken words are shortened
 only when one item cannot fit. A page reports shortening explicitly. Images come as
 references. The readers' own retained-history limit still applies.
 
+A part that starts after the agent made its current list of steps carries
+that list as `plan`, with the user’s messages the work answers and when
+the list last changed. It is left out where the part holds a list, where
+the user has written since, and where the list is a subagent’s. The
+snapshot of a running session carries the same field, from what the agent
+said in that run. Both hold at most 256 steps and 16 KiB of their words;
+a longer list is left out whole. The desktop does not use the field.
+
 A relay reply can carry at most 16 MiB before compression, including its
 record header. A larger reply reports the size limit while keeping the
 connection available. A transcript's file size can differ from the history
@@ -447,6 +455,47 @@ open. Its history and reply box remain available. A notification can
 open it directly. A child started by an agent outside Chord has no
 starter row and follows the same rule as one whose starter is missing.
 
+## The agent's steps on the phone
+
+While the agent works through a list of two or more steps, one line above
+the message box says which it is on, as [on the desktop](sessions.md#the-agents-steps).
+A question takes the message box’s place under the line.
+
+Press the line to open the list upward. It scrolls inside itself, and with
+the keyboard up it takes at most half of the conversation, and less on a
+small phone. Opening it leaves the keyboard as it was. Press the line again or go back to close
+it; the arrow at the top leaves the conversation at once. A question
+closes the list until you answer.
+
+The line stays through a lost connection and a lock, and an open list
+stays open through a reconnect. Reading earlier messages does not change
+it. A list that was finished before you opened the conversation shows only
+as “Planned 6 steps, all done” in the thread.
+
+A conversation opened in the middle of a very long turn, or a Codex one,
+shows the line at once. The computer tells the current list beside what
+the phone reads: from the running session, or from its records where the
+list was made before the part read. A list the phone has read itself
+counts first. A subagent’s list is never told.
+
+In these cases the line waits for the agent’s next update:
+
+- The computer or the phone has a Chord that does not tell the list.
+- The agent took a message of yours in the middle of a turn. The line can
+  be missing where the conversation is read again after that.
+- Chord was restarted on the computer after the list was made, and the
+  agent keeps no list in its records, as Codex does not.
+- The list has more than 256 steps. Very long step names are cut short.
+- The session has ended and its records hold no list, or the list was made
+  before the start of what Chord reads of a very long record.
+
+A computer whose Chord sends no steps shows no line.
+
+A screen reader reads the line as a button that says whether the list is
+open. Each step says whether it is done, under way or not started. Opened
+from a keyboard, the list takes the focus and Escape gives it back to the
+line.
+
 ## Answers during reconnection
 
 Permission and question buttons stay usable during the 12 seconds allowed
@@ -479,8 +528,14 @@ For an older message saved without its image, **Try again** opens the
 picker so the writer can supply the missing image.
 
 A failed message stands where it was written. After five minutes its
-writing time appears beside **You**. Messages the agent takes stay in
-the order the agent read them.
+writing time appears beside **You**, as it does on a message that has
+waited that long. Messages the agent takes stay in the order the agent
+read them, and one read late keeps its writing time, on the phone and on
+the desktop. What makes a message late, and what the agent is told of it,
+is described under
+[messages from another device](../integrated.md#messages-from-another-device).
+The writing time goes with the message by the account's clock, where the
+account has told the phone that its own clock is wrong.
 
 **Remove** discards a failed message or one still waiting on the phone.
 When a send reply went missing, the phone stops retrying and asks the
@@ -503,10 +558,27 @@ when the run ended or the desktop restarted. A receipt or a matching
 history entry prevents another send. A text match from a harness that
 renumbers messages counts only when the phone knew the earlier number of
 matches. Messages with the same text, such as pictures without words,
-are matched in the order they were sent. A transcript can keep the words without the attachments.
+are matched in the order they were sent. Where an earlier one of them may
+never have arrived, the phone can't tell whose the match is, and asks the
+writer before sending again. A transcript can keep the words without the attachments.
 Missing or truncated history, or an unknown earlier count, can require
 the writer to confirm another attempt. An already-sent
 reply triggers a fresh read to find whether the agent took the message.
+
+A computer that keeps what it has taken is asked first what became of a
+message, and its answer counts over the history, except where the history
+names the message by its id: then the agent has it. A message it holds for a
+session that does not run has the session started again. One it let go of
+is marked as not taken, with its words kept. When the computer can't tell
+whether the agent read a message, and its harness's history does not settle
+it, the phone says so and offers **Send again**, which sends the words as a
+new message. Nothing sends them by itself. A computer that
+does not keep this is read by its receipts and history alone.
+
+A message removed while the computer refuses to withdraw it, and which
+neither its receipts nor its history name, keeps its id. After **Undo**,
+**Try again** sends it under that id, so a computer that had it after all
+does not take it twice.
 
 Drafts and untaken messages survive process death. Writes follow a
 300-millisecond typing pause, flush when the page goes into the background,
@@ -772,4 +844,22 @@ so its connections do not last there. It connects again on return.
 **Name.** iOS tells apps the model and not the name its owner chose, so the
 phone joins the account as "iPhone". The Name row in Settings renames it.
 
-**Adding the phone.** The pairing code is typed. The app does not scan.
+**Adding the phone.** iOS reads the pairing code in the camera's picture, on
+the iPhone and without Google's services. It asks for the camera the first
+time Scan the code is chosen, or a photo is taken for a message. After a no
+it does not ask again, and scanning opens the typed code instead, which says
+that the camera was not allowed. It can be allowed later in the app's own page
+in Settings.
+
+**Notifications.** The app does not notify, and Settings has no row for it.
+
+**The page.** It keeps clear of the notch or Dynamic Island, the home
+indicator and the keyboard, upright and on its side. On its side, the message
+field takes the room the keyboard leaves and scrolls past that, with attached
+images beside it. A swipe from the left edge goes back, as the arrow at the
+top does, and first closes an open menu, sheet or dialog. A drag that goes
+more up or down than across scrolls, and nothing goes back while text is
+selected. Two fingers do not zoom the page. Text follows the iPhone's text
+size setting, also while the app runs. The larger sizes for accessibility
+show as the largest of the ordinary ones. The page names Face ID, Touch ID, the
+passcode and Settings where the Android app names Android's own.

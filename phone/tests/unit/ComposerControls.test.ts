@@ -3,6 +3,7 @@ import { Conversation } from "$lib/conversation.svelte";
 import Composer from "../../src/components/Composer.svelte";
 import { READY } from "../conversations";
 
+beforeEach(() => { vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} }); });
 afterEach(cleanup);
 function open(running = true, controlsAvailable = true) {
   const conversation = new Conversation();

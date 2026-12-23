@@ -1619,6 +1619,24 @@ pub(crate) fn capitalised(text: &str) -> String {
     }
 }
 
+/// Opens the database the runs are kept in, made the first time.
+pub(crate) fn open_store(home: &Path) -> Result<Connection, String> {
+    let dir = folder(home);
+    #[cfg(test)]
+    crate::scratch::own_store(&dir);
+    make_folder(&dir)?;
+    let file = dir.join(FILE);
+    // Made the user's alone before SQLite opens it: its journal files
+    // take the database's permissions.
+    make_own(&file).map_err(|e| format!("the run could not be kept in {}: {e}", dir.display()))?;
+    RUNS.open(&file)
+}
+
+/// Whether the database the runs are kept in is there.
+pub(crate) fn store_is_there(home: &Path) -> bool {
+    folder(home).join(FILE).is_file()
+}
+
 /// The store, opened for one call.
 pub struct Runs {
     conn: Connection,
@@ -1628,18 +1646,8 @@ pub struct Runs {
 impl Runs {
     /// Opens the store in the core's home, made the first time.
     pub fn open(home: &Path) -> Result<Self, String> {
-        let dir = folder(home);
-        #[cfg(test)]
-        crate::scratch::own_store(&dir);
-        make_folder(&dir)?;
-        let file = dir.join(FILE);
-        // Made the user's alone before SQLite opens it: its journal files
-        // take the database's permissions.
-        make_own(&file)
-            .map_err(|e| format!("the run could not be kept in {}: {e}", dir.display()))?;
-        let conn = RUNS.open(&file)?;
         Ok(Self {
-            conn,
+            conn: open_store(home)?,
             home: home.to_path_buf(),
         })
     }

@@ -38,7 +38,7 @@ use super::streams::{fetch_stream, FetchError};
 use super::{ElsewhereView, Inner, TurnThere};
 use crate::account_crypto::wire::Id;
 use crate::account_signin::Cancel;
-use crate::account_sync::moving::{Carrying, Claim, Took};
+use crate::account_sync::moving::{Carrying, Change, Claim, Taking, Took, Transfer};
 use crate::account_sync::Engine;
 use crate::carry::{
     CanPlace, Carried, CarryCtx, Error as CarryError, Origin, Placed, Platform, Target,
@@ -241,6 +241,10 @@ pub struct Undone {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContinueChoice {
+    /// The claim the machine holding the session offered it under. What it
+    /// offers is read from the account.
+    #[serde(default)]
+    pub claim: Option<String>,
     pub token: String,
     /// The project folders the window has open.
     pub folders: Vec<String>,
@@ -300,6 +304,12 @@ pub struct ContinueProgress {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Continued {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<Transfer>,
+    /// That offer was found in the record rather than made for this
+    /// machine.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub transfer_found: bool,
     pub token: String,
     pub harness: String,
     pub harness_account: Option<String>,
@@ -387,6 +397,15 @@ pub enum ContinueOutcome {
         worktree: bool,
         back_on: Option<String>,
     },
+}
+
+impl Continued {
+    fn taking(&self) -> Option<Taking<'_>> {
+        self.transfer.as_ref().map(|offer| Taking {
+            offer,
+            found: self.transfer_found,
+        })
+    }
 }
 
 impl super::AccountHere {
@@ -693,7 +712,7 @@ fn mb(bytes: u64) -> String {
 }
 
 impl Inner {
-    fn engine_now(&self) -> Result<Arc<Engine>, String> {
+    pub(super) fn engine_now(&self) -> Result<Arc<Engine>, String> {
         self.slot()
             .engine
             .clone()
@@ -1210,6 +1229,14 @@ impl Inner {
                 left: None,
             });
         }
+        // The mark an earlier move from here left is settled once this
+        // machine is the home again, so it has to read.
+        crate::held_moves::read(&self.home, &choice.token)?;
+        if choice.claim.is_some() {
+            self.engine_now()?
+                .pull(self.time.now())
+                .map_err(|e| e.to_string())?;
+        }
         let read = self.read_checks(
             &choice.token,
             &choice.folders,
@@ -1246,7 +1273,28 @@ impl Inner {
             return Err("That session cannot be continued here".into());
         };
         let engine = self.engine_now()?;
+        let offer = carrying.offer.clone();
+        if let Some(claim) = &choice.claim {
+            let device = engine.this_device().map_err(|e| e.to_string())?;
+            let stream = carrying
+                .stream
+                .as_ref()
+                .map(|s| serde_json::json!({"id": s.id, "head": s.head, "seq": s.seq}));
+            let stands = offer.as_ref().is_some_and(|offer| {
+                offer.id == *claim
+                    && offer.target == device.to_string()
+                    && stream.as_ref() == Some(&offer.stream)
+                    && view.snapshot == offer.snapshot
+                    && view.work == offer.work
+                    && !view.snapshot_removed
+            });
+            if !stands {
+                return Err(CHANGED.into());
+            }
+        }
         let run = Run {
+            transfer: offer,
+            transfer_found: choice.claim.is_none(),
             inner: self,
             engine: &engine,
             token: choice.token.clone(),
@@ -1266,6 +1314,12 @@ impl Inner {
     /// offered.
     pub(super) fn continue_claim(&self, token: &str) -> Result<ContinueOutcome, String> {
         let mut unsure = self.take_unsure(token)?;
+        if self.took_in(&unsure.continued) {
+            // Only its record was left to take away.
+            let continued = unsure.continued.clone();
+            let _ = self.settle_done(token, unsure);
+            return Ok(ContinueOutcome::Continued(continued));
+        }
         if unsure.only_forget() {
             self.settle_unsure(token, None);
             return Err("Only letting it go is offered for it".into());
@@ -1277,20 +1331,28 @@ impl Inner {
         if let Some(outcome) = self.prove(token, &mut unsure, true)? {
             return Ok(outcome);
         }
-        self.mark_ending(token, &mut unsure)?;
+        if unsure.continued.transfer.is_none() {
+            self.mark_ending(token, &mut unsure)?;
+        }
         let claim = self.engine_now().and_then(|engine| {
             engine
-                .claim_home_with(
+                .change_home(
                     token,
                     unsure.home,
-                    unsure.continued.took.as_ref(),
+                    Change::Take(unsure.continued.taking(), unsure.continued.took.as_ref()),
                     self.time.now(),
                 )
                 .map_err(|e| e.to_string())
+                .and_then(answered)
         });
         let undo = |unsure: Unsure| self.undo_waiting(token, unsure).left;
         Ok(match claim {
             Ok(Claim::Claimed) => {
+                if let Err(reason) = self.keep_transfer(&unsure.continued) {
+                    let outcome = unsure.outcome(reason);
+                    self.settle_unsure(token, Some(unsure));
+                    return Ok(outcome);
+                }
                 self.claimed(token, &unsure.account_dir, &placed.0, &placed.1);
                 let continued = unsure.continued.clone();
                 // A record that cannot be removed stays listed, done with,
@@ -1304,7 +1366,12 @@ impl Inner {
                 machine: self.label_of(&id),
                 left: undo(unsure),
             },
-            Ok(Claim::Gone) => ContinueOutcome::Failed {
+            Ok(Claim::Changed) => ContinueOutcome::Failed {
+                step: Step::Home,
+                reason: CHANGED.into(),
+                left: undo(unsure),
+            },
+            Ok(Claim::Gone | Claim::DeletedBy(_) | Claim::Unread) => ContinueOutcome::Failed {
                 step: Step::Home,
                 reason: "The session is no longer in the account.".into(),
                 left: undo(unsure),
@@ -1322,6 +1389,12 @@ impl Inner {
     /// again.
     pub(super) fn continue_undo(&self, token: &str) -> Result<Undone, String> {
         let mut unsure = self.take_unsure(token)?;
+        let took_in = self.took_in(&unsure.continued);
+        if took_in || unsure.continued.transfer.is_some() && unsure.whole() {
+            self.settle_unsure(token, None);
+            return Err("Check the session’s home before undoing the move.".into());
+        }
+
         if unsure.only_forget() {
             self.settle_unsure(token, None);
             return Err("Only letting it go is offered for it".into());
@@ -1353,6 +1426,12 @@ impl Inner {
             }
         }
         let mut unsure = self.take_unsure(token)?;
+        let waits = unsure.continued.transfer.is_some() && !self.took_in(&unsure.continued);
+        if waits && unsure.whole() {
+            self.settle_unsure(token, None);
+            return Err("Check the session’s home before undoing the move.".into());
+        }
+
         if unsure.settled.is_none() {
             self.mark_ending(token, &mut unsure)?;
         }
@@ -1613,7 +1692,15 @@ impl Inner {
         let mut slot = self.waits();
         slot.waits.runs.remove(token);
         match self.write_waits(&slot.waits) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                drop(slot);
+                // Its record stayed while the run waited, also where its
+                // project stopped syncing meanwhile.
+                if let Ok(engine) = self.engine_now() {
+                    let _ = engine.forget_switched_off(self.time.now());
+                }
+                Ok(())
+            }
             Err(error) => {
                 slot.waits.runs.insert(
                     token.to_string(),
@@ -1694,10 +1781,30 @@ impl Inner {
         .map_err(|error| error.to_string())
     }
 
-    /// Keeps the placing of a run whose home is claimed for good, takes in
-    /// the requests the conversation waited on the user for as the record
-    /// claimed carries them, and lets the runner write the home.
+    /// Whether what came with the claim of `continued` was taken in here,
+    /// after which the session may have started and sent it.
+    fn took_in(&self, continued: &Continued) -> bool {
+        continued.transfer.as_ref().is_some_and(|ticket| {
+            crate::held_moves::took_in(&self.home, &continued.token, &ticket.id).unwrap_or(false)
+        })
+    }
+
+    /// Saves the queue and pending requests before releasing the journal.
+    fn keep_transfer(&self, continued: &Continued) -> Result<(), String> {
+        self.came_back(&continued.token)?;
+        if let Some(ticket) = &continued.transfer {
+            crate::kept_asks::take_in(
+                &crate::kept_asks::path(&self.home),
+                &continued.placed.session,
+                &ticket.asks,
+            )?;
+            crate::held_moves::take_in(&self.home, &continued.token, &ticket.id, &ticket.queue)?;
+        }
+        Ok(())
+    }
+
     fn claimed(&self, token: &str, account_dir: &Path, harness: &str, placed: &Placed) {
+        self.brought_back(token);
         // A receipt left behind is only ever read to undo a placing, and
         // nothing undoes one whose home is claimed.
         let _ = self.keep_placing(account_dir, harness, placed);
@@ -1819,6 +1926,21 @@ fn read_waits(path: &Path) -> Waits {
     waits
 }
 
+/// Why a claim that no longer matches the record was not made.
+const CHANGED: &str = "The session changed during the move. Try again.";
+
+/// Why a claim waits whose session does not sync here.
+const UNREAD: &str = "Whether this machine is the session’s home cannot be read while its sessions or its project do not sync here. Turn syncing on again, then claim it again.";
+
+/// A claim's answer, as an error when it says nothing of who the home is:
+/// an earlier claim may have reached the account, so nothing is undone.
+fn answered(claim: Claim) -> Result<Claim, String> {
+    match claim {
+        Claim::Unread => Err(UNREAD.into()),
+        claim => Ok(claim),
+    }
+}
+
 /// The most bytes of a conversation fetched, opened.
 const CONVERSATION_MOST: u64 = 1024 * 1024 * 1024;
 
@@ -1834,6 +1956,8 @@ const CLAIM_WAITS: [std::time::Duration; 3] = [std::time::Duration::ZERO; 3];
 
 /// One run of continuing, holding what it did for undoing it.
 struct Run<'a> {
+    transfer: Option<Transfer>,
+    transfer_found: bool,
     inner: &'a Inner,
     engine: &'a Engine,
     token: String,
@@ -2214,6 +2338,8 @@ impl Run<'_> {
                 at: snapshot.map(|s| s.at),
             });
         let continued = Continued {
+            transfer: self.transfer.clone(),
+            transfer_found: self.transfer.is_some() && self.transfer_found,
             token: self.token.clone(),
             harness: harness_id,
             harness_account: carrying.harness_account.clone(),
@@ -2247,10 +2373,54 @@ impl Run<'_> {
         *step = Step::Home;
         self.stop_if_cancelled()?;
         self.tell(Step::Home, StepState::Started, None, None);
-        match self.claim(carrying.home, continued.took.as_ref()) {
+        // A crash after the account accepts the claim must leave enough
+        // information to reopen the exact placement and recover the queue.
+        let saved = if continued.transfer.is_some() {
+            let pending = Unsure {
+                account_dir: self.account_dir.clone(),
+                home: carrying.home,
+                back_on: laid.was_on(),
+                laid: self.laid.clone(),
+                placed: self.placed.clone(),
+                continued: Box::new(continued.clone()),
+                title: view.title.clone(),
+                busy: true,
+                unsaved: None,
+                settled: None,
+                ending: false,
+                doubt: None,
+            };
+            let mut slot = self.inner.waits();
+            if slot.waits.runs.contains_key(&self.token) {
+                return Err(Stop::Failed("This session is already moving.".into()));
+            }
+            slot.waits.runs.insert(self.token.clone(), pending.clone());
+            if let Err(e) = self.inner.write_waits(&slot.waits) {
+                slot.waits.runs.remove(&self.token);
+                return Err(Stop::Failed(e));
+            }
+            Some(pending)
+        } else {
+            None
+        };
+        let claim = self.claim(carrying.home, &continued);
+        if let Ok(Claim::Claimed) = claim {
+            if let Err(reason) = self.inner.keep_transfer(&continued) {
+                return Err(Stop::Unsure(reason, carrying.home, Box::new(continued)));
+            }
+            self.inner
+                .claimed(&self.token, &self.account_dir, &continued.harness, &placed);
+        }
+        if claim.is_ok() {
+            if let Some(pending) = saved {
+                let _ = self.inner.settle_done(&self.token, pending);
+            }
+        }
+        match claim {
             Ok(Claim::Claimed) => {}
             Ok(Claim::Moved(id)) => return Err(Stop::Moved(id)),
-            Ok(Claim::Gone) => {
+            Ok(Claim::Changed) => return Err(Stop::Failed(CHANGED.into())),
+            Ok(Claim::Gone | Claim::DeletedBy(_) | Claim::Unread) => {
                 return Err(Stop::Failed(
                     "The session is no longer in the account.".into(),
                 ))
@@ -2258,8 +2428,6 @@ impl Run<'_> {
             Err(reason) => return Err(Stop::Unsure(reason, carrying.home, Box::new(continued))),
         }
         self.tell(Step::Home, StepState::Done, None, None);
-        self.inner
-            .claimed(&self.token, &self.account_dir, &continued.harness, &placed);
         self.laid = None;
         self.placed = None;
         Ok(continued)
@@ -2268,15 +2436,17 @@ impl Run<'_> {
     /// Claims the home over the version `home` read. A write may reach
     /// the account and its answer be lost; reading again says which, so
     /// a failed claim is tried again a few times before it is unsure.
-    fn claim(&self, home: Id, took: Option<&Took>) -> Result<Claim, String> {
+    fn claim(&self, home: Id, continued: &Continued) -> Result<Claim, String> {
         let mut last = String::new();
         for wait in CLAIM_WAITS {
             std::thread::sleep(wait);
-            match self
-                .engine
-                .claim_home_with(&self.token, home, took, self.inner.time.now())
-            {
-                Ok(claim) => return Ok(claim),
+            match self.engine.change_home(
+                &self.token,
+                home,
+                Change::Take(continued.taking(), continued.took.as_ref()),
+                self.inner.time.now(),
+            ) {
+                Ok(claim) => return answered(claim),
                 Err(error) => last = error.to_string(),
             }
         }

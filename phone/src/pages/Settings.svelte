@@ -5,12 +5,14 @@
   import Chevron from '$lib/components/Chevron.svelte';
   import PushedBar from '../pairing/PushedBar.svelte';
   import { phone } from '../phone';
+  import { offers, platformWords } from '../platform';
   import manifest from "../../../package.json";
   import { display, following } from "../sessions.svelte";
   import { theme } from '../../../src/lib/themePaint.svelte';
   import ProfilePicture from '../components/ProfilePicture.svelte';
   import { accountCopy, addedDate, computersOf, computerSummary, profilePicture, refreshSettings, renamePhone, signOutPhone } from '../settings.svelte';
   import { covered, push } from '../route.svelte';
+  const says = platformWords();
   const source = phone();
   const status = accountCopy;
   const self = $derived(status.data?.devices.find(d => d.current));
@@ -115,14 +117,14 @@
           <small class="one">
             {self ? addedDate(self.added) : '…'}{self?.addedBy ? `, from ${status.data?.devices.find(d => d.id === self.addedBy)?.name ?? 'a desktop'}` : ''}{self ? '.' : ''}
           </small>
-          <small class="next">Its key is kept in the Android Keystore.</small>
+          <small class="next">{says.keyKept}</small>
         </span>
       </div>
-      {#if status.data?.notifications !== null}
+      {#if offers().notifications && status.data?.notifications !== null}
         {@const choices = status.data?.notifications?.choices}
         <button class="row" data-testid="settings-notifications" disabled={!status.data} onclick={()=>push({screen:"notifications"})}>
           <span>Notifications<small>Questions, permissions, finished turns</small></span>
-          <span class="value">{!choices ? "" : !choices.on ? "Off" : blocked ? "Off in Android" : "On"}<Chevron open={false} size={14}/></span>
+          <span class="value">{!choices ? "" : !choices.on ? "Off" : blocked ? `Off in ${says.noticesIn}` : "On"}<Chevron open={false} size={14}/></span>
         </button>
       {/if}
     </section>
@@ -151,7 +153,7 @@
         <button class="danger" data-testid="sign-out" disabled={status.busy} onclick={() => confirm = true}>Sign out</button>
       </div>
     </section>
-    <p class="about">Chord {manifest.version} for Android.</p>
+    <p class="about">Chord {manifest.version} {says.madeFor}.</p>
   </div>
   {#if failed}
     <div class="notice" data-testid="settings-notice">
@@ -219,7 +221,7 @@
   }
 
   .set {
-    padding: 0 14px calc(24px + var(--inset-bottom));
+    padding: 0 calc(var(--inset-right) + 14px) calc(24px + var(--inset-bottom)) calc(var(--inset-left) + 14px);
   }
 
   .set.noted {
@@ -230,8 +232,8 @@
   .notice {
     position: fixed;
     z-index: 10;
-    left: 14px;
-    right: 14px;
+    left: calc(var(--inset-left) + 14px);
+    right: calc(var(--inset-right) + 14px);
     bottom: calc(12px + var(--inset-bottom));
     display: flex;
     align-items: center;
@@ -386,8 +388,8 @@
     position: fixed;
     z-index: 21;
     top: 33%;
-    left: 24px;
-    right: 24px;
+    left: calc(var(--inset-left) + 24px);
+    right: calc(var(--inset-right) + 24px);
     padding: 20px 18px 14px;
   }
 
@@ -417,8 +419,26 @@
     width: 100%;
     margin: 12px 0;
     padding: 10px;
+    font: inherit;
   }
 
+  /* A phone on its side: the dialog stands in the middle of what the
+     keyboard leaves, and scrolls when that is less than it needs. */
+  @media (max-height: 500px) {
+    .dialog {
+      top: calc(var(--inset-top) + 8px);
+      bottom: calc(max(var(--inset-bottom), var(--inset-keyboard)) + 8px);
+      height: fit-content;
+      max-height: calc(100dvh - var(--inset-top) - max(var(--inset-bottom), var(--inset-keyboard)) - 16px);
+      margin-block: auto;
+      padding: 12px 18px 8px;
+      overflow-y: auto;
+    }
+
+    .dialog input {
+      margin: 6px 0;
+    }
+  }
 
   .value {
     display: inline-flex;

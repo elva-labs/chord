@@ -124,11 +124,15 @@ pub(crate) fn kept_name(wrapped: &Wrapped) -> String {
     format!("phone-wrapped-{hex}")
 }
 
-/// The prompt's answer from the code the biometric plugin rejects with.
-pub(crate) fn prompted(code: Option<&str>) -> Prompted {
+/// The prompt's answer from the code and the words the biometric plugin
+/// rejects with. An error of the system's own has no code, or the plugin's
+/// word for an unknown one: iOS ends a prompt so when its window is not up
+/// within five seconds, and nobody has seen it.
+pub(crate) fn prompted(code: Option<&str>, words: Option<&str>) -> Prompted {
     match code {
+        _ if words == Some("Unknown error") => Prompted::Interrupted,
         Some("authenticationFailed" | "biometryLockout") => Prompted::Failed,
-        Some("systemCancel" | "notInteractive") => Prompted::Interrupted,
+        None | Some("systemCancel" | "notInteractive") => Prompted::Interrupted,
         _ => Prompted::Cancelled,
     }
 }
@@ -219,12 +223,25 @@ mod tests {
 
     #[test]
     fn only_a_failed_try_is_a_failure() {
-        assert_eq!(prompted(Some("authenticationFailed")), Prompted::Failed);
-        assert_eq!(prompted(Some("biometryLockout")), Prompted::Failed);
-        assert_eq!(prompted(Some("userCancel")), Prompted::Cancelled);
-        assert_eq!(prompted(Some("systemCancel")), Prompted::Interrupted);
-        assert_eq!(prompted(Some("notInteractive")), Prompted::Interrupted);
-        assert_eq!(prompted(None), Prompted::Cancelled);
+        let coded = |code| prompted(Some(code), Some("Authentication failure."));
+        assert_eq!(coded("authenticationFailed"), Prompted::Failed);
+        assert_eq!(coded("biometryLockout"), Prompted::Failed);
+        assert_eq!(coded("userCancel"), Prompted::Cancelled);
+        assert_eq!(coded("userFallback"), Prompted::Cancelled);
+        assert_eq!(coded("systemCancel"), Prompted::Interrupted);
+        assert_eq!(coded("notInteractive"), Prompted::Interrupted);
+    }
+
+    #[test]
+    fn a_prompt_the_system_failed_to_show_is_no_answer() {
+        assert_eq!(
+            prompted(None, Some("Authentication failure.")),
+            Prompted::Interrupted
+        );
+        assert_eq!(
+            prompted(Some("authenticationFailed"), Some("Unknown error")),
+            Prompted::Interrupted
+        );
     }
 
     #[test]

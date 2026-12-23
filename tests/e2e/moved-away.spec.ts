@@ -222,3 +222,16 @@ for (const look of ["modern", "terminal"] as const) {
     });
   }
 }
+
+test("a held session offers Take back until the account releases it", async ({ page }) => {
+  const token = await setup(page);
+  await setOverview(page, { signedIn: true, keys: "held", moving: [token], movedAway: [] });
+  await sessionRowOf(page, 1).click();
+  const hold = page.getByTestId("move-held");
+  await expect(hold).toBeVisible();
+  await expect(hold.getByRole("status")).toHaveText("This session is moving to another machine.");
+  const button = hold.getByRole("button", { name: "Take back" });
+  await expect(button).toBeInViewport();
+  await button.click();
+  await expect(hold).toBeHidden();
+});

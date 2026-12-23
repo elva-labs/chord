@@ -31,7 +31,7 @@ use crate::sessions::watch::{Followed, Watch};
 /// The methods on the session's run, and what of the page's they take.
 const ON_THE_RUN: &[(&str, &[&str])] = &[
     ("integrated_snapshot", &[]),
-    ("integrated_send", &["message", "text", "images"]),
+    ("integrated_send", &["message", "text", "images", "written"]),
     ("integrated_send_now", &[]),
     ("integrated_withdraw", &["message"]),
     ("integrated_configure", &["model", "effort", "mode"]),
@@ -73,7 +73,20 @@ const WRITES: &[&str] = &[
     "sessions_held_resume",
     "integrated_snapshot",
     "integrated_history",
+    "integrated_taken",
 ];
+
+/// Moves when a message was written by `correction`, what the phone's clock
+/// is behind the account's, in seconds.
+pub fn by_the_accounts_clock(mut given: Value, correction: i64) -> Value {
+    if let Some(at) = given["written"].as_u64() {
+        given["written"] = json!(at.saturating_add_signed(correction.saturating_mul(1000)));
+    }
+    given
+}
+
+/// What a machine answers of a run it does not have.
+const NO_RUN: &str = "no such session";
 
 /// The params of `method` for the session followed, from the page's
 /// `given`, the session's `row` and the run followed.
@@ -89,10 +102,12 @@ pub fn shape(
             .collect()
     };
     if let Some((_, keys)) = ON_THE_RUN.iter().find(|(name, _)| *name == method) {
-        let run = followed
-            .run
-            .as_deref()
-            .ok_or_else(|| Failure::new(NOT_RUNNING))?;
+        let run = match followed.run.as_deref() {
+            Some(run) => run,
+            // A message may wait at the machine for the session's next run.
+            None if method == "integrated_withdraw" => "",
+            None => return Err(Failure::new(NOT_RUNNING)),
+        };
         if OF_THE_RUN_SHOWN.contains(&method) && given["run"].as_str() != Some(run) {
             return Err(Failure::new(ANOTHER_RUN));
         }
@@ -142,6 +157,13 @@ pub fn shape(
             Ok(json!({ "token": row.token, "turn": turn }))
         }
         "sessions_held_resume" => Ok(json!({ "token": row.token })),
+        "integrated_taken" => {
+            let messages = given["messages"]
+                .as_array()
+                .filter(|messages| messages.iter().all(Value::is_string))
+                .ok_or_else(|| Failure::new("No messages were asked about."))?;
+            Ok(json!({ "token": row.token, "messages": messages }))
+        }
         _ => Err(Failure::new(format!("The phone does not ask {method}."))),
     }
 }
@@ -207,7 +229,15 @@ pub fn call(
         return Err(Failure::new(UPDATE));
     }
     if method != "sessions_held_resume" {
-        let mut answer = machine.call_for_phone(*opening, method, params)?;
+        let mut answer = machine
+            .call_for_phone(*opening, method, params)
+            .map_err(|failure| {
+                if followed.run.is_none() && failure.message == NO_RUN {
+                    Failure::new(NOT_RUNNING)
+                } else {
+                    failure
+                }
+            })?;
         // The run the snapshot is of, for what acts on it to name.
         if method == "integrated_snapshot" && answer.is_object() {
             answer["phoneHarness"] =
@@ -511,6 +541,55 @@ mod tests {
         let calls = far.calls.lock().unwrap().clone();
         let params = far.params.lock().unwrap().clone();
         calls.into_iter().zip(params).skip(2).collect()
+    }
+
+    #[test]
+    fn a_message_says_when_it_was_written_by_the_accounts_clock() {
+        let given = |written: Value| json!({ "message": "m-1", "text": "hi", "written": written });
+        let shaped = |given: Value, behind: i64| {
+            let given = by_the_accounts_clock(given, behind);
+            shape("integrated_send", &given, &followed(Some("int-1")), None).unwrap()["written"]
+                .clone()
+        };
+        assert_eq!(shaped(given(json!(500_000)), 0), json!(500_000));
+        assert_eq!(shaped(given(json!(500_000)), 120), json!(620_000));
+        assert_eq!(shaped(given(json!(500_000)), -120), json!(380_000));
+        assert_eq!(shaped(json!({ "message": "m-1" }), 120), Value::Null);
+    }
+
+    #[test]
+    fn what_became_of_messages_is_asked_of_the_session_with_or_without_a_run() {
+        for run in [None, Some("int-1")] {
+            assert_eq!(
+                shape(
+                    "integrated_taken",
+                    &json!({ "messages": ["m-1"], "token": "t-9" }),
+                    &followed(run),
+                    Some(&row(run)),
+                ),
+                Ok(json!({ "token": "t-1", "messages": ["m-1"] }))
+            );
+        }
+        assert!(shape(
+            "integrated_taken",
+            &json!({}),
+            &followed(None),
+            Some(&row(None))
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn a_message_is_taken_back_from_a_session_without_a_run() {
+        assert_eq!(
+            shape(
+                "integrated_withdraw",
+                &json!({ "message": "m-1" }),
+                &followed(None),
+                Some(&row(None)),
+            ),
+            Ok(json!({ "id": "", "message": "m-1" }))
+        );
     }
 
     #[test]

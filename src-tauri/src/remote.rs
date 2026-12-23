@@ -1641,7 +1641,7 @@ fn open_relay(
 /// The first exchange over a connection just opened: it proves the daemon
 /// is there and agrees a protocol. `host` names the machine in errors.
 fn greet(host: &str, connection: &Arc<Connection>, restart: bool) -> Opened {
-    let answer = connection.hello(introduction(restart), HELLO);
+    let answer = connection.hello(introduction(client_by(), restart), HELLO);
     let said = answer.clone().unwrap_or(Value::Null);
     let about = connection.about().unwrap_or(Value::Null);
     let (agreed, daemon) = match greeting(host, answer) {
@@ -1721,19 +1721,21 @@ pub fn client_by() -> chord_core::caller::By {
     }
 }
 
-/// The hello this app opens every connection with: who it is, as
-/// [`client_by`] says, the protocols it speaks, that it wants the daemon
-/// that keeps sessions between connections, and that it carries out only
-/// the calls that name it conductor. Where `restart`, it asks for an older
-/// daemon there to be stopped and the build on the machine started.
-fn introduction(restart: bool) -> Value {
-    let by = client_by();
+/// The hello this app opens every connection with: who it is, `by`, the
+/// protocols it speaks, that it wants the daemon that keeps sessions
+/// between connections, that it carries out only the calls that name it
+/// conductor, and that it repairs frames lost on the way, which a relay
+/// session does where the daemon's answer says so too. Where `restart`, it
+/// asks for an older daemon there to be stopped and the build on the
+/// machine started.
+fn introduction(by: chord_core::caller::By, restart: bool) -> Value {
     let mut hello = json!({
         "client": by.client,
         "label": by.label,
         "protocol": [PROTOCOL_OLDEST, PROTOCOL],
         "daemon": true,
         "conducts": true,
+        "can": [protocol::FRAME_REPAIR],
     });
     if restart {
         hello["restart"] = Value::Bool(true);
@@ -1923,6 +1925,18 @@ mod tests {
             json!({"id": "pty-2", "about": {"kind": "shell"}}),
         );
         assert_eq!(unsaid["about"], json!({"kind": "shell"}));
+    }
+
+    #[test]
+    fn the_hello_offers_frame_repair_on_every_opening() {
+        for restart in [false, true] {
+            let by = chord_core::caller::By {
+                client: "desk".into(),
+                label: "Desk".into(),
+            };
+            let hello = introduction(by, restart);
+            assert!(protocol::can(&hello, protocol::FRAME_REPAIR), "{hello}");
+        }
     }
 
     #[test]

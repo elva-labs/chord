@@ -182,6 +182,7 @@ pub const PHONE_METHODS: &[&str] = &[
     "integrated_send",
     "integrated_send_now",
     "integrated_withdraw",
+    "integrated_taken",
     "integrated_configure",
     "integrated_compact",
     "integrated_answer",

@@ -71,7 +71,8 @@ import { conversationOf, handleOf, heard, reattach, resetIntegrated } from "$lib
 import { chordAccount } from "$lib/chordAccount.svelte";
 import { closeElsewhere, elsewhere, elsewhereFor, showElsewhere } from "$lib/elsewhere.svelte";
 import { continuing } from "$lib/continuing.svelte";
-import { actionFor, openOn, openOnFor, openOnMachine, openOnOf, resetOpenOn } from "$lib/openOn.svelte";
+import { actionFor, openOn, openOnMachine, resetOpenOn } from "$lib/openOn.svelte";
+import { openOnFor, openOnOf } from "$lib/openable";
 import { relay, resetRelay } from "$lib/relay.svelte";
 import { close, closeProject, launch, takingUpPty, reopened, reset as resetSessions, sessions } from "$lib/sessions.svelte";
 import { reset as resetWorkflows } from "$lib/workflows.svelte";
