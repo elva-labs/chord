@@ -24,6 +24,12 @@ struct Writer {
     account: u64,
 }
 
+fn allowed() -> Value {
+    json!({
+        "request": "p1", "run": "int-1", "instance": "i-1", "asked": "m-1", "choice": "allow",
+    })
+}
+
 impl Writer {
     fn new() -> Self {
         let writer = Self::without_a_mailbox();
@@ -71,6 +77,15 @@ impl Writer {
             "ask": "seal", "machine": id(2).to_string(), "token": "t-1", "message": message,
             "text": text, "written": written, "at": "2026-12-23T10:00:00+01:00",
             "after": after,
+        }))
+    }
+
+    /// Seals an answer that allows the request `p1`.
+    fn seals_answer(&self, message: &str, text: &str, written: u64) -> Value {
+        self.ask(json!({
+            "ask": "seal", "machine": id(2).to_string(), "token": "t-1", "message": message,
+            "text": text, "written": written, "at": "2026-12-23T10:00:00+01:00", "after": null,
+            "answer": allowed(),
         }))
     }
 
@@ -224,6 +239,7 @@ fn a_sealed_message_the_page_does_not_know_is_answered_with_its_words() {
         json!({
             "machine": id(2).to_string(), "token": "t-1", "message": message,
             "text": text, "from": phone, "written": written / 1000, "was": null,
+            "answer": null,
         })
     };
     let first = told(M2, "The first", NOW - 9_000);
@@ -473,3 +489,46 @@ fn words_sent_on_are_never_found_as_the_message_they_were_in() {
 
 #[path = "handover_tests.rs"]
 mod handover_tests;
+
+#[test]
+fn an_answer_is_left_as_one_and_found_as_one_and_never_as_words() {
+    let writer = Writer::new();
+    let sealed = writer.seals_answer(M1, "", NOW - 5_000);
+    assert!(sealed["written"].is_u64(), "{sealed}");
+    assert_eq!(writer.sends("deposit", M1), json!("waiting"));
+    let letters = Letters::open(&writer.desk.world.client).unwrap();
+    let mut mail = vec![];
+    letters.read(|one| mail.push(one)).unwrap();
+    let [chord_link::account_mail::Mail::Reply(reply)] = mail.as_slice() else {
+        panic!("{mail:?}");
+    };
+    assert_eq!(serde_json::to_value(&reply.answer).unwrap(), allowed());
+
+    let found = writer.ask(json!({ "ask": "orphans", "messages": [], "gone": [] }));
+    assert_eq!(found[0]["answer"], allowed());
+    assert_eq!(found[0]["text"], json!(""));
+    // One that carries words is neither.
+    assert_eq!(
+        writer.seals_answer(M2, "run this", NOW - 5_000),
+        Value::Null
+    );
+}
+
+#[test]
+fn an_answer_whose_request_was_over_says_so() {
+    let writer = Writer::new();
+    writer.seals_answer(M1, "", NOW - 5_000);
+    writer.sends("deposit", M1);
+    let letters = Letters::open(&writer.desk.world.client).unwrap();
+    let message = {
+        let state = writer.desk.server.state();
+        *state.mailbox.held.keys().next().unwrap()
+    };
+    letters
+        .refuse(&message, RefusalReason::RequestOver, None)
+        .unwrap();
+    assert_eq!(
+        writer.ask(json!({ "ask": "stands", "messages": [M1] })),
+        json!({ M1: { "state": "refused", "sessionGone": false, "requestOver": true } })
+    );
+}

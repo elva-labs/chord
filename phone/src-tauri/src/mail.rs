@@ -12,6 +12,9 @@
 //! before it. That is what is left of the link where the page's own words
 //! are lost, so that the same words are not sent on twice.
 //!
+//! An answer to a permission request or a question is left the same way, as a
+//! message of its own kind that holds no words for the agent.
+//!
 //! How the files get to the account, from here or from the system's work
 //! while the app is closed, is the [`handover`](crate::handover)'s. That
 //! work is asked for with each file that is to be sent, and where the system
@@ -27,7 +30,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use chord_link::account_crypto::wire::{Id, MessagesState, RefusalReason};
+use chord_link::account_crypto::wire::{Id, MessageAnswer, MessagesState, RefusalReason};
 use chord_link::account_mail::{self, Computer, Written};
 use chord_link::account_signin::Client;
 use serde::{Deserialize, Serialize};
@@ -65,6 +68,10 @@ pub enum Ask {
         /// The refused message these words were in before.
         #[serde(default)]
         was: Option<String>,
+        /// The answer it is to a request of the session, which has no text
+        /// and follows no message.
+        #[serde(default)]
+        answer: Option<Box<MessageAnswer>>,
     },
     /// Whether a message may be sent on to the computer, which another
     /// device of the account named.
@@ -308,6 +315,7 @@ impl Mail {
                 "token": content.session,
                 "message": page_name(&deposit.id),
                 "text": content.text,
+                "answer": content.answer,
                 "from": deposit.from,
                 "written": deposit.written,
                 "was": before.get(&deposit.id).map(page_name),
@@ -346,6 +354,7 @@ impl Mail {
                 at,
                 after,
                 was,
+                answer,
             } => {
                 let was = was.as_deref().and_then(page_id);
                 let (Ok(to), Some(id)) = (machine.parse::<Id>(), page_id(&message)) else {
@@ -373,7 +382,7 @@ impl Mail {
                                 at: &at,
                                 after,
                                 ago: now.saturating_sub(written) / 1000,
-                                answer: None,
+                                answer: answer.as_deref(),
                             },
                         );
                         // Without it on the disk, it goes only directly.
@@ -383,7 +392,7 @@ impl Mail {
                                 let folder = folder.as_ref();
                                 let folder = folder.ok_or_else(|| Failure::new("closed"))?;
                                 folder
-                                    .seal(&id, ready, was, after)
+                                    .seal(&id, ready, was, after, answer.is_some())
                                     .map_err(|error| Failure::new(error.to_string()))
                             });
                             if kept.is_err() {
@@ -463,6 +472,9 @@ impl Mail {
             let gone = because(RefusalReason::SessionGone).is_some();
             let mut told =
                 serde_json::json!({ "state": Stood::from(stand.state), "sessionGone": gone });
+            if because(RefusalReason::RequestOver).is_some() {
+                told["requestOver"] = true.into();
+            }
             if let Some(refusal) = because(RefusalReason::SessionMoved) {
                 let to = refusal.moved_to.as_ref().map(Id::to_string);
                 told["moved"] = serde_json::json!({ "to": to });

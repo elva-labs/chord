@@ -124,6 +124,10 @@ struct Beside {
     was: Option<Id>,
     /// The message written before it to the same session.
     after: Option<Id>,
+    /// It is an answer to a request, which waits for no message and holds
+    /// none up: an agent goes on once it is answered.
+    #[serde(default)]
+    answer: bool,
 }
 
 /// What is known of a message. One that lacks any of these is not read.
@@ -170,6 +174,8 @@ struct Waits {
     to: Id,
     /// It is to be taken back.
     back: bool,
+    /// It is an answer, see [`Beside::answer`].
+    answer: bool,
 }
 
 /// The folder the sealed messages lie in. The app and the system's work
@@ -250,10 +256,12 @@ impl Folder {
         ready: &Ready,
         was: Option<Id>,
         after: Option<Id>,
+        answer: bool,
     ) -> io::Result<()> {
         let mut kept = serde_json::json!(ready);
         kept["was"] = serde_json::json!(was);
         kept["after"] = serde_json::json!(after);
+        kept["answer"] = answer.into();
         let _files = self.files.lock();
         fs::create_dir_all(&self.path)?;
         // One here that does not read may have left.
@@ -494,8 +502,8 @@ impl Folder {
         self.heard(id, said, true)
     }
 
-    /// The messages the account is still to be asked something of, in the
-    /// order they were written, and those written after one that is not
+    /// The messages the account is still to be asked something of, the
+    /// answers first and each in the order they were written, and those written after one that is not
     /// there left out. `now` is the phone's time in milliseconds.
     fn waiting(&self, now: u64) -> Vec<Waits> {
         let _files = self.files.lock();
@@ -507,11 +515,16 @@ impl Folder {
             let mark = self.mark(&id);
             let back = mark.back;
             if mark.waits() && !too_old(&ready, now) && (back || !self.held_up(&id, now)) {
-                let to = ready.deposit.to;
-                waiting.push((ready.deposit.written, Waits { id, to, back }));
+                let waits = Waits {
+                    id,
+                    to: ready.deposit.to,
+                    back,
+                    answer: self.beside(&id).answer,
+                };
+                waiting.push((ready.deposit.written, waits));
             }
         }
-        waiting.sort_unstable_by_key(|(written, waits)| (*written, waits.id));
+        waiting.sort_unstable_by_key(|(written, waits)| (!waits.answer, *written, waits.id));
         waiting.into_iter().map(|(_, waits)| waits).collect()
     }
 
@@ -557,9 +570,16 @@ impl Folder {
         loop {
             let waiting = self.waiting(now);
             let next = waiting.iter().find(|waits| {
-                !asked.contains(&waits.id) && (waits.back || !behind.contains(&waits.to))
+                let in_order = waits.back || waits.answer || !behind.contains(&waits.to);
+                !asked.contains(&waits.id) && in_order
             });
-            let Some(Waits { id, to, back }) = next else {
+            let Some(Waits {
+                id,
+                to,
+                back,
+                answer,
+            }) = next
+            else {
                 return !waiting.is_empty();
             };
             if stopped() || Instant::now() >= until {
@@ -567,7 +587,7 @@ impl Folder {
             }
             match self.leave(id, api, until) {
                 Stood::Offline => return true,
-                Stood::Busy if !back => _ = behind.insert(*to),
+                Stood::Busy if !back && !answer => _ = behind.insert(*to),
                 _ => {}
             }
             // Asked again only the next time, whatever was answered.
