@@ -2118,15 +2118,15 @@ impl Inner {
         self.poke();
     }
 
-    /// The overview as it is now, numbered to emit or to answer a call.
-    /// It is built under the number's lock, so one built later always
-    /// carries a higher number.
     /// The sessions here held for a move, signed in or not.
     fn held_for_move(&self) -> Vec<String> {
         let rows = self.slot().held.rows.clone();
         holding::tokens(&self.home, &rows)
     }
 
+    /// The overview as it is now, numbered to emit or to answer a call.
+    /// It is built under the number's lock, so one built later always
+    /// carries a higher number.
     fn overview(&self) -> Overview {
         let mut seq = self
             .seq
