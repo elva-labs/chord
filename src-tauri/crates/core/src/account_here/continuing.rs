@@ -306,6 +306,10 @@ pub struct MovedHere {
     /// It can be moved back. One that brought messages cannot: they are
     /// sent as it starts.
     pub undo: bool,
+    /// The account has the session here, or it is on its way back. False
+    /// also while this machine cannot say, as when it is signed out: the
+    /// move is still kept then, and is not shown.
+    pub here: bool,
     /// The session's name when it moved, and what resuming it here needs,
     /// for a window that did not hear the move end.
     pub title: Option<String>,
@@ -552,7 +556,16 @@ impl super::AccountHere {
     /// The sessions that moved here and have not gone on yet, and those on
     /// their way back until the account answered.
     pub fn moved_here(&self) -> Vec<MovedHere> {
-        self.inner.moved_here()
+        let mut all = self.moves_kept().unwrap_or_default();
+        all.retain(|one| one.here);
+        all
+    }
+
+    /// Every move here that is kept, also of a session the account does not
+    /// have here now. Fails where what is kept cannot be read, which is not
+    /// the same as none.
+    pub fn moves_kept(&self) -> Result<Vec<MovedHere>, String> {
+        self.inner.moves_kept()
     }
 
     /// Moves the session `token` back to the machine it came from, which
@@ -2171,23 +2184,24 @@ impl Inner {
         saved.map(|()| true)
     }
 
-    fn moved_here(&self) -> Vec<MovedHere> {
-        let all = self.moves_here(|all| all.clone()).unwrap_or_default();
+    fn moves_kept(&self) -> Result<Vec<MovedHere>, String> {
+        let all = self.moves_here(|all| all.clone())?;
         if all.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let here = self
             .engine_now()
             .and_then(|engine| engine.homed_here().map_err(|e| e.to_string()))
             .unwrap_or_default();
-        all.into_iter()
-            .filter(|(token, value)| crate::held_moves::returning(value) || here.contains(token))
+        let listed = all
+            .into_iter()
             .filter_map(|(token, value)| {
                 let at = value["movedAt"].as_u64()?;
                 let returning = crate::held_moves::returning(&value);
                 let undo = !returning && !crate::held_moves::stays(&value);
                 let one: Unsure = serde_json::from_value(value).ok()?;
                 Some(MovedHere {
+                    here: returning || here.contains(&token),
                     token,
                     machine_id: one.continued.machine_id.clone(),
                     machine: one.continued.machine.clone(),
@@ -2202,7 +2216,8 @@ impl Inner {
                     continued: one.continued,
                 })
             })
-            .collect()
+            .collect();
+        Ok(listed)
     }
 
     fn move_back(

@@ -4795,6 +4795,29 @@ fn a_machine_that_lost_the_answer_to_undo_asks_the_account_where_the_session_is(
 }
 
 #[test]
+fn a_move_is_listed_as_kept_until_it_is_not_whatever_the_account_says() {
+    let two = Two::new("kept-listed");
+    let (_source, asked, _) = two.sent(Vec::new());
+    assert!(continued(&two.taken(&asked)));
+    let kept = || {
+        let all = two.here.moves_kept().unwrap();
+        all.iter().map(|one| one.here).collect::<Vec<_>>()
+    };
+    assert_eq!(kept(), [true]);
+    // The engine is away, as while this machine is signed out.
+    let engine = two.here.inner().slot().engine.take();
+    assert_eq!(kept(), [false]);
+    assert!(two.here.moved_here().is_empty());
+    two.here.inner().slot().engine = engine;
+    let beside = kept_in(&two, crate::held_moves::STAYS_HERE);
+    fs::write(&beside, "{").unwrap();
+    assert!(two.here.moves_kept().is_err());
+    fs::remove_file(&beside).unwrap();
+    two.here.stay_here(TOKEN).unwrap();
+    assert!(kept().is_empty());
+}
+
+#[test]
 fn an_undo_that_comes_late_leaves_a_newer_move_alone() {
     let two = Two::new("undo-late");
     let (_source, asked, _) = two.sent(Vec::new());

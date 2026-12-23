@@ -3634,6 +3634,9 @@ export interface MovedHere {
   returning: boolean;
   /** It can be moved back. One that brought messages cannot. */
   undo: boolean;
+  /** False while the account does not have it here, or cannot be asked:
+      the move is still kept then, and is not shown. */
+  here?: boolean;
   /** Its name when it moved, and what resuming it here needs. */
   title: string | null;
   continued: Continued;

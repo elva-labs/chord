@@ -4452,7 +4452,7 @@ async fn account_continue_undo(
 #[tauri::command]
 async fn account_moved_here(core: State<'_, Arc<Core>>) -> Result<Value, String> {
     let core = Arc::clone(&core);
-    blocking(move || value(core.account()?.moved_here())).await
+    blocking(move || value(core.account()?.moves_kept()?)).await
 }
 
 /// Moves the session `token` back to the machine it came from, ending its
