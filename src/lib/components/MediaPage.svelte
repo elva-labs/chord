@@ -621,7 +621,7 @@
     color: rgb(255 255 255 / 70%);
   }
 
-  .failed {
+  .opened .failed {
     margin: 0;
     max-width: 60ch;
     font-size: 13px;
