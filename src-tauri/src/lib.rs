@@ -4041,6 +4041,52 @@ async fn sessions_held(
     .await
 }
 
+#[tauri::command]
+async fn session_hold(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    request: Value,
+) -> Result<Value, String> {
+    let Route::Remote { host, .. } = route(&project) else {
+        return Err("Choose a session on another machine.".into());
+    };
+    let core = Arc::clone(&core);
+    let remotes = Arc::clone(&remotes);
+    blocking(move || {
+        let connection = remotes.connection(&host)?;
+        let mut params = request;
+        if !connection.session_hold() {
+            if params["cancel"] != true {
+                let token = params["token"].as_str().ok_or("Missing session token")?;
+                chord_core::account_here::holding::stop_older(token, |method, args| {
+                    connection.call(method, args)
+                })?;
+            }
+            return Ok(json!({"state":"legacy"}));
+        }
+        params["target"] = Value::String(core.account()?.hold_destination()?);
+        connection.call("session_hold", params)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn session_take_back(core: State<'_, Arc<Core>>, token: String) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.take_back(&token)?)).await
+}
+
+/// The user confirmed that the session is not on the machine that deleted it.
+#[tauri::command]
+async fn session_start_here_anyway(
+    core: State<'_, Arc<Core>>,
+    token: String,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.start_here_anyway(&token)?)).await
+}
+
 /// The host checks that the held session has no run before starting it.
 #[tauri::command]
 async fn sessions_held_resume(
@@ -5611,6 +5657,9 @@ pub fn run() {
             account_sessions_here,
             sessions_held,
             sessions_held_resume,
+            session_hold,
+            session_take_back,
+            session_start_here_anyway,
             sessions_held_read,
             sessions_held_seen,
             sessions_held_open,

@@ -25,6 +25,29 @@ body {
   --inset-bottom: 0px;
   --inset-left: 0px;
   --inset-keyboard: 0px;
+  /* What a page that scrolls as a whole keeps clear at its foot. Android's
+     WebView makes room for the keyboard under such a page by itself. */
+  --inset-foot: var(--inset-bottom);
+}
+
+:root[data-platform="iphone"] {
+  --inset-foot: max(var(--inset-bottom), var(--inset-keyboard));
+  /* The text size chosen on the iPhone, which its bridge tells. Any share
+     also keeps WebKit from drawing text larger on the phone's side. */
+  -webkit-text-size-adjust: var(--text-size, 100%);
+}
+
+/* A long press on an iPhone selects the text under it and offers to copy it,
+   over the menu the same press opens. What is pressed, and the list around
+   it, holds no text to select. */
+:root[data-platform="iphone"] :is(button, .sessions) {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+:root[data-platform="iphone"] :is(input, textarea) {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 :root[data-background] .sessions,
@@ -56,4 +79,23 @@ body {
 :root[data-background][data-cards] .settings section {
   background: var(--paint-card);
   background-attachment: fixed;
+}
+/* WebKit on an iPhone scrolls a fixed background with its element, so a page
+   longer than the screen lies on a layer that stays. */
+:root[data-platform="iphone"][data-background] :is(.sessions, .settings) {
+  isolation: isolate;
+  background: none;
+}
+:root[data-platform="iphone"][data-background] :is(.sessions, .settings)::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(var(--tint-side), var(--tint-side)), var(--tint-backdrop);
+}
+
+/* A see-through card is close in tone to the ground around it, so on an
+   iPhone its edge is a hairline of the background's own line over a drop. */
+:root[data-platform="iphone"][data-background][data-cards] {
+  --card-cast: 0 0 0 0.5px var(--tint-line-strong), 0 2px 8px rgb(0 0 0 / 0.08);
 }

@@ -610,3 +610,29 @@ test("an account repaired under the same name reads the checks again", async ({ 
   await repair("/home/ada/.claude-work");
   await expect.poll(reads).toBeGreaterThan(named);
 });
+
+test("an armed move waits for Move now before asking the account for the session", async ({ page }) => {
+  await open(page, {
+    __continueOutcome: { "away-1": { outcome: "cancelled", step: "commits", left: null } },
+  });
+  await page.evaluate(() => {
+    (window as unknown as { __setRelay: (read: unknown) => void }).__setRelay({
+      relay: { state: "connected" },
+      machines: [{
+        machine: "d2", device: "mini", name: "Mac mini", platform: "macos",
+        state: "online", choosable: true, chordVersion: "1.0.0", lastSeen: 0,
+      }],
+    });
+  });
+  await expect(page.getByTestId("open-on")).toBeEnabled();
+  await page.evaluate(() => { (window as unknown as { __waitForMove: boolean }).__waitForMove = true; });
+  await page.getByTestId("continue-here").click();
+  const armed = page.getByTestId("move-armed");
+  await expect(armed).toBeVisible();
+  await expect(armed.getByRole("status")).toHaveText("Moves here when this turn ends.");
+  await expect(armed.getByRole("button", { name: "Cancel" })).toBeInViewport();
+  expect((await accountCalls(page)).some(([name]) => name === "continue")).toBe(false);
+  await armed.getByRole("button", { name: "Move now" }).click();
+  await expect(armed).toBeHidden();
+  await expect.poll(async () => (await accountCalls(page)).some(([name]) => name === "continue")).toBe(true);
+});

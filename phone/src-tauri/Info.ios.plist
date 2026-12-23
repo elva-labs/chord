@@ -5,7 +5,7 @@
 	<key>NSFaceIDUsageDescription</key>
 	<string>Use Face ID to unlock Chord.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Scan the code on your computer to add this phone to Chord.</string>
+	<string>Scan the code your desktop shows, and take photos to attach to your messages.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

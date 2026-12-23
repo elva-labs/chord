@@ -107,7 +107,7 @@
     display: flex;
     flex-direction: column;
     gap: 14px;
-    padding: 6px calc(var(--inset-right) + 24px) calc(var(--inset-bottom) + 20px) calc(var(--inset-left) + 24px);
+    padding: 6px calc(var(--inset-right) + 24px) calc(var(--inset-foot) + 20px) calc(var(--inset-left) + 24px);
   }
 
   .lede {

@@ -8,6 +8,7 @@
   import Closed from "./Closed.svelte";
   import { lock, unlock, unlockWords } from "../gate.svelte";
   import { phone } from "../phone";
+  import { platformWords } from "../platform";
 
   const said = $derived(unlockWords(lock.said));
 </script>
@@ -16,7 +17,7 @@
   testid="locked"
   sign="lock"
   title="Chord is locked"
-  lede="Unlock with your fingerprint, face or the phone's PIN."
+  lede={platformWords().unlockWith}
 >
   {#snippet foot()}
     {#if said}

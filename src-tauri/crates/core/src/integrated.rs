@@ -1920,7 +1920,8 @@ pub struct Settings {
 /// shell or other, in the order they started, each as its start went out;
 /// `commands` every command of the user's queued or running, in the order
 /// sent, each as its last event told it, the running one with its output
-/// so far; `seq` the place of the last event that went out before it, 0
+/// so far; `plan` the agent's list of steps, left out when it made none
+/// since the user last wrote; `seq` the place of the last event that went out before it, 0
 /// when none did, so that a window that heard events around it can tell
 /// which came before it.
 #[derive(Debug, Clone, Serialize)]
@@ -1940,10 +1941,53 @@ pub struct Snapshot {
     pub resumed_at: Option<u64>,
     pub tasks: Vec<Event>,
     pub commands: Vec<Event>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<CurrentPlan>,
     pub seq: u64,
     /// Where the session was started to compact, where the core knows.
     #[serde(flatten)]
     pub compaction: Option<Compaction>,
+}
+
+/// The list of steps the agent of the main conversation works through, told
+/// beside events that do not hold it. `messages` are the user's that the
+/// work on it answers, none for work the agent began; `at` is when the
+/// list last changed, in milliseconds since the epoch.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurrentPlan {
+    pub messages: Vec<String>,
+    pub at: u64,
+    pub steps: Vec<PlanStep>,
+}
+
+impl CurrentPlan {
+    /// A longer list is not told: a part of it would count wrong.
+    pub const STEPS_KEEP: usize = 256;
+    /// The most of the steps' words, shared evenly between them.
+    pub const WORDS_KEEP: usize = 16 * 1024;
+    /// The most of one step's words.
+    pub const STEP_KEEP: usize = 512;
+    /// The latest messages are what a reader knows the work by.
+    pub const MESSAGES_KEEP: usize = 32;
+
+    /// The list as it is told, within its bounds.
+    pub fn told(messages: &[String], at: u64, steps: &[PlanStep]) -> Option<Self> {
+        if steps.is_empty() || steps.len() > Self::STEPS_KEEP {
+            return None;
+        }
+        let keep = Self::STEP_KEEP.min(Self::WORDS_KEEP / steps.len());
+        let mut steps = steps.to_vec();
+        for step in &mut steps {
+            cut(&mut step.text, keep);
+        }
+        let from = messages.len().saturating_sub(Self::MESSAGES_KEEP);
+        Some(Self {
+            messages: messages[from..].to_vec(),
+            at,
+            steps,
+        })
+    }
 }
 
 /// What a conversation said and did before a window took it up, read from
@@ -2182,6 +2226,10 @@ struct Tracker {
     /// its last event went out; the running one holds its output so far.
     commands: Vec<Event>,
     turn: bool,
+    /// The user's messages the agent works on or last worked on, and the
+    /// list of steps it made since it took the first of them.
+    answers: Vec<String>,
+    plan: Option<(u64, Vec<PlanStep>)>,
     /// Permission requests and questions waiting for an answer, in the
     /// order asked, each as it went out.
     asking: Vec<Event>,
@@ -2429,6 +2477,15 @@ impl Tracker {
             out.extend(self.commanded(event));
             return;
         }
+        if let Event::Plan {
+            parent: None,
+            text: None,
+            steps,
+            ..
+        } = &event
+        {
+            self.plan = Some((now_millis(), steps.clone()));
+        }
         // Also of a call that starts the turn it comes in.
         if let Event::ToolStarted { call, kind, .. } = &event {
             self.kinds.insert(call.clone(), (*kind, false));
@@ -2456,7 +2513,11 @@ impl Tracker {
                     agent: std::mem::take(&mut self.settings.agent),
                 };
                 self.efforts = efforts.clone();
-                if matches!(event, Event::Ready { .. }) {
+                if let Event::Ready { session_id, .. } = &event {
+                    // Another conversation has none of this one's steps.
+                    if self.keeps_for().is_some_and(|known| known != session_id) {
+                        self.plan = None;
+                    }
                     self.ready = Some(event.clone());
                 }
             }
@@ -2493,17 +2554,25 @@ impl Tracker {
                 self.reporting = false;
                 self.pending.retain(|m| !messages.contains(m));
                 self.told.retain(|m, _| !messages.contains(m));
+                if !messages.is_empty() {
+                    self.answers.clone_from(&messages);
+                    self.plan = None;
+                }
                 out.push(Event::TurnStarted { messages });
                 self.push_state(out);
                 return;
             }
             Event::Message {
                 message,
-                state: MessageState::Taken | MessageState::Dropped | MessageState::Withdrawn,
+                state:
+                    state @ (MessageState::Taken | MessageState::Dropped | MessageState::Withdrawn),
                 ..
             } => {
                 if !self.pending.contains(message) {
                     return;
+                }
+                if self.turn && *state == MessageState::Taken {
+                    self.answers.push(message.clone());
                 }
                 self.unsend(message);
             }
@@ -2623,6 +2692,13 @@ impl Tracker {
                     let call = Some(call);
                     self.close(out, |parent| *parent == call);
                 }
+            }
+            // What the list was of left the conversation.
+            Event::Rewound {
+                conversation: true, ..
+            } => {
+                self.plan = None;
+                self.answers.clear();
             }
             Event::Compacting => self.compacting = true,
             Event::Compacted { .. } | Event::CompactFailed { .. } => self.compacting = false,
@@ -2851,6 +2927,10 @@ impl Tracker {
             resumed_at: self.resumed_at,
             tasks: self.started.clone(),
             commands: self.commands.clone(),
+            plan: self
+                .plan
+                .as_ref()
+                .and_then(|(at, steps)| CurrentPlan::told(&self.answers, *at, steps)),
             seq: 0,
             compaction: None,
         }
@@ -3153,7 +3233,12 @@ struct Running {
     _timer: Sender<()>,
 }
 
+#[path = "integrated_move.rs"]
+pub(crate) mod moving;
+
 struct Machine {
+    arm: Option<moving::Arm>,
+    frozen: bool,
     driver: Box<dyn Driver>,
     tracker: Tracker,
     /// Messages held for an agent that takes none while a turn runs, in
@@ -3323,6 +3408,8 @@ impl Machine {
             ready,
             ended: false,
             said: None,
+            arm: None,
+            frozen: false,
             going_back: false,
             holds: 0,
             running: None,
@@ -3818,6 +3905,9 @@ impl Live {
     /// command. One the driver cannot make a line of is dropped, and the
     /// next one goes.
     fn release(&self, machine: &mut Machine, out: &mut Vec<Event>) {
+        if machine.arm.is_some() {
+            return;
+        }
         if let Some(message) = &machine.handed {
             if !machine.tracker.pending.contains(message) {
                 machine.handed = None;
@@ -5656,6 +5746,9 @@ fn deliver_as(
     }
     let went = {
         let mut machine = live.machine.lock().expect("machine lock");
+        if machine.moving() {
+            return Err(moving::MOVING.into());
+        }
         if machine.going_back {
             return Err(GOING_BACK.into());
         }
@@ -5684,7 +5777,8 @@ fn deliver_as(
         // Any message waits for the user's command before it, and for its
         // record.
         let holding = !machine.driver.takes_while_busy();
-        let hold = machine.running.is_some()
+        let hold = machine.arm.is_some()
+            || machine.running.is_some()
             || !machine.held.is_empty()
             || machine.driver.awaiting_hold()
             || machine.driver.recording()
@@ -5713,7 +5807,7 @@ fn deliver_as(
             // An agent that steers a reply into the turn waiting on the
             // questions takes the message there; the questions are settled
             // once it says it took it.
-            if holding && machine.steers_reply(replying) {
+            if machine.arm.is_none() && holding && machine.steers_reply(replying) {
                 let went = live.steer(&mut machine).ok();
                 if machine.steered.iter().any(|held| held.message == message) {
                     machine
@@ -5848,6 +5942,9 @@ pub fn run(
         return Err("the session is stopping".into());
     }
     let mut machine = live.machine.lock().expect("machine lock");
+    if machine.arm.is_some() {
+        return Err(moving::MOVING.into());
+    }
     if machine.ended {
         return Err("the session ended".into());
     }
@@ -6050,6 +6147,9 @@ fn answer_restored(
 ) -> Option<Result<(), String>> {
     let (asked, said) = {
         let mut machine = live.machine.lock().expect("machine lock");
+        if machine.moving() {
+            return Some(Err(moving::MOVING.into()));
+        }
         let Some(asked) = machine.tracker.restored(request).cloned() else {
             // A restored id no harness knows: the request was settled.
             return request
@@ -6274,6 +6374,9 @@ fn settle(
 ) -> Result<(), String> {
     let went = {
         let mut machine = live.machine.lock().expect("machine lock");
+        if machine.moving() {
+            return Err(moving::MOVING.into());
+        }
         let mut answered = answered(&machine.tracker)?;
         let mut out = Vec::new();
         let (line, held) = line(machine.driver.as_mut())?;
@@ -6376,6 +6479,9 @@ fn asked(
     }
     let (went, waiting) = {
         let mut machine = live.machine.lock().expect("machine lock");
+        if machine.moving() {
+            return Err(moving::MOVING.into());
+        }
         if machine.going_back && matches!(control, Control::Compact { .. } | Control::Review { .. })
         {
             return Err(GOING_BACK.into());
@@ -9041,6 +9147,114 @@ pub(crate) mod tests {
         );
     }
 
+    /// The snapshot of a session sent `messages`, after what its driver said.
+    pub(crate) fn snapshot_after(messages: &[&str], events: Vec<Event>) -> Snapshot {
+        let mut tracker = Tracker {
+            pending: messages.iter().map(|id| id.to_string()).collect(),
+            ..Tracker::default()
+        };
+        for event in events {
+            tracker.observe(event, &mut Vec::new());
+        }
+        tracker.snapshot()
+    }
+
+    /// A list of `n` steps with `done` of them done.
+    pub(crate) fn listed(done: usize, n: usize, parent: Option<&str>) -> Event {
+        Event::Plan {
+            call: None,
+            parent: parent.map(str::to_string),
+            text: None,
+            steps: (0..n)
+                .map(|at| PlanStep {
+                    text: format!("Step {}", at + 1),
+                    status: match at.cmp(&done) {
+                        std::cmp::Ordering::Less => StepStatus::Done,
+                        std::cmp::Ordering::Equal => StepStatus::Active,
+                        std::cmp::Ordering::Greater => StepStatus::Pending,
+                    },
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn the_snapshot_holds_the_main_list_until_the_user_s_next_message() {
+        let done = |plan: &CurrentPlan| {
+            plan.steps
+                .iter()
+                .filter(|step| step.status == StepStatus::Done)
+                .count()
+        };
+        assert!(snapshot_after(&[M1], vec![turn(&[M1])]).plan.is_none());
+        let json = serde_json::to_value(snapshot_after(&[M1], vec![turn(&[M1])])).unwrap();
+        assert!(json.get("plan").is_none(), "nothing where there is none");
+
+        let work = || vec![turn(&[M1]), listed(1, 4, None), listed(2, 4, None)];
+        let plan = snapshot_after(&[M1], work()).plan.unwrap();
+        assert_eq!((done(&plan), plan.steps.len()), (2, 4), "the latest");
+        assert_eq!(plan.messages, [M1]);
+        assert!(plan.at > 0);
+
+        let mut events = work();
+        events.push(listed(3, 9, Some("sub")));
+        events.push(Event::message(M2, MessageState::Taken, None));
+        events.push(ended());
+        events.push(turn(&[]));
+        let plan = snapshot_after(&[M1, M2], events).plan.unwrap();
+        assert_eq!(plan.steps.len(), 4, "never a subagent's");
+        assert_eq!(plan.messages, [M1, M2], "with what the turn took since");
+
+        let mut events = work();
+        events.extend([ended(), turn(&[M2])]);
+        assert!(snapshot_after(&[M1, M2], events).plan.is_none());
+    }
+
+    #[test]
+    fn going_back_leaves_no_list_in_the_snapshot_and_no_message_it_answers() {
+        let back = |conversation: bool| {
+            let rewound = Event::Rewound {
+                message: M1.into(),
+                conversation,
+                files: vec![],
+                by: None,
+            };
+            vec![turn(&[M1]), listed(1, 4, None), ended(), rewound]
+        };
+        let kept = snapshot_after(&[M1], back(false)).plan.unwrap();
+        assert_eq!(kept.messages, [M1], "where only files went back");
+        assert!(snapshot_after(&[M1], back(true)).plan.is_none());
+
+        let mut events = back(true);
+        events.extend([turn(&[]), listed(1, 2, None)]);
+        let plan = snapshot_after(&[M1], events).plan.unwrap();
+        assert!(plan.messages.is_empty(), "a turn of the agent's own");
+    }
+
+    #[test]
+    fn a_list_told_apart_is_bounded() {
+        let step = |words: usize| PlanStep {
+            text: "å".repeat(words),
+            status: StepStatus::Pending,
+        };
+        let messages: Vec<String> = (0..99).map(|id| format!("m{id}")).collect();
+        let few = CurrentPlan::told(&messages, 1, &vec![step(9_000); 3]).unwrap();
+        assert!(few
+            .steps
+            .iter()
+            .all(|step| step.text.len() == CurrentPlan::STEP_KEEP));
+        assert_eq!(few.messages.len(), CurrentPlan::MESSAGES_KEEP);
+        assert_eq!(few.messages.last().unwrap(), "m98");
+        let many = CurrentPlan::told(&[], 1, &vec![step(9_000); CurrentPlan::STEPS_KEEP]).unwrap();
+        let words: usize = many.steps.iter().map(|step| step.text.len()).sum();
+        assert!(words <= CurrentPlan::WORDS_KEEP);
+        assert!(
+            CurrentPlan::told(&[], 1, &vec![step(1); CurrentPlan::STEPS_KEEP + 1]).is_none(),
+            "a part of a list would count wrong"
+        );
+        assert!(CurrentPlan::told(&[], 1, &[]).is_none());
+    }
+
     #[test]
     fn the_snapshot_holds_the_tasks_still_running_as_they_started() {
         let start = |task: &str, kind, ambient| Event::TaskStarted {
@@ -9287,6 +9501,142 @@ pub(crate) mod tests {
             .all(|event| event["type"] != "answered"));
         reply(&bench.sessions, "int-bench", "q1", None).unwrap();
         assert_eq!(bench.next().as_deref(), Some("reply q1"));
+    }
+
+    #[test]
+    fn moving_now_interrupts_the_parent_and_keeps_its_queue_while_a_child_runs() {
+        let bench = Bench::new(fake());
+        bench.live.take("start");
+        let mut resting = fake();
+        resting.rests = true;
+        bench.live.machine.lock().unwrap().driver = resting;
+        let poll = |now| {
+            moving::freeze(&bench.sessions, "int-bench", "claim", now, true, |_, _| {
+                panic!("child still running")
+            })
+            .unwrap()
+        };
+        assert!(!poll(false));
+        bench.send(M1, "next");
+        assert!(!poll(true));
+        let machine = bench.live.machine.lock().unwrap();
+        assert!(!machine.tracker.turn);
+        assert!(machine.holds_message());
+        drop(machine);
+        moving::disarm(&bench.sessions, "int-bench", "claim");
+        assert_eq!(
+            bench.written.recv_timeout(Duration::from_secs(30)).unwrap(),
+            format!("send {M1} next on haiku")
+        );
+    }
+
+    #[test]
+    fn moving_replays_a_message_without_dismissing_a_restored_permission() {
+        let bench = Bench::new(fake());
+        bench.live.take("permission build");
+        {
+            let mut machine = bench.live.machine.lock().unwrap();
+            let Event::PermissionAsked { before_restart, .. } = &mut machine.tracker.asking[0]
+            else {
+                panic!("permission")
+            };
+            *before_restart = true;
+        }
+        moving::replay(&bench.sessions, "int-bench", M1, "next", &[], None).unwrap();
+        let machine = bench.live.machine.lock().unwrap();
+        assert!(machine.tracker.restored("p-build").is_some());
+    }
+
+    #[test]
+    fn moving_freezes_the_queue_and_stops_without_answering_a_waiting_permission() {
+        let bench = Bench::new(fake());
+        let sessions = &bench.sessions;
+        bench.send(M1, "start");
+        bench.live.take(&format!("start {M1}"));
+        assert!(
+            !moving::freeze(sessions, "int-bench", "claim", false, false, |_, _| panic!(
+                "turn runs"
+            ))
+            .unwrap()
+        );
+        bench.send(M2, "do this next");
+        bench.live.take("permission build");
+        let (marked, seen) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let stopped = scope.spawn(|| {
+                moving::freeze(sessions, "int-bench", "claim", true, false, |queue, requests| {
+                    assert_eq!(queue.len(), 1);
+                    assert_eq!(queue[0]["text"], "do this next");
+                    assert!(matches!(requests, [Event::PermissionAsked {request, ..}] if request == "p-build"));
+                    marked.send(()).unwrap();
+                    Ok(())
+                })
+            });
+            seen.recv_timeout(Duration::from_secs(30)).unwrap();
+            assert!(send(sessions, "int-bench", M3, "late", &[]).is_err());
+            assert!(answer(sessions, "int-bench", "p-build", Choice::Deny, None).is_err());
+            assert!(!sessions.running("int-bench"));
+            *bench.live.over.lock().unwrap() = true;
+            bench.live.gone.notify_all();
+            assert!(stopped.join().unwrap().unwrap());
+        });
+        assert!(answered(&bench).is_empty());
+    }
+
+    #[test]
+    fn a_message_the_agent_has_and_did_not_take_yet_keeps_the_session_from_moving() {
+        let bench = Bench::new(fake());
+        bench.send(M1, "next");
+        assert!(bench.next().is_some(), "it went to the agent");
+        assert!(!bench.live.machine.lock().unwrap().tracker.turn);
+        let poll = || {
+            moving::freeze(
+                &bench.sessions,
+                "int-bench",
+                "claim",
+                false,
+                false,
+                |_, _| panic!("the message would go to both"),
+            )
+            .unwrap()
+        };
+        assert!(!poll());
+        // Nor does a request put back after a restart let a turn be cut.
+        bench.live.take("permission build");
+        {
+            let mut machine = bench.live.machine.lock().unwrap();
+            let Event::PermissionAsked { before_restart, .. } = &mut machine.tracker.asking[0]
+            else {
+                panic!("permission")
+            };
+            *before_restart = true;
+        }
+        assert!(!poll());
+        bench.live.take(&format!("start {M1}"));
+        assert!(!poll());
+    }
+
+    #[test]
+    fn a_message_given_up_on_as_late_does_not_go_along_with_a_move() {
+        let bench = Bench::new(fake());
+        bench.live.take("permission build");
+        {
+            let mut machine = bench.live.machine.lock().unwrap();
+            let late = Event::message(M1, MessageState::Dropped, None);
+            machine.tracker.late_messages.insert(M1.into(), late);
+        }
+        let stopped = moving::freeze(
+            &bench.sessions,
+            "int-bench",
+            "claim",
+            false,
+            false,
+            |queue, _| {
+                assert!(queue.is_empty(), "{queue:?}");
+                Err("seen".into())
+            },
+        );
+        assert_eq!(stopped.unwrap_err(), "seen");
     }
 
     #[test]

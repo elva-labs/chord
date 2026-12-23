@@ -49,7 +49,7 @@ export function notificationStore(source: Phone) {
     state.error = false;
     try {
       state.data = await api.notifications!(save);
-      if (optingIn && !state.system.enabled && state.data && !state.data.unsupported && !state.system.problem) window.ChordSystem?.allowNotices();
+      if (optingIn && !state.system.enabled && state.data && !state.data.unsupported && !state.system.problem) window.ChordSystem?.allowNotices?.();
     } catch {
       state.error = true;
     } finally {
@@ -85,7 +85,7 @@ export function followNotices(source: Phone) {
     message();
     const result = await api.destination!(id).catch(() => "unavailable" as const);
     if (stopped || active !== id) return;
-    window.ChordSystem?.consumedNotice(id);
+    window.ChordSystem?.consumedNotice?.(id);
     const show = () => {
       if (stopped || active !== id) return;
       active = undefined;

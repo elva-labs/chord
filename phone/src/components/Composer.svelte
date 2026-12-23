@@ -34,6 +34,7 @@
   let { conversation, agent, running, off = null, onCompact, compactAvailable = false, controlsAvailable = false, harnessModes = [], onStop, onSend, onConfigure, text = $bindable(""), attachments = new Attachments() }: Props = $props();
 
   let field = $state<HTMLTextAreaElement | null>(null);
+  let draft = $state<HTMLElement | null>(null);
   let sheet = $state<"model" | "effort" | "mode" | "controls" | "commands" | "compact" | "context" | "confirm" | null>(null);
   let opener = $state<HTMLButtonElement | null>(null);
   function closeSheet() { sheet = null; queueMicrotask(() => opener?.focus({ preventScroll: true })); }
@@ -101,9 +102,25 @@
     }
   }
 
+  // An iPhone's bridge tells the insets anew when the text size changes.
   $effect(() => {
     void text;
+    void screen.insets;
     grow();
+  });
+
+  // Turning the phone, or the keyboard coming up on a low screen, changes the
+  // field's room with no word typed.
+  $effect(() => {
+    if (field === null) return;
+    const sizes = new ResizeObserver(grow);
+    sizes.observe(field);
+    return () => sizes.disconnect();
+  });
+
+  // The words on a failed image stand first in what scrolls on a low screen.
+  $effect(() => {
+    if (attachError && draft !== null) draft.scrollTop = 0;
   });
 
   function send() {
@@ -126,6 +143,7 @@
 </script>
 
 <div class="composer" class:dark={screen.dark} data-testid="composer">
+  <div class="draft" bind:this={draft}>
   {#if images.length > 0 || reading > 0}
     <div class="images" data-testid="composer-images">
       {#each images as image, at (at)}
@@ -155,6 +173,7 @@
     enterkeyhint="enter"
     data-testid="composer-field"
   ></textarea>
+  </div>
   <div class="ctl">
     <div class="picks">
       <button class="clip tap" aria-label="Attach images" data-testid="attach" disabled={reading > 0} onclick={() => attachments.openPicker()}><Icon name="clip" size={18} /></button>
@@ -419,6 +438,64 @@
     }
     50% {
       opacity: 0.4;
+    }
+  }
+
+  /* On its side a phone leaves little over the keyboard. The controls keep
+     their size, and what is written and attached stand beside each other in
+     what is left under the agent's line, scrolling past that. One line of
+     words always has room. */
+  @media (max-height: 500px) {
+    .composer {
+      box-sizing: border-box;
+      flex: 0 1 auto;
+      font-size: 1rem;
+      min-height: calc(62px + 1.5em);
+      max-height: calc(100% - 42px);
+      display: flex;
+      flex-direction: column;
+      margin-bottom: 6px;
+      padding-block: 6px 4px;
+    }
+
+    .ctl {
+      flex: none;
+    }
+
+    .draft {
+      flex: 0 1 auto;
+      min-height: 1.5em;
+      margin-bottom: 4px;
+      display: grid;
+      grid-template: auto minmax(0, 1fr) / auto minmax(0, 1fr);
+      overflow-y: auto;
+    }
+
+    .attach-error {
+      grid-area: 1 / 1 / 2 / 3;
+    }
+
+    .images {
+      grid-area: 2 / 1;
+      align-self: start;
+      height: 56px;
+      max-width: 40vw;
+      max-height: 100%;
+      margin: 0 10px 0 0;
+    }
+
+    .thumb {
+      height: 100%;
+    }
+
+    .drop {
+      top: 2px;
+    }
+
+    textarea {
+      grid-area: 2 / 2;
+      max-height: 100%;
+      margin: 0;
     }
   }
 </style>

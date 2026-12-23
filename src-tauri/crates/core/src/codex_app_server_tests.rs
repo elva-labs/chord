@@ -1309,6 +1309,28 @@ fn an_mcp_call_and_the_other_tools_are_sorted_by_what_they_do() {
     assert_eq!(out.len(), 12, "nothing for what is no tool: {out:?}");
 }
 
+/// Codex keeps no list in its record, so only the running session tells it.
+#[test]
+fn the_snapshot_tells_the_list_the_record_lacks() {
+    let mut driver = ready();
+    let mut out = turn(&mut driver, M1);
+    out.extend(events(
+        &mut driver,
+        &[notification(
+            "turn/plan/updated",
+            json!({"turnId": "turn-1", "plan": [
+                {"step": "Read", "status": "completed"},
+                {"step": "Write", "status": "inProgress"}]}),
+        )],
+    ));
+    let plan = crate::integrated::tests::snapshot_after(&[M1], out)
+        .plan
+        .unwrap();
+    assert_eq!(plan.messages, [M1]);
+    assert_eq!(plan.steps.len(), 2);
+    assert_eq!(plan.steps[1].status, StepStatus::Active);
+}
+
 #[test]
 fn a_plan_the_turn_s_diff_and_its_steps() {
     let mut driver = ready();

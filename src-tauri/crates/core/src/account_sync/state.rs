@@ -277,6 +277,14 @@ pub struct State {
     /// build that may have passed over any kind read the feed since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kinds_read: Option<KindsRead>,
+    /// The device id this machine last synced under. Each sign-in after a
+    /// sign-out gives it another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub this_device: Option<Id>,
+    /// The device ids this machine synced under before, whose sessions are
+    /// its own.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub earlier_devices: BTreeSet<Id>,
     #[serde(flatten)]
     pub rest: Map<String, Value>,
 }
@@ -339,6 +347,8 @@ impl Default for State {
             stream_delete_retry: (None, 0),
             stream_delete_not_before: BTreeMap::new(),
             kinds_read: None,
+            this_device: None,
+            earlier_devices: BTreeSet::new(),
             rest: Map::new(),
         }
     }

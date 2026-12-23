@@ -6,6 +6,9 @@
    */
   import Closed from "./Closed.svelte";
   import { phone } from "../phone";
+  import { platformWords } from "../platform";
+
+  const says = platformWords();
 
   let failed = $state(false);
 
@@ -22,13 +25,13 @@
 <Closed
   testid="no-screen-lock"
   sign="lock"
-  title="Set a screen lock first"
-  lede="Chord keeps its keys only on a phone with a PIN, pattern or password. Set one, then come back."
+  title={says.noLockTitle}
+  lede={says.noLockBody}
 >
   {#snippet foot()}
     {#if failed}
-      <p class="said" role="alert" data-testid="no-screen-lock-said">The settings did not open. Open them from the phone's home screen.</p>
+      <p class="said" role="alert" data-testid="no-screen-lock-said">{says.settingsFailed}</p>
     {/if}
-    <button class="btn" onclick={() => void openSettings()} data-testid="open-lock-settings">Open settings</button>
+    <button class="btn" onclick={() => void openSettings()} data-testid="open-lock-settings">{says.openSettings}</button>
   {/snippet}
 </Closed>

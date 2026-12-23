@@ -1431,6 +1431,14 @@ export interface RunningEntry {
     say. */
 export type IntegratedEvent = IntegratedEventBody & { id: string; seq?: number };
 
+/** The main agent's list of steps, told beside events that do not hold it:
+    the user's messages its work answers, and when it last changed. */
+export interface CurrentPlan {
+  messages: string[];
+  at: number;
+  steps: Extract<IntegratedEventBody, { type: "plan" }>["steps"];
+}
+
 /** What a window that comes to a session late, after a reload or as a
     second window, reads to catch up on what no transcript holds. It
     reflects every event that went out before it and none after, so a
@@ -1469,6 +1477,9 @@ export interface IntegratedSnapshot {
   resumedAt?: number | null;
   tasks?: Extract<IntegratedEventBody, { type: "taskStarted" }>[];
   commands?: Extract<IntegratedEventBody, { type: "command" }>[];
+  /** Absent where the agent made no list since the user last wrote, and
+      from a core that does not say. */
+  plan?: CurrentPlan;
   /** Where the session was started to compact, as on its start. */
   compactAt?: number | null;
   compactsAsSet?: boolean;
@@ -3564,6 +3575,8 @@ export interface ContinueUndone {
 
 /** What the window chose on the card. */
 export interface ContinueChoice {
+  /** The claim its machine offered it under, when that machine held it. */
+  claim?: string;
   token: string;
   /** The project folders the window has open. */
   folders: string[];
@@ -3883,6 +3896,7 @@ export interface AccountOverview {
   /** The sessions of the user's other machines in projects that sync. */
   elsewhere: ElsewhereSession[];
   /** This machine's sessions that went on on another machine. */
+  moving?: string[];
   movedAway?: MovedAway[];
   /** The account's Sessions storage usage, once read. */
   storage?: AccountStorage | null;
@@ -5103,6 +5117,12 @@ export interface Core {
   /** Lets go of the run of the session `token` whose claim could not be
       read, keeping the conversation and the work as they are. */
   accountContinueForget(token: string): Promise<void>;
+  sessionHold(project: string, request: { token: string; claim: string; now?: boolean; cancel?: boolean; renew?: boolean }):
+    Promise<{ state: "held" | "waiting" | "uploading" | "released" | "moved" | "legacy" }>;
+  sessionTakeBack(token: string): Promise<{ state: "released" | "moved" }>;
+  /** Frees the session `token` here, which shows as gone to a machine that
+      deleted its record, once the user confirmed that it is not there. */
+  sessionStartHereAnyway(token: string): Promise<{ state: "released" }>;
   /** Takes the newer work of this machine's session `token`, which went
       on on another machine, into its checkout, keeping what it holds
       first. */

@@ -52,6 +52,9 @@ use crate::work_snapshot::{self, SnapshotLimits, SnapshotOutcome, DEFAULT_MAX_SN
 /// The file in the state folder the moves acted on are written to.
 const MOVED_FILE: &str = "moved-away.json";
 
+/// What is said of a session the machine it went on on deleted.
+const DELETED_THERE: &str = "That machine deleted the session from the account since, so nothing newer can be taken from there.";
+
 /// How often the sessions that moved away are looked for, in
 /// milliseconds.
 pub const MOVES_EVERY_MS: u64 = 2_000;
@@ -245,6 +248,37 @@ fn write_moves(path: &Path, entries: &BTreeMap<String, Move>) {
 }
 
 impl Inner {
+    /// The new home can start the session as soon as the claim succeeds.
+    pub(super) fn brought_back(&self, token: &str) {
+        let mut slot = self.moves();
+        if slot.moves.entries.remove(token).is_some() {
+            self.write_moves(&slot.moves.entries);
+        }
+    }
+
+    /// Whether the state folder lists the session `token` as gone on on
+    /// another machine.
+    pub(super) fn move_saved(&self, token: &str) -> bool {
+        let slot = self.moves();
+        slot.moves
+            .entries
+            .get(token)
+            .is_some_and(|entry| read_moves(&self.moved_path()).get(token) == Some(entry))
+    }
+
+    /// Lists the session `token` as gone on on the machine `to`, which
+    /// deleted its record since, where it is not listed yet.
+    pub(super) fn list_deleted_there(&self, token: &str, to: &str) {
+        if !self.moves().moves.entries.contains_key(token) {
+            let entry = Move {
+                stage: Stage::Done,
+                why: Some(DELETED_THERE.into()),
+                ..fresh(to, self.time.now())
+            };
+            self.save_move(token, entry);
+        }
+    }
+
     fn moved_path(&self) -> PathBuf {
         crate::home::dir(&self.home).join(MOVED_FILE)
     }
@@ -346,9 +380,18 @@ impl Inner {
             let feed = slot.runner.as_ref().and_then(|runner| runner.last_synced());
             (engine, feed)
         };
-        let Ok(away) = engine.moved_away() else {
+        self.take_up_homes(&engine);
+        let Ok(mut away) = engine.moved_away() else {
             return;
         };
+        // A session held under an earlier device id of this machine has not
+        // gone anywhere.
+        let marks = crate::held_moves::marks(&self.home);
+        away.retain(|one| {
+            !marks
+                .iter()
+                .any(|mark| mark.token == one.token && mark.source == one.to.to_string())
+        });
         let home = engine.homed_here().unwrap_or_default();
         let mut went = Vec::new();
         let (todo, rows, stopped) = {
@@ -364,9 +407,12 @@ impl Inner {
             let entries = &mut slot.moves.entries;
             // A session continued here again, or closed here, is no longer
             // one that went on elsewhere. One the account stops listing
-            // because its syncing was switched off stays as it was.
+            // because its syncing was switched off stays as it was, and so
+            // does one its mark says was deleted there.
             entries.retain(|token, _| {
                 away.iter().any(|one| &one.token == token)
+                    || (!home.contains(token)
+                        && marks.iter().any(|m| m.deleted && &m.token == token))
                     || (!home.contains(token) && rows.iter().any(|row| &row.token == token))
             });
             let mut todo = Vec::new();

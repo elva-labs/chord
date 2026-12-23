@@ -98,7 +98,7 @@ or the system preference, palette colours, and colour-dot backgrounds with
 grain and the cards' share. The desktop's painter supplies the contrast
 guard. A newer record schema is ignored. Unknown appearance values fall
 back to the phone's default. Custom CSS is removed before the appearance
-reaches the page. Text size follows Android's font size setting.
+reaches the page. Text size follows the phone's own setting.
 
 The account reader refreshes its feed every minute. The page reads the
 sealed cache once on unlock and when the follower reports changed records.
@@ -143,9 +143,9 @@ service can read those encrypted contents. They still receive the network
 addresses and routing information needed to deliver them. The agent and its
 provider receive messages on the machine under that agent's own terms.
 
-Camera access is requested only to read a pairing code. Scanning uses Google's
-ML Kit barcode scanner through Google Play services. Camera images and scan
-results are processed on the phone, as [Google's ML Kit privacy
+Camera access is requested only to read a pairing code. Scanning on Android
+uses Google's ML Kit barcode scanner through Google Play services. Camera
+images and scan results are processed on the phone, as [Google's ML Kit privacy
 terms](https://developers.google.com/ml-kit/terms#privacy) describe. The typed
 code works without a camera or Google Play services.
 
@@ -402,6 +402,14 @@ are shortened oldest first before splitting; spoken words are shortened
 only when one item cannot fit. A page reports shortening explicitly. Images come as
 references. The readers' own retained-history limit still applies.
 
+A part that starts after the agent made its current list of steps carries
+that list as `plan`, with the user’s messages the work answers and when
+the list last changed. It is left out where the part holds a list, where
+the user has written since, and where the list is a subagent’s. The
+snapshot of a running session carries the same field, from what the agent
+said in that run. Both hold at most 256 steps and 16 KiB of their words;
+a longer list is left out whole. The desktop does not use the field.
+
 A relay reply can carry at most 16 MiB before compression, including its
 record header. A larger reply reports the size limit while keeping the
 connection available. A transcript's file size can differ from the history
@@ -446,6 +454,47 @@ Reading a finished child can hide its row while the conversation stays
 open. Its history and reply box remain available. A notification can
 open it directly. A child started by an agent outside Chord has no
 starter row and follows the same rule as one whose starter is missing.
+
+## The agent's steps on the phone
+
+While the agent works through a list of two or more steps, one line above
+the message box says which it is on, as [on the desktop](sessions.md#the-agents-steps).
+A question takes the message box’s place under the line.
+
+Press the line to open the list upward. It scrolls inside itself, and with
+the keyboard up it takes at most half of the conversation, and less on a
+small phone. Opening it leaves the keyboard as it was. Press the line again or go back to close
+it; the arrow at the top leaves the conversation at once. A question
+closes the list until you answer.
+
+The line stays through a lost connection and a lock, and an open list
+stays open through a reconnect. Reading earlier messages does not change
+it. A list that was finished before you opened the conversation shows only
+as “Planned 6 steps, all done” in the thread.
+
+A conversation opened in the middle of a very long turn, or a Codex one,
+shows the line at once. The computer tells the current list beside what
+the phone reads: from the running session, or from its records where the
+list was made before the part read. A list the phone has read itself
+counts first. A subagent’s list is never told.
+
+In these cases the line waits for the agent’s next update:
+
+- The computer or the phone has a Chord that does not tell the list.
+- The agent took a message of yours in the middle of a turn. The line can
+  be missing where the conversation is read again after that.
+- Chord was restarted on the computer after the list was made, and the
+  agent keeps no list in its records, as Codex does not.
+- The list has more than 256 steps. Very long step names are cut short.
+- The session has ended and its records hold no list, or the list was made
+  before the start of what Chord reads of a very long record.
+
+A computer whose Chord sends no steps shows no line.
+
+A screen reader reads the line as a button that says whether the list is
+open. Each step says whether it is done, under way or not started. Opened
+from a keyboard, the list takes the focus and Escape gives it back to the
+line.
 
 ## Answers during reconnection
 
@@ -795,4 +844,22 @@ so its connections do not last there. It connects again on return.
 **Name.** iOS tells apps the model and not the name its owner chose, so the
 phone joins the account as "iPhone". The Name row in Settings renames it.
 
-**Adding the phone.** The pairing code is typed. The app does not scan.
+**Adding the phone.** iOS reads the pairing code in the camera's picture, on
+the iPhone and without Google's services. It asks for the camera the first
+time Scan the code is chosen, or a photo is taken for a message. After a no
+it does not ask again, and scanning opens the typed code instead, which says
+that the camera was not allowed. It can be allowed later in the app's own page
+in Settings.
+
+**Notifications.** The app does not notify, and Settings has no row for it.
+
+**The page.** It keeps clear of the notch or Dynamic Island, the home
+indicator and the keyboard, upright and on its side. On its side, the message
+field takes the room the keyboard leaves and scrolls past that, with attached
+images beside it. A swipe from the left edge goes back, as the arrow at the
+top does, and first closes an open menu, sheet or dialog. A drag that goes
+more up or down than across scrolls, and nothing goes back while text is
+selected. Two fingers do not zoom the page. Text follows the iPhone's text
+size setting, also while the app runs. The larger sizes for accessibility
+show as the largest of the ordinary ones. The page names Face ID, Touch ID, the
+passcode and Settings where the Android app names Android's own.

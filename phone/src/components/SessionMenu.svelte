@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { covered, current } from "../route.svelte";
   import { pairing } from "../pairing.svelte";
   import { phone, accountPhone, completed, unsure, words, type ListedSession } from "../phone";
@@ -7,8 +7,11 @@
   const shown = untrack(() => ({ ...session }));
   const account = accountPhone(phone());
   const generation = untrack(() => pairing.view.account);
-  function done(method: string) {
+  async function done(method: string) {
     onClose();
+    // The menu's entry in the history is left first. WebKit takes two steps
+    // back asked for at once as one.
+    await tick();
     const route = current();
     if (method === "sessions_held_unread" && pairing.view.state === "paired" && pairing.view.account === generation && route.screen === "session" && route.machine === shown.machine && route.token === shown.token) onUnread?.();
   }
@@ -36,10 +39,10 @@
     error = null;
     try {
       await account.sessionAction(shown.machine, shown.token, method, { run: shown.run, instance: shown.instance, turn: shown.lastTurn });
-      done(method);
+      await done(method);
     } catch (failure) {
       if (completed(failure)) {
-        done(method);
+        await done(method);
         return;
       }
       const why = words(failure);
@@ -59,13 +62,17 @@
 </div>
 <style>
   .shade { position: fixed; inset: 0; z-index: 20; border: 0; background: rgb(0 0 0 / .32); }
-  .menu { position: fixed; right: 16px; top: 44%; z-index: 21; width: 246px; padding: 6px; border-radius: 12px; background: var(--surface); color: var(--ink); box-shadow: 0 8px 40px rgb(0 0 0 / .25); }
+  .menu { position: fixed; right: calc(var(--inset-right) + 16px); top: 44%; z-index: 21; width: 246px; padding: 6px; border-radius: 12px; background: var(--surface); color: var(--ink); box-shadow: 0 8px 40px rgb(0 0 0 / .25); }
   button:not(.shade) { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 48px; border: 0; border-radius: 8px; padding: 8px 12px; color: inherit; background: none; font: inherit; font-size: 15px; text-align: left; }
   button:not(.shade):focus-visible { outline: 2px solid var(--accent); }
   button:disabled { color: var(--ink-3); }
-  button:has(small) { flex-direction: column; align-items: flex-start; justify-content: center; }
+  button:not(.shade):has(small) { flex-direction: column; align-items: flex-start; justify-content: center; }
   small { font-size: 12px; color: var(--ink-2); }
   button.danger, p { color: var(--del); }
   p { padding: 0 12px; font-size: 13px; }
   hr { border: 0; border-top: 1px solid var(--rule); margin: 4px; }
+  /* A phone on its side is too low for a menu that starts by its middle. */
+  @media (max-height: 500px) {
+    .menu { top: 50%; max-height: calc(100dvh - var(--inset-top) - 2 * var(--inset-bottom) - 16px); overflow-y: auto; translate: 0 -50%; }
+  }
 </style>

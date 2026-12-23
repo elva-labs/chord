@@ -5,11 +5,11 @@ import { NO_INSETS, type Insets, type Phone } from "./phone";
  * cover it, and whether the page is dark.
  *
  * The page is drawn edge to edge, under the bars, and pads itself by the
- * insets the system reports; `env(safe-area-inset-*)` is 0 in Android's
- * WebView. The insets are stamped on `<html>` as `--inset-top`,
- * `--inset-right`, `--inset-bottom` and `--inset-left`, and where the keyboard covers the
- * bottom while it is up as `--inset-keyboard`. The page follows
- * the system's appearance unless `data-theme` on `<html>` says otherwise,
+ * insets the phone's bridge reports, the same way on both systems, since
+ * `env(safe-area-inset-*)` is 0 in Android's WebView. The insets are stamped
+ * on `<html>` as `--inset-top`, `--inset-right`, `--inset-bottom` and
+ * `--inset-left`, and where the keyboard covers the bottom while it is up as
+ * `--inset-keyboard`. The page follows the system's appearance unless `data-theme` on `<html>` says otherwise,
  * and the bars' icons follow the page.
  */
 export const screen = $state<{ insets: Insets; dark: boolean }>({ insets: NO_INSETS, dark: false });

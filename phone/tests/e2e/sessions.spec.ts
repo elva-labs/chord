@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { relaySnapshot, relayHistory } from "../conversations";
 import type { SessionsList } from "../../src/phone";
 import { LAB, NOW, NUC, STUDIO, machine, mockupList, session } from "../lists";
-import { heard, installFakePhone, setSessions, tellGate } from "./fake";
+import { heard, installFakePhone, onIphone, setSessions, tellGate } from "./fake";
 
 const box = async (locator: Locator) => (await locator.boundingBox())!;
 
@@ -216,7 +216,7 @@ test("the search narrows the list to what holds what is typed", async ({ page })
   await expect(page.getByTestId("sessions-empty")).toHaveText("No session or project holds that.");
 });
 
-test("Try now tries again, and a card put away stays away until the machine is back", async ({ page }) => {
+test("Try now tries again, and a card put away stays away until the machine is back", { tag: "@state" }, async ({ page }) => {
   const list = mockupList();
   await open(page, list);
   const card = page.getByTestId("away-card");
@@ -239,7 +239,7 @@ test("Try now tries again, and a card put away stays away until the machine is b
   await expect(card).toBeVisible();
 });
 
-test("a machine closed to others says how to open it, and one too old what to update", async ({ page }) => {
+test("a machine closed to others says how to open it, and one too old what to update", { tag: "@state" }, async ({ page }) => {
   const list: SessionsList = {
     inAccount: true,
     relay: { state: "connected" },
@@ -271,7 +271,7 @@ test("a machine closed to others says how to open it, and one too old what to up
   await expect(rowNamed(page, "Synced work")).toHaveCSS("opacity", "0.62");
 });
 
-test("with the relay out of reach one line says so in place of each machine's", async ({ page }) => {
+test("with the relay out of reach one line says so in place of each machine's", { tag: "@state" }, async ({ page }) => {
   const list = mockupList();
   list.relay = { state: "waiting", detail: "no network" };
   await open(page, list);
@@ -282,7 +282,7 @@ test("with the relay out of reach one line says so in place of each machine's", 
   await expect.poll(async () => (await heard(page)).tried).toBe(1);
 });
 
-test("the list follows what the machines tell as it changes", async ({ page }) => {
+test("the list follows what the machines tell as it changes", { tag: "@state" }, async ({ page }) => {
   const list = mockupList();
   await open(page, list);
   const next = structuredClone(list);
@@ -320,14 +320,14 @@ test("the list keeps clear of the system's bars", async ({ page }) => {
   expect((await box(title)).y).toBeGreaterThanOrEqual(40);
 });
 
-test("a phone that follows no account shows Welcome", async ({ page }) => {
+test("a phone that follows no account shows Welcome", { tag: "@state" }, async ({ page }) => {
   await installFakePhone(page);
   await page.goto("/");
   await expect(page.getByTestId("welcome")).toBeVisible();
   await expect(page.getByTestId("sessions")).toHaveCount(0);
 });
 
-test("a relay that says a while it is signed out keeps the list, reaching the machines", async ({ page }) => {
+test("a relay that says a while it is signed out keeps the list, reaching the machines", { tag: "@state" }, async ({ page }) => {
   const list = mockupList();
   await open(page, list);
   await setSessions(page, { ...list, relay: { state: "signed_out" } });
@@ -337,7 +337,7 @@ test("a relay that says a while it is signed out keeps the list, reaching the ma
   await expect(page.getByTestId("welcome")).toHaveCount(0);
 });
 
-test("a locked app shows no session, and the list as it is now once it opens", async ({ page }) => {
+test("a locked app shows no session, and the list as it is now once it opens", { tag: "@state" }, async ({ page }) => {
   await page.clock.install({ time: NOW });
   await installFakePhone(page, { sessions: mockupList(), gate: "locked", unlocks: ["cancelled"] });
   await page.goto("/");
@@ -401,7 +401,7 @@ test("long press opens only a cover, movement cancels it, and Back dismisses it"
 });
 
 for (const method of ["sessions_held_read", "sessions_held_unread", "integrated_interrupt"] as const) {
-  test(`row ${method} completed while locking stays done after unlock`, async ({ page }) => {
+  test(`row ${method} completed while locking stays done after unlock`, { tag: "@state" }, async ({ page }) => {
     await page.clock.install({ time: NOW });
     const unread = method === "sessions_held_read";
     await installFakePhone(page, {
@@ -431,14 +431,15 @@ test("a row says its status to a screen reader, which can open its menu without 
   const menu = page.getByRole("button", { name: "Session menu for First", exact: true });
   expect((await box(menu)).width, "out of sight until a key reaches it").toBeLessThanOrEqual(1);
   await row.focus();
-  await page.keyboard.press("Tab");
+  // Safari's Tab stops at fields alone, and at every control with Option.
+  await page.keyboard.press(onIphone(page) ? "Alt+Tab" : "Tab");
   await expect(menu).toBeFocused();
   expect((await box(menu)).width).toBe(40);
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("session-menu")).toBeVisible();
 });
 
-test("an unheard computer is looking and then offline", async ({ page }) => {
+test("an unheard computer is looking and then offline", { tag: "@state" }, async ({ page }) => {
   const list = mockupList();
   list.machines = [machine(STUDIO, "studio", { state: "looking", follows: "synced" })];
   list.sessions = [];
@@ -455,7 +456,7 @@ test("an unheard computer is looking and then offline", async ({ page }) => {
 });
 
 for (const resume of ["visibility", "unlock"]) {
-  test(`recovery restarts on ${resume} even after a minute away`, async ({ page }) => {
+  test(`recovery restarts on ${resume} even after a minute away`, { tag: "@state" }, async ({ page }) => {
     const list = mockupList();
     list.machines = [machine(STUDIO, "studio")];
     list.sessions = [session("one", "Live title")];
@@ -479,7 +480,7 @@ for (const resume of ["visibility", "unlock"]) {
   });
 }
 
-test("cold discovery keeps nested rows and chips quiet", async ({ page }) => {
+test("cold discovery keeps nested rows and chips quiet", { tag: "@state" }, async ({ page }) => {
   const list = mockupList();
   list.machines = [machine(STUDIO, "studio", { state: "looking", follows: "synced" })];
   list.sessions = [session("one", "Parent", { held: false }), session("two", "Nested", { starter: "one", held: false })];
@@ -492,7 +493,7 @@ test("cold discovery keeps nested rows and chips quiet", async ({ page }) => {
   await expect(page.getByTestId("machine-chip").locator(".away")).toBeVisible();
 });
 
-test("online opening reports an unanswered request only after grace", async ({ page }) => {
+test("online opening reports an unanswered request only after grace", { tag: "@state" }, async ({ page }) => {
   const list = mockupList();
   list.sessions = [];
   list.machines = [machine(STUDIO, "studio", { follows: "connecting" })];
@@ -504,7 +505,7 @@ test("online opening reports an unanswered request only after grace", async ({ p
   await expect(page.getByTestId("away-try")).toBeVisible();
 });
 
-test("an empty list and an empty search stay put through a drop", async ({ page }) => {
+test("an empty list and an empty search stay put through a drop", { tag: "@state" }, async ({ page }) => {
   const list = mockupList();
   list.sessions = [];
   list.machines = [machine(STUDIO, "studio")];
@@ -519,7 +520,7 @@ test("an empty list and an empty search stay put through a drop", async ({ page 
   await expect(page.getByTestId("sessions-loading")).toHaveCount(0);
 });
 
-test("a search during first discovery shows its empty result", async ({ page }) => {
+test("a search during first discovery shows its empty result", { tag: "@state" }, async ({ page }) => {
   const list = mockupList();
   list.sessions = [];
   list.machines = [machine(STUDIO, "studio", { state: "looking", follows: "synced" })];
@@ -529,7 +530,7 @@ test("a search during first discovery shows its empty result", async ({ page }) 
   await expect(page.getByTestId("sessions-empty")).toHaveText("No session or project holds that.");
 });
 
-test("an offline card and dimmed row survive unlock", async ({ page }) => {
+test("an offline card and dimmed row survive unlock", { tag: "@state" }, async ({ page }) => {
   const list = mockupList();
   list.machines = [machine(STUDIO, "studio")];
   list.sessions = [session("one", "Saved")];

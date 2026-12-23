@@ -5259,6 +5259,32 @@ mod tests {
     }
 
     #[test]
+    fn the_snapshot_tells_the_main_agent_s_list_and_no_subagent_s() {
+        let mut heard = vec![Event::TurnStarted {
+            messages: vec!["m1".into()],
+        }];
+        heard.extend(events(&mut stream(), &crate::claude_steps::tests::live()));
+        let plans = |subagent: bool| {
+            heard
+                .iter()
+                .rev()
+                .find_map(|event| match event {
+                    Event::Plan { parent, steps, .. } if parent.is_some() == subagent => {
+                        Some(steps.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let (main, subagent) = (plans(false), plans(true));
+        assert_ne!(main, subagent);
+        let plan = crate::integrated::tests::snapshot_after(&["m1"], heard)
+            .plan
+            .unwrap();
+        assert_eq!(plan.steps, main);
+    }
+
+    #[test]
     fn session_steps_resume_at_compaction_with_the_creators_lists() {
         let (_home, path) = crate::claude_steps::tests::session();
         let lines = crate::claude_steps::tests::live();

@@ -1064,6 +1064,15 @@ fn platform(_app: &tauri::AppHandle) -> Arc<dyn Platform> {
     Arc::new(platform::Unprovided)
 }
 
+/// Has the page enter the pairing code the app was launched with, if any.
+#[cfg(debug_assertions)]
+fn enter_probe_code(app: &tauri::AppHandle) {
+    let script = probe::code_script(std::env::var(probe::CODE).ok());
+    if let (Some(script), Some(page)) = (script, app.get_webview_window("main")) {
+        let _ = page.eval(script);
+    }
+}
+
 /// The commands the page may call. A debug build has the probes besides.
 fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     #[cfg(debug_assertions)]
@@ -1143,6 +1152,7 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_plugin_biometric::init())
         .plugin(ios::plugin())
+        .plugin(ios::scanner())
         .on_web_content_process_terminate(|page| {
             let _ = page.reload();
         });
@@ -1163,6 +1173,10 @@ pub fn run() {
                         .presence
                         .unlocked(view.state == gate::State::Open);
                     let _ = handle.emit(GATE_CHANGED, view);
+                    #[cfg(debug_assertions)]
+                    if view.state == gate::State::Open {
+                        enter_probe_code(&handle);
+                    }
                 }),
             );
             let (camera_platform, camera_scans) = (platform.clone(), scans.clone());

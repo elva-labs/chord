@@ -406,6 +406,11 @@ export interface Request {
     part copied into a fork keeps a key no part there has. */
 let questionCount = 0;
 
+/** Counts the lists of steps the same way, so one carried into a fresh
+    read of its conversation is known there. */
+let listCount = 0;
+export const newListKey = () => `steps-${++listCount}`;
+
 export class Conversation {
   /** The agent's id for the conversation, the one resuming takes. */
   sessionId = $state<string | null>(null);
@@ -1003,7 +1008,6 @@ export class Conversation {
     }
     this.order = [...from.order.filter((id) => said.has(id) || ran.has(id)), ...this.order];
     this.#inherited = from.sessionId;
-    this.#stepCount = Math.max(this.#stepCount, from.#stepCount);
     this.#turnCount = Math.max(this.#turnCount, ...ended);
     for (const entry of this.entries) {
       const n = Number(entry.key.slice(1));
@@ -1199,6 +1203,16 @@ export class Conversation {
     this.#limitHeard = limitHeard;
     if (after === undefined) after = this.entries[this.entries.length - 1]?.key ?? null;
     const left = this.current;
+    // A turn read in two parts has its list once, as it stands in the later.
+    const goesOn = later.slice(0, later.findIndex((entry) => entry.kind === "user") >>> 0);
+    // Its end is read again with the first part; there its later runs are
+    // the ones heard from no start.
+    const loose = goesOn.some((entry) => entry.kind === "agent" && this.#loose.has(entry.turn));
+    const halved = left ?? (loose ? this.entries.findLast((entry) => entry.kind === "agent")?.turn : undefined);
+    if (halved !== undefined && goesOn.some((entry) => entry.kind === "agent" && this.#planIn(entry.parts, true)))
+      for (const entry of this.entries)
+        if (entry.kind === "agent" && entry.turn === halved)
+          entry.parts = entry.parts.filter((part) => part.kind !== "plan" || part.text !== null);
     this.entries = [...this.entries, ...later];
     this.current = running;
     if (left !== null) {
@@ -1425,7 +1439,7 @@ export class Conversation {
             steps: event.steps,
             at: now,
             until: now,
-            ...(list ? { listKey: `steps-${++this.#stepCount}` } : {}),
+            ...(list ? { listKey: newListKey() } : {}),
           };
           parts.push(plan);
         } else {
@@ -2169,8 +2183,6 @@ export class Conversation {
     };
     return id;
   }
-
-  #stepCount = 0;
 
   #listRun(): Part[] | null {
     for (let i = this.entries.length - 1; i >= 0; i--) {

@@ -19,8 +19,8 @@ use crate::Core;
 
 pub use chord_link::protocol::{
     agreed, can, output_bytes, pick, refusal, refused, unknown_method, Behind, Message, Request,
-    HISTORY_BY_ACCOUNT, HISTORY_PARTS, NO_SUCH_METHOD, PHONE_METHODS, PROTOCOL, PROTOCOL_OLDEST,
-    PTY_OUTPUT,
+    FRAME_REPAIR, HISTORY_BY_ACCOUNT, HISTORY_PARTS, NO_SUCH_METHOD, PHONE_METHODS, PROTOCOL,
+    PROTOCOL_OLDEST, PTY_OUTPUT,
 };
 
 /// How long a terminal hung up on by `sessions_stop_all` has to go before
@@ -1588,6 +1588,17 @@ fn run(
             Ok(Value::Null)
         }
         "running" => Ok(json!(core.running())),
+        "session_hold" => {
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows", target_os = "linux"),
+                not(target_env = "musl")
+            ))]
+            {
+                return value(core.session_hold(&parse(params)?)?);
+            }
+            #[allow(unreachable_code)]
+            Err("This machine cannot hold a move.".into())
+        }
         "sessions_held" => {
             let rows = core.sessions_held();
             let rows = if params["phoneList"] == true {

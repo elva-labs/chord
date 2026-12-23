@@ -24,6 +24,8 @@ use crate::{activity, env, git, hook, project, pty, shell, transcripts, watch};
 
 #[path = "api_goal_seat.rs"]
 mod goal_seat;
+#[path = "api_moving.rs"]
+mod moving;
 #[path = "api_review.rs"]
 mod review;
 #[path = "api_taken.rs"]
@@ -218,6 +220,7 @@ pub struct Core {
     /// lead's run no end asked meanwhile ends, and no other start of the
     /// session begins.
     leading: Arc<std::sync::Mutex<Vec<String>>>,
+    move_gate: std::sync::RwLock<()>,
     /// The sessions held, as other devices are told of them.
     sessions_held: Arc<crate::sessions_held::Kept>,
 }
@@ -758,6 +761,7 @@ impl Core {
             running: Arc::default(),
             passes: Arc::default(),
             leading: Arc::default(),
+            move_gate: Default::default(),
             pictures: Default::default(),
             sessions_held: Arc::default(),
             home,
@@ -2377,6 +2381,8 @@ impl Core {
         output: impl FnOnce(&str) -> Output,
     ) -> Result<Spawned, String> {
         let _leading = self.claim_start(token)?;
+        let _gate = self.move_gate.read().map_err(|e| e.to_string())?;
+        self.check_move(token, session.as_deref())?;
         let _ = self.reload_harnesses();
         let (_reservation, registry) = self.reserve_harness(agent);
         let login = if token.is_some() && self.home().is_some() {
@@ -2909,6 +2915,32 @@ impl Core {
         starting || self.live_run(token).is_some()
     }
 
+    /// Refuses a session that is moving: held here for another machine,
+    /// brought here with its claim unanswered, or gone on elsewhere.
+    fn check_move(&self, token: Option<&str>, session: Option<&str>) -> Result<(), String> {
+        let went = token
+            .and_then(|token| self.continues_on(token.trim()))
+            .map(|machine| format!("The session continues on {machine}."));
+        // A mark can stand for a session that went on elsewhere, and then
+        // the machine is said.
+        let say = |why: String| went.clone().unwrap_or(why);
+        if let Some(home) = self.home() {
+            if let Some(session) = session {
+                crate::held_moves::check_conversation(home, session).map_err(say)?;
+                for row in self.sessions_held() {
+                    if row.conversation.as_deref() == Some(session) {
+                        crate::held_moves::check(home, &row.token).map_err(say)?;
+                    }
+                }
+            }
+            if let Some(token) = token.map(str::trim) {
+                crate::held_moves::check(home, token).map_err(say)?;
+                crate::held_moves::check_claimed(home, token)?;
+            }
+        }
+        went.map_or(Ok(()), Err)
+    }
+
     fn claim_start(&self, token: Option<&str>) -> Result<Leading<'_>, String> {
         Leading::claim(&self.leading, token, |token| {
             if let Some(id) = self
@@ -3264,6 +3296,8 @@ impl Core {
         mut run: Run,
         at: Option<String>,
     ) -> Result<crate::integrated::Started, String> {
+        let _gate = self.move_gate.read().map_err(|e| e.to_string())?;
+        self.check_move(run.token.as_deref(), run.session.as_deref())?;
         let _ = self.reload_harnesses();
         let (_reservation, registry) = self.reserve_harness(&run.agent);
         self.review_start_context(&mut run)?;
@@ -3610,6 +3644,11 @@ impl Core {
                 }
             }),
         )
+        .inspect(|started| {
+            if let (Some(home), Some(token)) = (self.home(), token) {
+                self.deliver_queue(home, token, &started.id);
+            }
+        })
         .map(|started| crate::integrated::Started {
             compaction: Some(compaction),
             ..started
@@ -7714,6 +7753,7 @@ pub(crate) mod tests {
             running: Arc::default(),
             passes: Arc::default(),
             leading: Arc::default(),
+            move_gate: Default::default(),
             sessions_held: Arc::default(),
         }
     }
@@ -12188,6 +12228,112 @@ pub(crate) mod tests {
         assert_eq!(sent["by"]["client"], "c-phone");
         assert_eq!(sent.get("sender"), None);
         crate::integrated::stop(&core.integrated, &id).unwrap();
+    }
+
+    #[test]
+    #[cfg(all(unix, not(target_env = "musl")))]
+    fn taking_a_move_back_sends_the_queue_with_its_existing_author() {
+        let (core, _recorder, home, project) = held_by_a_window("take-back-queue");
+        let sender = crate::integrated::MessageSender::Chord;
+        let msg = "00000000-0000-4000-8000-000000000003";
+        core.authors.reserve(msg, Some(&sender)).unwrap();
+        let event =
+            serde_json::json!({"message":msg, "text":"keep going", "images":[], "sender":sender});
+        crate::held_moves::save_queue(&home, "t-held", &[event]).unwrap();
+        let started = window_starts_it(&core, &project).unwrap();
+        assert!(crate::integrated::given(&core.integrated, &started.id, msg));
+        assert_eq!(core.authors.get(msg), Some(sender));
+        assert_eq!(runs_of_held(&core), std::slice::from_ref(&started.id));
+        crate::integrated::stop(&core.integrated, &started.id).unwrap();
+    }
+
+    #[test]
+    #[cfg(all(unix, not(target_env = "musl")))]
+    fn a_queued_message_that_cannot_be_sent_is_kept_and_said_and_the_next_one_goes() {
+        let (core, recorder, home, project) = held_by_a_window("bad-queue");
+        let good = "00000000-0000-4000-8000-000000000004";
+        let queue = [
+            serde_json::json!({"message": "bad", "text": "of a later version", "images": [{"new": 1}]}),
+            serde_json::json!({"message": good, "text": "keep going", "images": []}),
+        ];
+        crate::held_moves::save_queue(&home, "t-held", &queue).unwrap();
+        let started = window_starts_it(&core, &project).unwrap();
+        assert!(crate::integrated::given(
+            &core.integrated,
+            &started.id,
+            good
+        ));
+        assert_eq!(
+            crate::held_moves::queued(&home, "t-held").unwrap(),
+            queue[..1]
+        );
+        let by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let said = || {
+            recorder.events.lock().unwrap().iter().any(|(_, payload)| {
+                payload["type"] == "notice"
+                    && payload["message"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("of a later version"))
+            })
+        };
+        while !said() {
+            assert!(std::time::Instant::now() < by, "the conversation says so");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        crate::integrated::stop(&core.integrated, &started.id).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_damaged_mark_refuses_its_own_session_and_no_other() {
+        let (core, _recorder, home, project) = held_by_a_window("damaged-move");
+        let damaged = crate::held_moves::file(&home, "t-other");
+        std::fs::create_dir_all(damaged.parent().unwrap()).unwrap();
+        std::fs::write(damaged, "{").unwrap();
+        assert!(core
+            .check_move(Some("t-other"), None)
+            .unwrap_err()
+            .contains("moving"));
+        assert!(core.check_move(None, Some("another-conversation")).is_ok());
+        let started = window_starts_it(&core, &project).unwrap();
+        crate::integrated::stop(&core.integrated, &started.id).unwrap();
+        let conversation = held_row(&project, None).conversation.unwrap();
+        std::fs::write(crate::held_moves::file(&home, "t-held"), "{").unwrap();
+        assert!(core
+            .check_move(None, Some(&conversation))
+            .unwrap_err()
+            .contains("moving"));
+    }
+
+    #[test]
+    #[cfg(all(unix, not(target_env = "musl")))]
+    fn moving_mark_refuses_the_window_and_phone_after_a_restart() {
+        let (core, _recorder, home, project) = held_by_a_window("held-move");
+        crate::held_moves::mark_for_test(&home, "t-held");
+        assert!(core.check_move(None, Some("held-conversation")).is_err());
+        assert!(window_starts_it(&core, &project)
+            .unwrap_err()
+            .contains("moving"));
+        drop(core);
+        let mut registry = crate::adapter::Registry::default();
+        registry
+            .register(Arc::new(Reforking(&REFORKING_HARNESS)))
+            .unwrap();
+        let core = Core::at_home_with_registry(
+            Arc::new(Recorder::default()),
+            Some(home.to_path_buf()),
+            registry,
+        );
+        core.sessions_held_here(vec![held_row(&project, None)]);
+        let result = crate::protocol::dispatch_by(
+            &core,
+            "sessions_held_resume",
+            serde_json::json!({"token":"t-held"}),
+            Some(phone()),
+            |_| -> Output { Box::new(|_| true) },
+        );
+        assert!(result.unwrap_err().contains("moving"));
+        assert!(!core.token_live("t-held"));
     }
 
     /// The phone's calls, as its app shapes them from the row it follows,
