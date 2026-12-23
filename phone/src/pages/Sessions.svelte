@@ -16,6 +16,8 @@
   import Chevron from "$lib/components/Chevron.svelte";
   import MachineTag from "$lib/components/MachineTag.svelte";
   import AwayCard from "../components/AwayCard.svelte";
+  import ProfilePicture from "../components/ProfilePicture.svelte";
+  import { accountCopy, profilePicture } from "../settings.svelte";
   import SessionBranch from "../components/SessionBranch.svelte";
   import ViewMenu from "../components/ViewMenu.svelte";
   import { phone, type ListedSession } from "../phone";
@@ -61,7 +63,13 @@
 <main class="sessions" data-testid="sessions">
   <header class="top">
     <h1>Projects &amp; sessions</h1>
-    <button class="ib" aria-label="Settings" data-testid="settings-button" onclick={() => push({ screen: "settings" })}><AccountGlyph name="person" size={20} /></button>
+    <button class="ib" aria-label="Settings" data-testid="settings-button" onclick={() => push({ screen: "settings" })}>
+      <span class="me">
+        <ProfilePicture picture={profilePicture(accountCopy.data?.picture)}>
+          {#snippet fallback()}<AccountGlyph name="person" size={20} />{/snippet}
+        </ProfilePicture>
+      </span>
+    </button>
     <button
       class="ib"
       class:open={menuOpen}
@@ -226,6 +234,14 @@
     border-radius: 50%;
     background: none;
     color: var(--ink-2);
+  }
+
+  .me {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
   }
 
   .ib.open {

@@ -31,6 +31,7 @@ tauri-utils = { version = "2.11.1", features = ["build-2"] }
 # holds it to.
 [dependencies]
 parking_lot = "0.12.5"
+base64 = "0.22.1"
 chord-link = { path = "../../src-tauri/crates/link" }
 tauri = { version = "2.13.1", features = [] }
 tauri-plugin-opener = "2.7.3"

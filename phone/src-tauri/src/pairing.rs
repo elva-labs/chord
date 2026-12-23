@@ -400,17 +400,22 @@ impl Pairing {
             }
             let devices = chord_link::account_devices::list(&account.client)
                 .map_err(|_| Failure::new("The devices could not be reached. Try again."))?;
-            Ok(serde_json::json!({
+            let mut settings = serde_json::json!({
                 "name": profile.and_then(|p| p.name.as_deref()),
                 "login": profile.and_then(|p| p.login.as_deref()),
                 "picture": profile.and_then(|p| p.picture.as_deref()),
-                "notifications": chord_link::account_inbox::settings(&account.client,None).ok(),
                 "devices": devices.devices.into_iter().map(|d| serde_json::json!({
                     "id": d.id, "name": d.label.ok().map(|s| s.to_string()),
                     "current": d.current, "added": d.registered, "lastSeen": d.last_seen,
                     "addedBy": d.added_by, "platform": d.platform
                 })).collect::<Vec<_>>()
-            }))
+            });
+            // Choices that could not be read are left out, apart from null,
+            // which says the service has none.
+            if let Ok(choices) = chord_link::account_inbox::settings(&account.client, None) {
+                settings["notifications"] = choices;
+            }
+            Ok(settings)
         })
     }
 

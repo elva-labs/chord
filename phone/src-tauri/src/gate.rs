@@ -99,6 +99,9 @@ pub struct Gate {
     telling: Mutex<()>,
 }
 
+/// Where the history keeps Settings: no machine has an empty name.
+const KEPT_SETTINGS: &str = "settings";
+
 struct Inner {
     state: State,
     /// Counts the phone's locks and screen lock removals, so a prompt
@@ -228,6 +231,42 @@ impl Gate {
         let words = words.clone();
         drop(inner);
         words.write(text).map_err(Failure::new)
+    }
+
+    /// Keeps what Settings shows beside the history, under the same key and
+    /// account, serialized with key-first deletion.
+    pub fn keep_settings(
+        &self,
+        generation: u64,
+        settings: &serde_json::Value,
+    ) -> Result<(), Failure> {
+        let _io = self.outgoing_io.lock().unwrap_or_else(|e| e.into_inner());
+        let inner = self.inner();
+        if inner.state != State::Open {
+            return Err(Failure::new("Chord is locked."));
+        }
+        let words = inner
+            .outgoing
+            .as_ref()
+            .filter(|words| words.generation == generation)
+            .ok_or_else(|| Failure::new("The account changed."))?
+            .clone();
+        drop(inner);
+        words.key(true).map_err(Failure::new)?;
+        self.bound_history(generation)?.save(
+            String::new(),
+            KEPT_SETTINGS.into(),
+            serde_json::json!({ "items": [], "settings": settings }),
+        );
+        Ok(())
+    }
+
+    /// What Settings showed last for this account.
+    pub fn kept_settings(&self, generation: u64) -> Result<Option<serde_json::Value>, Failure> {
+        Ok(self
+            .history(generation)?
+            .read(String::new(), KEPT_SETTINGS.into())
+            .map(|mut kept| kept["settings"].take()))
     }
 
     /// Revokes access before deleting the key and both saved copies.
@@ -546,6 +585,27 @@ mod tests {
             .gate
             .keep_outbox(1, r#"{"version":1,"boxes":[]}"#)
             .is_err());
+    }
+
+    #[test]
+    fn kept_settings_go_with_the_account() {
+        let first = started(StandIn::default());
+        first.platform.answer(Ok(Prompted::Passed));
+        first.gate.unlock();
+        let settings = serde_json::json!({"login": "sample"});
+        // Nothing was written to a session, so this makes the key.
+        first.gate.keep_settings(1, &settings).unwrap();
+        assert_eq!(first.gate.kept_settings(1).unwrap(), Some(settings.clone()));
+        assert!(first.gate.keep_settings(2, &settings).is_err());
+        first.gate.clear_outgoing().unwrap();
+        // A late answer keeps nothing.
+        assert!(first.gate.keep_settings(1, &settings).is_err());
+        assert!(first.gate.kept_settings(1).is_err());
+        first
+            .gate
+            .bind_outgoing(2, chord_link::account_crypto::wire::Id::from([2; 16]))
+            .unwrap();
+        assert_eq!(first.gate.kept_settings(2).unwrap(), None);
     }
 
     #[test]
