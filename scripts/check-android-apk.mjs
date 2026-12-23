@@ -22,6 +22,10 @@ assert.match(badging, /uses-feature-not-required: name='android\.hardware\.camer
 assert.doesNotMatch(manifest, /android:debuggable[^\n]*=(?:\(type 0x12\))?(?:0xffffffff|true)/);
 assert.match(manifest, /android:allowBackup[^\n]*=(?:\(type 0x12\))?(?:0x0|false)/);
 assert.match(manifest, /android:usesCleartextTraffic[^\n]*=(?:\(type 0x12\))?(?:0x0|false)/);
+// The probes of a debug build are in one module, which reads this name.
+const library = execFileSync("unzip", ["-p", apk, "lib/arm64-v8a/libchord_phone_lib.so"], { maxBuffer: 1 << 30 });
+assert.ok(library.length > 0, "The APK's library is empty");
+assert.ok(!library.includes("CHORD_PROBE_CODE"), "The APK holds a debug build's probe");
 const allowed = new Set([
   "android.permission.CAMERA",
   "android.permission.VIBRATE",

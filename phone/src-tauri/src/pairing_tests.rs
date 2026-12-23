@@ -2208,7 +2208,7 @@ fn saving_words_is_independent_of_an_in_flight_conversation_and_key_first_clear(
     std::thread::scope(|scope| {
         let pairing = &phone.pairing;
         let network = scope.spawn(move || {
-            pairing.conversation_operation(generation, || {
+            pairing.conversation_operation(generation, |_| {
                 entered.send(()).unwrap();
                 released.recv().unwrap();
                 Ok(())
@@ -2259,7 +2259,7 @@ fn sign_out_revokes_outgoing_files_while_an_admitted_conversation_still_waits() 
     let (release, released) = std::sync::mpsc::channel();
     let reading = phone.clone();
     let network = std::thread::spawn(move || {
-        reading.pairing.conversation_operation(generation, || {
+        reading.pairing.conversation_operation(generation, |_| {
             entered.send(()).unwrap();
             released.recv().unwrap();
             Ok(())

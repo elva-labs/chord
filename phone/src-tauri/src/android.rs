@@ -13,10 +13,7 @@
 //! plugin, which allows the phone's code beside a fingerprint or face.
 //!
 //! The camera is the barcode scanner's Kotlin plugin, which this module
-//! registers and calls itself rather than through the scanner's Tauri
-//! plugin, so what it reads comes to the app's Rust and never to the page.
-//! It shows the camera behind the page, which it makes transparent, and
-//! needs Google services for its reader.
+//! registers itself. It needs Google services for its reader.
 
 use std::sync::{Arc, OnceLock};
 
@@ -27,7 +24,7 @@ use tauri::plugin::{Builder, PluginHandle, TauriPlugin};
 use tauri::{Manager, Wry};
 use zeroize::Zeroizing;
 
-use crate::mobile::{self, refused};
+use crate::mobile::{self, refused, Scanner};
 use crate::platform::{
     Camera, Heard, Lock, Network, Platform, PlatformError, Prompted, Scanned, Standing, Wrapped,
 };
@@ -47,9 +44,6 @@ pub fn plugin() -> TauriPlugin<Wry> {
         .build()
 }
 
-/// The barcode scanner's Kotlin plugin, once it is registered.
-struct Scanner(PluginHandle<Wry>);
-
 /// The plugin that registers the barcode scanner's Kotlin plugin, which
 /// the page has no permission to call.
 pub fn scanner() -> TauriPlugin<Wry> {
@@ -65,7 +59,7 @@ pub fn scanner() -> TauriPlugin<Wry> {
 
 pub struct Android {
     system: PluginHandle<Wry>,
-    scanner: Option<PluginHandle<Wry>>,
+    scanner: Option<Scanner>,
     app: tauri::AppHandle<Wry>,
     keychain: OnceLock<Arc<SystemKeychain>>,
     /// The locks reported that the app's lock has yet to hear of.
@@ -77,7 +71,9 @@ impl Android {
     /// register.
     pub fn new(app: &tauri::AppHandle<Wry>) -> Option<Self> {
         let system = app.try_state::<System>()?.0.clone();
-        let scanner = app.try_state::<Scanner>().map(|scanner| scanner.0.clone());
+        let scanner = app
+            .try_state::<Scanner>()
+            .map(|scanner| scanner.inner().clone());
         Some(Android {
             system,
             scanner,
@@ -92,6 +88,10 @@ impl Android {
             .get()
             .map(|keychain| &**keychain)
             .ok_or(PlatformError::Unavailable)
+    }
+
+    fn scanner(&self) -> Result<&Scanner, PlatformError> {
+        self.scanner.as_ref().ok_or(PlatformError::Unavailable)
     }
 
     fn device(&self) -> Option<Device> {
@@ -109,24 +109,6 @@ struct Device {
     name: String,
     camera: bool,
     services: bool,
-}
-
-/// What the scanner says of the camera's permission.
-#[derive(Deserialize)]
-struct Permissions {
-    camera: String,
-}
-
-#[derive(Serialize)]
-struct ScanOptions {
-    formats: [&'static str; 1],
-    windowed: bool,
-}
-
-/// What the scanner read. Only its content is taken.
-#[derive(Deserialize)]
-struct Read {
-    content: String,
 }
 
 #[derive(Serialize)]
@@ -304,47 +286,23 @@ impl Platform for Android {
     }
 
     fn allow_camera(&self) -> Result<bool, PlatformError> {
-        let scanner = self.scanner.as_ref().ok_or(PlatformError::Unavailable)?;
-        let asked: Permissions = scanner
-            .run_mobile_plugin("requestPermissions", ())
-            .map_err(|_| PlatformError::Refused("the camera's permission was not asked".into()))?;
-        Ok(asked.camera == "granted")
+        self.scanner()?.allow()
     }
 
-    /// The scanner's answer carries what it read; it is never logged.
     fn scan(&self) -> Result<Scanned, PlatformError> {
-        let scanner = self.scanner.as_ref().ok_or(PlatformError::Unavailable)?;
-        let options = ScanOptions {
-            formats: ["QR_CODE"],
-            windowed: true,
-        };
-        match scanner.run_mobile_plugin::<Read>("scan", options) {
-            Ok(read) => Ok(Scanned::Read(Zeroizing::new(read.content))),
-            Err(tauri::plugin::mobile::PluginInvokeError::InvokeRejected(rejected))
-                if rejected.message.as_deref() == Some("cancelled") =>
-            {
-                Ok(Scanned::Cancelled)
-            }
-            Err(_) => Err(PlatformError::Refused("the scanner did not scan".into())),
-        }
+        self.scanner()?.scan()
     }
 
     fn settle_scan(&self) -> Result<(), PlatformError> {
         self.system
             .run_mobile_plugin::<()>("settleCamera", ())
             .map_err(|_| PlatformError::Refused("the camera provider did not settle".into()))?;
-        self.scanner
-            .as_ref()
-            .ok_or(PlatformError::Unavailable)?
-            .run_mobile_plugin::<()>("cancel", ())
-            .map_err(|_| PlatformError::Refused("the camera did not close".into()))
+        self.scanner()?.put_away()
     }
 
     fn cancel_scan(&self) {
-        if let Some(scanner) = &self.scanner {
-            if scanner.run_mobile_plugin::<()>("cancel", ()).is_err() {
-                eprintln!("chord-phone: the camera was not put away");
-            }
+        if let Ok(scanner) = self.scanner() {
+            scanner.cancel();
         }
     }
 }

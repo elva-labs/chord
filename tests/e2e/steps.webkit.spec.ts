@@ -140,6 +140,24 @@ test("finished steps wait for the user before giving the list to history", async
   await expect(page.getByTestId("step-list").locator("li")).toHaveCount(6);
 });
 
+test("a finished list stays gone when the agent goes on by itself, until it takes it up again", async ({ page }) => {
+  await open(page);
+  const line = page.getByTestId("step-line");
+  await act(page, begin + list(6, 3));
+  await expect(line).toContainText("Step 3");
+  await act(page, list(6, 7) + "f.endTurn(id);");
+  await expect(line).toHaveText("All 6 steps done");
+  await expect(line).toHaveCount(0);
+  await act(page, 'f.startTurn(id, []); f.emit(id, { type: "text", block: "woken", parent: null, text: "The export finished.", done: true });');
+  await expect(page.getByText("The export finished.")).toBeVisible();
+  await expect(line).toHaveCount(0);
+  await act(page, list(6, 6));
+  await expect(line).toContainText("Step 6");
+  await act(page, list(6, 7) + "f.endTurn(id);");
+  await expect(line).toHaveText("All 6 steps done");
+  await expect(line).toHaveCount(0);
+});
+
 test("the Sessions switch leaves list tools to the harness at the next start", async ({ page }) => {
   await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"] } });
   await page.goto("/");

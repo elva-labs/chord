@@ -1,4 +1,5 @@
 import type { ReadHistory } from "../../src/historyParts";
+import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
 import type { Core, IntegratedEventBody, IntegratedHistory, IntegratedSnapshot, IntegratedImage } from "../../src/core";
 import type { AccountSettings, AccountAppearance, ConversationItem, GateState, GateView, Insets, PairingView, ScanEnd, Phone, SessionsList, Stage, Unlocked } from "../../src/phone";
@@ -8,6 +9,8 @@ import type { AccountSettings, AccountAppearance, ConversationItem, GateState, G
     and what its history holds. */
 export interface FakeConversation {
   partItems?: number;
+  /** The list of steps told with a part that starts after it was made. */
+  partPlan?: import("../../src/core").CurrentPlan;
   composerSupport?: boolean;
   images?: Record<string, IntegratedImage>;
   thumbnails?: Record<string, IntegratedImage>;
@@ -26,6 +29,8 @@ export interface FakeConversation {
   sendError?: string;
   /** The session starts again only once the spec says so. */
   holdStart?: boolean;
+  /** The snapshot is answered only once the spec says so. */
+  holdSnapshot?: boolean;
   /** Suppress one completed reply across a lock. */
   lockAfter?: string;
 }
@@ -50,6 +55,8 @@ export interface FakePhone {
   signOutOffline?: boolean;
   stage?: Stage;
   insets?: Insets;
+  /** The iPhone's body text in pixels, 17 at its standard text size. */
+  textSize?: number;
   /** Where the lock stands when the page loads; open unless set. */
   gate?: GateState;
   /** The answers to the unlocks in turn; each one after them opens. An
@@ -73,6 +80,8 @@ export interface FakePhone {
 /** What the page did through the fakes, read back by a spec. */
 export interface Heard {
   bars: boolean[];
+  /** Whether text is selected, by an iPhone's page's last word. */
+  selecting?: boolean;
   outgoing?: string | null;
   opened: string[];
   unlocks: number;
@@ -93,17 +102,39 @@ export interface Heard {
   pairCancels: number;
 }
 
+const BRIDGE = readFileSync(new URL("../../src-tauri/src/iphone_bridge.js", import.meta.url), "utf8");
+
+/** Whether the spec runs in WebKit, where the page is an iPhone's. */
+export const onIphone = (page: Page) => page.context().browser()!.browserType().name() === "webkit";
+
 /**
  * Puts a fake behind both of the phone's seams before the app loads: the
  * core it shares with the desktop, as `__CHORD_PHONE_CORE__`, and what
  * only a phone does, as `__CHORD_PHONE__`. The insets can be moved later
  * with `moveInsets`, as Android moves them.
  *
+ * In WebKit the page has the app's own bridge of the iPhone, and the fake
+ * leaves the screen to it: the insets are set where the bridge reads them,
+ * on the elements a browser gives no safe area, and the keyboard by the call
+ * the app's Swift makes.
+ *
  * The function is serialised into the page, so it refers to nothing outside
  * itself.
  */
 export async function installFakePhone(page: Page, options: FakePhone = {}) {
-  await page.addInitScript((options: FakePhone) => {
+  const iphone = onIphone(page);
+  if (iphone) {
+    // The bridge needs the document's element, which the app's web view has
+    // made by the time it runs it and a browser's init script does not.
+    const moved = `window.__MOVE_INSETS__(${JSON.stringify(options.insets ?? { top: 0, right: 0, bottom: 0, left: 0 })});
+      window.__SIZE_TEXT__(${options.textSize ?? 17})`;
+    await page.route("/", async (route) => {
+      const response = await route.fetch();
+      const body = (await response.text()).replace("<head>", () => `<head><script>${BRIDGE};${moved}</script>`);
+      await route.fulfill({ response, body });
+    });
+  }
+  await page.addInitScript(({ options, iphone }: { options: FakePhone; iphone: boolean }) => {
     const heard: Heard = { bars: [], opened: [], unlocks: 0, settings: 0, refused: 0, tried: 0, calls: [], followed: null, codes: [], scans: 0, scanCancels: 0, pairCancels: 0 };
     const conversations = options.conversations ?? {};
     const histories = options.histories ?? {};
@@ -153,6 +184,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
           }
           return (params.refs as string[]).map((ref) => followed.images?.[ref] ?? null);
         case "integrated_snapshot":
+          if (followed.holdSnapshot) await new Promise<void>((resolve) => starts.push(resolve));
           if (followed.snapshot === null) throw notRunning;
           return followed.snapshot === null ? null : { ...followed.snapshot, phoneComposer: followed.composerSupport !== false, phoneHarness: { modes: [], compact: true } };
         case "integrated_answer":
@@ -182,7 +214,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
             const missing = cursor !== undefined && at < 0;
             const end = request.before && !missing ? at : request.after && !missing ? Math.min(items.length, at + 1 + followed.partItems) : items.length;
             const start = request.after && !missing ? at + 1 : Math.max(0, end - followed.partItems);
-            return { items: items.slice(start, end), cut: followed.history.cut || start > 0,
+            return { items: items.slice(start, end), cut: followed.history.cut || start > 0, ...(followed.partPlan && !cursor ? { plan: followed.partPlan } : {}),
               part: { ids: items.slice(start, end).map((_, i) => `item-${start + i}`), before: start > 0, after: end < items.length, missing, shortened: false } };
           }
           return followed.history;
@@ -466,6 +498,14 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       },
     };
     const page = window as unknown as Record<string, unknown>;
+    if (iphone) {
+      for (const own of ["insets", "onInsets", "systemBars"]) delete (phone as unknown as Record<string, unknown>)[own];
+      const handler = (heard: (said: boolean) => void) => ({ postMessage: heard });
+      page.webkit = { messageHandlers: {
+        chordBars: handler((dark) => heard.bars.push(dark)),
+        chordSelecting: handler((selecting) => (heard.selecting = selecting)),
+      } };
+    }
     page.__CHORD_PHONE_CORE__ = core;
     page.__CHORD_PHONE__ = phone;
     page.__HEARD__ = heard;
@@ -488,11 +528,20 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       options.appearance = value;
       if (gate === 'open') for (const listener of appearanceListeners) listener();
     };
+    page.__SIZE_TEXT__ = (size: number) => {
+      document.querySelector<HTMLElement>("[data-text-size]")!.style.width = `${size}px`;
+    };
     page.__MOVE_INSETS__ = (next: Insets) => {
       insets = next;
+      if (iphone) {
+        for (const side of ["top", "right", "bottom", "left"] as const)
+          document.querySelector<HTMLElement>(`[data-safe-area="${side}"]`)!.style.width = `${next[side]}px`;
+        (window.ChordSystem as unknown as { keyboardCovers(height: number): void }).keyboardCovers(next.keyboard ?? 0);
+        return;
+      }
       for (const listener of listeners) listener(next);
     };
-  }, options);
+  }, { options, iphone });
 }
 
 export async function heard(page: Page): Promise<Heard> {
@@ -501,6 +550,37 @@ export async function heard(page: Page): Promise<Heard> {
 
 export async function moveInsets(page: Page, insets: Insets) {
   await page.evaluate((insets) => (window as unknown as { __MOVE_INSETS__: (i: Insets) => void }).__MOVE_INSETS__(insets), insets);
+}
+
+/** Chooses a text size on the iPhone. */
+export async function sizeText(page: Page, size: number) {
+  await page.evaluate((size) => (window as unknown as { __SIZE_TEXT__: (s: number) => void }).__SIZE_TEXT__(size), size);
+}
+
+/**
+ * Draws the page's text at the share the bridge told. A desktop's WebKit has
+ * no `-webkit-text-size-adjust`, so its effect is made here: every size a
+ * style sheet sets in pixels or rem is multiplied, and those in em or percent
+ * follow what they stand in. Called once a page, as it multiplies again.
+ */
+export async function drawTextSize(page: Page) {
+  await page.evaluate(() => {
+    const share = parseFloat(document.documentElement.style.getPropertyValue("--text-size")) / 100;
+    const times = (size: string) => (/(em|%|inherit)$/.test(size) && !size.endsWith("rem") ? size : `calc(${size} * ${share})`);
+    const sized = (rules: CSSRuleList) => {
+      for (const rule of rules) {
+        if ("cssRules" in rule) sized(rule.cssRules as CSSRuleList);
+        const style = (rule as CSSStyleRule).style;
+        if (!style) continue;
+        const size = style.getPropertyValue("font-size") || style.getPropertyValue("font").match(/[\d.]+(px|rem)|var\(--[a-z]+-size\)/)?.[0];
+        if (size) style.setProperty("font-size", times(size), style.getPropertyPriority("font-size"));
+        const line = style.getPropertyValue("line-height");
+        if (line.endsWith("px")) style.setProperty("line-height", times(line), style.getPropertyPriority("line-height"));
+      }
+    };
+    for (const sheet of document.styleSheets) sized(sheet.cssRules);
+    window.dispatchEvent(new Event("chord-insets"));
+  });
 }
 
 /** Tells the page the lock moved, as the app's Rust does. */
@@ -532,7 +612,7 @@ export async function tellAgain(page: Page) {
   await page.evaluate(() => (window as unknown as { __TELL_AGAIN__: () => void }).__TELL_AGAIN__());
 }
 
-/** Ends the starts the machine holds. */
+/** Lets go the starts and snapshots the machine holds. */
 export async function endStarts(page: Page) {
   await page.evaluate(() => (window as unknown as { __END_STARTS__: () => void }).__END_STARTS__());
 }

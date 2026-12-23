@@ -465,6 +465,7 @@ impl Told {
             images,
             goal: false,
             by: None,
+            written: None,
         });
         self.turn = true;
         self.push(Event::TurnStarted { messages: vec![id] });

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { answerSettings, installFakePhone, setAppearance, setPairing, setSessions, tellGate } from './fake';
+import { answerSettings, installFakePhone, onIphone, setAppearance, setPairing, setSessions, tellGate } from './fake';
 import type { Page } from '@playwright/test';
 import { writeFileSync } from 'node:fs';
 import { deflateSync, crc32 } from 'node:zlib';
@@ -49,11 +49,11 @@ for (const mode of ['light', 'dark', 'dusk'] as const) {
     await expect(page.getByTestId('settings')).toContainText('15 Dec, from studio.');
     const following = page.getByTestId('follow-desktop');
     await expect(following).not.toContainText('On');
-    const version = page.getByText(/Chord .* for Android\./);
+    const version = page.getByText(onIphone(page) ? /Chord .* for iPhone\./ : /Chord .* for Android\./);
     expect(await version.evaluate(el => getComputedStyle(el).textAlign)).toBe('left');
     const versionBounds = (await version.boundingBox())!;
     expect(versionBounds.x).toBeLessThan(20);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(412);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
     const shots = process.env.CHORD_PHONE_SHOTS;
     if (shots) { await page.evaluate(() => document.fonts.ready); await page.screenshot({ path: `${shots}/${look}-settings-${mode}.png`, scale: 'css' }); }
     await page.getByTestId('rename-phone').click();
@@ -65,7 +65,7 @@ for (const mode of ['light', 'dark', 'dusk'] as const) {
     await expect(dialog).toContainText('To come back, add it from a desktop again.');
     const bounds = (await dialog.boundingBox())!;
     expect(bounds.x).toBeGreaterThanOrEqual(0);
-    expect(bounds.x + bounds.width).toBeLessThanOrEqual(412);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(page.viewportSize()!.width);
     if (shots) await page.screenshot({ path: `${shots}/${look}-sign-out-${mode}.png`, scale: 'css' });
     await dialog.getByRole('button', { name: 'Sign out', exact: true }).click();
     await expect(page.getByText('This phone was wiped.', { exact: false })).toBeVisible();
@@ -202,7 +202,9 @@ for (const mode of ['light', 'dark'] as const) {
     await page.getByTestId('settings-button').click();
     await expect(page.getByTestId('settings-avatar').locator('img')).toBeVisible();
     await expect(page.getByTestId('rename-phone')).toContainText('Sample Pixel');
-    await expect(page.getByTestId('settings-notifications')).toContainText('On');
+    // The iPhone app offers no notifications.
+    if (onIphone(page)) await expect(page.getByTestId('settings-notifications')).toHaveCount(0);
+    else await expect(page.getByTestId('settings-notifications')).toContainText('On');
     const first = await places(page);
     await shot(page, `settings-known-${mode}`);
     await answerSettings(page);
@@ -220,12 +222,12 @@ for (const mode of ['light', 'dark'] as const) {
     await page.getByTestId('settings-button').click();
     await expect(page.getByTestId('settings')).toContainText('Loading account…');
     await expect(page.getByTestId('settings')).not.toContainText('No computers');
-    await expect(page.getByTestId('settings-notifications')).toBeDisabled();
+    if (!onIphone(page)) await expect(page.getByTestId('settings-notifications')).toBeDisabled();
     const first = await places(page);
     await shot(page, `settings-first-loading-${mode}`);
     await answerSettings(page);
     await expect(page.getByTestId('settings-avatar').locator('img')).toBeVisible();
-    await expect(page.getByTestId('settings-notifications')).toBeEnabled();
+    if (!onIphone(page)) await expect(page.getByTestId('settings-notifications')).toBeEnabled();
     const distance = moved(first, await places(page));
     record(`first-${mode}`, distance);
     expect(distance).toBe(0);

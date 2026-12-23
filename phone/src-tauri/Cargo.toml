@@ -40,10 +40,12 @@ zeroize = "1.9.2"
 serde_json = "1"
 getrandom = "0.4.3"
 
-# The iPhone's own: its folders, and the prompt for Face ID, Touch ID or the
-# phone's passcode.
+# The iPhone's own: its folders, the prompt for Face ID, Touch ID or the
+# phone's passcode, and the barcode scanner, whose Swift part the app's Rust
+# calls itself so that a scanned code never reaches the page.
 [target.'cfg(target_os = "ios")'.dependencies]
 tauri-plugin-biometric = "2.5.0"
+tauri-plugin-barcode-scanner = "2.5.3"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSFileManager", "NSPathUtilities", "NSString", "NSURL", "NSValue"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]

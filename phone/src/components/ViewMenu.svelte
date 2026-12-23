@@ -3,12 +3,17 @@
    * The list's view menu, the desktop pane's sort button: group by project
    * with Needs you on top or by project only, and order by last used or by
    * name. A choice is taken at once and the menu goes away; a press outside
-   * it puts it away too.
+   * it puts it away too, and so does an iPhone's swipe back.
    */
+  import { onMount } from "svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
+  import { offers } from "../platform";
+  import { covered } from "../route.svelte";
   import { setGroup, setOrder, view, type Grouping, type Ordering } from "../sessions.svelte";
 
   let { onClose }: { onClose: () => void } = $props();
+
+  onMount(() => (offers().backClosesView ? covered(() => onClose()) : undefined));
 
   const groups: { id: Grouping; label: string }[] = [
     { id: "needs", label: "By project, Needs you on top" },
@@ -93,6 +98,10 @@
     font: inherit;
     font-size: 15px;
     text-align: left;
+  }
+
+  :global(:root[data-platform="iphone"]) button[role="menuitemradio"] {
+    min-height: 44px;
   }
 
   button[role="menuitemradio"]:active {

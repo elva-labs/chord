@@ -19,8 +19,8 @@ use crate::Core;
 
 pub use chord_link::protocol::{
     agreed, can, output_bytes, pick, refusal, refused, unknown_method, Behind, Message, Request,
-    HISTORY_BY_ACCOUNT, HISTORY_PARTS, NO_SUCH_METHOD, PHONE_METHODS, PROTOCOL, PROTOCOL_OLDEST,
-    PTY_OUTPUT,
+    FRAME_REPAIR, HISTORY_BY_ACCOUNT, HISTORY_PARTS, NO_SUCH_METHOD, PHONE_METHODS, PROTOCOL,
+    PROTOCOL_OLDEST, PTY_OUTPUT,
 };
 
 /// How long a terminal hung up on by `sessions_stop_all` has to go before
@@ -77,7 +77,7 @@ fn hello(core: &Core, params: Value) -> Result<Value, String> {
             "protocol": protocol,
             "version": version,
             "resumed": false,
-            "can": [chord_link::protocol::FRAME_REPAIR, HISTORY_BY_ACCOUNT, HISTORY_PARTS, chord_link::protocol::PHONE_COMPOSER, chord_link::protocol::NOTIFICATIONS, chord_link::protocol::NOTIFICATION_REFRESH],
+            "can": [FRAME_REPAIR, HISTORY_BY_ACCOUNT, HISTORY_PARTS, chord_link::protocol::PHONE_COMPOSER, chord_link::protocol::NOTIFICATIONS, chord_link::protocol::NOTIFICATION_REFRESH],
             "composerHarnesses": core.harnesses().iter().map(|h| json!({
                 "id": h.id, "modes": h.modes, "readsOnly": h.reads_only,
                 "compact": h.caps.compacts_when_asked,
@@ -442,6 +442,16 @@ struct IntegratedSendParams {
     images: Vec<crate::integrated::Image>,
     #[serde(default)]
     answering: Vec<String>,
+    /// When the message was written, in milliseconds, by the device's
+    /// clock. Absent from one that predates it.
+    #[serde(default)]
+    written: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct IntegratedTakenParams {
+    token: String,
+    messages: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -1334,15 +1344,20 @@ fn run(
         }
         "integrated_send" => {
             let p: IntegratedSendParams = parse(params)?;
-            core.integrated_send_as(
+            core.integrated_take_in(
                 &p.id,
                 &p.message,
                 &p.text,
                 &p.images,
                 &p.answering,
                 crate::integrated::MessageSender::read(p.sender),
+                p.written,
             )?;
             Ok(Value::Null)
+        }
+        "integrated_taken" => {
+            let p: IntegratedTakenParams = parse(params)?;
+            value(core.integrated_taken(&p.token, &p.messages)?)
         }
         "integrated_interrupt" => {
             let p: IdParams = parse(params)?;
@@ -1557,6 +1572,17 @@ fn run(
             Ok(Value::Null)
         }
         "running" => Ok(json!(core.running())),
+        "session_hold" => {
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows", target_os = "linux"),
+                not(target_env = "musl")
+            ))]
+            {
+                return value(core.session_hold(&parse(params)?)?);
+            }
+            #[allow(unreachable_code)]
+            Err("This machine cannot hold a move.".into())
+        }
         "sessions_held" => {
             let rows = core.sessions_held();
             let rows = if params["phoneList"] == true {

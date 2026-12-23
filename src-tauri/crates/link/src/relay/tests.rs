@@ -649,16 +649,32 @@ fn deliver(to: &mut Session, frames: &[Vec<u8>], now: Instant) -> Result<Vec<Inc
 
 #[test]
 fn full_rate_replay_survives_short_and_long_subscription_losses() {
-    for repair in [false, true] {
-        for large in [false, true] {
-            for loss_ms in [60, 150, 400, 2500] {
-                busy_takeover(repair, large, loss_ms);
-            }
+    for large in [false, true] {
+        for loss_ms in [60, 150, 400, 700, 1000, 1500, 2500] {
+            busy_takeover(true, large, loss_ms).unwrap();
+        }
+        for loss_ms in [60, 150, 400, 2500] {
+            busy_takeover(false, large, loss_ms).unwrap();
         }
     }
 }
 
-fn busy_takeover(repair: bool, large: bool, loss_ms: u32) {
+#[test]
+fn a_loss_of_about_a_second_needs_both_sides_to_repair() {
+    for large in [false, true] {
+        for loss_ms in [700, 1000, 1500] {
+            assert_eq!(
+                busy_takeover(false, large, loss_ms),
+                Err(End::Close(CloseReason::Gap)),
+                "loss {loss_ms}ms large {large}"
+            );
+        }
+    }
+}
+
+/// The receiver misses `loss_ms` of a full-rate stream, and the sender
+/// replays its window. Fails with the end the receiver came to.
+fn busy_takeover(repair: bool, large: bool, loss_ms: u32) -> Result<(), End> {
     use super::resend::Sent;
     use std::collections::VecDeque;
     let Pair {
@@ -717,9 +733,7 @@ fn busy_takeover(repair: bool, large: bool, loss_ms: u32) {
     let mut requests = 0;
     for n in 0..480 {
         let at = start + tick * n;
-        let controls = client.poll(at).unwrap_or_else(|e| {
-            panic!("loss {loss_ms}ms repair {repair} large {large} tick {n}: {e:?}")
-        });
+        let controls = client.poll(at)?;
         for control in controls {
             let (header, body) = FrameHeader::parse(&control).unwrap();
             if let Some(frame) = host.receive(&header, body, at).retry {
@@ -733,7 +747,7 @@ fn busy_takeover(repair: bool, large: bool, loss_ms: u32) {
         {
             let frame = queue.pop_front().unwrap();
             pace.sent(at, frame.len());
-            got.extend(deliver(&mut client, &[frame], at).unwrap());
+            got.extend(deliver(&mut client, &[frame], at)?);
             if loss_ms <= 400 && got.len() < expected.len() {
                 assert!(
                     at < back + HOLD_TIME,
@@ -749,6 +763,7 @@ fn busy_takeover(repair: bool, large: bool, loss_ms: u32) {
     assert_eq!(got.len(), expected.len());
     assert_eq!(got, expected);
     assert_eq!(requests > 0, repair);
+    Ok(())
 }
 
 #[test]

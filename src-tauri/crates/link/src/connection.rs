@@ -91,6 +91,7 @@ impl Link {
 struct Place {
     notifications: bool,
     notification_refresh: bool,
+    session_hold: bool,
     instance: Option<String>,
     seq: u64,
     /// The request that is the hello of the current opening, whose answer
@@ -308,6 +309,7 @@ impl Connection {
                 place.hello = None;
                 place.notifications = false;
                 place.notification_refresh = false;
+                place.session_hold = false;
             }
             *self.about.lock().expect("about lock") = None;
             self.alive.store(true, Ordering::SeqCst);
@@ -592,6 +594,11 @@ impl Connection {
         self.about.lock().expect("about lock").clone()
     }
 
+    /// Only a desktop with a source hold can stop a session for a move.
+    pub fn session_hold(&self) -> bool {
+        self.place.lock().expect("place lock").session_hold
+    }
+
     /// Whether this opening's hello advertised notification reports.
     pub fn accepts_notification_reports(&self) -> bool {
         self.place.lock().expect("place lock").notifications
@@ -747,6 +754,7 @@ impl Place {
     /// Takes in a hello's answer: the instance it names, and the number the
     /// events after it follow on from.
     fn settle(&mut self, answer: &Value) {
+        self.session_hold = crate::protocol::can(answer, "sessionHold");
         self.notifications = crate::protocol::can(answer, crate::protocol::NOTIFICATIONS);
         self.notification_refresh =
             crate::protocol::can(answer, crate::protocol::NOTIFICATION_REFRESH);

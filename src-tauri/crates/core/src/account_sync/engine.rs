@@ -1926,10 +1926,24 @@ impl Engine {
     /// Writes one record, or deletes it, merging and trying again on a
     /// conflict. Answers whether anything was written.
     fn write(&self, kind: &'static Kind, id: &str, now: u64) -> Result<bool, Error> {
+        let session = (kind.kind == kinds::SESSION.kind)
+            .then(|| self.device_and_ids())
+            .transpose()?;
+        // A session's home is read again before each try at deleting it, as
+        // the record holds it by then.
+        let left_alone = |state: &mut State| {
+            session
+                .as_ref()
+                .is_some_and(|(device, ids)| self.leave_to_its_home(state, ids, *device, id))
+        };
         for _ in 0..ATTEMPTS {
             self.go_on()?;
             let (version, body, deleting, gone) = {
                 let mut locked = self.folder.lock()?;
+                if left_alone(&mut locked.state) {
+                    locked.save()?;
+                    return Ok(false);
+                }
                 let state = &mut *locked.state;
                 let blocked = held_newer(state, kind.kind);
                 let State { clock, records, .. } = state;
@@ -2024,6 +2038,13 @@ impl Engine {
                     Err(account_api::Error::Conflict { current }) => {
                         let current = current.map(|current| current.into_record());
                         self.take_current(kind, id, current, now)?;
+                        {
+                            let mut locked = self.folder.lock()?;
+                            if left_alone(&mut locked.state) {
+                                locked.save()?;
+                                return Ok(false);
+                            }
+                        }
                         self.set_aside_before_deleting(kind, id, now)?;
                         continue;
                     }

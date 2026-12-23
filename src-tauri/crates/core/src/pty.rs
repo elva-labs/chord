@@ -36,6 +36,7 @@ pub struct SessionEnded {
 }
 
 struct Session {
+    moving: bool,
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     killer: Box<dyn ChildKiller + Send + Sync>,
@@ -73,6 +74,22 @@ pub struct Sessions {
 }
 
 impl Sessions {
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows", target_os = "linux"),
+        not(target_env = "musl")
+    ))]
+    pub(crate) fn freeze(
+        &self,
+        id: &str,
+        save: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut guard = self.inner.lock().expect("sessions lock");
+        let session = guard.get_mut(id).ok_or("no such session")?;
+        save()?;
+        session.moving = true;
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.inner.lock().expect("sessions lock").len()
@@ -210,6 +227,7 @@ pub fn spawn(
             active: Arc::clone(&active),
             shell: false,
             token: None,
+            moving: false,
         },
     );
 
@@ -280,6 +298,9 @@ pub fn spawn(
 pub fn write(sessions: &Sessions, id: &str, data: &[u8]) -> Result<(), String> {
     let mut guard = sessions.inner.lock().expect("sessions lock");
     let session = guard.get_mut(id).ok_or("no such session")?;
+    if session.moving {
+        return Err("This session is moving.".into());
+    }
     *session.active.lock().expect("active lock") = Instant::now();
     session
         .writer

@@ -1946,11 +1946,28 @@ run began. That holds for an orchestrator's sessions and for an in-Chord
 session another session started, which comes back under its starter, as
 after a restart, when it waits to be resumed like any other.
 
+### When the session already runs in a terminal
+
+A session can be asked for, as a conversation or in a terminal, while it
+already runs in a terminal, on this machine or another. The row then shows
+the terminal that runs.
+A first prompt and the messages waiting for the run are typed into it, one
+at a time, each once the agent has ended a turn, asks nothing and has none
+of the user's words half written on its line. A line typed sooner could
+answer a menu.
+
+Until then a line over the terminal reads Not sent yet, with the words.
+Send now types them at once, and its close button drops them. Words that
+begin with `/` or `!`, which the agent would run as a command, wait for
+Send now. A terminal takes no images, so the words say how many were left
+out. What waits is kept with the row until it is sent, dropped or the row
+closes, also when the window reloads or Chord starts again.
+
 ### The agent's steps
 
-When the agent starts work on a list of two or more steps, the desktop
-shows one line above the message box. It gives the first step under way
-in the agent’s words. “3 of 6” counts the two finished steps and one
+When the agent starts work on a list of two or more steps, one line above
+the message box, here and [on the phone](phone.md#the-agents-steps-on-the-phone),
+gives the first step under way in the agent’s words. “3 of 6” counts the two finished steps and one
 under way, wherever they come in the list. A step the agent marks done
 without announcing its start counts too. The words stay between steps.
 When Claude Code adds a task after finishing every step, a new list starts.
@@ -1972,7 +1989,9 @@ While a subagent or a command still runs in the background, the line
 stays as it was.
 
 “All 6 steps done” stays through the answer and for about a second and
-a half after the turn ends. The line waits for you to close the list and
+a half after the turn ends. It stays away through a turn the agent
+begins by itself, as when a command ends, unless the agent takes up the
+list again. The line waits for you to close the list and
 move the pointer away. Closing the finished list with the keyboard puts
 focus back in the message box. With reduced motion the words change and
 the line leaves without a fade.
@@ -3514,7 +3533,9 @@ Chord](../integrated.md#across-a-restart) has the rules.
 
 When the account's answer on the home cannot be read, it is not known
 whether the session moved here. The run then waits on its row, with the
-conversation and the work in place, and offers Claim it again or Undo. An
+conversation and the work in place. Claim it again checks the home. A
+move with a [hold](#holding-a-session-for-a-move) needs that check before
+its placement can be undone. Without a hold you can also choose Undo. An
 undo that stops partway offers Undo again or Keep it as it is. A run that
 waits is saved, so it is still there after a restart, on its row. Before
 any undo removes anything, the work is read again, ignored files included.
@@ -3538,6 +3559,90 @@ whose project is opened moves to that project. Claiming a run of a
 project that is not open opens the project first, with the continued
 session under it; when the project cannot be opened, nothing is claimed
 and the card says why.
+
+### Holding a session for a move
+
+When both desktops support a hold and can reach each other, the desktop
+taking a session asks its current machine to stop it first. You can leave
+the turn to finish, choose Move now to interrupt it or Cancel. The move
+also waits for running sessions this one started. A question or permission
+ends the wait. Chord saves the request and ends the process without
+answering it. A message the agent has been given and has not started on
+counts as a running turn. A session that does not sync is not stopped.
+
+The source records the session, the destination, the claim and queued
+messages on disk, those of an earlier move that were not sent yet
+included. A held session takes no messages and cannot start again,
+including after a restart or from a phone. A record of a hold that cannot
+be read holds back its own session and no other. Once the process has
+ended, the source uploads the conversation, requests, queue and work while
+the destination waits, and holds up no other session meanwhile. An upload
+that fails releases the session. The source gives the destination the
+exact versions it published, and that claim is good for no other copy and
+no other destination. A machine that continues the session without asking
+the source takes the place of the offer and brings its queue and requests
+along. The destination records where it placed the session before it asks
+the account to make it the home. Only the new home can resume the placed
+session. A request or queue too large to fit in the account record stops
+the move.
+
+Take back on the source cancels a hold. Cancel and Take back each write
+to the same version of the account record as the claim. Only one write
+can succeed. A lost connection leaves the session held until the account
+answers. After a restart or when the destination stops renewing the hold,
+the source checks the home and cancels any outstanding claim before it
+allows a new start. The destination renews the hold every 30 seconds, and
+again after 5 seconds when a renewal fails. After 90 seconds without
+renewal the source tries to cancel it. A timeout alone never releases the
+session.
+
+When the account answers that the session's record was deleted, what the
+source does depends on which machine deleted it. When the source deleted
+it, or no machine had claimed it, the source releases the session with its
+queue. When another machine deleted it, the source shows the session as
+continued on that machine and does not start it or send its queue, also
+after a restart. A machine deletes only sessions it is the home of, and
+reads the home again before each try, so a deletion it had waiting is
+dropped when another machine claimed the session meanwhile. An older
+version deletes such a session all the same, and then no machine has it.
+For that the core has a call, `session_start_here_anyway`, that frees the
+session on the source. It asks the account first and refuses when the
+session is there again on another machine. The queue then waits for the
+next start on the source, and a message the other machine had sent already
+is sent twice. A question or permission the session waited on is not put
+back.
+
+The destination may lose the answer to its claim. It then keeps the
+placed session and its work until it can read the home. While Sessions is
+off there, or the project does not sync and the home is still the source,
+the move goes on waiting. A claim that did reach the account counts, also
+after the destination signed out and in again. The record stays in the
+account until the claim is answered, even when the project stops syncing.
+
+Chord takes back the moves from this machine before it signs out, deletes
+the account or turns Sessions off. Sessions stays on when a move cannot be
+taken back. A session still held after a sign-out keeps Take back, which
+works once the machine is signed in to the same account again. When the
+account is deleted from another machine, the account cannot confirm where
+the session went, so it stays held. The record of a held session stays in
+the account while the session is archived or its project stops syncing,
+until its move is settled.
+
+The account record names the claims that carried a queue, so each queued
+message waits on one machine only, for the next start there. They leave
+any pending question or permission open. A message that cannot be sent is
+kept for the start after, with a notice in the conversation, and the
+messages behind it are sent.
+
+An older source has no hold. An idle session can move from it. For a
+running or waiting turn Chord asks the source to stop the run and checks
+that it ended. A failure to confirm the stop blocks the move. An older
+source can start another turn before it learns of the move.
+
+A machine asleep or out of reach cannot be held. Continuing from the
+account uses the last uploaded copy. The old machine may still run the
+session until its next sync, even while the new machine runs it. See
+[what happens to later work](#after-a-session-goes-on-on-another-machine).
 
 ### Opening a session on its machine
 
