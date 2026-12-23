@@ -3021,6 +3021,38 @@ fn queued_in(home: &Path) -> Vec<String> {
 }
 
 #[test]
+fn a_file_that_stays_behind_is_asked_about_before_the_session_moves() {
+    let two = Two::new("left-behind");
+    fs::write(two.a_repo.join("tides.sqlite"), vec![7; 11 * 1024 * 1024]).unwrap();
+    two.publish(true);
+    let checks = two.checks(None);
+    assert!(checks.can_continue && checks.warned, "{checks:?}");
+    assert!(
+        kinds(&checks).contains(&("left-out", Level::Warn)),
+        "{checks:?}"
+    );
+    let choice = ContinueChoice {
+        warnings: Vec::new(),
+        ..two.choice()
+    };
+    let outcome = two
+        .here
+        .continue_here(&choice, |_| {}, &Cancel::new())
+        .unwrap();
+    let ContinueOutcome::Refused { lines } = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert!(
+        matches!(&lines[0].check, Check::LeftOut { files, .. } if files[0].path == "tides.sqlite"),
+        "{lines:?}"
+    );
+    assert!(matches!(
+        two.take_here(None),
+        ContinueOutcome::Continued(_)
+    ));
+}
+
+#[test]
 fn an_offer_left_for_another_machine_goes_along_with_a_plain_move_here() {
     let two = Two::new("left-offer");
     two.publish(true);

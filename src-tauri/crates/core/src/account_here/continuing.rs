@@ -1251,7 +1251,7 @@ impl Inner {
                         files: snap.left_out.clone(),
                         more: snap.left_out_more,
                     },
-                    Level::Info,
+                    Level::Warn,
                     format!(
                         "Left out: {}{more}. They stay on {there}.",
                         named.join("; ")
