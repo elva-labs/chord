@@ -130,6 +130,7 @@ impl Core {
         let images: Vec<integrated::Image> =
             serde_json::from_value(event["images"].clone()).map_err(|e| e.to_string())?;
         let sender = serde_json::from_value(event["sender"].clone()).map_err(|e| e.to_string())?;
+        self.goes_on_here(id)?;
         self.replay_message(id, message, text, &images, sender)
     }
 

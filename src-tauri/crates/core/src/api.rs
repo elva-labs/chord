@@ -12110,13 +12110,12 @@ pub(crate) mod tests {
         core.integrated_stop(&next.id).unwrap();
     }
 
+    /// Runs `t-held` in a terminal that waits for a line.
     #[cfg(unix)]
-    #[test]
-    fn a_terminal_holds_its_token_against_an_integrated_start() {
-        let (core, _recorder, _home, project) = held_by_a_window("api-held-terminal");
+    fn held_in_a_terminal(core: &Core, project: &Path) -> String {
         let mut command = portable_pty::CommandBuilder::new("/bin/sh");
         command.args(["-c", "read answer"]);
-        command.cwd(&project);
+        command.cwd(project);
         let id = pty::spawn(
             Arc::clone(&core.sink),
             Arc::clone(&core.sessions),
@@ -12127,6 +12126,14 @@ pub(crate) mod tests {
         )
         .unwrap();
         core.sessions.bind_token(&id, "t-held");
+        id
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_holds_its_token_against_an_integrated_start() {
+        let (core, _recorder, _home, project) = held_by_a_window("api-held-terminal");
+        let id = held_in_a_terminal(&core, &project);
         let attempt = window_starts_it(&core, &project);
         core.pty_kill(&id).unwrap();
         assert_eq!(
@@ -12329,7 +12336,13 @@ pub(crate) mod tests {
     #[cfg(all(unix, not(target_env = "musl")))]
     fn what_starts_work_in_a_session_that_moved_here_ends_its_way_back() {
         type Starts = (&'static str, serde_json::Value);
-        let ways: [Starts; 4] = [
+        let goal = |generation: Option<&str>| {
+            serde_json::json!({
+                "conversation": "c-1", "harness": "reforking", "objective": "Ship it",
+                "generation": generation,
+            })
+        };
+        let ways: [Starts; 8] = [
             (
                 "integrated_send",
                 serde_json::json!({"message": "00000000-0000-4000-8000-000000000011", "text": "Go on"}),
@@ -12343,6 +12356,16 @@ pub(crate) mod tests {
                 serde_json::json!({"request": "none", "answers": [["Yes"]]}),
             ),
             ("integrated_compact", serde_json::json!({})),
+            (
+                "integrated_run",
+                serde_json::json!({"command": "00000000-0000-4000-8000-000000000012", "text": "ls"}),
+            ),
+            (
+                "integrated_review",
+                serde_json::json!({"target": {"type": "uncommittedChanges"}}),
+            ),
+            ("goal_set", goal(None)),
+            ("goal_resume", goal(Some("g-1"))),
         ];
         for (method, mut params) in ways {
             let (core, _recorder, home, project) = held_by_a_window("moved-here-goes-on");
@@ -12350,6 +12373,7 @@ pub(crate) mod tests {
             crate::integrated::tests::ready(&core.integrated, &started.id, "c-1");
             let file = moved_here(&home, false);
             params["id"] = started.id.clone().into();
+            params["session"] = started.id.clone().into();
             // What the agent makes of it does not matter: the session went
             // on here before it was handed over.
             let _ = crate::protocol::dispatch_by(&core, method, params, Some(phone()), |_| {
@@ -12391,6 +12415,41 @@ pub(crate) mod tests {
         assert!(core.integrated.holds(&started.id));
         core.end_runs_of("t-held").unwrap();
         assert!(!core.integrated.holds(&started.id));
+    }
+
+    #[test]
+    #[cfg(all(unix, not(target_env = "musl")))]
+    fn a_session_in_a_terminal_here_does_not_go_back_until_that_is_closed() {
+        let (core, _recorder, _home, project) = held_by_a_window("going-back-terminal");
+        let id = held_in_a_terminal(&core, &project);
+        let why = core.end_runs_of("t-held").unwrap_err();
+        assert!(core.sessions.holds(&id), "the terminal runs on");
+        core.pty_kill(&id).unwrap();
+        assert_eq!(why, "It runs in a terminal here. Close that first.");
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while core.sessions.holding("t-held").is_some() {
+            assert!(std::time::Instant::now() < end, "the terminal never ended");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        core.end_runs_of("t-held").unwrap();
+    }
+
+    #[test]
+    #[cfg(all(unix, not(target_env = "musl")))]
+    fn a_queued_message_sent_here_ends_the_way_back() {
+        let (core, _recorder, home, project) = held_by_a_window("queued-goes-on");
+        let started = window_starts_it(&core, &project).unwrap();
+        crate::integrated::tests::ready(&core.integrated, &started.id, "c-1");
+        let file = moved_here(&home, false);
+        core.deliver_queue(&home, "t-held", &started.id);
+        assert!(file.exists(), "nothing was sent");
+        let waiting = serde_json::json!({
+            "message": "00000000-0000-4000-8000-000000000013", "text": "Go on", "images": []
+        });
+        crate::held_moves::save_queue(&home, "t-held", &[waiting]).unwrap();
+        core.deliver_queue(&home, "t-held", &started.id);
+        assert!(!file.exists());
+        crate::integrated::stop(&core.integrated, &started.id).unwrap();
     }
 
     #[test]

@@ -3835,6 +3835,44 @@ fn a_way_back_the_account_did_not_answer_is_held_and_asked_again() {
 }
 
 #[test]
+fn a_move_is_undone_after_this_machine_signed_in_again() {
+    for written_anew in [false, true] {
+        let two = Two::new("undo-signed-in-again");
+        two.publish(true);
+        assert!(matches!(two.take_here(None), ContinueOutcome::Continued(_)));
+        let home = two._home._home.path();
+        two.engine().know_this_device().unwrap();
+        let engine = Arc::new(Engine::new(
+            home,
+            id(1),
+            store_for(home, &two.key, &two.keys, 6),
+            Arc::new(api_as(&two.fake, 6)),
+            Arc::new(settings::Store::new(home, Arc::new(Recorder::default()))),
+        ));
+        engine.know_this_device().unwrap();
+        let here = two.restarted();
+        here.inner().slot().engine = Some(engine.clone());
+        // The account names the device id this machine had before, until
+        // the home is written under the new one.
+        assert!(engine.homed_here().unwrap().is_empty());
+        if written_anew {
+            let row = two.moving_row();
+            here.inner().slot().held.rows = vec![crate::account_here::SessionRow::from(&row)];
+            here.inner().act_on_moves_if_due();
+            until("the home written under the new device id", || {
+                engine.homed_here().unwrap().contains(&TOKEN.to_string())
+            });
+            assert_eq!(here.moved_here().len(), 1);
+        }
+        assert_eq!(here.move_back(TOKEN, || Ok(())).unwrap(), GONE_BACK);
+        assert!(here.moved_here().is_empty());
+        assert!(!two.carrier.placed.exists());
+        two.a.pull(T0 + 90_000).unwrap();
+        assert!(two.a.homed_here().unwrap().contains(&TOKEN.to_string()));
+    }
+}
+
+#[test]
 fn a_session_that_moved_here_again_with_messages_is_not_undone_by_its_earlier_move() {
     let two = Two::new("earlier-move-left");
     let source = two.claimed_unheard();
