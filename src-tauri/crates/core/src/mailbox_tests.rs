@@ -742,3 +742,23 @@ fn a_message_its_phone_sends_again_itself_needs_no_account() {
     assert_eq!(place.given(1).len(), 1);
     end(core);
 }
+
+#[test]
+fn a_direct_message_left_waiting_is_checked_once_its_phone_is_gone() {
+    let place = Place::new("mail-direct-left");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    let id = start(&core);
+    let signed = account.deposit(M1, "Open a PR", None);
+    taken(&core).dies_at(Point::BeforeHanding);
+    let _ = direct(&core, &id, M1, &signed);
+    end(core);
+    place.forget_given();
+    let core = collecting(&place, &account);
+    account.now().removed.push(PHONE);
+    start(&core);
+    visit(&core);
+    assert_eq!(state(&core, M1), Some(State::Passed));
+    assert!(place.given(0).is_empty());
+    end(core);
+}

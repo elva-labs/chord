@@ -170,6 +170,13 @@ pub(crate) struct Row {
 }
 
 impl Row {
+    /// Whether the account must say that its phone was not removed before
+    /// the agent is given the message, once it waits here. As it comes over
+    /// its phone's own live connection it is given without.
+    pub(crate) fn needs_check(&self) -> bool {
+        self.claim.is_some()
+    }
+
     /// Whether it waits for the mailbox to say it is this machine's.
     pub(crate) fn unclaimed(&self) -> bool {
         self.state == State::Held
@@ -200,9 +207,6 @@ pub struct Taken {
     /// The messages a run of this process let go of, which its agent may
     /// still say it took.
     let_go: Mutex<HashSet<String>>,
-    /// The messages this process took from a phone's own live connection,
-    /// which the relay let in only as a phone of the account.
-    direct: Mutex<HashSet<String>>,
     /// Where a test ends the process.
     #[cfg(test)]
     dies: Mutex<Option<(Point, bool)>>,
@@ -308,21 +312,6 @@ impl Taken {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .contains(message))
-    }
-
-    fn direct(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
-        self.direct.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// The message came over its phone's live connection.
-    pub(crate) fn came_directly(&self, message: &str) {
-        self.direct().insert(message.to_string());
-    }
-
-    /// Whether the account must say that the phone of `row` was not removed
-    /// before the agent is given the message.
-    pub(crate) fn needs_check(&self, row: &Row) -> bool {
-        row.claim.is_some() && !self.direct().contains(&row.message)
     }
 
     /// Makes a message this caller's own. False where another has it.
@@ -641,7 +630,6 @@ impl Taken {
             }
         }
         self.open().remove(message);
-        self.direct().remove(message);
         #[cfg(test)]
         if given {
             self.reaches(Point::AfterGiven);

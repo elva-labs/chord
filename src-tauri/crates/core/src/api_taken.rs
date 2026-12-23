@@ -221,9 +221,6 @@ impl Core {
             Found::Known(State::Passed | State::Refused) => return Err(LET_GO.into()),
             Found::Known(State::Held | State::Handing | State::Given) => return Err(ALREADY.into()),
         }
-        if signed.is_some() {
-            taken.came_directly(message);
-        }
         if signed.is_some_and(|signed| !self.claims(message, signed)) {
             return Err(LET_GO.into());
         }
@@ -281,8 +278,8 @@ impl Core {
 
     /// Why the message of `row` goes to no agent before the account was
     /// asked of its phone. `None` where nothing is to be asked.
-    fn waits(&self, taken: &Taken, row: &Row) -> Option<Waits> {
-        taken.needs_check(row).then(|| {
+    fn waits(&self, row: &Row) -> Option<Waits> {
+        row.needs_check().then(|| {
             let closed = self.mailbox.get().is_some_and(|mailbox| !mailbox.is_open());
             if closed {
                 Waits::Closed
@@ -394,7 +391,7 @@ impl Core {
                 }
             };
             if state == State::Held && !taken.is_open(message) {
-                if let Some(waits) = self.waits(taken, &row) {
+                if let Some(waits) = self.waits(&row) {
                     said.waits.insert(message.clone(), waits);
                 }
             }
@@ -463,16 +460,16 @@ impl Core {
     /// the account said that its phone was not removed, and the windows are
     /// told that it waits for that.
     fn hand_over(&self, taken: &Taken, id: &str, row: &Row) {
-        if !taken.needs_check(row) {
+        if !row.needs_check() {
             return self.give(taken, id, row);
         }
-        self.tell_waits(taken, id, row);
+        self.tell_waits(id, row);
         self.mail_may_wait();
     }
 
     /// Tells the windows of the run `id` why the message of `row` waits.
-    fn tell_waits(&self, taken: &Taken, id: &str, row: &Row) {
-        if let (Some(waits), Some(body)) = (self.waits(taken, row), &row.body) {
+    fn tell_waits(&self, id: &str, row: &Row) {
+        if let (Some(waits), Some(body)) = (self.waits(row), &row.body) {
             crate::caller::acting(Some(body.by.clone()), || {
                 crate::integrated::left_waiting(
                     &self.integrated,
@@ -497,7 +494,7 @@ impl Core {
             return;
         }
         if let Some(id) = self.live_run(&row.session) {
-            self.tell_waits(taken, &id, &row);
+            self.tell_waits(&id, &row);
         }
     }
 
