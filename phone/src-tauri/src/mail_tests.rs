@@ -63,10 +63,14 @@ impl Writer {
     }
 
     fn seals_at(&self, message: &str, text: &str, written: u64) -> Value {
+        self.seals_after(message, text, written, None)
+    }
+
+    fn seals_after(&self, message: &str, text: &str, written: u64, after: Option<&str>) -> Value {
         self.ask(json!({
             "ask": "seal", "machine": id(2).to_string(), "token": "t-1", "message": message,
             "text": text, "written": written, "at": "2026-12-23T10:00:00+01:00",
-            "after": null,
+            "after": after,
         }))
     }
 

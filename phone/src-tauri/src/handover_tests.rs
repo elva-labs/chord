@@ -257,12 +257,13 @@ fn messages_wait_for_the_internet_and_go_in_the_order_written() {
 
     writer.desk.server.state().unreachable.clear();
     writer.desk.server.state().mailbox.full = 1;
-    // One the account does not take for now does not hold up the others.
+    // One the account does not take for now is waited for.
     assert!(work.runs());
     assert_eq!(writer.state_of(&first_id), None);
-    assert_eq!(writer.state_of(&second_id), Some(MessageState::Waiting));
+    assert_eq!(writer.state_of(&second_id), None);
     assert!(!work.runs());
     assert_eq!(writer.state_of(&first_id), Some(MessageState::Waiting));
+    assert_eq!(writer.state_of(&second_id), Some(MessageState::Waiting));
 }
 
 #[test]
@@ -443,6 +444,59 @@ fn a_message_whose_mark_does_not_read_whole_may_be_in_the_account() {
         assert_eq!(writer.sends("takeBack", M1), json!("taken-back"));
         assert_eq!(writer.holds(), [MessageState::TakenBack], "{broken:?}");
     }
+}
+
+/// Three messages, the second taken back before it left, of which the
+/// account does not take the first for now.
+fn one_fails_with_the_next_taken_back(named_before: bool) -> (Writer, [Id; 3]) {
+    let writer = Writer::new();
+    let work = Work::of(&writer);
+    // Written in the same second as the last, and of a later id.
+    let [(a, a_id), (b, b_id), (c, c_id)] = [9, 5, 3].map(named);
+    let written = |ago| NOW - if named_before { 5_000 } else { ago };
+    writer.seals_after(&a, "one", written(9_000), None);
+    writer.seals_after(&b, "two", written(7_000), named_before.then_some(&*a));
+    writer.seals_after(&c, "three", written(5_000), named_before.then_some(&*b));
+    assert_eq!(writer.sends("takeBack", &b), json!("taken-back"));
+    writer.desk.server.state().mailbox.full = 1;
+    let before = writer.asked().len();
+    assert!(work.runs());
+    assert_eq!(writer.asked().len(), before + 1);
+    let ids = [a_id, b_id, c_id];
+    assert_eq!(ids.map(|id| writer.state_of(&id)), [None; 3]);
+    (writer, ids)
+}
+
+#[test]
+fn a_message_that_fails_for_now_holds_back_all_written_after_it() {
+    for named_before in [false, true] {
+        let (writer, ids) = one_fails_with_the_next_taken_back(named_before);
+        let before = writer.desk.world.fake.sent().len();
+        assert!(!Work::of(&writer).runs());
+        let there = Some(MessageState::Waiting);
+        assert_eq!(ids.map(|id| writer.state_of(&id)), [there, None, there]);
+        let sent = writer.desk.world.fake.sent();
+        let left = sent[before..].iter().map(|sent| sent.json()["id"].clone());
+        let order = [ids[0], ids[2]].map(|id| json!(id));
+        assert_eq!(left.collect::<Vec<_>>(), order);
+    }
+}
+
+#[test]
+fn a_take_back_waits_for_no_message_that_fails() {
+    let writer = Writer::new();
+    let work = Work::of(&writer);
+    let [(first, _), (second, second_id)] = [1, 2].map(named);
+    writer.seals_at(&second, "two", NOW - 5_000);
+    assert!(!work.runs());
+    let back = format!("messages/{second_id}/take-back");
+    writer.desk.server.state().unreachable = [back].into();
+    assert_eq!(writer.sends("takeBack", &second), json!("offline"));
+    writer.desk.server.state().unreachable.clear();
+    writer.seals_at(&first, "one", NOW - 9_000);
+    writer.desk.server.state().mailbox.full = 1;
+    assert!(work.runs());
+    assert_eq!(writer.state_of(&second_id), Some(MessageState::TakenBack));
 }
 
 #[test]

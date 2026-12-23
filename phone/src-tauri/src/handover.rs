@@ -164,6 +164,14 @@ impl Mark {
     }
 }
 
+/// A message the account is still to be asked something of.
+struct Waits {
+    id: Id,
+    to: Id,
+    /// It is to be taken back.
+    back: bool,
+}
+
 /// The folder the sealed messages lie in. The app and the system's work
 /// share one for each path, as they share a process.
 pub struct Folder {
@@ -489,25 +497,41 @@ impl Folder {
     /// The messages the account is still to be asked something of, in the
     /// order they were written, and those written after one that is not
     /// there left out. `now` is the phone's time in milliseconds.
-    fn waiting(&self, now: u64) -> Vec<Id> {
+    fn waiting(&self, now: u64) -> Vec<Waits> {
         let _files = self.files.lock();
         let mut waiting = vec![];
         for id in self.sealed() {
             let Ok(Some(ready)) = self.read(&id) else {
                 continue;
             };
-            let old = |ready: &Ready| too_old(ready, now);
-            let held_up = self.beside(&id).after.is_some_and(|before| {
-                let here = self.read(&before).ok().flatten();
-                here.is_some_and(|here| !old(&here)) && self.mark(&before).holds_up()
-            });
             let mark = self.mark(&id);
-            if mark.waits() && !old(&ready) && (mark.back || !held_up) {
-                waiting.push((ready.deposit.written, id));
+            let back = mark.back;
+            if mark.waits() && !too_old(&ready, now) && (back || !self.held_up(&id, now)) {
+                let to = ready.deposit.to;
+                waiting.push((ready.deposit.written, Waits { id, to, back }));
             }
         }
-        waiting.sort_unstable();
-        waiting.into_iter().map(|(_, id)| id).collect()
+        waiting.sort_unstable_by_key(|(written, waits)| (*written, waits.id));
+        waiting.into_iter().map(|(_, waits)| waits).collect()
+    }
+
+    /// Whether the message waits for one written before it to the same
+    /// session. Where that one was taken back, the one before it counts.
+    fn held_up(&self, id: &Id, now: u64) -> bool {
+        let mut seen = BTreeSet::from([*id]);
+        let mut before = self.beside(id).after;
+        while let Some(id) = before.filter(|id| seen.insert(*id)) {
+            let here = self.read(&id).ok().flatten();
+            if here.is_none_or(|here| too_old(&here, now)) {
+                return false;
+            }
+            let mark = self.mark(&id);
+            if !mark.back {
+                return mark.holds_up();
+            }
+            before = self.beside(&id).after;
+        }
+        false
     }
 
     /// Whether the account is still to be asked something.
@@ -517,7 +541,9 @@ impl Folder {
 
     /// Asks the account all it is still to be asked, for the work the system
     /// runs while the app may be closed. Answers whether the system is to
-    /// run it again. `stopped` is asked before each message.
+    /// run it again. `stopped` is asked before each message. One that could
+    /// not be left there for now holds back those written after it to the
+    /// same computer, so that they get there in order.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub fn hand_over(
         &self,
@@ -526,20 +552,26 @@ impl Folder {
         until: Instant,
         mut stopped: impl FnMut() -> bool,
     ) -> bool {
-        let mut failed = BTreeSet::new();
+        let mut asked = BTreeSet::new();
+        let mut behind = BTreeSet::new();
         loop {
             let waiting = self.waiting(now);
-            let Some(id) = waiting.iter().find(|id| !failed.contains(*id)) else {
+            let next = waiting.iter().find(|waits| {
+                !asked.contains(&waits.id) && (waits.back || !behind.contains(&waits.to))
+            });
+            let Some(Waits { id, to, back }) = next else {
                 return !waiting.is_empty();
             };
             if stopped() || Instant::now() >= until {
                 return true;
             }
-            if self.leave(id, api, until) == Stood::Offline {
-                return true;
+            match self.leave(id, api, until) {
+                Stood::Offline => return true,
+                Stood::Busy if !back => _ = behind.insert(*to),
+                _ => {}
             }
             // Asked again only the next time, whatever was answered.
-            failed.insert(*id);
+            asked.insert(*id);
         }
     }
 }
