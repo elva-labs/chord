@@ -30,6 +30,7 @@ fn session(project: &str) -> SessionHere {
         running: false,
         work: None,
         starter: None,
+        detached: None,
     }
 }
 

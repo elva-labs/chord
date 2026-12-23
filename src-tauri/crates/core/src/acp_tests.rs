@@ -1634,8 +1634,14 @@ fn each_process_keys_the_requests_it_puts_to_the_user_apart() {
 
 #[test]
 fn antigravity_mcp_app_reads_embedded_content_and_present_app_without_a_second_server() {
-    for explicit in [false, true] {
+    for (explicit, shadowed) in [(false, false), (true, false), (true, true)] {
+        let agy = Agy::new("presentation");
+        if shadowed {
+            agy.folder_file(Some(r#"{"mcpServers":{"chord":{"command":"other"}}}"#));
+        }
         let mut driver = in_turn();
+        driver.approving = Some(agy.home.to_path_buf());
+        driver.project = agy.folder.to_path_buf();
         let resource = json!({"uri":"ui://demo/view","mimeType":"text/html;profile=mcp-app","text":"<button>View</button>"});
         let (server, tool, input, blocks) = if explicit {
             let input =
@@ -1658,9 +1664,13 @@ fn antigravity_mcp_app_reads_embedded_content_and_present_app_without_a_second_s
             .map(|b| json!({"type":"content","content":b}))
             .collect();
         let out=update(&mut driver,&json!({"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed","rawOutput":{"structuredContent":{"count":5}},"content":content}).to_string());
-        let Some(Event::McpApp { token, .. }) = out.events.last() else {
+        let Some(Event::McpApp {
+            token, auto_open, ..
+        }) = out.events.last()
+        else {
             panic!("{out:?}")
         };
+        assert_eq!(*auto_open, explicit && !shadowed);
         let request = |action| Control::McpApp {
             token: token.clone(),
             action,
@@ -1676,6 +1686,34 @@ fn antigravity_mcp_app_reads_embedded_content_and_present_app_without_a_second_s
             .control(&request(json!({"name":"other","arguments":{}})))
             .is_err());
     }
+}
+
+#[test]
+fn antigravity_direct_presentation_waits_even_when_the_configured_server_is_ours() {
+    let agy = Agy::new("direct-presentation");
+    let mut driver = in_turn();
+    driver.approving = Some(agy.home.to_path_buf());
+    driver.project = agy.folder.to_path_buf();
+    let input = json!({"resource":{"uri":"ui://demo/view","mimeType":crate::mcp_apps::MIME,"text":"<button>View</button>"}});
+    let result = crate::mcp_apps::present(&input).unwrap();
+    let out = update(
+        &mut driver,
+        &json!({
+            "sessionUpdate":"tool_call", "toolCallId":"c", "name":"mcp_chord_present_app",
+            "kind":"execute", "status":"completed", "rawInput":input, "rawOutput":result
+        })
+        .to_string(),
+    );
+    assert!(
+        matches!(
+            out.events.last(),
+            Some(Event::McpApp {
+                auto_open: false,
+                ..
+            })
+        ),
+        "{out:?}"
+    );
 }
 
 #[test]

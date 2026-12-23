@@ -92,6 +92,7 @@ import {
   byKey,
   byToken,
   close,
+  stopAndClose,
   accountSettled,
   create,
   disown,
@@ -344,7 +345,7 @@ export function stopStarted(key: string): void {
   const owner = startedFor(key);
   // What the caller's reports said of it keeps its name.
   keepName(session);
-  close(key);
+  stopAndClose(key);
   // Stopped for good, it does not go on from its notes.
   forgetNotes([{ project, token: session.token }]);
   if (id === null) return;
@@ -5193,6 +5194,22 @@ export function startedFor(key: string | null): string | null {
 // A session a caller started answers to the caller: the rows do not call
 // for the user over it unless it needs a permission.
 onDirected((session) => startedFor(session.key) !== null);
+
+/** The local desktop's starts, including those put away. A folder
+    identifies an outside caller only in this window. */
+export function desktopStarters(): Record<string, string> {
+  const history = new Set<string>();
+  for (const [project, rows] of Object.entries(sessions.history))
+    if (hostOf(project) === null)
+      for (const row of rows) history.add(row.id);
+  const starts = new Map<string, string>();
+  for (const [id, owner] of historyOwners.get(null) ?? []) {
+    const kept = sessions.tokens[id];
+    if ((kept !== undefined && hostOf(kept.project) === null) || history.has(id))
+      starts.set(id, byFolder(owner) || outsideFolder(owner) !== null ? "" : owner);
+  }
+  return Object.fromEntries(starts);
+}
 
 /** A fresh run may have left no transcript. Its earlier conversations
     stay in Earlier, but resuming one by hand gives it a row of its own. */

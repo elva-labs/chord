@@ -5,13 +5,17 @@ import type { AccountOverview, RelayMachine, RelayMachines } from "$lib/core";
 const fake = {
   read: { relay: { state: "off" }, machines: [] } as RelayMachines,
   looks: 0,
+  fails: false,
   changed: null as (() => void) | null,
   account: null as ((overview: AccountOverview) => void) | null,
 };
 
 vi.mock("$lib/core", () => ({
   core: () => withLoginCore({
-    relayMachines: async () => fake.read,
+    relayMachines: async () => {
+      if (fake.fails) throw new Error("relay unavailable");
+      return fake.read;
+    },
     relayLook: async () => {
       fake.looks += 1;
     },
@@ -50,9 +54,21 @@ beforeEach(() => {
   chordAccount.overview.machineName = "Ada's MacBook Pro";
   fake.read = { relay: { state: "off" }, machines: [] };
   fake.looks = 0;
+  fake.fails = false;
 });
 
 describe("the relay list", () => {
+  it("ends discovery on a failed first read and takes the next answer", async () => {
+    fake.fails = true;
+    await followRelay();
+    expect(relay.standing.state).toBe("unavailable");
+    fake.fails = false;
+    fake.read = { relay: { state: "connected" }, machines: [machine({})] };
+    fake.changed!();
+    await vi.waitFor(() => expect(relay.machines).toHaveLength(1));
+    expect(relay.standing.state).toBe("connected");
+  });
+
   it("lists nothing while the relay is off", async () => {
     await followRelay();
     expect(relay.standing.state).toBe("off");

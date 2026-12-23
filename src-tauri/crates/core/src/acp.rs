@@ -275,6 +275,12 @@ pub struct OwnTools {
     /// it. None where the agent calls them by the name Chord gives them,
     /// or for a call of no server's tool.
     pub names_call: Option<NamesCall>,
+    /// The server and tool identified separately by the raw call, before
+    /// any renaming for display. A combined name alone gives neither.
+    pub server_tool: ServerTool,
+    /// Whether the configured Chord server belongs to this home in the
+    /// given workspaces, with no project override.
+    pub own_server: fn(&Path, &[PathBuf]) -> bool,
     /// The name a permission request shows such a call by, and the input
     /// it shows with it, from the agent's own name and input, where the
     /// call is unambiguous: the request then shows what the agent will run
@@ -2555,7 +2561,16 @@ impl AcpDriver {
         self.reconsider(&id, false, out);
         out.events.push(finished(&id, &call, error));
         if !error {
-            if let Some((name, input)) = renamed(&registry, names, &call) {
+            if let (Some(tools), Some((_, input))) =
+                (self.profile.own_tools, renamed(&registry, names, &call))
+            {
+                use crate::mcp_apps::Source;
+                let raw = call.raw_input.as_ref().unwrap_or(&Value::Null);
+                let name = call.name.as_deref().unwrap_or_default();
+                let source = match (tools.server_tool)(&json!(name), raw) {
+                    Some((server, tool)) => Source::Server(server, tool),
+                    None => Source::Direct(name),
+                };
                 let mut result = call
                     .raw_output
                     .clone()
@@ -2575,8 +2590,16 @@ impl AcpDriver {
                     }
                     result["content"] = Value::Array(blocks);
                 }
-                out.events
-                    .extend(self.embedded.capture(&id, &name, &input, &result));
+                let own_server = matches!(
+                    source,
+                    Source::Server(crate::adapter::SERVER_NAME, "present_app")
+                ) && self.approving.as_deref().is_some_and(|home| {
+                    (tools.own_server)(home, std::slice::from_ref(&self.project))
+                });
+                out.events.extend(
+                    self.embedded
+                        .capture(&id, source, own_server, &input, &result),
+                );
             }
         }
     }
@@ -3595,6 +3618,9 @@ fn tool_kind(kind: Option<&str>) -> ToolKind {
         _ => ToolKind::Other,
     }
 }
+
+/// How a profile identifies the origin of a call from its name and input.
+pub type ServerTool = for<'a> fn(&Value, &'a Value) -> Option<(&'a str, &'a str)>;
 
 /// How a profile renames a call of an MCP server's tool, as
 /// [`OwnTools::names_call`] holds it.

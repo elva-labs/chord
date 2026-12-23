@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { appMessage, appServerName, bridge } from "$lib/mcpApp";
+import { AppFrames, appDocument, appMessage, appServerName, bridge } from "$lib/mcpApp";
 
 it("delivers the call once and refuses malformed, oversized and out-of-scope requests", () => {
   const send = vi.fn();
@@ -53,4 +53,36 @@ it("bounds server labels and exposes control codes without changing routing name
   expect(appServerName(name).length).toBeLessThanOrEqual(81);
   expect(appServerName(name, Infinity)).toContain("x".repeat(400));
   expect(name).toContain("\u202e");
+});
+
+it("keeps at most three views, counting views even when they share a row", () => {
+  const pool = new AppFrames();
+  const frames = pool.thread();
+  const other = pool.thread();
+  const first = vi.fn(() => release());
+  const release = frames.keep("one", first)!;
+  const second = frames.keep("two", vi.fn())!;
+  frames.keep("two", vi.fn());
+  expect(first).not.toHaveBeenCalled();
+  expect(other.keep("one", vi.fn(), true)).toBeUndefined();
+  expect(first).not.toHaveBeenCalled();
+  other.keep("one", vi.fn());
+  expect(first).toHaveBeenCalledOnce();
+  second();
+  expect(frames.rows()).toEqual(new Set(["two"]));
+});
+
+it("leaves app scripts and their directive prologues intact", () => {
+  const html = '<button onclick="choose()">Choose</button><script>"use strict"; function choose() {}</script>';
+  const page = new DOMParser().parseFromString(appDocument(html), "text/html");
+  expect(page.querySelector("iframe")!.srcdoc.endsWith(html)).toBe(true);
+});
+
+it("restricts WebRTC and DNS prefetching in both app documents", () => {
+  const page = new DOMParser().parseFromString(appDocument("<p>App</p>"), "text/html");
+  const inner = new DOMParser().parseFromString(page.querySelector("iframe")!.srcdoc, "text/html");
+  for (const doc of [page, inner]) {
+    expect(doc.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute("content")).toContain("webrtc 'block'");
+    expect(doc.querySelector('meta[http-equiv="x-dns-prefetch-control"]')?.getAttribute("content")).toBe("off");
+  }
 });
