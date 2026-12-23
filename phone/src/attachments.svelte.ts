@@ -1,6 +1,9 @@
 import type { IntegratedImage } from "./core";
 import { readyImage } from "./images";
 
+/** Why a message or a draft lost its images to newer ones. */
+export const MADE_ROOM = "The image was removed from this phone to make room for newer ones.";
+
 /** A draft's picker, reads and images, kept through composer remounts.
     Clearing the draft's account discards even reads that finish later. */
 export class Attachments {
@@ -8,6 +11,10 @@ export class Attachments {
 
   problem = $state<string | null>(null);
   images = $state<IntegratedImage[]>([]);
+  /** When an image was last added, in milliseconds; 0 where not known. */
+  addedAt = 0;
+  /** The draft's images went to make room for newer ones. */
+  released = $state(false);
   reading = $state(0);
   failed = $state(false);
   #timedOut = $state(false);
@@ -81,6 +88,7 @@ export class Attachments {
 
   continueWithout() {
     this.#closePicker?.();
+    this.released = false;
     this.problem = null;
     this.failed = false;
   }
@@ -88,6 +96,7 @@ export class Attachments {
   async pick(files: readonly Blob[]) {
     if (files.length === 0) { this.failed = true; return; }
     const generation = this.#generation;
+    this.released = false;
     this.problem = null;
     this.failed = false;
     this.reading += files.length;
@@ -105,7 +114,10 @@ export class Attachments {
         if (generation !== this.#generation) return;
         if (image === null) reject("The image could not be read.");
         else if (!this.fits(image)) reject("It would exceed the phone’s limit for saved images.");
-        else this.images = [...this.images, image];
+        else {
+          this.images = [...this.images, image];
+          this.addedAt = Date.now();
+        }
       } catch {
         if (generation === this.#generation) reject("The image could not be read.");
       } finally {
@@ -114,8 +126,17 @@ export class Attachments {
     }
   }
 
+  /** Lets the images go for newer ones elsewhere. The writer is asked for
+      them again if the session comes back. */
+  release() {
+    this.images = [];
+    this.released = true;
+    this.failed = true;
+  }
+
   clear() {
     this.#generation += 1;
+    this.released = false;
     this.#closePicker?.();
     this.images = [];
     this.reading = 0;

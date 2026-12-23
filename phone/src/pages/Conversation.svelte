@@ -27,6 +27,7 @@
   import Picture from "../components/Picture.svelte";
   import Composer from "../components/Composer.svelte";
   import { MAY_ARRIVE, NO_IMAGE, outboxOf, outgoing, type Unsent } from "../outbox.svelte";
+  import { MADE_ROOM } from "../attachments.svelte";
   import { phone } from "../phone";
   import { back } from "../route.svelte";
   import { delayedNotice } from "../recovery.svelte";
@@ -147,7 +148,7 @@
 
   function failureReason(pending: Unsent) {
     return pending.error === MAY_ARRIVE ? MAY_ARRIVE
-      : pending.missingImages ? NO_IMAGE
+      : pending.missingImages ? pending.released ? MADE_ROOM : NO_IMAGE
       : pending.error === "Not confirmed by the agent. It may still arrive." ? pending.error
       : pending.asked || (pending.state === "dropped" && pending.doubtful) ? "The computer didn’t confirm delivery. This message may still arrive."
       : /too large|too big/i.test(pending.error ?? "") ? "This message is too large to send."

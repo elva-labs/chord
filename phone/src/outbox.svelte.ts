@@ -47,7 +47,7 @@
  */
 
 import { untrack } from "svelte";
-import { Attachments } from "./attachments.svelte";
+import { Attachments, MADE_ROOM } from "./attachments.svelte";
 import { outOfReach, unsure, refused, accountPhone, connected } from "./phone";
 import type { Message } from "$lib/conversation.svelte";
 import { onceOpen } from "./gate.svelte";
@@ -87,6 +87,8 @@ export interface Unsent {
   asked: boolean;
   heldBefore?: boolean;
   missingImages?: boolean;
+  /** Its images went to make room for newer ones. */
+  released?: boolean;
   run?: string | null;
   instance?: string | null;
 }
@@ -134,7 +136,7 @@ function took(history: IntegratedHistory, message: Unsent): boolean {
   }
   // A local attachment still waiting for its first attempt cannot be
   // another device's picture with the same caption (often no caption).
-  if (message.images.length && message.state === "waiting" && !message.doubtful && !message.heldBefore) return false;
+  if ((message.released || (message.images.length && message.state === "waiting")) && !message.doubtful && !message.heldBefore) return false;
   return message.alike >= 0 && alike > message.alike;
 }
 
@@ -385,6 +387,7 @@ export class Outbox {
       else missed.push(index + 1);
     }
     this.images = [...kept, ...this.images];
+    if (kept.length) this.attachments.addedAt = Date.now();
     if (missed.length) {
       this.attachments.failed = true;
       this.attachments.problem = `Couldn’t keep ${missed.length === 1 ? "image" : "images"} ${missed.join(", ")}. The phone’s saved image limit was reached.`;
@@ -789,7 +792,31 @@ export class Outbox {
     }));
     return { machine: this.machine, token: this.token, text: this.text, images: this.images,
       ...(this.#removed.length ? { removed: this.#removed } : {}),
+      ...(this.images.length ? { addedAt: this.attachments.addedAt } : {}),
+      ...(this.attachments.released ? { released: true } : {}),
       missingImages: this.attachments.needsReattachment, unsent: this.#unsent, doubts };
+  }
+
+  /** Who holds images here, without the message `moving`. What the user can
+      still undo has no way to let go of them. */
+  holders(moving?: string): Holder[] {
+    const draft = { at: this.attachments.addedAt, images: this.images, release: () => this.attachments.release() };
+    const messages = this.#unsent.filter((message) => message.id !== moving)
+      .map((message) => ({ at: message.at ?? 0, images: message.images, release: () => this.#release(message) }));
+    return [draft, ...messages, { at: 0, images: this.undoImages, release: null }].filter(({ images }) => images.length > 0);
+  }
+
+  /** Lets go of a message's images. It cannot go without them. */
+  #release(message: Unsent) {
+    message.heldBefore ||= message.state === "held";
+    message.doubtful ||= message.state === "held" || message.state === "sending";
+    message.images = [];
+    message.missingImages = true;
+    message.released = true;
+    message.state = "dropped";
+    message.error = MADE_ROOM;
+    this.#wake?.(message.id);
+    this.shown?.uncertain?.(message.id, MADE_ROOM);
   }
 
   forgetImages() {
@@ -813,15 +840,18 @@ export class Outbox {
     const pending = [...this.#unsent];
     this.images = [...saved.images, ...this.images];
     for (const image of this.images.slice(0, saved.images.length)) confirmed.add(image);
+    this.attachments.addedAt ||= saved.addedAt ?? 0;
+    if (saved.released) this.attachments.released = true;
     if (saved.missingImages) this.attachments.failed = true;
     this.#removed = [...new Set([...(saved.removed ?? []), ...this.#removed])];
     const omitted = new Set(this.#removed);
     for (const message of saved.unsent) {
-      if (!message.text.trim() && !message.images.some(image => image.data)) omitted.add(message.id);
+      if (!message.released && !message.text.trim() && !message.images.some(image => image.data)) omitted.add(message.id);
     }
     this.#doubts = [...saved.doubts.filter(item => !omitted.has(item.id) && !this.#doubts.some(live => live.id === item.id)), ...this.#doubts];
     const remaining = saved.unsent.filter(item => !omitted.has(item.id));
     const restored = remaining.filter((saved) => !pending.some((live) => live.id === saved.id)).map((message) => {
+      if (message.released && message.state === "dropped") return message;
       if (message.missingImages && message.state !== "held") return { ...message, state: "dropped" as const, error: NO_IMAGE, doubtful: true };
       if (message.state === "sending" || message.state === "waiting" || message.state === "held") {
         return { ...message, state: "waiting" as const, doubtful: message.doubtful || message.state === "held", heldBefore: message.state === "held" || message.heldBefore };
@@ -861,17 +891,46 @@ export class Outbox {
 /** The budget counts the base64 strings as they appear in the sealed file. */
 const MAX_IMAGES = 12;
 const MAX_DATA = 8 * 1024 * 1024;
+interface Holder { at: number; images: readonly IntegratedImage[]; release: (() => void) | null }
+
+/** Whether `extra` fits beside every image kept. Where it does not, the
+    oldest images of sessions their computers no longer list make room,
+    and only where that is enough. */
 function fits(owner: Outbox, extra: readonly IntegratedImage[], moving?: string) {
-  let count = extra.length;
-  let bytes = extra.reduce((sum, image) => sum + image.data.length, 0);
+  let count = 0;
+  let bytes = 0;
+  const add = (images: readonly IntegratedImage[], sign = 1) => {
+    count += sign * images.length;
+    for (const image of images) bytes += sign * image.data.length;
+  };
+  const within = () => count <= MAX_IMAGES && bytes <= MAX_DATA;
+  add(extra);
+  const spare: Holder[] = [];
   for (const box of new Set([...boxes.values(), owner])) {
-    const pending = box.unsent.filter(message => box !== owner || message.id !== moving);
-    for (const image of [...box.images, ...pending.flatMap(message => message.images), ...box.undoImages]) {
-      count++;
-      bytes += image.data.length;
-    }
+    const holders = box.holders(box === owner ? moving : undefined);
+    for (const { images } of holders) add(images);
+    if (box !== owner && unlisted(box)) spare.push(...holders.filter(({ release }) => release !== null));
   }
-  return count <= MAX_IMAGES && bytes <= MAX_DATA;
+  const going: Holder[] = [];
+  for (const holder of spare.sort((a, b) => a.at - b.at)) {
+    if (within()) break;
+    add(holder.images, -1);
+    going.push(holder);
+  }
+  if (!within()) return false;
+  for (const { release } of going) release?.();
+  return true;
+}
+
+/** The sessions as last told, for whether one is still there. */
+let listed: (() => SessionsList | null) | null = null;
+
+/** A connected computer does not list the session. One that is away says
+    nothing of its sessions. */
+function unlisted({ machine, token }: Outbox) {
+  const list = listed?.();
+  return !!list?.inAccount && connected(list, machine) &&
+    !list.sessions.some((row) => row.machine === machine && row.token === token);
 }
 
 const boxes = new Map<string, Outbox>();
@@ -923,6 +982,8 @@ const READS_BEFORE_SENDING = 3;
 /** Loads sealed words before editing, then writes after a pause and on background. */
 export function followOutgoing(phone: Phone, list?: () => SessionsList | null): () => void {
   const scoped = accountPhone(phone);
+  const sessions = list ?? null;
+  listed = sessions;
   let stopped = false;
   if (!loaded && loadingWords === null) loadingWords = new Promise<void>((resolve) => { finishLoading = resolve; });
   let dispose = () => {};
@@ -1036,6 +1097,7 @@ export function followOutgoing(phone: Phone, list?: () => SessionsList | null): 
   return () => {
     if (loaded && tracked) void flush().catch(() => {});
     persistNow = null;
+    if (listed === sessions) listed = null;
     stopped = true;
     dispose();
     document.removeEventListener("visibilitychange", hidden);

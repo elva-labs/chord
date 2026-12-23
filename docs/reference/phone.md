@@ -439,7 +439,8 @@ The phone immediately saves the removal and retries failed saves while
 open. **Undo** restores the last removal for five seconds after it saves. Only the message id remains there so a
 repeated refusal from the computer cannot restore the message. The copy
 for Undo stays in memory. A saved message with neither words nor image
-data is discarded on opening the outbox.
+data is discarded on opening the outbox, unless its image made room for a
+newer one.
 
 Every attempt uses the same message id. After an unanswered attempt the
 phone checks the run's receipts, then history, before sending again, also
@@ -483,6 +484,11 @@ saved at least every three seconds. Attachment changes trigger a save
 immediately. All drafts and waiting messages share
 a limit of 12 images and 8 MiB of base64 data. A pick over either limit
 leaves earlier attachments in place and names the image that did not fit.
+When space runs out, the phone first removes the oldest images of sessions
+that a connected computer does not list, and only when that makes enough
+room. It never removes those of a listed session or of a computer that is
+away. If the session comes back, the message or draft says that its image
+was removed.
 
 Taking a message back moves its images to the draft. A message whose
 images would exceed either limit stays on the computer. Removing an image

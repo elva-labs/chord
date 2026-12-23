@@ -951,6 +951,33 @@ async function openSaved(page: Page, outgoing: string, conversation: FakeConvers
   await expect(page.getByText("After the photo", { exact: true })).toBeVisible();
 }
 
+test("a new photo takes the room of a vanished session's, which says so when that session is back", async ({ page }) => {
+  await installFakePhone(page, {
+    sessions: { ...list(), sessions: list().sessions.filter((item) => item.token === RELAY) },
+    outgoing: JSON.stringify({ version: 1, boxes: [
+      { machine: STUDIO, token: "gone", text: "", images: Array(11).fill({ mediaType: "image/png", data: PIXEL }), addedAt: 2, missingImages: false, unsent: [
+        { id: "11111111-1111-4111-8111-111111111111", at: 1, text: "", images: [{ mediaType: "image/png", data: PIXEL }], state: "failed", error: "refused", alike: 0, doubtful: false, asked: false },
+      ], doubts: [] },
+    ] }),
+    conversations: { [RELAY]: { snapshot: relaySnapshot(false), history: relayDone() }, gone: { snapshot: relaySnapshot(false), history: relayDone() } },
+  });
+  await page.goto("/");
+  await row(page, RELAY).click();
+  await pick(page, photo);
+  await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
+  await expect(page.getByTestId("attach-error")).toHaveCount(0);
+  await pick(page, photo);
+  await expect(page.getByTestId("composer-images").locator("img")).toHaveCount(2);
+
+  const back = { ...list().sessions.find((item) => item.token === RELAY)!, token: "gone", title: "Back again" };
+  await setSessions(page, { ...list(), sessions: [...list().sessions, back] });
+  await page.getByTestId("back").click();
+  await row(page, "gone").click();
+  await expect(page.getByTestId("message-failure")).toContainText("removed from this phone to make room");
+  await expect(page.getByTestId("attach-error")).toContainText("removed from this phone to make room");
+  await shoot(page, "images-made-room-light");
+});
+
 test("beta.35 moves the surviving words to the composer and leaves no empty or placed failure", async ({ page }) => {
   await openSaved(page, beta35);
   const failed = page.locator('[data-testid="user-message"][data-state="dropped"]');
