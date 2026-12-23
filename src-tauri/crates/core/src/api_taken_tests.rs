@@ -1236,3 +1236,41 @@ fn a_message_in_a_runs_queue_goes_along_once_and_says_whose_it_is() {
     place.rests();
     stop(&core, &id);
 }
+
+#[test]
+fn a_message_that_says_no_time_and_left_in_the_queue_of_a_move_is_not_told_as_dropped() {
+    let place = Place::new("taken-move-older");
+    place.keeps_busy();
+    let core = place.core();
+    let id = start(&core);
+    sends(&core, &id, M1, None).unwrap();
+    assert!(until(|| works(&core, &id)));
+    sends(&core, &id, M2, None).unwrap();
+    let mut left = vec![];
+    let mut freezes = || {
+        crate::integrated::moving::freeze(
+            &core.integrated,
+            &id,
+            "claim",
+            false,
+            false,
+            |queue, _| {
+                left = queue;
+                Ok(())
+            },
+        )
+        .unwrap()
+    };
+    assert!(!freezes());
+    place.rests();
+    let end = Instant::now() + Duration::from_secs(5);
+    while !freezes() {
+        assert!(Instant::now() < end, "the turn never ends");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0]["message"], M2);
+    assert!(until(|| state(&core, M2) != Some(State::Held)));
+    assert_eq!(state(&core, M2), Some(State::Unknown));
+    assert_eq!(state(&core, M1), Some(State::Given));
+}

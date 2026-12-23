@@ -1093,6 +1093,10 @@ and answers with it. An earlier version of the phone app does not ask
 on. It says that the computer can't tell whether the agent read the message,
 and sends it again only where the user does.
 
+A message that says no time of writing goes along only as one of the run's
+queue, which does not name its device. The source keeps none of its words
+and answers `unknown` for it.
+
 A destination says that it takes in such entries when it asks for the hold,
 or in its answer to the checks where the source sends the session. An
 earlier version of Chord says nothing of it and is sent none of them, since

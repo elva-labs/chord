@@ -5471,10 +5471,20 @@ fn finish(live: &Live, name: &str, status: Option<std::process::ExitStatus>, sai
     if let Some(taken) = live.taken.as_ref().filter(|_| machine.tracker.leaving()) {
         for message in &machine.tracker.pending {
             let words = taken.row(message).ok().flatten().and_then(|row| row.body);
-            if taken.is_open(message) && words.is_some() {
-                taken.leave(message);
-                kept.push(message.clone());
+            if !taken.is_open(message) {
+                continue;
             }
+            if words.is_some() {
+                taken.leave(message);
+            } else if machine.frozen {
+                // It left in the queue of the move, which does not say that
+                // it is another device's, so nothing here tells what becomes
+                // of it.
+                taken.settle(message, State::Unknown);
+            } else {
+                continue;
+            }
+            kept.push(message.clone());
         }
     }
     machine.tracker.end(&mut out);
