@@ -249,6 +249,37 @@ fn a_session_gone_from_the_account_cannot_be_claimed() {
 }
 
 #[test]
+fn a_late_deletion_leaves_the_record_to_the_machine_that_claimed_it() {
+    // The machine that deletes reads of the claim from the refused write, or
+    // from the feed before it writes.
+    for from_the_feed in [false, true] {
+        let world = World::new();
+        let (a, b, _) = three(&world);
+        let from = a.engine.this_device().unwrap();
+        a.engine
+            .forget_sessions_here(&[TOKEN.to_string()], T0 + 15_000)
+            .unwrap();
+        assert_eq!(
+            b.engine.claim_home(TOKEN, from, T0 + 16_000).unwrap(),
+            Claim::Claimed
+        );
+        if from_the_feed {
+            a.engine.pull(T0 + 17_000).unwrap();
+        }
+        a.engine.flush(T0 + 19_000, true).unwrap();
+        a.engine.flush(T0 + 29_000, true).unwrap();
+        let id = b.engine.ids().unwrap().id(&kinds::SESSION, TOKEN);
+        assert!(!world.named("session", &id).unwrap().deleted);
+        assert_eq!(
+            a.engine.moved_away().unwrap()[0].to,
+            b.engine.this_device().unwrap()
+        );
+        b.engine.pull(T0 + 30_000).unwrap();
+        assert_eq!(b.engine.homed_here().unwrap(), [TOKEN]);
+    }
+}
+
+#[test]
 fn the_requests_carried_leave_out_the_oldest_where_the_record_would_be_too_large() {
     let world = World::new();
     let (a, b, _) = three(&world);

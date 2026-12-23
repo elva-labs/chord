@@ -133,9 +133,10 @@ pub enum Claim {
     /// The session is not in the account any more.
     Gone,
     /// The session is not in the account any more, and the other machine
-    /// named here deleted it. Only its home deletes a session, so that
-    /// machine had claimed it. Answered to a machine asking for its own
-    /// session.
+    /// named here deleted it. That machine is most likely the one that
+    /// claimed it, since a machine deletes only a session it is the home
+    /// of. An older version may also delete one that has left it. Answered
+    /// to a machine asking for its own session.
     DeletedBy(Id),
 }
 

@@ -870,6 +870,44 @@ impl Engine {
         })
     }
 
+    /// Takes back the deletion of the session record `id` that waits in
+    /// `state` when the record names another machine as the home: only the
+    /// home deletes a session. Its note and its conversation's stream go on
+    /// with it. Answers whether it did.
+    pub(super) fn leave_to_its_home(
+        &self,
+        state: &mut State,
+        ids: &Ids,
+        device: Id,
+        id: &str,
+    ) -> bool {
+        let Some(item) = state
+            .mirror(kinds::SESSION.kind, id)
+            .filter(|mirror| mirror.deleting && !mirror.gone)
+            .and_then(|mirror| items::winning(&kinds::SESSION, id, &mirror.body, ids))
+        else {
+            return false;
+        };
+        let here = ids_here(state, device);
+        if text(&item, "home").is_none_or(|home| here.contains(&home)) {
+            return false;
+        }
+        state.mirror_mut(kinds::SESSION.kind, id).deleting = false;
+        if let Some(note) = text(&item, "token").map(|token| ids.id(&kinds::NOTE, &token)) {
+            if state.mirror(kinds::NOTE.kind, &note).is_some() {
+                state.mirror_mut(kinds::NOTE.kind, &note).deleting = false;
+            }
+        }
+        if let Some(stream) = item
+            .get("stream")
+            .and_then(|stream| stream["id"].as_str())
+            .and_then(|stream| stream.parse::<Id>().ok())
+        {
+            state.keep_stream(&stream);
+        }
+        true
+    }
+
     /// Marks this machine's records of projects switched off for deletion
     /// in `state`; see [`Engine::forget_switched_off`].
     pub(super) fn forget_unsynced(
