@@ -105,7 +105,7 @@ export function stillLine(
   const asleep = there?.kind === "off" && there.word !== undefined;
   const rest = none === null ? `this is ${its}` : noCopyWords(none.why, one);
   // What the user is asked to do stands as a sentence of its own.
-  const text = why.startsWith("Update ") ? `${why} ${atStart(rest)}.` : `${why.slice(0, -1)}, and ${rest}.`;
+  const text = why.startsWith("Update ") ? `${why} ${rest.charAt(0).toUpperCase()}${rest.slice(1)}.` : `${why.slice(0, -1)}, and ${rest}.`;
   return {
     text,
     tip: none?.reason ?? (asleep ? null : (there?.tip ?? null)),
