@@ -3964,3 +3964,62 @@ fn an_upload_that_fails_says_so_and_releases_the_session() {
     assert!(crate::held_moves::check(there, TOKEN).is_ok());
     assert_eq!(queued_in(there), ["next"]);
 }
+
+#[test]
+fn a_session_whose_account_is_missing_here_moves_under_the_one_chosen() {
+    let two = Two::new("chosen-account");
+    two.publish(true);
+    let a_repo = dunce::canonicalize(&two.a_repo).unwrap();
+    let work = two.a.work_id(&a_repo.to_string_lossy()).unwrap();
+    two.a
+        .sessions_here(
+            &[SessionHere {
+                token: TOKEN.into(),
+                project: two.project.clone(),
+                title: Some("Storage meter".into()),
+                harness: HARNESS.into(),
+                conversation: Some("c0ffee".into()),
+                harness_account: Some("Side projects".into()),
+                started: Some(T0),
+                last_turn: Some(T0 + 10),
+                running: false,
+                work: Some(work.clone()),
+                starter: None,
+                detached: None,
+            }],
+            &[],
+            &[WorkHere {
+                id: work,
+                project: two.project.clone(),
+                worktree: None,
+                state: crate::work_state::read(&a_repo).unwrap(),
+            }],
+            T0 + 50_000,
+        )
+        .unwrap();
+    two.a.flush(T0 + 55_000, true).unwrap();
+    two.engine().pull(T0 + 60_000).unwrap();
+    assert!(kinds(&two.checks(None)).contains(&("no-account", Level::Refuse)));
+    let (outcome, _) = two.go(None);
+    assert!(matches!(outcome, ContinueOutcome::Refused { .. }));
+
+    // The agent's own login goes by a name no account can have.
+    let checks = two
+        .here
+        .continue_checks_now(TOKEN, &two.folders(), Some("Default"))
+        .unwrap();
+    assert!(checks.can_continue, "{:?}", checks.lines);
+    assert_eq!(checks.harness_account, None);
+    let choice = ContinueChoice {
+        account: Some("Default".into()),
+        ..two.choice()
+    };
+    let outcome = two
+        .here
+        .continue_here(&choice, |_| {}, &Cancel::default())
+        .unwrap();
+    let ContinueOutcome::Continued(continued) = outcome else {
+        panic!("not continued: {outcome:?}");
+    };
+    assert_eq!(continued.harness_account, None);
+}
