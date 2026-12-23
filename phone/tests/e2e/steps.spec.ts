@@ -4,15 +4,18 @@ import type { SessionsList } from "../../src/phone";
 import type { IntegratedEventBody, IntegratedHistory } from "../../src/core";
 import { ASKS_TO_RUN, relayHistory, relaySnapshot, said } from "../conversations";
 import { NOW, STUDIO, machine, session } from "../lists";
-import { installFakePhone, tellEvent, type FakeConversation, type FakePhone } from "./fake";
+import { heard, installFakePhone, moveInsets, setConversation, setSessions, tellAgain, tellEvent, tellGate, type FakeConversation, type FakePhone } from "./fake";
 
-/** Where the screenshots go when CHORD_PHONE_SHOTS names a folder. */
+/** Takes both schemes into the folder CHORD_PHONE_SHOTS names. */
 async function shoot(page: Page, name: string) {
   const folder = process.env.CHORD_PHONE_SHOTS;
   if (!folder) return;
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(700);
-  await page.screenshot({ scale: "css", path: `${folder}/${name}.png` });
+  for (const colorScheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await page.screenshot({ scale: "css", path: `${folder}/${name}-${colorScheme}.png` });
+  }
 }
 
 const NAMES = [
@@ -44,6 +47,21 @@ function history(...events: IntegratedEventBody[]): IntegratedHistory {
   return { items: [...items, ...events.map((event, i) => ({ at: last + i + 1, event }))], cut: false };
 }
 
+/** The same after many earlier turns, more than one part of a history. */
+function afterMany(...events: IntegratedEventBody[]): IntegratedHistory {
+  const before: IntegratedHistory["items"] = [];
+  for (let i = 0; i < 30; i++) {
+    const at = NOW - 9_000_000 + i * 5000;
+    before.push(
+      { at, event: said(`e${i}`, `Question ${i}`) },
+      { at: at + 1, event: { type: "turnStarted", messages: [`e${i}`] } },
+      { at: at + 2, event: { type: "text", block: `e${i}`, parent: null, text: `Answer ${i}: ${"The computer reads it. ".repeat(12)}`, done: true } },
+      { at: at + 3, event: ended() },
+    );
+  }
+  return { items: [...before, ...history(...events).items], cut: false };
+}
+
 async function open(page: Page, conversation: Partial<FakeConversation> = {}, options: Partial<FakePhone> = {}) {
   await installFakePhone(page, { sessions: list(), conversations: { relay: { snapshot: relaySnapshot(), history: history(plan(3)), ...conversation } }, ...options });
   await page.goto("/");
@@ -53,52 +71,49 @@ async function open(page: Page, conversation: Partial<FakeConversation> = {}, op
   return { line, rows: page.getByTestId("step-list"), composer: page.getByTestId("composer"), thread: page.getByTestId("thread") };
 }
 
-for (const scheme of ["light", "dark"] as const) {
-  test(`the line and its list in each state, ${scheme}`, async ({ page }) => {
-    await page.emulateMedia({ colorScheme: scheme });
-    const { line, rows, composer } = await open(page);
-    await expect(line).toHaveText(`3 of 6 ${NAMES[2]}`);
-    const at = (await line.boundingBox())!;
-    expect(at.height).toBe(48);
-    expect((await composer.boundingBox())!.y - at.y - 48).toBeCloseTo(8, 0);
-    await shoot(page, `line-${scheme}`);
+test("the line and its list in each state", async ({ page }) => {
+  const { line, rows, composer } = await open(page);
+  await expect(line).toHaveText(`3 of 6 ${NAMES[2]}`);
+  const at = (await line.boundingBox())!;
+  expect(at.height).toBe(48);
+  expect((await composer.boundingBox())!.y - at.y - 48).toBeCloseTo(8, 0);
+  await shoot(page, "line");
 
-    await line.tap();
-    await expect(rows.locator("li")).toHaveCount(6);
-    await expect(line).toHaveAttribute("aria-expanded", "true");
-    expect((await line.boundingBox())!.y).toBeCloseTo(at.y, 0);
-    await shoot(page, `open-${scheme}`);
+  await line.tap();
+  await expect(rows.locator("li")).toHaveCount(6);
+  await expect(line).toHaveAttribute("aria-expanded", "true");
+  expect((await line.boundingBox())!.y).toBeCloseTo(at.y, 0);
+  await shoot(page, "open");
 
-    await tellEvent(page, ASKS_TO_RUN);
-    const dock = page.getByTestId("conversation-ask");
-    await expect(dock).toBeVisible();
-    await expect(rows).toHaveCount(0);
-    await expect(line).toHaveText(`3 of 6 ${NAMES[2]}`);
-    const over = (await line.boundingBox())!;
-    expect((await dock.boundingBox())!.y - over.y - 48).toBeCloseTo(8, 0);
-    await shoot(page, `question-${scheme}`);
-    await tellEvent(page, { type: "answered", request: "r1", choice: "allow", answers: null, message: null });
-    await expect(rows).toBeVisible();
+  await tellEvent(page, ASKS_TO_RUN);
+  const dock = page.getByTestId("conversation-ask");
+  await expect(dock).toBeVisible();
+  await expect(rows).toHaveCount(0);
+  await expect(line).toHaveText(`3 of 6 ${NAMES[2]}`);
+  const over = (await line.boundingBox())!;
+  expect((await dock.boundingBox())!.y - over.y - 48).toBeCloseTo(8, 0);
+  await shoot(page, "question");
+  await tellEvent(page, { type: "answered", request: "r1", choice: "allow", answers: null, message: null });
+  await expect(rows).toBeVisible();
 
-    await tellEvent(page, ended("interrupted"));
-    await expect(line).toHaveText(`Stopped at 3 of 6 ${NAMES[2]}`);
-    await expect(rows).toContainText("Not finished");
-    await shoot(page, `stopped-open-${scheme}`);
-    await line.tap();
-    await expect(rows).toHaveCount(0);
-    await shoot(page, `stopped-${scheme}`);
+  await tellEvent(page, ended("interrupted"));
+  await expect(line).toHaveText(`Stopped at 3 of 6 ${NAMES[2]}`);
+  await expect(rows).toContainText("Not finished");
+  await shoot(page, "stopped-open");
+  await line.tap();
+  await expect(rows).toHaveCount(0);
+  await shoot(page, "stopped");
 
-    await tellEvent(page, plan(7));
-    await expect(line).toHaveText("All 6 steps done");
-    await shoot(page, `done-${scheme}`);
-  });
-}
+  await tellEvent(page, plan(7));
+  await expect(line).toHaveText("All 6 steps done");
+  await shoot(page, "done");
+});
 
 test("a turn that ends with steps left says so", async ({ page }) => {
   const { line } = await open(page);
   await tellEvent(page, ended());
   await expect(line).toHaveText("Ended with 4 of 6 steps left");
-  await shoot(page, "ended-light");
+  await shoot(page, "ended");
 });
 
 test("a finished list leaves after its turn and is kept in the thread", async ({ page }) => {
@@ -116,7 +131,7 @@ test("a finished list leaves after its turn and is kept in the thread", async ({
   await kept.tap();
   await expect(rows.locator("li")).toHaveCount(6);
   await expect(thread.locator("ol")).toHaveCount(1);
-  await shoot(page, "history-light");
+  await shoot(page, "history");
 });
 
 test("a long list opens at the current step and scrolls inside itself", async ({ page }) => {
@@ -124,5 +139,227 @@ test("a long list opens at the current step and scrolls inside itself", async ({
   await line.tap();
   await expect(rows.locator("li").nth(17)).toBeInViewport();
   expect(await rows.evaluate((el) => el.scrollHeight > el.clientHeight && el.scrollTop > 0)).toBe(true);
-  await shoot(page, "long-light");
+  await shoot(page, "long");
+});
+
+/** Notes in every frame what the line says, where it stands and how tall
+    the thread is, so that what shows for one frame only is seen too. */
+async function watch(page: Page) {
+  await page.evaluate(() => {
+    const seen = new Set<string>();
+    (window as never as { __SEEN__: Set<string> }).__SEEN__ = seen;
+    const at = (id: string) => document.querySelector(`[data-testid="${id}"]`);
+    const look = () => {
+      const line = at("step-line")?.getBoundingClientRect();
+      seen.add([at("step-line")?.textContent?.trim().replace(/\s+/g, " ") ?? "no line", line?.top ?? 0, line?.height ?? 0, at("step-list") ? "open" : "closed", at("thread")?.clientHeight ?? 0].join("|"));
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  return () => page.evaluate(async () => {
+    for (let i = 0; i < 20; i++) await new Promise(requestAnimationFrame);
+    return [...(window as never as { __SEEN__: Set<string> }).__SEEN__];
+  });
+}
+const reads = async (page: Page) => (await heard(page)).calls.filter((call) => call.method === "integrated_history").length;
+
+test("a conversation opened midway shows the line with its first words", async ({ page }) => {
+  await installFakePhone(page, { sessions: list(), conversations: { relay: { snapshot: relaySnapshot(), history: afterMany(plan(2), plan(3), plan(4)), partItems: 40 } } });
+  await page.goto("/");
+  await expect(page.getByTestId("session-row")).toBeVisible();
+  const seen = await watch(page);
+  await page.locator('[data-testid="session-row"][data-token="relay"]').click();
+  await expect(page.getByTestId("step-line")).toHaveText(`4 of 6 ${NAMES[3]}`);
+  const frames = (await seen()).filter((frame) => !frame.startsWith("no line"));
+  expect(new Set(frames.map((frame) => frame.split("|")[0]))).toEqual(new Set([`4 of 6 ${NAMES[3]}`]));
+  // Reading what came before it changes nothing in the line.
+  const count = await reads(page);
+  await page.getByTestId("thread").evaluate((el) => { el.dispatchEvent(new WheelEvent("wheel")); el.scrollTop = 100; });
+  await expect.poll(() => reads(page)).toBeGreaterThan(count);
+  expect((await seen()).filter((frame) => !frame.startsWith("no line"))).toEqual(frames);
+});
+
+for (const kept of [true, false]) test(`a connection that drops and returns leaves the open list as it is, ${kept ? "kept in" : "missing from"} the agent's records`, async ({ page }) => {
+  const { line, rows } = await open(page, kept ? {} : { history: history() });
+  if (!kept) await tellEvent(page, plan(3));
+  await expect(line).toBeVisible();
+  await line.tap();
+  await expect(rows).toBeVisible();
+  const seen = await watch(page);
+  expect(await seen()).toHaveLength(1);
+  const count = await reads(page);
+  await tellAgain(page);
+  await expect.poll(() => reads(page)).toBeGreaterThan(count);
+  expect(await seen()).toHaveLength(1);
+  await tellEvent(page, plan(4));
+  await expect(line).toHaveText(`4 of 6 ${NAMES[3]}`);
+  await expect(rows.locator(".active")).toContainText(NAMES[3]);
+});
+
+test("a computer that goes away leaves the line, and its return moves it on", async ({ page }) => {
+  const { line } = await open(page);
+  await expect(line).toBeVisible();
+  await setSessions(page, list(true));
+  await expect(page.getByTestId("conversation-stalled")).toBeVisible();
+  await expect(line).toHaveText(`3 of 6 ${NAMES[2]}`);
+  await setConversation(page, "relay", { snapshot: relaySnapshot(), history: history(plan(3), plan(5)) });
+  const seen = await watch(page);
+  await setSessions(page, list());
+  await tellAgain(page);
+  await expect(line).toHaveText(`5 of 6 ${NAMES[4]}`);
+  expect((await seen()).some((frame) => frame.startsWith("no line"))).toBe(false);
+});
+
+test("a lock and its end leave the line, with what was told meanwhile", async ({ page }) => {
+  const { line, rows, composer } = await open(page);
+  await line.tap();
+  await expect(rows).toBeVisible();
+  const at = (await composer.boundingBox())!.y;
+  await tellGate(page, { state: "locked", ask: false });
+  await tellEvent(page, plan(5));
+  await tellGate(page, { state: "open", ask: false });
+  await expect(line).toHaveText(`5 of 6 ${NAMES[4]}`);
+  expect((await composer.boundingBox())!.y).toBe(at);
+  // What it left in the back stack is one step at most: back closes the
+  // list where it is still open, and then the conversation.
+  if (await rows.count()) {
+    await page.goBack();
+    await expect(rows).toHaveCount(0);
+  }
+  await expect(page.getByTestId("conversation")).toBeVisible();
+  await page.goBack();
+  await expect(page.getByTestId("conversation")).toHaveCount(0);
+});
+
+test("a conversation opened after its list was finished shows no line to take away", async ({ page }) => {
+  const { line } = await open(page, { snapshot: relaySnapshot(false), history: history(plan(7), ended()) });
+  await expect(page.getByTestId("planned-toggle")).toBeVisible();
+  await expect(line).toHaveCount(0);
+});
+
+test("with the keyboard up the list gives way, and a press keeps the keyboard", async ({ page }) => {
+  const { line, rows, composer, thread } = await open(page, { history: history(plan(18, long(24))) });
+  const field = page.getByTestId("composer-field");
+  await field.tap();
+  await moveInsets(page, { top: 24, right: 0, bottom: 24, left: 0, keyboard: 330 });
+  await expect.poll(async () => (await composer.boundingBox())!.y).toBeLessThan(585);
+  const at = (await line.boundingBox())!.y;
+  await line.tap();
+  await expect(rows).toBeVisible();
+  await expect(field).toBeFocused();
+  expect((await line.boundingBox())!.y).toBeCloseTo(at, 0);
+  await expect(rows.locator("li").nth(17)).toBeInViewport();
+  const foot = (await composer.boundingBox())!;
+  expect(foot.y + foot.height).toBeLessThanOrEqual(585);
+  expect((await thread.boundingBox())!.height).toBeGreaterThan(80);
+  expect((await rows.boundingBox())!.y).toBeGreaterThan((await thread.boundingBox())!.y);
+  await shoot(page, "keyboard");
+  await line.tap();
+  await expect(rows).toHaveCount(0);
+  await expect(field).toBeFocused();
+});
+
+test("a computer that sends no steps shows no line and leaves the page as it was", async ({ page }) => {
+  const { line, composer, thread } = await open(page, { history: history() });
+  await expect(page.getByText("Doing the host side now")).toBeVisible();
+  await expect(line).toHaveCount(0);
+  await expect(page.getByTestId("steps-box")).toHaveCount(0);
+  const under = (await thread.boundingBox())!;
+  expect((await composer.boundingBox())!.y).toBeCloseTo(under.y + under.height, 0);
+});
+
+test("a reader further up keeps their place as the line comes, opens, changes and goes", async ({ page }) => {
+  const { line, rows, thread } = await open(page, { history: afterMany() });
+  await expect(page.getByText("Doing the host side now")).toBeVisible();
+  const words = page.getByText("Answer 28:", { exact: false });
+  for (let i = 0; i < 40 && !(await words.isVisible()); i++) {
+    await thread.evaluate((el) => { el.dispatchEvent(new WheelEvent("wheel")); el.scrollTop -= 300; });
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+  }
+  await words.evaluate((el) => { el.closest('[data-testid="thread"]')!.dispatchEvent(new WheelEvent("wheel")); el.scrollIntoView({ block: "center" }); });
+  await expect(words).toBeVisible();
+  const settled = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await settled();
+  const at = (await words.boundingBox())!.y;
+  const still = async () => { await settled(); expect((await words.boundingBox())!.y).toBeCloseTo(at, 0); };
+  await tellEvent(page, plan(3));
+  await expect(line).toBeVisible();
+  await still();
+  await line.tap();
+  await expect(rows).toBeVisible();
+  await still();
+  await tellEvent(page, plan(5));
+  await still();
+  await line.tap();
+  await tellEvent(page, plan(7));
+  await tellEvent(page, ended());
+  await expect(line).toHaveCount(0);
+  await still();
+});
+
+test("the system's back closes the list, and the arrow leaves with it open", async ({ page }) => {
+  const { line, rows } = await open(page);
+  const screen = page.getByTestId("conversation");
+  await line.tap();
+  await expect(rows).toBeVisible();
+  await page.goBack();
+  await expect(rows).toHaveCount(0);
+  await expect(screen).toBeVisible();
+
+  // Closed by its line, it leaves nothing in the way of back.
+  await line.tap();
+  await line.tap();
+  await expect(rows).toHaveCount(0);
+  await line.tap();
+  await expect(rows).toBeVisible();
+  await page.getByTestId("back").tap();
+  await expect(screen).toHaveCount(0);
+  await expect(page.getByTestId("session-row")).toBeVisible();
+
+  await page.locator('[data-testid="session-row"][data-token="relay"]').click();
+  await expect(line).toBeVisible();
+  await expect(rows).toHaveCount(0);
+  await page.goBack();
+  await expect(screen).toHaveCount(0);
+});
+
+test("a sheet over the open list goes first", async ({ page }) => {
+  const { line, rows } = await open(page);
+  await line.tap();
+  await page.getByTestId("top-menu").tap();
+  const menu = page.getByTestId("session-menu");
+  await expect(menu).toBeVisible();
+  await page.goBack();
+  await expect(menu).toHaveCount(0);
+  await expect(rows).toBeVisible();
+  await page.goBack();
+  await expect(rows).toHaveCount(0);
+  await expect(page.getByTestId("conversation")).toBeVisible();
+  // Marked unread, the conversation is left from under the menu and list.
+  await line.tap();
+  await page.getByTestId("top-menu").tap();
+  await page.getByTestId("mark-unread").tap();
+  await expect(page.getByTestId("conversation")).toHaveCount(0);
+});
+
+test("a screen reader hears the line, goes into the list and comes back", async ({ page }) => {
+  const { line, rows } = await open(page);
+  await expect(page.getByRole("button", { name: `3 of 6 ${NAMES[2]}`, expanded: false })).toBeVisible();
+  await line.focus();
+  await line.press("Enter");
+  const named = page.getByRole("list", { name: "The agent’s steps" });
+  await expect(named).toBeFocused();
+  await expect(named.getByRole("listitem")).toHaveCount(6);
+  await expect(rows.locator("li").nth(0)).toHaveText(`${NAMES[0]}, done`);
+  await expect(rows.locator("li").nth(2)).toHaveText(`${NAMES[2]}, under way`);
+  await expect(rows.locator("li").nth(3)).toHaveText(`${NAMES[3]}, not started`);
+  await page.keyboard.press("Escape");
+  await expect(rows).toHaveCount(0);
+  await expect(line).toBeFocused();
+  // The line leaves with the focus in it: it goes to the conversation, and
+  // no keyboard comes up.
+  await tellEvent(page, plan(7));
+  await tellEvent(page, ended());
+  await expect(line).toHaveCount(0);
+  await expect(page.getByTestId("conversation-card")).toBeFocused();
 });
