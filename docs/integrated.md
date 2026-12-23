@@ -53,7 +53,9 @@ that created the step, even when the update repeats its current status.
 Tasks survive compaction. On resume Chord reads the conversation and
 its subagent transcripts to recover who created each task and which
 steps belong together. A fork carries its source conversation but starts
-numbering tasks from one again. `TodoWrite` supplies a separate list and
+numbering tasks from one again. The subagents of the turns it carries keep
+their transcripts with the source, which the fork's transcript names, so
+Chord reads them from there. `TodoWrite` supplies a separate list and
 leaves those tasks alone.
 
 The harness is also asked, through its environment, to say when its session

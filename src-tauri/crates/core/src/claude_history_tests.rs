@@ -1050,3 +1050,31 @@ fn session_steps_from_saved_results() {
     );
     crate::claude_steps::tests::check_fork(read(&path).items.into_iter().map(|item| item.event));
 }
+
+/// A fork copies the turns before it, and leaves the transcripts of the
+/// subagents in them with the conversation it names as its source.
+#[test]
+fn a_fork_reads_what_its_sources_subagents_did() {
+    use crate::claude_steps::tests::{check, session};
+    let source = "d2485d5e-c7e8-48a0-9986-37e3d1649909";
+    let (home, original) = session();
+    let copied = std::fs::read_to_string(&original).unwrap();
+    let derived = json!({"type":"derived-from","v":1,"sessions":[
+        {"type":"claude_code_session","id":"../session","via":"fork"},
+        {"type":"claude_code_session","id":source,"via":"fork"},
+    ]});
+    // The source is beside the fork, or in the folder of another checkout.
+    for (at, folder) in ["here", "elsewhere"].into_iter().enumerate() {
+        let projects = home.join(format!("projects-{at}"));
+        let fork = projects.join("here").join("fork.jsonl");
+        std::fs::create_dir_all(fork.parent().unwrap()).unwrap();
+        std::fs::write(&fork, format!("{derived}\n{copied}")).unwrap();
+        let children = projects.join(folder).join(source).join("subagents");
+        std::fs::create_dir_all(&children).unwrap();
+        for name in ["agent-child.jsonl", "agent-child.meta.json"] {
+            let from = original.with_extension("").join("subagents").join(name);
+            std::fs::copy(from, children.join(name)).unwrap();
+        }
+        check(read(&fork).items.into_iter().map(|item| item.event));
+    }
+}
