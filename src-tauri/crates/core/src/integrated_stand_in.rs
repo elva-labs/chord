@@ -701,6 +701,23 @@ fn claude_start(own: ClaudeCodeStart) -> &'static Start {
 }
 
 #[test]
+fn starts_and_resumes_without_agent_settings_use_the_saved_list_preference() {
+    for resume in [false, true] {
+        let h = start_with("saved-list-tools", &format!("{READY}\ndrain"), |launch| {
+            launch.home = Some(launch.project);
+            launch.resume = resume;
+            let file = crate::settings::settings_path(launch.project);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, r#"{"stepTools":false}"#).unwrap();
+        });
+        h.until_type("ready");
+        let env = std::fs::read_to_string(h.dir.join("env")).unwrap();
+        assert!(!env.contains("CLAUDE_CODE_ENABLE_TODO_TOOLS="));
+        h.stop();
+    }
+}
+
+#[test]
 fn the_list_tools_can_be_left_to_the_harness() {
     let h = start_with("list-tools", &format!("{READY}\ndrain"), |launch| {
         launch.agent = Box::leak(Box::new(AgentValues::from([(

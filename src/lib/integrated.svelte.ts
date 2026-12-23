@@ -1173,7 +1173,9 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
   const went = wentOn(key);
   const agentSettings = {
     ...startAgentSettings(starting),
-    ...(!switches.steps && capsOf(starting.agent).offersStepTools ? { stepTools: "off" } : {}),
+    ...(capsOf(starting.agent).offersStepTools && (!switches.steps || hostOf(starting.project) !== null)
+      ? { stepTools: switches.steps ? "on" : "off" }
+      : {}),
   };
   // A fork's start forks the conversation of the session it is a fork of,
   // and one nothing was said in yet forks it again.

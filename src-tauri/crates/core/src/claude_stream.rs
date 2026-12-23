@@ -305,11 +305,14 @@ impl Protocol for ClaudeStream {
         prepare_process(&mut command, launch.project, launch.env);
         command.env(SESSION_STATE_VAR, "1");
         command.env(CHECKPOINTS_VAR, "true");
-        if !launch
-            .agent
-            .get("stepTools")
-            .is_some_and(|value| value == "off")
-        {
+        // A start from the phone has no per-launch choice.
+        let step_tools = match launch.agent.get("stepTools") {
+            Some(value) => value != "off",
+            None => launch
+                .home
+                .is_none_or(|home| crate::settings::read_from(launch.registry, home).step_tools),
+        };
+        if step_tools {
             command.env("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1");
         }
         // The tool server the agent starts reads which session it serves,
