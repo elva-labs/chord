@@ -19,8 +19,8 @@ use crate::Core;
 
 pub use chord_link::protocol::{
     agreed, can, output_bytes, pick, refusal, refused, unknown_method, Behind, Message, Request,
-    HISTORY_BY_ACCOUNT, HISTORY_PARTS, NO_SUCH_METHOD, PHONE_METHODS, PROTOCOL, PROTOCOL_OLDEST,
-    PTY_OUTPUT,
+    FRAME_REPAIR, HISTORY_BY_ACCOUNT, HISTORY_PARTS, NO_SUCH_METHOD, PHONE_METHODS, PROTOCOL,
+    PROTOCOL_OLDEST, PTY_OUTPUT,
 };
 
 /// How long a terminal hung up on by `sessions_stop_all` has to go before
@@ -77,7 +77,7 @@ fn hello(core: &Core, params: Value) -> Result<Value, String> {
             "protocol": protocol,
             "version": version,
             "resumed": false,
-            "can": [chord_link::protocol::FRAME_REPAIR, HISTORY_BY_ACCOUNT, HISTORY_PARTS, chord_link::protocol::PHONE_COMPOSER, chord_link::protocol::NOTIFICATIONS, chord_link::protocol::NOTIFICATION_REFRESH],
+            "can": [FRAME_REPAIR, HISTORY_BY_ACCOUNT, HISTORY_PARTS, chord_link::protocol::PHONE_COMPOSER, chord_link::protocol::NOTIFICATIONS, chord_link::protocol::NOTIFICATION_REFRESH],
             "composerHarnesses": core.harnesses().iter().map(|h| json!({
                 "id": h.id, "modes": h.modes, "readsOnly": h.reads_only,
                 "compact": h.caps.compacts_when_asked,

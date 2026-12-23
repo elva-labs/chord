@@ -819,7 +819,8 @@ the start.
 
 ### Frame repair
 
-When both the greeting and its answer advertise `frameRepair`, each side
+Phones and desktops offer `frameRepair` in their greeting, and a machine
+accepts it in its answer. When both do, each side
 acknowledges the contiguous frames it has read and requests the first
 missing one. The sender retains the original sealed frames until acknowledged,
 up to 256 frames or 4,096,000 bytes per session direction. The oldest leave
@@ -833,7 +834,9 @@ sender still awaiting acknowledgement can report its last counter up to
 three times. This exposes loss even at the end of a reply. A gap exposed
 by later data ends the session after two seconds without advancing the
 next missing counter. The receiver holds at most 256 frames and keeps
-each for at most four seconds. A peer without repair uses only the renewal cache.
+each for at most four seconds. A peer without repair uses only the
+renewal cache, and a loss of about 0.65 to 1.6 seconds near the full
+sending rate can end its session, which then reconnects.
 
 ## When the app opens again
 
