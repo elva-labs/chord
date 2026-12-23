@@ -5332,6 +5332,11 @@ impl Core {
         self.sessions_held.with_marks(rows)
     }
 
+    /// Apply read marks before deciding which rows other devices need.
+    pub(crate) fn listed_sessions(&self) -> Vec<crate::sessions_held::HeldRow> {
+        self.sessions_held.listed(self.sessions_held())
+    }
+
     /// A snapshot exists only after the account advertises the capability.
     /// No reports or background inventory checks are needed without an
     /// enabled phone.
@@ -5583,7 +5588,7 @@ impl Core {
     /// [`crate::sessions_held::CHECK_EVERY_MS`].
     pub fn tell_sessions_held(&self) {
         self.sessions_held.tell(
-            || self.sessions_held(),
+            || self.listed_sessions(),
             |changes| {
                 self.sink.emit(
                     crate::sessions_held::SESSIONS_HELD,
@@ -5698,7 +5703,14 @@ impl Core {
                 .session_store_get()
                 .map(|stored| stored.data)
                 .unwrap_or_default();
-            let found = self.stored_conversations(&store);
+            let mut found = self.stored_conversations(&store);
+            if let Ok(storage) = self.session_store() {
+                for (id, owner) in storage.held_starters(&store) {
+                    if let Some(conversation) = found.get_mut(&id) {
+                        conversation.starter = Some(owner);
+                    }
+                }
+            }
             (store, found)
         });
         for (id, on) in crate::sessions_held::reads_only_unkept(&runs, &store) {
@@ -5759,6 +5771,7 @@ impl Core {
                     for transcript in transcripts.into_iter().filter(|t| ids.contains(&t.id)) {
                         found.entry(transcript.id).or_insert_with(|| {
                             crate::sessions_held::StoredConversation {
+                                starter: None,
                                 harness: agent.to_string(),
                                 account: account.clone(),
                                 last_turn: Some(

@@ -1506,7 +1506,7 @@ fn run(
             Ok(Value::Null)
         }
         "running" => Ok(json!(core.running())),
-        "sessions_held" => Ok(json!({ "rows": core.sessions_held() })),
+        "sessions_held" => Ok(json!({ "rows": core.listed_sessions() })),
         "sessions_held_resume" => {
             let p: TokenParams = parse(params)?;
             value(core.sessions_held_resume(&p.token)?)
@@ -4355,6 +4355,7 @@ mod tests {
         )
         .unwrap();
         let result = dispatch(&core, "session_store_get", Value::Null, no_output).unwrap();
+        assert_eq!(result["data"]["usageOwners"]["replacement"], "lead");
         assert_eq!(
             result["data"]["usageStarters"],
             json!(["first", "fresh", "replacement"])

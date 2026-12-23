@@ -21,7 +21,7 @@
 //! of a project on another machine sends that machine the mark, and marks
 //! one read that machine's [`SESSIONS_HELD`] says was read there.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::thread::ThreadId;
 use std::time::SystemTime;
@@ -155,6 +155,7 @@ pub struct RunHere {
 /// milliseconds, and the folder it ran in when that is not the project's.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StoredConversation {
+    pub starter: Option<String>,
     pub harness: String,
     pub account: Option<String>,
     pub last_turn: Option<u64>,
@@ -279,6 +280,11 @@ pub fn headless(
                 profile: None,
                 reads_only: Some(store.reads_only.get(id).copied().unwrap_or(true)),
             });
+        }
+    }
+    for row in &mut rows {
+        if let Some(conversation) = row.conversation.as_ref().and_then(|id| found.get(id)) {
+            row.starter.clone_from(&conversation.starter);
         }
     }
     rows.sort_by(|a, b| {
@@ -455,6 +461,43 @@ impl Kept {
         }
     }
 
+    /// A window reports remote starters too. A headless host can only
+    /// rule out a local starter, since another machine may hold its row.
+    pub(crate) fn listed(&self, mut rows: Vec<HeldRow>) -> Vec<HeldRow> {
+        let window = self.window.lock().expect("held lock");
+        let known: BTreeSet<_> = window
+            .as_ref()
+            .unwrap_or(&rows)
+            .iter()
+            .map(|row| row.token.clone())
+            .collect();
+        let local: BTreeSet<_> = if window.is_none() {
+            self.stored
+                .lock()
+                .expect("held lock")
+                .as_ref()
+                .into_iter()
+                .flat_map(|(_, (store, _))| {
+                    store.tokens.values().map(|binding| binding.token.clone())
+                })
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        rows.retain(|row| {
+            row.detached == Some(true)
+                || row.run.is_some()
+                || row.running == Some(true)
+                || row.waits.is_some()
+                || row.unread
+                || row.starter.as_ref().is_none_or(|owner| {
+                    known.contains(owner)
+                        || (window.is_none() && !local.contains(owner) && !owner.is_empty())
+                })
+        });
+        rows
+    }
+
     /// Takes the rows the window holds.
     pub fn window(&self, rows: Vec<HeldRow>) {
         let mut marks = self.marks.lock().expect("marks lock");
@@ -589,6 +632,77 @@ mod tests {
         }
     }
 
+    #[test]
+    fn large_project_list_omits_finished_children_of_an_absent_starter() {
+        let rows: Vec<_> = (0..1165)
+            .map(|i| {
+                let mut item = row(&format!("session-{i:04}"), "/work/store");
+                item.conversation = Some(format!("conversation-{i:04}"));
+                item.title = Some(format!("Review checkout change {i}"));
+                item.last_turn = Some(1_800_000_000_000 - i * 60_000);
+                item.starter = (i >= 1000).then(|| "former-starter".to_owned());
+                item
+            })
+            .collect();
+        let bytes = |items: &[HeldRow]| {
+            serde_json::to_vec(&serde_json::json!({"rows":items}))
+                .unwrap()
+                .len()
+        };
+        let before = bytes(&rows);
+        let kept = Kept::default();
+        kept.window(rows.clone());
+        let listed = kept.listed(rows);
+        assert_eq!(listed.len(), 1000);
+        let after = bytes(&listed);
+        assert!(after < before);
+        eprintln!("sessions_held JSON bytes: {before} -> {after}");
+    }
+
+    #[test]
+    fn the_list_tracks_starters_and_attention_without_dropping_held_rows() {
+        let kept = Kept::default();
+        let mut child = row("kid", "/work");
+        child.starter = Some("parent".into());
+        let list = |rows| {
+            kept.window(rows);
+            kept.listed(kept.with_marks(kept.told_by_window().unwrap()))
+        };
+        let together = list(vec![child.clone(), row("parent", "chord://lab/work")]);
+        assert_eq!(together, [child.clone()]);
+        let alone = list(vec![child.clone()]);
+        assert!(alone.is_empty());
+        assert_eq!(Changes::between(&together, &alone).gone, ["kid"]);
+        assert_eq!(kept.told_by_window().unwrap(), together);
+        kept.mark_unread("kid");
+        assert!(kept.listed(kept.with_marks(together))[0].unread);
+        kept.mark_read("kid", None);
+        for keep in [
+            HeldRow {
+                run: Some("r".into()),
+                ..child.clone()
+            },
+            HeldRow {
+                running: Some(true),
+                ..child.clone()
+            },
+            HeldRow {
+                waits: Some(Waits::Question),
+                ..child.clone()
+            },
+            HeldRow {
+                unread: true,
+                ..child.clone()
+            },
+            HeldRow {
+                detached: Some(true),
+                ..child
+            },
+        ] {
+            assert_eq!(list(vec![keep]).len(), 1);
+        }
+    }
+
     fn store() -> SessionData {
         let mut data = SessionData::default();
         data.tokens.insert(
@@ -698,6 +812,7 @@ mod tests {
             .into_iter()
             .map(|id| {
                 let conversation = StoredConversation {
+                    starter: None,
                     harness: "claude".into(),
                     account: (id == "conv-2").then(|| "Work".into()),
                     last_turn: Some(9_000),
