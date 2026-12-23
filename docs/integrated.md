@@ -1102,7 +1102,8 @@ phone removed meanwhile is dropped. Where the account does not answer, the
 message waits and the conversation says that it waits for the account.
 
 The same holds for a phone's message that waits for a turn to end, as the
-turn ends and as the user sends it now. Where the account does not answer
+turn ends and as the user sends it now. An answer from before is not used
+again, also where the account gave it as the message came. Where the account does not answer
 within ten seconds, the message leaves the session's queue, so that those
 behind it go, and is given once the account answers. A message in the
 agent's own queue is asked back from the agent when the machine hears that

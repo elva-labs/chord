@@ -1,7 +1,7 @@
 //! The one way in for messages from other devices, and what becomes of
 //! those a process that ended left behind.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Weak;
 use std::time::Duration;
 
@@ -337,11 +337,18 @@ impl Core {
         ) else {
             return;
         };
+        let mut said = HashMap::new();
         for row in taken.in_the_mail().unwrap_or_default() {
             let phone = Some(&row)
                 .filter(|row| row.session == token)
                 .and_then(|row| taken.asks_first(&row.message));
-            if phone.is_some_and(|phone| taken.ask(&phone) == Vouched::Removed) {
+            let Some(phone) = phone else {
+                continue;
+            };
+            let said = said
+                .entry(phone)
+                .or_insert_with_key(|phone| taken.ask(phone));
+            if *said == Vouched::Removed {
                 crate::integrated::drop_removed(&self.integrated, id, &row.message);
             }
         }

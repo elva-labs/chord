@@ -358,7 +358,7 @@ impl Taken {
     }
 
     /// The phone of a message a run has, where the account must say that it
-    /// was not removed before the message goes, and has not just said so.
+    /// was not removed before the message goes.
     pub(crate) fn asks_first(&self, message: &str) -> Option<String> {
         let mailbox = self.mailbox.get()?.upgrade()?;
         let row = self.row(message).ok()?.filter(|_| self.is_open(message))?;
@@ -366,7 +366,7 @@ impl Taken {
             return None;
         };
         let collects = mailbox.collects().unwrap_or(row.claim.is_some());
-        (collects && !mailbox.vouched(&phone)).then_some(phone)
+        collects.then_some(phone)
     }
 
     /// Asks the account about `phone`.

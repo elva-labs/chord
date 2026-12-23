@@ -40,6 +40,8 @@ struct State_ {
     phone: Phone,
     /// The phones that were removed, whatever `phone` says.
     removed: Vec<Id>,
+    /// Those removed right after the account next answered about a phone.
+    leaving: Vec<Id>,
     down: bool,
     slow: Duration,
     /// The claims asked for, answered or not.
@@ -52,6 +54,20 @@ struct State_ {
 
 #[derive(Clone)]
 struct Account(Arc<Mutex<State_>>);
+
+/// The account as opened once, which reads the list of its devices once.
+struct Open {
+    account: Account,
+    phones: std::cell::OnceCell<(Vec<Id>, Phone)>,
+}
+
+impl std::ops::Deref for Open {
+    type Target = Account;
+
+    fn deref(&self) -> &Account {
+        &self.account
+    }
+}
 
 impl Account {
     fn new() -> Self {
@@ -66,6 +82,7 @@ impl Account {
             refused: vec![],
             phone: Phone::Allowed("Pixel".into()),
             removed: vec![],
+            leaving: vec![],
             down: false,
             slow: Duration::ZERO,
             asking: 0,
@@ -143,12 +160,15 @@ impl Post for Account {
     fn open(&self) -> Result<Box<dyn Opened>, String> {
         match self.now().down {
             true => Err("offline".into()),
-            false => Ok(Box::new(self.clone())),
+            false => Ok(Box::new(Open {
+                account: self.clone(),
+                phones: Default::default(),
+            })),
         }
     }
 }
 
-impl Opened for Account {
+impl Opened for Open {
     fn me(&self) -> Id {
         self.now().me
     }
@@ -182,10 +202,16 @@ impl Opened for Account {
     }
 
     fn phone(&self, from: &Id) -> Result<Phone, String> {
-        let state = self.now();
-        Ok(match state.removed.contains(from) {
+        let (removed, phone) = self.phones.get_or_init(|| {
+            let mut state = self.now();
+            let read = (state.removed.clone(), state.phone.clone());
+            let leaving = std::mem::take(&mut state.leaving);
+            state.removed.extend(leaving);
+            read
+        });
+        Ok(match removed.contains(from) {
             true => Phone::Gone,
-            false => state.phone.clone(),
+            false => phone.clone(),
         })
     }
 
@@ -1094,6 +1120,45 @@ fn a_message_waiting_behind_a_turn_is_dropped_where_its_phone_was_removed_meanwh
         assert!(given[1].contains(M3), "{name}: {given:?}");
         end(core);
     }
+}
+
+#[test]
+fn a_collected_message_waiting_behind_a_turn_is_dropped_where_its_phone_was_removed_just_after() {
+    let place = Place::new("mail-queued-collected");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    place.keeps_busy();
+    let id = start(&core);
+    let first = account.deposit(M1, "Open a PR", None);
+    direct(&core, &id, M1, &first).unwrap();
+    assert!(until(|| works(&core, &id)));
+    // The account vouches for the phone as the message is put in the queue.
+    account.deposit(M2, "Open a PR", None);
+    visit(&core);
+    assert_eq!(account.stands(M2), Some(Stands::Taken));
+    account.now().removed.push(PHONE);
+    place.rests();
+    assert!(until(|| state(&core, M2) == Some(State::Passed)));
+    assert_eq!(place.given(1).len(), 1);
+    end(core);
+}
+
+#[test]
+fn a_message_of_a_phone_removed_as_the_session_starts_for_it_is_not_given() {
+    let place = Place::new("mail-removed-starting");
+    let account = Account::new();
+    account.deposit(M1, "Open a PR", None);
+    let core = collecting(&place, &account);
+    taken(&core).dies_at(Point::AfterClaimed);
+    visit(&core);
+    end(core);
+    let core = collecting(&place, &account);
+    account.now().leaving.push(PHONE);
+    visit(&core);
+    assert!(core.live_run("t-1").is_some());
+    assert_eq!(state(&core, M1), Some(State::Passed));
+    assert!(place.given(0).is_empty());
+    end(core);
 }
 
 #[test]

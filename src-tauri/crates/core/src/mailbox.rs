@@ -42,10 +42,7 @@ const MARKED: Duration = Duration::from_secs(60 * 60);
 /// How often an account whose mailbox is off is asked again.
 const OFF: Duration = Duration::from_secs(60 * 60);
 
-/// How old an answer about a phone may be as its message is handed over.
-const FRESH: Duration = Duration::from_secs(10);
-
-/// How long a message in a run waits for such an answer.
+/// How long a message in a run waits for the account's word on its phone.
 const ASKED: Duration = Duration::from_secs(10);
 
 /// The least time between two such questions, however often a hint comes.
@@ -98,21 +95,6 @@ pub(crate) trait Opened {
     /// Claims the message. An error is no answer.
     fn claim(&self, message: &Id, from: &Id, written: u64) -> Result<Claimed, String>;
     fn refuse(&self, message: &Id, reason: RefusalReason) -> Result<(), String>;
-}
-
-/// The mailbox open for one visit, and since when: what it says of the
-/// phones is from no earlier.
-struct Visit {
-    opened: Box<dyn Opened>,
-    since: Instant,
-}
-
-impl std::ops::Deref for Visit {
-    type Target = dyn Opened;
-
-    fn deref(&self) -> &Self::Target {
-        &*self.opened
-    }
 }
 
 impl Post for Client {
@@ -205,8 +187,6 @@ pub struct Mailbox {
     /// Whether it last said that it has one, which an account that is not
     /// reached now does not change.
     collects: Mutex<Option<bool>>,
-    /// The phones the account said were not removed, and as of when.
-    vouched: Mutex<HashMap<String, Instant>>,
     /// What the device list was last left saying of this machine, by the
     /// device it was then, and when.
     marked: Mutex<Option<(Id, bool, Instant)>>,
@@ -233,7 +213,6 @@ impl Mailbox {
             wake: Condvar::new(),
             known: Mutex::default(),
             collects: Mutex::default(),
-            vouched: Mutex::default(),
             marked: Mutex::default(),
             fed: Mutex::default(),
             not_started: Mutex::default(),
@@ -320,20 +299,6 @@ impl Mailbox {
         *lock(&self.collects)
     }
 
-    /// Whether the account said just now that `phone` was not removed.
-    pub(crate) fn vouched(&self, phone: &str) -> bool {
-        lock(&self.vouched)
-            .get(phone)
-            .is_some_and(|at| at.elapsed() < FRESH)
-    }
-
-    /// The account said that `phone` was not removed, as of `since`.
-    fn vouch(&self, phone: &Id, since: Instant) {
-        let mut vouched = lock(&self.vouched);
-        vouched.retain(|_, at| at.elapsed() < FRESH);
-        vouched.insert(phone.to_string(), since);
-    }
-
     /// Asks the account whether `phone` was removed, and waits for the
     /// answer no longer than [`ASKED`].
     pub(crate) fn ask(self: &Arc<Self>, phone: &str) -> Vouched {
@@ -343,22 +308,24 @@ impl Mailbox {
         let Ok(phone) = phone.parse::<Id>() else {
             return Vouched::Unknown(Waits::Account);
         };
-        let (of, since) = (Arc::clone(self), Instant::now());
+        let of = Arc::clone(self);
         let (send, answer) = mpsc::channel();
         let asked = std::thread::Builder::new()
             .name("phone".into())
             .spawn(move || {
-                let said = of.post.open().and_then(|opened| opened.phone(&phone));
-                if matches!(said, Ok(Phone::Allowed(_))) {
-                    of.vouch(&phone, since);
-                }
-                let _ = send.send(said);
+                let _ = send.send(of.phone_now(&phone));
             });
         match asked.ok().and_then(|_| answer.recv_timeout(ASKED).ok()) {
             Some(Ok(Phone::Allowed(_))) => Vouched::Yes,
             Some(Ok(Phone::Gone)) => Vouched::Removed,
             _ => Vouched::Unknown(Waits::Account),
         }
+    }
+
+    /// What the account says of the phone `from` now. A visit reads the
+    /// devices once, so its own answer may be older than a removal.
+    fn phone_now(&self, from: &Id) -> Result<Phone, String> {
+        self.post.open()?.phone(from)
     }
 
     /// Whether the account has a mailbox to read, asked again only after a
@@ -382,7 +349,6 @@ impl Mailbox {
         self.waits.store(false, Ordering::SeqCst);
         let fed = lock(&self.fed).is_some_and(|at| at.elapsed() < FEED_GOES_ON);
         let mut again = if fed { FED } else { REGULAR };
-        let since = Instant::now();
         let visited = self.post.open().and_then(|opened| {
             let mail = self.has_mail(&*opened)?;
             if mail {
@@ -393,7 +359,7 @@ impl Mailbox {
             } else {
                 again = OFF;
             }
-            self.settle(core, taken, &Visit { opened, since })
+            self.settle(core, taken, &*opened)
         });
         match visited {
             Ok(soon) => {
@@ -449,7 +415,7 @@ impl Mailbox {
         &self,
         core: &Core,
         taken: &Taken,
-        opened: &Visit,
+        opened: &dyn Opened,
     ) -> Result<Option<Duration>, String> {
         loop {
             let rows = taken.in_the_mail()?;
@@ -474,7 +440,13 @@ impl Mailbox {
         }
     }
 
-    fn step(&self, core: &Core, taken: &Taken, opened: &Visit, row: &Row) -> Result<Step, String> {
+    fn step(
+        &self,
+        core: &Core,
+        taken: &Taken,
+        opened: &dyn Opened,
+        row: &Row,
+    ) -> Result<Step, String> {
         let Some(claim) = &row.claim else {
             let Sender::Device(from) = &row.sender else {
                 return Ok(Step::Stays);
@@ -559,7 +531,7 @@ impl Mailbox {
             by,
         };
         taken.claimed(&row.message, &core.harness_of(&run), Some(&body))?;
-        self.give(core, taken, opened, &run, &row.message, &from)
+        self.give(core, taken, &run, &row.message, &from)
     }
 
     /// How long the message of `row` still waits for the one before it.
@@ -578,7 +550,7 @@ impl Mailbox {
         &self,
         core: &Core,
         taken: &Taken,
-        opened: &Visit,
+        opened: &dyn Opened,
         row: &Row,
         from: &Id,
     ) -> Result<Step, String> {
@@ -615,29 +587,21 @@ impl Mailbox {
         let Some(run) = self.run(core, &row.session, by) else {
             return Ok(Step::Waits(NOT_STARTED));
         };
-        self.give(core, taken, opened, &run, &row.message, from)
+        self.give(core, taken, &run, &row.message, from)
     }
 
     /// Hands the run `run` the one message `message`, where its phone is
-    /// one of the account's as it goes. Starting a session can take long, so
-    /// an older answer is asked for again.
+    /// one of the account's as it goes.
     fn give(
         &self,
         core: &Core,
         taken: &Taken,
-        opened: &Visit,
         run: &str,
         message: &str,
         from: &Id,
     ) -> Result<Step, String> {
-        let (since, phone) = if opened.since.elapsed() < FRESH {
-            (opened.since, opened.phone(from))
-        } else {
-            let now = Instant::now();
-            (now, self.post.open().and_then(|now| now.phone(from)))
-        };
-        match asked(core, taken, message, phone)? {
-            Phone::Allowed(_) => self.vouch(from, since),
+        match asked(core, taken, message, self.phone_now(from))? {
+            Phone::Allowed(_) => {}
             Phone::Gone => {
                 if let Some(row) = taken.row(message)? {
                     core.drop_removed(taken, &row);

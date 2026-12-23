@@ -3266,6 +3266,9 @@ struct Machine {
     /// The account is being asked whether the phone of a message held here
     /// was removed. Nothing more is handed over before it is known.
     checking: Option<Checking>,
+    /// The phone the account just said was not removed, while what waited
+    /// for that is handed over. What stays held is asked about again.
+    vouched: Option<String>,
     /// The message last handed over to such an agent, until the agent
     /// names it in a turn or drops it, or the core gives up on it. Nothing
     /// more is handed over before.
@@ -3414,6 +3417,7 @@ impl Machine {
             steered: Vec::new(),
             replying: HashMap::new(),
             checking: None,
+            vouched: None,
             handed: None,
             handovers: None,
             quiet_since: Instant::now(),
@@ -3844,7 +3848,7 @@ impl Live {
                 continue;
             }
             if new != Some(held.message.as_str()) {
-                if let Some(phone) = self.asks_first(&held.message) {
+                if let Some(phone) = self.asks_first(machine, &held.message) {
                     machine.held.push_front(held);
                     self.check(machine, phone, true);
                     return Ok(went);
@@ -3886,8 +3890,9 @@ impl Live {
 
     /// The phone of a message that waited here, where the account must say
     /// that it was not removed before the message goes.
-    fn asks_first(&self, message: &str) -> Option<String> {
-        self.taken.as_ref()?.asks_first(message)
+    fn asks_first(&self, machine: &Machine, message: &str) -> Option<String> {
+        let phone = self.taken.as_ref()?.asks_first(message)?;
+        (machine.vouched.as_ref() != Some(&phone)).then_some(phone)
     }
 
     /// Asks the account about `phone` on a thread of its own, after which
@@ -3953,12 +3958,14 @@ impl Live {
                 }
             }
         }
+        machine.vouched = (said == Vouched::Yes).then(|| phone.to_string());
         if checking.steers && machine.tracker.turn {
             // One that cannot be steered stays held for the turn's end.
             let _ = self.steer(machine, None);
         } else {
             self.release(machine, &mut out);
         }
+        machine.vouched = None;
         machine.tracker.push_state(&mut out);
         self.emit(&out);
         self.tell(&waiting);
@@ -4101,7 +4108,7 @@ impl Live {
             if machine.driver.awaiting_hold() || machine.driver.recording() || (holding && busy) {
                 return;
             }
-            if let Some(phone) = self.asks_first(&front.message) {
+            if let Some(phone) = self.asks_first(machine, &front.message) {
                 self.check(machine, phone, false);
                 return;
             }
