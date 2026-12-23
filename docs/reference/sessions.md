@@ -1948,9 +1948,9 @@ after a restart, when it waits to be resumed like any other.
 
 ### The agent's steps
 
-When the agent starts work on a list of two or more steps, the desktop
-shows one line above the message box. It gives the first step under way
-in the agent’s words. “3 of 6” counts the two finished steps and one
+When the agent starts work on a list of two or more steps, one line above
+the message box, here and [on the phone](phone.md#the-agents-steps-on-the-phone),
+gives the first step under way in the agent’s words. “3 of 6” counts the two finished steps and one
 under way, wherever they come in the list. A step the agent marks done
 without announcing its start counts too. The words stay between steps.
 When Claude Code adds a task after finishing every step, a new list starts.

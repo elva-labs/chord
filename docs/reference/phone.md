@@ -447,6 +447,33 @@ open. Its history and reply box remain available. A notification can
 open it directly. A child started by an agent outside Chord has no
 starter row and follows the same rule as one whose starter is missing.
 
+## The agent's steps on the phone
+
+While the agent works through a list of two or more steps, one line above
+the message box says which it is on, as [on the desktop](sessions.md#the-agents-steps).
+A question takes the message box’s place under the line.
+
+Press the line to open the list upward. It scrolls inside itself, and with
+the keyboard up it takes at most half of the conversation. Opening it
+leaves the keyboard as it was. Press the line again or go back to close
+it; the arrow at the top leaves the conversation at once. A question
+closes the list until you answer.
+
+The line stays through a lost connection and a lock, and an open list
+stays open through a reconnect. Reading earlier messages does not change
+it. A list that was finished before you opened the conversation shows only
+as “Planned 6 steps, all done” in the thread.
+
+Codex keeps no list in its records. Opening its conversation for the first
+time while it works shows the line at its next step. So does a very long
+turn whose list was made before the part the phone has read. A computer
+whose Chord sends no steps shows no line.
+
+A screen reader reads the line as a button that says whether the list is
+open. Each step says whether it is done, under way or not started. Opened
+from a keyboard, the list takes the focus and Escape gives it back to the
+line.
+
 ## Answers during reconnection
 
 Permission and question buttons stay usable during the 12 seconds allowed
