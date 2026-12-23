@@ -290,6 +290,15 @@ impl Core {
         self.watch_old(&token, old);
     }
 
+    /// Hands over what was left as the session of `run` went back, which
+    /// takes no message until it has, whether or not it did.
+    pub(super) fn hand_over_left_going_back(&self, run: &Run) {
+        let token = run.token.as_deref().map(str::trim);
+        if let Some(id) = token.and_then(|token| self.live_run(token)) {
+            self.hand_over_left(&id);
+        }
+    }
+
     /// Takes back a message that waits here for its session's next run.
     /// False where no such message does.
     pub(super) fn take_back_left(&self, message: &str) -> bool {

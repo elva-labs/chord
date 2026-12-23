@@ -4957,14 +4957,12 @@ impl Core {
             files.is_some(),
         )?;
         let restart = |again: &crate::integrated::Again| self.again(&run, again, held.as_deref());
-        let went = crate::integrated::rewind(
-            &self.integrated,
-            id,
-            message,
-            back.clone(),
-            files,
-            &restart,
-        )?;
+        let went =
+            crate::integrated::rewind(&self.integrated, id, message, back.clone(), files, &restart);
+        // After the session told of going back, on which a window cuts all
+        // it has after the point.
+        self.hand_over_left_going_back(&run);
+        let went = went?;
         // Going back by starting again can be undone, until the
         // conversation goes on, where it put no files back.
         if let (Back::Entry(_), Some(started), None, true) =
@@ -4995,7 +4993,9 @@ impl Core {
             .ok_or("there is no going back to undo in this session")?;
         let restart =
             |again: &crate::integrated::Again| self.again(&run, again, undo.at.as_deref());
-        crate::integrated::undo(&self.integrated, id, &undo.session, &restart)
+        let went = crate::integrated::undo(&self.integrated, id, &undo.session, &restart);
+        self.hand_over_left_going_back(&run);
+        went
     }
 
     /// Starts a run again as `again` says, on the run's own launch

@@ -116,6 +116,27 @@ impl Records for Keeper {
             cut,
         })
     }
+    /// Goes back as a new conversation, or in the running process for a
+    /// message named `turn`, which this harness then refuses.
+    fn back(
+        &self,
+        _: &RecordsCtx,
+        _: &Path,
+        _: Option<&Path>,
+        _: &str,
+        message: &str,
+        _: bool,
+        _: bool,
+    ) -> Result<crate::records::GoingBack, String> {
+        use crate::integrated::Back;
+        Ok(crate::records::GoingBack {
+            back: match message {
+                "turn" => Back::Turn(message.into()),
+                _ => Back::Entry(None),
+            },
+            held: None,
+        })
+    }
     fn going_on(
         &self,
         _: &RecordsCtx,
@@ -170,9 +191,17 @@ impl Place {
 
     /// The core with the session on the conversation `conversation`.
     fn core_on(&self, conversation: &str) -> Core {
+        self.core_telling(Default::default(), conversation)
+    }
+
+    /// The same, with what it tells kept in `sink`.
+    fn core_telling(
+        &self,
+        sink: Arc<crate::events::testing::Recorder>,
+        conversation: &str,
+    ) -> Core {
         let mut registry = adapter::Registry::default();
         registry.register(Arc::new(Keeper)).unwrap();
-        let sink = Arc::new(crate::events::testing::Recorder::default());
         let core = Core::at_home_with_registry(sink, Some(self.home.to_path_buf()), registry);
         core.session_store()
             .unwrap()
@@ -758,6 +787,69 @@ fn the_answer_about_an_unknown_message_does_not_say_that_chord_stopped() {
         UNKNOWN,
         "Chord can't tell whether the agent read the message"
     );
+}
+
+/// A message whose old agent ended with nobody to see it, and the session
+/// here, which has yet to be handed it.
+fn left_unseen(place: &Place, sink: Arc<crate::events::testing::Recorder>) -> (Core, String) {
+    std::fs::remove_file(place.project.join("takes")).unwrap();
+    place.history(&[]);
+    let before = place.core();
+    let old = start(&before);
+    sends(&before, &old, M1, Some(now())).unwrap();
+    assert_eq!(place.given(1).len(), 1);
+    let core = place.core_telling(sink, "c-1");
+    let id = start(&core);
+    // The old process says nothing of its end, as one that was killed.
+    taken(&before).dies_at(Point::AfterHeld);
+    taken(&before).reaches(Point::AfterHeld);
+    stop(&before, &old);
+    place.forget_given();
+    (core, id)
+}
+
+#[test]
+fn a_session_that_went_back_is_handed_what_was_left_meanwhile() {
+    let place = Place::new("taken-went-back");
+    let sink = Arc::new(crate::events::testing::Recorder::default());
+    let (core, id) = left_unseen(&place, Arc::clone(&sink));
+    let went = core.integrated_rewind(&id, "m-1", true, None).unwrap();
+    let id = went.id.unwrap();
+    assert_eq!(place.given(1).len(), 1);
+    // A window cuts all it has after the point as it hears of going back.
+    let told = || {
+        let events = sink.events.lock().unwrap();
+        let at = |what: &dyn Fn(&str) -> bool| {
+            events
+                .iter()
+                .position(|(_, event)| what(&event.to_string()))
+        };
+        let back = at(&|event| event.contains("\"rewound\""));
+        (back, at(&|event| event.contains(M1)))
+    };
+    assert!(until(|| told().1.is_some()));
+    let (back, message) = told();
+    assert!(back.is_some() && back < message, "{back:?} {message:?}");
+    stop(&core, &id);
+}
+
+#[test]
+fn a_session_whose_going_back_was_undone_or_failed_is_handed_what_was_left() {
+    let place = Place::new("taken-back-undone");
+    let (core, id) = left_unseen(&place, Default::default());
+    core.runs.lock().unwrap().get_mut(&id).unwrap().undo = Some(Undo {
+        session: "c-1".into(),
+        at: None,
+    });
+    let id = core.integrated_rewind_undo(&id).unwrap().id.unwrap();
+    assert_eq!(place.given(1).len(), 1);
+    stop(&core, &id);
+
+    let place = Place::new("taken-back-failed");
+    let (core, id) = left_unseen(&place, Default::default());
+    core.integrated_rewind(&id, "turn", true, None).unwrap_err();
+    assert_eq!(place.given(1).len(), 1);
+    stop(&core, &id);
 }
 
 #[test]

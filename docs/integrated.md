@@ -1020,6 +1020,9 @@ is left alone. The core looks in the background for the end of that
 process, at most five seconds apart, and then settles the message as above.
 It stops looking when Chord ends.
 
+A session that is going back to an earlier point takes no message. It is
+handed what was left once it has gone back, or could not.
+
 A message is late when the agent gets it five minutes or more after it was
 written, or after a newer message of the user's in the same session. The
 core decides this as it hands the message over, by the time the device sent
