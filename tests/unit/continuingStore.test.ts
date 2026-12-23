@@ -40,6 +40,7 @@ import { flash, resetFlash } from "$lib/flash.svelte";
 import { harnesses } from "$lib/harness.svelte";
 import { heldAway, heldHere, movedAwayOf } from "$lib/movedAway.svelte";
 import { relay } from "$lib/relay.svelte";
+import { reopen } from "$lib/reopen.svelte";
 import { resetSessionKinds } from "$lib/sessionKind.svelte";
 import { close, create, keepTokenFor, reset as resetSessions, sessions } from "$lib/sessions.svelte";
 import { startup } from "$lib/startup.svelte";
@@ -708,6 +709,87 @@ describe("a session that moved here while the window reloaded", () => {
     await refreshArrived(true);
     await Promise.resolve();
     expect(sessions.all).toHaveLength(0);
+  });
+});
+
+describe("an arrival under a claim", () => {
+  const arrival = (token: string, claim: string, fields: Partial<MovedHere> = {}): MovedHere => ({
+    ...ARRIVED,
+    token,
+    undo: false,
+    continued: { ...CONTINUED, token, placed: { ...CONTINUED.placed, session: `conv-${token}` }, transfer: { id: claim, queue: [{}] } as never },
+    ...fields,
+  });
+  const listed = (...all: MovedHere[]) => fake.accountMovedHere.mockResolvedValue(all);
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const rows = () => sessions.all.map((one) => one.token);
+  /** The window goes away and comes back, with only what it stored. */
+  const restarts = () => {
+    resetContinuing();
+    resetSessions();
+  };
+  let stop = () => {};
+  afterEach(() => {
+    stop();
+    stop = () => {};
+    localStorage.clear();
+    fake.accountMovedHere.mockResolvedValue([ARRIVED]);
+  });
+
+  it("gets its row at the next start when it was cut off before the row was on record", async () => {
+    listed(arrival("t1", "c1"));
+    await refreshArrived(true);
+    await settled();
+    expect(rows()).toEqual(["t1"]);
+    // Nothing recorded the row.
+    expect(localStorage.getItem("chord.open")).toBeNull();
+    restarts();
+    await refreshArrived(true);
+    await settled();
+    expect(rows()).toEqual(["t1"]);
+  });
+
+  it("gets none once its row was on record, or was closed before it got there", async () => {
+    stop = reopen();
+    listed(arrival("t1", "c1"), arrival("t2", "c2"));
+    await refreshArrived(true);
+    close(sessions.all.find((one) => one.token === "t2")!.key);
+    await settled();
+    expect(localStorage.getItem("chord.open")).toContain("conv-t1");
+    stop();
+    restarts();
+    await refreshArrived(true);
+    await settled();
+    expect(rows()).toEqual([]);
+  });
+
+  it("stays closed for as long as the core keeps it, however many came since", async () => {
+    stop = reopen();
+    const all = Array.from({ length: 250 }, (_, i) => arrival(`t${i}`, `c${i}`));
+    listed(...all);
+    await refreshArrived(true);
+    await settled();
+    expect(sessions.all).toHaveLength(250);
+    for (const { key } of [...sessions.all]) close(key);
+    await settled();
+    restarts();
+    const quiet = async () => {
+      await refreshArrived(true);
+      await settled();
+      expect(rows()).toEqual([]);
+    };
+    await quiet();
+    // Signed out, or with a list that does not read, it is kept all the same.
+    listed(...all.map((one) => ({ ...one, here: false })));
+    await quiet();
+    fake.accountMovedHere.mockRejectedValueOnce(new Error("damaged"));
+    await quiet();
+    listed(...all);
+    await quiet();
+    // Its claim goes with the arrival.
+    listed(all[7]);
+    await quiet();
+    expect(JSON.parse(localStorage.getItem("chord.arrivals")!)).toEqual({ t7: "c7" });
   });
 });
 

@@ -414,8 +414,10 @@ function settle(
     screen stays there unless it is this session. */
 function resume(project: string, title: string | null, continued: Continued): Session {
   const { token } = continued;
+  const claim = claimOf(continued);
   stayed.delete(token);
-  keepTaken(token, claimOf(continued));
+  cameUnder.set(token, claim);
+  forgetTaken(token);
   const shown = onScreen(token);
   const front = sessions.active;
   // The row it had here, as one that went on on another machine and comes
@@ -445,6 +447,7 @@ function resume(project: string, title: string | null, continued: Continued): Se
     undefined,
     integrated ? "integrated" : undefined,
   );
+  if (claim !== null) unrecorded.set(token, { claim, key: session.key });
   if (integrated) drafts.put(session.key, unsent);
   if (held !== undefined && at >= 0) {
     placeAt(session.key, at);
@@ -483,11 +486,11 @@ const claimOf = (continued: Continued) => continued.transfer?.id ?? null;
 
 const TAKEN = "chord.arrivals";
 
-/** How many sessions the arrivals are remembered of, the latest first. */
-const TAKEN_KEPT = 200;
-
 /** The claim each session last got its row here for, by token, kept across
-    reloads: an arrival gives a session its row once. */
+    reloads: an arrival gives a session its row once. A claim is written
+    down once its row is on the record of the open rows, or was closed
+    before it got there, so an arrival cut off before that gets its row at
+    the next start. It is kept for as long as the core keeps the arrival. */
 function readTaken(): Record<string, string> {
   try {
     const read: unknown = JSON.parse(localStorage.getItem(TAKEN) ?? "{}");
@@ -498,9 +501,46 @@ function readTaken(): Record<string, string> {
 }
 let taken = readTaken();
 
-function keepTaken(token: string, claim: string | null) {
+/** The claim each session came in under in this window, by token, also one
+    whose row is not on the record yet or whose arrival the core let go of. */
+const cameUnder = new Map<string, string | null>();
+
+/** The arrivals whose row is not on the record of the open rows yet, by
+    token, with that row. */
+const unrecorded = new Map<string, { claim: string; key: string }>();
+
+/** The record of the open rows was written with the rows `keys` on it. */
+export function rowsRecorded(keys: ReadonlySet<string>) {
+  for (const [token, { claim, key }] of unrecorded) {
+    // One the user closed meanwhile had its row too.
+    if (!keys.has(key) && byKey(key) !== null) continue;
+    unrecorded.delete(token);
+    saveTaken({ ...taken, [token]: claim });
+  }
+}
+
+function forgetTaken(token: string) {
+  if (taken[token] === undefined) return;
   const { [token]: _, ...others } = taken;
-  taken = Object.fromEntries([...(claim === null ? [] : [[token, claim]]), ...Object.entries(others)].slice(0, TAKEN_KEPT));
+  saveTaken(others);
+}
+
+/** Lets go of the claims of `before` whose arrival is not in `list`, all
+    that the core keeps: those are never listed again. */
+function dropTaken(before: Record<string, string>, list: MovedHere[]) {
+  const kept = new Map(list.map((one) => [one.token, claimOf(one.continued)]));
+  const over = Object.entries(before).filter(([token, claim]) => taken[token] === claim && kept.get(token) !== claim);
+  if (over.length === 0) return;
+  const left = { ...taken };
+  for (const [token, claim] of over) {
+    if (!cameUnder.has(token)) cameUnder.set(token, claim);
+    delete left[token];
+  }
+  saveTaken(left);
+}
+
+function saveTaken(now: Record<string, string>) {
+  taken = now;
   try {
     localStorage.setItem(TAKEN, JSON.stringify(taken));
   } catch {
@@ -517,13 +557,16 @@ let arrivals = 0;
     here with no window to hear it gets its row. */
 export async function refreshArrived(rowsBack = false): Promise<void> {
   const read = ++arrivals;
-  let list: MovedHere[];
+  const before = taken;
+  let all: MovedHere[];
   try {
-    list = await core().accountMovedHere();
+    all = await core().accountMovedHere();
   } catch {
     return;
   }
   if (read !== arrivals) return;
+  dropTaken(before, all);
+  const list = all.filter((one) => one.here !== false);
   const can = new Set(list.map((one) => one.token));
   for (const [token, one] of Object.entries(continuing.arrived)) if (!can.has(token)) one.undo = false;
   for (const one of list) {
@@ -553,7 +596,7 @@ async function openArrived({ token, title, continued }: MovedHere): Promise<void
   const fresh = () =>
     claim === null
       ? rowHere(token) === undefined && sessions.tokens[continued.placed.session]?.token !== token && !stayed.has(token)
-      : taken[token] !== claim;
+      : cameUnder.get(token) !== claim && taken[token] !== claim;
   const wanted = () => fresh() && !moving(token) && continuing.arrived[token] !== undefined;
   if (!wanted()) return;
   const open = workspace.open.find((one) => samePath(one.path, continued.project))?.path;
@@ -567,7 +610,7 @@ async function openArrived({ token, title, continued }: MovedHere): Promise<void
 /** The session `token` goes on here: its first message was sent, so it is
     no longer offered to go back. */
 export function stayHere(token: string) {
-  const claim = taken[token] ?? null;
+  const claim = cameUnder.get(token) ?? taken[token] ?? null;
   if (stayed.get(token) === claim) return;
   stayed.set(token, claim);
   // The core sees the message too, so one sent before the sessions that
@@ -834,6 +877,8 @@ export function resetContinuing() {
   answers.clear();
   invoked.clear();
   stayed.clear();
+  cameUnder.clear();
+  unrecorded.clear();
   taken = readTaken();
   continuing.moves = {};
   continuing.to = {};

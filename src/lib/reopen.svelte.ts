@@ -1,7 +1,9 @@
 import { desktopWriter, installedWindow, type Snapshot } from "$lib/desktopSnapshot";
 import { modelRecords, restoreModels } from "$lib/sessionModels";
 import { hiddenConversations, wentOnFromConversation } from "$lib/goingOn.svelte";
+import { untrack } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
+import { rowsRecorded } from "$lib/continuing.svelte";
 import { core, type HarnessId, type SessionFork } from "$lib/core";
 import { keepFork, startedForks, storedForks } from "$lib/forkStore.svelte";
 import type { SessionKind } from "$lib/sessionKind.svelte";
@@ -375,11 +377,16 @@ function validDesktop(value: unknown): value is Snapshot {
     (snapshot.rows.savedAt === undefined || Number.isFinite(snapshot.rows.savedAt));
 }
 
+/** Whether the window's own copy holds the record as it was last written. */
+let mirrored = false;
+
 function mirror(snapshot: Snapshot) {
+  mirrored = false;
   try {
     const rows = snapshot.rows;
     localStorage.setItem(KEY, JSON.stringify({ ...rows, marks: snapshot.waiting, models: snapshot.models }));
     if (rows.run) localStorage.setItem("chord.desktopRun", rows.run);
+    mirrored = true;
   } catch {
     // The local core still has the complete copy.
   }
@@ -452,8 +459,9 @@ function read(): { open: Open[]; active: string | null } & Writer {
     of its own, what waits on the user in each row: a version before writes
     the record without it, which tells the next start that what is kept of
     the rows' waiting is older than the rows. Where each row runs is
-    written as its project's machine names it, which every version reads. */
-function write(open: Open[], active: string | null, { version, run }: Writer) {
+    written as its project's machine names it, which every version reads.
+    Answers whether the window has it stored, which the next start reads. */
+function write(open: Open[], active: string | null, { version, run }: Writer): boolean {
   const rows = {
     open: open.map((entry) => ({ ...entry, startIn: entry.startIn === null ? null : pathOn(entry.startIn) })),
     active,
@@ -461,11 +469,17 @@ function write(open: Open[], active: string | null, { version, run }: Writer) {
     ...(version === null ? {} : { version }),
     ...(run === null ? {} : { run }),
   };
-  if (saveDesktop) return saveDesktop({ rows, waiting: waitingRecord(), models: modelRecords(), starters: desktopStarters() });
+  if (saveDesktop) {
+    // A record that did not change is not written again.
+    saveDesktop({ rows, waiting: waitingRecord(), models: modelRecords(), starters: desktopStarters() });
+    return mirrored;
+  }
   try {
     localStorage.setItem(KEY, JSON.stringify(rows));
+    return true;
   } catch {
     // Older versions only have the window copy.
+    return false;
   }
 }
 
@@ -831,9 +845,10 @@ export function reopen(
       const kept = (held.some((entry) => entry.id === active) && untouched()) ||
         (saved !== undefined && workspace.away.includes(saved.project) &&
           remembersFront(saved.project));
-      write(
+      const recorded = sessions.all.filter(onRecord);
+      const stored = write(
         [
-          ...sessions.all.filter(onRecord).map((session) => ({
+          ...recorded.map((session) => ({
             project: session.project,
             id: session.id,
             agent: session.agent,
@@ -865,6 +880,7 @@ export function reopen(
         kept ? active : shown,
         writer,
       );
+      untrack(() => rowsRecorded(new Set(stored ? recorded.map((session) => session.key) : [])));
       writeShells([...keptShells(), ...heldShells]);
     });
   });

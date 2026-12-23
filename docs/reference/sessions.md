@@ -3605,8 +3605,9 @@ their moves.
 
 A session that is sent here while it still has a row here, since it went
 from this machine before, starts where its work was placed now, and that
-row gives its place to it. Each arrival gives a session its row once. One
-you close stays closed until the session comes here again.
+row gives its place to it. Each arrival gives a session its row once: one cut
+off before its row was saved gets it at the next start, and one you close
+stays closed until the session comes here again.
 
 A move that waits for the account has its row in its own project, under On
 other machines, while that project is open and in use, or else in the
