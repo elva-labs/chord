@@ -132,9 +132,9 @@ new worktree. Antigravity CLI needs the same folder on both machines. A
 running turn finishes first, unless you choose Move now. One line above the
 composer says how the move stands, and asks only when files would stay
 behind or the agent or its account is missing here. Undo moves the session
-back until your first message here. The agent is told in one line what
-came along, and a question or permission it waited on comes back on its
-card.
+back until work goes on here, such as your first message from any device.
+The agent is told in one line what came along, and a question or permission
+it waited on comes back on its card.
 
 A reachable desktop can [hold the session for the move](reference/sessions.md#holding-a-session-for-a-move).
 Take back on that desktop cancels a pending move. A sleeping or unreachable
@@ -142,5 +142,6 @@ machine can still run the session until it sees the new home.
 
 When the account does not answer, Chord goes on asking until it knows
 where the session is. Such a move with no project in use appears under
-Waits on you at the foot of the sessions pane, above the chat bubble. See
+Waits on you at the foot of the sessions pane, above the chat bubble. A
+session on its way back takes no message here until the account answers. See
 [moving a session here](reference/sessions.md#moving-a-session-here).

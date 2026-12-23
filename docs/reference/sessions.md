@@ -3435,8 +3435,10 @@ when it is not this one. Selecting the session [opens it on its
 machine](#opening-a-session-on-its-machine), and its row stays where it is
 while it is open. Move here moves it to this machine. It is in the menu of
 the tag in the conversation's header and in the row's menu. The row's menu
-of a session open live also has Close here, which leaves it running there,
-Mark as unread, and Stop on its machine.
+of a session open live also has Mark as unread, Close here, which closes it
+on this machine and leaves it running there, and Stop on its machine, named
+as in “Stop on Studio”, which ends its run there. While the session is
+moving here, the menu has no Stop, since the move ends the run itself.
 
 Sessions of Claude Code, Codex and Antigravity CLI can move. For any other
 agent the move stops and offers to start a new session from the notes
@@ -3522,11 +3524,29 @@ The working tree is never left half laid.
 
 Where the session arrived, a line in the conversation says when it moved
 here and from which machine, with the folder and the branch in its tip.
-Undo beside it moves the session back. It is offered until the first
-message here, after a restart too, and not for a session in a terminal.
-Files changed here since the move stay as they are, and the session's line
-says so once it is back. After the first message, Move here on the other
-machine does the same.
+Undo beside it moves the session back. It is offered, after a restart too,
+until work goes on here: the first message, an answer to a question or a
+permission that came along, a command, a review, a compaction or a goal
+ends it. It makes no difference which device that comes from, so a message
+from a phone ends it as well, and so does one that was already waiting for
+the session and is sent as it starts. A session that brought queued
+messages, one in a terminal and one archived here cannot be undone either.
+After that, Move here on the other machine does the same.
+
+Undo ends the session's run here first. Where that is not possible, as for
+one that runs in a terminal of another window, nothing moves, and the line
+says that the session is still here, with the reason in its tip. Files and a
+conversation changed here since the move stay as they are, and the
+session's line says so once it is back. Where a third machine took the
+session meanwhile, the line names that one.
+
+The account may not answer whether the session went back. It may then be on
+the other machine already, so it goes on nowhere here: it does not start,
+and it takes no message from any device. The line says that it is moving
+back, with the reason in its tip, and Chord asks again by itself, at
+growing intervals of up to a minute and after a restart, until the account
+answers. A message that was waiting here for the session keeps waiting,
+and is sent if the session stays.
 
 Once its home is here, the session opens in this project as a session in
 Chord, whatever way the agent's sessions run, so the agent can be told
