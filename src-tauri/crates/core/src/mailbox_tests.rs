@@ -36,7 +36,9 @@ struct State_ {
     marks: Vec<bool>,
     /// The device this machine is.
     me: Id,
-    refused: Vec<(Id, RefusalReason)>,
+    refused: Vec<(Id, RefusalReason, Option<Id>)>,
+    /// The next refusal gets there and its answer is lost.
+    loses_refusal: bool,
     phone: Phone,
     /// The phones that were removed, whatever `phone` says.
     removed: Vec<Id>,
@@ -80,6 +82,7 @@ impl Account {
             marks: vec![],
             me: chord_link::account_crypto::wire::Fixed([1; 16]),
             refused: vec![],
+            loses_refusal: false,
             phone: Phone::Allowed("Pixel".into()),
             removed: vec![],
             leaving: vec![],
@@ -261,15 +264,26 @@ impl Opened for Open {
         })
     }
 
-    fn refuse(&self, message: &Id, reason: RefusalReason) -> Result<(), String> {
+    fn refuse(
+        &self,
+        message: &Id,
+        reason: RefusalReason,
+        moved_to: Option<Id>,
+    ) -> Result<bool, String> {
         let mut state = self.now();
-        state.refused.push((*message, reason));
-        for held in state.held.iter_mut() {
-            if held.letter.id == *message {
-                held.stands = Stands::Refused;
+        let held = state.held.iter_mut();
+        for held in held.filter(|held| held.letter.id == *message) {
+            match held.stands {
+                Stands::Waiting => held.stands = Stands::Refused,
+                Stands::Taken => return Ok(false),
+                _ => return Ok(true),
             }
         }
-        Ok(())
+        state.refused.push((*message, reason, moved_to));
+        match std::mem::take(&mut state.loses_refusal) {
+            true => Err("lost".into()),
+            false => Ok(true),
+        }
     }
 }
 
@@ -708,7 +722,7 @@ fn a_message_to_a_session_no_longer_here_is_refused_only_after_a_while() {
     visit(&core);
     assert_eq!(
         account.now().refused,
-        [(id(M1), RefusalReason::SessionGone)]
+        [(id(M1), RefusalReason::SessionGone, None)]
     );
     assert_eq!(row(&core, M1).state, State::Refused);
 }
@@ -1631,7 +1645,7 @@ fn a_message_is_refused_once_the_last_session_is_deleted_and_not_where_the_windo
     assert_eq!(account.stands(M1), Some(Stands::Refused));
     assert_eq!(
         account.now().refused,
-        [(id(M1), RefusalReason::SessionGone)]
+        [(id(M1), RefusalReason::SessionGone, None)]
     );
 }
 
@@ -2016,4 +2030,212 @@ fn a_claim_that_is_owed_is_answered_before_the_session_leaves() {
     assert_eq!(core.settle_before_move("t-1", false), Ok(true));
     assert_eq!(state(&core, M1), Some(State::Passed));
     assert_eq!(taken(&core).joins("t-1", vec![]), Ok(Some(vec![])));
+}
+
+/// The machine the session went on on.
+const THERE: Id = chord_link::account_crypto::wire::Fixed([9; 16]);
+
+/// Has the account say that the session `t-1` is on another machine, as a
+/// core that starts from now on reads it.
+fn is_elsewhere(place: &Place) {
+    let moved = serde_json::json!({
+        "t-1": { "to": THERE.to_string(), "at": 1, "stage": "done" }
+    });
+    let path = crate::home::dir(&place.home).join("moved-away.json");
+    std::fs::write(path, moved.to_string()).unwrap();
+}
+
+#[test]
+fn a_message_in_the_account_is_refused_with_the_machine_its_session_went_to() {
+    let place = Place::new("mail-moved");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    end(core);
+    is_elsewhere(&place);
+    let core = collecting(&place, &account);
+    account.deposit(M1, "Open a PR", None);
+    // The one before it never came, which is the other machine's to wait for.
+    account.deposit(M2, "And merge it", Some(M3));
+    visit(&core);
+    let moved = |message| (id(message), RefusalReason::SessionMoved, Some(THERE));
+    assert_eq!(account.now().refused, [moved(M1), moved(M2)]);
+    assert_eq!(account.now().claims, 0);
+    assert_eq!(state(&core, M1), Some(State::Refused));
+    assert!(!taken(&core).is_open(M1));
+    visit(&core);
+    assert_eq!(account.now().refused.len(), 2);
+    assert_eq!(core.live_run("t-1"), None);
+    assert!(place.given(0).is_empty());
+}
+
+#[test]
+fn a_message_waits_in_the_account_while_its_session_is_held_for_a_move() {
+    let place = Place::new("mail-moving");
+    let account = Account::new();
+    end(collecting(&place, &account));
+    is_elsewhere(&place);
+    let core = collecting(&place, &account);
+    account.deposit(M1, "Open a PR", None);
+    hold(&place, vec![]);
+    visit(&core);
+    assert_eq!(account.stands(M1), Some(Stands::Waiting));
+
+    // The move is undone and the session is this machine's again.
+    crate::held_moves::remove(&place.home, "t-1").unwrap();
+    let moved = crate::home::dir(&place.home).join("moved-away.json");
+    std::fs::remove_file(moved).unwrap();
+    end(core);
+    let core = collecting(&place, &account);
+    visit(&core);
+    assert!(account.now().refused.is_empty());
+    assert_eq!(place.given(1).len(), 1);
+    end(core);
+}
+
+#[test]
+fn a_message_waits_in_the_account_while_a_move_back_here_is_not_answered() {
+    let place = Place::new("mail-coming-back");
+    let account = Account::new();
+    end(collecting(&place, &account));
+    is_elsewhere(&place);
+    let runs = serde_json::json!({ "t-1": { "continued": { "transfer": { "id": "claim" } } } });
+    let path = crate::home::dir(&place.home).join("continuing.json");
+    std::fs::write(&path, runs.to_string()).unwrap();
+    let core = collecting(&place, &account);
+    account.deposit(M1, "Open a PR", None);
+    visit(&core);
+    assert_eq!(account.stands(M1), Some(Stands::Waiting));
+    std::fs::remove_file(path).unwrap();
+    visit(&core);
+    assert_eq!(account.stands(M1), Some(Stands::Refused));
+}
+
+#[test]
+fn a_refusal_whose_answer_is_lost_ends_the_message_here_all_the_same() {
+    let place = Place::new("mail-moved-lost");
+    let account = Account::new();
+    end(collecting(&place, &account));
+    is_elsewhere(&place);
+    let core = collecting(&place, &account);
+    let signed = account.deposit(M1, "Open a PR", None);
+    account.now().loses_refusal = true;
+    visit(&core);
+    assert_eq!(state(&core, M1), Some(State::Held));
+    assert!(!taken(&core).is_open(M1));
+    end(core);
+    let core = collecting(&place, &account);
+    visit(&core);
+    assert_eq!(state(&core, M1), Some(State::Refused));
+    // The phone asks the account why only of one that was refused.
+    let said = core.integrated_taken("t-1", &[M1.into()]).unwrap();
+    assert_eq!(said.states.get(M1), Some(&State::Refused));
+    assert_eq!(account.now().refused.len(), 1);
+    // It is no longer taken by the direct way either.
+    std::fs::remove_file(crate::home::dir(&place.home).join("moved-away.json")).unwrap();
+    end(core);
+    let core = collecting(&place, &account);
+    let run = start(&core);
+    assert_eq!(direct(&core, &run, M1, &signed), Err(LET_GO.into()));
+    assert!(place.given(0).is_empty());
+    end(core);
+}
+
+/// Has the session `t-1` be this machine's again, in a core that starts.
+fn is_back(place: &Place, account: &Account, core: Core) -> Core {
+    let moved = crate::home::dir(&place.home).join("moved-away.json");
+    std::fs::remove_file(moved).unwrap();
+    end(core);
+    collecting(place, account)
+}
+
+#[test]
+fn a_message_whose_refusal_was_not_answered_goes_to_no_agent_that_is_back_first() {
+    let place = Place::new("mail-moved-unanswered");
+    let account = Account::new();
+    end(collecting(&place, &account));
+    is_elsewhere(&place);
+    let core = collecting(&place, &account);
+    let signed = account.deposit(M1, "Open a PR", None);
+    account.now().loses_refusal = true;
+    visit(&core);
+    assert_eq!(account.stands(M1), Some(Stands::Refused));
+
+    // The account can't be asked as it comes directly.
+    let core = is_back(&place, &account, core);
+    let run = start(&core);
+    account.now().down = true;
+    for _ in 0..2 {
+        assert_eq!(direct(&core, &run, M1, &signed), Err(ALREADY.into()));
+        visit(&core);
+    }
+    assert_eq!(state(&core, M1), Some(State::Held));
+
+    account.now().down = false;
+    visit(&core);
+    assert_eq!(state(&core, M1), Some(State::Refused));
+    assert_eq!(direct(&core, &run, M1, &signed), Err(LET_GO.into()));
+    assert!(place.given(0).is_empty());
+    end(core);
+}
+
+#[test]
+fn a_message_whose_refusal_never_got_there_is_given_once_by_the_session_that_is_back() {
+    let place = Place::new("mail-moved-unheard");
+    let account = Account::new();
+    end(collecting(&place, &account));
+    is_elsewhere(&place);
+    let core = collecting(&place, &account);
+    let signed = account.deposit(M1, "Open a PR", None);
+    account.now().loses_refusal = true;
+    visit(&core);
+    // The account never had it.
+    account.now().held[0].stands = Stands::Waiting;
+
+    let core = is_back(&place, &account, core);
+    let run = start(&core);
+    assert_eq!(direct(&core, &run, M1, &signed), Err(ALREADY.into()));
+    visit(&core);
+    assert_eq!(place.given(1).len(), 1);
+    assert_eq!(direct(&core, &run, M1, &signed), Err(ALREADY.into()));
+    visit(&core);
+    assert_eq!(place.given(1).len(), 1);
+    end(core);
+}
+
+#[test]
+fn a_message_taken_back_as_its_session_moved_is_not_refused() {
+    let place = Place::new("mail-moved-back");
+    let account = Account::new();
+    end(collecting(&place, &account));
+    is_elsewhere(&place);
+    let core = collecting(&place, &account);
+    account.deposit(M1, "Open a PR", None);
+    let opened = Post::open(&account).unwrap();
+    let mailbox = core.mailbox.get().unwrap();
+    mailbox.write_down(&core, taken(&core), &*opened).unwrap();
+    account.take_back(M1);
+    visit(&core);
+    assert_eq!(account.stands(M1), Some(Stands::TakenBack));
+    assert!(account.now().refused.is_empty());
+    assert_eq!(state(&core, M1), Some(State::Passed));
+}
+
+#[test]
+fn a_message_that_comes_directly_as_it_is_refused_is_left_to_that() {
+    let place = Place::new("mail-moved-direct");
+    let account = Account::new();
+    end(collecting(&place, &account));
+    is_elsewhere(&place);
+    let core = collecting(&place, &account);
+    account.deposit(M1, "Open a PR", None);
+    let opened = Post::open(&account).unwrap();
+    let mailbox = core.mailbox.get().unwrap();
+    mailbox.write_down(&core, taken(&core), &*opened).unwrap();
+    // The direct way has it in hand.
+    assert!(taken(&core).claim(M1));
+    visit(&core);
+    assert!(account.now().refused.is_empty());
+    taken(&core).leave(M1);
+    visit(&core);
+    assert_eq!(account.now().refused.len(), 1);
 }

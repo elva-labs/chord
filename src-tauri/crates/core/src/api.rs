@@ -2998,6 +2998,31 @@ impl Core {
         None
     }
 
+    /// Where the session `token` goes on, for a message that waits for it in
+    /// the account.
+    pub(crate) fn went_on(&self, token: &str) -> crate::mailbox::WentOn {
+        use crate::mailbox::WentOn;
+        #[cfg(all(
+            any(target_os = "macos", target_os = "windows", target_os = "linux"),
+            not(target_env = "musl")
+        ))]
+        if let Some(away) = self
+            .account
+            .as_ref()
+            .and_then(|account| account.moved_away(token))
+        {
+            let claim_waits =
+                || (self.home()).is_some_and(|home| crate::held_moves::claim_waits(home, token));
+            return if self.held_for_move(token).is_some() || claim_waits() {
+                WentOn::Unsettled
+            } else {
+                WentOn::To(away.machine_id.parse().ok())
+            };
+        }
+        let _ = token;
+        WentOn::Here
+    }
+
     /// Whether a session with this token runs here or is being started, as
     /// this core knows it: an integrated session, running or on its way up,
     /// or a terminal its start named the token of.

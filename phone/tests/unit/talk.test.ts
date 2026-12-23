@@ -891,6 +891,7 @@ test("an answered event settles an unsure answer before its snapshot returns", a
 it("does not resend a send acknowledged as completed after locking", async () => {
   const fake = fakePhone();
   fake.answerCall("integrated_send", () => { throw { message: "Command completed while locked.", completed: true }; });
+  await fake.phone.conversationFollow("studio", "tok-1");
   const box = outboxOf("studio", "tok-1");
   await box.send(fake.phone, crypto.randomUUID(), "once", [], 0);
   expect(fake.calls.filter((call) => call.method === "integrated_send")).toHaveLength(1);

@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { CANT_TELL, COMPUTER_GONE, EXPIRED, MAY_ARRIVE, NOT_ACCEPTED, Outbox, SESSION_GONE, clearOutboxes, followOutgoing, localTime, outboxOf, savedOutboxes } from "../../src/outbox.svelte";
-import { lock } from "../../src/gate.svelte";
+import { CANT_TELL, COMPUTER_GONE, EXPIRED, MAY_ARRIVE, NOT_ACCEPTED, Outbox, SESSION_GONE, SESSION_MOVED, clearOutboxes, followOutgoing, localTime, outboxOf, savedOutboxes } from "../../src/outbox.svelte";
+import { followGate, lock } from "../../src/gate.svelte";
 import { Talk } from "../../src/talk.svelte";
-import { AWAY, NOT_RUNNING, type MailAsk, type MailOrphan, type MailStand, type MailState, type SessionsList } from "../../src/phone";
+import { AWAY, NOT_RUNNING, type MailAsk, type MailOnward, type MailOrphan, type MailStand, type MailState, type SessionsList } from "../../src/phone";
+import type { Message } from "$lib/conversation.svelte";
 import { fakePhone } from "./fakePhone";
 
 const HERE: SessionsList = { inAccount: true, relay: { state: "connected" }, sessions: [], machines: [{ device: "m", name: "Studio", platform: "linux", state: "online", lastSeen: 0, follows: "held" }] };
@@ -14,25 +15,52 @@ const stops: (() => void)[] = [];
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(NOW); clearOutboxes(); });
 afterEach(() => { for (const stop of stops.splice(0)) stop(); clearOutboxes(); lock.state = "starting"; vi.useRealTimers(); });
 
+/** What is left of everything where the app ends: the page's words on the
+    disk, the sealed files, what the account holds, and what each computer
+    was sent directly. */
+interface World {
+  words: string | null;
+  files: string[];
+  sealed: [string, MailOrphan][];
+  held: Record<string, MailState>;
+  direct: { machine: string; id: string; text: string }[];
+}
+
+/** What a test sets around the page before it starts. */
+interface Around {
+  fake: ReturnType<typeof fakePhone>;
+  moved: string | null | undefined;
+  onward: Record<string, MailOnward>;
+  direct: World["direct"];
+}
+
 /** A phone with an account that takes messages, unless told otherwise. */
-async function account(list = GONE) {
+async function account(list = GONE, from?: World, starts: (it: Around) => void = () => {}) {
   const fake = fakePhone();
   fake.setSessions(list);
   await fake.phone.conversationFollow("m", "s");
   /** What the account holds, by id, and its bytes. */
-  const held: Record<string, MailState> = {};
-  const files = new Set<string>();
+  const held: Record<string, MailState> = { ...from?.held };
+  const files = new Set<string>(from?.files);
   /** What was sealed, by id. */
-  const sealed = new Map<string, MailOrphan>();
+  const sealed = new Map<string, MailOrphan>(from?.sealed);
+  const direct = [...from?.direct ?? []];
   const asks: MailAsk[] = [];
   const it = {
-    fake, held, files, asks,
+    fake, held, files, asks, direct,
     on: true,
     /** The answer to every deposit and take-back while set. */
     fails: null as MailState | null,
     /** Deposits get there and their answers are lost. */
     lost: false,
     gone: false,
+    /** Where the session of a refused message went, once it did. */
+    moved: undefined as string | null | undefined,
+    /** Whether messages may be sent on, by computer. */
+    onward: {} as Record<string, MailOnward>,
+    /** The account does not answer how messages stand. */
+    silent: false,
+    texts: () => Object.entries(held).filter(([, state]) => state === "waiting").map(([id]) => { const of = sealed.get(id)!; return [of.machine, of.text]; }),
     sent: [] as Record<string, unknown>[],
     of: (kind: MailAsk["ask"]) => asks.filter((ask) => ask.ask === kind),
     deposits: () => asks.flatMap((ask) => ask.ask === "deposit" ? [ask.message] : []),
@@ -44,7 +72,8 @@ async function account(list = GONE) {
       case "seal":
         if (!it.on) return null;
         files.add(ask.message);
-        sealed.set(ask.message, { machine: ask.machine, token: ask.token, message: ask.message, text: ask.text, from: "phone", written: Math.floor(ask.written / 1000) });
+        sealed.set(ask.message, { machine: ask.machine, token: ask.token, message: ask.message, text: ask.text, from: "phone", written: Math.floor(ask.written / 1000), was: ask.was ?? null });
+        if (ask.was) files.delete(ask.was);
         return { from: "phone", written: Math.floor(ask.written / 1000) };
       case "deposit":
         if (it.fails) return it.fails;
@@ -55,10 +84,13 @@ async function account(list = GONE) {
         if (it.fails) return it.fails;
         if (held[ask.message] === undefined || held[ask.message] === "waiting") held[ask.message] = "taken-back";
         return held[ask.message];
+      case "onward": return it.onward[ask.machine] ?? "gone";
       case "stands":
-        return Object.fromEntries(ask.messages.filter((id) => held[id]).map((id): [string, MailStand] => [id, { state: held[id], sessionGone: it.gone }]));
+        if (it.silent) return null;
+        return Object.fromEntries(ask.messages.filter((id) => held[id]).map((id): [string, MailStand] => [id, { state: held[id], sessionGone: it.gone, ...(held[id] === "refused" && it.moved !== undefined ? { moved: { to: it.moved } } : {}) }]));
       case "forget": ask.messages.forEach((id) => files.delete(id)); return null;
       case "orphans":
+        for (const id of [...files]) if (sealed.get(id)?.was) files.delete(sealed.get(id)!.was!);
         for (const id of ask.gone) if (!ask.messages.includes(id)) files.delete(id);
         return [...files].filter((id) => !ask.messages.includes(id)).flatMap((id) => sealed.get(id) ?? []);
     }
@@ -67,14 +99,18 @@ async function account(list = GONE) {
   fake.answerCall("integrated_history", () => ({ cut: false, items: [] }));
   fake.answerCall("integrated_taken", () => ({ states: {} }));
   fake.answerCall("integrated_send", (params) => { it.sent.push(params); });
-  let words: string | null = null;
+  let words: string | null = from?.words ?? null;
   fake.phone.outgoing = async (next) => { if (next === undefined) return words; words = next; return null; };
   const follow = async () => {
     stops.push(followOutgoing(fake.phone, () => null));
     await vi.advanceTimersByTimeAsync(0);
   };
+  /** All of it as it is now, which nothing later changes. */
+  const world = (): World => structuredClone({ words, files: [...files], sealed: [...sealed], held: { ...held }, direct });
+  starts(it);
   await follow();
   return Object.assign(it, {
+    world,
     /** The app is closed and opened again. */
     async reopen() {
       await vi.advanceTimersByTimeAsync(400);
@@ -767,4 +803,548 @@ test("the words of a later message that went by the account are not taken for an
   expect(b.unsent.map(({ id, error }) => ({ id, error }))).toEqual([{ id: A, error: MAY_ARRIVE }, { id: B, error: null }]);
   b.reconcile([], { history: history(2) as never, waiting: [], taken: null });
   expect(b.unsent.map(({ id }) => id)).not.toContain(A);
+});
+
+/** The session went to the computer "n", and the one it was at refuses what
+    it had not collected. */
+function movesOn(it: Awaited<ReturnType<typeof account>>, to: string | null = "n") {
+  it.moved = to;
+  it.onward.n ??= "collects";
+  for (const id of Object.keys(it.held)) if (it.held[id] === "waiting") it.held[id] = "refused";
+}
+const old = () => outboxOf("m", "s");
+const there = () => outboxOf("n", "s");
+/** Both computers are connected, and "n" does not list the session yet. */
+const UNLISTED: SessionsList = { ...HERE, machines: [...HERE.machines, { ...HERE.machines[0], device: "n", name: "Juniper" }] };
+const BOTH: SessionsList = { ...UNLISTED, sessions: [{ machine: "n", token: "s", held: true } as SessionsList["sessions"][number]] };
+
+test("a message refused since its session moved goes to the new computer once, as another message", async () => {
+  const it = await account();
+  send(it, A);
+  await settle();
+  movesOn(it);
+  await old().look();
+  await settle();
+  expect(old().unsent).toEqual([]);
+  const [message] = there().unsent;
+  expect(message).toMatchObject({ was: A, text: "Message 1", at: NOW, alike: -1, hops: 1 });
+  expect(message.id).not.toBe(A);
+  expect(it.held).toEqual({ [A]: "refused", [message.id]: "waiting" });
+  expect(it.of("seal").at(-1)).toMatchObject({ machine: "n", token: "s", was: A, after: null });
+  expect(there().standing(message.id)?.at).toBe("account");
+  await settle(120_000);
+  await it.reopen();
+  await settle(120_000);
+  expect(it.texts()).toEqual([["n", "Message 1"]]);
+  expect([...it.files]).toEqual([message.id]);
+});
+
+test("several go on in the order written, each naming the one before", async () => {
+  const it = await account();
+  for (const id of [A, B, C]) send(it, id);
+  await settle();
+  movesOn(it);
+  await old().look();
+  await settle(10_000);
+  expect(it.texts()).toEqual([["n", "Message 1"], ["n", "Message 2"], ["n", "Message 3"]]);
+  const [a, b] = there().unsent.map(({ id }) => id);
+  expect(it.of("seal").slice(3)).toMatchObject([{ after: null, was: A }, { after: a, was: B }, { after: b, was: C }]);
+});
+
+test("one refused before the one written ahead of it waits for that one", async () => {
+  const it = await account();
+  for (const id of [A, B]) send(it, id);
+  await settle();
+  it.moved = "n";
+  it.onward.n = "collects";
+  it.held[B] = "refused";
+  await old().look();
+  await settle(6000);
+  expect(old().standing(B)).toEqual({ at: "onward", machine: "n", take: true });
+  expect(there().unsent).toEqual([]);
+  it.held[A] = "refused";
+  await settle(6000);
+  expect(it.texts()).toEqual([["n", "Message 1"], ["n", "Message 2"]]);
+});
+
+test("equal messages each go on once", async () => {
+  const it = await account();
+  for (const id of [A, B]) send(it, id, "Go on");
+  await settle();
+  movesOn(it);
+  await old().look();
+  await settle(10_000);
+  expect(it.texts()).toEqual([["n", "Go on"], ["n", "Go on"]]);
+});
+
+/** The session is at "n" now: "m" gives nothing more to an agent, and "n"
+    has what it was sent directly. */
+function computers(it: Around) {
+  it.moved = "n";
+  it.onward.n = "collects";
+  it.fake.answerCall("integrated_send", (params, of) => {
+    if (of.machine === "m") throw { message: "the session let go of that message before the agent took it" };
+    if (!it.direct.some(({ id }) => id === params.message)) it.direct.push({ machine: of.machine, id: params.message as string, text: params.text as string });
+  });
+  it.fake.answerCall("integrated_taken", (params, of) => ({
+    states: Object.fromEntries((params.messages as string[]).flatMap((id) =>
+      of.machine === "m" ? [[id, "refused"]] : it.direct.some((one) => one.id === id) ? [[id, "given"]] : [])),
+  }));
+}
+
+/** What the agent at `machine` gets, in order: what came directly, and what
+    its computer then collects, each id once. */
+function gets(it: Awaited<ReturnType<typeof account>>, machine: string) {
+  const { sealed, held, direct } = it.world();
+  const texts = new Map(direct.filter((one) => one.machine === machine).map(({ id, text }) => [id, text]));
+  const files = new Map(sealed);
+  for (const [id, state] of Object.entries(held)) {
+    if (state === "waiting" && files.get(id)!.machine === machine && !texts.has(id)) texts.set(id, files.get(id)!.text);
+  }
+  return [...texts].map(([id, text]) => ({ id, text }));
+}
+
+for (const [how, list] of [["away", GONE], ["connected", BOTH], ["connected and not listing the session yet", UNLISTED]] as const) {
+  test(`an app that ends at any step of sending on sends the words once, in order, with the new computer ${how}`, async () => {
+    const it = await account();
+    for (const id of [A, B]) send(it, id);
+    await settle(400);
+    computers(it);
+    for (const id of [A, B]) it.held[id] = "refused";
+
+    // Everything as it is before and after each thing the page does.
+    const steps: { at: string; world: World }[] = [];
+    const step = (at: string) => { steps.push({ at, world: it.world() }); };
+    const mail = it.fake.phone.mail!;
+    it.fake.phone.mail = async (ask) => {
+      step(`before ${ask.ask}`);
+      const older = ask.ask === "seal" && ask.was && it.files.has(ask.was) ? ask.was : null;
+      // The phone could not delete the second one's old file.
+      const answer = await mail(ask.ask === "forget" ? { ...ask, messages: ask.messages.filter((id) => id !== B) } : ask);
+      if (older) {
+        // The new file is written before the old one is deleted.
+        const world = it.world();
+        steps.push({ at: "between the files", world: { ...world, files: [...world.files, older] } });
+      }
+      step(`after ${ask.ask}`);
+      return answer;
+    };
+    const write = it.fake.phone.outgoing!;
+    it.fake.phone.outgoing = async (words) => { step("before a save"); const answer = await write(words); step("after a save"); return answer; };
+    const call = it.fake.phone.conversationCall;
+    it.fake.phone.conversationCall = (async (...args: Parameters<typeof call>) => {
+      step(`before ${args[2]}`);
+      const answer = await call(...args);
+      step(`after ${args[2]}`);
+      return answer;
+    }) as typeof call;
+    it.fake.setSessions(list);
+    await old().look();
+    await settle(10_000);
+    const words = ["Message 1", "Message 2"];
+    expect(gets(it, "n").map(({ text }) => text)).toEqual(words);
+    const kinds = new Set(steps.map(({ at }) => at));
+    for (const at of ["after stands", "after onward", "after a save", "between the files", "after deposit", ...(how === "connected" ? ["after integrated_send"] : [])]) expect(kinds).toContain(at);
+
+    for (const stop of stops.splice(0)) stop();
+    for (const [n, { at, world }] of steps.entries()) {
+      clearOutboxes();
+      await settle();
+      const again = await account(list, structuredClone(world), computers);
+      await settle(120_000);
+      const name = `${n}: ${at}`;
+      const got = gets(again, "n");
+      expect(got.map(({ text }) => text), name).toEqual(words);
+      expect(gets(again, "m"), name).toEqual([]);
+      // None goes under the id it was refused by, and one the account, a
+      // file or a computer had already keeps the id it had there.
+      for (const { id } of got) expect([A, B], name).not.toContain(id);
+      const had = [...Object.keys(world.held), ...world.files, ...world.direct.map(({ id }) => id)].filter((id) => id !== A && id !== B);
+      for (const id of had) expect(got.map((one) => one.id), name).toContain(id);
+      // Once the page kept an id for the words, they go under no other.
+      const saved = JSON.parse(world.words!).boxes.flatMap((box: { unsent: { id: string; onward?: { id: string } }[] }) => box.unsent.map((one) => one.onward?.id ?? one.id));
+      for (const id of saved.filter((id: string) => id !== A && id !== B)) expect(got.map((one) => one.id), name).toContain(id);
+      for (const stop of stops.splice(0)) stop();
+    }
+  });
+}
+
+test("saved words from before the refusal do not send again what is sealed for the new computer", async () => {
+  const it = await account();
+  send(it, A);
+  await settle(400);
+  const before = it.words();
+  movesOn(it);
+  await old().look();
+  await settle(400);
+  const [{ id }] = there().unsent;
+  await it.crash(before);
+  await settle(10_000);
+  expect(old().unsent).toEqual([]);
+  expect(there().unsent).toMatchObject([{ id, was: A }]);
+  expect(it.texts()).toEqual([["n", "Message 1"]]);
+});
+
+test("nothing is sealed or sent for the new computer until the phone kept that it goes there", async () => {
+  const it = await account();
+  send(it, A);
+  await settle(400);
+  const write = it.fake.phone.outgoing!;
+  it.fake.phone.outgoing = async () => { throw Error("disk"); };
+  it.fake.setSessions(BOTH);
+  movesOn(it);
+  await old().look();
+  await settle(10_000);
+  expect(there().unsent).toHaveLength(1);
+  expect([it.of("seal").length, it.sent.length]).toEqual([1, 0]);
+  expect([...it.files]).toEqual([A]);
+  it.fake.phone.outgoing = write;
+  await settle(4000);
+  expect(it.texts()).toEqual([["n", "Message 1"]]);
+  expect([...it.files]).toEqual([there().unsent[0].id]);
+});
+
+test("a lost answer to leaving it at the new computer is asked for again under the same id", async () => {
+  const it = await account();
+  send(it, A);
+  await settle();
+  movesOn(it);
+  it.lost = true;
+  await old().look();
+  await settle(10_000);
+  const [{ id }] = there().unsent;
+  await it.reopen();
+  await settle(5000);
+  it.lost = false;
+  await settle(60_000);
+  expect(new Set(it.deposits())).toEqual(new Set([id]));
+  expect(there().standing(id)?.at).toBe("account");
+  expect(it.texts()).toEqual([["n", "Message 1"]]);
+});
+
+test("a deposit answered as refused asks the account why", async () => {
+  const it = await account();
+  it.held[A] = "refused";
+  movesOn(it);
+  send(it, A);
+  await settle(100);
+  expect(it.texts()).toEqual([["n", "Message 1"]]);
+});
+
+test("an account that can't tell yet of the new computer is asked again", async () => {
+  const it = await account();
+  send(it, A);
+  await settle();
+  it.onward.n = "later";
+  movesOn(it);
+  await old().look();
+  await settle(5000);
+  expect(old().standing(A)).toEqual({ at: "onward", machine: "n", take: true });
+  await it.reopen();
+  it.onward.n = "collects";
+  await settle(5000);
+  expect(it.texts()).toEqual([["n", "Message 1"]]);
+});
+
+test("a phone that locks in between sends it on once it opens", async () => {
+  const it = await account();
+  send(it, A);
+  await settle();
+  const mail = it.fake.phone.mail!;
+  let locked = false;
+  it.fake.phone.mail = async (ask) => {
+    if (ask.ask === "onward") locked = true;
+    if (locked && ["onward", "seal", "stands"].includes(ask.ask)) throw { message: "Chord is locked." };
+    return mail(ask);
+  };
+  movesOn(it);
+  await old().look();
+  await settle(5000);
+  expect(it.texts()).toEqual([]);
+  expect(old().standing(A)?.at).toBe("onward");
+  locked = false;
+  it.fake.phone.mail = mail;
+  stops.push(followGate(it.fake.phone));
+  it.fake.tell({ state: "open", ask: false });
+  await settle(120_000);
+  expect(it.texts()).toEqual([["n", "Message 1"]]);
+});
+
+test("a session that moves again before the message got there takes it along once more", async () => {
+  const it = await account();
+  send(it, A);
+  await settle();
+  movesOn(it);
+  await old().look();
+  await settle();
+  const [{ id }] = there().unsent;
+  it.onward.o = "collects";
+  movesOn(it, "o");
+  await there().look();
+  await settle();
+  expect(there().unsent).toEqual([]);
+  expect(outboxOf("o", "s").unsent).toMatchObject([{ was: id, hops: 2 }]);
+  expect(it.texts()).toEqual([["o", "Message 1"]]);
+});
+
+test("computers that each name the other do not pass a message round for ever", async () => {
+  const it = await account();
+  it.onward.m = "collects";
+  send(it, A);
+  await settle();
+  for (let turn = 0; turn < 10; turn += 1) {
+    const [box, to] = old().unsent.length ? [old(), "n"] : [there(), "m"];
+    movesOn(it, to);
+    await box.look();
+    await settle();
+  }
+  expect([...old().unsent, ...there().unsent]).toMatchObject([{ state: "dropped", error: SESSION_MOVED }]);
+  // That computer is still one of the account.
+  expect([...old().unsent, ...there().unsent][0].movedOut).toBe(undefined);
+  expect(it.of("seal")).toHaveLength(6);
+});
+
+test("one taken back before it goes on returns to the composer and goes nowhere", async () => {
+  const it = await account();
+  send(it, A);
+  await settle();
+  it.onward.n = "later";
+  movesOn(it);
+  await old().look();
+  await settle();
+  expect(old().takeBackMailed(it.fake.phone, A)).toBe(true);
+  expect(old().text).toBe("Message 1");
+  it.onward.n = "collects";
+  await settle(60_000);
+  expect(it.texts()).toEqual([]);
+  expect([...old().unsent, ...there().unsent]).toEqual([]);
+});
+
+test("one being taken back as it is refused is not sent on", async () => {
+  const it = await account();
+  send(it, A);
+  await settle();
+  movesOn(it);
+  const looked = old().look();
+  old().takeBackMailed(it.fake.phone, A);
+  await looked;
+  await settle(30_000);
+  expect(old().text).toBe("Message 1");
+  expect(it.texts()).toEqual([]);
+  expect([...old().unsent, ...there().unsent]).toEqual([]);
+});
+
+test("one that was removed and may still arrive is gone once it is refused, and not sent on", async () => {
+  const it = await account(HERE);
+  it.fake.answerCall("integrated_send", () => { throw { message: "lost", unsure: true }; });
+  it.fake.answerCall("integrated_withdraw", () => { throw { message: "lost", unsure: true }; });
+  send(it, A);
+  await settle(100);
+  await old().requestRemoval(it.fake.phone, A);
+  expect(old().unsent).toMatchObject([{ id: A, error: MAY_ARRIVE }]);
+  movesOn(it);
+  await old().look();
+  await settle(10_000);
+  expect([...old().unsent, ...there().unsent]).toEqual([]);
+  expect(it.texts()).toEqual([]);
+});
+
+test("a computer that says it refused the message is believed only as far as the account says why", async () => {
+  const it = await account();
+  send(it, A);
+  await settle();
+  it.fake.answerCall("integrated_taken", () => ({ states: { [A]: "refused" } }));
+  movesOn(it);
+  it.silent = true;
+  await expect(old().kept(it.fake.phone, [A])).rejects.toMatchObject({ unsure: true });
+  expect(old().unsent[0].state).toBe("waiting");
+  it.silent = false;
+  expect(await old().kept(it.fake.phone, [A])).toEqual({});
+  await settle();
+  expect(it.texts()).toEqual([["n", "Message 1"]]);
+});
+
+test("a computer that let go of a message it refused has it sent on, not marked", async () => {
+  const it = await account(BOTH);
+  const letGo = "the session let go of that message before the agent took it";
+  it.fake.answerCall("integrated_send", (params, of) => {
+    if (of.machine === "m") { movesOn(it); it.silent = false; throw { message: letGo }; }
+    it.sent.push(params);
+  });
+  const marked: string[] = [];
+  old().shown = { failed: (id) => marked.push(id), uncertain: (id) => marked.push(id), starting() {}, started() {}, readAgain() {} };
+  send(it, A);
+  await settle(5000);
+  expect(marked).toEqual([]);
+  expect(it.sent).toHaveLength(1);
+  expect(there().unsent).toMatchObject([{ was: A, id: it.sent[0].message }]);
+});
+
+for (const [why, to, may, movedTo] of [
+  ["is not known", null, "collects", undefined],
+  ["left the account", "n", "gone", "n"],
+  ["collects no messages", "n", "collects-none", "n"],
+] as const) {
+  test(`where the new computer ${why} the message says that the session moved, and goes only when asked`, async () => {
+    const it = await account();
+    send(it, A);
+    await settle();
+    it.onward.n = may;
+    movesOn(it, to);
+    await old().look();
+    await settle(60_000);
+    expect(old().unsent).toMatchObject([{ id: A, state: "dropped", error: SESSION_MOVED, text: "Message 1", ...(movedTo ? { movedTo } : {}) }]);
+    expect(it.texts()).toEqual([]);
+    await it.reopen();
+    await settle(60_000);
+    expect(old().unsent).toMatchObject([{ id: A, state: "dropped", error: SESSION_MOVED }]);
+    old().sendThere(it.fake.phone, A, "n");
+    old().sendThere(it.fake.phone, A, "n");
+    await settle(100);
+    if (may === "gone") {
+      // It is no computer of the account to send to.
+      expect(old().unsent).toMatchObject([{ id: A, movedOut: true }]);
+      expect(it.texts()).toEqual([]);
+      return;
+    }
+    expect(old().unsent).toEqual([]);
+    expect(it.texts()).toEqual([["n", "Message 1"]]);
+  });
+}
+
+test("one that was refused for another reason is not sent on", async () => {
+  const it = await account();
+  send(it, A);
+  await settle();
+  it.held[A] = "refused";
+  await old().look();
+  await settle(60_000);
+  expect(old().unsent).toMatchObject([{ state: "dropped", error: NOT_ACCEPTED }]);
+  expect(it.texts()).toEqual([]);
+});
+
+test("a message whose reason can't be read yet is not settled, and goes on once it can", async () => {
+  const it = await account();
+  send(it, A);
+  await settle();
+  const mail = it.fake.phone.mail!;
+  let readable = false;
+  it.fake.phone.mail = async (ask) => ask.ask === "stands" && !readable ? { [A]: { state: "busy", sessionGone: false } } : mail(ask);
+  it.fake.answerCall("integrated_taken", () => ({ states: { [A]: "refused" } }));
+  movesOn(it);
+  await old().look();
+  await expect(old().kept(it.fake.phone, [A])).rejects.toMatchObject({ unsure: true });
+  await settle(60_000);
+  expect(old().unsent).toMatchObject([{ id: A, state: "waiting", error: null }]);
+  readable = true;
+  await old().look();
+  await settle();
+  expect(it.texts()).toEqual([["n", "Message 1"]]);
+});
+
+test("reading the conversation sends on a message whose computer never heard that its refusal was taken", async () => {
+  const it = await account(BOTH);
+  const talk = new Talk(it.fake.phone, "m", "s");
+  await talk.open();
+  await settle();
+  void talk.send("Open a PR", [], A);
+  await settle();
+  expect(old().unsent).toMatchObject([{ id: A, state: "held" }]);
+  // What the computer says once the account told it that the message ended.
+  it.fake.answerCall("integrated_taken", (_, of) => ({ states: of.machine === "m" ? { [A]: "refused" } : {} }));
+  movesOn(it);
+  await talk.retry();
+  await settle(5000);
+  expect(talk.conversation.messages[A]).toBeUndefined();
+  expect(old().unsent).toEqual([]);
+  expect(there().unsent).toMatchObject([{ was: A, text: "Open a PR" }]);
+  talk.close();
+});
+
+for (const [how, inAccount] of [["with its copy in the account", true], ["that only goes directly", false]] as const) {
+  /** A message sent on to "n", which is connected and does not list the
+      session yet. */
+  const sentOn = async () => {
+    const it = await account(UNLISTED);
+    it.silent = true;
+    it.fake.answerCall("integrated_send", (params, of) => {
+      if (of.machine === "m") throw { message: "the session let go of that message before the agent took it" };
+      it.sent.push(params);
+    });
+    send(it, A);
+    await settle(400);
+    it.silent = false;
+    it.on = inAccount;
+    it.onward.n = inAccount ? "collects" : "collects-none";
+    movesOn(it);
+    await old().look();
+    await settle(5000);
+    if (!inAccount) old().sendThere(it.fake.phone, A, "n");
+    await settle(60_000);
+    return it;
+  };
+  const copies = (it: Awaited<ReturnType<typeof account>>) => it.texts().filter(([machine]) => machine === "n");
+  const copy = inAccount ? [["n", "Message 1"]] : [];
+
+  test(`a message ${how} waits for the new computer to list its session`, async () => {
+    const it = await sentOn();
+    const [{ id }] = there().unsent;
+    const waits = () => {
+      expect(there().unsent).toMatchObject([{ id, was: A, state: "waiting", error: null, doubtful: false }]);
+      expect(there().standing(id)).toEqual(inAccount ? { at: "account", take: true } : null);
+      expect(copies(it)).toEqual(copy);
+      expect(it.sent).toEqual([]);
+    };
+    waits();
+    const shown: string[] = [];
+    there().shown = { failed: () => shown.push("failed"), uncertain: () => shown.push("uncertain"), sending: () => shown.push("sending"), starting() {}, started() {}, readAgain() {} };
+    // Time the computer is away does not count.
+    it.fake.setSessions({ ...UNLISTED, machines: UNLISTED.machines.map((row) => ({ ...row, state: "asleep", follows: "synced" })) });
+    await settle(60 * 60_000);
+    it.fake.setSessions(UNLISTED);
+    await settle(8 * 60_000);
+    waits();
+    expect(shown).toEqual([]);
+    it.fake.setSessions(BOTH);
+    await settle(5000);
+    expect(it.sent.map(({ message }) => message)).toEqual([id]);
+    expect(there().unsent).toMatchObject([{ id, state: "held" }]);
+  });
+
+  test(`a message ${how} can be taken back while the new computer does not list its session`, async () => {
+    const it = await sentOn();
+    const [message] = there().unsent;
+    if (inAccount) expect(there().takeBackMailed(it.fake.phone, message.id)).toBe(true);
+    else there().putBack({ id: message.id, text: message.text, images: [] } as unknown as Message);
+    await settle(10_000);
+    expect(there().unsent).toEqual([]);
+    expect(there().text).toBe("Message 1");
+    expect(copies(it)).toEqual([]);
+    it.fake.setSessions(BOTH);
+    await settle(60_000);
+    expect(it.sent).toEqual([]);
+  });
+
+  test(`a message ${how} is not sent once the new computer has not listed its session for ten minutes`, async () => {
+    const it = await sentOn();
+    await settle(8 * 60_000);
+    expect(there().unsent).toMatchObject([{ state: "waiting" }]);
+    await settle(2 * 60_000);
+    expect(there().unsent).toMatchObject([{ state: "failed", error: "That conversation is not open." }]);
+    expect(copies(it)).toEqual([]);
+    expect(it.sent).toEqual([]);
+  });
+}
+
+test("messages sent on together wait ten minutes in all for a computer that does not list their session", async () => {
+  const it = await account(GONE);
+  for (const id of [A, B]) send(it, id);
+  await settle(400);
+  it.fake.setSessions(UNLISTED);
+  movesOn(it);
+  await old().look();
+  await settle(9 * 60_000);
+  expect(there().unsent.map(({ state }) => state)).toEqual(["waiting", "waiting"]);
+  await settle(2 * 60_000);
+  expect(there().unsent.map(({ state }) => state)).toEqual(["failed", "failed"]);
 });

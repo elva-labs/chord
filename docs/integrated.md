@@ -992,7 +992,7 @@ A message sent in the window of the machine itself does not go this way.
 | `handing` | The words are going to the harness. This is written just before they do. |
 | `given` | The agent took the message. |
 | `passed` | It was taken back, or its run ended without taking it. |
-| `refused` | The harness would not take it. |
+| `refused` | The harness would not take it, or its session is on another machine. |
 | `unknown` | Chord ended as the message was handed over, or the agent never confirmed it or hangs with it, and nothing tells whether the agent read it. |
 | `moved` | It went to another machine along with its session. The answer to a phone calls this `unknown`, since nothing here tells what becomes of it, and names the machine it went to. |
 
@@ -1109,7 +1109,17 @@ for a destination that does not take them in, and to those of a session that
 was continued elsewhere without asking the source. Where the machine that took the session deleted its record, the messages that went
 along become `unknown`. A message the account gave the source as Chord
 ended there becomes `refused` likewise. One the source has not claimed in the account
-yet stays there until it expires or its phone takes it back.
+yet is no part of the move. It waits in the account while the session is held
+or a move back here is not answered, so a move that is undone changes nothing
+for it. Once the account says that the session is on another machine, the
+source refuses it with that reason and the machine the session went to, and
+[its phone sends it there](reference/phone.md#when-the-session-moved). The
+source looks as soon as it sees the move. It gives the message to no agent
+from then on, also where it still comes directly. Where the answer to the
+refusal is lost, that holds until the account says how the message stands,
+also after a restart and where the session is back here meanwhile. The
+message then becomes `refused` if the account ended it, and is given to the
+session's agent if the refusal never got there.
 
 ### Messages left in the account
 
@@ -1161,7 +1171,9 @@ of it, and at most 24 hours where it is here and still waits. A message sent
 directly names the one before it too where the agent is not known to have
 that one, so neither way overtakes the other.
 
-A message for a session the machine has not had for ten minutes is refused,
+A message for a session that went on on another machine is refused as
+[described above](#when-the-session-moves). One for a session the machine has
+not had for ten minutes, and that is not known to be elsewhere, is refused too,
 and the phone says that the session was deleted. Where a session can't be
 started, the message waits in the account and is tried again after half an
 hour.

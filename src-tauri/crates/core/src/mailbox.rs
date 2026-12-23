@@ -19,7 +19,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-use chord_link::account_crypto::wire::{Id, MessageContent, MessagesState, RefusalReason};
+use chord_link::account_crypto::wire::{
+    Id, MessageContent, MessageState, MessagesState, RefusalReason,
+};
 use chord_link::account_mail::{Claimed, Letters, Mail, Phone};
 use chord_link::account_signin::Client;
 
@@ -94,7 +96,14 @@ pub(crate) trait Opened {
     ) -> Result<Option<MessageContent>, String>;
     /// Claims the message. An error is no answer.
     fn claim(&self, message: &Id, from: &Id, written: u64) -> Result<Claimed, String>;
-    fn refuse(&self, message: &Id, reason: RefusalReason) -> Result<(), String>;
+    /// Ends the message in the account. `moved_to` is the machine its
+    /// session went to. False where this machine had claimed it before.
+    fn refuse(
+        &self,
+        message: &Id,
+        reason: RefusalReason,
+        moved_to: Option<Id>,
+    ) -> Result<bool, String>;
 }
 
 impl Post for Client {
@@ -139,10 +148,16 @@ impl Opened for Letters {
         Letters::claim(self, message, from, written).map_err(|error| error.to_string())
     }
 
-    fn refuse(&self, message: &Id, reason: RefusalReason) -> Result<(), String> {
+    fn refuse(
+        &self,
+        message: &Id,
+        reason: RefusalReason,
+        moved_to: Option<Id>,
+    ) -> Result<bool, String> {
         use chord_link::account_api::Error;
-        match Letters::refuse(self, message, reason) {
-            Ok(_) | Err(Error::NotFound) => Ok(()),
+        match Letters::refuse(self, message, reason, moved_to) {
+            Ok(state) => Ok(state != MessageState::Taken),
+            Err(Error::NotFound) => Ok(true),
             Err(error) => Err(error.to_string()),
         }
     }
@@ -285,6 +300,12 @@ impl Mailbox {
         }
     }
 
+    /// Whether it was told since it was last asked that something may wait.
+    #[cfg(test)]
+    pub(crate) fn was_told(&self) -> bool {
+        std::mem::take(&mut *lock(&self.told))
+    }
+
     /// Has the session of `message` have been missing for `by`.
     #[cfg(test)]
     pub(crate) fn missing_for(&self, message: &str, by: Duration) {
@@ -417,7 +438,9 @@ impl Mailbox {
                 }
                 // The account ends one that is too old by itself.
                 Mail::Letter(_) => {}
-                Mail::Unreadable { id } => opened.refuse(&id, RefusalReason::Unreadable)?,
+                Mail::Unreadable { id } => {
+                    opened.refuse(&id, RefusalReason::Unreadable, None)?;
+                }
                 Mail::AskedBack { id, from, written } => {
                     if core.leaves_with(taken, &message_id(&id)) {
                         // Listed again until the move has ended.
@@ -539,7 +562,7 @@ impl Mailbox {
         }
         let kept = kept.filter(|_| !stops(claimed));
         if kept.is_none() {
-            taken.settle(&row.message, State::Passed);
+            taken.settle(&row.message, ended(row, claimed));
         }
         let held = core.sessions_held();
         let held = held.into_iter().find(|held| held.token == row.session);
@@ -559,10 +582,47 @@ impl Mailbox {
     ) -> Result<Step, String> {
         let state = match opened.claim(id, from, written)? {
             Claimed::NoMailbox => return Ok(Step::Waits(REGULAR)),
-            claimed if stops(claimed) => State::Passed,
+            claimed if stops(claimed) => ended(row, claimed),
             _ => State::Refused,
         };
         taken.settle(&row.message, state);
+        taken.claimed(&row.message, "", None)?;
+        Ok(Step::Went)
+    }
+
+    /// Refuses a message that is still the account's and whose session went
+    /// to the machine `to`, so that its phone sends it there. No run is
+    /// given it meanwhile, also where it comes directly. Where the answer is
+    /// lost that goes on until the account says how the message stands.
+    fn refuse_moved(
+        &self,
+        taken: &Taken,
+        opened: &dyn Opened,
+        row: &Row,
+        known: (&Id, &Id, u64),
+        to: Option<Id>,
+    ) -> Result<Step, String> {
+        if !taken.claim(&row.message) {
+            return Ok(Step::Waits(REGULAR));
+        }
+        // It may have come directly just before.
+        let still = taken.row(&row.message);
+        if !matches!(&still, Ok(Some(row)) if row.unclaimed()) {
+            taken.leave(&row.message);
+            return still.map(|_| Step::Waits(REGULAR));
+        }
+        if let Err(error) = taken.refuses(&row.message, to.map(|to| to.to_string()).as_deref()) {
+            taken.leave(&row.message);
+            return Err(error);
+        }
+        let refused = opened.refuse(known.0, RefusalReason::SessionMoved, to);
+        if refused != Ok(true) {
+            taken.leave(&row.message);
+        }
+        if !refused? {
+            return self.refuse_left(taken, opened, row, known);
+        }
+        taken.settle(&row.message, State::Refused);
         taken.claimed(&row.message, "", None)?;
         Ok(Step::Went)
     }
@@ -600,10 +660,11 @@ impl Mailbox {
             }
             return self.left(core, taken, opened, row, &from);
         }
-        let gone = |message: &str| {
-            taken.settle(message, State::Passed);
+        let over = |message: &str, state| {
+            taken.settle(message, state);
             taken.claimed(message, "", None).map(|()| Step::Went)
         };
+        let gone = |message: &str| over(message, State::Passed);
         let label = match opened.phone(&from)? {
             Phone::Allowed(label) => label,
             Phone::Gone => return gone(&row.message),
@@ -619,8 +680,23 @@ impl Mailbox {
         // Claimed while it was of its time and not heard so before a crash,
         // it is this machine's alone however old it is by now.
         let old = !timely(claim.signed.written);
-        if old && ask()? != (Claimed::Taken { asked_back: false }) {
-            return gone(&row.message);
+        if old {
+            let claimed = ask()?;
+            if claimed != (Claimed::Taken { asked_back: false }) {
+                return over(&row.message, ended(row, claimed));
+            }
+        }
+        match core.went_on(&row.session) {
+            WentOn::Here => {}
+            // The end of the move has the mailbox visited.
+            WentOn::Unsettled => return Ok(Step::Waits(REGULAR)),
+            WentOn::To(to) => {
+                let known = (&id, &from, claim.signed.written);
+                if !lock(&self.listed).contains(&row.message) {
+                    return self.refuse_left(taken, opened, row, known);
+                }
+                return self.refuse_moved(taken, opened, row, known, to);
+            }
         }
         if let Some(wait) = self.behind(core, taken, row)? {
             return Ok(Step::Waits(wait));
@@ -633,17 +709,12 @@ impl Mailbox {
             if !left.is_zero() {
                 return Ok(Step::Waits(left));
             }
-            opened.refuse(&id, RefusalReason::SessionGone)?;
+            opened.refuse(&id, RefusalReason::SessionGone, None)?;
             taken.settle(&row.message, State::Refused);
             taken.claimed(&row.message, "", None)?;
             return Ok(Step::Went);
         }
         lock(&self.missing).remove(&row.message);
-        let left =
-            core.continues_on(&row.session).is_some() && core.held_for_move(&row.session).is_none();
-        if left && !lock(&self.listed).contains(&row.message) {
-            return self.refuse_left(taken, opened, row, (&id, &from, claim.signed.written));
-        }
         let by = By {
             client: String::new(),
             label,
@@ -653,7 +724,9 @@ impl Mailbox {
         };
         match ask()? {
             Claimed::Taken { asked_back: false } => {}
-            Claimed::Taken { asked_back: true } | Claimed::Ended => return gone(&row.message),
+            claimed @ (Claimed::Taken { asked_back: true } | Claimed::Ended) => {
+                return over(&row.message, ended(row, claimed));
+            }
             Claimed::NoMailbox => return Ok(Step::Waits(REGULAR)),
         }
         let body = Body {
@@ -782,6 +855,18 @@ impl Mailbox {
     }
 }
 
+/// Where the session of a message goes on.
+pub(crate) enum WentOn {
+    /// On this machine, as far as is known here.
+    Here,
+    /// A move of it is under way and may still be undone, so its messages
+    /// wait.
+    Unsettled,
+    /// On another machine of the account, by its device id where that is
+    /// known.
+    To(Option<Id>),
+}
+
 /// That the account said just now that the phone of one message was not
 /// removed. Only the mailbox makes one, and a message it is not of cannot
 /// be handed over with it.
@@ -830,6 +915,16 @@ fn stops(claimed: Claimed) -> bool {
         claimed,
         Claimed::Ended | Claimed::Taken { asked_back: true }
     )
+}
+
+/// What a message is here whose claim was answered with one that
+/// [`stops`]. Where the answer to its refusal was lost, it is that refusal
+/// that ended it, and its phone asks the account for the reason.
+fn ended(row: &Row, claimed: Claimed) -> State {
+    match claimed {
+        Claimed::Ended if row.refusing() => State::Refused,
+        _ => State::Passed,
+    }
 }
 
 fn work(core: &Weak<Core>, mailbox: &Mailbox) {

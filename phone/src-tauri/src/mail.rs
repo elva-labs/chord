@@ -7,6 +7,11 @@
 //! and which computers collect them, is kept too, since a message may be
 //! written before either could be asked.
 //!
+//! A message whose computer refused it because its session moved goes to the
+//! session's new computer as another message, whose file names the one
+//! before it. That is what is left of the link where the page's own words
+//! are lost, so that the same words are not sent on twice.
+//!
 //! What the page asks is an [`Ask`]. How a message stands is for the page
 //! to keep, beside its words.
 
@@ -19,7 +24,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chord_link::account_api::Error;
 use chord_link::account_crypto::wire::{Id, MessageState, MessagesState, RefusalReason};
-use chord_link::account_mail::{self, Ready, Written};
+use chord_link::account_mail::{self, Computer, Ready, Written};
 use chord_link::account_signin::Client;
 use serde::{Deserialize, Serialize};
 
@@ -57,6 +62,14 @@ pub enum Ask {
         written: u64,
         at: String,
         after: Option<String>,
+        /// The refused message these words were in before.
+        #[serde(default)]
+        was: Option<String>,
+    },
+    /// Whether a message may be sent on to the computer, which another
+    /// device of the account named.
+    Onward {
+        machine: String,
     },
     Deposit {
         message: String,
@@ -86,9 +99,28 @@ impl Ask {
     pub fn while_locked(&self) -> bool {
         !matches!(
             self,
-            Ask::Seal { .. } | Ask::Stands { .. } | Ask::Orphans { .. }
+            Ask::Seal { .. } | Ask::Onward { .. } | Ask::Stands { .. } | Ask::Orphans { .. }
         )
     }
+}
+
+/// Whether a message may be sent on to a computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum Onward {
+    /// The account holds messages for it, and its certificate is verified.
+    Collects,
+    /// It is of the account, which holds no messages for it.
+    CollectsNone,
+    Gone,
+    /// Not to be told now.
+    Later,
+}
+
+/// The message a file says its words were in before.
+#[derive(Default, Deserialize)]
+struct Before {
+    was: Option<Id>,
 }
 
 /// How a message stands, or why the account did not say.
@@ -238,14 +270,55 @@ impl Mail {
     /// The message as it was sealed, or nothing where it is not here. An
     /// error is one of reading it, which may work later.
     fn read(&self, message: &Id) -> std::io::Result<Option<Ready>> {
+        let kept = self.bytes(message)?;
+        Ok(kept.and_then(|kept| serde_json::from_slice(&kept).ok()))
+    }
+
+    /// The message the words of `message` were in before.
+    fn was(&self, message: &Id) -> Option<Id> {
+        let kept = self.bytes(message).ok().flatten()?;
+        serde_json::from_slice::<Before>(&kept).ok()?.was
+    }
+
+    fn bytes(&self, message: &Id) -> std::io::Result<Option<Vec<u8>>> {
         let folder = self.folder();
         let Some(folder) = folder.as_ref() else {
             return Ok(None);
         };
         match fs::read(folder.join(name(message))) {
-            Ok(kept) => Ok(serde_json::from_slice(&kept).ok()),
+            Ok(kept) => Ok(Some(kept)),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
+        }
+    }
+
+    /// Whether a message may be sent on to `machine`, as the account says
+    /// now. One that may be is known from then on to collect messages, and
+    /// one that is gone no more.
+    fn onward(&self, account: &Account, machine: &str) -> Onward {
+        let Ok(to) = machine.parse::<Id>() else {
+            return Onward::Gone;
+        };
+        match account_mail::computer(&account.client, &to) {
+            Ok(Computer::Collects) => {
+                let mut known = self.known();
+                if !known.on {
+                    return Onward::CollectsNone;
+                }
+                if known.collect.insert(to) {
+                    self.keep(&known);
+                }
+                Onward::Collects
+            }
+            Ok(Computer::CollectsNone) => Onward::CollectsNone,
+            Ok(Computer::Gone) => {
+                let mut known = self.known();
+                if known.collect.remove(&to) {
+                    self.keep(&known);
+                }
+                Onward::Gone
+            }
+            Ok(Computer::Withheld) | Err(_) => Onward::Later,
         }
     }
 
@@ -274,7 +347,13 @@ impl Mail {
     /// One that can't be read or opened now stays for the next time.
     fn orphans(&self, client: &Client, known: &BTreeMap<Id, &str>, now: u64) -> serde_json::Value {
         let mut found = vec![];
-        for id in self.sealed() {
+        let sealed = self.sealed();
+        // Words sent on already are not found as the message they were in.
+        let before: BTreeMap<Id, Id> = (sealed.iter())
+            .filter_map(|id| Some((*id, self.was(id)?)))
+            .collect();
+        self.forget(before.values());
+        for id in sealed {
             if known.contains_key(&id) {
                 continue;
             }
@@ -296,6 +375,7 @@ impl Mail {
                 "text": content.text,
                 "from": deposit.from,
                 "written": deposit.written,
+                "was": before.get(&deposit.id).map(page_name),
             })
         });
         told.collect()
@@ -325,7 +405,9 @@ impl Mail {
                 written,
                 at,
                 after,
+                was,
             } => {
+                let was = was.as_deref().and_then(page_id);
                 let (Ok(to), Some(id)) = (machine.parse::<Id>(), page_id(&message)) else {
                     return Ok(serde_json::Value::Null);
                 };
@@ -351,7 +433,11 @@ impl Mail {
                         );
                         // Without it on the disk, it goes only directly.
                         ready.ok().filter(|ready| {
-                            let bytes = serde_json::to_vec(ready).unwrap_or_default();
+                            let mut kept = serde_json::json!(ready);
+                            if let Some(was) = &was {
+                                kept["was"] = serde_json::json!(was);
+                            }
+                            let bytes = kept.to_string().into_bytes();
                             pairing
                                 .in_account(generation, || {
                                     self.write(&name(&id), &bytes)
@@ -361,11 +447,15 @@ impl Mail {
                         })
                     }
                 };
+                if let (Some(was), Some(_)) = (&was, &ready) {
+                    self.forget([was]);
+                }
                 serde_json::json!(ready.map(|ready| serde_json::json!({
                     "from": ready.deposit.from,
                     "written": ready.deposit.written,
                 })))
             }
+            Ask::Onward { machine } => serde_json::json!(self.onward(&account, &machine)),
             Ask::Deposit { message } => {
                 serde_json::json!(self.send(&message, |_, ready| {
                     let answer = account.api.asking_once().deposit_message(&ready.deposit);
@@ -427,11 +517,16 @@ impl Mail {
             return serde_json::Value::Null;
         };
         let told = stands.iter().filter_map(|stand| {
-            let gone = stand.reason == Some(RefusalReason::SessionGone);
-            Some((
-                *ids.get(&stand.id)?,
-                serde_json::json!({ "state": Stood::from(stand.state), "sessionGone": gone }),
-            ))
+            let because =
+                |reason| (stand.reason.as_ref()).filter(|refusal| refusal.reason == reason);
+            let gone = because(RefusalReason::SessionGone).is_some();
+            let mut told =
+                serde_json::json!({ "state": Stood::from(stand.state), "sessionGone": gone });
+            if let Some(refusal) = because(RefusalReason::SessionMoved) {
+                let to = refusal.moved_to.as_ref().map(Id::to_string);
+                told["moved"] = serde_json::json!({ "to": to });
+            }
+            Some((*ids.get(&stand.id)?, told))
         });
         serde_json::json!(told.collect::<BTreeMap<_, _>>())
     }

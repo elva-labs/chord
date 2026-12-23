@@ -204,7 +204,7 @@ fn a_message_this_computer_cannot_read_is_told_so_it_can_refuse_it() {
     assert_eq!(read(&bench), [Mail::Unreadable { id: id(21) }]);
     let letters = Letters::open(&bench.desk.world.client).unwrap();
     assert_eq!(
-        letters.refuse(&id(21), RefusalReason::Unreadable),
+        letters.refuse(&id(21), RefusalReason::Unreadable, None),
         Ok(MessageState::Refused)
     );
     assert!(read(&bench).is_empty());
@@ -214,13 +214,18 @@ fn a_message_this_computer_cannot_read_is_told_so_it_can_refuse_it() {
 fn a_phone_reads_how_its_messages_stand_and_why_one_was_refused() {
     let bench = bench();
     let api = phone(&bench);
-    for n in [9, 10] {
+    for n in [9, 10, 11] {
         let ready = write(&bench, n, "words", None);
         api.deposit_message(&ready.deposit).unwrap();
     }
     let letters = Letters::open(&bench.desk.world.client).unwrap();
-    letters.refuse(&id(10), RefusalReason::SessionGone).unwrap();
-    let mut stand = stands(&bench.client, &[id(9), id(10), id(77)]).unwrap();
+    letters
+        .refuse(&id(10), RefusalReason::SessionGone, None)
+        .unwrap();
+    letters
+        .refuse(&id(11), RefusalReason::SessionMoved, Some(id(5)))
+        .unwrap();
+    let mut stand = stands(&bench.client, &[id(9), id(10), id(11), id(77)]).unwrap();
     stand.sort_by_key(|stand| stand.id);
     let told: Vec<_> = stand
         .into_iter()
@@ -233,10 +238,60 @@ fn a_phone_reads_how_its_messages_stand_and_why_one_was_refused() {
             (
                 id(10),
                 MessageState::Refused,
-                Some(RefusalReason::SessionGone)
+                Some(refusal(RefusalReason::SessionGone, None))
+            ),
+            (
+                id(11),
+                MessageState::Refused,
+                Some(refusal(RefusalReason::SessionMoved, Some(id(5))))
             ),
         ]
     );
+}
+
+#[test]
+fn a_reason_under_a_newer_key_is_read_with_it_or_the_message_is_not_settled() {
+    let bench = bench();
+    let api = phone(&bench);
+    for n in [9, 10, 11] {
+        let ready = write(&bench, n, "words", None);
+        api.deposit_message(&ready.deposit).unwrap();
+    }
+    rotate(&bench.desk, &[]);
+    let letters = Letters::open(&bench.desk.world.client).unwrap();
+    for n in [10, 11] {
+        letters
+            .refuse(&id(n), RefusalReason::SessionMoved, Some(id(5)))
+            .unwrap();
+    }
+    let told = || {
+        let mut stands = stands(&bench.client, &[id(9), id(10), id(11)]).unwrap();
+        stands.sort_by_key(|stand| stand.id);
+        let told = stands.into_iter().map(|stand| (stand.state, stand.reason));
+        told.collect::<Vec<_>>()
+    };
+    let waits = (MessageState::Waiting, None);
+    let not_yet = (MessageState::Unknown, None);
+    let keys = || "account/keys".to_string();
+    bench.desk.server.state().unreachable.insert(keys());
+    assert_eq!(told(), [waits, not_yet, not_yet]);
+    bench.desk.server.state().unreachable.remove(&keys());
+    let moved = refusal(RefusalReason::SessionMoved, Some(id(5)));
+    let moved = (MessageState::Refused, Some(moved));
+    assert_eq!(told(), [waits, moved, moved]);
+
+    // One under a key the account does not tell of yet, and one that is no
+    // reason at all.
+    let change = |n: u8, change: &dyn Fn(&mut Vec<u8>)| {
+        let mut state = bench.desk.server.state();
+        let held = state.mailbox.held.get_mut(&id(n)).unwrap();
+        change(&mut held.reason.as_mut().unwrap().0);
+    };
+    change(10, &|sealed| {
+        sealed[1..5].copy_from_slice(&9_u32.to_be_bytes())
+    });
+    change(11, &|sealed| *sealed.last_mut().unwrap() ^= 1);
+    assert_eq!(told(), [waits, not_yet, (MessageState::Refused, None)]);
 }
 
 #[test]
@@ -495,4 +550,34 @@ fn a_claim_made_again_still_says_that_the_message_was_asked_back() {
     for _ in 0..2 {
         assert_eq!(claim(), Ok(Claimed::Taken { asked_back: true }));
     }
+}
+
+#[test]
+fn a_computer_a_message_is_sent_on_to_is_one_with_a_verified_certificate_that_collects() {
+    let bench = bench();
+    let ask = |n: u8| computer(&bench.client, &id(n));
+    let mut listed = bench.desk.world.device(5, "Juniper");
+    listed.collects_messages = true;
+    let list = |device: &crate::account_crypto::wire::Device| {
+        let mut state = bench.desk.server.state();
+        state.devices.insert(device.id, device.clone());
+    };
+    assert_eq!(ask(5), Ok(Computer::Gone));
+    list(&listed);
+    assert_eq!(ask(5), Ok(Computer::Collects));
+    listed.collects_messages = false;
+    list(&listed);
+    assert_eq!(ask(5), Ok(Computer::CollectsNone));
+
+    // A certificate made for another device is none of this one's.
+    listed.collects_messages = true;
+    listed.certificate = bench.desk.world.device(6, "Another").certificate;
+    list(&listed);
+    assert_eq!(ask(5), Ok(Computer::Withheld));
+
+    let mut phone = bench.desk.world.device(6, "Pixel");
+    phone.platform = Platform::Android;
+    phone.collects_messages = true;
+    list(&phone);
+    assert_eq!(ask(6), Ok(Computer::Gone));
 }

@@ -4174,6 +4174,44 @@ fn a_move_is_undone_until_the_session_goes_on_here() {
     assert!(!crate::kept_asks::went(&asks, "c0ffee"));
 }
 
+/// A mailbox that is never reached, for whether it is told to look.
+struct NoPost;
+
+impl crate::mailbox::Post for NoPost {
+    fn open(&self) -> Result<Box<dyn crate::mailbox::Opened>, String> {
+        Err("offline".into())
+    }
+}
+
+#[test]
+fn the_mailbox_is_read_as_soon_as_a_session_is_seen_on_another_machine() {
+    for running in [false, true] {
+        let two = Two::new(&format!("mail-goes-on-{running}"));
+        two.publish(true);
+        let source = two.source();
+        let taken = Arc::new(crate::taken::Taken::new(Some(two._a_home.to_path_buf())));
+        let mailbox = Arc::new(crate::mailbox::Mailbox::new(
+            Arc::new(NoPost),
+            Box::new(|| true),
+        ));
+        taken.asks_by(&mailbox);
+        source.moves_messages_of(&taken);
+        let mut row = crate::account_here::SessionRow::from(&two.moving_row());
+        row.running = running;
+        source.inner().slot().held.rows = vec![row];
+        mailbox.was_told();
+        source.inner().act_on_moves_if_due();
+        assert!(!mailbox.was_told());
+
+        assert!(matches!(two.take_here(None), ContinueOutcome::Continued(_)));
+        two.a.pull(T0 + 62_000).unwrap();
+        source.inner().slot().moves = Default::default();
+        source.inner().act_on_moves_if_due();
+        until("the move seen there", || source.moved_away(TOKEN).is_some());
+        until("the mailbox told", || mailbox.was_told());
+    }
+}
+
 #[test]
 fn moving_back_leaves_what_changed_here_since() {
     let two = Two::new("move-back-changed");

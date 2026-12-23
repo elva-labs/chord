@@ -16,12 +16,12 @@ use serde::{Deserialize, Serialize};
 use crate::account_api::{Api, Error};
 use crate::account_crypto::envelope::{open_label, MessagePlace};
 use crate::account_crypto::message::{
-    open_content, open_reason, seal_message, seal_reason, sign_take_back, verify_message,
+    open_content, open_reason, refusal, seal_message, seal_reason, sign_take_back, verify_message,
 };
 use crate::account_crypto::wire::{
     Bytes, ClaimMessage, CloseReason, DepositMessage, Id, Message, MessageContent, MessageKind,
-    MessageState, MessagesState, RefusalReason, RefuseMessage, TakeBackMessage,
-    MESSAGE_CONTENT_VERSION, MESSAGE_IDS,
+    MessageState, MessagesState, Platform, RefusalContent, RefusalReason, RefuseMessage,
+    TakeBackMessage, MESSAGE_CONTENT_VERSION, MESSAGE_IDS,
 };
 use crate::account_crypto::{self as crypto};
 use crate::account_devices::mark_collects;
@@ -139,34 +139,107 @@ pub fn reopen(client: &Client, ready: &Ready) -> Option<MessageContent> {
 }
 
 /// How a message of this phone's stands in the account, with why the
-/// computer refused it where it did and that can be read.
+/// computer refused it where it did and that can be read. A refusal whose
+/// reason is under a key this phone has not taken up yet is
+/// [`MessageState::Unknown`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stand {
     pub id: Id,
     pub state: MessageState,
-    pub reason: Option<RefusalReason>,
+    pub reason: Option<RefusalContent>,
 }
 
 /// How the messages `ids` of this phone's stand. One the account does not
 /// hold is left out.
 pub fn stands(client: &Client, ids: &[Id]) -> Result<Vec<Stand>, Error> {
-    let (account, api, _) = client.account_snapshot()?;
+    let (mut account, api, _) = client.account_snapshot()?;
     let api = api.asking_once();
     let mut stands = Vec::new();
+    let mut renewed = false;
     for ids in ids.chunks(MESSAGE_IDS) {
-        stands.extend(api.message_states(ids)?.into_iter().map(|message| {
-            let reason = message.reason.as_ref().and_then(|sealed| {
-                let (keys, sealed) = (account.epoch_keys()?, sealed.as_slice());
-                open_reason(keys, account.id(), &message.id, &message.to, sealed).ok()
-            });
-            Stand {
-                id: message.id,
-                state: message.state,
-                reason,
+        for message in api.message_states(ids)? {
+            let mut why = Why::of(&account, &message);
+            if why == Why::NotYet && !renewed {
+                // Whatever it finds is the last word of this time.
+                renewed = true;
+                if keys::take_up(client).is_ok() {
+                    account = held(client)?;
+                    why = Why::of(&account, &message);
+                }
             }
-        }));
+            let (state, reason) = match why {
+                Why::Said(reason) => (message.state, Some(reason)),
+                Why::NotSaid => (message.state, None),
+                Why::NotYet => (MessageState::Unknown, None),
+            };
+            stands.push(Stand {
+                id: message.id,
+                state,
+                reason,
+            });
+        }
     }
     Ok(stands)
+}
+
+/// Why a computer refused a message, as far as this phone can read it.
+#[derive(Debug, PartialEq, Eq)]
+enum Why {
+    Said(RefusalContent),
+    /// It was not refused, or its reason can never be read.
+    NotSaid,
+    /// The reason is under a newer key than this phone has.
+    NotYet,
+}
+
+impl Why {
+    fn of(account: &Account, message: &Message) -> Why {
+        let Some(sealed) = &message.reason else {
+            return Why::NotSaid;
+        };
+        // A phone that has just joined has none.
+        let Some(keys) = account.epoch_keys() else {
+            return Why::NotYet;
+        };
+        let sealed = sealed.as_slice();
+        match open_reason(keys, account.id(), &message.id, &message.to, sealed) {
+            Ok(reason) => Why::Said(reason),
+            Err(crypto::Error::UnknownEpoch(epoch)) if epoch > keys.latest().epoch() => Why::NotYet,
+            Err(_) => Why::NotSaid,
+        }
+    }
+}
+
+/// How a computer stands with a phone that is about to send a message on to
+/// it, on the word of another device of the account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Computer {
+    /// Its certificate is verified, no removal names it, and it collects
+    /// messages.
+    Collects,
+    /// The same, but it collects none.
+    CollectsNone,
+    /// It is no computer of the account.
+    Gone,
+    /// Not known for now, as [`Phone::Withheld`].
+    Withheld,
+}
+
+/// How `computer` stands in the account now.
+pub fn computer(client: &Client, computer: &Id) -> Result<Computer, Error> {
+    // A phone that has just joined takes up its keys first.
+    held(client)?;
+    let letters = Letters::open(client)?;
+    let known = letters.knowing(computer)?;
+    Ok(match (known.phone(computer)?, known.phones()?) {
+        (Phone::Allowed(_), Some(devices)) => match devices.computers.get(computer) {
+            Some(true) => Computer::Collects,
+            Some(false) => Computer::CollectsNone,
+            None => Computer::Gone,
+        },
+        (Phone::Gone, _) => Computer::Gone,
+        _ => Computer::Withheld,
+    })
 }
 
 /// A message this computer can give to a session's agent.
@@ -228,6 +301,8 @@ struct Phones {
     names: HashMap<Id, String>,
     /// The devices the account lists, whatever their certificates say.
     listed: HashSet<Id>,
+    /// Those that are computers, each with whether it collects messages.
+    computers: HashMap<Id, bool>,
 }
 
 impl Phones {
@@ -398,6 +473,12 @@ impl Letters {
             peers,
             names: names.collect(),
             listed: devices.devices.iter().map(|device| device.id).collect(),
+            computers: devices
+                .devices
+                .iter()
+                .filter(|device| !matches!(device.platform, Platform::Android | Platform::Ios))
+                .map(|device| (device.id, device.collects_messages))
+                .collect(),
         });
         Ok(self.phones.get_or_init(|| phones).as_ref())
     }
@@ -489,10 +570,17 @@ impl Letters {
         }
     }
 
-    /// Ends a message this computer can give to no one.
-    pub fn refuse(&self, id: &Id, reason: RefusalReason) -> Result<MessageState, Error> {
+    /// Ends a message this computer can give to no one. `moved_to` is the
+    /// machine its session went to, where that is the reason.
+    pub fn refuse(
+        &self,
+        id: &Id,
+        reason: RefusalReason,
+        moved_to: Option<Id>,
+    ) -> Result<MessageState, Error> {
         let epochs = self.account.epoch_keys().ok_or(Error::NotSignedIn)?;
-        let sealed = seal_reason(epochs, self.account.id(), id, &self.device, reason)
+        let refusal = refusal(reason, moved_to);
+        let sealed = seal_reason(epochs, self.account.id(), id, &self.device, &refusal)
             .map_err(|_| Error::NotSent("the reason could not be sealed"))?;
         let refuse = RefuseMessage {
             reason: Bytes(sealed),

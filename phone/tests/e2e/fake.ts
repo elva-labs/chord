@@ -2,7 +2,7 @@ import type { ReadHistory } from "../../src/historyParts";
 import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
 import type { Core, IntegratedEventBody, IntegratedHistory, IntegratedSnapshot, IntegratedImage } from "../../src/core";
-import type { MailAsk, MailState, AccountSettings, AccountAppearance, ConversationItem, GateState, GateView, Insets, PairingView, ScanEnd, Phone, SessionsList, Stage, Unlocked } from "../../src/phone";
+import type { MailAsk, MailOnward, MailState, AccountSettings, AccountAppearance, ConversationItem, GateState, GateView, Insets, PairingView, ScanEnd, Phone, SessionsList, Stage, Unlocked } from "../../src/phone";
 
 /** A session's conversation as its machine answers it: the snapshot of
     its run, or null where it runs no process until it is started again,
@@ -43,6 +43,9 @@ export interface FakePhone {
   /** The account takes messages. What it answers a deposit with is `mail`
       until the spec sets another with `setMail`; `held` answers nothing. */
   mail?: MailState | "held";
+  /** Where the session of a refused message went, and whether messages may
+      be sent on there. */
+  moved?: { to: string | null; may: MailOnward };
   outgoing?: string;
   system?:import("../../src/notifications.svelte").System;
   resolutions?:import("../../src/notifications.svelte").Resolution[];
@@ -357,7 +360,8 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
             if (now !== "waiting") return now;
             return mailed[ask.message] === "taken" ? "taken" : (mailed[ask.message] = "taken-back");
           }
-          case "stands": requireOpen(); return Object.fromEntries(ask.messages.filter((id) => mailed[id]).map((id) => [id, { state: mailed[id], sessionGone: false }]));
+          case "stands": requireOpen(); return Object.fromEntries(ask.messages.filter((id) => mailed[id]).map((id) => [id, { state: mailed[id], sessionGone: false, ...(options.moved && mailed[id] === "refused" ? { moved: { to: options.moved.to } } : {}) }]));
+          case "onward": requireOpen(); return options.moved?.may ?? "gone";
           case "orphans": requireOpen(); return [];
           default: return null;
         }
@@ -549,6 +553,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       options.mail = next;
       if (all) for (const id of Object.keys(mailed)) mailed[id] = all;
     };
+    page.__SET_MOVED__ = (moved: FakePhone["moved"]) => { options.moved = moved; };
     page.__TELL_EVENT__ = tellEvent;
     page.__SET_CONVERSATION__ = (token: string, next: FakeConversation) => { conversations[token] = next; };
     page.__TELL_AGAIN__ = () => tellItem({ again: "missed" });
@@ -675,4 +680,10 @@ export async function answerSettings(page: Page) {
     holds stands. */
 export async function setMail(page: Page, next: MailState | "held", all?: MailState) {
   await page.evaluate(({ next, all }) => (window as unknown as { __SET_MAIL__: (next: string, all?: string) => void }).__SET_MAIL__(next, all), { next, all });
+}
+
+/** Has the session of the messages the account holds have moved, whose
+    computer then refuses them. */
+export async function setMoved(page: Page, moved: NonNullable<FakePhone["moved"]>) {
+  await page.evaluate((moved) => (window as unknown as { __SET_MOVED__: (moved: unknown) => void }).__SET_MOVED__(moved), moved);
 }

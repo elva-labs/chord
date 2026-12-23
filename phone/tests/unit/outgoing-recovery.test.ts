@@ -193,10 +193,15 @@ test("a session only just off the list keeps its images, also as its computer qu
   const image = { mediaType: "image/png", data: "AAAA" };
   outboxOf("m", "closed").draft("", Array(12).fill(image));
   const fits = () => outboxOf("m", "open").withdrawing({ id: "taken back", text: "", images: [image], sender: null });
+  /** The clock moves on, and with it one look at the computers. */
+  const pass = async (days: number) => {
+    vi.setSystemTime(Date.now() + days * DAY);
+    await vi.advanceTimersByTimeAsync(20_000);
+  };
   const tell = async (sessions: SessionsList["sessions"], days: number) => {
     live.set({ ...UP, sessions });
     flushSync();
-    await vi.advanceTimersByTimeAsync(days * DAY);
+    await pass(days);
   };
 
   // It lists none for as long as it quits, which says nothing of any.
@@ -215,7 +220,8 @@ test("a session only just off the list keeps its images, also as its computer qu
   await vi.advanceTimersByTimeAsync(0);
   clearOutboxes();
   stop = followOutgoing(fake.phone, () => list.current);
-  await vi.advanceTimersByTimeAsync(2 * DAY);
+  await vi.advanceTimersByTimeAsync(0);
+  await pass(2);
   expect(outboxOf("m", "closed").images).toHaveLength(12);
   expect(fits()).toBe(true);
   expect(outboxOf("m", "closed").images).toEqual([]);
