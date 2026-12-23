@@ -50,11 +50,13 @@ const here = (head = "h-1", session = "copy-tide", at = AT) => ({
   state: "here", agent: "claude-code", project: CHORD, cwd: CHORD, session, configDir: COPY_DIR, head, at,
 });
 
-const relayWith = (state: "online" | "asleep" | "closed") => ({
-  relay: { state: "connected" },
+/** `connecting` is this machine's own connection to the relay dropped. */
+type Relay = "online" | "asleep" | "closed" | "connecting";
+const relayWith = (state: Relay) => ({
+  relay: { state: state === "connecting" ? "connecting" : "connected" },
   machines: [{
-    device: "d-juniper", machine: "m-juniper", name: "Juniper", platform: "macos", state,
-    choosable: state === "online", chordVersion: "1.0.0", lastSeen: Math.floor(NOW / 1000) - 40 * 60,
+    device: "d-juniper", machine: "m-juniper", name: "Juniper", platform: "macos",
+    state: state === "connecting" ? "online" : state, choosable: state === "online" || state === "connecting", chordVersion: "1.0.0", lastSeen: Math.floor(NOW / 1000) - 40 * 60,
   }],
 });
 
@@ -107,7 +109,7 @@ const overview = (one: Record<string, unknown>) => ({
 });
 const list = (page: Page, one: Record<string, unknown>) =>
   page.evaluate((said) => (window as unknown as W).__setAccountOverview(said), overview(one));
-const relay = (page: Page, state: "online" | "asleep" | "closed") =>
+const relay = (page: Page, state: Relay) =>
   page.evaluate((read) => (window as unknown as W).__setRelay(read), relayWith(state));
 const calls = (page: Page, name: string) =>
   page.evaluate((name) => (window as unknown as W).__accountCalls.filter(([one]) => one === name), name);
@@ -117,11 +119,13 @@ const thread = (page: Page) => page.getByTestId("away-view").getByTestId("thread
 
 async function open(
   page: Page,
-  { state = "asleep", one = tide, copy = here(), items = short, hold = false }: {
-    state?: "asleep" | "closed"; one?: Record<string, unknown>; copy?: unknown; items?: Written; hold?: boolean;
+  { state = "asleep", one = tide, copy = here(), items = short, hold = false, clock = false }: {
+    state?: "asleep" | "closed"; one?: Record<string, unknown>; copy?: unknown; items?: Written; hold?: boolean; clock?: boolean;
   } = {},
 ) {
-  await page.clock.setFixedTime(NOW);
+  // With `clock` the test moves the time itself.
+  if (clock) await page.clock.install({ time: NOW });
+  else await page.clock.setFixedTime(NOW);
   await installFakeCore(page, {
     open: [CHORD], keepIntegrated: true, keepWorkspace: true,
     projectIdentities: { [CHORD]: { identity: IDENTITY } },
@@ -440,4 +444,52 @@ test("an opening its machine went away from is tried again by itself, and one re
   await expect(says(page)).toContainText("Couldn't open Juniper: the connection was lost.");
   expect(await opened(page)).toBe(2);
   await expect(thread(page)).toContainText(SAID);
+});
+
+const fails = (page: Page, why: string | null) =>
+  page.evaluate((why) => (why === null ? localStorage.removeItem("fake.relayOpenFails") : localStorage.setItem("fake.relayOpenFails", why)), why);
+const REFUSED = "Couldn't open Juniper: the connection was lost.";
+
+test("an opening that failed just before the relay was seen to drop is tried again by itself", async ({ page }) => {
+  await open(page);
+  await expect(thread(page)).toContainText(SAID);
+  await fails(page, "the connection was lost");
+  await relay(page, "online");
+  await expect(says(page)).toContainText(REFUSED);
+  await relay(page, "connecting");
+  await expect(says(page)).toContainText("Looking for Juniper.");
+  await fails(page, null);
+  await relay(page, "online");
+  await expect(page.getByTestId("away-view")).toHaveCount(0);
+  await expect(page.getByTestId("composer-input").filter({ visible: true })).toBeVisible();
+  expect(await opened(page)).toBe(2);
+});
+
+test("a connection that keeps dropping is given a wait, and one only looked for says what failed", async ({ page }) => {
+  await open(page, { clock: true });
+  await expect(thread(page)).toContainText(SAID);
+  await page.clock.pauseAt(NOW + 60_000);
+  await fails(page, "the connection was lost");
+  for (const tries of [1, 2]) {
+    await relay(page, "online");
+    await expect.poll(() => opened(page)).toBe(tries);
+    await expect(says(page)).toContainText(REFUSED);
+    await relay(page, "connecting");
+    await expect(says(page)).toContainText("Looking for Juniper.");
+  }
+  // Back at once, it waits and says why, then opens by itself.
+  await relay(page, "online");
+  await expect(says(page)).toContainText(REFUSED);
+  expect(await opened(page)).toBe(2);
+  await page.clock.runFor(2000);
+  await expect.poll(() => opened(page)).toBe(3);
+  await expect(says(page)).toContainText(REFUSED);
+  await relay(page, "connecting");
+  await expect(says(page)).toContainText("Looking for Juniper.");
+  await page.clock.runFor(20_000);
+  await expect(says(page)).toContainText(REFUSED);
+  await expect(thread(page)).toContainText(SAID);
+  await fails(page, null);
+  await relay(page, "online");
+  await expect(page.getByTestId("away-view")).toHaveCount(0);
 });

@@ -7,7 +7,7 @@ import type { ElsewhereSession, NoCopy } from "$lib/core";
 import { keptNotes } from "$lib/elsewhere.svelte";
 import { capsOf } from "$lib/harness.svelte";
 import { openOnOf } from "$lib/openable";
-import { openOn } from "$lib/openOn.svelte";
+import { openingSaid } from "$lib/openOn.svelte";
 
 export const lastCopy = $state({
   /** Why a session's copy could not be read, by token, and the head of the
@@ -24,7 +24,7 @@ const LOST: NoCopy[] = ["notSynced", "removed", "damaged", "newer"];
     not where that is known to be missing or not to read here. A session
     whose agent carries no conversation starts here from its notes. */
 export function canMoveHere(one: ElsewhereSession): boolean {
-  if (openOnOf(one)?.kind === "open" && openOn.failed[one.token] === undefined) return true;
+  if (openOnOf(one)?.kind === "open" && openingSaid(one) === null) return true;
   const copy = one.copy ?? null;
   if (copy === null) return one.harness !== null && !capsOf(one.harness).carries && keptNotes(one.notes);
   const unread = lastCopy.unread[one.token];

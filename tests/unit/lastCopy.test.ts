@@ -59,6 +59,12 @@ describe("whether a session can move here", () => {
     openOn.failed["t-relay"] = "Couldn't open Studio.";
     expect(canMoveHere(one())).toBe(false);
     expect(canMoveHere(one({ copy }))).toBe(true);
+    // The same while it waits to be tried again.
+    openOn.failed = {};
+    openOn.lost["t-relay"] = { why: "Couldn't open Studio.", waits: true, said: false };
+    expect(canMoveHere(one())).toBe(false);
+    openOn.lost["t-relay"].waits = false;
+    expect(canMoveHere(one())).toBe(true);
   });
 
   it("needs a copy that is not known to be lost, until the account holds another", () => {

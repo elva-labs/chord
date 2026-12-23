@@ -3877,9 +3877,15 @@ stays, and the line says so and offers Try again.
 When the machine is back, the copy stays on screen while the session opens,
 and the live conversation then opens at the place you were reading. If you
 were at the end, it opens at the end. When the machine goes away again
-while the session opens, the session opens once the machine is back. When
-the machine is there and opening fails, the line says why, and selecting
-the session tries again.
+while the session opens or after opening it failed, the session opens once
+the machine is back. When that happens several times within minutes, each
+new try waits longer, from two seconds up to a minute, and the line says
+what failed meanwhile. It also says so when Chord has been looking for the
+machine for 20 seconds. Selecting the session tries at once.
+
+When the machine is there and opening fails, the line says why, and
+selecting the session tries again. When the copy cannot be read either, the
+line gives both reasons.
 
 When there is no copy to show, the line gives the reason:
 

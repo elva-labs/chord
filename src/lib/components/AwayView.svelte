@@ -18,7 +18,7 @@
   import { canMoveHere, lastCopy } from "$lib/lastCopy.svelte";
   import { stillLine } from "$lib/moveWords";
   import { openOnOf } from "$lib/openable";
-  import { openOn } from "$lib/openOn.svelte";
+  import { openingSaid } from "$lib/openOn.svelte";
   import { hostOf } from "$lib/remotePath";
   import { readsAt } from "$lib/spot";
 
@@ -140,7 +140,7 @@
   }
 
   let there = $derived(openOnOf(session, elsewhere.now));
-  let still = $derived(stillLine(session, there, openOn.failed[session.token] ?? null, { shown: copy, none: missing }, canMoveHere(session), again));
+  let still = $derived(stillLine(session, there, openingSaid(session), { shown: copy, none: missing }, canMoveHere(session), again));
   let agent = $derived(session.harness === null ? "the agent" : harnessLabel(session.harness));
   let empty = $derived(copy?.conversation.entries.length === 0);
 </script>

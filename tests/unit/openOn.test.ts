@@ -74,7 +74,7 @@ import { conversationOf, handleOf, heard, reattach, resetIntegrated } from "$lib
 import { chordAccount } from "$lib/chordAccount.svelte";
 import { closeElsewhere, elsewhere, elsewhereFor, host, isHosted, showElsewhere, unhost } from "$lib/elsewhere.svelte";
 import { continuing } from "$lib/continuing.svelte";
-import { actionFor, openingFailed, openOn, openOnMachine, resetOpenOn } from "$lib/openOn.svelte";
+import { actionFor, machineAway, OPEN_WAIT, openingFailed, openingSaid, openOn, openOnMachine, resetOpenOn } from "$lib/openOn.svelte";
 import { openOnFor, openOnOf } from "$lib/openable";
 import { relay, resetRelay } from "$lib/relay.svelte";
 import { close, closeProject, launch, takingUpPty, reopened, reset as resetSessions, sessions } from "$lib/sessions.svelte";
@@ -299,6 +299,100 @@ describe("opening a session on its machine", () => {
         expect(await openOnMachine(one())).toBeNull();
         expect(openOn.failed["t-relay"]).toBe("Couldn't open Studio: disconnected.");
       }
+  });
+
+  describe("whose machine goes away again and again", () => {
+    const WHY = "Couldn't open Studio: disconnected.";
+    const lost = () => openOn.lost["t-relay"];
+    const looking = () => { relay.standing = { state: "connecting" }; };
+    const there = () => { relay.standing = CONNECTED; };
+    /** An opening that fails before the relay is seen to have dropped. */
+    async function drop() {
+      there();
+      await openOnMachine(one());
+      expect(openOn.failed["t-relay"]).toBe(WHY);
+      looking();
+      machineAway("t-relay");
+      expect(openOn.failed["t-relay"]).toBeUndefined();
+    }
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      fake.refuse = "disconnected";
+    });
+    afterEach(() => {
+      resetOpenOn();
+      vi.useRealTimers();
+    });
+
+    it("waits longer before each try, a minute at most, and says why meanwhile", async () => {
+      await drop();
+      expect(lost()).toMatchObject({ why: WHY, waits: false });
+      for (const wait of [2, 4, 8, 16, 32, 60, 60]) {
+        await drop();
+        expect(lost().waits).toBe(true);
+        there();
+        expect(openingSaid(one())).toBe(WHY);
+        vi.advanceTimersByTime(wait * 1000 - 1);
+        expect(lost().waits).toBe(true);
+        vi.advanceTimersByTime(1);
+        expect(lost().waits).toBe(false);
+        expect(openingSaid(one())).toBeNull();
+      }
+    });
+
+    it("counts the time its machine was away as waited", async () => {
+      await drop();
+      there();
+      await openOnMachine(one());
+      vi.advanceTimersByTime(2000);
+      looking();
+      machineAway("t-relay");
+      expect(lost().waits).toBe(false);
+    });
+
+    it("says what failed once the machine was looked for a while", async () => {
+      await drop();
+      vi.advanceTimersByTime(OPEN_WAIT - 1);
+      expect(openingSaid(one())).toBeNull();
+      vi.advanceTimersByTime(1);
+      expect(openingSaid(one())).toBe(WHY);
+      // A machine known to be away has its own line.
+      Object.assign(relay, { standing: CONNECTED, machines: [machine({ state: "asleep", choosable: false })] });
+      expect(openingSaid(one())).toBeNull();
+    });
+
+    it("says at once that looking for the machine timed out, and goes on by itself", () => {
+      looking();
+      showElsewhere("t-relay");
+      openingFailed("t-relay", "Opening the session timed out.", true);
+      machineAway("t-relay");
+      expect(openingSaid(one())).toBe("Opening the session timed out.");
+      expect(openOn.failed["t-relay"]).toBeUndefined();
+      expect(lost().waits).toBe(false);
+    });
+
+    it("starts over when picked by hand, opened, or left alone a while", async () => {
+      await drop();
+      await drop();
+      expect(lost().waits).toBe(true);
+      showElsewhere("t-relay");
+      await drop();
+      expect(lost().waits).toBe(false);
+      await drop();
+      expect(lost().waits).toBe(true);
+      vi.advanceTimersByTime(5 * 60_000);
+      await drop();
+      expect(lost().waits).toBe(false);
+      fake.refuse = null;
+      running();
+      there();
+      expect(await openOnMachine(one())).not.toBeNull();
+      expect(lost()).toBeUndefined();
+      fake.refuse = "disconnected";
+      showElsewhere("t-relay", "still");
+      await drop();
+      expect(lost().waits).toBe(false);
+    });
   });
 
   it.each(["idle", "running"] as const)("follows the host window's %s run by token without starting again", async (turn) => {

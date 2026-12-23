@@ -78,7 +78,7 @@
   import MoveTag from "$lib/components/MoveTag.svelte";
   import MachineTag from "$lib/components/MachineTag.svelte";
   import { apart } from "$lib/relay.svelte";
-  import { actionFor, openingFailed, openOn, openOnMachine } from "$lib/openOn.svelte";
+  import { actionFor, machineAway, OPEN_WAIT, openingFailed, openOn, openOnMachine } from "$lib/openOn.svelte";
   import { openOnOf } from "$lib/openable";
   import { opensThere, sendingAway } from "$lib/sending.svelte";
   import {
@@ -134,20 +134,21 @@
     untrack(closeElsewhereIfMoved);
   });
   // A fresh pick follows discovery, and one that could not be opened turns
-  // live once its machine is back. An opening that failed waits to be
-  // asked again, and one whose move stands on its line stays with it.
+  // live once its machine is back, past a wait where it keeps going away.
+  // An opening that failed with its machine there waits to be asked again,
+  // and one whose move stands on its line stays with it.
   $effect(() => {
     if (away === null || elsewhere.at?.mode === "opening") return;
     const { session } = away;
     const action = actionFor(session);
     const stays =
       elsewhere.at?.mode === "still" &&
-      (openOn.failed[session.token] !== undefined || continuing.moves[session.token] !== undefined);
+      (openOn.failed[session.token] !== undefined ||
+        openOn.lost[session.token]?.waits === true ||
+        continuing.moves[session.token] !== undefined);
     untrack(() => {
       if (action === "still" && elsewhere.at?.mode === "pick") showElsewhere(session.token, "still");
-      // Once its machine is away again, it opens by itself on its return.
-      const kind = openOnOf(session)?.kind;
-      if (kind === "off" || kind === "closed") delete openOn.failed[session.token];
+      if (action !== "open" && openOnOf(session)?.kind !== "open") machineAway(session.token);
       if (action === "open" && !stays) void openOnMachine(session);
     });
   });
@@ -163,8 +164,8 @@
     const reveal = setTimeout(() => { showOpening = true; }, 300);
     const deadline = setTimeout(() => {
       if (elsewhere.at !== pick) return;
-      openingFailed(token, "Opening the session timed out.");
-    }, 20_000);
+      openingFailed(token, "Opening the session timed out.", true);
+    }, OPEN_WAIT);
     return () => {
       clearTimeout(reveal);
       clearTimeout(deadline);
