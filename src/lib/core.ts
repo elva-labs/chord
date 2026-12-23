@@ -702,6 +702,7 @@ const tauriCore: Core = {
   accountContinueForget: (token) => invoke<void>("account_continue_forget", { token }),
   accountMovedHere: () => invoke<MovedHere[]>("account_moved_here"),
   accountMoveBack: (token) => invoke<MovedBack>("account_move_back", { token }),
+  accountMovedBackTold: (token) => invoke<void>("account_moved_back_told", { token }),
   accountStayHere: (token) => invoke<void>("account_stay_here", { token }),
   sessionHold: (project, request) => invoke("session_hold", { project, request }),
   sessionTakeBack: (token) => invoke("session_take_back", { token }),
@@ -1489,6 +1490,7 @@ const detachedCore: Core = {
   async accountMoveBack() {
     throw new Error("no core");
   },
+  async accountMovedBackTold() {},
   async accountStayHere() {},
   async sessionHold() { throw new Error("no core"); },
   async sessionTakeBack() { throw new Error("no core"); },

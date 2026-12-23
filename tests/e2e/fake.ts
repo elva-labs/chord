@@ -4432,7 +4432,8 @@ export async function installFakeCore(
         // The sessions that moved here and can move back are `__movedHere`;
         // `__moveBackLeft` is what one leaves here, its files unless
         // `__moveBackStays` says otherwise, `__moveBackFails` why it could
-        // not go, and `__moveBackUnsure` why the account's answer is out.
+        // not go, and `__moveBackUnsure` why the account's answer is out,
+        // with `__moveBackAnyway` as this machine is signed out of it.
         accountMovedHere: async () => (window as unknown as { __movedHere?: unknown[] }).__movedHere ?? [],
         accountMoveBack: async (token: string) => {
           accountCalls.push(["moveBack", token]);
@@ -4440,13 +4441,15 @@ export async function installFakeCore(
           if (w.__moveBackFails !== undefined) throw new Error(w.__moveBackFails);
           if (w.__moveBackUnsure !== undefined) {
             w.__movedHere = (w.__movedHere ?? []).map((one) => (one.token === token ? { ...one, returning: true } : one));
-            return { outcome: "unsure", reason: w.__moveBackUnsure };
+            const anyway = (window as unknown as { __moveBackAnyway?: boolean }).__moveBackAnyway === true;
+            return { outcome: "unsure", reason: w.__moveBackUnsure, anyway };
           }
           w.__movedHere = (w.__movedHere ?? []).filter((one) => one.token !== token);
           const left = w.__moveBackLeft ?? null;
           const stays = w.__moveBackStays ?? { files: left !== null, conversation: false };
           return { outcome: "back", machine: null, left, ...stays };
         },
+        accountMovedBackTold: async (token: string) => void accountCalls.push(["movedBackTold", token]),
         accountStayHere: async (token: string) => {
           accountCalls.push(["stayHere", token]);
           const w = window as unknown as { __movedHere?: { token: string }[] };

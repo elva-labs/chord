@@ -127,7 +127,12 @@ export async function takeNewerWork(token: string): Promise<void> {
 
 /** What starting a session here that its machine deleted may lead to. */
 export function anywayDetail(one: MovedAway): string {
-  return `The account cannot tell whether it is still on ${movedMachine(one)}. If it is, it can then run on both machines.`;
+  return bothDetail(movedMachine(one));
+}
+
+/** The same of a session that may be on `machine`. */
+export function bothDetail(machine: string): string {
+  return `The account cannot tell whether it is still on ${machine}. If it is, it can then run on both machines.`;
 }
 
 /** Frees the session `token` here, once the user confirmed that it is not

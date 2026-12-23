@@ -7,6 +7,7 @@
    * copy. Nothing is drawn while there is nothing to say.
    */
   import { tick } from "svelte";
+  import ConfirmStrip from "$lib/components/ConfirmStrip.svelte";
   import InfoTip from "$lib/components/InfoTip.svelte";
   import { chordAccount } from "$lib/chordAccount.svelte";
   import {
@@ -17,9 +18,11 @@
     forgetMove,
     moveHere,
     moveNow,
+    startReturning,
   } from "$lib/continuing.svelte";
   import { elsewhereFor, goOnFromNotes, machineName } from "$lib/elsewhere.svelte";
   import { focusPane } from "$lib/layout.svelte";
+  import { bothDetail } from "$lib/movedAway.svelte";
   import { partWords, type Question } from "$lib/moveWords";
   import { apart } from "$lib/relay.svelte";
   import { openAgentAccounts, openSetup } from "$lib/settings.svelte";
@@ -61,6 +64,14 @@
     });
   });
 
+  /** Whether the user is asked to confirm that a session going back starts
+      here all the same. */
+  let confirming = $state(false);
+  let anyway = $derived(move?.phase === "returning" && move.anyway);
+  $effect(() => {
+    if (!anyway) confirming = false;
+  });
+
   function go(question: Question) {
     switch (question.way?.kind) {
       case "accept":
@@ -83,6 +94,18 @@
   {#if tip !== null}<InfoTip text={tip} label="Why" size={13} testid="move-info" />{/if}
 {/snippet}
 
+{#if anyway && confirming}
+  <div class="confirm">
+    <ConfirmStrip
+      question="Start it here anyway?"
+      detail={bothDetail(machine)}
+      action="Start it here"
+      onConfirm={() => void startReturning(token)}
+      onCancel={() => (confirming = false)}
+      testid="move-anyway-ask"
+    />
+  </div>
+{/if}
 {#if move !== null || still !== null}
   <div class="line" data-testid="move-line" data-phase={waiting ? "waiting" : (move?.phase ?? "still")}>
     {#if move === null && still !== null}
@@ -131,11 +154,20 @@
       </div>
     {:else if move?.phase === "returning"}
       <div class="say" role="status">
-        <span class="spin" aria-hidden="true"></span><span data-testid="move-text">Moving back to {machine}…</span
-        >{@render info(
+        {#if move.anyway}
+          <span data-testid="move-text">It may be back on {machine}. Sign in to your account to find out.</span>
+        {:else}
+          <span class="spin" aria-hidden="true"></span><span data-testid="move-text">Moving back to {machine}…</span>
+        {/if}
+        {@render info(
           move.reason === null ? null : `Your account has not answered yet, and is asked again until it does. ${move.reason}`,
         )}
       </div>
+      {#if move.anyway}
+        <div class="acts">
+          <button onclick={() => (confirming = true)} disabled={confirming} data-testid="move-anyway">Start it here anyway</button>
+        </div>
+      {/if}
     {:else if move?.phase === "unsure"}
       {#if move.waiting.onlyForget}
         <div class="say" role="alert">
@@ -175,6 +207,11 @@
   :global(:root:not([data-look="modern"])) .line {
     background: var(--surface);
     box-shadow: inset 0 0 0 1px var(--rule);
+  }
+  .confirm {
+    margin-bottom: 8px;
+    border-radius: var(--card-radius);
+    background: var(--surface);
   }
   .say {
     flex: 1 1 200px;

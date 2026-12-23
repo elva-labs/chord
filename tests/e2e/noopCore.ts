@@ -225,6 +225,7 @@ export const noopCore = (): Core => {
     accountContinueForget: nothing,
     accountMovedHere: async () => [],
     accountMoveBack: nothing,
+    accountMovedBackTold: nothing,
     accountStayHere: nothing,
     sessionHold: nothing,
     sessionTakeBack: nothing,

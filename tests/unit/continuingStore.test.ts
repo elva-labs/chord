@@ -30,11 +30,13 @@ import {
   refreshWaiting,
   resetContinuing,
   settleUnsure,
+  startReturning,
   stayHere,
   undoMove,
 } from "$lib/continuing.svelte";
 import { lineFor, rereadLines } from "$lib/continuedLines";
 import { elsewhere, closeElsewhere, showElsewhere } from "$lib/elsewhere.svelte";
+import { flash, resetFlash } from "$lib/flash.svelte";
 import { harnesses } from "$lib/harness.svelte";
 import { heldAway, heldHere, movedAwayOf } from "$lib/movedAway.svelte";
 import { relay } from "$lib/relay.svelte";
@@ -147,7 +149,9 @@ const fake = {
   accountContinueWaiting: vi.fn(async (): Promise<ContinueWaitingRun[]> => []),
   accountMovedHere: vi.fn(async (): Promise<MovedHere[]> => [ARRIVED]),
   accountMoveBack: vi.fn(async (): Promise<MovedBack> => BACK),
+  accountMovedBackTold: vi.fn(async () => {}),
   accountStayHere: vi.fn(async () => {}),
+  sessionStartHereAnyway: vi.fn(async () => ({ state: "released" })),
   onAccountContinueProgress: async (handler: (said: ContinueProgress) => void) => {
     progress = handler;
     return () => {};
@@ -426,7 +430,7 @@ describe("moving it back", () => {
     await moveHere("t1");
     await vi.waitFor(() => expect(continuing.arrived.t1.undo).toBe(true));
     vi.useFakeTimers();
-    fake.accountMoveBack.mockResolvedValue({ outcome: "unsure", reason: "offline" });
+    fake.accountMoveBack.mockResolvedValue({ outcome: "unsure", reason: "offline", anyway: false });
     fake.accountMovedHere.mockResolvedValue([{ ...ARRIVED, returning: true }]);
     await undoMove("t1");
     expect(move()).toMatchObject({ phase: "returning", reason: "offline" });
@@ -454,6 +458,88 @@ describe("moving it back", () => {
     expect(fake.accountMoveBack).toHaveBeenCalledWith("t1");
     expect(move()).toBeUndefined();
     fake.accountMovedHere.mockResolvedValue([ARRIVED]);
+  });
+
+  it("tells the core that its row is closed, once it is", async () => {
+    await moveHere("t1");
+    await vi.waitFor(() => expect(continuing.arrived.t1.undo).toBe(true));
+    let rows = -1;
+    fake.accountMovedBackTold.mockImplementationOnce(async () => void (rows = sessions.all.length));
+    await undoMove("t1");
+    expect(fake.accountMovedBackTold).toHaveBeenCalledWith("t1");
+    expect(rows).toBe(0);
+  });
+
+  it("closes its row and starts nothing where it was archived there since", async () => {
+    showElsewhere("t1");
+    await moveHere("t1");
+    await vi.waitFor(() => expect(continuing.arrived.t1.undo).toBe(true));
+    fake.accountMoveBack.mockResolvedValueOnce({ outcome: "gone" });
+    const resumed = vi.fn();
+    onResumeRun(resumed);
+    await undoMove("t1");
+    onResumeRun(() => {});
+    expect(resumed).not.toHaveBeenCalled();
+    expect(sessions.all).toHaveLength(0);
+    expect(elsewhere.open).toBeNull();
+    expect(move()).toBeUndefined();
+    expect(flash.text).toBe("Tide times went back to Juniper and is no longer in your account. Its conversation here is under Earlier.");
+    expect(fake.accountMovedBackTold).toHaveBeenCalledWith("t1");
+    resetFlash();
+  });
+
+  it("does not resume while the core has it on its way back, and asks less and less often", async () => {
+    await moveHere("t1");
+    await vi.waitFor(() => expect(continuing.arrived.t1.undo).toBe(true));
+    vi.useFakeTimers();
+    fake.accountMoveBack.mockRejectedValue(new Error("not syncing"));
+    fake.accountMovedHere.mockResolvedValue([{ ...ARRIVED, returning: true }]);
+    const resumed = vi.fn();
+    onResumeRun(resumed);
+    await undoMove("t1");
+    expect(move()).toMatchObject({ phase: "returning", reason: "not syncing" });
+    // At 6, 18, 48 and 108 seconds, whatever is listed in between.
+    for (const [seconds, times] of [[6, 2], [12, 3], [30, 4], [59, 4], [1, 5]] as const) {
+      await refreshArrived();
+      await vi.advanceTimersByTimeAsync(seconds * 1000);
+      expect(fake.accountMoveBack).toHaveBeenCalledTimes(times);
+    }
+    expect(resumed).not.toHaveBeenCalled();
+    onResumeRun(() => {});
+    fake.accountMoveBack.mockResolvedValue(BACK);
+    fake.accountMovedHere.mockResolvedValue([ARRIVED]);
+  });
+
+  it("starts here on the user's word where the account cannot be asked", async () => {
+    await moveHere("t1");
+    await vi.waitFor(() => expect(continuing.arrived.t1.undo).toBe(true));
+    vi.useFakeTimers();
+    const resumed = vi.fn();
+    onResumeRun(resumed);
+    fake.accountMoveBack.mockResolvedValue({ outcome: "unsure", reason: "offline", anyway: false });
+    await undoMove("t1");
+    await startReturning("t1");
+    expect(fake.sessionStartHereAnyway).not.toHaveBeenCalled();
+
+    fake.accountMoveBack.mockResolvedValue({ outcome: "unsure", reason: "signed out", anyway: true });
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(move()).toMatchObject({ phase: "returning", anyway: true });
+    fake.sessionStartHereAnyway.mockRejectedValueOnce(new Error("Your account can be asked again."));
+    await startReturning("t1");
+    expect(move()).toMatchObject({ phase: "returning", reason: "Your account can be asked again.", anyway: false });
+    expect(resumed).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(12_000);
+    await startReturning("t1");
+    expect(fake.sessionStartHereAnyway).toHaveBeenLastCalledWith("t1");
+    expect(move()).toBeUndefined();
+    expect(resumed).toHaveBeenCalledWith(sessions.all[0].key);
+    expect(continuing.arrived.t1.undo).toBe(false);
+    const asked = fake.accountMoveBack.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(fake.accountMoveBack).toHaveBeenCalledTimes(asked);
+    onResumeRun(() => {});
+    fake.accountMoveBack.mockResolvedValue(BACK);
   });
 
   it("counts no listing read before it went back", async () => {

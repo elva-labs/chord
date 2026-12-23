@@ -325,6 +325,34 @@ test("a way back the account does not answer keeps the session shut until it doe
   await expect(page.getByTestId("session-row").filter({ hasText: tide.title })).toHaveCount(0);
 });
 
+test("a session going back when this machine signed out starts here once confirmed", async ({ page }) => {
+  const why = "This machine is not syncing with the account";
+  await setup(page, { fake: { __movesHere: [movedHere], __moveBackUnsure: why, __moveBackAnyway: true } });
+  await openLive(page);
+  await moveFromRow(page);
+  await page.getByTestId("moved-here-undo").click();
+  await expect(says(page)).toHaveText("It may be back on Juniper. Sign in to your account to find out.");
+  await expect(composer(page)).not.toBeEditable();
+  const button = page.getByTestId("move-anyway");
+  await expect(button).toBeInViewport();
+  await shoot(page, "07-anyway");
+  await button.click();
+  const ask = page.getByTestId("move-anyway-ask");
+  await expect(ask).toBeInViewport();
+  await expect(ask).toContainText("If it is, it can then run on both machines.");
+  await expect(page.getByTestId("move-anyway-ask-cancel")).toBeFocused();
+  await shoot(page, "07-anyway-ask");
+  await page.keyboard.press("Escape");
+  await expect(ask).toHaveCount(0);
+  expect(await named(page, "startHereAnyway")).toHaveLength(0);
+
+  await button.click();
+  await page.getByTestId("move-anyway-ask-confirm").click();
+  await expect(line(page)).toHaveCount(0);
+  await expect(composer(page)).toBeEditable();
+  expect(await named(page, "startHereAnyway")).toHaveLength(1);
+});
+
 test("a session that moved here as the window reloaded has its row", async ({ page }) => {
   await setup(page, { fake: { __movedHere: [movedHere] } });
   const row = page.getByTestId("session-row").filter({ hasText: tide.title });

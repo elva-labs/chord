@@ -3576,10 +3576,14 @@ export interface ContinueUndone {
 /** How moving a session back went. `machine` is where it is now, where
     that is not the machine it came from; `left` says why something of it
     stayed here, and the flags what did. Unsure, it goes on nowhere here
-    until the account is asked again and answers. */
+    until the account is asked again and answers, or, with `anyway`, until
+    the user says that it is not there, as this machine is signed out of the
+    account. Gone, it went back and left the account since, and its
+    conversation here stays. */
 export type MovedBack =
   | { outcome: "back"; machine: string | null; left: string | null; conversation: boolean; files: boolean }
-  | { outcome: "unsure"; reason: string };
+  | { outcome: "unsure"; reason: string; anyway: boolean }
+  | { outcome: "gone" };
 
 /** A session that moved here and can still be moved back, or is on its
     way back. */
@@ -5161,13 +5165,17 @@ export interface Core {
   /** Moves the session `token` back to the machine it came from, ending
       its run here first, or asks again whether it went. */
   accountMoveBack(token: string): Promise<MovedBack>;
+  /** Says that this window was told how moving the session `token` back
+      ended. Until then the core answers the same again. */
+  accountMovedBackTold(token: string): Promise<void>;
   /** Keeps the move of the session `token` here for good. */
   accountStayHere(token: string): Promise<void>;
   sessionHold(project: string, request: { token: string; claim: string; now?: boolean; cancel?: boolean; renew?: boolean }):
     Promise<{ state: "held" | "waiting" | "uploading" | "released" | "moved" | "legacy" }>;
   sessionTakeBack(token: string): Promise<{ state: "released" | "moved" }>;
   /** Frees the session `token` here, which shows as gone to a machine that
-      deleted its record, once the user confirmed that it is not there. */
+      deleted its record, or was going back to one when this machine was
+      signed out, once the user confirmed that it is not there. */
   sessionStartHereAnyway(token: string): Promise<{ state: "released" }>;
   /** Takes the newer work of this machine's session `token`, which went
       on on another machine, into its checkout, keeping what it holds

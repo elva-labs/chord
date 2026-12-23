@@ -20,7 +20,8 @@
  * which the core sees whichever device sends it. While the account has not
  * answered whether it went back, the session goes on nowhere here, and the
  * core is asked again until it has. The core lists such a session, also
- * after a restart.
+ * after a restart. Signed out of the account, the user can start it here
+ * all the same, once they confirmed it.
  */
 import { untrack } from "svelte";
 import { accounts, OWN_LABEL } from "$lib/accounts.svelte";
@@ -39,6 +40,7 @@ import {
   type MovedHere,
 } from "$lib/core";
 import { closeElsewhere, elsewhere, leaveHosted, samePath, showElsewhere } from "$lib/elsewhere.svelte";
+import { sayError } from "$lib/flash.svelte";
 import { installed } from "$lib/harness.svelte";
 import { broughtBack } from "$lib/movedAway.svelte";
 import { questionOf, toldLine, type Question } from "$lib/moveWords";
@@ -46,7 +48,7 @@ import { openOnOf } from "$lib/openable";
 import { apart, apartAtStart } from "$lib/relay.svelte";
 import { hostOf } from "$lib/remotePath";
 import { canIntegrate } from "$lib/sessionKind.svelte";
-import { byKey, close, create, keepTokenFor, named, placeAt, sessions, type Session } from "$lib/sessions.svelte";
+import { byKey, close, create, keepTokenFor, label, named, placeAt, sessions, type Session } from "$lib/sessions.svelte";
 import { cancelHold, holdSource, moveNow as interruptSource, releaseSource, sources } from "$lib/sourceHold.svelte";
 import { handOver } from "$lib/terminals.svelte";
 import { goTo, openProject, workspace } from "$lib/workspace.svelte";
@@ -62,8 +64,9 @@ export type Move =
   /** Whether its home moved here is not known yet. */
   | { phase: "unsure"; waiting: ContinueWaiting; acting: boolean; tries: number }
   /** Going back to where it came from. `reason` is why the account's last
-      answer left open whether it is there. */
-  | { phase: "returning"; reason: string | null; tries: number };
+      answer left open whether it is there. `anyway` once the account cannot
+      be asked, and the user may say that it is not there. */
+  | { phase: "returning"; reason: string | null; tries: number; anyway: boolean };
 
 /** Where a session that moved here came from, for the line that says so. */
 export interface Arrived {
@@ -467,7 +470,7 @@ export async function refreshArrived(rowsBack = false): Promise<void> {
     const queued = continuing.arrived[token]?.queued ?? false;
     continuing.arrived[token] = { machine: nameOf(one.machine), at, checkout, worktree, branch, kept, queued, undo: !returning };
     if (returning && !moving(token)) {
-      continuing.moves[token] = { phase: "returning", reason: NOT_ASKED, tries: 0 };
+      continuing.moves[token] = { phase: "returning", reason: NOT_ASKED, tries: 0, anyway: false };
       askBack(token);
     }
     if (rowsBack && !returning) void openArrived(one);
@@ -510,7 +513,7 @@ export function stayHere(token: string) {
     changed here since stay as they are, and its line says so. */
 export async function undoMove(token: string): Promise<void> {
   if (continuing.arrived[token]?.undo !== true || moving(token)) return;
-  continuing.moves[token] = { phase: "returning", reason: null, tries: 0 };
+  continuing.moves[token] = { phase: "returning", reason: null, tries: 0, anyway: false };
   await goBack(token);
 }
 
@@ -523,6 +526,21 @@ function backWords(from: string, back: Extract<MovedBack, { outcome: "back" }>):
   return where;
 }
 
+/** Says that the session `token` may be back where it came from, and asks
+    again later. */
+function stillReturning(token: string, reason: string, anyway: boolean) {
+  const move = continuing.moves[token];
+  const tries = move?.phase === "returning" ? move.tries + 1 : 1;
+  continuing.moves[token] = { phase: "returning", reason, tries, anyway };
+  askBack(token);
+}
+
+/** Whether the core has the session `token` on its way back. */
+async function listedReturning(token: string): Promise<boolean> {
+  const list = await core().accountMovedHere().catch((): MovedHere[] => []);
+  return list.some((one) => one.token === token && one.returning);
+}
+
 /** Asks the core to give the session `token` back, which ends its run here
     first, and again later where the account's answer leaves open whether
     it went. */
@@ -533,16 +551,20 @@ async function goBack(token: string): Promise<void> {
   try {
     const back = await core().accountMoveBack(token).finally(() => (arrivals += 1));
     if (back.outcome === "unsure") {
-      const move = continuing.moves[token];
-      const tries = move?.phase === "returning" ? move.tries + 1 : 1;
-      continuing.moves[token] = { phase: "returning", reason: back.reason, tries };
-      askBack(token);
+      // The user started it here meanwhile.
+      if (continuing.moves[token]?.phase !== "returning") return;
+      stillReturning(token, back.reason, back.anyway);
       return;
     }
     const row = rowHere(token);
     const shown = onScreen(token);
     delete continuing.arrived[token];
-    if (back.left === null && back.machine === null) delete continuing.moves[token];
+    if (back.outcome === "gone") {
+      // With no row on either machine, its line has nowhere to stand.
+      delete continuing.moves[token];
+      const name = row === undefined ? "The session" : label(row);
+      sayError(`${name} went back to ${from} and is no longer in your account. Its conversation here is under Earlier.`);
+    } else if (back.left === null && back.machine === null) delete continuing.moves[token];
     else
       continuing.moves[token] = {
         phase: "failed",
@@ -551,8 +573,13 @@ async function goBack(token: string): Promise<void> {
         again: false,
       };
     if (row !== undefined) close(row.key);
-    if (shown) showElsewhere(token);
+    if (shown && back.outcome === "back") showElsewhere(token);
+    // Its row is closed first: until the core hears this, it starts the
+    // session nowhere here and writes nothing of it.
+    void core().accountMovedBackTold(token).catch(() => {});
   } catch (error) {
+    if (continuing.moves[token]?.phase !== "returning") return;
+    if (await listedReturning(token)) return stillReturning(token, words(error), false);
     continuing.moves[token] = {
       phase: "failed",
       text: `It could not move back to ${from}, so it is still here.`,
@@ -563,6 +590,30 @@ async function goBack(token: string): Promise<void> {
     if (row !== undefined) resumeRun(row.key);
     void refreshArrived();
   }
+}
+
+/** Starts the session `token` here that was on its way back, once the user
+    confirmed that it is not there. The core refuses while the account can
+    be asked. */
+export async function startReturning(token: string): Promise<void> {
+  const move = continuing.moves[token];
+  if (move?.phase !== "returning" || !move.anyway) return;
+  move.anyway = false;
+  try {
+    await core().sessionStartHereAnyway(token);
+  } catch (error) {
+    const now = continuing.moves[token];
+    if (now?.phase === "returning") now.reason = words(error);
+    return;
+  }
+  clearTimeout(asks.get(token));
+  asks.delete(token);
+  arrivals += 1;
+  delete continuing.moves[token];
+  const one = continuing.arrived[token];
+  if (one !== undefined) one.undo = false;
+  const row = rowHere(token);
+  if (row !== undefined) resumeRun(row.key);
 }
 
 /** Why a session is still on its way back before this window asked. */
