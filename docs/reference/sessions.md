@@ -1056,11 +1056,30 @@ its HTML is open across blocks, everything it holds counts as the last.
 <a id="mcp-apps"></a>
 
 **MCP Apps.** In a live Claude Code, Antigravity CLI or Codex conversation,
-expand the work and open a tool step. Open app loads the view inside
-the step and gives it the call's input and result. Open only views you trust.
-The usual text stays available when a view fails, expires or takes more
-than 15 seconds to start. Older calls in a resumed conversation and
-subagent calls have text alone.
+an app appears just below the folded work that produced it. Chord's
+`present_app` starts the view automatically when Chord can verify its
+server. Antigravity CLI calls that give only a combined tool name or
+could use a project's own server wait for Open. Chord labels its own
+views with the page title or “App”. Other views show the page title or
+tool name followed by the server name and wait for you to choose Open. Open only views you trust.
+The tool step keeps the original text.
+
+A view starts automatically only once its conversation is on screen.
+Up to three views can run in a window. A fourth waits for Open, which
+closes the oldest running view. Scrolling past a view keeps its state.
+Close stops it and leaves an Open button. Tall views scroll inside the
+conversation.
+
+When a view fails, expires or takes more than 15 seconds to start, its
+line shows that it is unavailable and gives the start of the text result.
+After a reload or restart a past app stays stopped. Its line says it
+is no longer running. The same happens when a remote machine reconnects
+and Chord has to read the conversation again because the machine cannot
+replay missed events.
+
+Failed or denied presentations have only the step. Subagent calls have
+text alone. The [phone](phone.md#reading-parts-of-a-conversation) shows
+a text line.
 
 All three harnesses can show a self-contained view returned with a tool
 result or supplied through Chord's `present_app` tool. These views support
@@ -1081,10 +1100,24 @@ and gives the view its answer. Deny refuses it. Closing the view discards
 its state. A call already sent can still take effect.
 
 Views must work inline with the scripts and styles they carry. They run
-in two sandboxed frames with the restrictions of a
-[presented page](../hooks.md), including the limits on blocking network
-hints and WebRTC. Chord grants no file access, external links, forms,
-storage, popups or access to the conversation. A view cannot ask Chord
+in two sandboxed frames. Chord asks the browser to disable DNS prefetching
+and block WebRTC. Browsers can ignore these directives, so network hints
+may still reach a host. Chord also removes the WebRTC connection and
+transport constructors before app scripts run.
+
+Chord removes embedded documents from the page and from shadow roots
+created with `attachShadow`. In Chromium and WebKit, an iframe inside a
+declarative shadow root (`<template shadowrootmode="…">`) can still run
+scripts and create an `RTCPeerConnection` without a click.
+
+Apps can use inline scripts and add script elements at runtime. Event
+attributes such as `onclick` work in the supplied HTML and in markup
+added with `innerHTML`. Use `parent.postMessage` for the handshake and
+protocol messages. Calling `parent.focus()` does nothing. Click, tap or
+Tab into the view to type there.
+
+Chord grants no file access, external links, forms, storage, popups or
+access to the conversation. A view cannot ask Chord
 to send a message or switch to full screen.
 
 What the agent did between two things it said folds into one line, such as
