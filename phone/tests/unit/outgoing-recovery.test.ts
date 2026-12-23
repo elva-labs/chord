@@ -70,3 +70,30 @@ test("a confirmed missing destination releases draft and waiting pictures, keepi
   expect(b.unsent[0]).toMatchObject({ text: "queued", state: "dropped", missingImages: true });
   stop();
 });
+
+test("a save failure names only the new attachment and clears on success", async () => {
+  const fake = fakePhone();
+  let refuse = false;
+  fake.phone.outgoing = async () => {
+    if (refuse) throw new Error("storage full");
+    return null;
+  };
+  const stop = followOutgoing(fake.phone);
+  await vi.advanceTimersByTimeAsync(0);
+  const draft = outboxOf("m", "s");
+  const photo = { data: "AAAA", mediaType: "image/png" };
+  draft.images = [photo];
+  flushSync();
+  await vi.advanceTimersByTimeAsync(0);
+  refuse = true;
+  draft.images = [...draft.images, { ...photo, data: "BBBB" }];
+  flushSync();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(draft.notice).toMatch(/^Image 2 /);
+  refuse = false;
+  draft.images = draft.images.slice(0, 1);
+  flushSync();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(draft.notice).toBeNull();
+  stop();
+});

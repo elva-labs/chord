@@ -91,20 +91,23 @@ export class Attachments {
     this.problem = null;
     this.failed = false;
     this.reading += files.length;
-    for (const file of files) {
+    const problems: string[] = [];
+    for (const [index, file] of files.entries()) {
       if (generation !== this.#generation) return;
+      const name = file instanceof File && file.name ? file.name : `image ${index + 1}`;
+      const reject = (reason: string) => {
+        this.failed = true;
+        problems.push(`Could not attach ${name}. ${reason}`);
+        this.problem = problems.join(" ");
+      };
       try {
-        if (file.size === 0) { this.failed = true; continue; }
-        const image = await readyImage(file);
+        const image = file.size === 0 ? null : await readyImage(file);
         if (generation !== this.#generation) return;
-        if (image === null) this.failed = true;
-        else if (!this.fits(image)) {
-          this.failed = true;
-          const name = file instanceof File && file.name ? file.name : "This image";
-          this.problem = `${name} would exceed the phone’s limit for saved images.`;
-        } else this.images = [...this.images, image];
+        if (image === null) reject("The image could not be read.");
+        else if (!this.fits(image)) reject("It would exceed the phone’s limit for saved images.");
+        else this.images = [...this.images, image];
       } catch {
-        if (generation === this.#generation) this.failed = true;
+        if (generation === this.#generation) reject("The image could not be read.");
       } finally {
         if (generation === this.#generation) this.reading -= 1;
       }

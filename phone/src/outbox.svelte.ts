@@ -46,13 +46,12 @@
  * leaves the account.
  */
 
-import type { SessionsList } from "./phone";
 import { untrack } from "svelte";
 import { Attachments } from "./attachments.svelte";
 import { outOfReach, unsure, accountPhone, connected } from "./phone";
 import type { Message } from "$lib/conversation.svelte";
 import { onceOpen } from "./gate.svelte";
-import { NO_CONVERSATION, NOT_RUNNING, completed, words, type ConversationMethod, type Phone } from "./phone";
+import { NO_CONVERSATION, NOT_RUNNING, completed, words, type ConversationMethod, type Phone, type SessionsList } from "./phone";
 import type { IntegratedEventBody, IntegratedHistory, IntegratedImage, IntegratedSnapshot } from "./core";
 
 /** What is picked and written so far for something the agent asked. */
@@ -628,6 +627,7 @@ export class Outbox {
 
   forgetImages() {
     this.attachments.clear();
+    this.notice = null;
     this.#withdrawals.clear();
     for (const message of [...this.#unsent, ...this.#doubts]) {
       if (!message.images.length) continue;
@@ -644,6 +644,7 @@ export class Outbox {
     this.text = [saved.text, this.text].filter((text) => text !== "").join("\n");
     const pending = [...this.#unsent];
     this.images = [...saved.images, ...this.images];
+    for (const image of this.images.slice(0, saved.images.length)) confirmed.add(image);
     if (saved.missingImages) this.attachments.failed = true;
     this.#doubts = [...saved.doubts.filter((saved) => !this.#doubts.some((live) => live.id === saved.id)), ...this.#doubts];
     const restored = saved.unsent.filter((saved) => !pending.some((live) => live.id === saved.id)).map((message) => {
@@ -695,6 +696,9 @@ function fits(owner: Outbox, extra: IntegratedImage) {
 }
 
 const boxes = new Map<string, Outbox>();
+const confirmed = new WeakSet<IntegratedImage>();
+// A last save across locking must finish before the next unlock writes.
+let writes = Promise.resolve();
 let revision = $state(0);
 
 /** What was written to the session `token` of `machine`. */
@@ -744,7 +748,6 @@ export function followOutgoing(phone: Phone, list?: () => SessionsList | null): 
   if (!loaded && loadingWords === null) loadingWords = new Promise<void>((resolve) => { finishLoading = resolve; });
   let dispose = () => {};
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let writes = Promise.resolve();
   let tracked = false;
   let previous: unknown[] = [];
   const absent = new Map<Outbox, ReturnType<typeof setTimeout>>();
@@ -764,13 +767,17 @@ export function followOutgoing(phone: Phone, list?: () => SessionsList | null): 
         await scoped.outgoing?.(words);
         if (!stopped) {
           outgoing.error = null;
-          for (const { box } of drafts) box.notice = null;
+          for (const { box, images } of drafts) {
+            for (const image of images) confirmed.add(image);
+            box.notice = null;
+          }
         }
       } catch (error) {
         for (const { box, images } of drafts) {
-          if (!stopped && images.length && images === box.images) {
-            box.notice = `Image ${images.length} could not be saved on this phone. Keep Chord open to send it.`;
-          }
+          if (stopped || images !== box.images) continue;
+          const missing = images.flatMap((image, index) => confirmed.has(image) ? [] : [index + 1]);
+          box.notice = missing.length === 0 ? null
+            : `${missing.length === 1 ? "Image" : "Images"} ${missing.join(", ")} could not be saved. Keep Chord open to send.`;
         }
         throw error;
       }
@@ -839,7 +846,16 @@ export function followOutgoing(phone: Phone, list?: () => SessionsList | null): 
     document.addEventListener("visibilitychange", hidden);
   };
   void load();
-  return () => { absent.forEach(clearTimeout); if (loaded && tracked) void flush().catch(() => {}); persistNow = null; stopped = true; dispose(); document.removeEventListener("visibilitychange", hidden); if (timer !== null) clearTimeout(timer); if (checkpoint !== null) clearTimeout(checkpoint); };
+  return () => {
+    for (const timeout of absent.values()) clearTimeout(timeout);
+    if (loaded && tracked) void flush().catch(() => {});
+    persistNow = null;
+    stopped = true;
+    dispose();
+    document.removeEventListener("visibilitychange", hidden);
+    if (timer !== null) clearTimeout(timer);
+    if (checkpoint !== null) clearTimeout(checkpoint);
+  };
 }
 
 /** Sessions whose words still need the person, even when absent from the list. */
