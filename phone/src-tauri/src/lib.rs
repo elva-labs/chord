@@ -1242,6 +1242,10 @@ pub fn run() {
             app.state::<sessions::Sessions>()
                 .watch()
                 .emit_with(conversation_emitter(app.handle().clone()));
+            #[cfg(target_os = "android")]
+            app.state::<sessions::Sessions>()
+                .mail
+                .hand_over_by(Box::new(background_android::mail));
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 gate.start();

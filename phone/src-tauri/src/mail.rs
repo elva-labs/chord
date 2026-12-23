@@ -366,6 +366,10 @@ impl Mail {
                                     .seal(&id, ready, was, after)
                                     .map_err(|error| Failure::new(error.to_string()))
                             });
+                            if kept.is_err() {
+                                // The page takes it for one that is not here.
+                                self.forget([&id]);
+                            }
                             kept.is_ok()
                         });
                         if ready.is_some() {
