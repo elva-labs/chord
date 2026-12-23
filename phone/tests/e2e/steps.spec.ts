@@ -106,7 +106,6 @@ test("the line and its list in each state", async ({ page }) => {
 
   await tellEvent(page, plan(7));
   await expect(line).toHaveText("All 6 steps done");
-  await shoot(page, "done");
 });
 
 test("a turn that ends with steps left says so", async ({ page }) => {
@@ -122,6 +121,8 @@ test("a finished list leaves after its turn and is kept in the thread", async ({
   await expect(page.getByTestId("planned-toggle")).toHaveCount(0);
   const at = (await composer.boundingBox())!.y;
   await tellEvent(page, plan(7));
+  await expect(line).toHaveText("All 6 steps done");
+  await shoot(page, "done");
   await tellEvent(page, ended());
   await expect(line).toHaveText("All 6 steps done");
   await expect(line).toHaveCount(0);
