@@ -188,7 +188,6 @@ impl Machine {
     pub fn reopen(&self, carried: Carried, label: &str) -> Result<(), String> {
         {
             let mut standing = lock(&self.told);
-            standing.told = Told::Asking(0);
             standing.announced = false;
         }
         self.start(carried, label)
@@ -291,13 +290,19 @@ impl Machine {
 
     /// Says hello over `carried` and asks the sessions.
     fn start(&self, carried: Carried, label: &str) -> Result<(), String> {
+        let previous = self.instance();
         self.connection.reopen_carried(carried);
         let hello = self.connection.hello(
             json!({ "label": label, "protocol": [PROTOCOL_OLDEST, PROTOCOL] }),
             STAGE_WAIT,
         );
+        let replay = hello.as_ref().is_ok_and(|answer| {
+            answer["resumed"] == true
+                && previous.is_some()
+                && previous.as_deref() == answer["instance"].as_str()
+        });
         if let Ok(answer) = &hello {
-            if answer["resumed"] != true {
+            if !replay {
                 self.resumed.store(false, Ordering::SeqCst);
             }
             *lock(&self.composer_harnesses) = answer["composerHarnesses"].clone();
@@ -315,9 +320,24 @@ impl Machine {
                 return Ok(());
             }
             Greeting::Failed(why) => {
+                // A late greeting can move the cursor without a usable snapshot.
+                lock(&self.told).told = Told::Asking(0);
+                self.resumed.store(false, Ordering::SeqCst);
                 self.connection.close();
                 return Err(why);
             }
+        }
+        if replay && matches!(lock(&self.told).told, Told::Held(_)) {
+            // The hub queues the tail after hello and ahead of all later
+            // replies. Only announce the runs once the reader is past it.
+            if let Some(log) = &self.journal {
+                log.record(Recorded::FollowReplay);
+            }
+            return self
+                .connection
+                .call_within("ping", Value::Null, STAGE_WAIT)
+                .map(|_| ())
+                .inspect_err(|_| self.connection.close());
         }
         let since = std::time::Instant::now();
         for ask in 1..=ASKS {
@@ -670,6 +690,10 @@ pub(crate) mod tests {
         };
         let serve = move |method: &str, far: &FarEnd| match method {
             "hello" => hello(far),
+            "ping" => {
+                far.event(json!({"rows":[row("replayed")],"gone":["a"]}));
+                Ok(Value::Null)
+            }
             "sessions_held" => Ok(json!({ "rows": [row("a")] })),
             _ => Err("no".into()),
         };
@@ -701,6 +725,8 @@ pub(crate) mod tests {
             lock(&again.params)[0]["resume"],
             json!({ "instance": "run-1", "seq": 5 })
         );
+        assert_eq!(*lock(&again.calls), ["hello", "ping"]);
+        assert_eq!(tokens(&machine), ["replayed"]);
         far_rows_then_announce(&machine, &again);
         assert!(
             matches!(next(), Said::Opened { resumed: true, rows } if rows.len() == 2),
@@ -709,7 +735,7 @@ pub(crate) mod tests {
         again.event(json!({ "rows": [], "gone": ["b"] }));
         assert!(matches!(next(), Said::Rows(rows) if rows.len() == 1));
         assert!(machine.standing());
-        assert_eq!(tokens(&machine), ["a"]);
+        assert_eq!(tokens(&machine), ["replayed"]);
     }
 
     #[test]
@@ -745,6 +771,7 @@ pub(crate) mod tests {
             Box::new(move |method, _| match method {
                 "hello" => Ok(json!({ "protocol": PROTOCOL, "version": "1.0.0",
                     "instance": "run-1", "seq": 0, "resumed": resumed })),
+                "ping" if holds => Ok(Value::Null),
                 "sessions_held" if holds => Ok(json!({ "rows": [row("a")] })),
                 _ => Err("no".into()),
             })
