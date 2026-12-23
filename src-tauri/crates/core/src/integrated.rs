@@ -2693,6 +2693,13 @@ impl Tracker {
                     self.close(out, |parent| *parent == call);
                 }
             }
+            // What the list was of left the conversation.
+            Event::Rewound {
+                conversation: true, ..
+            } => {
+                self.plan = None;
+                self.answers.clear();
+            }
             Event::Compacting => self.compacting = true,
             Event::Compacted { .. } | Event::CompactFailed { .. } => self.compacting = false,
             Event::Limits { .. } => self.limits = Some(event.clone()),
@@ -9175,6 +9182,27 @@ pub(crate) mod tests {
         let mut events = work();
         events.extend([ended(), turn(&[M2])]);
         assert!(snapshot_after(&[M1, M2], events).plan.is_none());
+    }
+
+    #[test]
+    fn going_back_leaves_no_list_in_the_snapshot_and_no_message_it_answers() {
+        let back = |conversation: bool| {
+            let rewound = Event::Rewound {
+                message: M1.into(),
+                conversation,
+                files: vec![],
+                by: None,
+            };
+            vec![turn(&[M1]), listed(1, 4, None), ended(), rewound]
+        };
+        let kept = snapshot_after(&[M1], back(false)).plan.unwrap();
+        assert_eq!(kept.messages, [M1], "where only files went back");
+        assert!(snapshot_after(&[M1], back(true)).plan.is_none());
+
+        let mut events = back(true);
+        events.extend([turn(&[]), listed(1, 2, None)]);
+        let plan = snapshot_after(&[M1], events).plan.unwrap();
+        assert!(plan.messages.is_empty(), "a turn of the agent's own");
     }
 
     #[test]
