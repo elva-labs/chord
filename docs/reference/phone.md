@@ -118,13 +118,12 @@ closed. An interrupted launch without a marker repeats the wipe.
 
 When a phone follows an account, local account data includes device identity,
 tokens and encrypted copies of synced records. Records are opened in memory.
-Drafts, untaken words and read conversation text are sealed in app-private
-storage excluded from backup. An independent random key lives in the
-phone's keychain. Conversation history uses a separate envelope
-bound to the account and purpose, under the same key as outgoing words.
-Images are never saved there. The app deletes that key before clearing
-saved words and history when it leaves the account, is removed, or the
-phone has no screen lock.
+Drafts and untaken messages, including their attachments, are sealed in
+app-private storage excluded from backup. Read conversations and cached
+pictures have separate envelopes. Each envelope is bound to the account
+and its purpose. All three use the same independent random key in the
+phone's keychain. The app deletes that key before clearing the files on
+sign-out, device removal or removal of the screen lock.
 
 The account service handles device registration, public keys, tokens and
 connection information. Synced record contents are end-to-end encrypted;
@@ -451,13 +450,50 @@ save, while sending remains available. Unreadable files are renamed beside
 the current file, with at most one set-aside copy. A second unreadable
 file replaces the previous set-aside copy so saving can continue.
 
-The saved envelope contains session destinations, draft text, untaken
-message text, ids, delivery state and receipt evidence. Conversation
-history, images and request answers are excluded, including secret answers.
-A draft or message that had images keeps its words and asks for its images
-to be attached again after reopening. Such messages are not sent
-automatically. Continuous typing is saved at least every three seconds.
-An unreadable saved copy stays untouched while the app remains usable.
+The saved envelope contains session destinations, draft and message
+text, attachments, ids, delivery state and receipt evidence. Answers to
+requests, including secret answers, stay in memory. Continuous typing is
+saved at least every three seconds. Attachment changes trigger a save
+immediately. All drafts and waiting messages share
+a limit of 12 images and 8 MiB of base64 data. A pick over either limit
+leaves earlier attachments in place and names the image that did not fit.
+
+Taking a message back moves its images to the draft. Removing an image
+or confirmation that the agent took the message releases the outgoing
+copy. A session absent for five seconds from its connected computer's
+list loses its outgoing images. Its words stay available and messages
+that lost images cannot go automatically. Time offline does not count.
+
+## Images in earlier messages
+
+Messages sent from a phone or a computer use the same harness records.
+Claude Code keeps base64 image blocks and Codex keeps image data URLs.
+An ACP agent can replay inline images with the user's words. Antigravity's
+text record has no image data. A file path or a web address in a message
+does not supply a picture. History keeps images up to 4 MiB of base64
+data each. The computer makes thumbnails for PNG, JPEG, GIF and WebP
+images up to 24 megapixels and 16,384 pixels on either side.
+
+The phone reserves space from the dimensions in the history. An image
+that comes into view asks for a JPEG thumbnail up to 320 pixels on its
+long side. Tap to open the full image, pinch to zoom, and drag to pan.
+Back or the close button returns to the thread. A missing image says
+so in its place. An interrupted read retries while the picture is in view.
+
+The computer supplies a picture id derived from the message reference
+and image contents. A request carries that id, a session token, the
+choice of thumbnail or full image, and an offset. The computer looks up
+the session among the conversations it holds and finds the image in
+that conversation's history. A continuation belongs to the same connection
+and session. The phone asks for one part at a time, each at most 32 KiB
+of base64 data. Conversation events and replies go ahead of queued image
+parts. A computer without picture ids uses the whole-image read. An older
+phone can still use the message reference.
+
+The phone caches up to 32 thumbnails and full images together, within
+6 MiB before sealing. A cache hit works offline. Other images wait for
+the computer to return. [Privacy](#privacy) describes how the app protects
+and clears these copies.
 
 ## Composer controls
 
@@ -477,14 +513,8 @@ or continue without it. The same warning appears one second after a return
 without a result or cancellation. A photo that arrives before the writer
 chooses either option attaches and clears the warning. A draft saved while
 the picker is open or an image is loading records that it needs an image.
-After a restart the composer offers the same choice.
-
-Sent images are read from the computer's transcript when needed again.
-They are not kept on the phone between app starts. While the computer is
-away, an image that has not been loaded explains this; it loads when the
-computer returns. Interrupted reads retry while the conversation is open. An image no longer
-held by the transcript says so and is not retried.
-
+After a restart the composer offers the same choice for the interrupted
+pick. Images that finished loading stay attached.
 
 Permission modes use the harness's names and descriptions. Changing one asks
 for confirmation on the phone. A reading-only hold stays on when the

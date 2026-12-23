@@ -16,7 +16,11 @@ follow the children, or use search to find one directly. The
 explains attention requests, filters and nested folds.
 
 A conversation opens on its last turns and reads earlier messages as you
-scroll up. The phone keeps previously read text sealed and available offline.
+scroll up. The phone keeps read text and recently viewed pictures sealed
+and available offline. Tap a thumbnail to open an image and pinch to zoom.
+Drafts and waiting messages keep their attachments across restarts.
+The [image reference](reference/phone.md#images-in-earlier-messages)
+covers availability and storage limits.
 The list and conversation stay quiet through short interruptions. The
 [connection reference](reference/phone.md#connection-recovery) describes
 the 12 seconds allowed for reconnection. The [conversation reference](reference/phone.md#catching-up-an-open-conversation)

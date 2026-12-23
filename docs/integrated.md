@@ -2203,7 +2203,9 @@ that answers nothing in time make the read fail, with why in a few plain
 words, and the window says the earlier messages could not be read, and
 why. Reading needs no login.
 
-The window asks for a history with its images apart. Each image then comes
+The [phone](reference/phone.md#images-in-earlier-messages) reads thumbnails
+and full images in parts. The desktop window asks for a history with its
+images apart. Each image then comes
 with its media type and a reference in place of its data: the message it
 went with and its place among that message's images. A Claude Code
 transcript leaves each image's data out as it is read, so a history holds
