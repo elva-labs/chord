@@ -7,7 +7,8 @@
 //! [`Letters`] verified. The API holds no word of a message in clear, and
 //! nothing here puts one in an error.
 
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -21,10 +22,11 @@ use crate::account_crypto::wire::{
     MessagesState, RefusalReason, RefuseMessage, TakeBackMessage, MESSAGE_CONTENT_VERSION,
 };
 use crate::account_crypto::{self as crypto};
+use crate::account_keys::held_removals::{self, Reader};
 use crate::account_phone::keys;
 use crate::account_signin::Client;
 use crate::account_store::Account;
-use crate::relay_client::{host_removals_path, load_removals, removals_path, Peers};
+use crate::relay_client::Peers;
 
 /// What the account says of its mailbox. A service without one and a state
 /// this Chord does not know are off.
@@ -141,7 +143,8 @@ pub struct Letters {
     account: Account,
     api: Api,
     device: Id,
-    client: Client,
+    folder: PathBuf,
+    peers: OnceLock<Option<Peers>>,
 }
 
 impl Letters {
@@ -155,7 +158,8 @@ impl Letters {
             // The caller tries again by itself, so nothing waits on a pause.
             api: api.asking_once(),
             device,
-            client: client.clone(),
+            folder: client.store().folder().to_path_buf(),
+            peers: OnceLock::new(),
         })
     }
 
@@ -172,21 +176,20 @@ impl Letters {
     }
 
     /// Reads all that waits, a page at a time, and hands `take` what each
-    /// holds that a phone of the account wrote. The rest is given to no one.
+    /// holds that a phone of the account wrote. The rest is given to no one,
+    /// and nothing is while the server withholds a removal.
     pub fn read(&self, mut take: impl FnMut(Mail)) -> Result<(), Error> {
         let mut after = None;
-        let mut peers = None;
         loop {
             let page = self.api.messages(after.as_ref())?;
-            if !page.messages.is_empty() && peers.is_none() {
-                peers = Some(self.peers()?);
-            }
-            for message in page.messages {
-                if let Some(mail) = peers
-                    .as_ref()
-                    .and_then(|peers| self.verified(peers, message))
-                {
-                    take(mail);
+            if !page.messages.is_empty() {
+                let Some(peers) = self.peers()? else {
+                    return Ok(());
+                };
+                for message in page.messages {
+                    if let Some(mail) = self.verified(peers, message) {
+                        take(mail);
+                    }
                 }
             }
             let Some(next) = page.next else {
@@ -199,28 +202,44 @@ impl Letters {
         }
     }
 
-    /// The devices whose messages are read: as those that may open this
-    /// computer, less what any removal kept here names.
-    fn peers(&self) -> Result<Peers, Error> {
-        let devices = self.api.devices()?;
-        let folder = self.client.store().folder();
-        let account = self.account.id();
-        let mut removed: Vec<Id> = self.account.removed().iter().copied().collect();
-        let mut log = Default::default();
-        for path in [removals_path(folder), host_removals_path(folder)] {
-            if let Some(kept) = load_removals(&path, account) {
-                removed.extend(
-                    devices
-                        .devices
-                        .iter()
-                        .map(|device| device.id)
-                        .filter(|device| kept.log.removes(device)),
-                );
-                log = kept.log;
-            }
+    /// Whether messages of the phone `from` are taken now. One the account
+    /// no longer lists, or a removal names, has none taken.
+    pub fn allows(&self, from: &Id) -> Result<bool, Error> {
+        let peers = self.peers()?;
+        Ok(peers.is_some_and(|peers| peers.allowed(from).is_ok()))
+    }
+
+    /// The devices whose messages are read: those that may open this
+    /// computer. `None` while the server withholds a removal, since any
+    /// phone may be the one removed.
+    fn peers(&self) -> Result<Option<&Peers>, Error> {
+        if let Some(peers) = self.peers.get() {
+            return Ok(peers.as_ref());
         }
+        let devices = self.api.devices()?;
         let trusted = self.account.trusted().ok_or(Error::NotSignedIn)?;
-        Ok(Peers::new(account, &trusted.aspk, &devices, log, removed))
+        let reader = Reader {
+            account: *self.account.id(),
+            device: self.device,
+            aspk: trusted.aspk.clone(),
+            removed_here: self.account.removed().iter().copied().collect(),
+            own: self
+                .account
+                .signed_removals()
+                .taken(&self.device)
+                .cloned(),
+        };
+        let log = held_removals::read(&self.api, &self.folder, &reader, &devices)?;
+        let peers = log.map(|log| {
+            Peers::new(
+                &reader.account,
+                &reader.aspk,
+                &devices,
+                log,
+                reader.removed_here,
+            )
+        });
+        Ok(self.peers.get_or_init(|| peers).as_ref())
     }
 
     fn verified(&self, peers: &Peers, message: Message) -> Option<Mail> {
@@ -297,10 +316,6 @@ impl Letters {
         Ok(self.api.refuse_message(id, &refuse)?.state)
     }
 }
-
-/// Told that something may wait in the account for this device: it has just
-/// connected to the relay, or the API said so.
-pub type Hint = Arc<dyn Fn() + Send + Sync>;
 
 #[cfg(test)]
 #[path = "account_mail/tests.rs"]

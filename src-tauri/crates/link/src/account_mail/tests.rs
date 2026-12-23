@@ -227,3 +227,40 @@ fn what_is_kept_on_the_phone_reads_back_as_the_same_bytes() {
     assert!(!kept.contains("private"));
     assert_eq!(serde_json::from_str::<Ready>(&kept).unwrap(), ready);
 }
+
+#[test]
+fn no_message_is_taken_while_a_removal_is_withheld() {
+    use crate::account_crypto::removals::RemovalLog;
+    use crate::account_crypto::wire::RemovalHead;
+    use crate::relay_client::{host_removals_path, save_removals, KeptRemovals};
+
+    let bench = bench();
+    let ready = write(&bench, 20, "words", None);
+    phone(&bench).deposit_message(&ready.deposit).unwrap();
+    let record = bench.desk.world.record();
+    let keep = |wanted| {
+        let kept = KeptRemovals {
+            log: RemovalLog::default(),
+            device: id(2),
+            aspks: vec![record.trusted().unwrap().aspk.clone()],
+            wanted,
+        };
+        let folder = bench.desk.world.client.store().folder().to_path_buf();
+        save_removals(&host_removals_path(&folder), record.id(), &kept).unwrap();
+    };
+    let allowed = || {
+        let letters = Letters::open(&bench.desk.world.client).unwrap();
+        letters.allows(&bench.device).unwrap()
+    };
+    // The phone said it holds a removal the account's log does not give.
+    let head = RemovalHead {
+        seq: 1,
+        hash: [7; 32].into(),
+    };
+    keep([(bench.device, head)].into());
+    assert!(read(&bench).is_empty());
+    assert!(!allowed());
+    keep(Default::default());
+    assert_eq!(texts(&read(&bench)), ["words"]);
+    assert!(allowed());
+}
