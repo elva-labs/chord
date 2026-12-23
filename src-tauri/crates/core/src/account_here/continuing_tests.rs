@@ -3046,10 +3046,7 @@ fn a_file_that_stays_behind_is_asked_about_before_the_session_moves() {
         matches!(&lines[0].check, Check::LeftOut { files, .. } if files[0].path == "tides.sqlite"),
         "{lines:?}"
     );
-    assert!(matches!(
-        two.take_here(None),
-        ContinueOutcome::Continued(_)
-    ));
+    assert!(matches!(two.take_here(None), ContinueOutcome::Continued(_)));
 }
 
 #[test]
