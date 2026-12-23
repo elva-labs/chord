@@ -222,11 +222,48 @@ struct Up {
     check_due: Option<Check>,
     /// Start of a large client batch awaiting its broker subscription reply.
     upload: Option<Instant>,
+    upload_bytes: usize,
+    upload_flushed: Option<Instant>,
     upload_stalled: bool,
     /// Only one automatic takeover until the broker confirms progress.
     upload_retried: bool,
     token: String,
     config: RelayConfig,
+}
+
+impl Up {
+    fn upload_progress(&self) -> Option<Instant> {
+        self.upload.map(|at| {
+            self.upload_flushed
+                .unwrap_or_else(|| at.max(self.connection.last_write()))
+        })
+    }
+
+    // A socket can buffer a whole publish at once. Once the check has
+    // also left the writer, allow time for those bytes on a 10 KiB/s link.
+    fn retry_after(&self) -> Duration {
+        if self.upload_flushed.is_some() {
+            UPLOAD_RETRY.max(
+                Duration::from_secs_f64(self.upload_bytes as f64 / 10_240.0)
+                    + Duration::from_secs(1),
+            )
+        } else {
+            UPLOAD_RETRY
+        }
+    }
+
+    fn check_deadline(&self) -> Option<Instant> {
+        let check = self.check_due?;
+        if !check.issued {
+            // Foreground checks queue behind data on the same socket.
+            return Some(
+                check
+                    .hard
+                    .max(self.connection.last_write() + CONNECT_TIMEOUT),
+            );
+        }
+        Some(check.deadline(self.connection.last_read()))
+    }
 }
 
 /// A stalled upload gets one fresh transport even when the network
@@ -556,6 +593,8 @@ impl<H: Hosts> Running<H> {
             renewal_failed: false,
             check_due: None,
             upload: None,
+            upload_bytes: 0,
+            upload_flushed: None,
             upload_stalled: false,
             upload_retried: false,
             token: token.access.to_string(),
@@ -608,7 +647,10 @@ impl<H: Hosts> Running<H> {
                 Ok(Event::Heard(seq, heard)) => match heard {
                     Got::CheckSent => {
                         if let Some(up) = self.up.as_mut().filter(|up| up.seq == seq) {
-                            if let Some(check) = up.check_due.as_mut().filter(|check| check.issued)
+                            if up.upload.is_some() {
+                                up.upload_flushed = Some(now);
+                            } else if let Some(check) =
+                                up.check_due.as_mut().filter(|check| check.issued)
                             {
                                 self.journal.record(Recorded::CheckSent);
                                 check.sent = Some(now);
@@ -726,10 +768,9 @@ impl<H: Hosts> Running<H> {
                 Ok(Event::Gone(session)) => self.end(session, End::Close(CloseReason::Done), ""),
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     if self.up.as_ref().is_some_and(|up| {
-                        up.upload.is_some_and(|at| now >= at + CONNECT_TIMEOUT)
-                            || up.check_due.is_some_and(|check| {
-                                now >= check.deadline(up.connection.last_read())
-                            })
+                        up.upload_progress()
+                            .is_some_and(|at| now >= at + CONNECT_TIMEOUT)
+                            || up.check_deadline().is_some_and(|due| now >= due)
                     }) {
                         self.up = None;
                         self.replaced.clear();
@@ -738,14 +779,19 @@ impl<H: Hosts> Running<H> {
                     }
                     if let Some(up) = self.up.as_mut() {
                         if !up.upload_stalled
-                            && up.upload.is_some_and(|at| now >= at + RESEND_WINDOW)
+                            && up
+                                .upload_progress()
+                                .is_some_and(|at| now >= at + RESEND_WINDOW)
                         {
                             up.upload_stalled = true;
                             self.journal.record(Recorded::UploadStalled);
                         }
                     }
                     if self.up.as_ref().is_some_and(|up| {
-                        !up.upload_retried && up.upload.is_some_and(|at| now >= at + UPLOAD_RETRY)
+                        !up.upload_retried
+                            && up
+                                .upload_progress()
+                                .is_some_and(|at| now >= at + up.retry_after())
                     }) {
                         self.renew(false);
                     } else if self.up.as_ref().is_some_and(|up| now >= up.renew_at) {
@@ -786,19 +832,19 @@ impl<H: Hosts> Running<H> {
             };
         if let Some(up) = &self.up {
             deadline = deadline.min(up.renew_at);
-            if let Some(at) = up.upload {
+            if let Some(at) = up.upload_progress() {
                 deadline = deadline.min(
                     at + if !up.upload_stalled {
                         RESEND_WINDOW
                     } else if !up.upload_retried {
-                        UPLOAD_RETRY
+                        up.retry_after()
                     } else {
                         CONNECT_TIMEOUT
                     },
                 );
             }
-            if let Some(due) = up.check_due {
-                deadline = deadline.min(due.deadline(up.connection.last_read()));
+            if let Some(due) = up.check_deadline() {
+                deadline = deadline.min(due);
             }
         }
         if let Some(due) = self.discovery.as_ref().and_then(Discovery::deadline) {
@@ -1434,6 +1480,9 @@ impl<H: Hosts> Running<H> {
                     uploaded += frame.len();
                     self.sent.submitted(now, to, &frame);
                     let _ = self.publish(now, Some(to), frame);
+                    if uploaded >= 64 * 1024 {
+                        break;
+                    }
                 }
                 Some(Side::Host) => {
                     let (to, frame) = self.host.take_waiting(now).expect("one waits");
@@ -1448,12 +1497,15 @@ impl<H: Hosts> Running<H> {
         if uploaded >= 64 * 1024 {
             if let Some(up) = self.up.as_mut() {
                 up.upload = Some(now);
+                up.upload_bytes = uploaded;
+                up.upload_flushed = None;
                 up.upload_stalled = false;
                 up.connection.check();
             }
         } else if self.outbox.is_empty() && self.host.waiting().is_none() {
             if let Some(up) = self.up.as_mut() {
                 if let Some(check) = up.check_due.as_mut().filter(|check| !check.issued) {
+                    check.hard = check.hard.max(up.connection.last_write() + CONNECT_TIMEOUT);
                     check.issued = true;
                     up.connection.check();
                 }

@@ -191,9 +191,10 @@ for a ping reply queued behind those events before using any run. Without
 a complete list or when replay is unavailable, the phone requests the
 [fields for the list](../remote.md#the-sessions-a-machine-holds).
 
-A foreground check waits at most 30 seconds altogether, including a queued
-upload. After the broker check is sent, only socket reads extend its three-second
-response window. The broker's reply starts ten-second peer probes. Any
+A foreground check has a 30-second limit. Each socket write while a
+publish is pending restarts that limit until the check is issued. After
+the check is sent, only socket reads extend its three-second response
+window, within the remaining limit. The broker's reply starts ten-second peer probes. Any
 valid session frame or verified presence from a peer counts as life.
 A peer on a new connection still has to demonstrate possession of its
 retained sessions.
@@ -206,11 +207,11 @@ underlying moves, so socket failure and foreground checks remain necessary.
 | Loss or lifecycle event | Detection limit | Visible result |
 | --- | --- | --- |
 | Idle broker stops replying | Normally the next 60-second ping and following 60-second response window; blocked TCP writes can take longer | Reconnect begins and retains rows during grace. |
-| Foreground broker check | 3 seconds after check, extended by reads; 30 seconds overall | Retry retains the rows and their colours. |
+| Foreground broker check | 3 seconds after check, extended by reads within the 30-second limit above | Retry retains the rows and their colours. |
 | Silent peer after a broker reply | 10 seconds after its probe leaves the outbox | The phone retries and keeps the conversation and draft open. |
 | Interrupted relay or computer connection | 12 seconds from the first interrupted list | The list and conversation report continuing trouble. |
 | Discovery after broker return | 31 seconds | An unheard computer shows as offline. |
-| Missing frame exposed by a later frame | 2 seconds | An unrepaired gap ends the session and starts a retry. |
+| Missing frame exposed by a later frame | 2 seconds without in-order progress, 4 seconds per held frame | An unrepaired gap ends the session and starts a retry. |
 | Background | 3 minutes | Connections close; returning retains rows and reconnects immediately. |
 | Explicit removal, refusal, sleep or incompatible version | Immediate | Machine state changes immediately. |
 
@@ -259,8 +260,8 @@ ran out of time or space for out-of-order frames. A `session-ended peer-gap`
 means the other end reported a gap. Either can happen when a frame is
 delayed. Neither establishes where a frame went missing.
 
-The client records `upload-stalled` after three seconds waiting for the
-broker during a large upload and `upload-replay` when a new connection
+The client records `upload-stalled` after three seconds without
+upload progress and `upload-replay` when a new connection
 takes over with a batch still waiting.
 
 On the phone, `follow-open`, `follow-hello`, `follow-list`

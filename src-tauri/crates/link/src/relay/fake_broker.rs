@@ -139,6 +139,7 @@ struct State {
     /// The client ids whose next connection to take one over is subscribed
     /// only this long after it asks.
     late: HashMap<String, Duration>,
+    rate: HashMap<String, u32>,
     paused: HashMap<String, (mpsc::Receiver<()>, mpsc::Sender<()>)>,
 }
 
@@ -192,6 +193,15 @@ impl Broker {
             .entry(device.to_string())
             .or_default()
             .clone()
+    }
+
+    /// Pace socket reads, including partial MQTT packets.
+    pub fn upload_rate(&self, device: Id, bytes_per_second: u32) {
+        self.state
+            .lock()
+            .unwrap()
+            .rate
+            .insert(device.to_string(), bytes_per_second);
     }
 
     /// Stops reading this device's socket until the guard is
@@ -496,10 +506,21 @@ fn serve(
             let _ = wait.recv_timeout(Duration::from_secs(300));
             link.receive_buffer(256 * 1024);
         }
+        let before = buffer.len();
         let Ok(got) = link.read_into(&mut buffer) else {
             break;
         };
 
+        if got {
+            let rate = me
+                .as_ref()
+                .and_then(|(device, _)| state.lock().unwrap().rate.get(device).copied());
+            if let Some(rate) = rate {
+                thread::sleep(Duration::from_secs_f64(
+                    (buffer.len() - before) as f64 / f64::from(rate),
+                ));
+            }
+        }
         while let (true, Ok(packet)) = (got, Packet::read(&mut buffer, None)) {
             match packet {
                 Packet::Connect(connect, will, auth) => {

@@ -1820,6 +1820,53 @@ mod through_the_broker {
     }
 
     #[test]
+    fn slow_upload_progress_keeps_the_session_and_a_queued_foreground_check_alive() {
+        slow_upload(450_000, 12_000);
+    }
+
+    #[test]
+    fn a_buffered_image_on_a_mobile_uplink_does_not_restart() {
+        slow_upload(900_000, 50_000);
+    }
+
+    fn slow_upload(size: usize, rate: u32) {
+        use base64::Engine;
+        let world = desktops();
+        world.host();
+        let (connection, _events) = world.open();
+        let image = base64::engine::general_purpose::STANDARD.encode(incompressible(size, 42));
+        let before = world.opening.published().len();
+        world._broker.upload_rate(world.there.id, rate);
+        let start = Instant::now();
+        let sending = std::thread::spawn({
+            let connection = Arc::clone(&connection);
+            move || connection.call_within("ping", json!({"image":image}), PATIENCE * 4)
+        });
+        until("first upload frame", || {
+            world.opening.published()[before..]
+                .iter()
+                .any(|(_, n)| *n >= 64 * 1024)
+        });
+        world.opening.check();
+        let reply = sending.join().unwrap();
+        eprintln!(
+            "upload of {size} at {rate} bytes/s took {:?}",
+            start.elapsed()
+        );
+        let log = world._scratch.path().join("there/remote/relay-events.log");
+        assert!(
+            reply.is_ok(),
+            "{reply:?} {:?}",
+            std::fs::read_to_string(&log)
+        );
+        connection
+            .call_within("ping", Value::Null, PATIENCE)
+            .unwrap();
+        let journal = std::fs::read_to_string(log).unwrap();
+        assert!(!journal.contains("upload-replay"), "{journal}");
+    }
+
+    #[test]
     fn phone_screenshots_recover_without_a_network_change_notice() {
         send_screenshots(Uplink::Silent);
     }

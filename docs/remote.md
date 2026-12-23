@@ -772,18 +772,21 @@ before the middle. This covers short subscription gaps before the
 receiver times out and keeps each part in order. The receiver delivers
 each frame once in counter order.
 
-For a client upload of at least 64 KiB in one batch, the client checks
-the broker after the batch leaves the socket writer. It subscribes again
+The client ends an upload batch as soon as its frames total at least
+64 KiB. It checks the broker once the batch leaves the socket writer. It subscribes again
 to its own topic and waits for the broker's reply before draining more of
 the queue. This confirms progress on that connection. Only the receiving
 device can confirm delivery of the frames. The batch stays available for
 replay during this wait and for three seconds after the reply. Its bytes
 and publishes count against the next second's pace from the reply.
 
-After six seconds without that reply, the client tries a fresh connection
-once, even on a network that still looks connected. A takeover replays the
-unconfirmed batch ahead of later traffic. Another automatic attempt needs
-a broker reply first. A check that waits 30 seconds ends the connection.
+After six seconds without progress writing the upload, the client tries
+a fresh connection once. When the check has also left the writer, the
+socket can still have the whole batch buffered. The client then allows
+at least the time to send the batch at 10 KiB/s plus one second for the
+reply. A takeover replays the unconfirmed batch ahead of later traffic.
+Another automatic attempt needs a broker reply first. Thirty seconds
+without upload progress ends the connection.
 
 A daemon its service stops or restarts, or that is stopped with Ctrl+C,
 closes its sessions over the relay first, saying it is quitting, so each
