@@ -12,7 +12,7 @@ import type {
   TakenIn,
 } from "$lib/core";
 import { chordAccount } from "$lib/chordAccount.svelte";
-import { answerMove, cancelMove, continuing, moveHere, moveNow, onItsWay, onResumeRun, resetContinuing } from "$lib/continuing.svelte";
+import { answerMove, cancelMove, continuing, moveHere, moveNow, onItsWay, onResumeRun, refreshArrived, resetContinuing, stayHere } from "$lib/continuing.svelte";
 import { closeElsewhere, isHosted, projectShowing, rowParts } from "$lib/elsewhere.svelte";
 import { harnesses } from "$lib/harness.svelte";
 import { relay } from "$lib/relay.svelte";
@@ -63,6 +63,8 @@ const arrival = (): TakenIn => {
   const moved = kept && { token, checkout: "/u/jo/chord", worktree: false, branch: "berths", kept: null, returning: false, ...kept };
   return { state: "arrival", moved: moved as MovedHere | null };
 };
+/** What this machine lists as moved here. */
+let listed: MovedHere[] = [];
 
 const calls = () => fake.sessionTakeIn.mock.calls.map(([, request]) => request);
 const claimed = () => calls().filter((request) => request.claim !== undefined && !request.arrival);
@@ -91,9 +93,10 @@ const fake = {
     chordAccount.overview.movedAway = [];
     return { outcome: "back", machine: null, left: null, conversation: false, files: false };
   }),
+  accountStayHere: async () => {},
   accountContinueChecks: async () => ({ ...checks(), project: PROJECT }),
   onAccountContinueProgress: async () => () => {},
-  accountMovedHere: async () => [],
+  accountMovedHere: async () => listed,
   accountContinue: async () => ({
     outcome: "continued", token, harness: "claude-code", harnessAccount: null, placed: { conversation: {}, session: "new", receipt: {} },
     folder: PROJECT, project: PROJECT, checkout: PROJECT, worktree: false, branch: null, head: null, kept: null, machineId: "m2",
@@ -118,6 +121,7 @@ beforeEach(() => {
   where = ["moved"];
   holds = [];
   kept = { undo: true };
+  listed = [];
   localStorage.clear();
   resetContinuing();
   resetSending();
@@ -433,6 +437,47 @@ describe("a session that went", () => {
     await settled();
     expect(move()).toMatchObject({ phase: "moving", reason: "offline" });
     fake.sessionMoveBack.mockReset();
+  });
+
+  describe("and is sent back here", () => {
+    const back = async (claim: string, at = T0 + 1000, undo = true) => {
+      chordAccount.overview.movedAway = [];
+      const { outcome: _, ...continued } = await fake.accountContinue();
+      const placed = { ...continued, placed: { ...continued.placed, session: "conv" }, folder: "/wt", worktree: true, transfer: { id: claim, queue: [] } };
+      listed = [{ token, at, undo, returning: false, machineId: "m2", machine: "Juniper", checkout: "/wt", worktree: true, branch: null, kept: null, title: null, continued: placed } as unknown as MovedHere];
+      await refreshArrived(true);
+      await vi.advanceTimersByTimeAsync(0);
+    };
+
+    it("starts where its work was placed, in place of the row it kept", async () => {
+      row.status = "exited";
+      continuing.moves[token] = { phase: "failed", text: "", tip: null, again: false };
+      await back("c1");
+      expect(sessions.all.map((one) => [one.startIn, one.token])).toEqual([["/wt", token]]);
+      expect(move()).toBeUndefined();
+      // Once for each claim, also after a reload and once the user closed it.
+      const { key } = sessions.all[0];
+      await back("c1");
+      expect(sessions.all.map((one) => one.key)).toEqual([key]);
+      close(key);
+      const stored = localStorage.getItem("chord.arrivals");
+      resetContinuing();
+      expect(stored).toContain("c1");
+      await back("c1");
+      expect(sessions.all).toEqual([]);
+    });
+
+    it("comes in again under each new claim, also after it went on here", async () => {
+      await back("c1");
+      stayHere(token);
+      await back("c1");
+      expect(continuing.arrived[token].undo).toBe(false);
+      const { key } = sessions.all[0];
+      await back("c2", T0 + 2000);
+      expect(sessions.all).toHaveLength(1);
+      expect(sessions.all[0].key).not.toBe(key);
+      expect(continuing.arrived[token].undo).toBe(true);
+    });
   });
 
   it("is not undone once it went on there, nor by an earlier move's Undo", async () => {

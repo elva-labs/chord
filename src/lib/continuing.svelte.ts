@@ -402,6 +402,7 @@ function settle(
 function resume(project: string, title: string | null, continued: Continued): Session {
   const { token } = continued;
   stayed.delete(token);
+  keepTaken(token, claimOf(continued));
   const shown = onScreen(token);
   const front = sessions.active;
   // The row it had here, as one that went on on another machine and comes
@@ -456,9 +457,41 @@ function resume(project: string, title: string | null, continued: Continued): Se
   return session;
 }
 
-/** The sessions that went on here in this window since they moved: they
-    are not offered to go back, whatever a listing read before says. */
-const stayed = new Set<string>();
+/** The sessions that went on here in this window since they moved, with
+    the claim they had moved under: that move is not offered to be undone,
+    whatever a listing read before says. */
+const stayed = new Map<string, string | null>();
+
+/** The claim a session moved here under; null where its machine offered it
+    under none. */
+const claimOf = (continued: Continued) => continued.transfer?.id ?? null;
+
+const TAKEN = "chord.arrivals";
+
+/** How many sessions the arrivals are remembered of, the latest first. */
+const TAKEN_KEPT = 200;
+
+/** The claim each session last got its row here for, by token, kept across
+    reloads: an arrival gives a session its row once. */
+function readTaken(): Record<string, string> {
+  try {
+    const read: unknown = JSON.parse(localStorage.getItem(TAKEN) ?? "{}");
+    return read !== null && typeof read === "object" ? (read as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+let taken = readTaken();
+
+function keepTaken(token: string, claim: string | null) {
+  const { [token]: _, ...others } = taken;
+  taken = Object.fromEntries([...(claim === null ? [] : [[token, claim]]), ...Object.entries(others)].slice(0, TAKEN_KEPT));
+  try {
+    localStorage.setItem(TAKEN, JSON.stringify(taken));
+  } catch {
+    // Known while the window lasts.
+  }
+}
 
 /** The number of the latest listing of the sessions that moved here; a
     move back makes it newer, so a listing read before it does not count. */
@@ -480,7 +513,7 @@ export async function refreshArrived(rowsBack = false): Promise<void> {
   for (const [token, one] of Object.entries(continuing.arrived)) if (!can.has(token)) one.undo = false;
   for (const one of list) {
     const { token, at, checkout, worktree, branch, kept, returning, undo } = one;
-    if (stayed.has(token) && !returning) continue;
+    if (stayed.get(token) === claimOf(one.continued) && !returning) continue;
     const queued = !undo && !returning;
     continuing.arrived[token] = { machine: nameOf(one.machine), at, checkout, worktree, branch, kept, queued, undo };
     if (returning && !moving(token)) {
@@ -496,26 +529,32 @@ export const rowHere = (token: string) =>
   sessions.all.find((one) => one.token === token && hostOf(one.project) === null);
 
 /** Opens a row for a session that moved here while no window heard it, as
-    one reloaded meanwhile. One the user closed since has its conversation
-    kept under its token, and stays closed. */
+    one reloaded meanwhile or one another machine sent. The row it kept here
+    from before it went gives its place. An arrival that had its row is
+    known by its claim, so one the user closed since stays closed; one with
+    no claim is known by its conversation, kept under its token. */
 async function openArrived({ token, title, continued }: MovedHere): Promise<void> {
-  const wanted = () =>
-    rowHere(token) === undefined &&
-    sessions.tokens[continued.placed.session]?.token !== token &&
-    continuing.moves[token] === undefined &&
-    !stayed.has(token) &&
-    continuing.arrived[token] !== undefined;
+  const claim = claimOf(continued);
+  const fresh = () =>
+    claim === null
+      ? rowHere(token) === undefined && sessions.tokens[continued.placed.session]?.token !== token && !stayed.has(token)
+      : taken[token] !== claim;
+  const wanted = () => fresh() && !moving(token) && continuing.arrived[token] !== undefined;
   if (!wanted()) return;
   const open = workspace.open.find((one) => samePath(one.path, continued.project))?.path;
   const project = open ?? (await openProject(continued.project, "background"));
-  if (project !== null && wanted()) resume(project, title, continued);
+  if (project === null || !wanted()) return;
+  // What an earlier move of it said is over.
+  delete continuing.moves[token];
+  resume(project, title, continued);
 }
 
 /** The session `token` goes on here: its first message was sent, so it is
     no longer offered to go back. */
 export function stayHere(token: string) {
-  if (stayed.has(token)) return;
-  stayed.add(token);
+  const claim = taken[token] ?? null;
+  if (stayed.get(token) === claim) return;
+  stayed.set(token, claim);
   // The core sees the message too, so one sent before the sessions that
   // moved here were read ends the way back as well.
   const one = continuing.arrived[token];
@@ -780,6 +819,7 @@ export function resetContinuing() {
   answers.clear();
   invoked.clear();
   stayed.clear();
+  taken = readTaken();
   continuing.moves = {};
   continuing.to = {};
   continuing.arrived = {};
