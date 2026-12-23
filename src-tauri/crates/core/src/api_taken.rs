@@ -69,7 +69,10 @@ impl Core {
         let run = self.run(id).ok();
         // A run that had it takes no message under that id again.
         let again = written.is_none() && !crate::integrated::given(&self.integrated, id, message);
-        let written = written.filter(|_| sender.is_none());
+        // A phone's clock may be ahead of this machine's.
+        let written = written
+            .filter(|_| sender.is_none())
+            .map(|at| at.min(crate::integrated::now_millis()));
         let incoming = Incoming {
             message,
             session: &session,
@@ -214,7 +217,17 @@ impl Core {
             self.send_taken(id, &row.message, body, None, row.written)
         });
         if let Err(error) = sent {
-            if !crate::integrated::given(&self.integrated, id, &row.message) {
+            if crate::integrated::given(&self.integrated, id, &row.message) {
+                return;
+            }
+            let run_goes = !self.integrated.running(id) || error == crate::integrated::GOING_BACK;
+            if run_goes {
+                // The words went nowhere, so the next run is handed them.
+                if let Err(error) = taken.unhand(&row.message) {
+                    eprintln!("chord: {error}");
+                }
+                taken.leave(&row.message);
+            } else {
                 taken.settle(&row.message, State::Refused);
                 self.tell_left(id, row, &error);
             }

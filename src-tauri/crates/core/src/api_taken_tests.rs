@@ -738,6 +738,26 @@ fn a_held_message_the_history_has_is_not_handed_over() {
 }
 
 #[test]
+fn a_run_that_ends_during_the_handover_leaves_the_message_for_the_next() {
+    let place = Place::new("taken-run-ends");
+    place.history(&[]);
+    let core = place.core();
+    let ended = start(&core);
+    stop(&core, &ended);
+    drop(core);
+    ended_at(&place, Point::AfterHeld, Some(now()));
+    let core = place.core();
+    let row = taken(&core).row(M1).unwrap().unwrap();
+    core.hand_over(taken(&core), &ended, &row);
+    let row = taken(&core).row(M1).unwrap().unwrap();
+    assert_eq!(row.state, State::Held);
+    assert!(row.body.is_some());
+    let id = start(&core);
+    assert_eq!(place.given(1).len(), 1);
+    stop(&core, &id);
+}
+
+#[test]
 fn a_held_message_without_its_words_is_left_to_the_phone() {
     let place = Place::new("taken-wordless");
     place.history(&[]);
@@ -793,4 +813,15 @@ fn a_message_is_looked_for_in_the_conversation_the_session_went_on_in_too() {
     assert_eq!(after(&unreadable), (0, Some(State::Unknown)));
     let lacks = |file: PathBuf| std::fs::write(file, "[]").unwrap();
     assert_eq!(after(&lacks), (1, Some(State::Given)));
+}
+
+#[test]
+fn a_written_time_ahead_of_this_machine_s_clock_is_now() {
+    let place = Place::new("taken-ahead");
+    let core = place.core();
+    let id = start(&core);
+    sends(&core, &id, M1, Some(now() + 60 * MINUTE)).unwrap();
+    let written = taken(&core).row(M1).unwrap().unwrap().written.unwrap();
+    assert!(written <= now());
+    stop(&core, &id);
 }
