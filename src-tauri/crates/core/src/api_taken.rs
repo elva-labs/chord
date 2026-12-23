@@ -14,6 +14,21 @@ const ALREADY: &str = "that message was sent already";
 
 const LET_GO: &str = "the session let go of that message before the agent took it";
 
+/// Where a session's harness keeps its histories.
+struct Place {
+    agent: String,
+    project: PathBuf,
+    cwd: Option<PathBuf>,
+    config_dir: Option<String>,
+}
+
+fn holds(history: &crate::integrated::History, message: &str) -> bool {
+    history
+        .items
+        .iter()
+        .any(|said| matches!(&said.event, Event::Message { message: id, .. } if id == message))
+}
+
 /// What [`Core::integrated_taken`] answers.
 #[derive(Debug, Default, serde::Serialize)]
 pub struct TakenStates {
@@ -66,6 +81,12 @@ impl Core {
         }
         match found {
             Found::Ours => {}
+            Found::Left => {
+                if taken.row(message)?.is_some_and(|row| self.has(&row)) {
+                    taken.settle(message, State::Given);
+                    return Err(ALREADY.into());
+                }
+            }
             Found::Known(State::Unknown) => return Err(UNKNOWN.into()),
             Found::Known(State::Passed | State::Refused) => return Err(LET_GO.into()),
             Found::Known(State::Held | State::Handing | State::Given) => return Err(ALREADY.into()),
@@ -117,7 +138,7 @@ impl Core {
             let state = if taken.is_open(message) {
                 row.state
             } else {
-                match (self.settle_left(taken, &row), &live) {
+                match (self.settle_left(taken, &row).0, &live) {
                     (State::Held, Some(id)) => {
                         self.hand_over(taken, id, &row);
                         taken.row(message)?.map_or(State::Held, |row| row.state)
@@ -145,8 +166,8 @@ impl Core {
         });
         for row in rows {
             match self.settle_left(taken, &row) {
-                State::Held => self.hand_over(taken, id, &row),
-                State::Unknown => self.tell_left(id, &row, UNKNOWN),
+                (State::Held, _) => self.hand_over(taken, id, &row),
+                (State::Unknown, true) => self.tell_left(id, &row, UNKNOWN),
                 _ => {}
             }
         }
@@ -170,6 +191,10 @@ impl Core {
             return;
         };
         if !taken.claim(&row.message) {
+            return;
+        }
+        if self.has(row) {
+            taken.settle(&row.message, State::Given);
             return;
         }
         let sent = crate::caller::acting(Some(body.by.clone()), || {
@@ -201,46 +226,60 @@ impl Core {
     }
 
     /// The state of a message no run of this process has, with one found on
-    /// its way to the agent held against the harness's own history first.
-    fn settle_left(&self, taken: &Taken, row: &Row) -> State {
+    /// its way to the agent held against the harness's own history first,
+    /// and whether it was this call that settled it.
+    fn settle_left(&self, taken: &Taken, row: &Row) -> (State, bool) {
         if row.state != State::Handing {
-            return row.state;
+            return (row.state, false);
         }
         let state = self.fate(row);
-        match state {
-            State::Handing => {}
-            State::Held => {
-                if let Err(error) = taken.unhand(&row.message) {
-                    eprintln!("chord: {error}");
-                    return State::Handing;
-                }
-            }
-            state => taken.settle(&row.message, state),
+        if state == State::Handing {
+            return (state, false);
         }
-        state
+        match taken.settle_handed(&row.message, row.handed, state) {
+            Ok(true) => (state, true),
+            Ok(false) => {
+                let now = taken.row(&row.message).ok().flatten();
+                (now.map_or(State::Handing, |row| row.state), false)
+            }
+            Err(error) => {
+                eprintln!("chord: {error}");
+                (State::Handing, false)
+            }
+        }
+    }
+
+    /// Whether the session's history has the message under its id.
+    fn has(&self, row: &Row) -> bool {
+        let Some(place) = self.place_of(row) else {
+            return false;
+        };
+        self.conversations(row)
+            .iter()
+            .filter_map(|conversation| self.history_of(&place, conversation))
+            .any(|history| holds(&history, &row.message))
     }
 
     /// What became of a message whose process ended as it was handed over:
     /// `held` only where the history shows the agent does not have it, and
     /// `handing` while the agent it went to still runs.
     fn fate(&self, row: &Row) -> State {
-        let history = self.history_of(row);
-        let has = |history: &crate::integrated::History| {
-            history.items.iter().any(|said| {
-                matches!(&said.event, Event::Message { message, .. } if *message == row.message)
-            })
+        let conversation = row.conversation.as_deref();
+        let read = || {
+            let place = self.place_of(row)?;
+            self.history_of(&place, conversation?)
         };
-        if history.as_ref().is_some_and(has) {
+        if read().is_some_and(|history| holds(&history, &row.message)) {
             return State::Given;
         }
         if row.agent.as_deref().is_some_and(crate::processes::runs) {
             return State::Handing;
         }
         // The agent may have written it as it ended, after the read above.
-        let Some(history) = self.history_of(row) else {
+        let Some(history) = read() else {
             return State::Unknown;
         };
-        if has(&history) {
+        if holds(&history, &row.message) {
             return State::Given;
         }
         let handed = row.handed.unwrap_or(0);
@@ -274,9 +313,32 @@ impl Core {
         })
     }
 
-    /// The history of the conversation a message was handed over in.
-    fn history_of(&self, row: &Row) -> Option<crate::integrated::History> {
-        let conversation = row.conversation.as_deref()?;
+    /// The conversations a message may be in: the one it was handed over in,
+    /// where that was known, and those its session went on in since.
+    fn conversations(&self, row: &Row) -> Vec<String> {
+        let live = self.live_run(&row.session);
+        let run = live.as_deref().and_then(|id| self.run(id).ok());
+        let held = self.sessions_held();
+        let held = held.into_iter().find(|held| held.token == row.session);
+        let mut all: Vec<String> = vec![];
+        for conversation in [
+            row.conversation.clone(),
+            run.and_then(|run| run.session),
+            live.and_then(|id| crate::integrated::conversation(&self.integrated, &id).ok()),
+            held.and_then(|held| held.conversation),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !all.contains(&conversation) {
+                all.push(conversation);
+            }
+        }
+        all
+    }
+
+    /// Where the histories of a message's session are.
+    fn place_of(&self, row: &Row) -> Option<Place> {
         let run = {
             let runs = self
                 .runs
@@ -287,34 +349,37 @@ impl Core {
                 .find(|run| run.token.as_deref().map(str::trim) == Some(row.session.as_str()))
                 .cloned()
         };
-        let (agent, project, cwd, config_dir) = match run {
-            Some(run) => (run.agent, run.project, run.cwd, run.config_dir),
-            None => {
-                let held = self
-                    .sessions_held()
-                    .into_iter()
-                    .find(|held| held.token == row.session)?;
-                let config_dir = match held.harness_account.as_deref() {
-                    Some(name) => self.account_dir(name, &held.harness).ok()?,
-                    None => None,
-                };
-                (
-                    held.harness,
-                    PathBuf::from(held.project),
-                    held.cwd.map(PathBuf::from),
-                    config_dir,
-                )
-            }
-        };
-        if agent != row.harness {
-            return None;
+        if let Some(run) = run {
+            return Some(Place {
+                agent: run.agent,
+                project: run.project,
+                cwd: run.cwd,
+                config_dir: run.config_dir,
+            });
         }
+        let held = self
+            .sessions_held()
+            .into_iter()
+            .find(|held| held.token == row.session && held.harness == row.harness)?;
+        let config_dir = match held.harness_account.as_deref() {
+            Some(name) => self.account_dir(name, &held.harness).ok()?,
+            None => None,
+        };
+        Some(Place {
+            agent: held.harness,
+            project: PathBuf::from(held.project),
+            cwd: held.cwd.map(PathBuf::from),
+            config_dir,
+        })
+    }
+
+    fn history_of(&self, place: &Place, conversation: &str) -> Option<crate::integrated::History> {
         self.integrated_history(
-            &agent,
-            &project,
-            cwd.as_deref(),
+            &place.agent,
+            &place.project,
+            place.cwd.as_deref(),
             conversation,
-            config_dir.as_deref(),
+            place.config_dir.as_deref(),
         )
         .ok()
         .flatten()

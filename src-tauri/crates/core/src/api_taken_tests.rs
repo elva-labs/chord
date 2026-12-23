@@ -14,8 +14,8 @@ const MINUTE: u64 = 60_000;
 
 /// A harness whose agent writes each line it is given to `given` in the
 /// project's folder, and says it took a message where `takes` is there, and whose history is what the test wrote to
-/// `history.json` there: `[id, text, at]` each, null where it is cut, and
-/// unreadable where the file is absent.
+/// `history.json` there, or to one named after the conversation: `[id, text,
+/// at]` each, null where it is cut, and unreadable where the file is absent.
 struct Keeper;
 
 static KEEPER: adapter::Description = adapter::Description {
@@ -77,9 +77,15 @@ impl Records for Keeper {
         _: &RecordsCtx,
         project: &Path,
         _: Option<&Path>,
-        _: &str,
+        session: &str,
     ) -> Result<History, String> {
-        let read = std::fs::read(project.join("history.json")).map_err(|e| e.to_string())?;
+        let own = project.join(format!("history-{session}.json"));
+        let file = if own.exists() {
+            own
+        } else {
+            project.join("history.json")
+        };
+        let read = std::fs::read(file).map_err(|e| e.to_string())?;
         let said: Option<Vec<(String, String, u64)>> = serde_json::from_slice(&read).unwrap();
         let cut = said.is_none();
         let items = said.unwrap_or_default().into_iter().map(|(id, text, at)| {
@@ -159,6 +165,11 @@ impl Place {
 
     /// The machine's core as its process starts.
     fn core(&self) -> Core {
+        self.core_on("c-1")
+    }
+
+    /// The core with the session on the conversation `conversation`.
+    fn core_on(&self, conversation: &str) -> Core {
         let mut registry = adapter::Registry::default();
         registry.register(Arc::new(Keeper)).unwrap();
         let sink = Arc::new(crate::events::testing::Recorder::default());
@@ -169,7 +180,7 @@ impl Place {
             .unwrap();
         core.sessions_held_here(vec![serde_json::from_value(serde_json::json!({
             "token": "t-1", "project": self.project, "title": "Fix the relay",
-            "harness": "keeper", "conversation": "c-1",
+            "harness": "keeper", "conversation": conversation,
             "harnessAccount": null, "started": null, "lastTurn": null,
             "running": false, "cwd": null, "run": null
         }))
@@ -267,10 +278,16 @@ fn state(core: &Core, message: &str) -> Option<State> {
 
 /// A process that ended at `point` as the phone's message came in.
 fn ended_at(place: &Place, point: Point, written: Option<u64>) {
+    ended_saying(place, point, "Open a PR", written);
+}
+
+fn ended_saying(place: &Place, point: Point, text: &str, written: Option<u64>) {
     let core = place.core();
     let id = start(&core);
     taken(&core).dies_at(point);
-    let _ = sends(&core, &id, M1, written);
+    let _ = acting(phone(), || {
+        core.integrated_take_in(&id, M1, text, &[], &[], None, written)
+    });
     assert!(until(|| taken(&core).dead()), "{point:?} is never reached");
     stop(&core, &id);
     drop(core);
@@ -588,4 +605,50 @@ fn a_message_not_taken_as_chord_quits_goes_with_the_next_run() {
     assert_eq!(place.given(1).len(), 1);
     assert_eq!(state(&core, M1), Some(State::Handing));
     stop(&core, &id);
+}
+
+#[test]
+fn a_recovery_that_comes_late_does_not_undo_another() {
+    let place = Place::new("taken-two-recoveries");
+    place.history(&[]);
+    ended_at(&place, Point::AfterHanding, Some(now()));
+    std::fs::remove_file(place.project.join("takes")).unwrap();
+    let core = place.core();
+    let stale = taken(&core).row(M1).unwrap().unwrap();
+    let id = start(&core);
+    assert_eq!(place.given(1).len(), 1);
+    core.settle_left(taken(&core), &stale);
+    let row = taken(&core).row(M1).unwrap().unwrap();
+    assert_eq!(row.state, State::Handing);
+    assert_ne!(row.handed, stale.handed);
+    // Nor does one that would give up on it.
+    place.cut_history();
+    core.settle_left(taken(&core), &stale);
+    assert_eq!(taken(&core).row(M1).unwrap().unwrap().state, State::Handing);
+    stop(&core, &id);
+}
+
+#[test]
+fn a_held_message_the_history_has_is_not_handed_over() {
+    for phone_first in [false, true] {
+        let place = Place::new("taken-held-has");
+        place.history(&[]);
+        ended_at(&place, Point::AfterHeld, Some(now()));
+        let core = place.core();
+        // The phone's own retry may come before the recovery.
+        let id = if phone_first {
+            assert!(taken(&core).claim(M1));
+            let id = start(&core);
+            taken(&core).leave(M1);
+            id
+        } else {
+            place.history(&[(M1, "Open a PR", now())]);
+            start(&core)
+        };
+        place.history(&[(M1, "Open a PR", now())]);
+        assert_eq!(sends(&core, &id, M1, Some(now())), Err(ALREADY.into()));
+        assert_eq!(state(&core, M1), Some(State::Given));
+        assert_eq!(place.given(0), Vec::<String>::new());
+        stop(&core, &id);
+    }
 }

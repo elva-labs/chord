@@ -50,7 +50,7 @@ fn a_message_is_held_against_what_is_kept_until_it_is_too_old_to_come() {
                     .map(|_| ())
             })
             .unwrap();
-        taken.take(&new("other", None)).unwrap();
+        taken.take(&new(&format!("at-{taken_at}"), None)).unwrap();
         taken.row("a").unwrap().is_some()
     };
     assert!(age(now_millis() - kept + 60_000));
@@ -62,4 +62,33 @@ fn without_a_home_a_message_is_taken_once_in_this_process() {
     let taken = Taken::new(None);
     assert_eq!(taken.take(&new("a", None)), Ok(Found::Ours));
     assert_eq!(taken.take(&new("a", None)), Ok(Found::Known(State::Held)));
+}
+
+#[test]
+fn a_busy_store_holds_up_no_other_message() {
+    let home = Scratch::new("taken-busy");
+    let taken = Taken::new(Some(home.to_path_buf()));
+    assert_eq!(taken.take(&new("a", Some(now_millis()))), Ok(Found::Ours));
+    let other = crate::run::open_store(&home).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    std::thread::scope(|scope| {
+        let took = [0, 1].map(|_| scope.spawn(|| taken.take(&new("b", Some(now_millis())))));
+        let claimed = scope.spawn(|| taken.claim("c"));
+        std::thread::sleep(Duration::from_millis(200));
+        let asked = std::time::Instant::now();
+        assert!(!taken.is_open("other"));
+        assert!(taken.is_open("a"));
+        assert!(asked.elapsed() < Duration::from_millis(500));
+        other.execute_batch("COMMIT").unwrap();
+        // Two sends of one message are still taken once.
+        let took = took.map(|way| way.join().unwrap().unwrap());
+        assert_eq!(
+            took.iter().filter(|found| **found == Found::Ours).count(),
+            1,
+            "{took:?}"
+        );
+        assert!(!claimed.join().unwrap());
+    });
+    assert!(taken.is_open("b"));
+    assert!(!taken.is_open("c"));
 }

@@ -19,7 +19,7 @@
 //! [`KEEP`] after they were written, and a message older than that is not
 //! taken.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -111,8 +111,11 @@ pub(crate) struct Row {
 /// What was known of a message as it came in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Found {
-    /// Nothing, or no more than that it is held: the caller hands it over.
+    /// Nothing: the caller hands it over.
     Ours,
+    /// It is kept here and no run has it: the caller hands it over, unless
+    /// the history has it.
+    Left,
     Known(State),
 }
 
@@ -120,8 +123,10 @@ pub(crate) enum Found {
 pub struct Taken {
     home: Option<PathBuf>,
     conn: Mutex<Option<Connection>>,
-    /// The messages a run of this process has or is being handed.
-    open: Mutex<HashSet<String>>,
+    /// The messages a run of this process has or is being handed, each with
+    /// when it was last handed over. Every event of every session waits for
+    /// this lock, so it is never held as the store is read or written.
+    open: Mutex<HashMap<String, Option<u64>>>,
     /// Where a test ends the process.
     #[cfg(test)]
     dies: Mutex<Option<(Point, bool)>>,
@@ -193,13 +198,23 @@ impl Taken {
         act(conn).map_err(|e| format!("the message could not be kept: {e}"))
     }
 
-    fn open(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+    fn open(&self) -> std::sync::MutexGuard<'_, HashMap<String, Option<u64>>> {
         self.open.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Whether a run of this process has the message.
     pub(crate) fn is_open(&self, message: &str) -> bool {
-        self.open().contains(message)
+        self.open().contains_key(message)
+    }
+
+    /// Makes a message this caller's own. False where another has it.
+    fn reserve(&self, message: &str) -> bool {
+        let mut open = self.open();
+        let free = !open.contains_key(message);
+        if free {
+            open.insert(message.to_string(), None);
+        }
+        free
     }
 
     /// Takes a message in. Only one caller is told it is its own to hand
@@ -212,18 +227,26 @@ impl Taken {
         {
             return Err("the message is too old to be taken".into());
         }
-        let mut open = self.open();
-        if self.home.is_none() {
-            return Ok(if open.insert(new.message.to_string()) {
-                Found::Ours
-            } else {
-                Found::Known(State::Held)
-            });
+        if !self.reserve(new.message) {
+            let known = self.row(new.message)?;
+            return Ok(Found::Known(known.map_or(State::Held, |row| row.state)));
         }
+        let found = self.keep(new, now);
+        if !matches!(found, Ok(Found::Ours | Found::Left)) {
+            self.leave(new.message);
+        }
+        #[cfg(test)]
+        self.reaches(Point::AfterHeld);
+        found
+    }
+
+    /// Writes the row of a message this caller reserved, where there is
+    /// none.
+    fn keep(&self, new: &Incoming, now: u64) -> Result<Found, String> {
         let body = new
             .written
             .and_then(|_| serde_json::to_string(&new.body).ok());
-        let found = self.with(Found::Ours, true, |conn| {
+        self.with(Found::Ours, true, |conn| {
             conn.execute(
                 "DELETE FROM taken_messages WHERE taken < ?1",
                 [now.saturating_sub(KEEP.as_millis() as u64) as i64],
@@ -250,29 +273,27 @@ impl Taken {
                 [new.message],
                 |row| Ok(State::read(&row.get::<_, String>(0)?)),
             )?;
-            Ok(if state == State::Held && !open.contains(new.message) {
-                Found::Ours
+            Ok(if state == State::Held {
+                Found::Left
             } else {
                 Found::Known(state)
             })
-        })?;
-        if found == Found::Ours {
-            open.insert(new.message.to_string());
-        }
-        drop(open);
-        #[cfg(test)]
-        self.reaches(Point::AfterHeld);
-        Ok(found)
+        })
     }
 
     /// Takes a held message an earlier process left for this one to hand
     /// over. False where another caller has it.
     pub(crate) fn claim(&self, message: &str) -> bool {
-        let mut open = self.open();
+        if !self.reserve(message) {
+            return false;
+        }
         let held = self
             .row(message)
             .is_ok_and(|row| row.is_some_and(|row| row.state == State::Held));
-        held && open.insert(message.to_string())
+        if !held {
+            self.leave(message);
+        }
+        held
     }
 
     /// Lets a held message wait for the session's next run.
@@ -306,33 +327,61 @@ impl Taken {
         }
         #[cfg(test)]
         self.reaches(Point::BeforeHanding);
+        let handed = now_millis();
         let went = self.with(1, true, |conn| {
             conn.execute(
                 "UPDATE taken_messages
                  SET state = 'handing', handed = ?2, conversation = ?3, agent = ?4
                  WHERE message = ?1 AND state = 'held'",
-                params![message, now_millis() as i64, conversation, agent],
+                params![message, handed as i64, conversation, agent],
             )
         })?;
         #[cfg(test)]
         self.reaches(Point::AfterHanding);
         if went == 1 {
+            if let Some(at) = self.open().get_mut(message) {
+                *at = Some(handed);
+            }
             Ok(())
         } else {
             Err("that message was sent already".into())
         }
     }
 
-    /// The harness did not take the words after all.
+    /// The harness did not take the words this process handed it after all.
     pub(crate) fn unhand(&self, message: &str) -> Result<(), String> {
+        let handed = self.open().get(message).copied().flatten();
+        self.settle_handed(message, handed, State::Held).map(|_| ())
+    }
+
+    /// What became of a message found on its way since `handed`. False where
+    /// it has gone on since: whoever moved it knows more.
+    pub(crate) fn settle_handed(
+        &self,
+        message: &str,
+        handed: Option<u64>,
+        state: State,
+    ) -> Result<bool, String> {
+        let (held, given) = (state == State::Held, state == State::Given);
         self.with(0, false, |conn| {
             conn.execute(
-                "UPDATE taken_messages SET state = 'held', handed = NULL
-                 WHERE message = ?1 AND state = 'handing'",
-                [message],
+                "UPDATE taken_messages
+                 SET state = ?3,
+                     handed = CASE WHEN ?4 THEN NULL ELSE handed END,
+                     body = CASE WHEN ?4 THEN body END,
+                     given = CASE WHEN ?5 THEN ?6 END
+                 WHERE message = ?1 AND state = 'handing' AND handed IS ?2",
+                params![
+                    message,
+                    handed.map(|at| at as i64),
+                    state.name(),
+                    held,
+                    given,
+                    now_millis() as i64
+                ],
             )
         })
-        .map(|_| ())
+        .map(|changed| changed == 1)
     }
 
     /// What became of a message, for good. That the agent took it counts
@@ -384,7 +433,7 @@ impl Taken {
             .collect()
         })?;
         let open = self.open();
-        rows.retain(|row: &Row| !open.contains(&row.message));
+        rows.retain(|row: &Row| !open.contains_key(&row.message));
         Ok(rows)
     }
 
@@ -417,7 +466,7 @@ impl Taken {
     }
 
     #[cfg(test)]
-    fn reaches(&self, at: Point) {
+    pub(crate) fn reaches(&self, at: Point) {
         if let Some((point, dead)) = self.dies.lock().unwrap().as_mut() {
             *dead |= *point == at;
         }
