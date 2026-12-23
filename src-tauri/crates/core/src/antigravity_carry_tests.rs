@@ -104,7 +104,7 @@ fn transcript_text(lines: usize) -> String {
 
 /// A conversation database of the layout given, with `steps` steps, closed
 /// in WAL mode as Antigravity CLI leaves one.
-fn write_database(path: &Path, id: &str, steps: i64, layout: i64) {
+pub(crate) fn write_database(path: &Path, id: &str, steps: i64, layout: i64) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let _ = std::fs::remove_file(path);
     let db = Connection::open(path).unwrap();

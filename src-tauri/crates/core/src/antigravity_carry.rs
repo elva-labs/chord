@@ -36,7 +36,7 @@ use crate::transcripts::forms;
 
 /// The version of the conversation database's layout Chord has placed:
 /// its `user_version`.
-const CONVERSATION_LAYOUT: i64 = 1;
+pub(crate) const CONVERSATION_LAYOUT: i64 = 1;
 /// The deepest a brain folder is walked.
 const MAX_DEPTH: usize = 32;
 /// The names a running Antigravity CLI has among the processes: its
@@ -677,4 +677,4 @@ fn target_files(
 
 #[cfg(test)]
 #[path = "antigravity_carry_tests.rs"]
-mod tests;
+pub(crate) mod tests;

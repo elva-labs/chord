@@ -228,3 +228,185 @@ fn a_session_with_no_conversation_in_the_account_has_no_copy() {
     assert_eq!(two.here.inner().elsewhere()[0].copy, None);
     assert_eq!(two.no_copy(), NoCopy::NotSynced);
 }
+
+/// The texts of the messages and replies the copy reads as, in order.
+fn told(two: &Two, copy: LastCopy) -> Vec<String> {
+    let LastCopy::Here {
+        agent,
+        project,
+        cwd,
+        session,
+        config_dir,
+        ..
+    } = copy
+    else {
+        panic!("{copy:?}");
+    };
+    let core = crate::api::Core::at_home_with_registry(
+        Arc::new(Recorder::default()),
+        Some(two._a_home.join("reader")),
+        crate::adapter::Registry::default(),
+    );
+    let history = core
+        .integrated_history_apart(
+            &agent,
+            Path::new(&project),
+            Some(Path::new(&cwd)),
+            &session,
+            Some(&config_dir),
+        )
+        .unwrap()
+        .unwrap();
+    serde_json::to_value(&history).unwrap()["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| ["message", "text"].contains(&item["event"]["type"].as_str().unwrap()))
+        .map(|item| item["event"]["text"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn a_copy_of_antigravitys_bound_to_its_folder_there_reads_here() {
+    use crate::antigravity_carry::{tests::write_database, CONVERSATION_LAYOUT};
+    use crate::antigravity_index::CLI_DIR;
+    const AGY: &str = "antigravity";
+    let two = Two::new("copy-agy");
+    let folder = dunce::canonicalize(&two.a_repo).unwrap().join("src");
+    let home = two._a_home.join("agy");
+    let cli = home.join(CLI_DIR);
+    write_database(
+        &cli.join("conversations").join(format!("{SESSION}.db")),
+        SESSION,
+        2,
+        CONVERSATION_LAYOUT,
+    );
+    let logs = cli
+        .join("brain")
+        .join(SESSION)
+        .join(".system_generated/logs");
+    fs::create_dir_all(&logs).unwrap();
+    let step = |index: u64, source: &str, kind: &str, content: &str| {
+        json!({
+            "step_index": index, "source": source, "type": kind, "status": "DONE",
+            "created_at": "2026-12-23T14:20:00Z", "content": content,
+        })
+    };
+    fs::write(
+        logs.join("transcript.jsonl"),
+        format!(
+            "{}\n{}\n",
+            step(
+                0,
+                "USER_EXPLICIT",
+                "USER_INPUT",
+                "<USER_REQUEST>\nShow today's tide times\n</USER_REQUEST>"
+            ),
+            step(1, "MODEL", "PLANNER_RESPONSE", "They are on the map."),
+        ),
+    )
+    .unwrap();
+    let vars = std::collections::HashMap::new();
+    let ctx = CarryCtx {
+        account_dir: &home,
+        state_dir: &two._a_home,
+        vars: &vars,
+    };
+    let agy = crate::antigravity::Antigravity;
+    let conversation = agy.conversation(&ctx, SESSION, &folder).unwrap();
+    let taken = agy.take_out(&ctx, &conversation).unwrap();
+    two.publish_as(
+        false,
+        AGY,
+        SESSION,
+        &taken,
+        &conversation,
+        &Version::new("1.5.24"),
+    );
+    // Where no variable moves its home, a copy would land among the user's
+    // own conversations, so there is none to read.
+    if !cfg!(target_os = "macos") {
+        assert_eq!(two.no_copy(), NoCopy::Agent);
+        assert!(!two._home._home.join(".gemini").exists());
+        return;
+    }
+    assert_eq!(
+        told(&two, two.copy("one")),
+        ["Show today's tide times", "They are on the map."]
+    );
+}
+
+/// Placing a thread of Codex's asks its app-server, under the copy's own
+/// home: no login, no network and nothing of the user's.
+#[test]
+#[ignore = "runs the real codex app-server on PATH"]
+fn real_codex_reads_a_copy_under_a_home_of_its_own() {
+    let two = Two::new("copy-codex");
+    let folder = dunce::canonicalize(&two.a_repo).unwrap().join("src");
+    let cwd = folder.to_string_lossy().to_string();
+    let line = |kind: &str, payload: serde_json::Value| json!({ "timestamp": "2026-12-01T10:00:01.000Z", "type": kind, "payload": payload });
+    // Codex reads a thread whose first line says what started it.
+    let mut meta: serde_json::Value = serde_json::from_str(&crate::codex_carry::tests::first(
+        CODEX_THREAD,
+        &cwd,
+        None,
+        "legacy",
+    ))
+    .unwrap();
+    for (key, value) in [("originator", "chord"), ("source", "vscode")] {
+        meta["payload"][key] = json!(value);
+    }
+    let rollout = format!(
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+        meta,
+        line(
+            "event_msg",
+            json!({ "type": "task_started", "turn_id": "turn-1", "model_context_window": 1000 })
+        ),
+        line(
+            "response_item",
+            json!({ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "Show today's tide times" }] })
+        ),
+        line(
+            "event_msg",
+            json!({ "type": "user_message", "message": "Show today's tide times", "images": [] })
+        ),
+        line(
+            "event_msg",
+            json!({ "type": "agent_message", "message": "They are on the map." })
+        ),
+        line(
+            "response_item",
+            json!({ "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": "They are on the map." }] })
+        ),
+        line(
+            "event_msg",
+            json!({ "type": "task_complete", "turn_id": "turn-1", "last_agent_message": "They are on the map." })
+        ),
+    );
+    let home = two._a_home.join("codex");
+    let file = home.join("sessions/2026/12/01").join(codex_rollout_name());
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, rollout).unwrap();
+    let vars = std::collections::HashMap::new();
+    let ctx = CarryCtx {
+        account_dir: &home,
+        state_dir: &two._a_home,
+        vars: &vars,
+    };
+    let codex = crate::adapter::Codex;
+    let conversation = codex.conversation(&ctx, CODEX_THREAD, &folder).unwrap();
+    let taken = codex.take_out(&ctx, &conversation).unwrap();
+    two.publish_as(
+        false,
+        "codex",
+        CODEX_THREAD,
+        &taken,
+        &conversation,
+        &codex_version(),
+    );
+    assert_eq!(
+        told(&two, two.copy("one")),
+        ["Show today's tide times", "They are on the map."]
+    );
+}

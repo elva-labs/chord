@@ -267,15 +267,29 @@ impl Inner {
             fetch_carried(&engine, &carrying, &|_, _| cancel.is_cancelled()).map_err(refused)?;
 
         let folder = CopyFolder::new().map_err(|e| (NoCopy::Failed, Some(e.to_string())))?;
-        let account_dir = folder.at.join("account");
+        // The account's own directory as the settings name one, and the
+        // harness's folder in it, which some keep a level below.
+        let config_dir = folder.at.join("account");
         let state_dir = folder.at.join("state");
+        let vars = &crate::env::environment().vars;
+        let account_dir = crate::account::harness_dir(
+            adapter.describe(),
+            &self.home,
+            Some(&config_dir.to_string_lossy()),
+            vars,
+        );
+        // One that nothing moves keeps its conversations in the user's own
+        // folder, where no copy goes.
+        if !account_dir.starts_with(&folder.at) {
+            return Err((NoCopy::Agent, None));
+        }
         for dir in [&account_dir, &state_dir] {
-            std::fs::create_dir(dir).map_err(|e| (NoCopy::Failed, Some(e.to_string())))?;
+            std::fs::create_dir_all(dir).map_err(|e| (NoCopy::Failed, Some(e.to_string())))?;
         }
         let ctx = CarryCtx {
             account_dir: &account_dir,
             state_dir: &state_dir,
-            vars: &crate::env::environment().vars,
+            vars,
         };
         // Files the conversation names open from the project here. A harness
         // that keeps a conversation to its folder has it as it was there.
@@ -322,7 +336,7 @@ impl Inner {
                 project: said(&project_root),
                 cwd: said(&cwd),
                 session: placed.session,
-                config_dir: said(&account_dir),
+                config_dir: said(&config_dir),
                 head: stream.head,
             },
         ))
