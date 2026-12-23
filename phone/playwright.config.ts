@@ -38,8 +38,11 @@ export default defineConfig({
     },
     {
       name: "iphone",
-      // An iPhone is told of nothing while the app is away.
-      testIgnore: /notifications\.spec\.ts$/,
+      // What another engine can draw, press, scroll or go back over
+      // otherwise. The iPhone app does not notify, what a test tagged @state
+      // asks is answered by the page's stores, and dark differs in colours.
+      testIgnore: /(notifications|compaction|history-.*|offline-.*)\.spec\.ts$/,
+      grepInvert: /@state|\bdark\b/,
       use: { ...devices["iPhone 15"] },
     },
   ],

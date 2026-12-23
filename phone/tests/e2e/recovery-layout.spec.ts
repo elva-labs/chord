@@ -75,7 +75,7 @@ for (const scheme of ["light", "dark"] as const) {
   }
 }
 
-test("only messages still on the phone say they go when the machine returns", async ({ page }) => {
+test("only messages still on the phone say they go when the machine returns", { tag: "@state" }, async ({ page }) => {
   await page.clock.install({ time: NOW });
   await installFakePhone(page, { sessions: list(), conversations: { relay: { snapshot: { ...relaySnapshot(false), messages: [{ type: "message", message: "11111111-1111-4111-8111-111111111111", state: "queued", error: null, text: "Already with the machine", images: [] }] }, history: relayDone() } } });
   await page.goto("/"); await page.locator('[data-testid="session-row"][data-token="relay"]').click();
@@ -88,7 +88,7 @@ test("only messages still on the phone say they go when the machine returns", as
   await expect(held.getByTestId("message-waiting")).toContainText("Waiting for the agent");
 });
 
-test("waiting words stay reachable when their session disappears from the list", async ({ page }) => {
+test("waiting words stay reachable when their session disappears from the list", { tag: "@state" }, async ({ page }) => {
   await page.clock.install({ time: NOW });
   await installFakePhone(page, { sessions: list(true), conversations: { relay: { snapshot: relaySnapshot(false), history: relayDone() } } });
   await page.goto("/"); await page.locator('[data-testid="session-row"][data-token="relay"]').click();
@@ -103,7 +103,7 @@ test("waiting words stay reachable when their session disappears from the list",
 });
 
 
-test("words queued on an unopened sleeping session send after leaving its page", async ({ page }) => {
+test("words queued on an unopened sleeping session send after leaving its page", { tag: "@state" }, async ({ page }) => {
   await page.clock.install({ time: NOW });
   await installFakePhone(page, { sessions: list(true), conversations: { relay: { snapshot: relaySnapshot(false), history: relayDone() } } });
   await page.goto("/"); await page.locator('[data-testid="session-row"][data-token="relay"]').click();

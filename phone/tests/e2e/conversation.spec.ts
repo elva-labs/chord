@@ -220,7 +220,7 @@ test("the composer rides over the keyboard", async ({ page }) => {
   expect(up.y + up.height).toBeLessThanOrEqual(915 - 320);
 });
 
-test("what came while the app was locked is there once it opens, nothing doubled", async ({ page }) => {
+test("what came while the app was locked is there once it opens, nothing doubled", { tag: "@state" }, async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() });
   await tellGate(page, { state: "locked", ask: false });
   await tellEvent(page, { type: "text", block: "b9", parent: null, text: "Told while locked.", done: true });
@@ -230,7 +230,7 @@ test("what came while the app was locked is there once it opens, nothing doubled
   expect((await heard(page)).calls.filter((call) => call.method === "integrated_history")).toHaveLength(1);
 });
 
-test("a session read here is marked read on its machine", async ({ page }) => {
+test("a session read here is marked read on its machine", { tag: "@state" }, async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() }, { sessions: list({ unread: true }) });
   await expect.poll(async () => (await heard(page)).calls.filter((call) => call.method === "sessions_held_read")).toHaveLength(1);
 });
@@ -245,7 +245,7 @@ test("back lets the conversation go", async ({ page }) => {
 
 const row = (page: Page, token: string) => page.locator(`[data-testid="session-row"][data-token="${token}"]`);
 
-test("a message written before leaving is sent to its own session once that starts", async ({ page }) => {
+test("a message written before leaving is sent to its own session once that starts", { tag: "@state" }, async ({ page }) => {
   const sessions = list({ running: false, live: false });
   sessions.sessions.push(session("other", "Another session", { projectName: "chord" }));
   await openConversation(page, { snapshot: null, history: relayDone(), holdStart: true }, {
@@ -264,7 +264,7 @@ test("a message written before leaving is sent to its own session once that star
   await expect(page.getByText("Delete the old branch")).toHaveCount(0);
 });
 
-test("a message that could not be sent is there, marked, after reading again, leaving and a lock", async ({ page }) => {
+test("a message that could not be sent is there, marked, after reading again, leaving and a lock", { tag: "@state" }, async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone(), sendError: "connection closed" });
   await page.getByTestId("composer-field").fill("A long text I typed");
   await page.getByTestId("send").click();
@@ -560,7 +560,7 @@ test("a long command scrolls with the permission heading and choices in reach", 
   expect(scrolls).toBe(true);
 });
 
-test("pairing leaving an account clears its draft despite an old sessions list", async ({ page }) => {
+test("pairing leaving an account clears its draft despite an old sessions list", { tag: "@state" }, async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() });
   await page.getByTestId("composer-field").fill("Private draft from the first account");
   const chooser = await openPicker(page);
@@ -579,7 +579,7 @@ test("pairing leaving an account clears its draft despite an old sessions list",
 });
 
 
-test("a withdrawal completed across a lock restores the composer after unlock", async ({ page }) => {
+test("a withdrawal completed across a lock restores the composer after unlock", { tag: "@state" }, async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory(), lockAfter: "integrated_withdraw" });
   await page.getByTestId("composer-field").fill("Keep the withdrawn words");
   await page.getByTestId("send").click();
@@ -592,7 +592,7 @@ test("a withdrawal completed across a lock restores the composer after unlock", 
 });
 
 for (const method of ["integrated_reply", "integrated_answer", "integrated_interrupt", "sessions_held_unread"] as const) {
-  test(`${method} completed across a lock appears done after unlock`, async ({ page }) => {
+  test(`${method} completed across a lock appears done after unlock`, { tag: "@state" }, async ({ page }) => {
     const request = method === "integrated_reply"
       ? { type: "questionAsked", request: "q1", call: null, parent: null, questions: [{ question: "Which?", header: "Scope", multiple: false, secret: false, other: true, options: [] }] }
       : ASKS_TO_RUN;
@@ -656,7 +656,7 @@ for (const scheme of ["light", "dark"] as const) for (const large of [false, tru
   });
 }
 
-test("secret answers clear on lock and leaving the page", async ({ page }) => {
+test("secret answers clear on lock and leaving the page", { tag: "@state" }, async ({ page }) => {
   await openConversation(page, { snapshot: { ...relaySnapshot(), requests: [{ type: "questionAsked", request: "secret", call: null, parent: null, questions: [{ question: "Secret?", secret: true, options: [], other: true, multiple: false, header: null }] }] }, history: relayHistory() });
   await page.getByTestId("question-secret").fill("private answer");
   await tellGate(page, { state: "locked", ask: false });
@@ -688,7 +688,7 @@ test("an MCP app step keeps its text without desktop controls", async ({ page })
 });
 
 
-test("an open thread and draft survive a temporary session list omission", async ({ page }) => {
+test("an open thread and draft survive a temporary session list omission", { tag: "@state" }, async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
   await expect(page.getByText("Both sides are capped")).toBeVisible();
   await page.getByTestId("composer-field").fill("Keep this draft");
@@ -712,7 +712,7 @@ test("reports alone have a fold without a user header or bubble", async ({ page 
   await expect(report.getByTestId("workbench-reports-text")).toBeVisible();
 });
 
-test("a missing session keeps its composer after its grace", async ({ page }) => {
+test("a missing session keeps its composer after its grace", { tag: "@state" }, async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
   await expect(page.getByText("Both sides are capped")).toBeVisible();
   await setSessions(page, { ...list(), sessions: [] });
@@ -723,7 +723,7 @@ test("a missing session keeps its composer after its grace", async ({ page }) =>
   await expect(page.getByTestId("composer-field")).toBeVisible();
 });
 
-test("a failed refresh keeps a draft and recovers when the connection returns", async ({ page }) => {
+test("a failed refresh keeps a draft and recovers when the connection returns", { tag: "@state" }, async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
   await expect(page.getByText("Both sides are capped")).toBeVisible();
   await page.getByTestId("composer-field").fill("Keep while catching up");
@@ -763,7 +763,7 @@ test("waiting messages name their authors and only user and plugin messages offe
 });
 
 
-test("opening a conversation while disconnected waits and reads it on return", async ({ page }) => {
+test("opening a conversation while disconnected waits and reads it on return", { tag: "@state" }, async ({ page }) => {
   const away = list();
   away.relay = { state: "connecting" };
   await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() }, { sessions: away });
@@ -777,7 +777,7 @@ test("opening a conversation while disconnected waits and reads it on return", a
 
 for (const identity of ["same", "run", "instance"] as const) {
   for (const empty of [false, true]) {
-    test(`a visible conversation survives ${empty ? "empty" : "missing"} history on ${identity} identity until a complete read`, async ({ page }) => {
+    test(`a visible conversation survives ${empty ? "empty" : "missing"} history on ${identity} identity until a complete read`, { tag: "@state" }, async ({ page }) => {
       await openConversation(page, { snapshot: { ...relaySnapshot(false), instance: "boot-a", run: "run-a" }, history: relayDone() });
       await expect(page.getByText("Both sides are capped")).toBeVisible();
       await setConversation(page, RELAY, { snapshot: { ...relaySnapshot(false), instance: identity === "instance" ? "boot-b" : "boot-a", run: identity === "run" ? "run-b" : "run-a" }, history: empty ? { items: [], cut: false } : null });
@@ -793,7 +793,7 @@ for (const identity of ["same", "run", "instance"] as const) {
   }
 }
 
-test("locking and remounting offline keeps the visible thread when unlocked", async ({ page }) => {
+test("locking and remounting offline keeps the visible thread when unlocked", { tag: "@state" }, async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
   await expect(page.getByText("Both sides are capped")).toBeVisible();
   await page.getByTestId("composer-field").fill("Keep my draft");
@@ -808,7 +808,7 @@ test("locking and remounting offline keeps the visible thread when unlocked", as
   await expect(page.getByText("Both sides are capped")).toBeVisible();
 });
 
-test("a returning session after its omission expired retains the thread through a failed follow", async ({ page }) => {
+test("a returning session after its omission expired retains the thread through a failed follow", { tag: "@state" }, async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
   await expect(page.getByText("Both sides are capped")).toBeVisible();
   await setSessions(page, { ...list(), sessions: [] });
@@ -825,7 +825,7 @@ test("a returning session after its omission expired retains the thread through 
   await expect(page.getByText("Both sides are capped")).toBeHidden();
 });
 
-test("a rebuilt webview starts afresh and reads the conversation from the desktop", async ({ page }) => {
+test("a rebuilt webview starts afresh and reads the conversation from the desktop", { tag: "@state" }, async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
   await expect(page.getByText("Both sides are capped")).toBeVisible();
   // Reload creates a new JavaScript realm and reinstalls the native test double.
@@ -837,7 +837,7 @@ test("a rebuilt webview starts afresh and reads the conversation from the deskto
 });
 
 for (const takeBack of [true, false]) {
-  test(`offline writing ${takeBack ? "can be taken back" : "goes when following returns"}`, async ({ page }) => {
+  test(`offline writing ${takeBack ? "can be taken back" : "goes when following returns"}`, { tag: "@state" }, async ({ page }) => {
     await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() }, {
       sessions: list({ held: false, live: false }, { state: "asleep", follows: "synced" }),
     });
@@ -857,7 +857,7 @@ for (const takeBack of [true, false]) {
 }
 
 for (const queued of [false, true]) {
-  test(`sealed ${queued ? "waiting messages" : "drafts"} restore in a fresh page`, async ({ page, context }) => {
+  test(`sealed ${queued ? "waiting messages" : "drafts"} restore in a fresh page`, { tag: "@state" }, async ({ page, context }) => {
     const away = list({ held: false, live: false }, { state: "asleep", follows: "synced" });
     const conversation = { snapshot: relaySnapshot(false), history: relayDone() };
     await openConversation(page, conversation, { sessions: away });
@@ -938,7 +938,7 @@ for (const width of [360, 412]) for (const scheme of ["light", "dark"] as const)
   });
 }
 
-test("an older machine disables permission changes and compact", async ({ page }) => {
+test("an older machine disables permission changes and compact", { tag: "@state" }, async ({ page }) => {
   const snapshot = relaySnapshot(false);
   snapshot.settings.mode = "default";
   snapshot.ready = { ...snapshot.ready!, modes: [{ value: "default", name: "Ask first", description: "Asks first" }, { value: "bypassPermissions", name: "Bypass permissions", description: "Acts without asking" }] };
@@ -980,7 +980,7 @@ test("a fresh page reads a sent image from the computer again after reload", asy
   expect((await heard(page)).calls.some((call) => call.method === "history_images")).toBe(true);
 });
 
-test("an image read interrupted by the computer going away recovers on its return", async ({ page }) => {
+test("an image read interrupted by the computer going away recovers on its return", { tag: "@state" }, async ({ page }) => {
   const conversation = { ...imageConversation(), imageError: "The machine is not reachable." };
   await openConversation(page, conversation);
   await expect(page.getByTestId("image-unread")).toBeVisible();
@@ -1016,7 +1016,7 @@ test("the first picked image decodes even without a MIME type or the bitmap deco
   expect((await sent(page))[0].params.images).toHaveLength(1);
 });
 
-test("a transient image read failure retries while the computer remains connected", async ({ page }) => {
+test("a transient image read failure retries while the computer remains connected", { tag: "@state" }, async ({ page }) => {
   await openConversation(page, { ...imageConversation(), imageError: "The connection closed." });
   await expect(page.getByTestId("image-unread")).toBeVisible();
   await setConversation(page, RELAY, imageConversation());
@@ -1095,7 +1095,7 @@ test("a fresh page asks for an interrupted pick before sending restored words", 
   await reopened.close();
 });
 
-test("a pending attachment survives locking and remounting the conversation", async ({ page }) => {
+test("a pending attachment survives locking and remounting the conversation", { tag: "@state" }, async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
   await page.getByTestId("composer-field").fill("Keep the photo");
   await page.evaluate(() => {
@@ -1135,7 +1135,7 @@ test("the phone's missing-image text fits its frame", async ({ page }) => {
   expect(size.textHeight).toBeLessThan(82);
 });
 
-test("retained live rows keep a foreground conversation usable through a short retry", async ({ page }) => {
+test("retained live rows keep a foreground conversation usable through a short retry", { tag: "@state" }, async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() });
   await page.getByTestId("composer-field").fill("Keep writing through reconnect");
   await tellGate(page, { state: "locked", ask: false });
@@ -1159,7 +1159,7 @@ test("retained live rows keep a foreground conversation usable through a short r
   await expect(page.getByTestId("composer-field")).toHaveValue("Keep writing while away");
 });
 
-test("a session gone mid-turn stops showing work", async ({ page }) => {
+test("a session gone mid-turn stops showing work", { tag: "@state" }, async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() });
   await expect(page.getByTestId("now")).toBeVisible();
   await setSessions(page, { ...list(), sessions: [] });
@@ -1170,7 +1170,7 @@ test("a session gone mid-turn stops showing work", async ({ page }) => {
 
 const interrupted = () => list({ held: false, live: false }, { state: "looking", follows: "synced" });
 
-test("a message during grace waits without an away label and goes once", async ({ page }) => {
+test("a message during grace waits without an away label and goes once", { tag: "@state" }, async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
   await expect(page.getByText("Both sides are capped")).toBeVisible();
   await setSessions(page, interrupted());
@@ -1185,7 +1185,7 @@ test("a message during grace waits without an away label and goes once", async (
 });
 
 for (const question of [false, true]) {
-  test(`a ${question ? "question" : "permission"} during grace needs a fresh tap when connected`, async ({ page }) => {
+  test(`a ${question ? "question" : "permission"} during grace needs a fresh tap when connected`, { tag: "@state" }, async ({ page }) => {
     const ask = question ? { type: "questionAsked" as const, request: "q", call: null, parent: null, questions: [{ question: "Which?", header: null, multiple: false, secret: false, other: true, options: [] }] } : ASKS_TO_RUN;
     await openConversation(page, { snapshot: { ...relaySnapshot(), instance: "boot", state: "asking", requests: [ask] }, history: relayHistory() });
     const button = page.getByTestId(question ? "question-send" : "choice-allow");
@@ -1211,7 +1211,7 @@ for (const question of [false, true]) {
   });
 }
 
-test("a replacement request clears the reconnecting notice", async ({ page }) => {
+test("a replacement request clears the reconnecting notice", { tag: "@state" }, async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 780 });
   await openConversation(page, { snapshot: { ...relaySnapshot(), requests: [ASKS_TO_RUN] }, history: relayHistory() });
   const button = page.getByTestId("choice-allow");
