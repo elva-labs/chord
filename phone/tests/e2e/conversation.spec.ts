@@ -590,11 +590,14 @@ test("half-written answers survive a lock and several questions send all choices
   await expect(page.getByTestId("conversation")).toHaveCount(0);
   await tellGate(page, { state: "open", ask: false });
   await expect(page.getByTestId("question-words").nth(1)).toHaveValue("Keep both bounded");
-  await page.clock.runFor(500);
-  await page.getByTestId("question-send").click();
-  const replies = (await heard(page)).calls.filter((call) => call.method === "integrated_reply");
-  expect(replies).toHaveLength(1);
-  expect(replies[0].params.answers).toEqual([["Host", "Relay"], ["Keep both bounded"]]);
+  // The conversation being read again starts the hold on a new card over.
+  const replies = async () => (await heard(page)).calls.filter((call) => call.method === "integrated_reply");
+  await expect(async () => {
+    await page.clock.runFor(500);
+    await page.getByTestId("question-send").click({ timeout: 1000 });
+    expect(await replies()).toHaveLength(1);
+  }).toPass();
+  expect((await replies())[0].params.answers).toEqual([["Host", "Relay"], ["Keep both bounded"]]);
 });
 
 test("a long command scrolls with the permission heading and choices in reach", async ({ page }) => {

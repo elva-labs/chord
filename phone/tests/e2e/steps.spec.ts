@@ -298,6 +298,7 @@ test("a conversation opened after its list was finished shows no line to take aw
 });
 
 test("with the keyboard up the list gives way, and a press keeps the keyboard", async ({ page }) => {
+  await page.setViewportSize({ width: 412, height: 915 });
   const { line, rows, composer, thread } = await open(page, { history: history(plan(18, long(24))) });
   const field = page.getByTestId("composer-field");
   await field.tap();

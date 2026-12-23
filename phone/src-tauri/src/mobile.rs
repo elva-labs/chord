@@ -108,7 +108,10 @@ pub(crate) fn prompt(app: &AppHandle<Wry>, reason: &str) -> Result<Prompted, Pla
         Ok(()) => Ok(Prompted::Passed),
         Err(tauri_plugin_biometric::Error::PluginInvoke(PluginInvokeError::InvokeRejected(
             rejected,
-        ))) => Ok(prompted(rejected.code.as_deref())),
+        ))) => Ok(prompted(
+            rejected.code.as_deref(),
+            rejected.message.as_deref(),
+        )),
         Err(error) => Err(PlatformError::Refused(error.to_string())),
     }
 }

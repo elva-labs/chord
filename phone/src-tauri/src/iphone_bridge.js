@@ -20,6 +20,9 @@
   let keyboard = 0;
   const changed = () => window.dispatchEvent(new Event("chord-insets"));
 
+  // What is measured is clear and a pixel high. WebKit may leave a change
+  // unmeasured in an element that is hidden or has no height, as nothing is
+  // drawn again for it, and its observer does not hear.
   const sizes = new ResizeObserver(changed);
   const area = Object.fromEntries(
     ["top", "right", "bottom", "left"].map((side) => {
@@ -27,7 +30,7 @@
       strip.setAttribute("aria-hidden", "true");
       strip.dataset.safeArea = side;
       strip.style.cssText =
-        `position:fixed;top:0;left:0;height:0;visibility:hidden;pointer-events:none;width:env(safe-area-inset-${side})`;
+        `position:fixed;top:0;left:0;height:1px;pointer-events:none;width:env(safe-area-inset-${side})`;
       document.documentElement.append(strip);
       sizes.observe(strip);
       return [side, strip];
@@ -42,7 +45,7 @@
   body.setAttribute("aria-hidden", "true");
   body.dataset.textSize = "";
   body.style.cssText =
-    "position:fixed;top:0;left:0;height:0;visibility:hidden;pointer-events:none;" +
+    "position:fixed;top:0;left:0;height:1px;pointer-events:none;" +
     "font:-apple-system-body;-webkit-text-size-adjust:none;width:1em";
   document.documentElement.append(body);
   const sizeText = () => {
