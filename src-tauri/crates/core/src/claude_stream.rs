@@ -354,6 +354,11 @@ impl Protocol for ClaudeStream {
                 launch.project.to_path_buf(),
             )
         });
+        if launch.resume {
+            if let Some((config, _)) = &stream.records_at {
+                stream.lists.resume(config, &stream.session);
+            }
+        }
         Box::new(stream)
     }
 
@@ -677,6 +682,7 @@ const SYNTHETIC_MODEL: &str = "<synthetic>";
 
 /// One session's reading of the stream.
 struct Stream {
+    lists: crate::claude_steps::Lists,
     registry: crate::adapter::Registry,
     session: String,
     model: Option<String>,
@@ -1434,6 +1440,7 @@ impl Stream {
         effort: Option<&str>,
     ) -> Self {
         Self {
+            lists: Default::default(),
             registry: registry.clone(),
             session: session.to_string(),
             model: model.map(str::to_string),
@@ -2098,6 +2105,8 @@ impl Stream {
                             block["input"].clone(),
                         ));
                     }
+                    self.lists
+                        .input(parent.as_deref(), call, name, &block["input"]);
                     if name == TODO_TOOL {
                         out.events.push(Event::Plan {
                             call: Some(call.to_string()),
@@ -2139,6 +2148,14 @@ impl Stream {
                 continue;
             };
             self.calls.remove(call);
+            let result = if single {
+                &line["tool_use_result"]
+            } else {
+                &Value::Null
+            };
+            if let Some(plan) = self.lists.result(call, result, block["is_error"] == true) {
+                out.events.push(plan);
+            }
             out.events.push(Event::ToolFinished {
                 call: call.to_string(),
                 parent: parent.clone(),
@@ -5094,6 +5111,76 @@ mod tests {
         ] {
             assert_eq!(tool_kind(name), kind, "{name}");
         }
+    }
+
+    #[test]
+    fn task_changes_are_confirmed_and_belong_to_their_run() {
+        let mut stream = stream();
+        let config = crate::scratch::Scratch::new("resumed-steps");
+        let dir = config.join("tasks/session");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("1.json"),
+            r#"{"id":"1","subject":"Read","status":"in_progress"}"#,
+        )
+        .unwrap();
+        stream.lists.resume(&config, "session");
+        let mut lines = vec![];
+        for (call, parent, tool, input, result) in [
+            (
+                "c",
+                None,
+                "TaskCreate",
+                json!({"subject":"Write"}),
+                json!({"task":{"id":"7"}}),
+            ),
+            (
+                "s",
+                Some("child"),
+                "TaskCreate",
+                json!({"subject":"Other"}),
+                json!({"task":{"id":"7"}}),
+            ),
+            (
+                "f",
+                None,
+                "TaskUpdate",
+                json!({"taskId":"7","status":"deleted"}),
+                json!({"success":false}),
+            ),
+            (
+                "u",
+                None,
+                "TaskUpdate",
+                json!({"taskId":"1","status":"completed"}),
+                json!({"success":true}),
+            ),
+            (
+                "d",
+                None,
+                "TaskUpdate",
+                json!({"taskId":"7","status":"deleted"}),
+                json!({"success":true}),
+            ),
+        ] {
+            lines.push(json!({"type":"assistant","parent_tool_use_id":parent,"message":{"id":call,"content":[{"type":"tool_use","id":call,"name":tool,"input":input}]}}));
+            lines.push(json!({"type":"user","parent_tool_use_id":parent,"message":{"content":[{"type":"tool_result","tool_use_id":call}]},"tool_use_result":result}));
+        }
+        let plans: Vec<_> = events(&mut stream, &lines)
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::Plan { parent, steps, .. } => Some((parent, steps)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(plans.len(), 4);
+        assert_eq!(plans[0].1.len(), 2);
+        assert_eq!(plans[0].1[0].status, StepStatus::Active);
+        assert_eq!(plans[1].0.as_deref(), Some("child"));
+        assert_eq!(plans[1].1.len(), 1);
+        assert_eq!(plans[2].1[1].text, "Write");
+        assert_eq!(plans[3].1.len(), 1);
+        assert_eq!(plans[3].1[0].status, StepStatus::Done);
     }
 
     #[test]

@@ -66,6 +66,7 @@ pub mod claude_install;
 mod claude_judge;
 mod claude_place;
 pub mod claude_records;
+mod claude_steps;
 pub mod claude_stream;
 pub mod client;
 pub mod cmd_shim;

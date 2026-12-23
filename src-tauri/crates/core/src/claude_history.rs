@@ -1136,6 +1136,7 @@ struct Ran {
 }
 
 struct Reader {
+    lists: crate::claude_steps::Lists,
     items: Vec<Said>,
     /// When the entry being read happened.
     at: u64,
@@ -1154,6 +1155,7 @@ struct Reader {
 impl Reader {
     fn new(subagents: Subagents) -> Self {
         Self {
+            lists: Default::default(),
             items: Vec::new(),
             at: 0,
             turn: None,
@@ -1397,6 +1399,10 @@ impl Reader {
                 continue;
             };
             open.retain(|known| known != call);
+            let result = if single { structured } else { &Value::Null };
+            if let Some(plan) = self.lists.result(call, result, block["is_error"] == true) {
+                self.push(plan);
+            }
             self.push(Event::ToolFinished {
                 call: call.to_string(),
                 parent: parent.map(str::to_string),
@@ -1514,6 +1520,7 @@ impl Reader {
                         input: Some(input.clone()),
                         truncated: false,
                     });
+                    self.lists.input(parent, call, name, input);
                     if name == TODO_TOOL {
                         self.push(Event::Plan {
                             call: Some(call.to_string()),
