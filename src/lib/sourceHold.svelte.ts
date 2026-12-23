@@ -5,6 +5,9 @@ type Source = {
   host: string;
   /** The device it is held for, where this machine sends it. */
   target?: string;
+  /** That device said it takes in the messages of phones as such. This
+      machine says so for itself. */
+  takesMessages?: boolean;
   claim: string;
   waiting: boolean;
   now: boolean;
@@ -20,7 +23,8 @@ const renewals = new Map<string, ReturnType<typeof setTimeout>>();
 const RENEW_EVERY = 30_000;
 const RENEW_AGAIN = 5_000;
 
-const named = (token: string, { claim, target }: Source) => ({ token, claim, ...(target === undefined ? {} : { target }) });
+const named = (token: string, { claim, target, takesMessages }: Source) =>
+  ({ token, claim, ...(target === undefined ? {} : { target }), ...(takesMessages ? { takesMessages } : {}) });
 
 function renew(token: string, source: Source, wait = RENEW_EVERY): void {
   if (sources[token] !== source || source.cancelled) return;
@@ -68,16 +72,19 @@ export async function holdSource(one: ElsewhereSession, cancelled: () => boolean
 }
 
 /** Holds the session `token` on the machine of `host` until it is offered,
-    for this machine or for the device `target`. */
+    for this machine or for the device `target`, which said whether it
+    takes in the messages of phones. */
 export async function holdOn(
   token: string,
   host: string,
   target: string | undefined,
   cancelled: () => boolean,
+  takesMessages = false,
 ): Promise<string | undefined> {
   sources[token] = {
     host,
     ...(target === undefined ? {} : { target }),
+    ...(takesMessages ? { takesMessages } : {}),
     claim: crypto.randomUUID(),
     waiting: false,
     now: false,

@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use crate::caller::By;
-use crate::taken::{State, Taken, Vouched};
+use crate::taken::{Asks, State, Taken, Vouched};
 
 use crate::events::{self, Sink};
 use crate::user_command::{self, Decoder, ForAgent, Shell};
@@ -3268,7 +3268,7 @@ struct Machine {
     checking: Option<Checking>,
     /// The phone the account just said was not removed, while what waited
     /// for that is handed over. What stays held is asked about again.
-    vouched: Option<String>,
+    vouched: Option<Asks>,
     /// The message last handed over to such an agent, until the agent
     /// names it in a turn or drops it, or the core gives up on it. Nothing
     /// more is handed over before.
@@ -3316,6 +3316,9 @@ struct Machine {
     answering: Vec<String>,
     /// The user's messages not taken yet, each with when it was written.
     wrote: HashMap<String, Wrote>,
+    /// When each message not taken yet was sent, whoever it is from, for
+    /// its place among others as the session moves.
+    sent: HashMap<String, u64>,
     /// Where the messages from other devices are kept.
     taken: Option<Arc<Taken>>,
     /// The conversation it was launched in, where that has its id already.
@@ -3438,6 +3441,7 @@ impl Machine {
             allowed: Vec::new(),
             answering: Vec::new(),
             wrote: HashMap::new(),
+            sent: HashMap::new(),
             taken: None,
             launched: None,
         }
@@ -3848,9 +3852,9 @@ impl Live {
                 continue;
             }
             if new != Some(held.message.as_str()) {
-                if let Some(phone) = self.asks_first(machine, &held.message) {
+                if let Some(asks) = self.asks_first(machine, &held.message) {
                     machine.held.push_front(held);
-                    self.check(machine, phone, true);
+                    self.check(machine, asks, true);
                     return Ok(went);
                 }
             }
@@ -3890,14 +3894,15 @@ impl Live {
 
     /// The phone of a message that waited here, where the account must say
     /// that it was not removed before the message goes.
-    fn asks_first(&self, machine: &Machine, message: &str) -> Option<String> {
-        let phone = self.taken.as_ref()?.asks_first(message)?;
-        (machine.vouched.as_ref() != Some(&phone)).then_some(phone)
+    fn asks_first(&self, machine: &Machine, message: &str) -> Option<Asks> {
+        let asks = self.taken.as_ref()?.asks_first(message)?;
+        let vouched = machine.vouched.as_ref();
+        (!vouched.is_some_and(|said| said.answers(&asks))).then_some(asks)
     }
 
-    /// Asks the account about `phone` on a thread of its own, after which
+    /// Has the account asked what `asks` names on a thread of its own, after which
     /// what is held goes on, into the running turn where it `steers`.
-    fn check(&self, machine: &mut Machine, phone: String, steers: bool) {
+    fn check(&self, machine: &mut Machine, asks: Asks, steers: bool) {
         let (Some(live), Some(taken)) = (self.me.upgrade(), self.taken.clone()) else {
             return;
         };
@@ -3905,8 +3910,8 @@ impl Live {
         let asked = std::thread::Builder::new()
             .name("phone".into())
             .spawn(move || {
-                let said = taken.ask(&phone);
-                live.checked(&taken, &phone, said);
+                let said = taken.ask(&asks);
+                live.checked(&taken, &asks, said);
             });
         if let Err(error) = asked {
             eprintln!("chord: a phone is not asked about: {error}");
@@ -3914,10 +3919,10 @@ impl Live {
         }
     }
 
-    /// The account was asked about `phone`. Where it was removed its held
+    /// The account was asked what `asks` names. Where it was removed its held
     /// messages are dropped, and where that is not known they wait outside
     /// the run, so that they hold up nothing.
-    fn checked(&self, taken: &Taken, phone: &str, said: Vouched) {
+    fn checked(&self, taken: &Taken, asks: &Asks, said: Vouched) {
         let mut machine = self.machine.lock().expect("machine lock");
         let machine = &mut *machine;
         let Some(checking) = machine.checking.take() else {
@@ -3929,9 +3934,12 @@ impl Live {
         let mut out = Vec::new();
         let mut waiting = Vec::new();
         if said != Vouched::Yes {
-            let (of_phone, others) = std::mem::take(&mut machine.held)
-                .into_iter()
-                .partition(|held| !held.command && taken.is_from(&held.message, phone));
+            let (of_phone, others) =
+                std::mem::take(&mut machine.held)
+                    .into_iter()
+                    .partition(|held| {
+                        !held.command && taken.concerns(&held.message, &asks.phone, said)
+                    });
             machine.held = others;
             let of_phone: VecDeque<Held> = of_phone;
             for Held { message, .. } in of_phone {
@@ -3958,7 +3966,7 @@ impl Live {
                 }
             }
         }
-        machine.vouched = (said == Vouched::Yes).then(|| phone.to_string());
+        machine.vouched = (said == Vouched::Yes).then(|| asks.clone());
         if checking.steers && machine.tracker.turn {
             // One that cannot be steered stays held for the turn's end.
             let _ = self.steer(machine, None);
@@ -4108,8 +4116,8 @@ impl Live {
             if machine.driver.awaiting_hold() || machine.driver.recording() || (holding && busy) {
                 return;
             }
-            if let Some(phone) = self.asks_first(machine, &front.message) {
-                self.check(machine, phone, false);
+            if let Some(asks) = self.asks_first(machine, &front.message) {
+                self.check(machine, asks, false);
                 return;
             }
             let held = machine.held.pop_front().expect("held");
@@ -5463,10 +5471,20 @@ fn finish(live: &Live, name: &str, status: Option<std::process::ExitStatus>, sai
     if let Some(taken) = live.taken.as_ref().filter(|_| machine.tracker.leaving()) {
         for message in &machine.tracker.pending {
             let words = taken.row(message).ok().flatten().and_then(|row| row.body);
-            if taken.is_open(message) && words.is_some() {
-                taken.leave(message);
-                kept.push(message.clone());
+            if !taken.is_open(message) {
+                continue;
             }
+            if words.is_some() {
+                taken.leave(message);
+            } else if machine.frozen {
+                // It left in the queue of the move, which does not say that
+                // it is another device's, so nothing here tells what becomes
+                // of it.
+                taken.settle(message, State::Unknown);
+            } else {
+                continue;
+            }
+            kept.push(message.clone());
         }
     }
     machine.tracker.end(&mut out);
@@ -6009,6 +6027,9 @@ fn deliver_as(
             || (holding
                 && (machine.ready.is_some() || machine.tracker.turn || machine.handed.is_some()));
         let queued = machine.tracker.send(message)? || hold;
+        let Machine { sent, tracker, .. } = &mut *machine;
+        sent.retain(|message, _| tracker.pending.contains(message));
+        sent.insert(message.to_string(), now_millis());
         if sender.is_none() {
             let now = now_millis();
             machine.wrote.insert(
@@ -9785,7 +9806,7 @@ pub(crate) mod tests {
             };
             *before_restart = true;
         }
-        moving::replay(&bench.sessions, "int-bench", M1, "next", &[], None).unwrap();
+        moving::replay(&bench.sessions, "int-bench", M1, "next", &[], None, None).unwrap();
         let machine = bench.live.machine.lock().unwrap();
         assert!(machine.tracker.restored("p-build").is_some());
     }
@@ -9824,6 +9845,40 @@ pub(crate) mod tests {
             assert!(stopped.join().unwrap().unwrap());
         });
         assert!(answered(&bench).is_empty());
+    }
+
+    #[test]
+    fn a_queued_message_leaves_with_the_time_it_was_first_sent() {
+        let before = now_millis();
+        for first in [None, Some(5_000)] {
+            let bench = Bench::new(fake());
+            bench.send(M1, "start");
+            bench.live.take(&format!("start {M1}"));
+            match first {
+                None => bench.send(M2, "next"),
+                at => {
+                    moving::replay(&bench.sessions, "int-bench", M2, "next", &[], None, at).unwrap()
+                }
+            }
+            bench.live.take("permission build");
+            let mut sent = None;
+            let stopped = moving::freeze(
+                &bench.sessions,
+                "int-bench",
+                "claim",
+                false,
+                false,
+                |queue, _| {
+                    sent = queue[0]["written"].as_u64();
+                    Err("seen".into())
+                },
+            );
+            assert_eq!(stopped.unwrap_err(), "seen");
+            match first {
+                None => assert!(sent.is_some_and(|at| (before..=now_millis()).contains(&at))),
+                at => assert_eq!(sent, at),
+            }
+        }
     }
 
     #[test]
@@ -9977,7 +10032,11 @@ pub(crate) mod tests {
         assert_eq!(bench.next(), None, "nothing goes before the answer");
         bench.live.take("question q2");
         let taken = Taken::new(None);
-        bench.live.checked(&taken, "phone", Vouched::Yes);
+        let asks = Asks {
+            phone: "phone".into(),
+            along: false,
+        };
+        bench.live.checked(&taken, &asks, Vouched::Yes);
         assert_eq!(
             bench.next().as_deref(),
             Some(format!("steer {M2} use the default").as_str())

@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use super::*;
 use crate::caller::By;
+use crate::held_moves::Mark;
 use crate::integrated::{Event, Image, MessageSender};
 use crate::late::Before;
 use crate::mailbox::Checked;
-use crate::taken::{Body, Found, Incoming, Row, Signed, State, Taken, Vouched, Waits};
+use crate::taken::{Body, Found, Incoming, Row, Sender, Signed, State, Taken, Vouched, Waits};
 
 /// Why a message the agent may have read is not handed over again. A phone
 /// knows this answer by its words.
@@ -33,6 +34,11 @@ const LET_GO: &str = "the session let go of that message before the agent took i
 /// and the longest it waits between two looks.
 const LOOKS: (Duration, Duration) = (Duration::from_millis(250), Duration::from_secs(5));
 
+/// How long an agent of an earlier process that still runs may take over a
+/// message it was handed. One that hangs may never say, so after this it
+/// can't be told whether the agent read the message.
+const HANGS: Duration = Duration::from_secs(6 * 60 * 60);
+
 /// The agents of earlier processes that still run with a message of a
 /// session here, watched in the background until they end.
 #[derive(Default)]
@@ -54,7 +60,8 @@ impl OldAgents {
 }
 
 /// Hands over what the old agents of the session `token` leave as each
-/// ends. It holds the core only while it looks, so it ends with the app.
+/// ends, and has what one keeps for longer than [`HANGS`] settled. It holds
+/// the core only while it looks, so it ends with the app.
 fn watch(core: &Weak<Core>, token: &str) {
     let mut wait = LOOKS.0;
     loop {
@@ -67,7 +74,7 @@ fn watch(core: &Weak<Core>, token: &str) {
         let ended: Vec<String> = agents
             .unwrap_or_default()
             .into_iter()
-            .filter(|agent| !crate::processes::runs(agent))
+            .filter(|agent| !crate::processes::runs(agent) || core.hangs(token, agent))
             .collect();
         if !ended.is_empty() {
             if let Some(agents) = core.old_agents.watched().get_mut(token) {
@@ -85,6 +92,15 @@ fn watch(core: &Weak<Core>, token: &str) {
             return;
         }
     }
+}
+
+/// Whether the agent of `row` had the message for longer than [`HANGS`].
+/// Every row on its way says when it went. One that did not would not be
+/// taken for one that went long ago.
+fn overdue(row: &Row) -> bool {
+    row.handed.is_some_and(|handed| {
+        crate::integrated::now_millis().saturating_sub(handed) > HANGS.as_millis() as u64
+    })
 }
 
 /// Where a session's harness keeps its histories.
@@ -127,6 +143,9 @@ pub struct TakenStates {
     /// Why each of those that are held goes to no agent yet, where it is
     /// for more than its session.
     pub waits: HashMap<String, Waits>,
+    /// The device of the machine each of those that left with their session
+    /// went to, which is asked what became of it.
+    pub moved: HashMap<String, String>,
 }
 
 impl Core {
@@ -159,6 +178,21 @@ impl Core {
             }
             Err(error) => eprintln!("chord: an old agent is not watched: {error}"),
         }
+    }
+
+    /// Whether the old agent `agent` keeps a message of the session `token`
+    /// for longer than it may.
+    fn hangs(&self, token: &str, agent: &str) -> bool {
+        let left = self
+            .integrated
+            .taken
+            .as_ref()
+            .map(|taken| taken.left(token));
+        left.and_then(Result::ok).is_some_and(|rows| {
+            rows.iter().any(|row| {
+                row.state == State::Handing && row.agent.as_deref() == Some(agent) && overdue(row)
+            })
+        })
     }
 
     /// Takes in a message for the session `id`, from another device where
@@ -232,6 +266,11 @@ impl Core {
         }
         match found {
             Found::Ours => {}
+            Found::Left if self.held_for_move(&session).is_some() => {
+                // It goes along with its session, or waits here again.
+                taken.leave(message);
+                return Err(ALREADY.into());
+            }
             Found::Left => {
                 let row = taken.row(message).ok().flatten();
                 if row.is_some_and(|row| self.has(&row)) {
@@ -242,7 +281,9 @@ impl Core {
             Found::Known(_) if older_had => return Err(ALREADY.into()),
             Found::Known(State::Unknown) => return Err(UNKNOWN.into()),
             Found::Known(State::Passed | State::Refused) => return Err(LET_GO.into()),
-            Found::Known(State::Held | State::Handing | State::Given) => return Err(ALREADY.into()),
+            Found::Known(State::Held | State::Handing | State::Given | State::Moved) => {
+                return Err(ALREADY.into())
+            }
         }
         if signed.is_some_and(|signed| !self.claims(message, signed)) {
             return Err(LET_GO.into());
@@ -300,6 +341,9 @@ impl Core {
         let run_goes = !self.integrated.running(id)
             || error == crate::integrated::GOING_BACK
             || self.goes_on_here(id).is_err();
+        if run_goes && self.stays_behind(taken, message) {
+            return false;
+        }
         if run_goes {
             // The words went nowhere, so the next run is handed them.
             if let Err(error) = taken.unhand(message) {
@@ -308,6 +352,119 @@ impl Core {
             taken.leave(message);
         }
         run_goes
+    }
+
+    /// The record of the move the session `token` is held here for, where it
+    /// is. One that does not read holds the session as well.
+    pub(crate) fn held_for_move(&self, token: &str) -> Option<Option<Mark>> {
+        let home = self.home()?;
+        match crate::held_moves::read(home, token) {
+            Ok(mark) => mark.map(Some),
+            Err(_) => Some(None),
+        }
+    }
+
+    /// Whether the message waits here with a session that is held for a
+    /// move, so that it may be on its way to another machine.
+    pub(crate) fn leaves_with(&self, taken: &Taken, message: &str) -> bool {
+        let row = taken.row(message).ok().flatten();
+        row.is_some_and(|row| {
+            matches!(row.state, State::Held | State::Handing)
+                && self.held_for_move(&row.session).is_some()
+        })
+    }
+
+    /// Whether the session of a message leaves this machine, or has left
+    /// it, without the message.
+    fn stays_behind(&self, taken: &Taken, message: &str) -> bool {
+        let Ok(Some(row)) = taken.row(message) else {
+            return false;
+        };
+        match self.held_for_move(&row.session) {
+            Some(Some(mark)) => !mark.queue.iter().any(|one| one["message"] == message),
+            Some(None) => false,
+            None => self.continues_on(&row.session).is_some(),
+        }
+    }
+
+    /// Settles what can be settled of the messages of the session `token`
+    /// before it is frozen for a move. False while an old agent may still
+    /// read one of them, which `now` ends: nobody can tell of it then.
+    pub(super) fn settle_before_move(&self, token: &str, now: bool) -> Result<bool, String> {
+        let Some(taken) = &self.integrated.taken else {
+            return Ok(true);
+        };
+        if let Some(mailbox) = self.mailbox.get() {
+            mailbox.claims_owed(self, taken, token)?;
+        }
+        let mut settled = true;
+        for row in taken.left(token)? {
+            let (mut state, mut here) = self.settle_left(taken, &row);
+            if state == State::Handing && now {
+                here = taken.settle_handed(&row.message, row.handed, State::Unknown)?;
+                state = State::Unknown;
+            }
+            settled &= state != State::Handing;
+            if let Some(id) = self.live_run(token).filter(|_| here) {
+                if state == State::Unknown {
+                    self.tell_left(&id, &row, unknown(&row));
+                }
+            }
+        }
+        Ok(settled)
+    }
+
+    /// Hands the run `id` the message of `entry`, which came with the
+    /// session `token` as that moved here. It is written down first, and
+    /// from then on it goes as any other that waits here. The account is
+    /// asked about its phone for each message anew. The phones it gave no
+    /// answer for are in `silent`, whose other messages wait unasked. An error says why the entry is still
+    /// needed.
+    pub(super) fn deliver_moved(
+        &self,
+        taken: &Taken,
+        id: &str,
+        token: &str,
+        entry: &serde_json::Value,
+        silent: &mut HashSet<String>,
+    ) -> Result<(), String> {
+        let row = taken
+            .arrived(token, &self.harness_of(id), entry)?
+            .ok_or("it could not be written down")?;
+        if taken.is_open(&row.message) {
+            return Ok(());
+        }
+        match self.settle_left(taken, &row) {
+            (State::Held, _) => {}
+            (State::Unknown, true) => {
+                self.tell_left(id, &row, unknown(&row));
+                return Ok(());
+            }
+            _ => return Ok(()),
+        }
+        // Without a mailbox nothing looks again at one that waits.
+        if self.mailbox.get().is_some() && self.waits_for(taken, &row)?.is_some() {
+            self.hand_over(taken, id, &row);
+            return Ok(());
+        }
+        let vouched = match &row.sender {
+            Sender::Device(phone) if silent.contains(phone) => Vouched::Unknown(Waits::Account),
+            Sender::Device(phone) => {
+                let vouched = taken.ask_of_moved(phone);
+                if matches!(vouched, Vouched::Unknown(_)) {
+                    silent.insert(phone.clone());
+                }
+                vouched
+            }
+            _ => Vouched::Yes,
+        };
+        match vouched {
+            Vouched::Yes => self.give(taken, id, &row),
+            Vouched::Removed => self.drop_removed(taken, &row),
+            // The mailbox's thread asks again.
+            Vouched::Unknown(_) => self.hand_over(taken, id, &row),
+        }
+        Ok(())
     }
 
     /// Hands the run `id` the one message `checked` is of, whose phone the
@@ -343,15 +500,13 @@ impl Core {
         };
         let mut said = HashMap::new();
         for row in taken.in_the_mail().unwrap_or_default() {
-            let phone = Some(&row)
+            let asks = Some(&row)
                 .filter(|row| row.session == token)
                 .and_then(|row| taken.asks_first(&row.message));
-            let Some(phone) = phone else {
+            let Some(asks) = asks else {
                 continue;
             };
-            let said = said
-                .entry(phone)
-                .or_insert_with_key(|phone| taken.ask(phone));
+            let said = said.entry(asks).or_insert_with_key(|asks| taken.ask(asks));
             if *said == Vouched::Removed {
                 crate::integrated::drop_removed(&self.integrated, id, &row.message);
             }
@@ -366,7 +521,7 @@ impl Core {
         }
         row.needs_check().then(|| {
             let closed = self.mailbox.get().is_some_and(|mailbox| !mailbox.is_open());
-            if closed {
+            if closed && !row.along {
                 Waits::Closed
             } else {
                 Waits::Account
@@ -484,10 +639,25 @@ impl Core {
             return Ok(said);
         };
         let live = self.live_run(token);
+        let mut came = None;
         for message in messages {
-            let Some(row) = taken.row(message)?.filter(|row| row.session == token) else {
+            let row = taken.row(message)?.filter(|row| row.session == token);
+            // One that came along with the session has its row here only
+            // once the next run is started.
+            if row.as_ref().is_none_or(|row| row.state == State::Moved)
+                && came
+                    .get_or_insert_with(|| self.came_along(token))
+                    .contains(message)
+            {
+                said.states.insert(message.clone(), State::Held);
+                continue;
+            }
+            let Some(row) = row else {
                 continue;
             };
+            if let (State::Moved, Some(to)) = (row.state, &row.went) {
+                said.moved.insert(message.clone(), to.clone());
+            }
             let state = if taken.is_open(message) {
                 row.state
             } else {
@@ -509,6 +679,22 @@ impl Core {
             said.states.insert(message.clone(), state);
         }
         Ok(said)
+    }
+
+    /// The messages of other devices that came along with the session
+    /// `token` and wait for its next run.
+    fn came_along(&self, token: &str) -> HashSet<String> {
+        let queue = self
+            .home
+            .as_ref()
+            .map(|home| crate::held_moves::queued(home, token));
+        queue
+            .and_then(Result::ok)
+            .unwrap_or_default()
+            .iter()
+            .filter(|entry| crate::taken::moving::device_of(entry).is_some())
+            .filter_map(|entry| Some(entry["message"].as_str()?.to_string()))
+            .collect()
     }
 
     /// Hands the run `id` the messages an earlier run of its session left,
@@ -557,6 +743,10 @@ impl Core {
         };
         let row = taken.row(message).ok().flatten();
         let left = taken.claim(message);
+        if left && self.leaves_with(taken, message) {
+            taken.leave(message);
+            return false;
+        }
         if left {
             taken.settle(message, State::Passed);
             if let Some(id) = row.and_then(|row| self.live_run(&row.session)) {
@@ -702,8 +892,9 @@ impl Core {
     }
 
     /// What became of a message whose process ended as it was handed over:
-    /// `held` only where the history shows the agent does not have it, and
-    /// `handing` while the agent it went to still runs.
+    /// `held` only where the history shows the agent does not have it,
+    /// `handing` while the agent it went to still runs, and `unknown` once
+    /// that had it for longer than [`HANGS`].
     fn fate(&self, row: &Row) -> State {
         let read = || -> Vec<Option<crate::integrated::History>> {
             let Some(place) = self.place_of(row) else {
@@ -724,6 +915,9 @@ impl Core {
             return State::Given;
         }
         if row.agent.as_deref().is_some_and(crate::processes::runs) {
+            if overdue(row) {
+                return State::Unknown;
+            }
             return State::Handing;
         }
         // The agent may have written it as it ended, after the read above.

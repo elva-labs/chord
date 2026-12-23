@@ -4,7 +4,9 @@ use super::Core;
     not(target_env = "musl")
 ))]
 use crate::account_here::holding::{Request, Status};
+use crate::taken::moving::device_of;
 use crate::{held_moves, integrated};
+use std::collections::HashSet;
 use std::path::Path;
 
 impl Core {
@@ -88,14 +90,22 @@ impl Core {
         text: &str,
         images: &[integrated::Image],
         sender: Option<integrated::MessageSender>,
+        written: Option<u64>,
     ) -> Result<(), String> {
         let sender = sender.map(integrated::MessageSender::clean);
         let reservation = match self.authors.get(message) {
             Some(known) if sender.as_ref() == Some(&known) => None,
             _ => Some(self.authors.reserve(message, sender.as_ref())?),
         };
-        let result =
-            integrated::moving::replay(&self.integrated, id, message, text, images, sender);
+        let result = integrated::moving::replay(
+            &self.integrated,
+            id,
+            message,
+            text,
+            images,
+            sender,
+            written,
+        );
         if result.is_err() && !integrated::given(&self.integrated, id, message) {
             if let Some(reservation) = reservation {
                 self.authors.forget(message, reservation);
@@ -117,8 +127,9 @@ impl Core {
             Err(why) => return warn(why),
         };
         let mut kept: Vec<serde_json::Value> = Vec::new();
+        let mut silent = HashSet::new();
         for (i, event) in queue.iter().enumerate() {
-            if let Err(why) = self.deliver(id, event) {
+            if let Err(why) = self.deliver(id, token, event, &mut silent) {
                 kept.push(event.clone());
                 let text: String = event["text"]
                     .as_str()
@@ -140,14 +151,31 @@ impl Core {
         }
     }
 
-    fn deliver(&self, id: &str, event: &serde_json::Value) -> Result<(), String> {
+    fn deliver(
+        &self,
+        id: &str,
+        token: &str,
+        event: &serde_json::Value,
+        silent: &mut HashSet<String>,
+    ) -> Result<(), String> {
+        if let (Some(_), Some(taken)) = (device_of(event), &self.integrated.taken) {
+            self.goes_on_here(id)?;
+            return self.deliver_moved(taken, id, token, event, silent);
+        }
         let message = event["message"].as_str().ok_or("it has no id")?;
         let text = event["text"].as_str().ok_or("it has no text")?;
         let images: Vec<integrated::Image> =
             serde_json::from_value(event["images"].clone()).map_err(|e| e.to_string())?;
         let sender = serde_json::from_value(event["sender"].clone()).map_err(|e| e.to_string())?;
         self.goes_on_here(id)?;
-        self.replay_message(id, message, text, &images, sender)
+        self.replay_message(
+            id,
+            message,
+            text,
+            &images,
+            sender,
+            event["written"].as_u64(),
+        )
     }
 
     /// Takes in a session another machine sends here, into the project of
@@ -188,6 +216,9 @@ impl Core {
             }
         }
         account.hold(req, row, |save| {
+            if !self.settle_before_move(&req.token, req.now)? {
+                return Ok(false);
+            }
             let _gate = self.move_gate.write().map_err(|e| e.to_string())?;
             if self
                 .leading

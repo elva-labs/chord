@@ -14,6 +14,7 @@
 //! - `refused`: the harness would not take it.
 //! - `unknown`: a crash left no way to tell whether the agent read it. It is
 //!   never handed over again.
+//! - `moved`: it went to another machine along with its session.
 //!
 //! One the agent is not known to have is `held` again where a phone that
 //! does not say when it was written sends it again, which it does under the
@@ -58,6 +59,10 @@ pub enum State {
     Passed,
     Refused,
     Unknown,
+    /// This machine can't tell what becomes of it, which is what a phone
+    /// that knows no such state is told. Others ask where it went.
+    #[serde(rename = "unknown")]
+    Moved,
 }
 
 impl State {
@@ -69,6 +74,7 @@ impl State {
             State::Passed => "passed",
             State::Refused => "refused",
             State::Unknown => "unknown",
+            State::Moved => "moved",
         }
     }
 
@@ -80,6 +86,7 @@ impl State {
             "given" => State::Given,
             "passed" => State::Passed,
             "refused" => State::Refused,
+            "moved" => State::Moved,
             _ => State::Unknown,
         }
     }
@@ -192,6 +199,28 @@ pub(crate) struct Row {
     pub sealed: Option<Vec<u8>>,
     pub sender: Sender,
     pub claim: Option<Claim>,
+    /// It came along as its session moved here. The machine it came from
+    /// took it in, so it is given here also while other devices may not
+    /// open this one.
+    pub along: bool,
+    /// The device of the machine it went to with its session.
+    pub went: Option<String>,
+}
+
+/// A phone the account is asked about for one message in a run.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Asks {
+    pub phone: String,
+    /// The message came along with its session, see [`Row::along`].
+    pub along: bool,
+}
+
+impl Asks {
+    /// Whether what the account said for this holds for `other` too. One
+    /// that did not come along also needs this machine to be open.
+    pub(crate) fn answers(&self, other: &Asks) -> bool {
+        self.phone == other.phone && (other.along || !self.along)
+    }
 }
 
 /// Where a message is from, as far as its row says.
@@ -282,7 +311,7 @@ pub(crate) enum Point {
 }
 
 const COLUMNS: &str = "message, session, state, written, handed, harness, conversation, agent,
-    body, taken, phone, after, sealed, sender, signed, claimed";
+    body, taken, phone, after, sealed, sender, signed, claimed, along, went";
 
 fn row(row: &SqlRow) -> rusqlite::Result<Row> {
     let body: Option<String> = row.get(8)?;
@@ -311,6 +340,8 @@ fn row(row: &SqlRow) -> rusqlite::Result<Row> {
             signed: Signed { from, written },
             owed: !claimed,
         }),
+        along: row.get::<_, Option<bool>>(16)?.unwrap_or_default(),
+        went: row.get(17)?,
     })
 }
 
@@ -359,27 +390,46 @@ impl Taken {
 
     /// The phone of a message a run has, where the account must say that it
     /// was not removed before the message goes.
-    pub(crate) fn asks_first(&self, message: &str) -> Option<String> {
+    pub(crate) fn asks_first(&self, message: &str) -> Option<Asks> {
         let mailbox = self.mailbox.get()?.upgrade()?;
         let row = self.row(message).ok()?.filter(|_| self.is_open(message))?;
         let Sender::Device(phone) = row.sender else {
             return None;
         };
-        let collects = mailbox.collects().unwrap_or(row.claim.is_some());
-        collects.then_some(phone)
+        let along = row.along;
+        let asks = along || mailbox.collects().unwrap_or(row.claim.is_some());
+        asks.then_some(Asks { phone, along })
     }
 
-    /// Asks the account about `phone`.
-    pub(crate) fn ask(&self, phone: &str) -> Vouched {
+    /// Asks the account about `phone`, whose message came here with its
+    /// session. That machine took it, so it is asked also while other
+    /// devices may not open this one. Without a mailbox nothing can be asked
+    /// and the message goes, as one sent here directly does.
+    pub(crate) fn ask_of_moved(&self, phone: &str) -> Vouched {
         match self.mailbox.get().and_then(Weak::upgrade) {
-            Some(mailbox) => mailbox.ask(phone),
+            Some(mailbox) => mailbox.ask_also_closed(phone),
+            None => Vouched::Yes,
+        }
+    }
+
+    /// Asks the account for a message in a run.
+    pub(crate) fn ask(&self, asks: &Asks) -> Vouched {
+        if asks.along {
+            return self.ask_of_moved(&asks.phone);
+        }
+        match self.mailbox.get().and_then(Weak::upgrade) {
+            Some(mailbox) => mailbox.ask(&asks.phone),
             None => Vouched::Unknown(Waits::Account),
         }
     }
 
-    pub(crate) fn is_from(&self, message: &str, phone: &str) -> bool {
+    /// Whether `said` of the phone `phone` holds for this message.
+    pub(crate) fn concerns(&self, message: &str, phone: &str, said: Vouched) -> bool {
         let row = self.row(message).ok().flatten();
-        row.is_some_and(|row| row.sender == Sender::Device(phone.to_string()))
+        row.is_some_and(|row| {
+            row.sender == Sender::Device(phone.to_string())
+                && !(row.along && said == Vouched::Unknown(Waits::Closed))
+        })
     }
 
     /// Whether a run has a message of a phone's that its agent has not
@@ -811,15 +861,7 @@ impl Taken {
     /// The messages an earlier run of the session left with their words, in
     /// the order written.
     pub(crate) fn left(&self, session: &str) -> Result<Vec<Row>, String> {
-        let mut rows = self.with(vec![], false, |conn| {
-            conn.prepare(&format!(
-                "SELECT {COLUMNS} FROM taken_messages
-                 WHERE session = ?1 AND state IN ('held', 'handing') AND body IS NOT NULL
-                 ORDER BY written, rowid"
-            ))?
-            .query_map([session], row)?
-            .collect()
-        })?;
+        let mut rows = self.waiting(session)?;
         let open = self.open();
         rows.retain(|row: &Row| !open.contains_key(&row.message));
         Ok(rows)
@@ -853,6 +895,18 @@ impl Taken {
         self.with(0, false, |conn| {
             conn.execute(
                 "UPDATE taken_messages SET taken = taken - ?2 WHERE message = ?1",
+                params![message, by.as_millis() as i64],
+            )
+        })
+        .unwrap();
+    }
+
+    /// Has the message have gone to its agent `by` earlier.
+    #[cfg(test)]
+    pub(crate) fn handed_earlier(&self, message: &str, by: Duration) {
+        self.with(0, false, |conn| {
+            conn.execute(
+                "UPDATE taken_messages SET handed = handed - ?2 WHERE message = ?1",
                 params![message, by.as_millis() as i64],
             )
         })
@@ -901,6 +955,9 @@ impl Taken {
         self.dies.lock().unwrap().is_some_and(|(_, dead)| dead)
     }
 }
+
+#[path = "taken_moving.rs"]
+pub(crate) mod moving;
 
 #[cfg(test)]
 #[path = "taken_tests.rs"]

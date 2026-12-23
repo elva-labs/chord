@@ -19,6 +19,7 @@
  * Computer says held            Held, or sent on where no run is up
  * Computer says let go          Dropped, words available
  * Computer can't tell           Dropped, sent again only by the user
+ * It went to another computer   Held there, whose word counts from then on
  * History proves taken          Settled
  * Formerly held, full absence   Dropped, never resent automatically
  * Same run and instance         Retry the same id through its receipt ledger
@@ -146,6 +147,9 @@ export interface Unsent {
   released?: boolean;
   run?: string | null;
   instance?: string | null;
+  /** It came here along with its session, and this computer has not said yet
+      that it knows it. */
+  moved?: boolean;
 }
 
 /** What the computer kept of a message it was sent. */
@@ -198,6 +202,10 @@ const TRIES = [2000, 60_000] as const;
     shown. */
 const LOOK_EVERY = 20_000;
 
+/** How long a computer that is up and answers may not know a message that went
+    to it with its session. It takes in what came along just after the session. */
+const COMES_ALONG = 10 * 60_000;
+
 const online = () => typeof navigator === "undefined" || navigator.onLine !== false;
 
 /** When a message was written, as the time of day there, in RFC 3339. */
@@ -211,6 +219,9 @@ export function localTime(at: number): string {
 
 /** Whether the message still goes to the computer from here. */
 const goes = (message: Unsent) => (message.state === "sending" || message.state === "waiting") && !message.mail?.back;
+
+/** Whether the account may have the message, and so the computer by it. */
+const inAccount = ({ mail }: Unsent) => mail !== undefined && (mail.tried === true || mail.reached !== "phone");
 
 /** Whether the computer may have the message, by the direct way or as one it
     said it holds. */
@@ -249,9 +260,9 @@ function took(history: IntegratedHistory, message: Unsent, ahead = 0): boolean {
 }
 
 /** Delivery evidence is read in this order; an absent receipt alone proves
-    nothing. Of the `ahead` messages of the same words before this one,
-    `unclear` may never have got there: words that those would account for
-    may then be this one's. */
+    nothing. Of the `ahead` messages of the same words that words in the
+    history may be of before they are this one's, `unclear` may never have
+    got there: words that those would account for may then be this one's. */
 export function deliveryDecision(message: Unsent, { waiting, history, partial, covered, taken }: Read, sameRun = false, ahead = 0, unclear = 0): "taken" | "held" | "dropped" | "unknown" | "ask" | "retry" {
   const receipt = waiting.find((receipt) => receipt.message === message.id);
   if (receipt?.state === "taken" || receipt?.state === "withdrawn") return "taken";
@@ -266,7 +277,7 @@ export function deliveryDecision(message: Unsent, { waiting, history, partial, c
     case "unknown": return "unknown";
   }
   if (history !== null && took(history, message, ahead)) return "taken";
-  if (!sameRun && history !== null && message.doubtful && unclear > 0 && took(history, message, ahead - unclear)) return "ask";
+  if (!sameRun && history !== null && (message.doubtful || message.state === "held") && unclear > 0 && took(history, message, ahead - unclear)) return "ask";
   if (partial && (message.heldBefore || message.state === "held")) return covered?.includes(message.id) ? "dropped" : "ask";
   const ambiguous = message.alike < 0 && history?.items.some(({ event }) => renumbered(event, message));
   if (ambiguous) return "ask";
@@ -317,6 +328,9 @@ export class Outbox {
   shown: Shown | null = null;
 
   #unsent = $state<Unsent[]>([]);
+  /** Since when its computer lists other sessions and not this one, in
+      milliseconds; 0 while it is listed. */
+  unlistedSince = $state(0);
   #wake: ((id?: string) => void) | null = null;
   /** The answers not sent yet, by the request each is for. */
   #asks = new Map<string, AskDraft>();
@@ -896,28 +910,37 @@ export class Outbox {
     if (!here?.spent && (here?.doubtful || here?.asked)) this.#doubts = [...this.#doubts.filter((doubt) => doubt.id !== here.id), here];
   }
 
-  /** How many messages of the same words stand before this one that the
-      agent may have taken: each would account for one in the history. */
-  #ahead(message: Unsent) {
+  /** The messages of the same words that words in the history may be of
+      before they are this one's: those before it that the agent may have
+      taken. One that may still arrive holds up none written after it, so
+      for that one they are also those after it that may have got there. */
+  #twins(message: Unsent) {
     const at = this.#unsent.findIndex((item) => item.id === message.id);
-    return this.#unsent.slice(0, Math.max(0, at)).filter((item) => item.text.trim() === message.text.trim() &&
-      item.state !== "failed" && (item.state !== "dropped" || item.doubtful)).length;
+    if (at < 0) return [];
+    const overtaken = message.state === "dropped" && message.doubtful;
+    return this.#unsent.filter((item, place) => place !== at && item.text.trim() === message.text.trim() && item.state !== "failed" &&
+      (item.doubtful || (place < at ? item.state !== "dropped" : item.state === "held" || item.state === "sending" || inAccount(item))) &&
+      (place < at || overtaken));
   }
 
-  /** How many of those ahead may never have got there. */
+  /** How many those are: each would account for one in the history. */
+  #ahead(message: Unsent) {
+    return this.#twins(message).length;
+  }
+
+  /** How many of them may never have got there, or come after it. */
   #unclear(message: Unsent) {
     const at = this.#unsent.findIndex((item) => item.id === message.id);
-    return this.#unsent.slice(0, Math.max(0, at)).filter((item) => item.text.trim() === message.text.trim() &&
-      item.state !== "failed" && item.doubtful).length;
+    return this.#twins(message).filter((item) => item.doubtful || this.#unsent.indexOf(item) > at).length;
   }
 
   /** The agent took the message. The history has it from now on, so it
-      counts among the words those after it were written behind. */
+      counts among the words the others were written behind. */
   #taken(id: string) {
     const at = this.#unsent.findIndex((message) => message.id === id);
     if (this.#unsent[at]?.mail?.back) this.#late = [...this.#late, id];
-    if (at >= 0) for (const later of this.#unsent.slice(at + 1)) {
-      if (later.alike >= 0 && later.text.trim() === this.#unsent[at].text.trim()) later.alike += 1;
+    if (at >= 0) for (const other of this.#unsent) {
+      if (other.id !== id && other.alike >= 0 && other.text.trim() === this.#unsent[at].text.trim()) other.alike += 1;
     }
     this.settle(id);
   }
@@ -987,6 +1010,7 @@ export class Outbox {
 
   #held(message: Unsent) {
     message.state = "held";
+    message.moved = undefined;
     message.error = null;
     message.doubtful = false;
     if (message.mail) message.mail.reached = "computer";
@@ -999,8 +1023,9 @@ export class Outbox {
   async kept(phone: Phone, ids: string[]): Promise<TakenStates | null> {
     if (ids.length === 0) return null;
     try {
-      const answer = await this.#call<{ states: TakenStates; waits?: Record<string, string> } | null>(phone, "integrated_taken", { messages: ids });
+      const answer = await this.#call<{ states: TakenStates; waits?: Record<string, string>; moved?: Record<string, string> } | null>(phone, "integrated_taken", { messages: ids });
       if (!answer?.states) return null;
+      for (const [id, machine] of Object.entries(answer.moved ?? {})) this.#goAlong(phone, id, machine);
       const claimed = ([id]: [string, unknown]) => answer.waits?.[id] !== "claim" ||
         this.#unsent.some((message) => message.id === id && message.mail?.reached === "computer");
       return Object.fromEntries(Object.entries(answer.states).filter(claimed));
@@ -1008,6 +1033,79 @@ export class Outbox {
       if (outOfReach(error) || unsure(error)) throw error;
       if (completed(error)) throw { message: words(error), unsure: true };
       return null;
+    }
+  }
+
+  /** The message went to `machine` along with its session. It is kept with
+      what was written to the session there until that one says what became
+      of it. */
+  #goAlong(phone: Phone, id: string, machine: string) {
+    const message = this.#unsent.find((message) => message.id === id);
+    if (message === undefined || machine === this.machine || message.state === "failed" || message.state === "dropped") return;
+    this.#unsent = this.#unsent.filter((item) => item !== message);
+    this.#doubts = this.#doubts.filter((doubt) => doubt.id !== id);
+    outboxOf(machine, this.token).#cameAlong(phone, message);
+    this.#wake?.(id);
+    this.shown?.removed?.(id);
+    void this.#save();
+    void this.#leave();
+  }
+
+  #cameAlong(phone: Phone, { mail, ...message }: Unsent) {
+    if (this.#cleared || this.#unsent.some(({ id }) => id === message.id)) return;
+    this.#phone ??= accountPhone(phone);
+    // The account gave it out already, or has it for the other computer.
+    const came: Unsent = { ...message, ...(mail ? { mail: { ...mail, reached: "computer" } } : {}), state: "held", error: null, doubtful: false, run: null, instance: null, moved: true };
+    const later = this.#unsent.findIndex((item) => (item.at ?? 0) > (came.at ?? 0));
+    this.#unsent.splice(later < 0 ? this.#unsent.length : later, 0, came);
+    this.shown?.readAgain();
+    const here = this.#unsent.find(({ id }) => id === message.id)!;
+    if (here.mail?.back) void this.#bringBack(here);
+    else void this.#askAfter(phone, here);
+  }
+
+  /** Asks this computer about a message that came to it with its session,
+      until it knows it. One that answers for long that it does not never
+      will, however much of the time in between it is away. */
+  async #askAfter(phone: Phone, message: Unsent) {
+    const asks = () => !this.#cleared && this.#unsent.includes(message) && message.moved === true && message.state === "held" && !message.mail?.back;
+    let unknown = 0;
+    /** When it last answered so, unless it was out of reach since. */
+    let last: number | null = null;
+    let wait: number = TRIES[0];
+    while (asks()) {
+      const list = await phone.sessions().catch(() => null);
+      const gone = list?.inAccount === true && list.relay.state === "connected" && !list.machines.some(({ device }) => device === this.machine);
+      let unknownThere = gone;
+      if (list !== null && connected(list, this.machine)) {
+        try {
+          const states = await this.kept(phone, [message.id]);
+          const state = states?.[message.id];
+          if (!asks()) return;
+          if (state !== undefined) {
+            if (state === "given") this.#taken(message.id);
+            else if (state === "held" || state === "handing") this.#held(message);
+            else {
+              if (state === "unknown") this.#cantTell(message);
+              else this.#letGo(message);
+              this.shown?.uncertain?.(message.id, message.error!);
+            }
+            this.shown?.readAgain();
+            return;
+          }
+          unknownThere = states !== null;
+        } catch { /* It is asked again. */ }
+      }
+      if (!asks()) return;
+      if (unknownThere) {
+        const now = Date.now();
+        // The app may have been suspended for longer than it paused.
+        unknown += Math.min(now - (last ?? now), TRIES[1]);
+        last = now;
+        if (unknown >= COMES_ALONG) return this.#uncertain(message);
+      } else last = null;
+      await this.#pause(wait);
+      wait = Math.min(wait * 2, TRIES[1]);
     }
   }
 
@@ -1023,6 +1121,7 @@ export class Outbox {
     this.#ended(message);
     message.state = "dropped";
     message.error = CANT_TELL;
+    message.moved = undefined;
     message.doubtful = false;
     message.asked = false;
   }
@@ -1062,6 +1161,8 @@ export class Outbox {
     for (const message of [...this.#unsent]) {
       const receipt = read.waiting.find((receipt) => receipt.message === message.id);
       const inHistory = read.history !== null && took(read.history, message, this.#ahead(message));
+      // The computer may not have taken in yet what came with the session.
+      if (message.moved && receipt === undefined && read.taken?.[message.id] === undefined && !(read.history !== null && named(read.history, message))) continue;
       // A read started before this delivery cannot declare its receipt missing.
       if (receipt === undefined && !inHistory && read.taken?.[message.id] === undefined && !(message.state === "held" && held.includes(message.id))) continue;
       switch (deliveryDecision(message, read, false, this.#ahead(message), this.#unclear(message))) {
@@ -1088,7 +1189,8 @@ export class Outbox {
           message.doubtful = false;
           break;
         case "ask":
-          if (message.mail?.back) break;
+          // One that may still arrive says so already.
+          if (message.mail?.back || (message.state === "dropped" && message.doubtful)) break;
           this.#ended(message);
           message.state = "dropped";
           message.error = UNSEEN;
@@ -1242,6 +1344,7 @@ export class Outbox {
   }
   #letGo(message: Unsent) {
     this.#ended(message);
+    message.moved = undefined;
     message.state = "dropped";
     message.error = NOT_TAKEN;
     message.doubtful = false;
@@ -1330,6 +1433,8 @@ export class Outbox {
       return true;
     }
     const taken = await this.kept(phone, doubts.map((doubt) => doubt.id));
+    // It went to another computer with its session, which is asked from now on.
+    if (!this.#unsent.includes(message)) return true;
     const own = taken?.[message.id];
     // Its run is over and it waits for the next one, which its machine then
     // hands it to: sent again, it has the session started.
@@ -1418,12 +1523,13 @@ export class Outbox {
     void this.text;
     void this.attachments.needsReattachment;
     for (const message of this.#unsent) {
-      void message.state; void message.error; void message.doubtful; void message.asked;
+      void message.state; void message.error; void message.doubtful; void message.asked; void message.moved;
       const mail = message.mail;
       void mail?.from; void mail?.reached; void mail?.tried; void mail?.offline; void mail?.back; void mail?.direct; void mail?.gone;
     }
     void this.#cancels.length;
     void this.#gone.length;
+    void this.unlistedSince;
   }
 
   /** Track attachment edits separately from typing so a new pick, removal
@@ -1445,6 +1551,7 @@ export class Outbox {
       ...(this.#gone.length ? { gone: this.#gone } : {}),
       ...(this.images.length ? { addedAt: this.attachments.addedAt } : {}),
       ...(this.attachments.released ? { released: true } : {}),
+      ...(this.unlistedSince ? { unlistedSince: this.unlistedSince } : {}),
       missingImages: this.attachments.needsReattachment, unsent: this.#unsent, doubts };
   }
 
@@ -1496,6 +1603,7 @@ export class Outbox {
     for (const image of this.images.slice(0, saved.images.length)) confirmed.add(image);
     this.attachments.addedAt ||= saved.addedAt ?? 0;
     if (saved.released) this.attachments.released = true;
+    this.unlistedSince ||= saved.unlistedSince ?? 0;
     if (saved.missingImages) this.attachments.failed = true;
     this.#removed = [...new Set([...(saved.removed ?? []), ...this.#removed])];
     const omitted = new Set(this.#removed);
@@ -1505,7 +1613,7 @@ export class Outbox {
     this.#doubts = [...saved.doubts.filter(item => !omitted.has(item.id) && !this.#doubts.some(live => live.id === item.id)), ...this.#doubts];
     const remaining = saved.unsent.filter(item => !omitted.has(item.id));
     const restored = remaining.filter((saved) => !pending.some((live) => live.id === saved.id)).map((message) => {
-      if (message.released && message.state === "dropped") return message;
+      if (message.moved || (message.released && message.state === "dropped")) return message;
       if (message.missingImages && message.state !== "held") return { ...message, state: "dropped" as const, error: NO_IMAGE, doubtful: true };
       if (message.state === "sending" || message.state === "waiting" || message.state === "held") {
         // The account may have what was being left there as the app closed.
@@ -1520,7 +1628,8 @@ export class Outbox {
     this.#wake?.();
     const scoped = accountPhone(phone);
     for (const message of this.#unsent.filter((message) => restored.some((saved) => saved.id === message.id))) {
-      if (message.state !== "waiting") continue;
+      if (message.moved && !message.mail?.back) { void this.#askAfter(scoped, message); continue; }
+      if (message.state !== "waiting" && !message.moved) continue;
       if (message.mail?.back) { void this.#bringBack(message); continue; }
       if (message.doubtful) {
         this.#doubts = [...this.#doubts.filter(doubt => doubt.id !== message.id), message];
@@ -1554,11 +1663,16 @@ export class Outbox {
 /** The budget counts the base64 strings as they appear in the sealed file. */
 const MAX_IMAGES = 12;
 const MAX_DATA = 8 * 1024 * 1024;
+
+/** How long a session must be off its computer's list, and an image kept
+    for it, before the image may make room. One that was closed or did not
+    start is off the list too, and may be opened again. */
+const OFF_LIST = 7 * 24 * 60 * 60 * 1000;
 interface Holder { at: number; images: readonly IntegratedImage[]; release: (() => void) | null }
 
 /** Whether `extra` fits beside every image kept. Where it does not, the
-    oldest images of sessions their computers no longer list make room,
-    and only where that is enough. */
+    oldest images of sessions their computers have long not listed make
+    room, and only where that is enough. */
 function fits(owner: Outbox, extra: readonly IntegratedImage[], moving?: string) {
   let count = 0;
   let bytes = 0;
@@ -1568,11 +1682,14 @@ function fits(owner: Outbox, extra: readonly IntegratedImage[], moving?: string)
   };
   const within = () => count <= MAX_IMAGES && bytes <= MAX_DATA;
   add(extra);
+  noteListed();
+  const now = Date.now();
   const spare: Holder[] = [];
   for (const box of new Set([...boxes.values(), owner])) {
     const holders = box.holders(box === owner ? moving : undefined);
     for (const { images } of holders) add(images);
-    if (box !== owner && unlisted(box)) spare.push(...holders.filter(({ release }) => release !== null));
+    if (box !== owner && lists(box) === false)
+      spare.push(...holders.filter(({ at, release }) => release !== null && now - Math.max(at, box.unlistedSince) > OFF_LIST));
   }
   const going: Holder[] = [];
   for (const holder of spare.sort((a, b) => a.at - b.at)) {
@@ -1588,12 +1705,23 @@ function fits(owner: Outbox, extra: readonly IntegratedImage[], moving?: string)
 /** The sessions as last told, for whether one is still there. */
 let listed: (() => SessionsList | null) | null = null;
 
-/** A connected computer does not list the session. One that is away says
-    nothing of its sessions. */
-function unlisted({ machine, token }: Outbox) {
+/** Whether its computer lists the session; null where it does not say. One
+    that is away says nothing of its sessions, nor does one that lists none,
+    as while it quits. */
+function lists({ machine, token }: Outbox): boolean | null {
   const list = listed?.();
-  return !!list?.inAccount && connected(list, machine) &&
-    !list.sessions.some((row) => row.machine === machine && row.token === token);
+  if (!list?.inAccount || !connected(list, machine)) return null;
+  const rows = list.sessions.filter((row) => row.machine === machine);
+  return rows.length === 0 ? null : rows.some((row) => row.token === token);
+}
+
+/** Keeps since when each session is off its computer's list. */
+function noteListed() {
+  for (const box of boxes.values()) {
+    const there = lists(box);
+    if (there) box.unlistedSince = 0;
+    else if (there === false) box.unlistedSince ||= Date.now();
+  }
 }
 
 const boxes = new Map<string, Outbox>();
@@ -1771,6 +1899,7 @@ export function followOutgoing(phone: Phone, list?: () => SessionsList | null): 
       $effect(() => {
         void revision;
         const live = list?.();
+        untrack(noteListed);
         for (const box of boxes.values()) {
           if (live?.inAccount && connected(live, box.machine) &&
               live.machines.some(row => row.device === box.machine && row.removed?.includes(box.token)) &&

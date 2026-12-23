@@ -171,6 +171,45 @@ test.each([[0, [LATER], ["dropped", "held"]], [1, [], ["dropped", "dropped"]], [
   },
 );
 
+test("the words of a later message are not taken for an earlier one that may still arrive as the conversation is read", async () => {
+  const { fake, sent } = await computer(null);
+  fake.answerCall("integrated_history", () => renumbered(1));
+  const b = box();
+  b.restore(fake.phone, twins() as never);
+  // The page reads the history before the later one is looked at.
+  b.reconcile([], { history: renumbered(1) as never, waiting: [], taken: null });
+  expect(b.unsent.map(({ id, error }) => ({ id, error }))).toEqual([{ id: ID, error: MAY_ARRIVE }, { id: LATER, error: null }]);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(sent).toEqual([]);
+  expect(b.unsent[1]).toMatchObject({ id: LATER, state: "dropped", asked: true });
+});
+
+test("an earlier message that may still arrive stays once the later one of the same words is known to be taken", async () => {
+  const { fake } = await computer(null);
+  const b = box();
+  const { unsent, ...rest } = twins();
+  b.restore(fake.phone, { ...rest, unsent: [unsent[0]] } as never);
+  void b.send(fake.phone, LATER, "Go on", [], 0);
+  await vi.advanceTimersByTimeAsync(0);
+  b.heard({ type: "turnStarted", messages: [LATER] } as never);
+  b.reconcile([], { history: renumbered(1) as never, waiting: [], taken: null });
+  expect(b.unsent.map(({ id, error }) => ({ id, error }))).toEqual([{ id: ID, error: MAY_ARRIVE }]);
+  b.reconcile([], { history: renumbered(2) as never, waiting: [], taken: null });
+  expect(b.unsent).toEqual([]);
+});
+
+test("a message the computer had is not called untaken where its words may be an earlier one's", async () => {
+  const { fake } = await computer(null);
+  const b = box();
+  const { unsent, ...rest } = twins();
+  b.restore(fake.phone, { ...rest, unsent: [unsent[0]] } as never);
+  void b.send(fake.phone, LATER, "Go on", [], 0);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(b.held).toEqual([LATER]);
+  b.reconcile([LATER], { history: renumbered(1) as never, waiting: [], taken: null });
+  expect(b.unsent[1]).toMatchObject({ id: LATER, state: "dropped", doubtful: true, error: "whether the agent took it is not known" });
+});
+
 test("a message removed while the history lags keeps its id through Undo and Try again", async () => {
   const { fake, sent } = await computer(null);
   // The run has it, and its history does not say so yet.
@@ -195,4 +234,127 @@ test("a message removed while the history lags keeps its id through Undo and Try
   await vi.advanceTimersByTimeAsync(0);
   expect(sent.map((params) => params.message)).toEqual([ID, ID]);
   talk.close();
+});
+
+/** A computer the session left for `n`, which answers what `there` says of
+    the message once it is up. */
+async function moved(there: { up: boolean; states: TakenStates; moved?: Record<string, string> }) {
+  const { fake, sent } = await computer({});
+  const list = () => ({ ...UP, machines: [UP.machines[0], { ...UP.machines[0], device: "n", name: "Juniper", ...(there.up ? {} : { state: "asleep", follows: "synced" }) }] }) as SessionsList;
+  const tell = () => fake.setSessions(list());
+  tell();
+  await fake.phone.conversationFollow("n", "s");
+  await fake.phone.conversationFollow("m", "s");
+  const asked: string[] = [];
+  fake.answerCall("integrated_snapshot", () => { throw { message: NOT_RUNNING }; });
+  fake.answerCall("integrated_history", () => { throw { message: "That session is no longer on the machine." }; });
+  fake.answerCall("integrated_taken", (_, of) => {
+    asked.push(of!.machine);
+    return of!.machine === "m" ? { states: { [ID]: "unknown" }, moved: { [ID]: "n" } } : { states: there.states, moved: there.moved ?? {} };
+  });
+  const [here, next] = [outboxOf("m", "s"), outboxOf("n", "s")];
+  here.restore(fake.phone, kept("held") as never);
+  await vi.advanceTimersByTimeAsync(3000);
+  return { fake, sent, here, next, asked, tell };
+}
+const stands = (b: Outbox) => b.unsent.map(({ id, state, error }) => ({ id, state, error }));
+const HELD = [{ id: ID, state: "held", error: null }];
+
+test("a message that went along with its session is kept until the computer the session is on says what became of it", async () => {
+  const there = { up: false, states: {} as TakenStates };
+  const { here, next, asked, sent, tell } = await moved(there);
+  expect(stands(here)).toEqual([]);
+  expect(stands(next)).toEqual(HELD);
+  await vi.advanceTimersByTimeAsync(3_600_000);
+  expect(stands(next)).toEqual(HELD);
+  expect(asked).not.toContain("n");
+  // It took the session and not yet what came along.
+  there.up = true;
+  tell();
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(asked).toContain("n");
+  next.reconcile([ID], { history: LAGS as never, waiting: [], taken: {} });
+  expect(stands(next)).toEqual(HELD);
+  there.states = { [ID]: "given" };
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(stands(next)).toEqual([]);
+  expect(sent).toEqual([]);
+});
+
+test.each([["refused", "the agent did not take it"], ["unknown", CANT_TELL]] as const)("a message the computer it went to says was %s is not said to be taken", async (state, error) => {
+  const { here, next } = await moved({ up: true, states: { [ID]: state } });
+  expect(stands(here)).toEqual([]);
+  expect(stands(next)).toEqual([{ id: ID, state: "dropped", error }]);
+});
+
+test("a message the computer it went to never knows does not wait for good", async () => {
+  const { next } = await moved({ up: true, states: {} });
+  expect(stands(next)).toEqual(HELD);
+  await vi.advanceTimersByTimeAsync(12 * 60_000);
+  expect(stands(next)).toEqual([{ id: ID, state: "dropped", error: CANT_TELL }]);
+});
+
+test("the time a computer is away does not count as time it does not know the message", async () => {
+  const there = { up: true, states: {} as TakenStates };
+  const { next, tell } = await moved(there);
+  for (let round = 0; round < 3; round += 1) {
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    there.up = false;
+    tell();
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    there.up = true;
+    tell();
+  }
+  expect(stands(next)).toEqual(HELD);
+  await vi.advanceTimersByTimeAsync(12 * 60_000);
+  expect(stands(next)).toEqual([{ id: ID, state: "dropped", error: CANT_TELL }]);
+});
+
+test("the time the app is suspended does not count as time the computer does not know the message", async () => {
+  const { next } = await moved({ up: true, states: {} });
+  vi.setSystemTime(Date.now() + 3_600_000);
+  await vi.advanceTimersByTimeAsync(3 * 60_000);
+  expect(stands(next)).toEqual(HELD);
+});
+
+test("a message that went on with its session once more is asked about there", async () => {
+  const { next } = await moved({ up: true, states: { [ID]: "unknown" }, moved: { [ID]: "o" } });
+  expect(stands(next)).toEqual([]);
+  expect(stands(outboxOf("o", "s"))).toEqual(HELD);
+});
+
+test("a message that went along is still asked about after the app was closed", async () => {
+  const there = { up: false, states: { [ID]: "given" } as TakenStates };
+  const { fake, next, tell } = await moved(there);
+  const saved = JSON.parse(JSON.stringify(next.saved()));
+  clearOutboxes();
+  const again = outboxOf("n", "s");
+  again.restore(fake.phone, saved);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(stands(again)).toEqual(HELD);
+  there.up = true;
+  tell();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(stands(again)).toEqual([]);
+});
+
+test("a message taken back as it went along is taken back where it went", async () => {
+  const there = { up: false, states: {} as TakenStates };
+  const { fake, here, next, tell } = await moved(there);
+  expect(stands(here)).toEqual([]);
+  const withdrawn: string[] = [];
+  fake.answerCall("integrated_withdraw", (_, of) => { withdrawn.push(of!.machine); });
+  await fake.phone.conversationFollow("n", "s");
+  // As one that was left in the account, whose take-back was under way.
+  fake.phone.mail = async () => "taken";
+  const [message] = JSON.parse(JSON.stringify(next.saved())).unsent;
+  clearOutboxes();
+  const again = outboxOf("n", "s");
+  there.up = true;
+  tell();
+  again.restore(fake.phone, { ...kept("held"), machine: "n", unsent: [{ ...message, mail: { from: "phone", written: 1, reached: "computer", tried: true, back: true } }] } as never);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(withdrawn).toEqual(["n"]);
+  expect(again.unsent).toEqual([]);
+  expect(again.text).toBe("Open a PR");
 });

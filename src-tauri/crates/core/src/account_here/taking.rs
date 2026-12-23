@@ -49,6 +49,9 @@ pub enum TakenIn {
         device: String,
         /// None while the account does not show the session here.
         checks: Option<Box<ContinueChecks>>,
+        /// The messages of other devices are taken in as such, which the
+        /// hold of the session is to say.
+        takes_messages: bool,
     },
     Working {
         progress: Option<ContinueProgress>,
@@ -191,7 +194,11 @@ impl AccountHere {
                 })
                 .transpose()?
                 .map(Box::new);
-            return Ok(TakenIn::Checks { device, checks });
+            return Ok(TakenIn::Checks {
+                device,
+                checks,
+                takes_messages: true,
+            });
         };
         if asked.arrival {
             return self.arrival(&asked.token, claim);

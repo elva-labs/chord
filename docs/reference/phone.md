@@ -604,7 +604,8 @@ renumbers messages counts only when the phone knew the earlier number of
 matches. Messages with the same text, such as pictures without words,
 are matched in the order they were sent. Where an earlier one of them may
 never have arrived, the phone can't tell whose the match is, and asks the
-writer before sending again. A transcript can keep the words without the attachments.
+writer before sending again. The earlier one goes on saying that it may
+still arrive. A transcript can keep the words without the attachments.
 Missing or truncated history, or an unknown earlier count, can require
 the writer to confirm another attempt. An already-sent
 reply triggers a fresh read to find whether the agent took the message.
@@ -618,6 +619,12 @@ whether the agent read a message, and its harness's history does not settle
 it, the phone says so and offers **Send again**, which sends the words as a
 new message. Nothing sends them by itself. A computer that
 does not keep this is read by its receipts and history alone.
+
+Where a session goes on on another computer, a message that no agent had
+yet goes along. The phone then keeps it with the session on that computer
+and asks there what became of it, however long that computer is away. A
+computer that has answered for ten minutes that it does not know the message
+can't tell either. Time in which it is out of reach does not count.
 
 A message removed while the computer refuses to withdraw it, and which
 neither its receipts nor its history name, keeps its id. After **Undo**,
@@ -657,9 +664,10 @@ immediately. All drafts and waiting messages share
 a limit of 12 images and 8 MiB of base64 data. A pick over either limit
 leaves earlier attachments in place and names the image that did not fit.
 When space runs out, the phone first removes the oldest images of sessions
-that a connected computer does not list, and only when that makes enough
-room. It never removes those of a listed session or of a computer that is
-away. If the session comes back, the message or draft says that its image
+that a connected computer has not listed for a week, and only when that
+makes enough room. A session that was closed or did not start keeps its
+images that long. An image kept for less than a week stays, as do those of a
+listed session and of a computer that is away or lists no sessions at all. If the session comes back, the message or draft says that its image
 was removed.
 
 Taking a message back moves its images to the draft. A message whose

@@ -704,6 +704,9 @@ impl Core {
             not(target_env = "musl")
         ))]
         if let Some(account) = &account {
+            if let Some(taken) = &integrated.taken {
+                account.moves_messages_of(taken);
+            }
             let sessions = Arc::downgrade(&integrated);
             account.on_went_elsewhere(move |conversation| {
                 if let Some(sessions) = sessions.upgrade() {
@@ -2981,7 +2984,7 @@ impl Core {
 
     /// The machine the session `token` went on on, where it went on on
     /// another one: it starts there, not here, until it is brought back.
-    fn continues_on(&self, token: &str) -> Option<String> {
+    pub(crate) fn continues_on(&self, token: &str) -> Option<String> {
         #[cfg(all(
             any(target_os = "macos", target_os = "windows", target_os = "linux"),
             not(target_env = "musl")

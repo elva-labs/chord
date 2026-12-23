@@ -993,7 +993,8 @@ A message sent in the window of the machine itself does not go this way.
 | `given` | The agent took the message. |
 | `passed` | It was taken back, or its run ended without taking it. |
 | `refused` | The harness would not take it. |
-| `unknown` | Chord ended as the message was handed over, or the agent never confirmed it, and nothing tells whether the agent read it. |
+| `unknown` | Chord ended as the message was handed over, or the agent never confirmed it or hangs with it, and nothing tells whether the agent read it. |
+| `moved` | It went to another machine along with its session. The answer to a phone calls this `unknown`, since nothing here tells what becomes of it, and names the machine it went to. |
 
 The words are kept with the id only while the message is `held` or
 `handing`, and only for a message that says when it was written. A sender
@@ -1024,7 +1025,9 @@ the run ends while it is being handed over.
 While the harness's process from before still runs, a message in `handing`
 is left alone. The core looks in the background for the end of that
 process, at most five seconds apart, and then settles the message as above.
-It stops looking when Chord ends.
+A process that hangs may never end, so a message it was handed more than six
+hours ago becomes `unknown` unless a history has it. The core stops looking
+when Chord ends.
 
 A session that is going back to an earlier point takes no message. It is
 handed what was left once it has gone back, or could not.
@@ -1043,6 +1046,70 @@ does one sent in time to an agent that takes messages while it works, as
 Claude Code does, and read only once a long turn ends: the message is with
 the harness by then, and nothing can be put ahead of it. The conversation
 leaves out only a note that is word for word one Chord writes.
+
+#### When the session moves
+
+A message that is `held` goes along when its session is
+[held for a move](reference/sessions.md#holding-a-session-for-a-move). It
+stands in the queue of the move among the messages of the session's run, in
+the order written, and its entry names the device it is from. A message
+written in the window takes its place by the time it was first sent, which
+goes along with it. A phone's entry also names the message the phone wrote
+before it where that goes along too, and stands behind it even where the
+phone's clock was set back between them. Before the
+session is frozen, a claim the message still owes in the account is
+answered, and one in `handing` is settled. Where Chord ended after the
+account gave it a message and before it kept the words, the words are kept
+now, and the session does not leave before the account answers. The move waits while an old agent
+may still read a message, or while one is just being handed over. Move now
+does not wait for an old agent: the message it has becomes `unknown`.
+
+The message stays `held` on the source while the move can still be undone.
+Nothing is done with it there meanwhile: it starts no run, it can't be taken
+back, and the same message sent again is answered as sent already. A request
+to take it back that was left in the account is acted on once the move has
+been undone. When the account says that the move carried the queue, the
+message becomes `moved`, and only then is the source's record of the move
+let go. A move that is undone leaves the message `held`, and the next run on
+the source is handed it.
+
+The destination writes each such message down as `held` under the same id
+before it gives it to an agent, and then takes its entry out of the queue. A
+crash in between finds the message by its id and does not give it again. The
+destination asks the account whether the phone was removed, also where other
+devices may not open it, and drops the message of one that was. Where the
+account does not answer, the message waits there and is asked about again.
+That holds until the agent is given it, also where it first stands behind a
+turn or its run ends.
+
+A phone that asks the source about a message that is `moved` is told the
+machine it went to, and from then on asks that one, also before the phone
+lists the session there. The destination answers `held` for a message that
+stands in the queue it took in and has no record of its own yet. It takes
+in the queue just after the session, so the phone keeps the message until
+the destination knows it. Where the session moves on before a run was
+started on the destination, that machine writes down where the message went
+and answers with it. An earlier version of the phone app does not ask
+on. It says that the computer can't tell whether the agent read the message,
+and sends it again only where the user does.
+
+A message that says no time of writing goes along only as one of the run's
+queue, which does not name its device. The source keeps none of its words
+and answers `unknown` for it.
+
+A destination says that it takes in such entries when it asks for the hold,
+or in its answer to the checks where the source sends the session. An
+earlier version of Chord says nothing of it and is sent none of them, since
+it could lose one or give it twice. The messages stay on the source.
+
+A message that is still `held` on the source once the session is on another
+machine becomes `refused`, so that its phone says that it was not sent. This
+happens to one that came after the session was frozen, to those left behind
+for a destination that does not take them in, and to those of a session that
+was continued elsewhere without asking the source. Where the machine that took the session deleted its record, the messages that went
+along become `unknown`. A message the account gave the source as Chord
+ended there becomes `refused` likewise. One the source has not claimed in the account
+yet stays there until it expires or its phone takes it back.
 
 ### Messages left in the account
 

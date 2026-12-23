@@ -123,6 +123,14 @@ pub fn shape(
         }
         return Ok(Value::Object(params));
     }
+    // Asked also of a machine the session has left, or has just come to.
+    if method == "integrated_taken" {
+        let messages = given["messages"]
+            .as_array()
+            .filter(|messages| messages.iter().all(Value::is_string))
+            .ok_or_else(|| Failure::new("No messages were asked about."))?;
+        return Ok(json!({ "token": followed.token, "messages": messages }));
+    }
     let row = row.ok_or_else(|| Failure::new("That session is no longer on the machine."))?;
     match method {
         "history_images" if given.get("picture").is_some() => {
@@ -165,13 +173,6 @@ pub fn shape(
             Ok(json!({ "token": row.token, "turn": turn }))
         }
         "sessions_held_resume" => Ok(json!({ "token": row.token })),
-        "integrated_taken" => {
-            let messages = given["messages"]
-                .as_array()
-                .filter(|messages| messages.iter().all(Value::is_string))
-                .ok_or_else(|| Failure::new("No messages were asked about."))?;
-            Ok(json!({ "token": row.token, "messages": messages }))
-        }
         _ => Err(Failure::new(format!("The phone does not ask {method}."))),
     }
 }
@@ -246,6 +247,16 @@ pub fn call(
                     failure
                 }
             })?;
+        // The messages went along with their session to these machines, which
+        // the phone asks next, whether or not they list the session yet.
+        if let Some(moved) = answer["moved"]
+            .as_object()
+            .filter(|_| method == "integrated_taken")
+        {
+            for machine in moved.values().filter_map(Value::as_str) {
+                watch.remember(machine, of.token);
+            }
+        }
         // The run the snapshot is of, for what acts on it to name.
         if method == "integrated_snapshot" && answer.is_object() {
             answer["phoneHarness"] =
@@ -578,6 +589,12 @@ mod tests {
                 Ok(json!({ "token": "t-1", "messages": ["m-1"] }))
             );
         }
+        // The session has left the machine.
+        let asked = json!({ "messages": ["m-1"] });
+        assert_eq!(
+            shape("integrated_taken", &asked, &followed(None), None),
+            Ok(json!({ "token": "t-1", "messages": ["m-1"] }))
+        );
         assert!(shape(
             "integrated_taken",
             &json!({}),
@@ -585,6 +602,34 @@ mod tests {
             Some(&row(None))
         )
         .is_err());
+    }
+
+    #[test]
+    fn the_machine_a_message_went_to_with_its_session_may_be_asked_too() {
+        let (carried, _far) = FarEnd::start(Box::new(|method, _| match method {
+            "hello" => Ok(hello_ok().unwrap()),
+            "sessions_held" => Ok(json!({ "rows": [] })),
+            "integrated_taken" => {
+                Ok(json!({ "states": { "m-1": "unknown" }, "moved": { "m-1": "juniper" } }))
+            }
+            _ => Err("no".into()),
+        }));
+        let machine = Machine::open(carried, "Pixel 9", Arc::new(|_| {}), unheard()).unwrap();
+        machine.announce();
+        let watch = Watch::default();
+        watch.remember("studio", "t-1");
+        let given = json!({ "messages": ["m-1"] });
+        let ask = |device| {
+            let of = Of {
+                device,
+                token: "t-1",
+            };
+            call(&watch, Some(&machine), of, "integrated_taken", &given)
+        };
+        assert_eq!(ask("juniper"), Err(Failure::new(NOT_OPEN)));
+        ask("studio").unwrap();
+        ask("juniper").unwrap();
+        assert_eq!(ask("other"), Err(Failure::new(NOT_OPEN)));
     }
 
     #[test]
