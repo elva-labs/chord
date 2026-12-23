@@ -54,6 +54,8 @@ pub(super) struct Moves {
     /// The sessions whose copy is being uploaded, also after the move it
     /// was for was taken back.
     pub(super) uploads: Mutex<HashSet<String>>,
+    /// Held while the file of the moves here that can be undone is edited.
+    pub(super) here: Mutex<()>,
 }
 
 struct Active {
@@ -74,7 +76,7 @@ pub(super) fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Moves {
-    fn session(&self, token: &str) -> Arc<Mutex<()>> {
+    pub(super) fn session(&self, token: &str) -> Arc<Mutex<()>> {
         held(&self.sessions)
             .entry(token.to_string())
             .or_default()

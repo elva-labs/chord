@@ -4212,7 +4212,9 @@ async fn account_elsewhere_briefing(
 
 /// The checks of another machine's session `token`, read against the
 /// project `folders` the window has open, with the work going `into` the
-/// place asked for and under the harness `account` named, when given.
+/// place asked for and under the harness `account` named, when given. With
+/// `now` the account is asked what changed first, and the work goes where it
+/// goes by itself.
 #[tauri::command]
 async fn account_continue_checks(
     core: State<'_, Arc<Core>>,
@@ -4220,13 +4222,16 @@ async fn account_continue_checks(
     folders: Vec<String>,
     into: Option<chord_core::continue_work::Destination>,
     account: Option<String>,
+    now: Option<bool>,
 ) -> Result<Value, String> {
     let core = Arc::clone(&core);
     blocking(move || {
-        value(
-            core.account()?
-                .continue_checks(&token, &folders, into, account.as_deref())?,
-        )
+        let here = core.account()?;
+        value(if now == Some(true) {
+            here.continue_checks_now(&token, &folders, account.as_deref())?
+        } else {
+            here.continue_checks(&token, &folders, into, account.as_deref())?
+        })
     })
     .await
 }
@@ -4391,6 +4396,31 @@ async fn account_continue_undo(
 ) -> Result<chord_core::account_here::Undone, String> {
     let core = Arc::clone(&core);
     blocking(move || core.account()?.continue_undo(&token)).await
+}
+
+/// The sessions that moved here and can still be moved back.
+#[tauri::command]
+async fn account_moved_here(core: State<'_, Arc<Core>>) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.moved_here())).await
+}
+
+/// Moves the session `token`, which does not run here any more, back to the
+/// machine it came from.
+#[tauri::command]
+async fn account_move_back(
+    core: State<'_, Arc<Core>>,
+    token: String,
+) -> Result<chord_core::account_here::Undone, String> {
+    let core = Arc::clone(&core);
+    blocking(move || core.account()?.move_back(&token)).await
+}
+
+/// Keeps the move of the session `token` here for good.
+#[tauri::command]
+async fn account_stay_here(core: State<'_, Arc<Core>>, token: String) -> Result<(), String> {
+    let core = Arc::clone(&core);
+    blocking(move || core.account()?.stay_here(&token)).await
 }
 
 /// Lets go of the run of the session `token` whose claim could not be
@@ -5671,6 +5701,9 @@ pub fn run() {
             account_continue_claim,
             account_continue_undo,
             account_continue_forget,
+            account_moved_here,
+            account_move_back,
+            account_stay_here,
             account_take_newer_work,
             account_continue_waiting,
             account_choose,

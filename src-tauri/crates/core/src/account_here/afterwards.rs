@@ -415,6 +415,15 @@ impl Inner {
                         && marks.iter().any(|m| m.deleted && &m.token == token))
                     || (!home.contains(token) && rows.iter().any(|row| &row.token == token))
             });
+            // One moved back takes the requests its record carries again.
+            for token in before.keys().filter(|token| home.contains(token)) {
+                let row = rows.iter().find(|row| &row.token == token);
+                if let Some(conversation) = row.and_then(|row| row.conversation.as_ref()) {
+                    let asks = engine.carried_asks(token).unwrap_or_default();
+                    let path = crate::kept_asks::path(&self.home);
+                    let _ = crate::kept_asks::take_in(&path, conversation, &asks);
+                }
+            }
             let mut todo = Vec::new();
             let mut stopped = Vec::new();
             for one in &away {
@@ -870,7 +879,7 @@ impl Inner {
                     &stream,
                     &head,
                     DEFAULT_MAX_SNAPSHOT_BYTES,
-                    &|| false,
+                    &|_, _| false,
                 );
                 let archives = match fetched {
                     Ok(archives) => archives,

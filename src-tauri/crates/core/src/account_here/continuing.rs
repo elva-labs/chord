@@ -237,6 +237,22 @@ pub struct Undone {
     pub back_on: Option<String>,
 }
 
+/// A session that moved here and can be moved back, as the window shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MovedHere {
+    pub token: String,
+    pub machine_id: String,
+    pub machine: Option<String>,
+    /// When it moved, in milliseconds.
+    pub at: u64,
+    pub checkout: String,
+    pub worktree: bool,
+    pub branch: Option<String>,
+    /// The branch this checkout's own changes were kept on.
+    pub kept: Option<String>,
+}
+
 /// What the window chose on the card.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -278,6 +294,8 @@ pub enum StepState {
     Started,
     /// Fetching from the project's remote, which may ask for a key.
     Fetching,
+    /// Fetching from the account, some of it here.
+    Loading,
     Done,
     Failed,
     Cancelled,
@@ -296,6 +314,10 @@ pub struct ContinueProgress {
     /// What the step holds once done: bytes of conversation, commits not
     /// pushed, files not committed.
     pub count: Option<u64>,
+    /// While a step is `loading`, the bytes there are in all, of which
+    /// `count` are here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
     /// The remote fetched from.
     pub remote: Option<String>,
 }
@@ -423,6 +445,21 @@ impl super::AccountHere {
         self.inner.continue_checks(token, folders, into, account)
     }
 
+    /// The checks as [`AccountHere::continue_checks`] gives them, read
+    /// after the account is asked what changed.
+    pub fn continue_checks_now(
+        &self,
+        token: &str,
+        folders: &[String],
+        account: Option<&str>,
+    ) -> Result<ContinueChecks, String> {
+        let engine = self.inner.engine_now()?;
+        engine
+            .pull(self.inner.time.now())
+            .map_err(|e| e.to_string())?;
+        self.continue_checks(token, folders, None, account)
+    }
+
     /// Continues the session `choice` names here, telling `progress` as
     /// each step starts and ends; `cancel` stops it between steps.
     pub fn continue_here(
@@ -451,6 +488,25 @@ impl super::AccountHere {
     /// read, keeping the conversation and the work as they are now.
     pub fn continue_forget(&self, token: &str) -> Result<(), String> {
         self.inner.continue_forget(token)
+    }
+
+    /// The sessions that moved here and can still be moved back.
+    pub fn moved_here(&self) -> Vec<MovedHere> {
+        self.inner.moved_here()
+    }
+
+    /// Moves the session `token` back to the machine it came from, which
+    /// need not be there: the account is told, and then what the move did
+    /// here is undone. What changed here since stays as it is, and the
+    /// answer says so. The session must not run here.
+    pub fn move_back(&self, token: &str) -> Result<Undone, String> {
+        self.inner.move_back(token)
+    }
+
+    /// Keeps the move of the session `token` here for good, as it goes on
+    /// here.
+    pub fn stay_here(&self, token: &str) -> Result<(), String> {
+        self.inner.stay_here(token)
     }
 
     /// Every run of continuing that waits on the user, whatever the
@@ -541,6 +597,13 @@ thread_local! {
 
 /// The file in the state folder holding the runs that wait on the user.
 const WAITING_FILE: &str = "continuing.json";
+
+/// Where what a move here did is kept, in the state folder, while the move
+/// can be undone: until the first message sent here.
+const MOVED_HERE_FILE: &str = "moved-here.json";
+
+/// The least bytes a fetch tells its progress for.
+const LOADED_FROM: u64 = 1024 * 1024;
 
 impl Unsure {
     /// Whether nothing of it is undone yet, so that it can still be
@@ -1353,7 +1416,7 @@ impl Inner {
                     self.settle_unsure(token, Some(unsure));
                     return Ok(outcome);
                 }
-                self.claimed(token, &unsure.account_dir, &placed.0, &placed.1);
+                self.claimed(token, &unsure, &placed);
                 let continued = unsure.continued.clone();
                 // A record that cannot be removed stays listed, done with,
                 // and is read back after a restart as ending, so only
@@ -1803,11 +1866,19 @@ impl Inner {
         Ok(())
     }
 
-    fn claimed(&self, token: &str, account_dir: &Path, harness: &str, placed: &Placed) {
+    fn claimed(&self, token: &str, unsure: &Unsure, (harness, placed): &(String, Placed)) {
         self.brought_back(token);
-        // A receipt left behind is only ever read to undo a placing, and
-        // nothing undoes one whose home is claimed.
-        let _ = self.keep_placing(account_dir, harness, placed);
+        // Messages that came along are sent as the session starts, and what
+        // was said here is not moved back.
+        let queued = unsure
+            .continued
+            .transfer
+            .as_ref()
+            .is_some_and(|ticket| !ticket.queue.is_empty());
+        if queued || self.can_move_back(token, unsure).is_err() {
+            // A receipt left behind is only ever read to undo a placing.
+            let _ = self.keep_placing(&unsure.account_dir, harness, placed);
+        }
         // The record as claimed: a request answered on the machine it came
         // from before the claim is no longer in it.
         let asks = self
@@ -1821,6 +1892,123 @@ impl Inner {
             runner.wake();
         }
         self.poke();
+    }
+
+    /// Edits what is kept of the moves here that can be undone, and answers
+    /// what `edit` does. Entries that do not read are left as they are.
+    fn moves_here<T>(
+        &self,
+        edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> T,
+    ) -> Result<T, String> {
+        let _one = super::holding::held(&self.moves.here);
+        let path = crate::home::dir(&self.home).join(MOVED_HERE_FILE);
+        let mut all = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|e| format!("{} could not be read ({e})", path.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        let before = all.clone();
+        let done = edit(&mut all);
+        if all.is_empty() {
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+                _ => {}
+            }
+        } else if all != before {
+            let text = serde_json::to_string(&all).map_err(|e| e.to_string())?;
+            crate::hook::write_whole_at(&path, &text, None)?;
+        }
+        Ok(done)
+    }
+
+    fn can_move_back(&self, token: &str, unsure: &Unsure) -> Result<(), String> {
+        let mut value = serde_json::to_value(unsure).map_err(|e| e.to_string())?;
+        value["movedAt"] = self.time.now().into();
+        self.moves_here(|all| all.insert(token.to_string(), value))
+            .map(|_| ())
+    }
+
+    fn moved_here(&self) -> Vec<MovedHere> {
+        let all = self.moves_here(|all| all.clone()).unwrap_or_default();
+        if all.is_empty() {
+            return Vec::new();
+        }
+        let here = self
+            .engine_now()
+            .and_then(|engine| engine.homed_here().map_err(|e| e.to_string()))
+            .unwrap_or_default();
+        all.into_iter()
+            .filter(|(token, _)| here.contains(token))
+            .filter_map(|(token, value)| {
+                let at = value["movedAt"].as_u64()?;
+                let one: Unsure = serde_json::from_value(value).ok()?;
+                Some(MovedHere {
+                    token,
+                    machine_id: one.continued.machine_id,
+                    machine: one.continued.machine,
+                    at,
+                    checkout: one.continued.checkout,
+                    worktree: one.continued.worktree,
+                    branch: one.continued.branch,
+                    kept: one.continued.kept,
+                })
+            })
+            .collect()
+    }
+
+    fn move_back(&self, token: &str) -> Result<Undone, String> {
+        let lock = self.moves.session(token);
+        let _guard = super::holding::held(&lock);
+        crate::held_moves::check(&self.home, token)?;
+        let one = self
+            .moves_here(|all| all.get(token).cloned())?
+            .and_then(|value| serde_json::from_value::<Unsure>(value).ok())
+            .ok_or("This session can no longer be moved back this way.")?;
+        let claim = self
+            .engine_now()?
+            .change_home(token, one.home, Change::GiveBack, self.time.now())
+            .map_err(|e| e.to_string())?;
+        match claim {
+            Claim::Claimed => {}
+            Claim::Moved(id) => {
+                let machine = self.label_of(&id);
+                let machine = machine.as_deref().unwrap_or("another machine");
+                return Err(format!("The session is on {machine} now."));
+            }
+            _ => return Err("The account could not confirm the session’s home.".into()),
+        }
+        let session = one.continued.placed.session.clone();
+        let _ = crate::kept_asks::went_elsewhere(&crate::kept_asks::path(&self.home), &session);
+        let left = self.undo_run(&one.account_dir, one.placed.clone(), one.laid);
+        if let Some((harness, placed)) = &left.placed {
+            let _ = self.keep_placing(&one.account_dir, harness, placed);
+        }
+        let _ = self.moves_here(|all| all.remove(token));
+        if let Some(runner) = self.slot().runner.as_ref() {
+            runner.wake();
+        }
+        self.poke();
+        Ok(Undone {
+            left: left.said,
+            worktree: one.continued.worktree,
+            back_on: one.back_on,
+        })
+    }
+
+    fn stay_here(&self, token: &str) -> Result<(), String> {
+        let lock = self.moves.session(token);
+        let _guard = super::holding::held(&lock);
+        let one = self
+            .moves_here(|all| all.remove(token))?
+            .and_then(|value| serde_json::from_value::<Unsure>(value).ok());
+        if let Some((one, (harness, placed))) =
+            one.and_then(|one| one.placed.clone().map(|placed| (one, placed)))
+        {
+            // A receipt left behind is only ever read to undo a placing.
+            let _ = self.keep_placing(&one.account_dir, &harness, &placed);
+        }
+        Ok(())
     }
 
     /// Takes out the conversation placed and the work laid, in that
@@ -1989,8 +2177,24 @@ impl Run<'_> {
             step,
             state,
             count,
+            total: None,
             remote,
         });
+    }
+
+    /// Tells how much of what the step `step` fetches is here, where it is
+    /// enough to take a while.
+    fn tell_loaded(&self, step: Step, count: u64, total: u64) {
+        if total >= LOADED_FROM {
+            (self.progress)(ContinueProgress {
+                token: self.token.clone(),
+                step,
+                state: StepState::Loading,
+                count: Some(count),
+                total: Some(total),
+                remote: None,
+            });
+        }
     }
 
     fn ctx(&self) -> (PathBuf, &'static std::collections::HashMap<String, String>) {
@@ -2079,13 +2283,16 @@ impl Run<'_> {
         }
     }
 
-    fn fetch(&self, stream: &Id, head: &str, most: u64) -> Result<Vec<Vec<u8>>, Stop> {
+    fn fetch(&self, step: Step, stream: &Id, head: &str, most: u64) -> Result<Vec<Vec<u8>>, Stop> {
         let keys = self
             .engine
             .epoch_keys()
             .map_err(|e| Stop::Failed(e.to_string()))?;
         let account = self.engine.account_id();
-        let stop = || self.cancel.is_cancelled();
+        let stop = |done: u64, total: u64| {
+            self.tell_loaded(step, done, total);
+            self.cancel.is_cancelled()
+        };
         let fetched = fetch_stream(
             self.engine.api(),
             &keys,
@@ -2130,7 +2337,12 @@ impl Run<'_> {
         *step = Step::Conversation;
         self.stop_if_cancelled()?;
         self.tell(Step::Conversation, StepState::Started, None, None);
-        let archives = self.fetch(&stream.id, &stream.head, CONVERSATION_MOST)?;
+        let archives = self.fetch(
+            Step::Conversation,
+            &stream.id,
+            &stream.head,
+            CONVERSATION_MOST,
+        )?;
         let files = unpack(&archives).map_err(Stop::Failed)?;
         drop(archives);
         let carried = Carried {
@@ -2200,7 +2412,12 @@ impl Run<'_> {
             });
         let (work, not_carried) = match snapshot {
             Some((snap_stream, head)) => {
-                let archives = self.fetch(&snap_stream, &head, DEFAULT_MAX_SNAPSHOT_BYTES)?;
+                let archives = self.fetch(
+                    Step::Commits,
+                    &snap_stream,
+                    &head,
+                    DEFAULT_MAX_SNAPSHOT_BYTES,
+                )?;
                 let folder = TempFolder::new().map_err(Stop::Failed)?;
                 let bundle = folder.0.join("work.bundle");
                 {
@@ -2375,21 +2592,22 @@ impl Run<'_> {
         self.tell(Step::Home, StepState::Started, None, None);
         // A crash after the account accepts the claim must leave enough
         // information to reopen the exact placement and recover the queue.
-        let saved = if continued.transfer.is_some() {
-            let pending = Unsure {
-                account_dir: self.account_dir.clone(),
-                home: carrying.home,
-                back_on: laid.was_on(),
-                laid: self.laid.clone(),
-                placed: self.placed.clone(),
-                continued: Box::new(continued.clone()),
-                title: view.title.clone(),
-                busy: true,
-                unsaved: None,
-                settled: None,
-                ending: false,
-                doubt: None,
-            };
+        let pending = Unsure {
+            account_dir: self.account_dir.clone(),
+            home: carrying.home,
+            back_on: laid.was_on(),
+            laid: self.laid.clone(),
+            placed: self.placed.clone(),
+            continued: Box::new(continued.clone()),
+            title: view.title.clone(),
+            busy: true,
+            unsaved: None,
+            settled: None,
+            ending: false,
+            doubt: None,
+        };
+        let saved = continued.transfer.is_some();
+        if saved {
             let mut slot = self.inner.waits();
             if slot.waits.runs.contains_key(&self.token) {
                 return Err(Stop::Failed("This session is already moving.".into()));
@@ -2399,22 +2617,20 @@ impl Run<'_> {
                 slot.waits.runs.remove(&self.token);
                 return Err(Stop::Failed(e));
             }
-            Some(pending)
-        } else {
-            None
-        };
+        }
         let claim = self.claim(carrying.home, &continued);
         if let Ok(Claim::Claimed) = claim {
             if let Err(reason) = self.inner.keep_transfer(&continued) {
                 return Err(Stop::Unsure(reason, carrying.home, Box::new(continued)));
             }
-            self.inner
-                .claimed(&self.token, &self.account_dir, &continued.harness, &placed);
+            self.inner.claimed(
+                &self.token,
+                &pending,
+                &(continued.harness.clone(), placed.clone()),
+            );
         }
-        if claim.is_ok() {
-            if let Some(pending) = saved {
-                let _ = self.inner.settle_done(&self.token, pending);
-            }
+        if saved && claim.is_ok() {
+            let _ = self.inner.settle_done(&self.token, pending);
         }
         match claim {
             Ok(Claim::Claimed) => {}

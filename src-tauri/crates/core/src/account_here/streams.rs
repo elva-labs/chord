@@ -175,7 +175,8 @@ const FETCH_SEGMENTS_MOST: usize = 4096;
 /// over, the run that starts at one of its bases, checks each against
 /// the listing and the run against the head, and answers each segment's
 /// archive opened, in order, refusing a run over `most` bytes opened.
-/// `stop` is asked between segments.
+/// `stop` is asked before each segment, with the bytes fetched and the
+/// bytes there are in all.
 pub(super) fn fetch_stream(
     api: &Api,
     keys: &crate::account_crypto::keyring::EpochKeys,
@@ -183,7 +184,7 @@ pub(super) fn fetch_stream(
     stream: &Id,
     head_hex: &str,
     most: u64,
-    stop: &dyn Fn() -> bool,
+    stop: &dyn Fn(u64, u64) -> bool,
 ) -> Result<Vec<Vec<u8>>, FetchError> {
     let listed = match api.transcript(stream) {
         Ok(listed) => listed,
@@ -229,8 +230,10 @@ pub(super) fn fetch_stream(
     };
     let mut archives = Vec::with_capacity(run.clone().count());
     let mut opened = 0u64;
+    let total: u64 = segments[run.clone()].iter().map(|s| s.size).sum();
+    let mut done = 0u64;
     for at in run {
-        if stop() {
+        if stop(done, total) {
             return Err(FetchError::Cancelled);
         }
         let segment = &segments[at];
@@ -249,6 +252,7 @@ pub(super) fn fetch_stream(
         };
         let archive = open_segment(keys, &place, &envelope)
             .map_err(|_| FetchError::Broken("a segment did not open"))?;
+        done += segment.size;
         opened += archive.len() as u64;
         if opened > most {
             return Err(FetchError::Broken("too large"));

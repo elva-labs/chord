@@ -1087,6 +1087,8 @@ fn continuing_lays_the_work_places_the_conversation_and_claims_the_home() {
         .flat_map(|step| [(*step, StepState::Started), (*step, StepState::Done)])
         .collect();
     assert_eq!(told, expected);
+    assert_eq!(two.carrier.kept.load(Ordering::SeqCst), 0, "can be undone");
+    two.here.stay_here(TOKEN).unwrap();
     assert_eq!(two.carrier.kept.load(Ordering::SeqCst), 1, "kept for good");
 
     // The work: its branch checked out with the commit and the file.
@@ -2393,7 +2395,7 @@ fn a_stream_is_fetched_over_the_head_its_record_published_and_no_other() {
     let stream = engine.carrying(TOKEN).unwrap().unwrap().stream.unwrap();
     let keys = engine.epoch_keys().unwrap();
     let account = engine.account_id();
-    let fetch = |head: &str, stop: &dyn Fn() -> bool| {
+    let fetch = |head: &str, stop: &dyn Fn(u64, u64) -> bool| {
         fetch_stream(
             engine.api(),
             &keys,
@@ -2404,7 +2406,7 @@ fn a_stream_is_fetched_over_the_head_its_record_published_and_no_other() {
             stop,
         )
     };
-    let archives = fetch(&stream.head, &|| false).unwrap();
+    let archives = fetch(&stream.head, &|_, _| false).unwrap();
     let opened: u64 = archives.iter().map(|a| a.len() as u64).sum();
     assert!(matches!(
         fetch_stream(
@@ -2414,7 +2416,7 @@ fn a_stream_is_fetched_over_the_head_its_record_published_and_no_other() {
             &stream.id,
             &stream.head,
             opened - 1,
-            &|| false
+            &|_, _| false
         ),
         Err(FetchError::Broken("too large"))
     ));
@@ -2425,7 +2427,7 @@ fn a_stream_is_fetched_over_the_head_its_record_published_and_no_other() {
         &stream.id,
         &stream.head,
         opened,
-        &|| false,
+        &|_, _| false,
     )
     .unwrap();
     let files = unpack(&archives).unwrap();
@@ -2433,11 +2435,11 @@ fn a_stream_is_fetched_over_the_head_its_record_published_and_no_other() {
     assert_eq!(files[0].bytes, b"{\"turn\":1}\n{\"turn\":2}\n");
 
     assert!(matches!(
-        fetch(&"0".repeat(64), &|| false),
+        fetch(&"0".repeat(64), &|_, _| false),
         Err(FetchError::Stale)
     ));
     assert!(matches!(
-        fetch(&stream.head, &|| true),
+        fetch(&stream.head, &|_, _| true),
         Err(FetchError::Cancelled)
     ));
     two.server
@@ -2447,7 +2449,7 @@ fn a_stream_is_fetched_over_the_head_its_record_published_and_no_other() {
         .unwrap()
         .removed_at = Some(1);
     assert!(matches!(
-        fetch(&stream.head, &|| false),
+        fetch(&stream.head, &|_, _| false),
         Err(FetchError::Gone)
     ));
 }
@@ -3748,6 +3750,104 @@ fn a_session_archived_while_its_claim_waits_goes_once_it_is_answered() {
     assert!(two.engine().homed_here().unwrap().is_empty());
     assert!(inner.slot().held.forget.is_empty());
     drop(source);
+}
+
+impl Two {
+    fn home_now(&self) -> Id {
+        self.a.pull(T0 + 90_000).unwrap();
+        let here = self.engine().this_device().unwrap();
+        let there = self.a.this_device().unwrap();
+        if self.a.homed_here().unwrap().contains(&TOKEN.to_string()) {
+            there
+        } else {
+            here
+        }
+    }
+}
+
+#[test]
+fn a_move_is_undone_until_the_session_goes_on_here() {
+    let two = Two::new("move-back");
+    two.publish(true);
+    let before = git(&two.repo, &["branch", "--show-current"]);
+    let source = two.source();
+    let row = crate::account_here::SessionRow::from(&two.moving_row());
+    source.inner().slot().held.rows = vec![row];
+    let asks = crate::kept_asks::path(two._a_home.path());
+    assert!(matches!(two.take_here(None), ContinueOutcome::Continued(_)));
+    two.a.pull(T0 + 62_000).unwrap();
+    source.inner().act_on_moves_if_due();
+    until("the move seen there", || source.moved_away(TOKEN).is_some());
+    assert!(crate::kept_asks::went(&asks, "c0ffee"));
+
+    // It outlives a restart.
+    two.reread();
+    let listed = two.here.moved_here();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].token, TOKEN);
+    assert_eq!(listed[0].branch.as_deref(), Some("feature"));
+
+    two.server.state().offline = true;
+    assert!(two.here.move_back(TOKEN).is_err());
+    assert_eq!(two.here.moved_here().len(), 1, "it can be tried again");
+    assert!(two.carrier.placed.exists());
+    two.server.state().offline = false;
+
+    let undone = two.here.move_back(TOKEN).unwrap();
+    assert_eq!(undone.left, None);
+    assert!(!two.carrier.placed.exists());
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), before);
+    assert!(two.here.moved_here().is_empty());
+    assert_eq!(two.home_now(), two.a.this_device().unwrap());
+    assert!(!two.engine().moved_away().unwrap()[0].ours);
+    assert!(two.engine().carrying(TOKEN).unwrap().is_some());
+
+    // The machine it came from goes on with it.
+    let source = two.source();
+    let row = crate::account_here::SessionRow::from(&two.moving_row());
+    source.inner().slot().held.rows = vec![row];
+    source.inner().act_on_moves_if_due();
+    until("it is back there", || source.moved_away(TOKEN).is_none());
+    assert!(!crate::kept_asks::went(&asks, "c0ffee"));
+}
+
+#[test]
+fn moving_back_leaves_what_changed_here_since() {
+    let two = Two::new("move-back-changed");
+    two.publish(true);
+    assert!(matches!(two.take_here(None), ContinueOutcome::Continued(_)));
+    fs::write(two.repo.join("notes.txt"), "changed here\n").unwrap();
+    let undone = two.here.move_back(TOKEN).unwrap();
+    assert!(undone.left.is_some());
+    assert_eq!(
+        fs::read_to_string(two.repo.join("notes.txt")).unwrap(),
+        "changed here\n"
+    );
+    assert_eq!(two.home_now(), two.a.this_device().unwrap());
+    assert!(two.here.moved_here().is_empty());
+}
+
+#[test]
+fn a_session_that_went_on_here_is_not_moved_back() {
+    let two = Two::new("stays-here");
+    two.publish(true);
+    assert!(matches!(two.take_here(None), ContinueOutcome::Continued(_)));
+    two.here.stay_here(TOKEN).unwrap();
+    assert!(two.here.moved_here().is_empty());
+    assert!(two.here.move_back(TOKEN).is_err());
+    assert_eq!(two.home_now(), two.engine().this_device().unwrap());
+}
+
+#[test]
+fn a_move_that_brought_messages_is_not_undone() {
+    let two = Two::new("move-back-queue");
+    let source = two.claimed_unheard();
+    assert!(matches!(
+        two.here.continue_claim(TOKEN).unwrap(),
+        ContinueOutcome::Continued(_)
+    ));
+    assert!(two.here.moved_here().is_empty());
+    two.only_here(&source);
 }
 
 /// Holds every request to `path` until the gate opens.

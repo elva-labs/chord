@@ -96,6 +96,9 @@ pub(crate) enum Change<'a> {
     /// Only reads whether this machine is still the home.
     Inspect,
     Take(Option<Taking<'a>>, Option<&'a Took>),
+    /// Makes the machine this one claimed the session from its home again,
+    /// for a move that is undone.
+    GiveBack,
 }
 
 /// The offer a claim takes along.
@@ -312,8 +315,8 @@ impl Engine {
 
     /// Changes who is the home of the session `token`, or what is offered
     /// of it, in one conditional write. `from` is the home a claim takes
-    /// over from, and for a machine releasing its own session the device id
-    /// it froze it under.
+    /// over from, for a machine releasing its own session the device id it
+    /// froze it under, and for one given back the machine it goes to.
     pub(crate) fn change_home(
         &self,
         token: &str,
@@ -426,6 +429,29 @@ impl Engine {
                                 }),
                             );
                         }
+                    }
+                    Change::GiveBack => {
+                        if home != device {
+                            // An earlier try may have reached the account.
+                            return Ok(if home == from {
+                                Claim::Claimed
+                            } else {
+                                Claim::Moved(home)
+                            });
+                        }
+                        let came = item.get("moved").and_then(|moved| moved["from"].as_str());
+                        if came != Some(from.to_string().as_str()) {
+                            return Ok(Claim::Changed);
+                        }
+                        fields.insert("home".into(), Value::String(from.to_string()));
+                        fields.insert(
+                            "state".into(),
+                            serde_json::json!({
+                                "state": "idle", "device": from.to_string(), "at": now
+                            }),
+                        );
+                        fields.insert("moved".into(), Value::Null);
+                        fields.insert("transfer".into(), Value::Null);
                     }
                     Change::Take(taking, took) => {
                         let carried = item.get("carried").and_then(Value::as_array);
