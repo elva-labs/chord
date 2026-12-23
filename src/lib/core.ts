@@ -515,7 +515,7 @@ const tauriCore: Core = {
   checkPageFile: (page, file) =>
     invoke<{ mime: string; size: number }>("check_page_file", { page, file }),
   pageRecovery: () => invoke("page_recovery"),
-  pageWatch: (document, revision, live, snapshot) => invoke("page_watch", { document, revision, live, snapshot }),
+  pageWatch: (document, revision, live, snapshot, images) => invoke("page_watch", { document, revision, live, snapshot, images }),
   pageBeat: (document) => invoke("page_beat", { document }),
   pageFrame: (html, drawing) => invoke<string>("page_frame", { html, drawing: drawing ?? null }),
   pageAnyhow: (page, root) =>

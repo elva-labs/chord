@@ -4307,8 +4307,8 @@ export interface AccountKeySaid {
 
 export interface Core {
   /** The current desktop document and any one-time recovery from its predecessor. */
-  pageRecovery(): Promise<[string, [string[], string] | null]>;
-  pageWatch(document: string, revision: number, live: string[], snapshot: string): Promise<void>;
+  pageRecovery(): Promise<[string, [string[], string, string?] | null]>;
+  pageWatch(document: string, revision: number, live: string[], snapshot: string, images?: string): Promise<void>;
   pageBeat(document: string): Promise<void>;
   /** Null when the account or the current connection has no reports. */
   notificationPresent(project: string): Promise<boolean | null>;

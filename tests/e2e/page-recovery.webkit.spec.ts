@@ -4,9 +4,9 @@ import { PROJECT, installFakeCore, startNew } from "./fake";
 /** Reload using only the copy the window has already sent to Rust. */
 async function stopWindow(page: Page) {
   await page.evaluate(() => {
-    const [live, snapshot] = (window as unknown as { __livePages: [string[], string] }).__livePages;
+    const [live, snapshot, images] = (window as unknown as { __livePages: [string[], string, string?] }).__livePages;
     if (!live.length) throw Error("No page was registered");
-    sessionStorage.setItem("fake.pageRecovery", JSON.stringify([live, snapshot]));
+    sessionStorage.setItem("fake.pageRecovery", JSON.stringify([live, snapshot, images]));
   });
   await page.reload();
 }

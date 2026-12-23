@@ -7,7 +7,7 @@ import { conductor, PUT_AWAY_AFTER, resetConductor, startedFor, unheard, watchSt
 import { childrenOf } from "$lib/orchestrator.svelte";
 import { pluginStarted, pluginStartOf, resetPluginStarts } from "$lib/pluginStarts.svelte";
 import { keepFork, resetForkStore, startedForks, takeStoredForks } from "$lib/forkStore.svelte";
-import { recoverySnapshot, restoreDesktop, appEnding, decided, newerVersion, reopen, settleWhen, startup } from "$lib/reopen.svelte";
+import { recoveryImages, recoverySnapshot, restoreDesktop, appEnding, decided, newerVersion, reopen, settleWhen, startup } from "$lib/reopen.svelte";
 import { linkFor, conversationOf, resetIntegrated } from "$lib/integrated.svelte";
 import { relay, resetRelay } from "$lib/relay.svelte";
 import { GO_ON, resetCutTurns } from "$lib/cutTurn.svelte";
@@ -1639,4 +1639,15 @@ it("retains rows and shells while a remote project is still connecting", () => {
   flushSync();
   expect(record().open).toContainEqual(row);
   expect(JSON.parse(localStorage.getItem("chord.remoteShells")!)).toEqual([shell]);
+});
+
+it("keeps image bytes out of the snapshot sent on every keystroke", () => {
+  const chat = create(A, "images", "codex", null, null, null, null, null, "integrated");
+  const link = linkFor(chat.key);
+  link.images = [{ mediaType: "image/png", data: "attached-image-bytes" }];
+  for (const draft of ["a", "ab"]) {
+    link.draft = draft;
+    expect(recoverySnapshot()).not.toContain("attached-image-bytes");
+  }
+  expect(JSON.parse(recoveryImages())).toContainEqual([chat.token, link.images]);
 });

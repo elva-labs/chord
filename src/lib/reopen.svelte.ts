@@ -320,6 +320,16 @@ interface Recovery {
 
 /** Only the process running this window holds these values. In particular
     local pty ids and unsent words never enter the restart record. */
+export function recoveryImages(): string {
+  const images: [string, Link["images"]][] = [];
+  for (const session of sessions.all) {
+    if (session.kind !== "integrated") continue;
+    const link = linkFor(session.key);
+    if (link.images.length) images.push([session.token, link.images]);
+  }
+  return JSON.stringify(images);
+}
+
 export function recoverySnapshot(): string {
   const pending = connecting?.();
   const saved: Recovery = {
@@ -339,7 +349,7 @@ export function recoverySnapshot(): string {
     if (session.kind === "integrated") {
       const { draft, images, mentions, files } = linkFor(session.key);
       if (draft || images.length || files.length || mentions.length)
-        saved.drafts.push([session.token, { draft, images, mentions, files }]);
+        saved.drafts.push([session.token, { draft, images: [], mentions, files }]);
     } else {
       const pty = session.ptyId ?? takingUpPty(session.key);
       if (pty !== null) saved.terminals.push([session.token, pty]);

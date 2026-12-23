@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use tauri::{State, Webview};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
-type Recovery = (Vec<String>, String);
+type Recovery = (Vec<String>, String, String);
 
 const LIMIT: Duration = Duration::from_secs(15);
 const SAMPLE: Duration = Duration::from_secs(1);
@@ -21,6 +21,7 @@ struct Window {
     revision: u64,
     live: Vec<String>,
     snapshot: String,
+    images: String,
     recovery: Option<Recovery>,
     asleep: bool,
     clock: Clock,
@@ -71,6 +72,7 @@ impl Window {
         self.recovery = Some((
             std::mem::take(&mut self.live),
             std::mem::take(&mut self.snapshot),
+            std::mem::take(&mut self.images),
         ));
         self.document.clear();
         self.clock.reset();
@@ -94,6 +96,7 @@ impl Watch {
         let mut state = self.0.lock().unwrap();
         state.live.clear();
         state.snapshot.clear();
+        state.images = String::new();
         state.document.clear();
         state.clock.reset();
     }
@@ -121,6 +124,7 @@ pub fn page_watch(
     revision: u64,
     live: Vec<String>,
     snapshot: String,
+    images: Option<String>,
 ) -> Result<(), String> {
     let mut state = watch.0.lock().unwrap();
     if webview.label() != "main"
@@ -133,6 +137,11 @@ pub fn page_watch(
     state.revision = revision;
     state.live = live;
     state.snapshot = snapshot;
+    if state.live.is_empty() {
+        state.images = String::new();
+    } else if let Some(images) = images {
+        state.images = images;
+    }
     state.clock.reset();
     if !state.live.is_empty() && !state.worker {
         state.worker = true;
@@ -318,13 +327,17 @@ mod tests {
         let window = || Window {
             live: vec!["page".into(), "app".into()],
             snapshot: "draft".into(),
+            images: "attachment".into(),
             ..Window::default()
         };
         let mut first = window();
         let second = window();
         assert!(first.stop(0));
         assert!(!first.stop(1));
-        assert_eq!(first.recovery.take(), Some((second.live, "draft".into())));
+        assert_eq!(
+            first.recovery.take(),
+            Some((second.live, "draft".into(), "attachment".into()))
+        );
         assert!(second.recovery.is_none());
     }
 }
