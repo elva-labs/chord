@@ -48,8 +48,12 @@ impl Image {
     }
 }
 
+// All phone requests share one decode budget, including header reads.
+static DECODING: Mutex<()> = Mutex::new(());
+
 // The decoder may inflate embedded profiles before reporting dimensions.
-fn decoder(data: &str) -> Option<impl ImageDecoder + 'static> {
+fn with_decoder<T>(data: &str, read: impl FnOnce(Box<dyn ImageDecoder>) -> Option<T>) -> Option<T> {
+    let _guard = DECODING.lock().unwrap_or_else(|e| e.into_inner());
     let bytes = STANDARD.decode(data).ok()?;
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
@@ -59,52 +63,57 @@ fn decoder(data: &str) -> Option<impl ImageDecoder + 'static> {
     limits.max_image_width = Some(16384);
     limits.max_image_height = Some(16384);
     reader.limits(limits);
-    reader.into_decoder().ok()
+    read(Box::new(reader.into_decoder().ok()?))
 }
 
 fn dimensions(data: &str) -> Option<(u32, u32)> {
-    let mut decoder = decoder(data)?;
-    let (width, height) = decoder.dimensions();
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    Some(if orientation.to_exif() >= 5 {
-        (height, width)
-    } else {
-        (width, height)
+    with_decoder(data, |mut decoder| {
+        let (width, height) = decoder.dimensions();
+        let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+        Some(if orientation.to_exif() >= 5 {
+            (height, width)
+        } else {
+            (width, height)
+        })
     })
 }
 
 fn thumbnail(data: &str) -> Option<String> {
-    let mut decoder = decoder(data)?;
-    let mut limits = image::Limits::default();
-    limits.max_alloc = Some(128 * 1024 * 1024);
-    limits.reserve(decoder.total_bytes()).ok()?;
-    decoder.set_limits(limits).ok()?;
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let mut picture = image::DynamicImage::from_decoder(decoder).ok()?;
-    if picture.width().max(picture.height()) > 320 {
-        picture = picture.thumbnail(320, 320);
-    }
-    picture.apply_orientation(orientation);
-    if picture.color().has_alpha() {
-        let mut white =
-            image::RgbaImage::from_pixel(picture.width(), picture.height(), image::Rgba([255; 4]));
-        image::imageops::overlay(&mut white, &picture.to_rgba8(), 0, 0);
-        picture = image::DynamicImage::ImageRgba8(white);
-    }
-    for side in [320, 200, 128] {
-        if picture.width().max(picture.height()) > side {
-            picture = picture.thumbnail(side, side);
+    with_decoder(data, |mut decoder| {
+        let mut limits = image::Limits::default();
+        limits.max_alloc = Some(128 * 1024 * 1024);
+        limits.reserve(decoder.total_bytes()).ok()?;
+        decoder.set_limits(limits).ok()?;
+        let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+        let mut picture = image::DynamicImage::from_decoder(decoder).ok()?;
+        if picture.width().max(picture.height()) > 320 {
+            picture = picture.thumbnail(320, 320);
         }
-        let mut bytes = vec![];
-        JpegEncoder::new_with_quality(&mut bytes, 76)
-            .encode_image(&picture.to_rgb8())
-            .ok()?;
-        let encoded = STANDARD.encode(bytes);
-        if encoded.len() <= PART {
-            return Some(encoded);
+        picture.apply_orientation(orientation);
+        if picture.color().has_alpha() {
+            let mut white = image::RgbaImage::from_pixel(
+                picture.width(),
+                picture.height(),
+                image::Rgba([255; 4]),
+            );
+            image::imageops::overlay(&mut white, &picture.to_rgba8(), 0, 0);
+            picture = image::DynamicImage::ImageRgba8(white);
         }
-    }
-    None
+        for side in [320, 200, 128] {
+            if picture.width().max(picture.height()) > side {
+                picture = picture.thumbnail(side, side);
+            }
+            let mut bytes = vec![];
+            JpegEncoder::new_with_quality(&mut bytes, 76)
+                .encode_image(&picture.to_rgb8())
+                .ok()?;
+            let encoded = STANDARD.encode(bytes);
+            if encoded.len() <= PART {
+                return Some(encoded);
+            }
+        }
+        None
+    })
 }
 
 #[derive(Deserialize)]
@@ -293,9 +302,24 @@ mod tests {
         png.write_image(&[1, 2, 3], 1, 1, ExtendedColorType::Rgb8)
             .unwrap();
         let data = STANDARD.encode(bytes);
-        assert!(decoder(&data)
-            .and_then(|mut d| d.icc_profile().ok().flatten())
-            .is_none());
+        assert!(with_decoder(&data, |mut d| d.icc_profile().ok().flatten()).is_none());
+    }
+
+    #[test]
+    fn decoder_keeps_the_only_slot_until_read_finishes() {
+        let mut bytes = vec![];
+        PngEncoder::new(&mut bytes)
+            .write_image(&[1, 2, 3], 1, 1, ExtendedColorType::Rgb8)
+            .unwrap();
+        with_decoder(&STANDARD.encode(bytes), |d| {
+            assert_eq!(d.dimensions(), (1, 1));
+            assert!(matches!(
+                DECODING.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ));
+            Some(())
+        })
+        .unwrap();
     }
 
     fn preview(data: &str) -> image::RgbImage {
