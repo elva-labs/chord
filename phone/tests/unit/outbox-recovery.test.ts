@@ -246,8 +246,8 @@ test.each([true, false])("a restart after losing an image reply respects the rec
   fake.setSessions(UP);
   await vi.advanceTimersByTimeAsync(2000);
   expect(sent).toEqual([
-    ...(received ? [] : [{ message: ID, text: "Look", images: [first] }]),
-    { message: another, text: "", images: [second] },
+    ...(received ? [] : [{ message: ID, text: "Look", images: [first], written: expect.any(Number) }]),
+    { message: another, text: "", images: [second], written: expect.any(Number) },
   ]);
   restored.heard({ type: "turnStarted", messages: [ID, another] } as never);
   expect(restored.saved().unsent).toEqual([]);

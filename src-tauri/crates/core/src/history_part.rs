@@ -528,6 +528,7 @@ mod tests {
                     images: vec![],
                     goal: false,
                     by: None,
+                    written: None,
                 },
             },
         );

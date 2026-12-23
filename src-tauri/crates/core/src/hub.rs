@@ -409,6 +409,7 @@ impl Hub {
     pub fn know_core(&self, core: &Arc<Core>) {
         let _ = self.starts.set(core.starts());
         let _ = self.core.set(Arc::downgrade(core));
+        core.knows_itself();
     }
 
     /// Names the window of the desktop the hub serves, `who`, the

@@ -26,6 +26,8 @@ use crate::{activity, env, git, hook, project, pty, shell, transcripts, watch};
 mod goal_seat;
 #[path = "api_review.rs"]
 mod review;
+#[path = "api_taken.rs"]
+mod taken_in;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -162,6 +164,8 @@ pub struct Core {
     pub sessions: Arc<Sessions>,
     /// The integrated sessions, beside the ptys.
     pub integrated: Arc<crate::integrated::Sessions>,
+    /// The agents of earlier processes that still have a message.
+    old_agents: Arc<taken_in::OldAgents>,
     pub watchers: Arc<Watchers>,
     pub sink: Arc<dyn Sink>,
     home: Option<PathBuf>,
@@ -687,6 +691,7 @@ impl Core {
             });
         let mut integrated = crate::integrated::Sessions::default();
         integrated.notifications = notifications;
+        integrated.taken = Some(Arc::new(crate::taken::Taken::new(home.clone())));
         let integrated = Arc::new(integrated);
         #[cfg(all(
             any(target_os = "macos", target_os = "windows", target_os = "linux"),
@@ -744,6 +749,7 @@ impl Core {
             deadlines: Arc::default(),
             limits,
             runs,
+            old_agents: Arc::default(),
             held: Arc::new(crate::rewind::Held::new(home.as_deref())),
             sign_ins: Arc::default(),
             running: Arc::default(),
@@ -2852,7 +2858,11 @@ impl Core {
         let _leading = self.claim_start(run.token.as_deref())?;
         match fork {
             Some(Forking::From(from)) => return self.start_fork(run, &from),
-            Some(Forking::Again(unsaid)) => return self.start_fork_again(run, unsaid),
+            Some(Forking::Again(unsaid)) => {
+                let started = self.start_fork_again(run, unsaid)?;
+                self.hand_over_left(&started.id);
+                return Ok(started);
+            }
             None => {}
         }
         let led_none = self.lead_again(&mut run)?;
@@ -2866,6 +2876,7 @@ impl Core {
             run.session.is_none() && run.starter.is_none() && choice.selected.is_some()
         });
         let started = self.start_run(run, at)?;
+        self.hand_over_left(&started.id);
         if let Some(selected) = explicit.and_then(|choice| {
             let started_run = self.run(&started.id).ok()?;
             choice.resolve(None, started_run.reads_only).preference()
@@ -4246,12 +4257,29 @@ impl Core {
         answering: &[String],
         sender: Option<crate::integrated::MessageSender>,
     ) -> Result<(), String> {
+        self.integrated_send_written(id, message, text, images, answering, sender, None)
+    }
+
+    /// Sends a message as [`Core::integrated_send_as`] does, with when a
+    /// device wrote it and what the session went through between then and
+    /// this run.
+    #[allow(clippy::too_many_arguments)]
+    fn integrated_send_written(
+        &self,
+        id: &str,
+        message: &str,
+        text: &str,
+        images: &[crate::integrated::Image],
+        answering: &[String],
+        sender: Option<crate::integrated::MessageSender>,
+        written: Option<(u64, crate::late::Before)>,
+    ) -> Result<(), String> {
         let sender = sender.and_then(crate::integrated::MessageSender::trusted);
         if crate::integrated::given(&self.integrated, id, message) {
             return Err("that message was sent already".into());
         }
         let reservation = self.authors.reserve(message, sender.as_ref())?;
-        if let Err(error) = crate::integrated::send_as(
+        if let Err(error) = crate::integrated::send_written(
             &self.integrated,
             id,
             message,
@@ -4259,6 +4287,7 @@ impl Core {
             images,
             answering,
             sender,
+            written,
         ) {
             if !crate::integrated::given(&self.integrated, id, message) {
                 self.authors.forget(message, reservation);
@@ -4329,6 +4358,9 @@ impl Core {
 
     /// Takes back a message, or a command, the agent has not taken yet.
     pub fn integrated_withdraw(&self, id: &str, message: &str) -> Result<(), String> {
+        if self.take_back_left(message) {
+            return Ok(());
+        }
         crate::integrated::control(
             &self.integrated,
             id,
@@ -4694,6 +4726,7 @@ impl Core {
         };
         let mut history = records.history(&ctx, project, cwd, session)?;
         self.history_senders(&mut history);
+        self.history_written(&mut history);
         if crate::conversation_policy::ENABLED && registry.manifest_hash(agent).is_some() {
             self.history_decisions(agent, session, &mut history);
         }
@@ -4718,6 +4751,7 @@ impl Core {
         ctx.images_apart = true;
         let mut history = records.history(&ctx, project, cwd, session)?;
         self.history_senders(&mut history);
+        self.history_written(&mut history);
         if crate::conversation_policy::ENABLED && registry.manifest_hash(agent).is_some() {
             self.history_decisions(agent, session, &mut history);
         }
@@ -4923,14 +4957,12 @@ impl Core {
             files.is_some(),
         )?;
         let restart = |again: &crate::integrated::Again| self.again(&run, again, held.as_deref());
-        let went = crate::integrated::rewind(
-            &self.integrated,
-            id,
-            message,
-            back.clone(),
-            files,
-            &restart,
-        )?;
+        let went =
+            crate::integrated::rewind(&self.integrated, id, message, back.clone(), files, &restart);
+        // After the session told of going back, on which a window cuts all
+        // it has after the point.
+        self.hand_over_left_going_back(&run);
+        let went = went?;
         // Going back by starting again can be undone, until the
         // conversation goes on, where it put no files back.
         if let (Back::Entry(_), Some(started), None, true) =
@@ -4961,7 +4993,9 @@ impl Core {
             .ok_or("there is no going back to undo in this session")?;
         let restart =
             |again: &crate::integrated::Again| self.again(&run, again, undo.at.as_deref());
-        crate::integrated::undo(&self.integrated, id, &undo.session, &restart)
+        let went = crate::integrated::undo(&self.integrated, id, &undo.session, &restart);
+        self.hand_over_left_going_back(&run);
+        went
     }
 
     /// Starts a run again as `again` says, on the run's own launch
@@ -7666,6 +7700,7 @@ pub(crate) mod tests {
             deadlines: Arc::default(),
             limits,
             runs,
+            old_agents: Arc::default(),
             held: Arc::new(crate::rewind::Held::new(Some(home))),
             sign_ins: Arc::default(),
             running: Arc::default(),
@@ -11071,7 +11106,7 @@ pub(crate) mod tests {
     /// fixed title and a fixed history, and which sees the directory of the
     /// account the call names.
     struct Fixed;
-    const FIXED_HARNESS: adapter::Description = adapter::Description {
+    pub(super) const FIXED_HARNESS: adapter::Description = adapter::Description {
         id: Cow::Borrowed("fixed"),
         product: Cow::Borrowed("Fixed"),
         name: Cow::Borrowed("Fixed"),

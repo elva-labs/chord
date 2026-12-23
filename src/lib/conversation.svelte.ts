@@ -18,7 +18,7 @@ import type {
   ReviewTarget,
 } from "$lib/core";
 import { SvelteSet } from "svelte/reactivity";
-import { asks, mcpName, phraseText } from "$lib/thread";
+import { asks, mcpName, phraseText, QUIET_MS } from "$lib/thread";
 
 /**
  * One integrated session's conversation, built from the core's events and
@@ -88,6 +88,11 @@ export interface Message {
   /** The computer that sent it, where the machine named one. */
   by?: By;
   sender?: import("$lib/coreTypes").MessageSender | null;
+  /** When a phone's message was written, where the phone said. */
+  written?: number;
+  /** Its agent read it late: minutes after it was written, or after a
+      newer message of the user's. Unset until it is read. */
+  late?: boolean;
 }
 
 /** What was said before, as it is laid: each item with the agent's id for
@@ -1772,11 +1777,15 @@ export class Conversation {
     }
     if (event.sender !== undefined) message.sender = event.sender;
     if (event.goal === true) message.goal = true;
+    if (event.written !== undefined) message.written = event.written;
     if (event.by !== undefined && event.state !== "withdrawn" && message.by === undefined) message.by = event.by;
     switch (event.state) {
       case "sent":
         if (message.state === "sending") message.state = "sent";
-        if (this.current === null) this.#place(message);
+        if (this.current === null) {
+          this.#place(message);
+          this.#read(message, now);
+        }
         break;
       case "queued":
         if (message.state === "sending") message.state = "queued";
@@ -1786,6 +1795,7 @@ export class Conversation {
         message.state = "taken";
         if (!message.placed) {
           this.#place(message);
+          this.#read(message, now);
           const turn = this.turn;
           if (turn !== null) {
             if (!turn.messages.includes(message.id)) turn.messages.push(message.id);
@@ -1814,6 +1824,14 @@ export class Conversation {
     message.conversationId = this.#laying ? this.#layingIn : this.sessionId;
     this.#push({ kind: "user", key: "", message: message.id });
     if (!this.#laying) this.#adopt();
+  }
+
+  /** The agent reads a message at `now`, null where that is not known. */
+  #read(message: Message, now: number | null) {
+    const { written } = message;
+    if (written === undefined || message.late !== undefined || now === null) return;
+    message.late = now - written >= QUIET_MS || Object.values(this.messages).some((other) =>
+      other !== message && other.placed && !other.sender && (other.written ?? other.at ?? 0) > written);
   }
 
   /** Something is said in a fork: the messages copied from the
@@ -1917,6 +1935,7 @@ export class Conversation {
       message.state = "taken";
       message.error = null;
       this.#place(message);
+      this.#read(message, now);
     }
     const id = ++this.#turnCount;
     this.turns[id] = {
