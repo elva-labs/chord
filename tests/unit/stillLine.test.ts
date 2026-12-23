@@ -71,10 +71,18 @@ test("only a line that says how far the copy goes keeps the move from asking", (
   expect(stillLine(cut, open, "Couldn't open Juniper.", shown(), true, again).copy).toBe(false);
 });
 
+test("an opening and a copy that both failed are both said", () => {
+  expect(stillLine(one(), open, "Couldn't open Juniper: it stopped answering.", noCopy("unreached", "The network is down"), true, again)).toMatchObject({
+    text: "Couldn't open Juniper: it stopped answering. Your account cannot be reached to read its copy.",
+    tip: "The network is down",
+    again,
+  });
+});
+
 test("Move here is on the line only where the session can move", () => {
   const none = noCopy("notSynced");
   expect(stillLine(one(), open, "Couldn't open Juniper.", none, false, again)).toMatchObject({
-    text: "Couldn't open Juniper.", copy: false, move: false, again: null,
+    text: "Couldn't open Juniper. Its conversation has not reached your account.", copy: false, move: false, again: null,
   });
   expect(stillLine(one(), asleep, null, none, false, again).move).toBe(false);
   expect(stillLine(one(), open, null, reading, true, again)).toMatchObject({ text: "Opening on Juniper…", move: false });

@@ -111,7 +111,8 @@ export function stillLine(
     move,
     again: older || (none !== null && ["changing", "unreached", "cancelled", "failed"].includes(none.why)) ? again : null,
   });
-  if (failed !== null) return line(missing === null ? `${failed} This is ${its}.` : failed, null);
+  if (failed !== null)
+    return line(`${failed} ${missing === null ? `This is ${its}` : capital(noCopyWords(missing.why, one))}.`, null);
   if (there?.kind === "open")
     return { text: `Opening on ${there.name}…`, tip: null, copy: false, move: false, again: null };
   if (there?.kind === "looking")

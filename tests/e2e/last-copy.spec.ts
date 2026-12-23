@@ -215,7 +215,7 @@ test("a session with no copy offers no move where its machine could not be opene
   await open(page, { one: { ...tide, copy: null } });
   await page.evaluate(() => localStorage.setItem("fake.relayOpenFails", "it stopped answering"));
   await relay(page, "online");
-  await expect(says(page)).toHaveText("Couldn't open Juniper: it stopped answering.");
+  await expect(says(page)).toHaveText("Couldn't open Juniper: it stopped answering. Its conversation has not reached your account.");
   await expect(page.getByTestId("move-here")).toHaveCount(0);
   await expect(page.getByTestId("elsewhere-machine")).toBeDisabled();
 });
