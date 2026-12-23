@@ -170,7 +170,10 @@ The service does not see the words, the session, the project or why a
 computer refused the message. It can often tell which session a message was
 for by comparing its time with that of the records the computer syncs just
 after. This holds for every message left in the account, also when the
-computer is connected and gets it directly.
+computer is connected and gets it directly. A message that
+[goes on to another computer](#when-the-session-moved) is a new message to the
+service. It isn't told that the two belong together, but can guess it, since
+the second follows the refusal of the first and has the same time of writing.
 
 The service deletes the sealed message when the computer collects it or the
 phone takes it back, and after 30 days at most. It keeps the rest for 30
@@ -624,7 +627,9 @@ Where a session goes on on another computer, a message that no agent had
 yet goes along. The phone then keeps it with the session on that computer
 and asks there what became of it, however long that computer is away. A
 computer that has answered for ten minutes that it does not know the message
-can't tell either. Time in which it is out of reach does not count.
+can't tell either. Time in which it is out of reach does not count. A message
+the first computer had not collected from the account
+[is sent on instead](#when-the-session-moved).
 
 A message removed while the computer refuses to withdraw it, and which
 neither its receipts nor its history name, keeps its id. After **Undo**,
@@ -708,13 +713,16 @@ One line under the message says how far it has come:
 | Sent | The account has it. The phone is no longer needed. |
 | Sent, waits for studio | The account has it, and the computer named is away. |
 | On studio | The computer has it, and the agent has not read it. |
+| Goes on to juniper | Its session moved to the computer named, and the message is on its way there. |
 | No line | The agent has read it. |
 | Taking back | The account or the computer has not yet answered whether it could be taken back. |
 | Not known if it was stopped | The account gives it to no computer any more, but it was also sent to the computer directly, and the computer has not said whether its agent gets it. |
 | Claude had already read it | It was taken back too late and stays in the conversation. |
 
 The line never goes back to an earlier one of Sending, Sent and On studio,
-however the connection comes and goes. It stays on one row, and a long
+however the connection comes and goes. A message that
+[goes on to another computer](#when-the-session-moved) starts again there. The
+line stays on one row, and a long
 computer name is cut short. “On studio” adds why the message waits where
 the reason is not the running turn: “waits for your account” while the
 computer can't ask the account about the phone, “closed to other devices”
@@ -747,11 +755,46 @@ A message the account or the computer ends is marked in red:
 | Not sent. studio was away for 30 days. | **Put back in the composer** |
 | Not sent. This session was deleted on studio. | **Copy the message** or **Remove** |
 | Not sent. studio was removed from your account. | **Copy the message** or **Remove** |
+| Not sent. The session moved to juniper. | **Send it there** or **Remove**. **Copy the message** where the account does not list that computer. |
 
 A message that ends on the phone, by **Remove** or because the computer
 refused it, is taken back in the account too, so it does not arrive later.
 Signing out or removing the phone ends every message of its that no computer
 has taken: the account gives them to no one.
+
+### When the session moved
+
+A message in the account is sealed for one computer, so another can't
+collect it. Where its session moves before the message was collected, the
+computer the session left refuses it and says which computer the session went
+to. From then on no agent there gets the message, also if it was sent
+straight to that computer. The phone then sends the same words to the new
+computer as a new message, which keeps the time they were written.
+
+The words go on by themselves only to a computer that the account lists with
+a verified certificate and that collects messages. Several go on in the order
+written. One waits for those written before it, for ten minutes at most.
+While the account can't be reached or the phone is locked, they wait. Where
+the session moved again meanwhile they follow it, five times at most.
+
+The phone saves that the new message takes the place of the old one before it
+seals or sends the new one, and tries until that is saved. The new message
+has its id from the moment the phone reads the refusal, and its sealed copy
+names the message before it. An app that ends at any point therefore finds
+the words as one message when it opens, and sends them once.
+
+**Take back** returns the words to the composer. Until the new message has
+left the phone it does so at once, since no computer has them.
+
+The words stay on the phone, marked as not sent, where the computer did not
+say where the session went, or where the new computer is not in the account
+or does not collect messages. The line names the computer the session is on
+where the phone knows it. **Send it there** sends the words to it, straight
+to the computer if it does not collect messages.
+
+A computer that says it refused a message does not say why. The phone asks
+the account before it marks such a message, since the reason is sealed there
+for the phone.
 
 ## Images in earlier messages
 
