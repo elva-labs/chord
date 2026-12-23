@@ -1,0 +1,55 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { By } from "selenium-webdriver";
+import { expect, it } from "vitest";
+import { DAEMON, launch, openProjects, waitForPaneText } from "./harness";
+
+// WebDriver cannot answer while the sandbox blocks the main document.
+// X11 can still see the native GTK question and press its first button.
+it.runIf(process.platform === "linux")("recovers a window blocked by a presented page", async () => {
+  const app = await launch();
+  try {
+    const { driver, home } = app;
+    const project = join(home, "recovery-project");
+    mkdirSync(project);
+    execFileSync("git", ["init", "-q"], { cwd: project });
+    writeFileSync(join(project, "loop.html"), "<!doctype html><script>for(;;);</script>");
+    await openProjects(driver, [project]);
+    await waitForPaneText(driver, "section[data-pane=sessions]", "recovery-project");
+    const x = (...args: string[]) => execFileSync("xdotool", args, {
+      encoding: "utf8", timeout: 45_000,
+      env: { ...process.env, DISPLAY: process.env.DISPLAY ?? ":99" },
+    }).trim();
+    const main = x("getactivewindow");
+    expect(x("getwindowname", main)).toContain("Chord");
+    const pid = x("getwindowpid", main);
+    const messages = [
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: {
+        protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "0" },
+      } },
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      { jsonrpc: "2.0", id: 2, method: "tools/call", params: {
+        name: "present", arguments: { files: ["loop.html"], caption: "Loop" },
+      } },
+    ];
+    const result = execFileSync(DAEMON, ["mcp"], {
+      cwd: project, env: { ...process.env, HOME: home },
+      input: messages.map(message => JSON.stringify(message)).join("\n") + "\n",
+    });
+    expect(result.toString()).toContain("Presented 1 file.");
+    const question = x("search", "--sync", "--onlyvisible", "--all", "--pid", pid,
+      "--name", "^This window isn.t answering$");
+    x("windowactivate", "--sync", question, "key", "space");
+    await driver.wait(async () => {
+      try {
+        return await driver.findElement(By.css("[data-testid='media-page-retry']")).isDisplayed();
+      } catch {
+        return false;
+      }
+    }, 30_000, "the new document never offered Run again");
+    expect(await driver.findElements(By.css("[data-testid='media-page']"))).toHaveLength(0);
+  } finally {
+    await app.stop();
+  }
+}, 120_000);

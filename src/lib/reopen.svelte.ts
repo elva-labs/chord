@@ -1,3 +1,6 @@
+import { tick } from "svelte";
+import { files, showMedia } from "$lib/files.svelte";
+import { viewerSettled } from "$lib/viewers.svelte";
 import { desktopWriter, installedWindow, type Snapshot } from "$lib/desktopSnapshot";
 import { modelRecords, restoreModels } from "$lib/sessionModels";
 import { hiddenConversations, wentOnFromConversation } from "$lib/goingOn.svelte";
@@ -11,7 +14,7 @@ import { isProfileName } from "$lib/codexProfiles.svelte";
 import { isStoredHarness } from "$lib/harness.svelte";
 import { pendingMove, recordMove } from "$lib/sessionMoves.svelte";
 import { cameBackOver, carryOver, desktopStarters, startedFor, workOver } from "$lib/conductor.svelte";
-import { handleOf, keptHandle, reattach } from "$lib/integrated.svelte";
+import { linkFor, handleOf, keptHandle, reattach, type Link } from "$lib/integrated.svelte";
 import { turnGoesOn } from "$lib/cutTurn.svelte";
 import { goOnAfterUpdate, stoppedForRestart } from "$lib/reconnect.svelte";
 import { holdWaiting, waitingFor } from "$lib/terminalWork.svelte";
@@ -215,9 +218,9 @@ function ptyOf(session: Session): { pty?: string } {
 
 /** The shells on other machines whose pty runs there, as the record keeps
     them. */
-function keptShells(): KeptShell[] {
+function keptShells(local = false): KeptShell[] {
   return terminals.all.flatMap((shell) => {
-    if (hostOf(shell.project) === null) return [];
+    if (!local && hostOf(shell.project) === null) return [];
     const ptyId = shell.status === "running" ? shell.ptyId : takingUpShell(shell.key);
     if (ptyId === null) return [];
     const owner = shell.session === null ? null : (sessions.all.find((session) => session.key === shell.session)?.id ?? null);
@@ -291,6 +294,93 @@ const isWords = (words: unknown): words is string[] =>
 function activeOf(session: Session): { active?: number } {
   const at = knownActive(session);
   return at === null ? {} : { active: at };
+}
+
+function record(session: Session): Open {
+  return {
+    project: session.project,
+    id: session.id,
+    agent: session.agent,
+    startIn: session.startIn,
+    model: session.model,
+    ...(session.runsOn !== null ? { runsOn: session.runsOn } : {}),
+    account: session.account,
+    ...(session.profile !== null ? { profile: session.profile } : {}),
+    ...(session.accountNamed ? { named: true } : {}),
+    kind: session.kind,
+    ...(session.detached === undefined ? {} : { detached: session.detached, token: session.token }),
+    ...(session.following ? { following: true, token: session.token } : {}),
+    ...(session.ownWay ? { own: true } : {}),
+    ...(session.madeTree ? { made: true } : {}),
+    ...(workOver(session) ? { over: true } : {}),
+    ...activeOf(session),
+    ...movesOf(session),
+    ...pluginOf(session),
+    ...ptyOf(session),
+    ...forkOf(session),
+    ...waitingOf(session),
+    ...ranHere(session),
+    ...(session.kind === "integrated"
+      ? { handle: handleOf(session.key) ?? keptHandle(session.key), spoken: session.engaged, token: session.token }
+      : {}),
+  };
+}
+
+type EndedRow = Pick<Session, "status" | "exitCode" | "error">;
+
+let connecting: (() => { rows: Open[]; shells: KeptShell[]; active: string | null }) | undefined;
+
+interface Recovery {
+  waitingFor: string | null;
+  ended: [string, EndedRow][];
+  open: Open[];
+  front: string | null;
+  drafts: [string, Pick<Link, "draft" | "images" | "mentions" | "files">][];
+  terminals: [string, string][];
+  shells: KeptShell[];
+  media: typeof files.media;
+}
+
+/** Only the process running this window holds these values. In particular
+    local pty ids and unsent words never enter the restart record. */
+export function recoveryImages(): string {
+  const images: [string, Link["images"]][] = [];
+  for (const session of sessions.all) {
+    if (session.kind !== "integrated") continue;
+    const link = linkFor(session.key);
+    if (link.images.length) images.push([session.token, link.images]);
+  }
+  return JSON.stringify(images);
+}
+
+export function recoverySnapshot(): string {
+  const pending = connecting?.();
+  const saved: Recovery = {
+    waitingFor: pending?.active ?? null,
+    ended: [],
+    open: [],
+    front: activeSession()?.token ?? null,
+    drafts: [],
+    terminals: [],
+    shells: [...keptShells(true), ...(pending?.shells ?? [])],
+    media: files.media,
+  };
+  for (const session of sessions.all) {
+    const { status, exitCode, error } = session;
+    if (status === "exited" || status === "crashed" || status === "failed")
+      saved.ended.push([session.token, { status, exitCode, error }]);
+    if (session.kind === "integrated") {
+      const { draft, images, mentions, files } = linkFor(session.key);
+      if (draft || images.length || files.length || mentions.length)
+        saved.drafts.push([session.token, { draft, images: [], mentions, files }]);
+    } else {
+      const pty = session.ptyId ?? takingUpPty(session.key);
+      if (pty !== null) saved.terminals.push([session.token, pty]);
+    }
+    saved.open.push({ ...record(session), token: session.token });
+  }
+  if (pending) saved.open.push(...pending.rows);
+  return JSON.stringify(saved);
 }
 
 function onRecord(session: Session): boolean {
@@ -568,8 +658,17 @@ export function reopen(
   conductor: Promise<string | null> | null = null,
   /** The chats folder once it is known, which is the same. */
   chatsFolder: Promise<string | null> | null = null,
+  recovered: string | null = null,
 ): () => void {
-  const { open, active, version: was, run: wrote } = read();
+  const { open: saved, active: last, version: was, run: wrote } = read();
+  const recovery: Recovery | null = recovered === null ? null : JSON.parse(recovered);
+  const frontRow = recovery?.open.find(row => row.token === recovery.front);
+  const unsent = new Map(recovery?.drafts);
+  const ptys = new Map(recovery?.terminals);
+  const ended = new Map(recovery?.ended);
+  if (recovery) recovery.drafts = [];
+  const active = recovery ? frontRow?.id ?? recovery.waitingFor : last;
+  const open = recovery?.open ?? saved;
   ending = false;
   owed.clear();
   deciding = [];
@@ -587,7 +686,7 @@ export function reopen(
         const to = newerVersion(was, version);
         // The run says as it ends whether it ends for an update.
         const forUpdate = to !== null && wrote !== null && updateRun === wrote;
-        return { to, forUpdate, starting: app.run !== null && app.run !== wrote };
+        return { to, forUpdate, starting: !recovery && app.run !== null && app.run !== wrote };
       },
       () => ({ to: null, forUpdate: false, starting: false }),
     );
@@ -704,14 +803,14 @@ export function reopen(
   }
   const bring = (entry: Open) => {
     if (!here(entry.project)) return;
-    if (entry.id !== null && hiddenByProject.get(entry.project)?.has(entry.id)) return;
+    if (!recovery && entry.id !== null && hiddenByProject.get(entry.project)?.has(entry.id)) return;
     if (entry.id !== null && sessions.all.some((session) => session.id === entry.id)) return;
     // A run the core may still be running is taken up under the token it
     // was started with; anything else starts afresh, under a token the
     // row is given now.
-    const running =
-      entry.following && entry.token ? entry.token :
-      entry.kind === "integrated" && entry.handle && entry.id !== null
+    const running = recovery || (entry.following && entry.token)
+      ? entry.token ?? null
+      : entry.kind === "integrated" && entry.handle && entry.id !== null
         ? (entry.token ?? sessions.tokens[entry.id]?.token ?? entry.id)
         : null;
     const row = reopened(
@@ -727,6 +826,11 @@ export function reopen(
       running,
       entry.own === true,
     );
+    const compose = unsent.get(row.token);
+    if (compose) {
+      Object.assign(linkFor(row.key), compose);
+      unsent.delete(row.token);
+    }
     // An older window can leave an independently opened earlier
     // conversation on record without saying how it was opened.
     if (typeof entry.detached === "boolean") {
@@ -755,10 +859,15 @@ export function reopen(
     // A window reloaded while the core still runs the session takes it up
     // where it is; after a restart there is nothing to take up, and the
     // row waits to be resumed like any other.
+    const end = ended.get(row.token);
+    if (end) {
+      Object.assign(row, end);
+      return;
+    }
     const attached =
       row.kind === "integrated" && entry.handle ? reattach(row.key, entry.handle, entry.spoken ?? true) : null;
-    // A terminal on another machine ran on there: it is shown again.
-    if (row.kind === "terminal" && entry.pty !== undefined) takeUpTerminal(row.key, entry.pty);
+    const pty = ptys.get(row.token) ?? entry.pty;
+    if (row.kind === "terminal" && pty !== undefined) takeUpTerminal(row.key, pty);
     takeUp(row, entry, attached);
   };
   // A shell on another machine ran on there too, beside the session it was
@@ -773,11 +882,20 @@ export function reopen(
   const front = (project: string | null) => {
     if (project === null || workspace.away.includes(project) ||
         activeSession() !== null) return;
-    const wanted = active === null ? undefined : forProject(project).find((session) => session.id === active);
-    if (wanted === undefined) return;
-    sessions.active = wanted.key;
-    restoredOnScreen(wanted.key);
-    restoredInFront();
+    const wanted = frontRow ? forProject(project).find(session => session.token === frontRow.token)
+      : active === null ? undefined : forProject(project).find((session) => session.id === active);
+    if (wanted !== undefined) {
+      sessions.active = wanted.key;
+      restoredOnScreen(wanted.key);
+      restoredInFront();
+    }
+    const item = recovery?.media;
+    if (item?.project === project && (wanted || recovery?.front === null)) {
+      void tick().then(viewerSettled).then(() => {
+        if (workspace.active === project && activeSession()?.key === wanted?.key && !files.media)
+          showMedia(item);
+      });
+    }
   };
 
   // A session in a folder that is not open may be in the orchestrator or
@@ -788,8 +906,14 @@ export function reopen(
   );
   let held = $state(waiting);
   for (const entry of open) bring(entry);
-  const shells = readShells();
+  const shells = recovery?.shells ?? readShells();
   let heldShells = $state(shells.filter((shell) => !here(shell.project)));
+  const pending = () => ({
+    rows: held,
+    shells: heldShells,
+    active: held.some(row => row.id === active) && untouched() ? active : null,
+  });
+  connecting = pending;
   for (const shell of shells) if (here(shell.project)) bringShell(shell);
   front(workspace.active);
   startup.settled = true;
@@ -848,44 +972,19 @@ export function reopen(
       const recorded = sessions.all.filter(onRecord);
       const stored = write(
         [
-          ...recorded.map((session) => ({
-            project: session.project,
-            id: session.id,
-            agent: session.agent,
-            startIn: session.startIn,
-            model: session.model,
-            ...(session.runsOn !== null ? { runsOn: session.runsOn } : {}),
-            account: session.account,
-            ...(session.profile !== null ? { profile: session.profile } : {}),
-            ...(session.accountNamed ? { named: true } : {}),
-            kind: session.kind,
-            ...(session.detached === undefined ? {} : { detached: session.detached, token: session.token }),
-            ...(session.ownWay ? { own: true } : {}),
-            ...(session.madeTree ? { made: true } : {}),
-            ...(workOver(session) ? { over: true } : {}),
-            ...activeOf(session),
-            ...movesOf(session),
-            ...pluginOf(session),
-            ...ptyOf(session),
-            ...(session.following ? { following: true, token: session.token } : {}),
-            ...forkOf(session),
-            ...waitingOf(session),
-            ...ranHere(session),
-            ...(session.kind === "integrated"
-              ? { handle: handleOf(session.key) ?? keptHandle(session.key), spoken: session.engaged, token: session.token }
-              : {}),
-          })),
+          ...recorded.map(record),
           ...held,
         ],
         kept ? active : shown,
         writer,
       );
       untrack(() => rowsRecorded(new Set(stored ? recorded.map((session) => session.key) : [])));
-      writeShells([...keptShells(), ...heldShells]);
+      writeShells([...keptShells(), ...heldShells.filter(shell => isRemote(shell.ptyId))]);
     });
   });
   return () => {
     stopped = true;
+    if (connecting === pending) connecting = undefined;
     for (const timer of timers) clearTimeout(timer);
     for (const key of [...holds.keys()]) letStart(key);
     stop();

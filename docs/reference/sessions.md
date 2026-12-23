@@ -1946,6 +1946,26 @@ run began. That holds for an orchestrator's sessions and for an in-Chord
 session another session started, which comes back under its starter, as
 after a restart, when it waits to be resumed like any other.
 
+### When a page stops answering
+
+A script in a presented HTML page or an MCP app can keep the whole window
+busy. After about 15 seconds without an answer in the foreground, the
+desktop asks whether to keep waiting or stop and reload. A slow script
+can finish while the question is open. An answer from the window cancels
+the stop, even when the user then chooses Stop and reload.
+
+Stop and reload affects only that window. Sessions and terminal processes
+keep running. The window returns to the selected session, restores
+composer drafts and attachments from its last copy in memory, and
+reattaches to the terminals. Only the output still held for a terminal
+can be replayed. Unsaved file edits, scroll positions, open menus and
+changes made inside a page or app are lost.
+
+The window cannot tell which script kept it busy. All the pages and apps
+that were running in it stay stopped. Run again opens a stopped page.
+A stopped app appears at the end of its conversation with Open.
+Trying one again can bring back the same question.
+
 ### When the session already runs in a terminal
 
 A session can be asked for, as a conversation or in a terminal, while it

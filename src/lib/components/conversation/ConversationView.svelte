@@ -5,6 +5,9 @@
   import { movedAwayOf } from "$lib/movedAway.svelte";
   import { arrivedTip } from "$lib/moveWords";
   import { setContext } from "svelte";
+  import { AppView } from "$lib/conversation.svelte";
+  import McpApp from "./McpApp.svelte";
+  import { stoppedApps } from "$lib/pageWatch.svelte";
   import { appSession, appVisible } from "$lib/mcpApp";
   import TrustScope from "../TrustScope.svelte";
   import { capsOf, harnessProfile } from "$lib/harness.svelte";
@@ -750,7 +753,14 @@
     </div>
   {:else}
     <FindBar bind:open={finding} {conversation} {thread} root={folder} stalled={offLine !== null} {active} host={view} />
+    {#snippet recoveredApps()}
+      {#each stoppedApps(link.handle) as app (app.token)}
+        {@const recovered = new AppView(app.server, app.name ?? "App", app.token)}
+        <McpApp app={recovered} row={app.token} result="" stopped />
+      {/each}
+    {/snippet}
     <Thread
+      {recoveredApps}
       {chatCards}
       bind:this={thread}
       room={finding ? 28 : 0}

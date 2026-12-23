@@ -3194,6 +3194,15 @@ export async function installFakeCore(
         // on Windows, answered by the route `installFakeCore` sets up.
         // `__pageFrameRefused` makes it refuse, as an app that cannot keep
         // the document would.
+        pageWatch: async (_id: string, _revision: number, live: string[], snapshot: string, images?: string) => {
+          const w = window as unknown as { __livePages?: [string[], string, string?] };
+          w.__livePages = [live, snapshot, images ?? w.__livePages?.[2]];
+        },
+        pageRecovery: async () => {
+          const saved = sessionStorage.getItem("fake.pageRecovery");
+          sessionStorage.removeItem("fake.pageRecovery");
+          return ["fake", saved ? JSON.parse(saved) : null];
+        },
         pageFrame: async (html: string, drawing?: string) => {
           const w = window as unknown as {
             __frames?: number;

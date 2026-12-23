@@ -28,6 +28,7 @@ mod notices;
 #[cfg(target_os = "macos")]
 mod only_copy;
 mod page_files;
+mod page_watch;
 mod power;
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod probe;
@@ -89,15 +90,15 @@ fn to_channel(channel: Channel) -> Output {
 
 /// A pty this window started: its bytes to the window's channel and to the
 /// hub's ring, from which a machine attached to this desktop follows it.
-/// The pty is read for as long as either listens.
+/// The ring keeps reading across a reload. Reattaching replaces the old
+/// channel, whose callback id may have been reused by the new document.
 fn to_window_and_hub(channel: Channel, hub: Arc<Hub>, id: &str) -> Output {
     hub.ring_here(id);
     let id = id.to_string();
-    let mut window = to_channel(channel);
+    let _ = hub.attach_here(&id, to_channel(channel));
     Box::new(move |bytes| {
-        let shown = window(bytes);
         hub.output(&id, bytes);
-        shown || hub.followed(&id)
+        hub.followed(&id)
     })
 }
 
@@ -5532,9 +5533,15 @@ pub fn run() {
             }
             let relay = Arc::new(relay::Relay::new(served, keep_awake::power()));
             relay.start(app.handle(), &core);
+            let watch = Arc::new(page_watch::Watch::default());
+            app.manage(Arc::clone(&watch));
             power::on_sleep({
+                let watch = Arc::clone(&watch);
                 let relay = Arc::clone(&relay);
-                move || relay.going_to_sleep()
+                move || {
+                    watch.power(true);
+                    relay.going_to_sleep()
+                }
             });
             app.manage(Arc::clone(&relay));
             app.manage(core);
@@ -5543,6 +5550,7 @@ pub fn run() {
             power::on_wake({
                 let remotes = Arc::clone(&remotes);
                 move || {
+                    watch.power(false);
                     relay.woke();
                     remotes.woke();
                 }
@@ -5567,7 +5575,14 @@ pub fn run() {
             welcome::at_launch(app.handle());
             Ok(())
         })
-        .on_page_load(|_, _| {
+        .on_page_load(|view, load| {
+            if view.label() == "main"
+                && matches!(load.event(), tauri::webview::PageLoadEvent::Started)
+            {
+                if let Some(watch) = view.try_state::<Arc<page_watch::Watch>>() {
+                    watch.navigating();
+                }
+            }
             // Before the first page's scripts run, so no frame is drawn yet.
             #[cfg(target_os = "macos")]
             frame_ipc::install();
@@ -5595,6 +5610,9 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            page_watch::page_recovery,
+            page_watch::page_watch,
+            page_watch::page_beat,
             setup_checks,
             manifest_harnesses,
             manifest_harness_set,
@@ -5961,6 +5979,18 @@ mod tests {
         assert!(!attempts.begin("e", "s", later).unwrap().is_cancelled());
     }
     use super::*;
+
+    #[test]
+    fn pty_output_stops_when_the_last_window_channel_is_gone() {
+        let hub = Hub::new(Default::default());
+        let mut output = to_window_and_hub(Channel::new(|_| Ok(())), hub.clone(), "pty");
+        assert!(output(b"first"));
+        let gone = Channel::new(|_| Err(std::io::Error::other("window gone").into()));
+        let mut other = to_window_and_hub(gone, hub.clone(), "other");
+        assert!(!other(b"lost"));
+        hub.attach_here("pty", Box::new(|_| false)).unwrap();
+        assert!(!output(b"last"));
+    }
 
     fn text(items: &[&str]) -> Vec<String> {
         items.iter().map(|item| item.to_string()).collect()
