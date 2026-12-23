@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { covered, current } from "../route.svelte";
   import { pairing } from "../pairing.svelte";
   import { phone, accountPhone, completed, unsure, words, type ListedSession } from "../phone";
@@ -7,8 +7,11 @@
   const shown = untrack(() => ({ ...session }));
   const account = accountPhone(phone());
   const generation = untrack(() => pairing.view.account);
-  function done(method: string) {
+  async function done(method: string) {
     onClose();
+    // The menu's entry in the history is left first. WebKit takes two steps
+    // back asked for at once as one.
+    await tick();
     const route = current();
     if (method === "sessions_held_unread" && pairing.view.state === "paired" && pairing.view.account === generation && route.screen === "session" && route.machine === shown.machine && route.token === shown.token) onUnread?.();
   }
@@ -36,10 +39,10 @@
     error = null;
     try {
       await account.sessionAction(shown.machine, shown.token, method, { run: shown.run, instance: shown.instance, turn: shown.lastTurn });
-      done(method);
+      await done(method);
     } catch (failure) {
       if (completed(failure)) {
-        done(method);
+        await done(method);
         return;
       }
       const why = words(failure);

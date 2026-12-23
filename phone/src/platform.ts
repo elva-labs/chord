@@ -16,15 +16,24 @@ export interface Offers {
   scan: boolean;
   /** Chord hears of its sessions while it is away. */
   notifications: boolean;
+  /** Going back puts the list's view menu away. Elsewhere it does what it
+      does on the list without the menu. */
+  backClosesView: boolean;
 }
 
 const OFFERS: Record<Platform, Offers> = {
-  android: { scan: true, notifications: true },
-  iphone: { scan: false, notifications: false },
+  android: { scan: true, notifications: true, backClosesView: false },
+  iphone: { scan: false, notifications: false, backClosesView: true },
 };
 
 export function offers(): Offers {
   return OFFERS[platform()];
+}
+
+/** How the search field takes typing. An iPhone's keyboard starts a sentence
+    with a capital and corrects a name it does not know. */
+export function searchTyping(): Record<string, string> {
+  return platform() === "iphone" ? { autocapitalize: "off", autocorrect: "off", spellcheck: "false" } : {};
 }
 
 export interface Words {

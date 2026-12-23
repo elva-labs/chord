@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { installFakePhone, setAppearance, setPairing, setSessions, tellGate } from './fake';
+import { installFakePhone, onIphone, setAppearance, setPairing, setSessions, tellGate } from './fake';
 import { LAB, NUC, STUDIO, mockupList } from '../lists';
 
 for (const look of ['modern', 'terminal'] as const) {
@@ -45,11 +45,11 @@ for (const mode of ['light', 'dark', 'dusk'] as const) {
     await expect(page.getByTestId('settings')).toContainText('15 Dec, from studio.');
     const following = page.getByTestId('follow-desktop');
     await expect(following).not.toContainText('On');
-    const version = page.getByText(/Chord .* for Android\./);
+    const version = page.getByText(onIphone(page) ? /Chord .* for iPhone\./ : /Chord .* for Android\./);
     expect(await version.evaluate(el => getComputedStyle(el).textAlign)).toBe('left');
     const versionBounds = (await version.boundingBox())!;
     expect(versionBounds.x).toBeLessThan(20);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(412);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
     const shots = process.env.CHORD_PHONE_SHOTS;
     if (shots) { await page.evaluate(() => document.fonts.ready); await page.screenshot({ path: `${shots}/${look}-settings-${mode}.png`, scale: 'css' }); }
     await page.getByTestId('rename-phone').click();
@@ -61,7 +61,7 @@ for (const mode of ['light', 'dark', 'dusk'] as const) {
     await expect(dialog).toContainText('To come back, add it from a desktop again.');
     const bounds = (await dialog.boundingBox())!;
     expect(bounds.x).toBeGreaterThanOrEqual(0);
-    expect(bounds.x + bounds.width).toBeLessThanOrEqual(412);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(page.viewportSize()!.width);
     if (shots) await page.screenshot({ path: `${shots}/${look}-sign-out-${mode}.png`, scale: 'css' });
     await dialog.getByRole('button', { name: 'Sign out', exact: true }).click();
     await expect(page.getByText('This phone was wiped.', { exact: false })).toBeVisible();

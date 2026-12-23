@@ -28,7 +28,6 @@
   }
 
   .ib {
-    position: relative;
     flex: none;
     width: 40px;
     height: 40px;
@@ -41,8 +40,12 @@
     color: var(--ink);
   }
 
-  /* It takes presses over 48 pixels each way. */
-  .ib::after {
+  /* On an iPhone it takes presses over 48 pixels each way. */
+  :global(:root[data-platform="iphone"]) .ib {
+    position: relative;
+  }
+
+  :global(:root[data-platform="iphone"]) .ib::after {
     content: "";
     position: absolute;
     inset: -4px;

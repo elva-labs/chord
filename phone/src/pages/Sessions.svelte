@@ -19,6 +19,7 @@
   import SessionBranch from "../components/SessionBranch.svelte";
   import ViewMenu from "../components/ViewMenu.svelte";
   import { phone, type ListedSession } from "../phone";
+  import { searchTyping } from "../platform";
   import { push } from "../route.svelte";
   import {
     display,
@@ -78,17 +79,16 @@
   <div class="list">
     {#if outgoing.error}<p class="relay" role="status">{outgoing.error}</p>{/if}
     {#each pendingOutboxes().filter((box) => !list?.sessions.some((session) => session.machine === box.machine && session.token === box.token)) as box}
-      <button class="btn" data-testid="outgoing-session" onclick={() => push({ screen: "session", machine: box.machine, token: box.token })}>Waiting messages · {names.get(box.machine) ?? "another machine"}</button>
+      <button class="btn waiting" data-testid="outgoing-session" onclick={() => push({ screen: "session", machine: box.machine, token: box.token })}>Waiting messages · {names.get(box.machine) ?? "another machine"}</button>
     {/each}
     <label class="search">
       <Icon name="search" size={17} />
       <input
         type="search"
         placeholder="Go to a session or project"
+        aria-label="Search sessions and projects"
         autocomplete="off"
-        autocapitalize="off"
-        autocorrect="off"
-        spellcheck="false"
+        {...searchTyping()}
         data-testid="sessions-search"
         bind:value={view.query}
       />
@@ -236,18 +236,14 @@
     color: var(--ink);
   }
 
-  .ib,
-  .chip,
-  .x,
-  .btn {
+  /* On an iPhone each takes presses over 48 pixels down, however small it is
+     drawn, and what stands around it leaves that room, so no press meant for
+     one lands on the next. */
+  :global(:root[data-platform="iphone"]) :is(.ib, .chip, .btn) {
     position: relative;
   }
 
-  /* Each takes presses over 48 pixels down, however small it is drawn. */
-  .ib::after,
-  .chip::after,
-  .x::after,
-  .btn::after {
+  :global(:root[data-platform="iphone"]) :is(.ib, .chip, .x, .btn)::after {
     content: "";
     position: absolute;
     top: 50%;
@@ -257,8 +253,22 @@
     translate: -50% -50%;
   }
 
-  .x::after {
-    width: 44px;
+  /* The banner's corner, whose 48 pixels lie inside the banner. */
+  :global(:root[data-platform="iphone"]) .x::after {
+    top: -4px;
+    left: auto;
+    right: -6px;
+    width: 48px;
+    translate: none;
+  }
+
+  :global(:root[data-platform="iphone"]) .banner {
+    min-height: 48px;
+    padding-right: 52px;
+  }
+
+  :global(:root[data-platform="iphone"]) .waiting {
+    margin-block: 9px;
   }
 
   .list {
@@ -296,11 +306,19 @@
   .chips {
     display: flex;
     gap: 6px;
-    /* The row clips what reaches past it, so it is as tall as its presses. */
-    margin: -9px 4px -3px;
-    padding: 9px 0;
+    margin: 0 4px 6px;
     overflow-x: auto;
     scrollbar-width: none;
+  }
+
+  /* The row clips what reaches past it, so it is as tall as its presses. */
+  :global(:root[data-platform="iphone"]) .chips {
+    margin: -9px 4px -3px;
+    padding: 9px 0;
+  }
+
+  :global(:root[data-platform="iphone"]) .chips + .viewlabel {
+    margin-top: 4px;
   }
 
   .chip {
@@ -405,7 +423,7 @@
   }
 
   .banner { position: relative; padding-right: 34px; }
-  .banner .x {
+  .x {
     position: absolute;
     top: 4px;
     right: 6px;

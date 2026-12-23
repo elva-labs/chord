@@ -5,6 +5,7 @@ import { Attachments } from "../../src/attachments.svelte";
 import Composer from "../../src/components/Composer.svelte";
 
 vi.mock("../../src/images", () => ({ readyImage: vi.fn() }));
+beforeEach(() => { vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} }); });
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 function open() {
   const onSend = vi.fn();

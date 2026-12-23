@@ -1,14 +1,11 @@
-import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { AccountAppearance, AccountSettings } from "../../src/phone";
 import { relayHistory, relaySnapshot } from "../conversations";
 import { NOW, STUDIO, mockupList } from "../lists";
-import { installFakePhone, moveInsets, type FakePhone } from "./fake";
+import { heard, installFakePhone, moveInsets, type FakePhone } from "./fake";
 
-/** The page as an iPhone shows it: in WebKit, with the bridge the app puts
-    on the window. The fake phone moves the insets, as a browser has no
-    notch and no keyboard of its own. */
-const BRIDGE = readFileSync(new URL("../../src-tauri/src/iphone_bridge.js", import.meta.url), "utf8");
+/** What holds on an iPhone alone. The page has the bridge the app puts on
+    the window, as every spec in WebKit does. */
 
 const box = async (locator: Locator) => (await locator.boundingBox())!;
 
@@ -35,19 +32,6 @@ const ACCOUNT: AccountSettings = {
 };
 
 async function open(page: Page, options: FakePhone = {}) {
-  await page.addInitScript(() => {
-    const told: boolean[] = [];
-    Object.assign(window, {
-      __BARS__: told,
-      webkit: { messageHandlers: { chordBars: { postMessage: (dark: boolean) => told.push(dark) } } },
-    });
-  });
-  // The bridge needs the document's element, which the app's web view has
-  // made by the time it runs it and a browser's init script does not.
-  await page.route("/", async (route) => {
-    const response = await route.fetch();
-    await route.fulfill({ response, body: (await response.text()).replace("<head>", () => `<head><script>${BRIDGE}</script>`) });
-  });
   await page.clock.install({ time: NOW });
   await installFakePhone(page, { insets: NOTCH, ...options });
   await page.goto("/");
@@ -60,23 +44,25 @@ const signedIn = (over: FakePhone = {}): FakePhone => ({
   ...over,
 });
 
-test("the bridge tells the insets, and the page when the keyboard moves", async ({ page }) => {
-  await open(page);
-  const heard = await page.evaluate(() => {
-    const bridge = window.ChordSystem as unknown as { insets(): string; bars(dark: boolean): void; keyboardCovers(height: number): void };
-    let events = 0;
-    window.addEventListener("chord-insets", () => (events += 1));
-    const before = JSON.parse(bridge.insets());
-    bridge.keyboardCovers(300);
-    bridge.keyboardCovers(300);
-    const after = JSON.parse(bridge.insets());
-    bridge.bars(true);
-    return { before, after, events, bars: (window as unknown as { __BARS__: boolean[] }).__BARS__ };
-  });
-  expect(heard.before).toEqual({ top: 0, right: 0, bottom: 0, left: 0, keyboard: 0 });
-  expect(heard.after).toEqual({ ...heard.before, keyboard: 300 });
-  expect(heard.events).toBe(1);
-  expect(heard.bars).toEqual([true]);
+const inset = (page: Page, side: string) =>
+  page.evaluate((side) => document.documentElement.style.getPropertyValue(`--inset-${side}`), side);
+
+test("the page follows the bridge: the safe area, the keyboard and the bars", async ({ page }) => {
+  await open(page, { insets: { top: 0, right: 0, bottom: 21, left: 62 } });
+  await expect(page.getByTestId("welcome")).toBeVisible();
+  expect([await inset(page, "left"), await inset(page, "right"), await inset(page, "bottom")]).toEqual(["62px", "0px", "21px"]);
+
+  // Turned over, the phone's notch is on the other side, as wide as before.
+  await moveInsets(page, { top: 0, right: 62, bottom: 21, left: 0 });
+  await expect.poll(() => inset(page, "right")).toBe("62px");
+  expect(await inset(page, "left")).toBe("0px");
+
+  await page.evaluate(() => (window.ChordSystem as unknown as { keyboardCovers(height: number): void }).keyboardCovers(229));
+  await expect.poll(() => inset(page, "keyboard")).toBe("229px");
+
+  expect((await heard(page)).bars).toEqual([false]);
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect.poll(async () => (await heard(page)).bars).toEqual([false, true]);
 });
 
 test("Welcome offers the typed code alone, clear of the notch and the home indicator", async ({ page }) => {
@@ -153,4 +139,144 @@ test("on its side, a long message scrolls in a field between the top bar and the
   const back = await box(page.getByTestId("back"));
   expect((await box(composer)).y).toBeGreaterThanOrEqual(back.y + back.height);
   expect(await field.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+});
+
+/** What a press lands on: the button of that place, by its words. */
+const pressed = (page: Page, x: number, y: number) =>
+  page.evaluate(([x, y]) => {
+    const under = document.elementFromPoint(x, y)?.closest("button, label, input");
+    return under?.getAttribute("aria-label") ?? under?.textContent?.trim() ?? null;
+  }, [x, y]);
+
+/** The rows of the page a press on this button lands on, down its middle. */
+const reach = (locator: Locator) =>
+  locator.evaluate((button) => {
+    const own = button.getBoundingClientRect();
+    const x = own.x + own.width / 2;
+    const rows = [];
+    for (let y = Math.floor(own.y - 40); y < own.bottom + 40; y += 1)
+      if (button.contains(document.elementFromPoint(x, y + 0.5))) rows.push(y);
+    return { from: rows[0], to: rows.at(-1)! + 1, rows: rows.length };
+  });
+
+test("messages waiting for sessions that are gone keep their presses off each other and off Search", async ({ page }) => {
+  const boxes = ["one", "two"].map((token) => ({
+    machine: STUDIO, token, text: "", images: [], missingImages: false, doubts: [],
+    unsent: [{ id: token, at: NOW, text: "Later", images: [], state: "waiting", error: null, alike: 0, doubtful: false, asked: false }],
+  }));
+  await open(page, signedIn({ outgoing: JSON.stringify({ version: 1, boxes }) }));
+  const waiting = page.getByTestId("outgoing-session");
+  await expect(waiting).toHaveCount(2);
+  const [first, second] = [await reach(waiting.nth(0)), await reach(waiting.nth(1))];
+  for (const one of [first, second]) expect(one.rows).toBeGreaterThanOrEqual(47);
+  expect(second.from).toBeGreaterThanOrEqual(first.to);
+  const search = await box(page.locator(".search"));
+  expect(second.to).toBeLessThanOrEqual(search.y + 1);
+  expect(await pressed(page, search.x + search.width / 2, search.y + 2)).toBe("Search sessions and projects");
+});
+
+test("a chip's presses end where Search ends, and the banner keeps its own apart", async ({ page }) => {
+  await open(page, signedIn());
+  const chip = page.getByTestId("machine-chip").first();
+  const over = await reach(chip);
+  expect(over.rows).toBeGreaterThanOrEqual(47);
+  const search = await box(page.locator(".search"));
+  expect(over.from).toBeGreaterThanOrEqual(search.y + search.height);
+
+  await page.evaluate(async () => {
+    const path = "/src/notifications.svelte.ts";
+    const { message } = await import(/* @vite-ignore */ path);
+    message("Notification details unavailable.", () => {});
+  });
+  const banner = page.getByTestId("notice-message");
+  const [whole, dismiss, again] = await Promise.all(
+    [banner, banner.getByRole("button", { name: "Dismiss" }), banner.getByRole("button", { name: "Try again" })].map(box),
+  );
+  expect((await reach(chip)).to).toBeLessThanOrEqual(whole.y);
+  const middle = whole.y + whole.height / 2;
+  const right = whole.x + whole.width;
+  expect(await pressed(page, right - 47, middle)).toBe("Dismiss");
+  expect(await pressed(page, right - 1, whole.y + 1)).toBe("Dismiss");
+  expect(await pressed(page, again.x + again.width - 1, middle)).toBe("Try again");
+  expect(again.x + again.width).toBeLessThanOrEqual(right - 48);
+  expect(dismiss.width).toBe(28);
+});
+
+test("back puts the view menu away", async ({ page }) => {
+  await open(page, signedIn());
+  await page.getByTestId("view-button").click();
+  await expect(page.getByTestId("view-menu")).toBeVisible();
+  await page.goBack();
+  await expect(page.getByTestId("view-menu")).toHaveCount(0);
+  await expect(page.getByTestId("sessions")).toBeVisible();
+  // A choice puts it away too, and leaves nothing to go back over.
+  await page.getByTestId("view-button").click();
+  await page.getByTestId("view-group-project").click();
+  await expect(page.getByTestId("view-menu")).toHaveCount(0);
+  await page.getByTestId("settings-button").click();
+  await page.goBack();
+  await expect(page.getByTestId("sessions")).toBeVisible();
+});
+
+test("the page tells when text is selected, and goes back only with none", async ({ page }) => {
+  await open(page, signedIn());
+  await page.getByTestId("session-row").filter({ hasText: "Bound the relay" }).click();
+  const field = page.getByTestId("composer-field");
+  await field.fill("some words");
+  const back = () => page.evaluate(() => (window.ChordSystem as unknown as { back(): void }).back());
+  await field.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(0, 4));
+  await expect.poll(async () => (await heard(page)).selecting).toBe(true);
+  await back();
+  await expect(page.getByTestId("conversation")).toBeVisible();
+  await field.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(4, 4));
+  await expect.poll(async () => (await heard(page)).selecting).toBe(false);
+  await back();
+  await expect(page.getByTestId("conversation")).toHaveCount(0);
+});
+
+test("on its side, an attached image leaves the controls and the words in sight", async ({ page }) => {
+  await page.setViewportSize(LOW);
+  await open(page, signedIn({ insets: LOW_KEYBOARD }));
+  await page.getByTestId("session-row").filter({ hasText: "Bound the relay" }).click();
+  const field = page.getByTestId("composer-field");
+  const picked = page.waitForEvent("filechooser");
+  await page.getByTestId("attach").click();
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  await (await picked).setFiles({ name: "one.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
+  await expect(page.getByTestId("remove-image")).toBeVisible();
+  await field.fill("one\ntwo\nthree\nfour\nfive\nsix\nseven");
+  const floor = LOW.height - LOW_KEYBOARD.keyboard;
+  for (const id of ["send", "attach", "composer-controls"]) {
+    const control = await box(page.getByTestId(id));
+    expect(control.y + control.height, id).toBeLessThanOrEqual(floor);
+    expect(control.height, id).toBe(48);
+  }
+  for (const seen of [field, page.getByTestId("composer-images")]) {
+    const part = await box(seen);
+    expect(part.height).toBeGreaterThanOrEqual(24);
+    expect(part.y + part.height).toBeLessThanOrEqual((await box(page.getByTestId("send"))).y);
+    expect(part.y).toBeGreaterThanOrEqual((await box(page.getByTestId("back"))).y + 40);
+  }
+});
+
+test("turned on its side with the keyboard up, the field shows the line being written", async ({ page }) => {
+  await open(page, signedIn());
+  await page.getByTestId("session-row").filter({ hasText: "Bound the relay" }).click();
+  const field = page.getByTestId("composer-field");
+  await field.click();
+  await field.fill("one\ntwo\nthree\nfour\nfive\nsix\nseven");
+  expect((await box(field)).height).toBe(168);
+  await page.setViewportSize(LOW);
+  await moveInsets(page, LOW_KEYBOARD);
+  await expect.poll(async () => (await box(field)).height).toBeLessThan(100);
+  await expect.poll(() => field.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(2);
+});
+
+test("on its side, a sheet's close button keeps clear of the notch", async ({ page }) => {
+  await page.setViewportSize({ width: 956, height: 440 });
+  await open(page, signedIn({ insets: { top: 0, right: 62, bottom: 21, left: 0 } }));
+  await page.getByTestId("session-row").filter({ hasText: "Bound the relay" }).click();
+  await page.getByTestId("composer-controls").click();
+  const close = await box(page.getByRole("button", { name: "Close Composer controls" }));
+  expect(close.x + close.width).toBeLessThanOrEqual(956 - 62);
 });

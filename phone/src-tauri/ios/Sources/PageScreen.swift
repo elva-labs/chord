@@ -9,6 +9,8 @@ import WebKit
 /// height told here, as it does on Android.
 class PageScreen: NSObject, WKScriptMessageHandler, UIGestureRecognizerDelegate {
   private weak var page: WKWebView?
+  /// Text is selected on the page, by its last word.
+  private var selecting = false
 
   init(_ page: WKWebView) {
     self.page = page
@@ -17,6 +19,7 @@ class PageScreen: NSObject, WKScriptMessageHandler, UIGestureRecognizerDelegate 
     // The page has the whole screen from its first layout, and not only once it has asked for it.
     page.scrollView.contentInsetAdjustmentBehavior = .never
     page.configuration.userContentController.add(self, name: "chordBars")
+    page.configuration.userContentController.add(self, name: "chordSelecting")
     followKeyboard(over: page)
     let back = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(swiped))
     back.edges = .left
@@ -47,24 +50,37 @@ class PageScreen: NSObject, WKScriptMessageHandler, UIGestureRecognizerDelegate 
     page.evaluateJavaScript("window.ChordSystem?.keyboardCovers?.(\(covered))")
   }
 
-  /// The page says whether it is drawn dark, which can differ from the system. Setting the window's style instead would
-  /// change what the page reads as the system's own.
+  /// The page says whether text on it is selected, and whether it is drawn dark, which can differ from the system.
+  /// Setting the window's style instead would change what the page reads as the system's own.
   func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-    guard message.frameInfo.isMainFrame, let dark = message.body as? Bool else { return }
-    StatusBar.style = dark ? .lightContent : .darkContent
+    guard message.frameInfo.isMainFrame, let said = message.body as? Bool else { return }
+    if message.name == "chordSelecting" {
+      selecting = said
+      return
+    }
+    StatusBar.style = said ? .lightContent : .darkContent
     if let root = page?.window?.rootViewController { StatusBar.follow(root) }
   }
 
-  /// Goes back in the page's history, as Android's back does. It moves nothing until the finger is lifted.
+  /// Goes back once the finger is lifted, having moved nothing until then. A drag that turned up or down on its way, or
+  /// came back to the edge, was not a swipe back.
   @objc private func swiped(_ swipe: UIScreenEdgePanGestureRecognizer) {
-    guard swipe.state == .ended, let page else { return }
-    guard swipe.translation(in: page).x > 60, swipe.velocity(in: page).x > -100 else { return }
-    page.evaluateJavaScript("history.back()")
+    guard swipe.state == .ended, !selecting, let page else { return }
+    let moved = swipe.translation(in: page)
+    guard moved.x > 60, Self.sideways(moved), swipe.velocity(in: page).x > -100 else { return }
+    page.evaluateJavaScript("window.ChordSystem?.back?.()")
   }
 
-  func gestureRecognizer(
-    _ gesture: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
-  ) -> Bool { true }
+  /// A drag along the edge scrolls, and one of a selection's handle selects. As this is the delegate's only word, the
+  /// swipe recognizes alone: once a scroll or a selection has begun it does not, and once it has begun they do not.
+  func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+    guard let swipe = gesture as? UIScreenEdgePanGestureRecognizer, let page else { return false }
+    let heading = swipe.velocity(in: page)
+    return !selecting && heading.x > 0 && Self.sideways(heading)
+  }
+
+  /// At least twice as far across as up or down.
+  private static func sideways(_ way: CGPoint) -> Bool { way.x >= 2 * abs(way.y) }
 }
 
 /// The status bar's text. Its color is asked of the window's root view controller, whose class is tao's and says nothing

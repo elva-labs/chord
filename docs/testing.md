@@ -149,11 +149,13 @@ bytes landed on screen.
 The phone app's page has two seams of its own: the core it shares with the
 desktop by name, and what only a phone does, such as the system bars' insets.
 Its browser tests install a fake behind both, and run on their own with
-`npm run phone:test:e2e`, in Chromium, the engine of Android's WebView, at a
-phone's 412 by 915 on the page's own dev server, ten ports above the
-desktop's. What holds on an iPhone alone is in the specs whose names end in
-`.webkit.spec.ts`, which run in WebKit at an iPhone's size with the app's own
-iPhone bridge on the page.
+`npm run phone:test:e2e`, on the page's own dev server, ten ports above the
+desktop's. They run in Chromium, the engine of Android's WebView, at a phone's
+412 by 915, and in WebKit at an iPhone's size. In WebKit the page has the
+app's own iPhone bridge, and a test moves the notch and the keyboard through
+it. The tests of notifications and of scanning run in Chromium alone, as the
+iPhone app has neither. What holds on an iPhone alone is in the specs whose
+names end in `.webkit.spec.ts`.
 
 The terminal component itself is not unit tested: it needs real layout to
 measure a character cell, and jsdom has none. It is covered in the browser,

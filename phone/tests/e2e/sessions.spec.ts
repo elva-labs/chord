@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { relaySnapshot, relayHistory } from "../conversations";
 import type { SessionsList } from "../../src/phone";
 import { LAB, NOW, NUC, STUDIO, machine, mockupList, session } from "../lists";
-import { heard, installFakePhone, setSessions, tellGate } from "./fake";
+import { heard, installFakePhone, onIphone, setSessions, tellGate } from "./fake";
 
 const box = async (locator: Locator) => (await locator.boundingBox())!;
 
@@ -430,7 +430,8 @@ test("a row says its status to a screen reader, which can open its menu without 
   const menu = page.getByRole("button", { name: "Session menu for First", exact: true });
   expect((await box(menu)).width, "out of sight until a key reaches it").toBeLessThanOrEqual(1);
   await row.focus();
-  await page.keyboard.press("Tab");
+  // Safari's Tab stops at fields alone, and at every control with Option.
+  await page.keyboard.press(onIphone(page) ? "Alt+Tab" : "Tab");
   await expect(menu).toBeFocused();
   expect((await box(menu)).width).toBe(40);
   await page.keyboard.press("Enter");

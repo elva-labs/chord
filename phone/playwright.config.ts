@@ -4,8 +4,8 @@ import { devPort, phonePort } from "../dev-port.js";
 /**
  * The phone app's page in a real browser against a fake core, on the
  * phone's own dev server. It runs in Chromium at a phone's size, as
- * Android's WebView is Chromium. What holds on an iPhone alone is in the
- * specs named .webkit, which run in WebKit, the engine of its page.
+ * Android's WebView is Chromium, and in WebKit as an iPhone's page. What holds
+ * on an iPhone alone is in the specs named .webkit.
  */
 // CHORD_DEV_PORT moves the dev server off the default port. When it is
 // set, a server already answering there is an error, never a server to reuse.
@@ -38,7 +38,8 @@ export default defineConfig({
     },
     {
       name: "iphone",
-      testMatch: /\.webkit\.spec\.ts$/,
+      // An iPhone is told of nothing while the app is away.
+      testIgnore: /notifications\.spec\.ts$/,
       use: { ...devices["iPhone 15"] },
     },
   ],

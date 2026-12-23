@@ -1,4 +1,5 @@
 import type { ReadHistory } from "../../src/historyParts";
+import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
 import type { Core, IntegratedEventBody, IntegratedHistory, IntegratedSnapshot, IntegratedImage } from "../../src/core";
 import type { AccountSettings, AccountAppearance, ConversationItem, GateState, GateView, Insets, PairingView, ScanEnd, Phone, SessionsList, Stage, Unlocked } from "../../src/phone";
@@ -62,6 +63,8 @@ export interface FakePhone {
 /** What the page did through the fakes, read back by a spec. */
 export interface Heard {
   bars: boolean[];
+  /** Whether text is selected, by an iPhone's page's last word. */
+  selecting?: boolean;
   outgoing?: string | null;
   opened: string[];
   unlocks: number;
@@ -82,17 +85,38 @@ export interface Heard {
   pairCancels: number;
 }
 
+const BRIDGE = readFileSync(new URL("../../src-tauri/src/iphone_bridge.js", import.meta.url), "utf8");
+
+/** Whether the spec runs in WebKit, where the page is an iPhone's. */
+export const onIphone = (page: Page) => page.context().browser()!.browserType().name() === "webkit";
+
 /**
  * Puts a fake behind both of the phone's seams before the app loads: the
  * core it shares with the desktop, as `__CHORD_PHONE_CORE__`, and what
  * only a phone does, as `__CHORD_PHONE__`. The insets can be moved later
  * with `moveInsets`, as Android moves them.
  *
+ * In WebKit the page has the app's own bridge of the iPhone, and the fake
+ * leaves the screen to it: the insets are set where the bridge reads them,
+ * on the elements a browser gives no safe area, and the keyboard by the call
+ * the app's Swift makes.
+ *
  * The function is serialised into the page, so it refers to nothing outside
  * itself.
  */
 export async function installFakePhone(page: Page, options: FakePhone = {}) {
-  await page.addInitScript((options: FakePhone) => {
+  const iphone = onIphone(page);
+  if (iphone) {
+    // The bridge needs the document's element, which the app's web view has
+    // made by the time it runs it and a browser's init script does not.
+    const moved = `window.__MOVE_INSETS__(${JSON.stringify(options.insets ?? { top: 0, right: 0, bottom: 0, left: 0 })})`;
+    await page.route("/", async (route) => {
+      const response = await route.fetch();
+      const body = (await response.text()).replace("<head>", () => `<head><script>${BRIDGE};${moved}</script>`);
+      await route.fulfill({ response, body });
+    });
+  }
+  await page.addInitScript(({ options, iphone }: { options: FakePhone; iphone: boolean }) => {
     const heard: Heard = { bars: [], opened: [], unlocks: 0, settings: 0, refused: 0, tried: 0, calls: [], followed: null, codes: [], scans: 0, scanCancels: 0, pairCancels: 0 };
     const conversations = options.conversations ?? {};
     const histories = options.histories ?? {};
@@ -428,6 +452,14 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       },
     };
     const page = window as unknown as Record<string, unknown>;
+    if (iphone) {
+      for (const own of ["insets", "onInsets", "systemBars"]) delete (phone as unknown as Record<string, unknown>)[own];
+      const handler = (heard: (said: boolean) => void) => ({ postMessage: heard });
+      page.webkit = { messageHandlers: {
+        chordBars: handler((dark) => heard.bars.push(dark)),
+        chordSelecting: handler((selecting) => (heard.selecting = selecting)),
+      } };
+    }
     page.__CHORD_PHONE_CORE__ = core;
     page.__CHORD_PHONE__ = phone;
     page.__HEARD__ = heard;
@@ -448,9 +480,15 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
     };
     page.__MOVE_INSETS__ = (next: Insets) => {
       insets = next;
+      if (iphone) {
+        for (const side of ["top", "right", "bottom", "left"] as const)
+          document.querySelector<HTMLElement>(`[data-safe-area="${side}"]`)!.style.width = `${next[side]}px`;
+        (window.ChordSystem as unknown as { keyboardCovers(height: number): void }).keyboardCovers(next.keyboard ?? 0);
+        return;
+      }
       for (const listener of listeners) listener(next);
     };
-  }, options);
+  }, { options, iphone });
 }
 
 export async function heard(page: Page): Promise<Heard> {

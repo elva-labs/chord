@@ -655,8 +655,10 @@ phone joins the account as "iPhone". The Name row in Settings renames it.
 
 **The page.** It keeps clear of the notch or Dynamic Island, the home
 indicator and the keyboard, upright and on its side. On its side, the message
-field takes the room the keyboard leaves and scrolls past that. A swipe from
-the left edge goes back, as the arrow at the top does, and first closes an
-open sheet or dialog. Two fingers do not zoom the page, and text size does
+field takes the room the keyboard leaves and scrolls past that, with attached
+images beside it. A swipe from the left edge goes back, as the arrow at the
+top does, and first closes an open menu, sheet or dialog. A drag that goes
+more up or down than across scrolls, and nothing goes back while text is
+selected. Two fingers do not zoom the page, and text size does
 not follow the iPhone's setting. The page names Face ID, Touch ID, the
 passcode and Settings where the Android app names Android's own.

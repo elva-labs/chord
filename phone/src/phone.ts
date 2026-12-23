@@ -396,6 +396,20 @@ function bridge(): ChordSystem | undefined {
   return window.ChordSystem;
 }
 
+/** What the page needs of the screen, by the bridge. */
+type PhoneScreen = Pick<Phone, "insets" | "onInsets" | "systemBars">;
+const bridgeScreen: PhoneScreen = {
+  insets: () => readInsets(bridge()?.insets()),
+  onInsets(heard) {
+    const listener = () => heard(bridgeScreen.insets());
+    window.addEventListener(INSETS_CHANGED, listener);
+    return () => window.removeEventListener(INSETS_CHANGED, listener);
+  },
+  systemBars(dark) {
+    bridge()?.bars(dark);
+  },
+};
+
 /** The Rust account generation last accepted by the pairing store. */
 let accountGeneration: number | null = null;
 export function setAccountGeneration(generation: number | null) { accountGeneration = generation; }
@@ -463,15 +477,7 @@ const tauriPhone: Phone = {
   pairCancel: () => invoke<PairingView>("pair_cancel"),
   pairRetry: () => invoke<PairingView>("pair_retry"),
   pairReset: () => invoke<PairingView>("pair_reset"),
-  insets: () => readInsets(bridge()?.insets()),
-  onInsets(heard) {
-    const listener = () => heard(tauriPhone.insets());
-    window.addEventListener(INSETS_CHANGED, listener);
-    return () => window.removeEventListener(INSETS_CHANGED, listener);
-  },
-  systemBars(dark) {
-    bridge()?.bars(dark);
-  },
+  ...bridgeScreen,
 };
 
 /** A page outside the app: open, with no bars and no account service. */
@@ -537,14 +543,16 @@ const detachedPhone: Phone = {
 declare global {
   interface Window {
     ChordSystem?: ChordSystem;
-    /** Set by the browser tests before the app loads. */
-    __CHORD_PHONE__?: Phone;
+    /** Set by the browser tests before the app loads. One that leaves the
+        screen out has it from the bridge, as the app does. */
+    __CHORD_PHONE__?: Omit<Phone, keyof PhoneScreen> & Partial<PhoneScreen>;
   }
 }
 
 export function phone(): Phone {
   if (typeof window === "undefined") return detachedPhone;
-  if (window.__CHORD_PHONE__) return window.__CHORD_PHONE__;
+  const fake = window.__CHORD_PHONE__;
+  if (fake) return "insets" in fake ? (fake as Phone) : Object.assign(fake, bridgeScreen);
   if (window.__TAURI_INTERNALS__) return tauriPhone;
   return detachedPhone;
 }

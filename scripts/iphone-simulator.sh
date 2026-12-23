@@ -86,9 +86,19 @@ return_to_app() {
   test "$(xcrun simctl launch "$device" "$bundle")" = "$launch"
 }
 
-prompt="Face ID"
+# The prompt's title is a line of its own. Chord's lock page names Face ID too,
+# in a sentence, and shows before the prompt does.
+prompt="=Face ID"
 open="Your sessions, on your phone"
 locked="Chord is locked"
+
+for page in scripts/iphone-screens/locked-*.png; do
+  "$screen/read" --picture "$page" "$locked"
+  if "$screen/read" --picture "$page" "$prompt"; then
+    echo "The lock page in $page reads as the system's prompt"
+    exit 1
+  fi
+done
 
 face -s com.apple.BiometricKit.enrollmentChanged 1
 face -p com.apple.BiometricKit.enrollmentChanged

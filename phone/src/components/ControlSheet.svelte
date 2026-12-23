@@ -58,7 +58,7 @@
   .list :global(.metrics > div) { display: flex; flex-direction: column; }
   .list :global(.metrics strong) { font-size: 1.5rem; }
   .list :global(.metrics span) { color: var(--ink-2); }
-  .close { position: absolute; right: 6px; top: 4px; width: 48px; height: 48px; border: 0; background: none; color: inherit; font-size: 24px; }
+  .close { position: absolute; right: calc(var(--inset-right) + 6px); top: 4px; width: 48px; height: 48px; border: 0; background: none; color: inherit; font-size: 24px; }
   .list :global(.value) { max-width: 46%; overflow-wrap: anywhere; text-align: right; color: var(--ink-2); font-size: .875rem; }
   .list :global(svg) { flex: none; }
   .list :global(p) { margin: 12px 20px; color: var(--ink-2); line-height: 1.5; }

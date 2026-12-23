@@ -1,10 +1,11 @@
 import { expect, test } from "@playwright/test";
-import { heard, installFakePhone, moveInsets } from "./fake";
+import { heard, installFakePhone, onIphone, moveInsets } from "./fake";
 
 const box = async (locator: import("@playwright/test").Locator) => (await locator.boundingBox())!;
 
 for (const scheme of ["light", "dark"] as const) {
   test(`Welcome holds what the app is for at the top and the ways in at the foot, ${scheme}`, async ({ page }) => {
+    test.skip(onIphone(page), "an iPhone has one way in, which its own spec covers");
     await page.emulateMedia({ colorScheme: scheme });
     await installFakePhone(page);
     await page.goto("/");
@@ -50,7 +51,7 @@ test("the bars follow the system's appearance as it changes", async ({ page }) =
   await expect.poll(async () => (await heard(page)).bars).toEqual([false, true]);
 });
 
-test("the page keeps clear of the system's bars by the insets Android reports", async ({ page }) => {
+test("the page keeps clear of the system's bars by the insets the phone reports", async ({ page }) => {
   await installFakePhone(page, { insets: { top: 52, right: 0, bottom: 48, left: 0 } });
   await page.goto("/");
   const stage = page.getByTestId("welcome-stage");
@@ -74,7 +75,8 @@ test("a page taller than the screen scrolls", async ({ page }) => {
   const below = await box(stage);
   expect(below.y + below.height).toBeGreaterThan(240);
 
-  await page.mouse.wheel(0, 1000);
+  if (onIphone(page)) await page.evaluate(() => window.scrollTo(0, 1000)); // A phone's WebKit has no wheel here.
+  else await page.mouse.wheel(0, 1000);
   await expect.poll(async () => (await box(stage)).y + (await box(stage)).height).toBeLessThanOrEqual(240);
 });
 

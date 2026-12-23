@@ -539,5 +539,16 @@
     .top {
       min-height: 44px;
     }
+
+    /* The composer comes first where both have no room. */
+    .card :global(.frame) {
+      overflow: clip;
+    }
+
+    .note {
+      margin-bottom: 4px;
+      font-size: 12px;
+      line-height: 16px;
+    }
   }
 </style>

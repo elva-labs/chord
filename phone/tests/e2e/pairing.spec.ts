@@ -1,5 +1,5 @@
 import { expect, test, type Locator } from "@playwright/test";
-import { GOOD_CODE, heard, installFakePhone, setPairing, setSessions, tellGate } from "./fake";
+import { GOOD_CODE, heard, installFakePhone, onIphone, setPairing, setSessions, tellGate } from "./fake";
 
 const box = async (locator: Locator) => (await locator.boundingBox())!;
 
@@ -82,6 +82,7 @@ test("cancelling on the phone goes back to Welcome with nothing said", async ({ 
 
 for (const scheme of ["light", "dark"] as const) {
   test(`Scan shows the camera through the page, its frame and the way out, ${scheme}`, async ({ page }) => {
+    test.skip(onIphone(page), "an iPhone does not scan");
     await page.emulateMedia({ colorScheme: scheme });
     await installFakePhone(page);
     await page.goto("/");
@@ -107,6 +108,7 @@ for (const scheme of ["light", "dark"] as const) {
 }
 
 test("leaving Scan by its arrow or the system's back puts the camera away", async ({ page }) => {
+  test.skip(onIphone(page), "an iPhone does not scan");
   await installFakePhone(page);
   await page.goto("/");
   await page.getByTestId("scan").click();
@@ -125,6 +127,7 @@ test("leaving Scan by its arrow or the system's back puts the camera away", asyn
 });
 
 test("the typed code takes the camera's place", async ({ page }) => {
+  test.skip(onIphone(page), "an iPhone does not scan");
   await installFakePhone(page);
   await page.goto("/");
   await page.getByTestId("scan").click();
@@ -148,6 +151,7 @@ const unusable = [
 
 for (const [scan, why] of unusable) {
   test(`a camera that cannot be used opens the typed code saying why: ${scan}`, async ({ page }) => {
+    test.skip(onIphone(page), "an iPhone does not scan");
     await installFakePhone(page, { scan });
     await page.goto("/");
     await page.getByTestId("scan").click();
@@ -159,6 +163,7 @@ for (const [scan, why] of unusable) {
 }
 
 test("a scanned code goes straight on to the digits", async ({ page }) => {
+  test.skip(onIphone(page), "an iPhone does not scan");
   await installFakePhone(page, { scan: "joined" });
   await page.goto("/");
   await page.getByTestId("scan").click();
@@ -168,6 +173,7 @@ test("a scanned code goes straight on to the digits", async ({ page }) => {
 });
 
 test("the app locking while the camera is up puts it away", async ({ page }) => {
+  test.skip(onIphone(page), "an iPhone does not scan");
   await installFakePhone(page);
   await page.goto("/");
   await page.getByTestId("scan").click();
@@ -202,13 +208,13 @@ test("a phone removed from its account says it can be added again", async ({ pag
   await expect(page.getByTestId("welcome")).toBeVisible();
   const said = page.getByTestId("welcome-said");
   await expect(said).toContainText("You can add it again from a desktop.");
-  expect((await box(said)).y + (await box(said)).height).toBeLessThan((await box(page.getByTestId("scan"))).y);
+  expect((await box(said)).y + (await box(said)).height).toBeLessThan((await box(page.getByTestId("type-code"))).y);
 });
 
 test("a build with no account service cannot pair", async ({ page }) => {
   await installFakePhone(page, { stage: { issuer: null, production: false }, pairing: { state: "no-service" } });
   await page.goto("/");
-  await expect(page.getByTestId("scan")).toBeDisabled();
+  if (!onIphone(page)) await expect(page.getByTestId("scan")).toBeDisabled();
   await expect(page.getByTestId("type-code")).toBeDisabled();
   await expect(page.getByTestId("welcome-stage")).toHaveText("Development build, no account service");
 });
@@ -229,15 +235,15 @@ for (const scheme of ["light", "dark"] as const) {
       const hero = await box(main.locator(".hero"));
       expect(hero.x).toBe(24);
       expect(hero.y).toBe(64);
-      expect(hero.width).toBe(364);
+      expect(hero.width).toBe(page.viewportSize()!.width - 48);
       if (screen === "stuck") {
         const retry = page.getByTestId("retry");
         const reset = page.getByTestId("reset");
         await expect(retry).toBeEnabled();
         await expect(reset).toBeEnabled();
-        expect((await box(retry)).width).toBe(364);
+        expect((await box(retry)).width).toBe(page.viewportSize()!.width - 48);
         const last = await box(reset);
-        expect(last.y + last.height).toBe(891);
+        expect(last.y + last.height).toBe(page.viewportSize()!.height - 24);
       } else {
         await expect(main.getByRole("button")).toHaveCount(0);
       }
@@ -265,8 +271,8 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(cancel).toBeVisible();
     const bounds = await box(cancel);
     expect(bounds.x).toBe(24);
-    expect(bounds.width).toBe(364);
-    expect(bounds.y + bounds.height).toBe(891);
+    expect(bounds.width).toBe(page.viewportSize()!.width - 48);
+    expect(bounds.y + bounds.height).toBe(page.viewportSize()!.height - 24);
     await page.evaluate(() => document.fonts.ready);
     if (process.env.CHORD_PAIRING_SHOTS)
       await page.screenshot({ path: `${process.env.CHORD_PAIRING_SHOTS}/finishing-cancel-${scheme}.png`, scale: "css" });
@@ -276,6 +282,7 @@ for (const scheme of ["light", "dark"] as const) {
 }
 
 test("returning from the background requires another Scan tap", async ({ page }) => {
+  test.skip(onIphone(page), "an iPhone does not scan");
   await installFakePhone(page);
   await page.goto("/");
   await page.getByTestId("scan").click();
@@ -297,6 +304,7 @@ test("returning from the background requires another Scan tap", async ({ page })
 
 
 test("unfinished camera cleanup leaves Welcome usable for retry and typed entry", async ({ page }) => {
+  test.skip(onIphone(page), "an iPhone does not scan");
   await installFakePhone(page, { scanError: "The camera is still closing. Try Scan again or type the code." });
   await page.goto("/");
   await page.getByTestId("scan").click();

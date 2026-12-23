@@ -3,7 +3,7 @@ import Locked from "../../src/pages/Locked.svelte";
 import NoScreenLock from "../../src/pages/NoScreenLock.svelte";
 import Welcome from "../../src/pages/Welcome.svelte";
 import { pairing, resetPairing } from "../../src/pairing.svelte";
-import { offers, platform, platformWords, stampPlatform } from "../../src/platform";
+import { offers, searchTyping, platform, platformWords, stampPlatform } from "../../src/platform";
 
 const root = document.documentElement;
 
@@ -77,10 +77,16 @@ describe("the words", () => {
 });
 
 describe("what is offered", () => {
-  it("is the scan and notifications on Android, neither on an iPhone", () => {
-    expect(offers()).toEqual({ scan: true, notifications: true });
+  it("is the scan and notifications on Android, and back over the view menu on an iPhone", () => {
+    expect(offers()).toEqual({ scan: true, notifications: true, backClosesView: false });
     onIphone();
-    expect(offers()).toEqual({ scan: false, notifications: false });
+    expect(offers()).toEqual({ scan: false, notifications: false, backClosesView: true });
+  });
+
+  it("leaves the search field's typing to Android, and holds an iPhone's keyboard back", () => {
+    expect(searchTyping()).toEqual({});
+    onIphone();
+    expect(searchTyping()).toEqual({ autocapitalize: "off", autocorrect: "off", spellcheck: "false" });
   });
 
   it("leaves the typed code as Welcome's one way in on an iPhone", () => {
