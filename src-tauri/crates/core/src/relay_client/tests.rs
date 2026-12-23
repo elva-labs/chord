@@ -213,7 +213,9 @@ mod through_the_broker {
                 move || connection.call("ping", json!({"image": image}))
             });
             until("image frames go out", || {
-                world.client.published().len() > before + 5
+                world.client.published()[before..]
+                    .iter()
+                    .any(|(_, size)| *size > 64 * 1024)
             });
             world.client.check();
             let start = Instant::now();
@@ -1781,6 +1783,123 @@ mod through_the_broker {
         let answer = sending.join().unwrap();
         assert!(answer.is_ok(), "{answer:?}");
         assert!(connection.is_alive());
+    }
+
+    #[test]
+    fn phone_screenshots_under_broker_quotas() {
+        send_screenshots(Uplink::Open);
+    }
+
+    #[test]
+    fn phone_screenshots_across_a_blocked_uplink_takeover() {
+        send_screenshots(Uplink::Changed);
+    }
+
+    #[test]
+    fn phone_screenshots_recover_without_a_network_change_notice() {
+        send_screenshots(Uplink::Silent);
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Uplink {
+        Open,
+        Changed,
+        Silent,
+    }
+
+    fn send_screenshots(uplink: Uplink) {
+        use base64::Engine;
+        let world = desktops();
+        world.host();
+        let stats = world._broker.limit(world.there.id);
+        let host_stats = world._broker.limit(world.here.id);
+        let connection = Connection::unopened(Box::new(|_, _| {}));
+        connection.reopen_carried(world.opening.open(world.here.id).unwrap());
+        let mut hello = json!({"label":"Phone","protocol":[RANGE.oldest,RANGE.newest]});
+        if uplink == Uplink::Silent {
+            hello["can"] = json!(["frameRepair"]);
+            hello["phoneList"] = json!(true);
+        }
+        connection.hello(hello, PATIENCE).unwrap();
+        for (n, size) in [1_000_000, 3_000_000].into_iter().enumerate() {
+            let image = base64::engine::general_purpose::STANDARD
+                .encode(incompressible(size, n as u64 + 42));
+            let params = json!({
+                "id":"int-none", "message":format!("11111111-1111-4111-8111-11111111111{n}"),
+                "text":"screenshot", "images":[{"mediaType":"image/png","data":image}]
+            });
+            let pause = (uplink != Uplink::Open && n == 1)
+                .then(|| world._broker.pause_upload(world.there.id));
+            if let Some(pause) = &pause {
+                pause.wait();
+            }
+            let before = world.opening.published().len();
+            let start = Instant::now();
+            let sending = std::thread::spawn({
+                let connection = Arc::clone(&connection);
+                move || connection.call_within("integrated_send", params, PATIENCE)
+            });
+            until("first upload frame", || {
+                world.opening.published()[before..]
+                    .iter()
+                    .any(|(_, size)| *size > 64 * 1024)
+            });
+            world.opening.foreground(false);
+            world.opening.foreground(true);
+            world.opening.check();
+            world.opening.look();
+            if pause.is_some() {
+                let journal = world._scratch.path().join("there/remote/relay-events.log");
+                until("the upload outlives the replay window", || {
+                    std::fs::read_to_string(&journal)
+                        .is_ok_and(|log| log.contains("upload-stalled"))
+                });
+                let queued: usize = world.opening.published()[before..]
+                    .iter()
+                    .map(|(_, n)| n)
+                    .sum();
+                assert!(
+                    queued <= MAX_BYTES_PER_SECOND as usize,
+                    "{queued} submitted while blocked"
+                );
+                if uplink == Uplink::Changed {
+                    world.opening.network_changed();
+                }
+                until("the unconfirmed batch is replayed", || {
+                    std::fs::read_to_string(&journal).is_ok_and(|log| log.contains("upload-replay"))
+                });
+            }
+            let result = sending.join().unwrap();
+            let observed = stats.lock().unwrap().clone();
+            drop(pause);
+            eprintln!(
+                "screenshot {size}, {uplink:?}, {:?}, {} delayed, {} dropped",
+                start.elapsed(),
+                observed.delayed,
+                observed.dropped
+            );
+            let mut last = 0;
+            for &(counter, _) in &observed.frames {
+                // Repair controls have a separate counter space.
+                if counter < 1 << 63 && counter > last {
+                    assert_eq!(
+                        counter,
+                        last + 1,
+                        "an earlier upload frame never reached the broker"
+                    );
+                    last = counter;
+                }
+            }
+            // Only a complete request reaches the dispatcher for this absent run.
+            assert!(result.unwrap_err().contains("no such session"));
+            assert_eq!(observed.oversized + observed.dropped, 0);
+            let host = host_stats.lock().unwrap();
+            assert_eq!(host.oversized + host.dropped, 0);
+            drop(host);
+            connection
+                .call_within("ping", Value::Null, PATIENCE)
+                .unwrap();
+        }
     }
 
     #[test]

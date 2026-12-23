@@ -230,6 +230,8 @@ connection releases a paused producer without waiting for the consumer.
 
 Devices that both advertise [frame repair](../remote.md#frame-repair)
 can fill a gap or recover a missing last frame without starting over.
+The phone keeps [large uploads](../remote.md#when-the-connection-goes-away)
+available across a broker takeover, including a change during an image send.
 Older devices rely on renewal to resend recent frames. A large record and
 later replies share one ordered stream, so later replies wait for that
 record. A timeout opening or following a list closes that attempt.
@@ -244,6 +246,10 @@ number for a known peer. A `session-ended local-gap` means this receiver
 ran out of time or space for out-of-order frames. A `session-ended peer-gap`
 means the other end reported a gap. Either can happen when a frame is
 delayed. Neither establishes where a frame went missing.
+
+The client records `upload-stalled` after three seconds waiting for the
+broker during a large upload and `upload-replay` when a new connection
+takes over with a batch still waiting.
 
 On the phone, `follow-open`, `follow-hello`, `follow-list`
 and `follow-replay` mark the start of each wait. The number beside

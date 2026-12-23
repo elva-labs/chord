@@ -760,6 +760,19 @@ Replay keeps publication order and precedes queued traffic. At the
 connection's pace the replay can take longer than the two seconds the
 receiver would wait for an earlier frame. It reads each frame once.
 
+For a client upload of at least 64 KiB in one batch, the client checks
+the broker after the batch leaves the socket writer. It subscribes again
+to its own topic and waits for the broker's reply before draining more of
+the queue. This confirms progress on that connection. Only the receiving
+device can confirm delivery of the frames. The batch stays available for
+replay during this wait and for three seconds after the reply. Its bytes
+and publishes count against the next second's pace from the reply.
+
+After six seconds without that reply, the client tries a fresh connection
+once, even on a network that still looks connected. A takeover replays the
+unconfirmed batch ahead of later traffic. Another automatic attempt needs
+a broker reply first. A check that waits 30 seconds ends the connection.
+
 A daemon its service stops or restarts, or that is stopped with Ctrl+C,
 closes its sessions over the relay first, saying it is quitting, so each
 desktop attached shows the machine's Chord quit at once.

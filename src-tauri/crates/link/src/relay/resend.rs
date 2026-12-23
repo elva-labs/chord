@@ -88,6 +88,26 @@ impl Sent {
         again
     }
 
+    /// A client can change connections again while replay is in flight.
+    /// Keep a replayed frame and the suffix following it in their original
+    /// order, without appending another copy.
+    pub fn submitted(&mut self, now: Instant, to: Id, frame: &[u8]) {
+        if self.again > 0 {
+            if let Some(kept) = self.frames.iter().find(|f| f.to == to && f.frame == frame) {
+                self.retain_from(kept.at, now);
+            }
+        }
+        self.sent(now, to, frame);
+    }
+
+    /// A batch still in transit starts its replay window when the broker
+    /// answers the check behind it, or when the connection is replaced.
+    pub fn retain_from(&mut self, since: Instant, now: Instant) {
+        for kept in self.frames.iter_mut().rev().take_while(|k| k.at >= since) {
+            kept.at = now;
+        }
+    }
+
     /// Forgets the frames older than [`RESEND_WINDOW`] at `now`.
     pub fn forget_old(&mut self, now: Instant) {
         while self
@@ -174,6 +194,26 @@ mod tests {
             publish_again(&mut sent, t0, None),
             vec![(id(1), a), (id(2), b), (id(1), c), (id(2), d)]
         );
+    }
+
+    #[test]
+    fn an_upload_can_outlive_the_replay_window_on_two_connections() {
+        let start = Instant::now();
+        let mut sent = Sent::default();
+        let before = frame(1, 1, 1);
+        let upload = frame(1, 2, 100_000);
+        sent.submitted(start, id(1), &before);
+        let mut now = start + Duration::from_secs(1);
+        sent.submitted(now, id(1), &upload);
+        for _ in 0..2 {
+            let replaced = now + RESEND_WINDOW * 2;
+            sent.retain_from(now, replaced);
+            let replay = sent.again(replaced, None);
+            assert_eq!(replay, [(id(1), upload.clone())]);
+            now = replaced + Duration::from_millis(100);
+            sent.submitted(now, id(1), &replay[0].1);
+        }
+        assert!(sent.again(now + RESEND_WINDOW, None).is_empty());
     }
 
     #[test]
