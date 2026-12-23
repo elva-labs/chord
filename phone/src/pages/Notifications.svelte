@@ -6,6 +6,7 @@
   import {platformWords} from "../platform";
   import {back} from "../route.svelte";
   import {following,machineName} from "../sessions.svelte";
+  import {noteNotifications} from "../settings.svelte";
   import {notificationStore, kinds, outdated, toggle, type Kind} from "../notifications.svelte";
 
   const says=platformWords();
@@ -18,6 +19,9 @@
   const missing=$derived(!state.system.services);
   const old=$derived(state.data===null || state.system.problem==="older");
   const unsupported=$derived(state.data?.unsupported || state.system.problem==="unsupported");
+  $effect(() => {
+    if (state.data && !state.busy && !state.error) noteNotifications(JSON.parse(JSON.stringify(state.data)));
+  });
   function retry() {
     window.ChordSystem?.retryNotices?.();
     void store.load();

@@ -149,6 +149,20 @@ impl Turns {
         Some(self.pacer.due(now, bytes))
     }
 
+    /// Charge the upload batch at broker receipt. A stalled writer can
+    /// otherwise release several seconds of publishes in one burst.
+    pub fn confirmed(&mut self, since: Instant, now: Instant) {
+        for (at, _) in self
+            .pacer
+            .sent
+            .iter_mut()
+            .rev()
+            .take_while(|(at, _)| *at >= since)
+        {
+            *at = now;
+        }
+    }
+
     /// Notes a publish of `bytes` at `now` that went without waiting.
     pub fn sent(&mut self, now: Instant, bytes: usize) {
         self.pacer.sent(now, bytes);

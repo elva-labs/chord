@@ -1,13 +1,14 @@
 import { expect, test } from "@playwright/test";
 import { LAB, NOW, STUDIO, machine, session } from "../lists";
-import { installFakePhone, setSessions } from "./fake";
+import { relayDone } from "../conversations";
+import { heard, installFakePhone, setSessions } from "./fake";
 import type { SessionsList } from "../../src/phone";
 
 function fixture(asking = false): SessionsList {
   const kids = ["Check the receipt layout on narrow screens", "Review the new checkout retry policy", "Cover saved cards", "Check guest checkout", "Audit totals", "Review translations", "Check receipt links"];
   return { inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "Studio"), machine(LAB, "Travel")], sessions: [
     session("parent", "Polish the checkout flow", { projectName: "Willow shop", running: true }),
-    ...kids.map((title, i) => session("kid-" + i, title, { projectName: "Willow shop", starter: "parent", running: !asking && i === 0, live: i === 0, waits: asking && i === 1 ? "permission" : null })),
+    ...kids.map((title, i) => session("kid-" + i, title, { projectName: "Willow shop", starter: "parent", running: !asking && i === 0, live: !asking && i === 0, waits: asking && i === 1 ? "permission" : null })),
     session("labels", "Tidy the shipping labels", { projectName: "Willow shop", lastTurn: NOW - 8 * 60_000 }),
     session("catalogue", "Review the spring catalogue", { projectName: "Willow shop", lastTurn: NOW - 9 * 60_000 }),
     ...Array.from({ length: 20 }, (_, i) => session("catalogue-" + i, "Check product photographs " + i, { projectName: "Willow shop", starter: "catalogue", running: i < 3, live: i < 3 })),
@@ -41,11 +42,21 @@ for (const scheme of ["dark", "light"] as const) {
     await fold.click();
     await expect(row("kid-0")).toBeVisible();
     expect((await row("kid-0").boundingBox())!.x).toBeGreaterThan(r.x);
+    const done = page.getByTestId("done-fold");
+    await expect(done).toHaveText("Done · 6");
+    await expect(row("kid-6")).toHaveCount(0);
+    const before = (await done.boundingBox())!;
+    expect(before.height).toBeGreaterThanOrEqual(48);
     await shoot("02-expanded");
+    await done.click();
+    await expect(row("kid-6")).toBeVisible();
+    expect((await done.boundingBox())!.y).toBe(before.y);
     await row("kid-0").click();
     await expect(page.getByTestId("conversation")).toHaveAttribute("data-token", "kid-0");
     await page.getByTestId("back").click();
     await expect(fold).toHaveAttribute("aria-expanded", "true");
+    await expect(row("kid-6")).toBeVisible();
+    await done.click();
     await setSessions(page, { ...list });
     await expect(fold).toHaveAttribute("aria-expanded", "true");
     await fold.click();
@@ -83,6 +94,9 @@ for (const scheme of ["dark", "light"] as const) {
     await shoot("06-nested");
     await fold.click();
     await page.locator('[data-testid="session-branch"][data-token="catalogue"]').getByTestId("sub-sessions-fold").click();
+    await expect(page.locator('[data-testid="session-row"][data-token^="catalogue-"]')).toHaveCount(3);
+    await expect(page.getByTestId("done-fold")).toHaveText("Done · 17");
+    await page.getByTestId("done-fold").click();
     await expect(page.locator('[data-testid="session-row"][data-token^="catalogue-"]')).toHaveCount(20);
     await shoot("07-twenty");
     const filtered = fixture();
@@ -110,7 +124,7 @@ test("cycles and unknown starters keep every row reachable", async ({ page }) =>
   await expect(page.getByText("Started by", { exact: false })).toHaveCount(2);
   await setSessions(page, { ...list, sessions: [session("old-child", "Old needle", { starter: "missing", lastTurn: NOW - 30 * 86_400_000, live: false })] });
   await page.getByTestId("sessions-search").fill("needle");
-  await expect(page.getByTestId("session-row")).toBeVisible();
+  await expect(page.getByTestId("session-row")).toHaveCount(0);
 });
 
 test("rounded rails connect dots and end at each level's last child", async ({ page }) => {
@@ -123,6 +137,7 @@ test("rounded rails connect dots and end at each level's last child", async ({ p
   await expect(page.getByTestId("session-rail-in")).toHaveCount(0);
   await expect(page.getByTestId("session-rail-stem")).toHaveCount(0);
   await fold.click();
+  await page.getByTestId("done-fold").click();
   await expect(page.getByTestId("session-rail-in")).toHaveCount(7);
   await expect(page.getByTestId("session-rail-on")).toHaveCount(6);
   async function checkRail(parent: string, child: string, last: boolean) {
@@ -175,4 +190,87 @@ test("the lines to sub-sessions take the background's own line colour", async ({
   });
   expect(colours.line).toBe(colours.wanted);
   if (process.env.CHORD_PHONE_SHOTS) await page.screenshot({ animations: "disabled", scale: "css", path: process.env.CHORD_PHONE_SHOTS + "/sub-sessions-dusk.png" });
+});
+
+for (const scheme of ["light", "dark"] as const) {
+  test("Earlier stays in place and search crosses both folds in " + scheme, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.clock.install({ time: NOW });
+    const list = fixture();
+    list.sessions = list.sessions.filter(row => row.token === "parent" || row.starter === "parent");
+    for (const [i, title] of ["Update shipping labels", "Review the catalogue", "Check tax rates", "Add express delivery", "Import gift cards"].entries())
+      list.sessions.push(session("past-" + i, title, { projectName: "Willow shop", live: false, lastTurn: NOW - (i + 1) * 86_400_000 }));
+    await installFakePhone(page, { sessions: list });
+    await page.goto("/");
+    const fold = page.getByTestId("earlier-fold");
+    const shoot = async (state: string) => {
+      if (process.env.CHORD_PHONE_SHOTS)
+        await page.screenshot({ animations: "disabled", scale: "css", path: `${process.env.CHORD_PHONE_SHOTS}/phone-${scheme}-${state}.png` });
+    };
+    await expect(fold).toHaveText("Earlier · 3");
+    await page.evaluate(() => document.fonts.ready);
+    await expect(page.getByText("Import gift cards")).toHaveCount(0);
+    await shoot("folded");
+    const before = (await fold.boundingBox())!;
+    expect(before.height).toBeGreaterThanOrEqual(48);
+    await fold.click();
+    await expect(page.getByText("Import gift cards")).toBeVisible();
+    expect((await fold.boundingBox())!.y).toBe(before.y);
+    await page.getByTestId("sub-sessions-fold").click();
+    await expect(page.getByTestId("done-fold")).toHaveText("Done · 6");
+    await shoot("open");
+    await fold.click();
+    const search = page.getByTestId("sessions-search");
+    await search.fill("gift cards");
+    await expect(page.getByText("Import gift cards")).toBeVisible();
+    await search.fill("guest checkout");
+    await expect(page.getByText("Check guest checkout")).toBeVisible();
+    await search.clear();
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByTestId("done-fold")).toHaveAttribute("aria-expanded", "false");
+  });
+}
+
+test("a large branch keeps its three running children visible and its done children searchable", async ({ page }) => {
+  const list = fixture();
+  list.sessions = [
+    session("starter", "Check the catalogue"),
+    ...Array.from({ length: 167 }, (_, i) =>
+      session("item-" + i, "Product photo " + i, { starter: "starter", running: i < 3, live: i < 3 })),
+  ];
+  await installFakePhone(page, { sessions: list });
+  await page.goto("/");
+  const summary = page.getByTestId("sub-sessions-fold");
+  await expect(summary).toHaveText("3 running, 164 done");
+  await summary.click();
+  const done = page.getByTestId("done-fold");
+  await expect(done).toHaveText("Done · 164");
+  await expect(page.getByTestId("session-row")).toHaveCount(4);
+  const search = page.getByTestId("sessions-search");
+  await search.fill("photo 166");
+  await expect(page.getByText("Product photo 166")).toBeVisible();
+  await search.clear();
+  await expect(done).toHaveAttribute("aria-expanded", "false");
+  await done.click();
+  await expect(page.getByTestId("session-row")).toHaveCount(168);
+});
+
+test("reading a finished child hides its list row and leaves its history and resume available", async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  const list = fixture();
+  const child = session("relay", "Review limits", { live: false, running: false, starter: "absent", unread: true });
+  list.sessions = [child];
+  await installFakePhone(page, { sessions: list, conversations: { relay: { snapshot: null, history: relayDone() } } });
+  await page.goto("/");
+  await page.getByTestId("session-row").click();
+  await expect.poll(async () => (await heard(page)).calls.map(call => call.method)).toContain("sessions_held_read");
+  await setSessions(page, { ...list, sessions: [{ ...child, unread: false }] });
+  await page.clock.fastForward(5001);
+  await expect(page.getByText("Both sides are capped and the relay tests pass.")).toBeVisible();
+  await page.getByTestId("composer-field").fill("Please continue");
+  await page.getByTestId("send").click();
+  await expect.poll(async () => (await heard(page)).calls.map(call => call.method)).toContain("sessions_held_resume");
+  await page.getByTestId("back").click();
+  await expect(page.getByTestId("sessions")).toBeVisible();
+  await expect(page.getByTestId("session-row")).toHaveCount(0);
 });

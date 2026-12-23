@@ -1,5 +1,9 @@
 import { test, expect } from '@playwright/test';
-import { installFakePhone, onIphone, setAppearance, setPairing, setSessions, tellGate } from './fake';
+import { answerSettings, installFakePhone, onIphone, setAppearance, setPairing, setSessions, tellGate } from './fake';
+import type { Page } from '@playwright/test';
+import { writeFileSync } from 'node:fs';
+import { deflateSync, crc32 } from 'node:zlib';
+import type { AccountSettings } from '../../src/phone';
 import { LAB, NUC, STUDIO, mockupList } from '../lists';
 
 for (const look of ['modern', 'terminal'] as const) {
@@ -101,4 +105,169 @@ test("settings shares the list's grace during rediscovery", async ({ page }) => 
   await expect(machines).toContainText("studio online");
   await page.clock.fastForward(12000);
   await expect(machines).toContainText("Looking for studio");
+});
+
+/** A drawn portrait, so that the screenshots show a picture. */
+function portrait(size = 128) {
+  const rows = Buffer.alloc((size * 3 + 1) * size);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const at = y * (size * 3 + 1) + 1 + x * 3;
+    const head = Math.hypot(x - 64, y - 50) < 26;
+    const body = Math.hypot((x - 64) / 1.35, y - 132) < 46;
+    rows.set(head || body ? [244, 214, 190] : [70 + y / 2, 120, 150 + x / 3], at);
+  }
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const out = Buffer.alloc(body.length + 8);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc32(body), body.length + 4);
+    return out;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(size, 0);
+  header.writeUInt32BE(size, 4);
+  header.set([8, 2, 0, 0, 0], 8);
+  const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
+  return `data:image/png;base64,${png.toString('base64')}`;
+}
+
+const account: AccountSettings = {
+  name: 'Sample Person', login: 'sample', picture: portrait(),
+  notifications: { choices: { on: true, machines: [], projects: {} }, projects: [] },
+  devices: [
+    { id: 'phone', name: 'Sample Pixel', current: true, added: 1797292800, lastSeen: 0, addedBy: STUDIO, platform: 'android' },
+    { id: STUDIO, name: 'studio', current: false, added: 0, lastSeen: 0, addedBy: null, platform: 'macos' },
+    { id: LAB, name: 'lab', current: false, added: 0, lastSeen: 0, addedBy: null, platform: 'linux' },
+    { id: NUC, name: 'nuc', current: false, added: 0, lastSeen: 0, addedBy: null, platform: 'windows' },
+  ],
+};
+const phoneScreen = { insets: { top: 24, bottom: 24, left: 0, right: 0 } };
+
+/** Where every heading, card and row of Settings stands. */
+async function places(page: Page) {
+  await page.evaluate(() => document.fonts.ready);
+  return page.locator('.set h3, .set .row, .set .avatar, .set .about').evaluateAll((all) => all.map((el) => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    return { x, y, width, height };
+  }));
+}
+
+function moved(before: Awaited<ReturnType<typeof places>>, after: Awaited<ReturnType<typeof places>>) {
+  expect(after).toHaveLength(before.length);
+  return Math.max(...before.map((box, i) => Math.max(...(['x', 'y', 'width', 'height'] as const).map((k) => Math.abs(box[k] - after[i][k])))));
+}
+
+async function shot(page: Page, name: string) {
+  const shots = process.env.CHORD_PHONE_SHOTS;
+  if (!shots) return;
+  await page.evaluate(() => document.fonts.ready);
+  await page.screenshot({ path: `${shots}/${name}.png`, scale: 'device' });
+}
+
+function record(name: string, pixels: number) {
+  const shots = process.env.CHORD_PHONE_SHOTS;
+  if (shots) writeFileSync(`${shots}/moved-${name}.txt`, `${pixels}px\n`);
+}
+
+for (const mode of ['light', 'dark'] as const) {
+  test(`the main screen shows the picture, ${mode}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: mode });
+    await installFakePhone(page, { ...phoneScreen, sessions: mockupList(), keptSettings: account, settingsHeld: true });
+    await page.goto('/');
+    const button = page.getByTestId('settings-button');
+    const picture = button.locator('img');
+    await expect(picture).toBeVisible();
+    const [own, view, drawn] = await Promise.all([button, page.getByTestId('view-button'), picture].map((l) => l.boundingBox()));
+    expect([own!.width, own!.height]).toEqual([view!.width, view!.height]);
+    expect([drawn!.width, drawn!.height]).toEqual([30, 30]);
+    await expect(button).toHaveAccessibleName('Settings');
+    await shot(page, `main-picture-${mode}`);
+  });
+
+  test(`the main screen shows a person without a picture, ${mode}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: mode });
+    await installFakePhone(page, { ...phoneScreen, sessions: mockupList(), accountSettings: { ...account, picture: null } });
+    await page.goto('/');
+    await expect(page.getByTestId('settings-button').locator('svg')).toBeVisible();
+    await expect(page.getByTestId('settings-button').locator('img')).toHaveCount(0);
+    await shot(page, `main-no-picture-${mode}`);
+  });
+
+  test(`Settings opens with what was kept and nothing moves, ${mode}`, async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-12-18T12:00:00Z') });
+    await page.emulateMedia({ colorScheme: mode });
+    await installFakePhone(page, { ...phoneScreen, sessions: mockupList(), keptSettings: account, accountSettings: account, settingsHeld: true });
+    await page.goto('/');
+    await page.getByTestId('settings-button').click();
+    await expect(page.getByTestId('settings-avatar').locator('img')).toBeVisible();
+    await expect(page.getByTestId('rename-phone')).toContainText('Sample Pixel');
+    // The iPhone app offers no notifications.
+    if (onIphone(page)) await expect(page.getByTestId('settings-notifications')).toHaveCount(0);
+    else await expect(page.getByTestId('settings-notifications')).toContainText('On');
+    const first = await places(page);
+    await shot(page, `settings-known-${mode}`);
+    await answerSettings(page);
+    await expect(page.getByTestId('settings-machines')).toContainText('online');
+    const distance = moved(first, await places(page));
+    record(`known-${mode}`, distance);
+    expect(distance).toBe(0);
+  });
+
+  test(`Settings keeps its rows in place the first time, ${mode}`, async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-12-18T12:00:00Z') });
+    await page.emulateMedia({ colorScheme: mode });
+    await installFakePhone(page, { ...phoneScreen, sessions: mockupList(), accountSettings: account, settingsHeld: true });
+    await page.goto('/');
+    await page.getByTestId('settings-button').click();
+    await expect(page.getByTestId('settings')).toContainText('Loading account…');
+    await expect(page.getByTestId('settings')).not.toContainText('No computers');
+    if (!onIphone(page)) await expect(page.getByTestId('settings-notifications')).toBeDisabled();
+    const first = await places(page);
+    await shot(page, `settings-first-loading-${mode}`);
+    await answerSettings(page);
+    await expect(page.getByTestId('settings-avatar').locator('img')).toBeVisible();
+    if (!onIphone(page)) await expect(page.getByTestId('settings-notifications')).toBeEnabled();
+    const distance = moved(first, await places(page));
+    record(`first-${mode}`, distance);
+    expect(distance).toBe(0);
+    await shot(page, `settings-first-loaded-${mode}`);
+  });
+
+  test(`a failed refresh keeps what is shown, ${mode}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: mode });
+    await installFakePhone(page, { ...phoneScreen, sessions: mockupList(), keptSettings: account, settingsError: 'The devices could not be reached. Try again.', settingsHeld: true });
+    await page.goto('/');
+    await page.getByTestId('settings-button').click();
+    await expect(page.getByTestId('settings-avatar').locator('img')).toBeVisible();
+    const first = await places(page);
+    await answerSettings(page);
+    const notice = page.getByTestId('settings-notice');
+    await expect(notice).toContainText('Could not refresh.');
+    await expect(notice).toBeInViewport();
+    expect(moved(first, await places(page))).toBe(0);
+    await expect(page.getByTestId('rename-phone')).toContainText('Sample Pixel');
+    await shot(page, `settings-offline-${mode}`);
+    // The end of the page scrolls clear of the notice.
+    await page.getByTestId('sign-out').scrollIntoViewIfNeeded();
+    await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+    const [about, over] = await Promise.all([page.locator('.about').boundingBox(), notice.boundingBox()]);
+    expect(about!.y + about!.height).toBeLessThanOrEqual(over!.y);
+  });
+}
+
+test('signing out leaves nothing of the account for the next one', async ({ page }) => {
+  await installFakePhone(page, { sessions: mockupList(), keptSettings: account, settingsHeld: true });
+  await page.goto('/');
+  await expect(page.getByTestId('settings-button').locator('img')).toBeVisible();
+  await page.getByTestId('settings-button').click();
+  await page.getByTestId('sign-out').click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect(page.getByTestId('settings')).not.toBeVisible();
+  await setPairing(page, { state: 'paired', login: null, account: 2 });
+  await expect(page.getByTestId('settings-button').locator('svg')).toBeVisible();
+  // The read asked for before the sign-out answers late.
+  await answerSettings(page);
+  await page.getByTestId('settings-button').click();
+  await expect(page.getByTestId('settings')).not.toContainText('Sample Pixel');
 });

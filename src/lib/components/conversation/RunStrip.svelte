@@ -161,6 +161,10 @@
   let baseSaid = $derived(run === null || working === null ? null : saying(run, step, working));
   let fallbackGate = $derived(run?.gates.find((g) => holds(g) && reviewLine(gateAttempts(run, g)) !== null) ?? null);
   let said = $derived(fallbackGate === null ? baseSaid : { who: fallbackGate.gate.who, what: reviewLine(gateAttempts(run, fallbackGate)) ?? "" });
+  export function showingRun() {
+    return picked === null && run !== null && said !== null;
+  }
+
   let limit = $derived(run === null ? null : waitingOnYou(run));
   /** Whether the waiver being asked for was asked from the closed line. */
   let fromLine = $state(false);

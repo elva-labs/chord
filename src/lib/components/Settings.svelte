@@ -121,7 +121,7 @@
     setOwnCompactAt,
     setStartedCompactAt,
   } from "$lib/compactAt.svelte";
-  import { setAgentsOn, setNotesOn, switches } from "$lib/switches.svelte";
+  import { setAgentsOn, setNotesOn, setStepTools, switches } from "$lib/switches.svelte";
   import { anyChosen, chosenFor, forget as forgetChosen } from "$lib/lastChosen.svelte";
   import { modelLabel } from "$lib/models";
   import { modeName } from "$lib/modeFit";
@@ -460,6 +460,7 @@
   /** The harness told where its sessions compact, named over the rows
       that say where: the first that compacts at a figure it is given, or
       null where none does, when the rows are not shown. */
+  let planner = $derived(HARNESSES.find((id) => capsOf(id).offersStepTools));
   let compactor = $derived(HARNESSES.find((id) => capsOf(id).compactsAtFigure) ?? null);
   let compactorName = $derived(compactor === null ? "" : harnessLabel(compactor));
 
@@ -943,7 +944,7 @@
             <section data-testid="settings-sessions">
               <div class="s-grp">
                 <div class="s-head"><h3 class="s-title">Run</h3></div>
-                <UnreadEntries field={["hooks", "notesOn", "agentsOn"]} />
+                <UnreadEntries field={["hooks", "notesOn", "agentsOn", "stepTools"]} />
                 <div class="s-card">
                   <div class="s-wrap" data-testid="session-kinds">
                     {#each listedInSettings() as id (id)}
@@ -1065,6 +1066,17 @@
                       />
                     </div>
                   </div>
+                  {#if planner !== undefined}
+                    <div class="s-row">
+                      <span class="s-name">
+                        <span id="steps-label">Let {harnessLabel(planner)} list its steps</span>
+                        <small id="steps-hint">Give newer models the list tools when a conversation starts or resumes. Using them takes time and tokens.</small>
+                      </span>
+                      <div class="s-ctl">
+                        <Switch on={switches.steps} onchange={setStepTools} labelledby="steps-label" describedby="steps-hint" testid="step-tools" />
+                      </div>
+                    </div>
+                  {/if}
                   <div class="s-row" data-testid="agents-on-row">
                     <span class="s-name"
                       ><span id="agents-label">Agents and teams</span

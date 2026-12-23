@@ -9,15 +9,20 @@
   import manifest from "../../../package.json";
   import { display, following } from "../sessions.svelte";
   import { theme } from '../../../src/lib/themePaint.svelte';
-  import { addedDate, computersOf, computerSummary, profilePicture, settingsStore } from '../settings.svelte';
+  import ProfilePicture from '../components/ProfilePicture.svelte';
+  import { accountCopy, addedDate, computersOf, computerSummary, profilePicture, refreshSettings, renamePhone, signOutPhone } from '../settings.svelte';
   import { covered, push } from '../route.svelte';
   const says = platformWords();
-  const store = settingsStore(phone());
-  const status = store.state;
+  const source = phone();
+  const status = accountCopy;
   const self = $derived(status.data?.devices.find(d => d.current));
-  const computers = $derived(computersOf(status.data?.devices ?? [], display.list(following.list)?.machines ?? [], device => display.unknown(device)));
-  const summary = $derived(computerSummary(computers));
-  const picture = $derived(profilePicture(status.data?.picture ?? null));
+  // Which computers are there is kept; how they are is only ever live.
+  const list = $derived(display.list(following.list));
+  const computers = $derived(computersOf(status.data?.devices ?? [], list?.machines ?? [], device => list === null || display.unknown(device)));
+  const summary = $derived(status.data ? computerSummary(computers) : status.refreshing ? 'Loading…' : 'Not loaded yet');
+  const picture = $derived(profilePicture(status.data?.picture));
+  const who = $derived(status.data?.name ?? status.data?.login);
+  const failed = $derived(status.error ?? (status.stale && (status.data ? 'Could not refresh.' : status.stale)));
   let dialog = $state<HTMLDivElement | null>(null);
   function close() {
     confirm = false;
@@ -39,9 +44,10 @@
       if (from instanceof HTMLElement && from.isConnected) from.focus();
     };
   });
-  let blocked = $state(false);
+  const denied = () => window.ChordSystem?.noticeState ? !JSON.parse(window.ChordSystem.noticeState()).enabled : false;
+  let blocked = $state(denied());
   function refreshPermission() {
-    if (window.ChordSystem?.noticeState) blocked = !JSON.parse(window.ChordSystem.noticeState()).enabled;
+    blocked = denied();
   }
   $effect(() => {
     if (!status.data?.notifications) return;
@@ -50,8 +56,8 @@
     return () => window.removeEventListener("chord-notifications", refreshPermission);
   });
   onMount(() => {
-    void store.load();
-    return store.stop;
+    status.error = null;
+    void refreshSettings(source);
   });
   /** Keeps keyboard focus in the open dialog. */
   function pressed(event: KeyboardEvent) {
@@ -72,29 +78,23 @@
 
 <main data-testid="settings" class="settings">
   <PushedBar title="Settings" />
-  <div class="set">
-    {#if status.error}
-      <p role="alert">{status.error}</p>
-      <button onclick={() => store.load()}>Try again</button>
-    {/if}
+  <div class="set" class:noted={failed}>
     <h3>Chord account</h3>
     <section data-card>
       <div class="row">
-        <span class="avatar">
-          {#if picture}
-            <img src={picture} alt="" />
-          {:else}
-            {(status.data?.name ?? status.data?.login ?? 'C').slice(0, 1)}
-          {/if}
+        <span class="avatar" class:waiting={!status.data} data-testid="settings-avatar">
+          <ProfilePicture {picture}>
+            {#snippet fallback()}{status.data ? (who ?? 'C').slice(0, 1) : ''}{/snippet}
+          </ProfilePicture>
         </span>
         <span>
-          {status.data?.name ?? status.data?.login ?? 'Chord account'}
-          <small>{status.data?.login ?? 'Loading account…'}</small>
+          <span class="one">{who ?? 'Chord account'}</span>
+          <small class="one">{status.data ? status.data.login ?? 'Signed in' : status.refreshing ? 'Loading account…' : 'Not loaded yet'}</small>
         </span>
       </div>
       <button class="row" data-testid="settings-machines" onclick={() => machines = true}>
-        <span>Machines<small>{summary}</small></span>
-        <span class="value">{computers.length}<Chevron open={false} size={14} /></span>
+        <span>Machines<small class="one">{summary}</small></span>
+        <span class="value">{status.data ? computers.length : ''}<Chevron open={false} size={14} /></span>
       </button>
     </section>
     <h3>This phone</h3>
@@ -109,21 +109,22 @@
         }}
       >
         <span>Name<small>How your machines list it</small></span>
-        <span class="value"><bdi>{self?.name ?? 'This phone'}</bdi><Chevron open={false} size={14} /></span>
+        <span class="value"><bdi>{self?.name ?? (status.data ? 'This phone' : '…')}</bdi><Chevron open={false} size={14} /></span>
       </button>
       <div class="row">
         <span>
           Added
-          <small>
-            {self ? addedDate(self.added) : '…'}{self?.addedBy ? `, from ${status.data?.devices.find(d => d.id === self.addedBy)?.name ?? 'a desktop'}` : ''}.
-            {says.keyKept}
+          <small class="one">
+            {self ? addedDate(self.added) : '…'}{self?.addedBy ? `, from ${status.data?.devices.find(d => d.id === self.addedBy)?.name ?? 'a desktop'}` : ''}{self ? '.' : ''}
           </small>
+          <small class="next">{says.keyKept}</small>
         </span>
       </div>
-      {#if offers().notifications && status.data?.notifications}
-        <button class="row" data-testid="settings-notifications" onclick={()=>push({screen:"notifications"})}>
+      {#if offers().notifications && status.data?.notifications !== null}
+        {@const choices = status.data?.notifications?.choices}
+        <button class="row" data-testid="settings-notifications" disabled={!status.data} onclick={()=>push({screen:"notifications"})}>
           <span>Notifications<small>Questions, permissions, finished turns</small></span>
-          <span class="value">{!status.data.notifications.choices.on ? "Off" : blocked ? `Off in ${says.noticesIn}` : "On"}<Chevron open={false} size={14}/></span>
+          <span class="value">{!choices ? "" : !choices.on ? "Off" : blocked ? `Off in ${says.noticesIn}` : "On"}<Chevron open={false} size={14}/></span>
         </button>
       {/if}
     </section>
@@ -154,6 +155,12 @@
     </section>
     <p class="about">Chord {manifest.version} {says.madeFor}.</p>
   </div>
+  {#if failed}
+    <div class="notice" data-testid="settings-notice">
+      <span role="alert">{failed}</span>
+      <button disabled={status.refreshing} onclick={() => { status.error = null; void refreshSettings(source); }}>{status.refreshing ? 'Trying…' : 'Try again'}</button>
+    </div>
+  {/if}
   {#if confirm || renaming || machines}
     <div class="scrim"></div>
     <div
@@ -174,7 +181,7 @@
             disabled={status.busy}
             onclick={() => {
               confirm = false;
-              void store.signOut();
+              void signOutPhone(source);
             }}
           >Sign out</button>
         </footer>
@@ -182,7 +189,7 @@
         <form onsubmit={(e) => {
           e.preventDefault();
           renaming = false;
-          void store.rename(name);
+          void renamePhone(source, name);
         }}>
           <label>Phone name<input data-testid="phone-name" bind:value={name} maxlength="100" required /></label>
           <footer>
@@ -215,6 +222,55 @@
 
   .set {
     padding: 0 calc(var(--inset-right) + 14px) calc(24px + var(--inset-bottom)) calc(var(--inset-left) + 14px);
+  }
+
+  .set.noted {
+    padding-bottom: calc(96px + var(--inset-bottom));
+  }
+
+  /* Lies over the page's end, so a failure moves nothing. */
+  .notice {
+    position: fixed;
+    z-index: 10;
+    left: calc(var(--inset-left) + 14px);
+    right: calc(var(--inset-right) + 14px);
+    bottom: calc(12px + var(--inset-bottom));
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 6px 6px 14px;
+    border-radius: var(--card-radius, 12px);
+    background: var(--surface);
+    box-shadow: var(--card-cast), inset 0 0 0 1px var(--rule-strong);
+    color: var(--ink-2);
+    font-size: 13.5px;
+  }
+
+  .notice span {
+    flex: 1;
+  }
+
+  .notice button {
+    flex: none;
+    min-height: 40px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  /* One line whatever it says, so a row keeps its height. */
+  .one {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  small.next {
+    margin-top: 0;
+  }
+
+  .avatar.waiting {
+    background: var(--rule);
   }
 
   h3 {
@@ -255,6 +311,7 @@
 
   .row > span:first-child:not(.avatar) {
     flex: 1;
+    min-width: 0;
   }
 
   small {
@@ -282,14 +339,9 @@
     background: var(--accent);
   }
 
-  .avatar img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-  }
-
   .avatar + span {
     flex: 1;
+    min-width: 0;
   }
 
   button {

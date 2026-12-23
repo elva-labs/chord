@@ -169,7 +169,16 @@ for (const method of ["scrollIntoView", "scrollIntoViewIfNeeded", "focus"] as co
     await thread.hover({ position: { x: 8, y: 30 } });
     await page.mouse.wheel(0, -1800);
     await expect(page.getByTestId("app-frame")).not.toBeInViewport();
-    const top = await thread.evaluate(node => node.scrollTop);
+    // The wheel's scroll runs on after the app has left the view.
+    const top = await thread.evaluate(async node => {
+      let last = node.scrollTop;
+      for (let still = 0; still < 15;) {
+        await new Promise(requestAnimationFrame);
+        still = node.scrollTop === last ? still + 1 : 0;
+        last = node.scrollTop;
+      }
+      return last;
+    });
     const more = app.getByText("More choices");
     await more.evaluate((node, method) => {
       if (method === "focus") node.focus({ preventScroll: false });

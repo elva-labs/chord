@@ -10,13 +10,20 @@ the preview's capabilities. [Privacy](reference/phone.md#privacy) explains
 how Android and iPhone keep keys on the device. [Building](building.md#the-phone-app)
 covers running the app from source.
 
-Sessions started by sessions fold beneath their starter. Open a fold to
-follow the children, or use search to find one directly. The
+Older main sessions fold into **Earlier** under each project. Open a
+starter's count to see current children, then **Done** for finished
+ones. Search finds sessions inside both folds. The
 [sessions list reference](reference/phone.md#sessions-started-by-sessions)
 explains attention requests, filters and nested folds.
 
 A conversation opens on its last turns and reads earlier messages as you
-scroll up. The phone keeps previously read text sealed and available offline.
+scroll up. The phone keeps read text and recently viewed pictures sealed
+and available offline. Tap a thumbnail to open an image and pinch to zoom.
+Drafts and waiting messages keep their attachments across restarts.
+A failed message stays at its writing time. You can try it again or
+[remove it with a short Undo](reference/phone.md#outgoing-messages).
+The [image reference](reference/phone.md#images-in-earlier-messages)
+covers availability and storage limits.
 The list and conversation stay quiet through short interruptions. The
 [connection reference](reference/phone.md#connection-recovery) describes
 the 12 seconds allowed for reconnection. The [conversation reference](reference/phone.md#catching-up-an-open-conversation)

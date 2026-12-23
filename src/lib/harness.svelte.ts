@@ -207,6 +207,7 @@ const UNDESCRIBED: HarnessCaps = {
   compactsWhenAsked: false,
   reviews: false,
   compactsAtFigure: false,
+  offersStepTools: false,
   messageClosesQuestions: false,
   turnModels: false,
   sendNow: "interrupts",

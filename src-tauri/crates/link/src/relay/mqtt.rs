@@ -309,6 +309,11 @@ impl Connection {
         self.progress.last()
     }
 
+    /// Last socket write while a publish was pending.
+    pub fn last_write(&self) -> Instant {
+        self.progress.last_write()
+    }
+
     /// Checks the broker without replacing the connection.
     pub fn check(&self) {
         self.progress.checking.store(true, Ordering::Release);

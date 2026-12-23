@@ -103,6 +103,9 @@ impl Words {
     }
 
     pub fn write(&self, words: &str) -> Result<(), String> {
+        if metadata(words).is_some_and(|value| !images_fit(&value)) {
+            return Err("The phone's saved image limit was reached.".into());
+        }
         fs::create_dir_all(&self.folder).map_err(|e| e.to_string())?;
         if self.folder.join(FILE).exists() {
             if let Err(error) = self.read_current() {
@@ -170,6 +173,9 @@ impl Words {
 }
 
 pub fn metadata(words: &str) -> Option<serde_json::Value> {
+    if let Ok(value) = serde_json::from_str(words) {
+        return Some(value);
+    }
     // JSON permits unpaired UTF-16 escapes from a webview string. Validation
     // uses replacement characters; the original JSON remains sealed verbatim.
     let mut normalized = String::new();
@@ -193,13 +199,43 @@ pub fn metadata(words: &str) -> Option<serde_json::Value> {
     serde_json::from_str(&normalized).ok()
 }
 
+fn images_fit(value: &serde_json::Value) -> bool {
+    let mut count = 0;
+    let mut bytes = 0;
+    for draft in value["boxes"].as_array().into_iter().flatten() {
+        let messages = ["unsent", "doubts"]
+            .into_iter()
+            .flat_map(|key| draft[key].as_array().into_iter().flatten());
+        for owner in std::iter::once(draft).chain(messages) {
+            for image in owner["images"].as_array().into_iter().flatten() {
+                let Some(data) = image["data"].as_str() else {
+                    return false;
+                };
+                count += 1;
+                bytes += data.len();
+                if count > 12
+                    || bytes > 8 * 1024 * 1024
+                    || !matches!(
+                        image["mediaType"].as_str(),
+                        Some("image/png" | "image/jpeg" | "image/gif" | "image/webp")
+                    )
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
 fn readable(words: &str) -> bool {
     let Some(value) = metadata(words) else {
         return false;
     };
     let optional_bool = |v: &serde_json::Value| v.is_null() || v.is_boolean();
     let optional_string = |v: &serde_json::Value| v.is_null() || v.is_string();
-    value["version"] == 1
+    images_fit(&value)
+        && value["version"] == 1
         && value["boxes"].as_array().is_some_and(|boxes| {
             boxes.iter().all(|b| {
                 ["machine", "token", "text"]
@@ -262,6 +298,29 @@ mod tests {
             Arc::new(chain.clone()),
         )
     }
+    #[test]
+    fn pictures_share_the_outgoing_budget_and_key() {
+        let home = Scratch::new("outgoing-images");
+        let chain = MemoryKeychain::default();
+        let words = store(&home, &chain, 1);
+        let image = serde_json::json!({"mediaType":"image/png","data":"private-picture"});
+        let mut draft = serde_json::json!({"version":1,"boxes":[{"machine":"m","token":"s","text":"","images":[image],"unsent":[],"doubts":[]}]});
+        let kept = draft.to_string();
+        words.write(&kept).unwrap();
+        assert!(!fs::read(home.path().join(FILE))
+            .unwrap()
+            .windows(15)
+            .any(|w| w == b"private-picture"));
+        draft["boxes"][0]["images"] = serde_json::Value::Array(vec![image; 13]);
+        assert!(words.write(&draft.to_string()).is_err());
+        draft["boxes"][0]["images"] =
+            serde_json::json!([{"mediaType":"image/png","data":"a".repeat(8*1024*1024+1)}]);
+        assert!(!images_fit(&draft));
+        assert_eq!(store(&home, &chain, 1).read().unwrap(), Some(kept));
+        clear(&chain, home.path()).unwrap();
+        assert_eq!(words.read().unwrap(), None);
+    }
+
     #[test]
     fn invalid_inner_fields_are_preserved_as_whole_sealed_copies() {
         let good = serde_json::json!({"version":1,"boxes":[{"machine":"m","token":"s","text":"words","images":[],"missingImages":false,"doubts":[],"unsent":[{"id":"id","text":"words","images":[],"state":"held","alike":0,"doubtful":false,"asked":false,"error":null}]}]});

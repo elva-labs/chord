@@ -1,10 +1,20 @@
 import type { IntegratedImage } from "./core";
 import { readyImage } from "./images";
 
+/** Why a message or a draft lost its images to newer ones. */
+export const MADE_ROOM = "The image was removed from this phone to make room for newer ones.";
+
 /** A draft's picker, reads and images, kept through composer remounts.
     Clearing the draft's account discards even reads that finish later. */
 export class Attachments {
+  constructor(private readonly fits: (image: IntegratedImage) => boolean = () => true) {}
+
+  problem = $state<string | null>(null);
   images = $state<IntegratedImage[]>([]);
+  /** When an image was last added, in milliseconds; 0 where not known. */
+  addedAt = 0;
+  /** The draft's images went to make room for newer ones. */
+  released = $state(false);
   reading = $state(0);
   failed = $state(false);
   #timedOut = $state(false);
@@ -14,9 +24,9 @@ export class Attachments {
   get awaitingPicker() { return this.#closePicker !== null; }
   get needsChoice() { return this.failed || this.#timedOut; }
 
-  /** The sealed draft only records that an image will need picking again. */
+  /** An interrupted pick needs a decision even when earlier images survived. */
   get needsReattachment() {
-    return this.images.length > 0 || this.reading > 0 || this.awaitingPicker || this.needsChoice;
+    return this.reading > 0 || this.awaitingPicker || this.needsChoice;
   }
 
   /** Each chooser owns its input until Android answers or the writer
@@ -78,35 +88,59 @@ export class Attachments {
 
   continueWithout() {
     this.#closePicker?.();
+    this.released = false;
+    this.problem = null;
     this.failed = false;
   }
 
   async pick(files: readonly Blob[]) {
     if (files.length === 0) { this.failed = true; return; }
     const generation = this.#generation;
+    this.released = false;
+    this.problem = null;
     this.failed = false;
     this.reading += files.length;
-    for (const file of files) {
+    const problems: string[] = [];
+    for (const [index, file] of files.entries()) {
       if (generation !== this.#generation) return;
+      const name = file instanceof File && file.name ? file.name : `image ${index + 1}`;
+      const reject = (reason: string) => {
+        this.failed = true;
+        problems.push(`Could not attach ${name}. ${reason}`);
+        this.problem = problems.join(" ");
+      };
       try {
-        if (file.size === 0) { this.failed = true; continue; }
-        const image = await readyImage(file);
+        const image = file.size === 0 ? null : await readyImage(file);
         if (generation !== this.#generation) return;
-        if (image === null) this.failed = true;
-        else this.images = [...this.images, image];
+        if (image === null) reject("The image could not be read.");
+        else if (!this.fits(image)) reject("It would exceed the phone’s limit for saved images.");
+        else {
+          this.images = [...this.images, image];
+          this.addedAt = Date.now();
+        }
       } catch {
-        if (generation === this.#generation) this.failed = true;
+        if (generation === this.#generation) reject("The image could not be read.");
       } finally {
         if (generation === this.#generation) this.reading -= 1;
       }
     }
   }
 
+  /** Lets the images go for newer ones elsewhere. The writer is asked for
+      them again if the session comes back. */
+  release() {
+    this.images = [];
+    this.released = true;
+    this.failed = true;
+  }
+
   clear() {
     this.#generation += 1;
+    this.released = false;
     this.#closePicker?.();
     this.images = [];
     this.reading = 0;
+    this.problem = null;
     this.failed = false;
   }
 }

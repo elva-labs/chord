@@ -35,6 +35,10 @@ use crate::platform::{Change, Lock, Network, Platform, Prompted, Standing};
 
 /// What the prompt says it is for.
 pub const REASON: &str = "Unlock Chord";
+/// How often a prompt the system takes away is shown again, and the pause
+/// before each.
+const PROMPTS_AGAIN: u32 = 3;
+const PROMPT_PAUSE: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// Where the app's lock stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -98,6 +102,9 @@ pub struct Gate {
     /// Held while telling. Taken without `inner`, which `told` may read.
     telling: Mutex<()>,
 }
+
+/// Where the history keeps Settings: no machine has an empty name.
+const KEPT_SETTINGS: &str = "settings";
 
 struct Inner {
     state: State,
@@ -228,6 +235,42 @@ impl Gate {
         let words = words.clone();
         drop(inner);
         words.write(text).map_err(Failure::new)
+    }
+
+    /// Keeps what Settings shows beside the history, under the same key and
+    /// account, serialized with key-first deletion.
+    pub fn keep_settings(
+        &self,
+        generation: u64,
+        settings: &serde_json::Value,
+    ) -> Result<(), Failure> {
+        let _io = self.outgoing_io.lock().unwrap_or_else(|e| e.into_inner());
+        let inner = self.inner();
+        if inner.state != State::Open {
+            return Err(Failure::new("Chord is locked."));
+        }
+        let words = inner
+            .outgoing
+            .as_ref()
+            .filter(|words| words.generation == generation)
+            .ok_or_else(|| Failure::new("The account changed."))?
+            .clone();
+        drop(inner);
+        words.key(true).map_err(Failure::new)?;
+        self.bound_history(generation)?.save(
+            String::new(),
+            KEPT_SETTINGS.into(),
+            serde_json::json!({ "items": [], "settings": settings }),
+        );
+        Ok(())
+    }
+
+    /// What Settings showed last for this account.
+    pub fn kept_settings(&self, generation: u64) -> Result<Option<serde_json::Value>, Failure> {
+        Ok(self
+            .history(generation)?
+            .read(String::new(), KEPT_SETTINGS.into())
+            .map(|mut kept| kept["settings"].take()))
     }
 
     /// Revokes access before deleting the key and both saved copies.
@@ -372,32 +415,54 @@ impl Gate {
 
     /// Shows the prompt and opens the app when the person at the phone
     /// passes it. It blocks until they answer, so it is not called on the
-    /// main thread.
+    /// main thread. A prompt the system took away is shown again once it
+    /// can be, and given up on when that keeps happening.
     pub fn unlock(&self) -> Unlocked {
+        if self.inner().state != State::Locked || self.prompting.swap(true, Ordering::SeqCst) {
+            return Unlocked::NotLocked;
+        }
+        let mut again = PROMPTS_AGAIN;
+        let unlocked = loop {
+            match self.platform.wait_to_prompt() {
+                // The app left the screen and came back.
+                Ok(true) => again = PROMPTS_AGAIN,
+                Ok(false) => {}
+                Err(_) => break Unlocked::Unavailable,
+            }
+            match self.prompt() {
+                Some(unlocked) => break unlocked,
+                None if again == 0 => break Unlocked::Unavailable,
+                None => again -= 1,
+            }
+            std::thread::sleep(PROMPT_PAUSE);
+        };
+        self.prompting.store(false, Ordering::SeqCst);
+        unlocked
+    }
+
+    /// Shows the prompt once, or answers `None` when the system took it
+    /// away.
+    fn prompt(&self) -> Option<Unlocked> {
         let locks = {
             let inner = self.inner();
             if inner.state != State::Locked {
-                return Unlocked::NotLocked;
+                return Some(Unlocked::NotLocked);
             }
             if self.platform.known_secured() != Some(true) {
                 drop(inner);
                 if self.platform.known_secured() == Some(false) {
                     self.heard(Change::Secured(false));
                 }
-                return Unlocked::Unavailable;
-            }
-            if self.prompting.swap(true, Ordering::SeqCst) {
-                return Unlocked::NotLocked;
+                return Some(Unlocked::Unavailable);
             }
             inner.locks
         };
-        let answer = self.platform.prompt(REASON);
-        self.prompting.store(false, Ordering::SeqCst);
-        match answer {
+        match self.platform.prompt(REASON) {
             Ok(Prompted::Passed) => {}
-            Ok(Prompted::Failed) => return Unlocked::Failed,
-            Ok(Prompted::Cancelled) => return Unlocked::Cancelled,
-            Err(_) => return Unlocked::Unavailable,
+            Ok(Prompted::Failed) => return Some(Unlocked::Failed),
+            Ok(Prompted::Cancelled) => return Some(Unlocked::Cancelled),
+            Ok(Prompted::Interrupted) => return None,
+            Err(_) => return Some(Unlocked::Unavailable),
         }
         {
             let mut inner = self.inner();
@@ -410,12 +475,12 @@ impl Gate {
             // reported after this is counted once `inner` is free, so it
             // closes the app again.
             if !unchanged || self.platform.standing() != passed || self.platform.lock_unheard() {
-                return Unlocked::Cancelled;
+                return Some(Unlocked::Cancelled);
             }
             self.set(&mut inner, State::Open, false);
         }
         self.tell();
-        Unlocked::Opened
+        Some(Unlocked::Opened)
     }
 
     /// Opens the settings where a screen lock is set, when the phone has
@@ -546,6 +611,27 @@ mod tests {
             .gate
             .keep_outbox(1, r#"{"version":1,"boxes":[]}"#)
             .is_err());
+    }
+
+    #[test]
+    fn kept_settings_go_with_the_account() {
+        let first = started(StandIn::default());
+        first.platform.answer(Ok(Prompted::Passed));
+        first.gate.unlock();
+        let settings = serde_json::json!({"login": "sample"});
+        // Nothing was written to a session, so this makes the key.
+        first.gate.keep_settings(1, &settings).unwrap();
+        assert_eq!(first.gate.kept_settings(1).unwrap(), Some(settings.clone()));
+        assert!(first.gate.keep_settings(2, &settings).is_err());
+        first.gate.clear_outgoing().unwrap();
+        // A late answer keeps nothing.
+        assert!(first.gate.keep_settings(1, &settings).is_err());
+        assert!(first.gate.kept_settings(1).is_err());
+        first
+            .gate
+            .bind_outgoing(2, chord_link::account_crypto::wire::Id::from([2; 16]))
+            .unwrap();
+        assert_eq!(first.gate.kept_settings(2).unwrap(), None);
     }
 
     #[test]
@@ -875,6 +961,41 @@ mod tests {
         assert_eq!(started.gate.view().state, State::Locked);
         assert!(started.gate.require_open().is_err());
         assert!(started.platform.shielded());
+    }
+
+    #[test]
+    fn a_prompt_the_system_takes_away_is_shown_again() {
+        let started = started(StandIn::default());
+        started.platform.answer(Ok(Prompted::Interrupted));
+        started.platform.answer(Ok(Prompted::Passed));
+        assert_eq!(started.gate.unlock(), Unlocked::Opened);
+        assert_eq!(started.platform.reasons(), vec![REASON; 2]);
+    }
+
+    #[test]
+    fn a_prompt_the_system_never_shows_is_given_up_on_and_said() {
+        let started = started(StandIn::default());
+        for _ in 0..=PROMPTS_AGAIN {
+            started.platform.answer(Ok(Prompted::Interrupted));
+        }
+        assert_eq!(started.gate.unlock(), Unlocked::Unavailable);
+        assert_eq!(started.gate.view().state, State::Locked);
+        started.platform.answer(Ok(Prompted::Passed));
+        assert_eq!(started.gate.unlock(), Unlocked::Opened);
+    }
+
+    #[test]
+    fn a_phone_locked_during_a_prompt_the_system_took_away_can_still_open() {
+        let started = started(StandIn::default());
+        started.platform.answer(Ok(Prompted::Interrupted));
+        started.platform.answer(Ok(Prompted::Passed));
+        let platform = started.platform.clone();
+        // The app leaves the screen and is back before the next prompt.
+        started.platform.before_second_prompt(move || {
+            platform.set_lock(Lock::Locked);
+            platform.set_lock(Lock::Unlocked);
+        });
+        assert_eq!(started.gate.unlock(), Unlocked::Opened);
     }
 
     #[test]

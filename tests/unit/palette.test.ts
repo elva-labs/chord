@@ -38,7 +38,7 @@ import { browser } from "$lib/browser.svelte";
 import { layout } from "$lib/layout.svelte";
 import { accounts, reset as resetAccounts } from "$lib/accounts.svelte";
 import { capsOf, harnesses } from "$lib/harness.svelte";
-import { byKey, create, exact, reset, select, sessions, started, toldAtStart } from "$lib/sessions.svelte";
+import { byKey, create, exact, rememberStart, reset, select, sessions, started, toldAtStart } from "$lib/sessions.svelte";
 import { activate, bringForward, onScreen, reset as resetWorkspace, startSession, workspace } from "$lib/workspace.svelte";
 import { projects, resetProjects } from "$lib/projects.svelte";
 import { conductor, resetConductor } from "$lib/conductor.svelte";
@@ -335,6 +335,23 @@ describe("past sessions in go to", () => {
     expect(items[1]).toMatchObject({ group: "Sessions", project: "one", path: A });
     expect(goToItems("two").map((item) => item.label)).toContain("Invoice import");
     expect(goToItems("nothing like it").filter((item) => item.kind === "past")).toEqual([]);
+  });
+
+  it("finds a finished child by name or id and shows its starter, without matching the project", () => {
+    rememberStart(A, "a-new", "lead");
+    sessions.tokens.parent = { token: "lead", project: A };
+    sessions.names.parent = "Billing";
+    const child = (query: string) => goToItems(query).find(item => item.id === "past:a-new");
+    expect(child("")).toBeUndefined();
+    expect(child("one")).toBeUndefined();
+    expect(child("reminders")).toMatchObject({ project: "one · Started by Billing" });
+    expect(child("a-new")).toBeDefined();
+    const held = create(A, "a-new");
+    held.title = "Invoice reminders";
+    held.status = "exited";
+    sessions.active = null;
+    expect(goToItems("").some(item => item.id === "session:" + held.key)).toBe(false);
+    expect(goToItems("reminders")).toMatchObject([{ kind: "session", project: "one · Started by Billing" }]);
   });
 
   it("are not listed while nothing is typed", () => {

@@ -8,7 +8,7 @@ use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::BytesMut;
 use rumqttc::{
@@ -65,8 +65,67 @@ struct Client {
     held: Option<Vec<Publish>>,
 }
 
+/// Broker observations for a limited connection, without packet contents.
+#[derive(Debug, Default, Clone)]
+pub struct Traffic {
+    pub frames: Vec<(u64, usize)>,
+    pub delayed: usize,
+    pub dropped: usize,
+    pub oversized: usize,
+}
+
+#[derive(Default)]
+struct Quota {
+    window: std::collections::VecDeque<(Instant, usize)>,
+    bytes: usize,
+}
+
+impl Quota {
+    // The broker delays excess bytes, drops excess publishes and rejects
+    // oversize payloads. Each new transport has its own rolling window.
+    fn admit(&mut self, packet: &Publish, stats: &Mutex<Traffic>, upload: bool) -> bool {
+        let size = packet.payload.len();
+        if size > 128 * 1024 {
+            stats.lock().unwrap().oversized += 1;
+            return false;
+        }
+        let mut delayed = false;
+        loop {
+            let now = Instant::now();
+            while self
+                .window
+                .front()
+                .is_some_and(|(t, _)| now.duration_since(*t) >= Duration::from_secs(1))
+            {
+                self.bytes -= self.window.pop_front().unwrap().1;
+            }
+            if self.window.len() >= 100 {
+                stats.lock().unwrap().dropped += 1;
+                return false;
+            }
+            if self.bytes + size <= 512 * 1024 {
+                self.window.push_back((now, size));
+                self.bytes += size;
+                let mut stats = stats.lock().unwrap();
+                stats.delayed += usize::from(delayed);
+                if upload {
+                    if let Ok((header, _)) = FrameHeader::parse(&packet.payload) {
+                        if header.kind == FrameKind::Data {
+                            stats.frames.push((header.counter, size));
+                        }
+                    }
+                }
+                return true;
+            }
+            delayed = true;
+            thread::sleep(self.window[0].0 + Duration::from_secs(1) - now);
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
+    limited: HashMap<String, Arc<Mutex<Traffic>>>,
     tokens: HashMap<String, (String, Id)>,
     clients: HashMap<String, Client>,
     next_link: u64,
@@ -80,6 +139,7 @@ struct State {
     /// The client ids whose next connection to take one over is subscribed
     /// only this long after it asks.
     late: HashMap<String, Duration>,
+    rate: HashMap<String, u32>,
     paused: HashMap<String, (mpsc::Receiver<()>, mpsc::Sender<()>)>,
 }
 
@@ -123,6 +183,25 @@ impl Broker {
             connected,
             published,
         }
+    }
+
+    pub fn limit(&self, device: Id) -> Arc<Mutex<Traffic>> {
+        self.state
+            .lock()
+            .unwrap()
+            .limited
+            .entry(device.to_string())
+            .or_default()
+            .clone()
+    }
+
+    /// Pace socket reads, including partial MQTT packets.
+    pub fn upload_rate(&self, device: Id, bytes_per_second: u32) {
+        self.state
+            .lock()
+            .unwrap()
+            .rate
+            .insert(device.to_string(), bytes_per_second);
     }
 
     /// Stops reading this device's socket until the guard is
@@ -410,6 +489,7 @@ fn serve(
     published: &mpsc::Sender<Published>,
 ) {
     let (out_tx, out_rx) = mpsc::channel();
+    let mut quota = Quota::default();
     let mut buffer = BytesMut::new();
     let mut me: Option<(String, u64)> = None;
     // Whether the connection ended so that its will is published.
@@ -426,10 +506,21 @@ fn serve(
             let _ = wait.recv_timeout(Duration::from_secs(300));
             link.receive_buffer(256 * 1024);
         }
+        let before = buffer.len();
         let Ok(got) = link.read_into(&mut buffer) else {
             break;
         };
 
+        if got {
+            let rate = me
+                .as_ref()
+                .and_then(|(device, _)| state.lock().unwrap().rate.get(device).copied());
+            if let Some(rate) = rate {
+                thread::sleep(Duration::from_secs_f64(
+                    (buffer.len() - before) as f64 / f64::from(rate),
+                ));
+            }
+        }
         while let (true, Ok(packet)) = (got, Packet::read(&mut buffer, None)) {
             match packet {
                 Packet::Connect(connect, will, auth) => {
@@ -549,6 +640,10 @@ fn serve(
                 }
                 Packet::Publish(publish) => {
                     let Some((client_id, _)) = &me else { return };
+                    let stats = state.lock().unwrap().limited.get(client_id).cloned();
+                    if stats.is_some_and(|stats| !quota.admit(&publish, &stats, true)) {
+                        continue;
+                    }
                     let topic = String::from_utf8(publish.topic.to_vec()).unwrap();
                     let _ = published.send(Published {
                         topic: topic.clone(),
@@ -596,6 +691,12 @@ fn serve(
         while let Ok(out) = out_rx.try_recv() {
             match out {
                 Out::Packet(packet) => {
+                    if let (Some((device, _)), Packet::Publish(publish)) = (&me, &*packet) {
+                        let stats = state.lock().unwrap().limited.get(device).cloned();
+                        if stats.is_some_and(|stats| !quota.admit(publish, &stats, false)) {
+                            continue;
+                        }
+                    }
                     let _ = write(&mut *link, &packet);
                 }
                 Out::Close => break 'serving,

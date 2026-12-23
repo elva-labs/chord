@@ -142,6 +142,12 @@ impl Platform for Iphone {
             .map_err(|error| PlatformError::Refused(error.to_string()))
     }
 
+    /// iOS cancels a prompt asked for before the app is active, as at a
+    /// slow start.
+    fn wait_to_prompt(&self) -> Result<bool, PlatformError> {
+        self.unlocked()
+    }
+
     fn prompt(&self, reason: &str) -> Result<Prompted, PlatformError> {
         mobile::prompt(&self.app, reason)
     }

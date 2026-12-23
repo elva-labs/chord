@@ -144,6 +144,7 @@ impl LastRead {
                         .unwrap_or_else(|| "unknown".into()),
                     state: "offline",
                     notifications: None,
+                    removed: Vec::new(),
                     follows: Follows::Synced,
                     last_seen: self.kept.seen.get(device).copied().unwrap_or(0),
                 });

@@ -360,7 +360,28 @@ pub(crate) fn replayed(
     for update in updates {
         let text = update["content"]["text"].as_str().unwrap_or_default();
         match update["sessionUpdate"].as_str() {
-            Some("user_message_chunk") => told.user(text),
+            Some("user_message_chunk") => {
+                told.user(text);
+                let content = &update["content"];
+                if let (Some("image"), Some(kind), Some(data)) = (
+                    content["type"].as_str(),
+                    content["mimeType"].as_str(),
+                    content["data"].as_str(),
+                ) {
+                    if matches!(
+                        kind,
+                        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+                    ) && data.len() <= History::IMAGE_KEEP
+                    {
+                        told.images.push(crate::integrated::Image {
+                            media_type: kind.to_owned(),
+                            data: data.to_owned(),
+                            at: None,
+                            picture: None,
+                        });
+                    }
+                }
+            }
             Some("agent_message_chunk") => told.said(false, text),
             Some("agent_thought_chunk") => told.said(true, text),
             Some("tool_call" | "tool_call_update") if policies => {
@@ -399,6 +420,7 @@ struct Told {
     items: Vec<Said>,
     /// The user's message being read, until the agent says something.
     message: Option<String>,
+    images: Vec<crate::integrated::Image>,
     /// The block being read, whether it is a thought, and its text.
     block: Option<(bool, String)>,
     turn: bool,
@@ -433,13 +455,14 @@ impl Told {
         };
         self.count += 1;
         let id = format!("replayed-{}", self.count);
+        let images = std::mem::take(&mut self.images);
         self.push(Event::Message {
             sender: None,
             message: id.clone(),
             state: MessageState::Sent,
             error: None,
             text: Some(text),
-            images: vec![],
+            images,
             goal: false,
             by: None,
         });
@@ -505,6 +528,29 @@ impl Told {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_keeps_inline_pictures_with_their_own_message() {
+        let history = replayed(
+            &crate::adapter::Registry::default(),
+            &[
+                json!({"sessionUpdate":"user_message_chunk","content":{"type":"image","mimeType":"image/png","data":"AAAA"}}),
+                json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"here"}}),
+                json!({"sessionUpdate":"agent_message_chunk","content":{"text":"ok"}}),
+                json!({"sessionUpdate":"user_message_chunk","content":{"type":"image","uri":"file:///private"}}),
+            ],
+            false,
+        );
+        let messages: Vec<_> = history
+            .items
+            .iter()
+            .filter_map(|said| match &said.event {
+                Event::Message { images, .. } => Some(images.len()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(messages, [1, 0]);
+    }
 
     #[test]
     fn an_exhausted_budget_leaves_the_project_unread() {

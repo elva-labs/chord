@@ -59,7 +59,7 @@ impl Host {
             return;
         }
         let mut runs = self.runs.lock().unwrap();
-        let starter = starter.map(|parent| {
+        let starter = starter.filter(|s| !s.is_empty()).map(|parent| {
             runs.values()
                 .find(|r| r.conversation.as_deref() == Some(parent))
                 .map(|r| r.session.token.clone())
@@ -96,8 +96,9 @@ impl Host {
                 if row.conversation.is_some() {
                     run.conversation.clone_from(&row.conversation);
                 }
-                if row.starter.is_some() {
-                    run.session.starter.clone_from(&row.starter);
+                // An outside caller has no Chord conversation to notify.
+                if let Some(starter) = row.starter.as_ref().filter(|s| !s.is_empty()) {
+                    run.session.starter = Some(starter.clone());
                 }
             }
         }

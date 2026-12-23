@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { installFakeCore, NO_WORKFLOW, PROJECT, startNew } from "./fake";
+import { CHATS_FOLDER, installFakeCore, NO_WORKFLOW, PROJECT, startNew } from "./fake";
 
 for (const look of ["modern", "terminal"]) for (const palette of ["light", "dark", "rose"]) {
   test(`${look} ${palette}: window gap, focus and escape`, async ({ page }) => {
@@ -330,4 +330,30 @@ test("drops and paste go to the quick chat over the main conversation", async ({
   await expect(search).toBeFocused();
   await expect(main.getByTestId("attachments")).toHaveCount(0);
   await expect(main.getByTestId("attached-file")).toHaveCount(0);
+});
+
+test("a quick chat opens a finished child from its own Done line", async ({ page }) => {
+  const now = Math.floor(Date.now() / 1000);
+  await installFakeCore(page, {
+    open: [PROJECT], settings: { ...NO_WORKFLOW, integrated: ["claude-code"] },
+    chatTranscripts: [{ id: "lead", title: "Shipping", modified: now, size: 100 }],
+    transcripts: [{ id: "kid", title: "Check labels", modified: now, size: 100 }],
+  });
+  await page.addInitScript(({ project, chats }) => {
+    localStorage.setItem("chord.tokens", JSON.stringify({ lead: { project: chats, token: "lead-token" } }));
+    localStorage.setItem("chord.started", JSON.stringify({
+      "lead-token": [{ project, id: "kid", left: "done", agent: "claude-code", worktree: null, name: null }],
+    }));
+  }, { project: PROJECT, chats: CHATS_FOLDER });
+  await page.goto("/");
+  await page.getByTestId("quick-chats-bubble").click();
+  await page.getByTestId("quick-chats-title").click();
+  const done = page.getByTestId("quick-chat-done");
+  await expect(done.locator("summary")).toHaveText("Done · 1");
+  await expect(page.getByTestId("quick-chat-child")).toBeHidden();
+  await done.locator("summary").click();
+  await expect(page.getByTestId("quick-chat-child")).toHaveText(/Check labels/);
+  await page.getByTestId("quick-chat-child").click();
+  await expect(page.getByTestId("quick-chats-window")).toBeHidden();
+  await expect(page.getByTestId("chat-tag")).toBeVisible();
 });

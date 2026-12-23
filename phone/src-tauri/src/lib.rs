@@ -18,6 +18,7 @@
 //! platform's Kotlin or Swift waits on that thread.
 
 mod account;
+mod account_copy;
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "android")]
@@ -292,8 +293,15 @@ async fn history_cache(
     machine: String,
     token: String,
     history: Option<serde_json::Value>,
+    picture: Option<history_cache::Picture>,
 ) -> Result<Option<serde_json::Value>, Failure> {
     let cache = phone.gate.history(account)?;
+    if let Some(picture) = picture {
+        return guarded_blocking(&phone, "history_cache", move || {
+            Ok(cache.picture(machine, token, picture))
+        })
+        .await;
+    }
     if let Some(history) = history {
         cache.save(machine, token, history);
         return Ok(None);
@@ -843,8 +851,28 @@ async fn account_settings(
     phone: State<'_, Phone>,
     account: u64,
 ) -> Result<serde_json::Value, Failure> {
+    let gate = Arc::clone(&phone.gate);
     guarded_blocking(&phone, "account_settings", move || {
-        app.state::<Pairing>().settings(account)
+        let fresh = app.state::<Pairing>().settings(account)?;
+        let kept = gate.kept_settings(account).ok().flatten();
+        let http = chord_link::account_signin::http::Ureq::new();
+        let settings = account_copy::merged(&http, fresh, kept);
+        // A copy that cannot be kept still shows now.
+        let _ = gate.keep_settings(account, &settings);
+        Ok(settings)
+    })
+    .await
+}
+
+/// What Settings showed last, read without the account service.
+#[tauri::command]
+async fn account_settings_kept(
+    phone: State<'_, Phone>,
+    account: u64,
+) -> Result<Option<serde_json::Value>, Failure> {
+    let gate = Arc::clone(&phone.gate);
+    guarded_blocking(&phone, "account_settings_kept", move || {
+        gate.kept_settings(account)
     })
     .await
 }
@@ -1058,6 +1086,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         pair_reset,
         account_appearance,
         account_settings,
+        account_settings_kept,
         phone_notifications,
         account_rename,
         account_sign_out,
@@ -1088,6 +1117,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         pair_reset,
         account_appearance,
         account_settings,
+        account_settings_kept,
         phone_notifications,
         account_rename,
         account_sign_out
