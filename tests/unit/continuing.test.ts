@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { ContinueChecks, ContinueCheckLine, Continued } from "$lib/core";
-import { checkLines, stepWords, stripOf, toldLine, undoneWords, type StepNow } from "$lib/continuing.svelte";
+import type { ContinueCheck, ContinueCheckLine, Continued, ElsewhereSession } from "$lib/core";
+import { arrivedTip, cannotAskWords, partWords, questionOf, toldLine, unansweredWords } from "$lib/moveWords";
 import { clock } from "$lib/elsewhere.svelte";
-import { harnessName } from "$lib/harness.svelte";
 import { CONTINUED_HEAD, spoken } from "$lib/instructions";
 
 function continued(fields: Partial<Continued> = {}): Continued {
@@ -28,33 +27,6 @@ function continued(fields: Partial<Continued> = {}): Continued {
     workNotCarried: null,
     fromPlatform: "macos",
     projectRootThere: "/Users/sam/chord",
-    ...fields,
-  };
-}
-
-function checks(lines: ContinueCheckLine[], fields: Partial<ContinueChecks> = {}): ContinueChecks {
-  return {
-    token: "t1",
-    machineId: "d2",
-    machine: "Mac mini",
-    harness: "claude",
-    harnessAccount: null,
-    project: "/u/sam/chord",
-    into: "checkout",
-    places: [
-      {
-        into: "checkout",
-        folder: "/u/sam/chord",
-        branch: "feat",
-        reuse: { how: "create" },
-        changesHere: false,
-        busy: false,
-      },
-    ],
-    lines,
-    canContinue: true,
-    warned: false,
-    unsure: null,
     ...fields,
   };
 }
@@ -102,187 +74,125 @@ describe("the line told to the agent", () => {
   });
 });
 
-describe("the card's checks", () => {
-  it("draws the place with its way to switch and the refusals with their way out", () => {
-    const shown = checkLines(
-      checks(
-        [
-          { kind: "runningThere", since: null, level: "warn", text: "Running on Mac mini now.", id: "x" },
-          {
-            kind: "workGoes",
-            into: "worktree",
-            folder: "/u/sam/chord/.worktrees/feat",
-            branch: "feat",
-            reuse: { how: "create" },
-            level: "warn",
-            text: "Into a new worktree.",
-            id: "x",
-          },
-          { kind: "noHarness", harness: "claude", level: "refuse", text: "Claude Code is not installed here.", id: "x" },
-          { kind: "noAccount", account: "work", level: "refuse", text: "The account work is not here.", id: "x" },
-          { kind: "leftOut", files: [], more: 0, level: "warn", text: "Left out.", id: "x" },
-        ],
-        {
-          places: [
-            ...checks([]).places,
-            {
-              into: "worktree",
-              folder: "/u/sam/chord/.worktrees/feat",
-              branch: "feat",
-              reuse: { how: "create" },
-              changesHere: false,
-              busy: false,
-            },
-          ],
-        },
-      ),
-      "/u/sam/chord",
-      true,
-    );
-    expect(shown.map((one) => [one.line.kind, one.title, one.code, one.action])).toEqual([
-      ["workGoes", "New worktree: ", ".worktrees/feat", "change"],
-      ["noHarness", `${harnessName("claude")} is not installed here`, undefined, "install"],
-      ["noAccount", "The account work is not here", undefined, "account"],
-    ]);
+function one(fields: Partial<ElsewhereSession> = {}): ElsewhereSession {
+  return {
+    token: "t1",
+    project: "p",
+    title: "Tide times",
+    harness: "claude-code",
+    harnessAccount: null,
+    started: null,
+    lastTurn: new Date(2026, 0, 5, 14, 20).getTime(),
+    machineId: "d2",
+    machine: "Juniper",
+    turn: "idle",
+    turnAt: null,
+    work: null,
+    workAt: null,
+    worktree: null,
+    notes: { brief: null, notes: [], items: [] },
+    ...fields,
+  };
+}
+
+const at = (line: ContinueCheck, level: ContinueCheckLine["level"] = "warn"): ContinueCheckLine => ({
+  ...line,
+  level,
+  text: "The core's sentence.",
+  id: line.kind,
+});
+const none = new Set<string>();
+
+describe("the questions before a move", () => {
+  it("asks nothing where the work only goes to a place of its own or the versions differ", () => {
+    const lines = [
+      at({ kind: "version", from: "2.1", here: "2.0" }),
+      at({ kind: "acrossSystems", from: "macos", to: "linux" }),
+      at({ kind: "checkoutBusy" }),
+      at({ kind: "keepsChanges", name: "chord/kept/a" }, "info"),
+    ];
+    for (const stage of ["sends", "held", "copy"] as const) expect(questionOf(lines, one(), none, stage)).toBeNull();
   });
 
-  it("says a clean checkout is clean and offers no switch with one place", () => {
-    const shown = checkLines(
-      checks([
-        {
-          kind: "workGoes",
-          into: "checkout",
-          folder: "/u/sam/chord",
-          branch: "feat",
-          reuse: { how: "create" },
-          level: "info",
-          text: "Into this checkout.",
-          id: "x",
-        },
-      ]),
-      "/u/sam/chord",
-      false,
-    );
-    expect(shown).toEqual([expect.objectContaining({ title: "This checkout · clean", action: undefined })]);
-  });
-
-  it("puts a turn running there in the strip, with the newer work after it", () => {
-    const now = new Date(2026, 11, 7, 14, 35).getTime();
-    const at = (h: number, m: number) => new Date(2026, 11, 7, h, m).getTime();
-    const strip = stripOf(
-      checks([
-        { kind: "newerThere", since: at(14, 20), workAt: at(14, 12), level: "warn", text: "Newer.", id: "x" },
-        { kind: "runningThere", since: at(14, 31), level: "warn", text: "Running.", id: "x" },
-      ]),
-      "Mac mini",
-      at(14, 12),
-      now,
-    );
-    expect(strip?.title).toBe("Continue in both places.");
-    expect(strip?.kind).toBe("running");
-    expect(strip?.tip).toBe(
-      `Mac mini started its turn 4 minutes ago. Continuing here runs it in two places: what Mac mini does after ${clock(at(14, 12))} stays on Mac mini, kept on a branch of its own. Mac mini changed files at ${clock(at(14, 20))} that have not reached the account. The work here is from ${clock(at(14, 12))}.`,
-    );
-    expect(stripOf(checks([]), "Mac mini")).toBeNull();
-  });
-
-  it("says a machine cut off mid-turn from the times the checks give", () => {
-    const at = (h: number, m: number) => new Date(2026, 11, 7, h, m).getTime();
-    const strip = stripOf(
-      checks([{ kind: "cutOff", at: at(14, 20), workAt: at(14, 12), level: "warn", text: "Cut off.", id: "x" }]),
-      "Mac mini",
-    );
-    expect(strip).toEqual({
-      title: "Newer work is still on Mac mini.",
-      tip: `Mac mini went to sleep or quit during a turn at ${clock(at(14, 20))}. The work here is from ${clock(at(14, 12))}. What it did after that is still on Mac mini.`,
-      kind: "newer",
+  it("leaves what a reachable machine has yet to send to it, and asks once it has let go", () => {
+    const lines = [at({ kind: "noConversation" }, "refuse"), at({ kind: "workNotCarried", why: "none" })];
+    expect(questionOf(lines, one(), none, "sends")).toBeNull();
+    expect(questionOf(lines, one(), none, "held")).toMatchObject({
+      text: "Its conversation has not reached your account, so it stays on Juniper.",
+      way: null,
     });
   });
 
-  it("says what placing the conversation costs, read once it came", () => {
-    const shown = checkLines(
-      checks([
-        { kind: "placing", harness: "codex", level: "warn", text: "Codex here deletes its copy.", id: "x" },
-        { kind: "placing", harness: "codex", level: "refuse", text: "Codex here cannot.", id: "y" },
-      ]),
-      "/u/sam/chord",
-      false,
-    );
-    expect(shown.map((one) => one.title)).toEqual([
-      `Continuing loses what ${harnessName("codex")} here kept of it`,
-      `${harnessName("codex")} here cannot take it in`,
-    ]);
+  it("names the one file that stays behind, and lists several in the tip", () => {
+    const file = { path: "media/harbour-flyover.mov", reason: "tooLarge", size: 5e7 } as never;
+    const single = questionOf([at({ kind: "leftOut", files: [file], more: 0 })], one(), none, "sends")!;
+    expect(single.text).toBe("harbour-flyover.mov is too large to move and stays on Juniper.");
+    expect(single.way?.label).toBe("Move without it");
+    const several = questionOf([at({ kind: "leftOut", files: [file, file], more: 3 })], one(), none, "sends")!;
+    expect(several.text).toBe("5 files cannot move and stay on Juniper.");
+    expect(several.tip).toContain("media/harbour-flyover.mov");
+    expect(questionOf([at({ kind: "leftOut", files: [file], more: 0 })], one(), new Set(["leftOut"]), "sends")).toBeNull();
   });
 
-  it("names the branch this checkout's changes go to on its line", () => {
-    const shown = checkLines(
-      checks([{ kind: "keepsChanges", name: "chord/kept/main-studio-20261207-1412", level: "info", text: "Kept.", id: "x" }]),
-      "/u/sam/chord",
-      false,
-    );
-    expect(shown).toEqual([
-      expect.objectContaining({
-        title: "This checkout's own changes go to ",
-        code: "chord/kept/main-studio-20261207-1412",
-        after: " first",
-      }),
-    ]);
+  it("offers another account or signing in where its account is missing", () => {
+    const asked = questionOf([at({ kind: "noAccount", account: "Side projects" }, "refuse")], one(), none, "sends", () => "Personal")!;
+    expect(asked.text).toContain("Side projects, is not on this machine.");
+    expect(asked).toMatchObject({ other: "Personal", way: { kind: "account" }, missing: { harness: "claude-code", account: "Side projects" } });
   });
 
-  it("titles what stops its agent taking the conversation here", () => {
-    const text = "Quit Antigravity CLI on this machine first.";
-    const shown = checkLines(
-      checks([{ kind: "notReadyHere", harness: "antigravity", level: "refuse", text, id: "x" }]),
-      "/u/sam/chord",
-      false,
-    );
-    expect(shown).toEqual([
-      expect.objectContaining({
-        title: `${harnessName("antigravity")} cannot take its conversation here yet`,
-        line: expect.objectContaining({ text }),
-      }),
-    ]);
+  it("puts what cannot be passed ahead of what can", () => {
+    const lines = [at({ kind: "workNotCarried", why: "tooLarge" }), at({ kind: "noHarness", harness: "codex" }, "refuse")];
+    expect(questionOf(lines, one(), none, "sends")?.way?.kind).toBe("install");
+  });
+
+  it("says how far the copy goes for a machine cut off in a turn", () => {
+    const asked = questionOf([at({ kind: "cutOff", at: null, workAt: null })], one({ turn: "cutOff" }), none, "copy")!;
+    expect(asked.text).toBe(`Juniper fell asleep during a turn, so this goes on from ${clock(one().lastTurn!)}.`);
+    expect(asked.way?.label).toBe("Move here");
+  });
+
+  it("offers its notes only where it kept some", () => {
+    const line = [at({ kind: "cannotCarry", harness: "gemini-cli" }, "refuse")];
+    expect(questionOf(line, one(), none, "sends")?.way).toBeNull();
+    const kept = { brief: "Tides", notes: [], items: [] } as never;
+    expect(questionOf(line, one({ notes: kept }), none, "sends")?.way?.kind).toBe("notes");
   });
 });
 
-describe("the run's words", () => {
-  it("says each step as it stands, and a fetch from the remote", () => {
-    expect(stepWords("commits", { state: "fetching", count: null, remote: "origin" }, "claude").text).toBe(
-      "Fetching from origin",
-    );
-    expect(stepWords("commits", { state: "done", count: 2, remote: null }, "claude").text).toBe("2 commits ready");
-    expect(stepWords("starting", { state: "waiting", count: null, remote: null }, "claude").text).toBe(
-      `Starting ${harnessName("claude")}`,
-    );
+describe("the words of a move", () => {
+  it("says the bytes that came in the unit of the whole", () => {
+    const mb = 1024 * 1024;
+    expect(partWords(6 * mb, 18 * mb)).toBe("6 of 18 MB");
+    expect(partWords(300 * 1024, 18 * mb)).toBe("300 KB of 18 MB");
   });
 
-  it("says a step being undone, undone, failed or cancelled as such", () => {
-    const words = (state: StepNow["state"]) => stepWords("files", { state, count: null, remote: null }, "claude").text;
-    expect(words("undoing")).toBe("Taking the files back out");
-    expect(words("undone")).toBe("Files taken back out");
-    expect(words("failed")).toBe("Could not place the files");
-    expect(words("cancelled")).toBe("Cancelled before the files");
-    expect(stepWords("conversation", { state: "undoing", count: null, remote: null }, "claude").text).not.toMatch(
-      /^Fetching/,
-    );
+  it("says what to do to find out where a session going back is", () => {
+    const signedIn = { loaded: true, unreadable: false, signedIn: true, signInRanOut: false, signedOutEverywhere: null, sync: { state: "running" } } as const;
+    const off = { ...signedIn, sync: { state: "off" } } as const;
+    const signedOut = { ...off, signedIn: false };
+    const waits = (overview: Parameters<typeof cannotAskWords>[1]) => [cannotAskWords("signedOut", overview), unansweredWords("Offline.", overview)];
+    expect(waits(signedOut)).toEqual([
+      "Sign in to your account to find out.",
+      "Your account has not answered yet, and is asked again once you sign in. Offline.",
+    ]);
+    expect(waits({ ...off, signInRanOut: true })).toEqual([
+      "Sign in to your account again to find out.",
+      "Your account has not answered yet, and is asked again once you sign in again. Offline.",
+    ]);
+    // Signed in without syncing, or not known yet as Chord starts.
+    for (const overview of [off, { ...signedOut, loaded: false }])
+      expect(waits(overview)).toEqual([
+        "Chord finds out once this machine syncs with your account.",
+        "Your account has not answered yet, and is asked again once this machine syncs with it. Offline.",
+      ]);
+    expect(unansweredWords("Offline.", signedIn)).toBe("Your account has not answered yet, and is asked again until it does. Offline.");
+    expect(cannotAskWords("otherAccount", signedIn)).toBe("Sign in to the account it moved here in to find out.");
+    expect(cannotAskWords("deleted", signedOut)).toBe("The account it moved here in was deleted, so Chord cannot find out.");
   });
 
-  it("shows the commit and the files coming", () => {
-    const coming = { head: "4c1e9a2f0011", branch: "storage-meter", files: 3 };
-    const commits = stepWords("commits", { state: "done", count: 2, remote: null }, "claude", coming);
-    expect(commits).toEqual({ text: "2 commits ready", value: "4c1e9a2", tip: "On branch storage-meter." });
-    expect(stepWords("files", { state: "started", count: null, remote: null }, "claude", coming).text).toBe(
-      "Placing 3 files",
-    );
-  });
-
-  it("names the branch the checkout is back on, or what could not be undone", () => {
-    expect(undoneWords(null, { backOn: "main", into: "checkout" })).toBe(
-      "What it did here was undone. This checkout is back on main.",
-    );
-    expect(undoneWords(null, { backOn: "main", into: "worktree" })).toContain("new worktree removed");
-    expect(undoneWords("the conversation", { backOn: "main", into: "checkout" })).toBe(
-      "Not all of it could be undone: the conversation.",
+  it("says where the work is once it arrived", () => {
+    expect(arrivedTip({ checkout: "/w/tides", worktree: true, branch: "tides", kept: null })).toBe(
+      "Its work is in a new worktree, /w/tides, on tides.",
     );
   });
 });

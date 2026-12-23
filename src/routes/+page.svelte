@@ -165,7 +165,7 @@
   import { announce, clicked, seen } from "$lib/notify.svelte";
   import { heedAsks, openAsks } from "$lib/askNotices.svelte";
   import { PANE_MOTION, reduced } from "$lib/motion";
-  import { startup } from "$lib/reopen.svelte";
+  import { startup } from "$lib/startup.svelte";
   import { hearRuns } from "$lib/runs.svelte";
   import { followReconnect, idleOn } from "$lib/reconnect.svelte";
   import { followMachines } from "$lib/machines.svelte";

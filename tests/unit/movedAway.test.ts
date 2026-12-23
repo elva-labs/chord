@@ -11,6 +11,7 @@ import {
   movedComposer,
   movedNote,
   stripTip,
+  startHereAnyway,
   stripTitle,
   takeNewerWork,
 } from "$lib/movedAway.svelte";
@@ -52,6 +53,32 @@ beforeEach(() => {
 
 afterEach(() => {
   delete (window as unknown as { __CHORD_CORE__?: unknown }).__CHORD_CORE__;
+});
+
+describe("a session whose record its machine deleted", () => {
+  it("says it is no longer in the account", () => {
+    expect(movedNote(moved({ deleted: true }))).toBe("No longer in the account");
+    expect(movedComposer(moved({ deleted: true }))).toBe("This session is no longer in the account");
+  });
+
+  it("is free here once the core let it go, and stays as it was when it did not", async () => {
+    const overview = chordAccount.overview;
+    overview.movedAway = [moved({ deleted: true })];
+    overview.moving = ["t1", "t2"];
+    const bridge = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    bridge.sessionStartHereAnyway = async () => {
+      throw new Error("The account did not answer.");
+    };
+    expect(await startHereAnyway("t1")).toBe(false);
+    expect(movedAway.failed.t1).toBe("The account did not answer.");
+    expect(heldAway("t1")).toBe(true);
+    bridge.sessionStartHereAnyway = async () => ({ state: "released" });
+    expect(await startHereAnyway("t1")).toBe(true);
+    expect(movedAway.failed.t1).toBeUndefined();
+    expect(heldAway("t1")).toBe(false);
+    expect(chordAccount.overview.moving).toEqual(["t2"]);
+    chordAccount.overview.moving = [];
+  });
 });
 
 describe("a session that went on on another machine", () => {

@@ -296,8 +296,12 @@ impl Core {
     /// Whether a message that did not go waits for the session's next run,
     /// which it does where the run and not the message was why.
     fn waits_on(&self, taken: &Taken, id: &str, message: &str, error: &str) -> bool {
-        let run_goes = !self.integrated.running(id) || error == crate::integrated::GOING_BACK;
+        // One going back to the machine it came from may stay after all.
+        let run_goes = !self.integrated.running(id)
+            || error == crate::integrated::GOING_BACK
+            || self.goes_on_here(id).is_err();
         if run_goes {
+            // The words went nowhere, so the next run is handed them.
             if let Err(error) = taken.unhand(message) {
                 eprintln!("chord: {error}");
             }

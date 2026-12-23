@@ -1,0 +1,139 @@
+<script lang="ts">
+  /**
+   * The machine a session is on, beside its name, as a button with Move
+   * here behind it. While the session moves it only names the machine.
+   */
+  import Icon from "$lib/components/conversation/Icon.svelte";
+  import { coversBrowser } from "$lib/browser.svelte";
+  import { moveHere, moving } from "$lib/continuing.svelte";
+  import { hangMenu } from "$lib/hangMenu";
+  import { focusPane } from "$lib/layout.svelte";
+  import { tick } from "svelte";
+
+  let { name, token, testid }: { name: string; token: string; testid: string } = $props();
+
+  let open = $state(false);
+  let button = $state<HTMLButtonElement | null>(null);
+  let item = $state<HTMLButtonElement | null>(null);
+
+  function shut(back: boolean) {
+    open = false;
+    if (back) button?.focus();
+  }
+
+  async function toggle() {
+    open = !open;
+    if (!open) return;
+    await tick();
+    item?.focus({ preventScroll: true });
+  }
+
+  function key(event: KeyboardEvent) {
+    if (!open || (event.key !== "Escape" && event.key !== "Tab")) return;
+    if (event.key === "Escape") event.preventDefault();
+    event.stopPropagation();
+    shut(true);
+  }
+
+  function pick() {
+    shut(false);
+    void moveHere(token);
+    focusPane("agent");
+  }
+</script>
+
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <span
+    class="anchor"
+    onkeydown={key}
+    onfocusout={(event) => {
+      if (event.relatedTarget !== null && !event.currentTarget.contains(event.relatedTarget as Node)) open = false;
+    }}
+  >
+    <button
+      class="tag"
+      class:open
+      bind:this={button}
+      disabled={moving(token)}
+      onclick={() => void toggle()}
+      aria-haspopup="menu"
+      aria-expanded={open}
+      title="This session is on {name}"
+      data-testid={testid}>{name}<span class="chev" aria-hidden="true"><Icon name="chev" size={10} /></span></button
+    >
+    {#if open}
+      <div class="menu" data-card use:hangMenu={{ gap: 4, start: true }} use:coversBrowser role="menu" data-testid="machine-menu">
+        <button role="menuitem" tabindex="-1" bind:this={item} onclick={pick} data-testid="machine-move-here">Move here</button>
+      </div>
+    {/if}
+  </span>
+
+<svelte:window
+  onpointerdown={(event) => {
+    if (open && !(button?.parentElement?.contains(event.target as Node) ?? false)) open = false;
+  }}
+/>
+
+<style>
+  .anchor {
+    flex: none;
+    display: inline-flex;
+    align-self: center;
+  }
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 6px;
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--radius-tag);
+    background: none;
+    font: 400 11px/1.5 var(--chrome);
+    white-space: nowrap;
+    color: var(--ink-2);
+    cursor: pointer;
+  }
+  .tag:hover:not(:disabled),
+  .tag.open {
+    background: var(--surface-2);
+    color: var(--ink);
+  }
+  .tag:disabled {
+    cursor: default;
+  }
+  .chev {
+    display: inline-flex;
+    transform: rotate(90deg);
+  }
+  .menu {
+    position: fixed;
+    inset: auto;
+    width: max-content;
+    height: fit-content;
+    min-width: 176px;
+    margin: 0;
+    padding: 4px 0;
+    overflow: visible;
+    background: var(--paint-surface);
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--radius);
+    box-shadow: 0 8px 24px color-mix(in srgb, black 25%, transparent);
+  }
+  .menu button {
+    display: block;
+    width: 100%;
+    padding: 5px var(--pane-pad);
+    border: 0;
+    outline: none;
+    background: none;
+    font: 400 12.5px var(--chrome);
+    text-align: left;
+    color: var(--ink-2);
+    cursor: pointer;
+  }
+  .menu button:hover,
+  .menu button:focus {
+    background: var(--surface-2);
+    color: var(--ink);
+  }
+</style>

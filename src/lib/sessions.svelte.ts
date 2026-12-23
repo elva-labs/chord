@@ -4268,6 +4268,13 @@ export function stopAndClose(key: string) {
   close(key);
 }
 
+/** Closes a row of a session on another machine, which runs on there. */
+export function closeHere(key: string) {
+  const session = byKey(key);
+  if (session) session.following = true;
+  close(key);
+}
+
 /** Closes a row. Its shells go with it, unless they are kept for the row
     that takes its place: see `handOver`. A row closed stays on the account
     as ended, since it can be resumed from Earlier; one `pruned` off the

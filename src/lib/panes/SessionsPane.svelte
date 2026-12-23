@@ -22,6 +22,7 @@
   import { stopsIn } from "$lib/tabStops";
   import { putAway } from "$lib/popover";
   import { hangBeside, hangMenu } from "$lib/hangMenu";
+  import { moveHere, moving } from "$lib/continuing.svelte";
   import { forgetSecret, heldBy, secretWaits } from "$lib/secrets.svelte";
   import { holdsWords } from "$lib/secretText";
   import { coversBrowser } from "$lib/browser.svelte";
@@ -46,6 +47,7 @@
     byActivity,
     byKey,
     close as closeSession,
+    closeHere,
     stopAndClose,
     defaultAgent,
     drafting,
@@ -182,6 +184,9 @@
     elsewhere as away,
     elsewhereFor,
     elsewhereName,
+    isHosted,
+    leaveHosted,
+    projectShowing,
     lastThere,
     opensByItself,
     rowParts,
@@ -273,7 +278,12 @@
   /** The project on screen, which everything here that follows the
       project on screen follows, so the project a started session runs in
       is not drawn as on screen while its starter's is. */
-  let screenProject = $derived(onScreen());
+  let screenProject = $derived.by(() => {
+    const path = onScreen();
+    if (path === null || !isHosted(path)) return path;
+    const token = sessions.active === null ? undefined : byKey(sessions.active)?.token;
+    return token === undefined ? path : (projectShowing(token) ?? path);
+  });
 
   /** The orchestrator folder, while it is listed: a project like the ones
       you opened, though nothing new starts in it. */
@@ -289,7 +299,9 @@
       while the session on screen hangs under its starter in another
       project, that is the starter's. */
   let split = $derived.by(() => {
-    const byPath = new Map(workspace.open.map((project) => [project.path, project]));
+    const byPath = new Map(
+      workspace.open.filter((project) => !isHosted(project.path)).map((project) => [project.path, project]),
+    );
     if (folder !== null && !byPath.has(folder.path)) byPath.set(folder.path, folder);
     const { active, inactive } = splitProjects([...byPath.keys()], screenProject, layout.projectSort, now);
     const resorted = shownSort !== layout.projectSort;
@@ -716,23 +728,30 @@
       the menu opens. */
   let sessionMenuNotes = $state<string | null>(null);
 
+  /** The session of this window a row's menu is about: the row's own, or
+      the one another machine's row stands for while it is open live. */
+  const menuSession = (id: string): Session | null =>
+    id.startsWith("away:") ? liveOf(id.slice("away:".length)) : byKey(id.slice("session:".length));
+
   let sessionItems = $derived.by((): MenuItem[] => {
     if (sessionMenu === null) return [];
     const { id } = sessionMenu;
-    if (id.startsWith("away:")) {
-      const run = rows.find((row) => row.id === id)?.moveHere;
-      return run ? [{ id: "session-menu-move-here", label: "Take over here…", disabled: false, run }] : [];
-    }
-    const session = byKey(id.slice("session:".length));
-    if (session === null) return [];
+    const run = rows.find((row) => row.id === id)?.moveHere;
+    const move: MenuItem[] = run ? [{ id: "session-menu-move-here", label: "Move here", disabled: false, run }] : [];
+    const session = menuSession(id);
+    if (session === null) return move;
     const other = otherWayFor(session);
     const live = isLive(session);
-    const following = live && session.following;
     const host = hostOf(session.project);
+    // One open live from its machine's row runs there whoever started it.
+    const following = live && (session.following || (id.startsWith("away:") && host !== null));
+    // Its move ends the run here or there itself.
+    const onMove = moving(session.token);
     const wentOnNow = wholeOf(session);
     const byChat = chatOf(session);
     const held = heldBy(session.token);
     return [
+      ...move,
       session.unread
         ? {
             id: "session-menu-read",
@@ -748,7 +767,7 @@
             disabled: false,
             run: () => markUnread(session.key),
           },
-      ...(other === null
+      ...(other === null || onMove
         ? []
         : [
             {
@@ -836,19 +855,19 @@
               run: () => {},
             },
           ]),
-      {
+      ...(onMove && live && !following ? [] : [{
         id: following ? "session-menu-close-here" : "session-menu-stop",
         label: following ? "Close here" : live ? "Stop" : "Close",
         destructive: !following,
         disabled: false,
-        run: () => void closeSessionAsking(session),
-      },
-      ...(following ? [{
+        run: () => void closeSessionAsking(session, following ? "here" : "row"),
+      }]),
+      ...(following && !onMove ? [{
         id: "session-menu-stop",
         label: host ? `Stop on ${machineName(host)}` : "Stop for everyone",
         destructive: true,
         disabled: false,
-        run: () => void closeSessionAsking(session, true),
+        run: () => void closeSessionAsking(session, "stop"),
       }] : []),
     ];
   });
@@ -871,7 +890,7 @@
     sessionSubOpen = false;
     sessionSubAt = -1;
     sessionMenuNotes = null;
-    const session = id.startsWith("session:") ? byKey(id.slice("session:".length)) : null;
+    const session = menuSession(id);
     if (session !== null)
       void hasNotes(session).then((kept) => {
         if (kept && sessionMenu?.id === id) sessionMenuNotes = session.key;
@@ -1518,7 +1537,7 @@
         for (const one of there) out.push({
           id: `away:${one.token}`,
           run: () => pickAway(path, one),
-          moveHere: () => pickAway(path, one, "card"),
+          moveHere: moving(one.token) ? undefined : () => moveAway(path, one),
         });
     }
     return out;
@@ -1535,8 +1554,26 @@
     setElsewhereFold(path, !elsewhereOpen(path, there));
   }
 
-  /** A pick opens the session on its machine. Moving it here opens its card. */
-  function pickAway(path: string | null, one: ElsewhereSession, mode: "pick" | "card" = "pick") {
+  /** The session of another machine open live in this window, which has no
+      row of its own. */
+  const liveOf = (token: string) =>
+    sessions.all.find((session) => session.token === token && hostOf(session.project) !== null && isLive(session)) ?? null;
+
+  /** Moves the session here, with its line on screen to say how it goes. */
+  function moveAway(path: string, one: ElsewhereSession) {
+    pickAway(path, one, "still");
+    void moveHere(one.token);
+  }
+
+  /** A pick opens the session on its machine, or shows it where it is
+      open already. */
+  function pickAway(path: string | null, one: ElsewhereSession, mode: "pick" | "still" = "pick") {
+    const live = liveOf(one.token);
+    if (live !== null) {
+      goTo(live.key);
+      focusPane("agent");
+      return;
+    }
     if (path !== null && workspace.active !== path) bringForward(path);
     showElsewhere(one.token, mode);
     focusPane("agent");
@@ -1633,7 +1670,7 @@
   /** Closes a session, asking first when tabs beside it hold the only
       copy of unsaved edits or one of its shells is busy. Once the user has
       said to, its shells close with it, whatever runs in them. */
-  async function closeSessionAsking(session: Session, stop = false) {
+  async function closeSessionAsking(session: Session, how: "row" | "here" | "stop" = "row") {
     const { key, project } = session;
     const read = readBusy(`session:${key}`, { session: key });
     if (read === null) return;
@@ -1643,8 +1680,10 @@
       [key],
       () => {
         closeShells({ project, session: key });
-        if (stop) stopAndClose(key);
+        if (how === "stop") stopAndClose(key);
+        else if (how === "here") closeHere(key);
         else closeSession(key);
+        leaveHosted(project);
       },
       "session",
       busy,
@@ -1801,7 +1840,7 @@
     // The menu key, or Shift+F10 where there is none, opens the menu of
     // the session or project under the cursor, as a right click on it does.
     if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
-      if (current && (current.startsWith("session:") || rows[at]?.moveHere)) openSessionMenu(current, null);
+      if (current && (current.startsWith("session:") || rows[at]?.moveHere || menuSession(current) !== null)) openSessionMenu(current, null);
       else if (current?.startsWith("project:")) openProjectMenu(current.slice("project:".length), null);
       e.preventDefault();
       return;
@@ -3229,13 +3268,15 @@
 
 <!-- A session of another machine: an open circle for its dot, green while
      a turn runs there and warm when one was cut off, its machine as a tag
-     on the second line, and how its work stands there, warm for what has
-     not reached a remote. -->
+     on the second line, and how it stands there, or the last thing it said
+     while it is open live. -->
 {#snippet awayRow(path: string | null, one: ElsewhereSession)}
   {@const last = lastThere(one)}
+  {@const liveOne = liveOf(one.token)}
+  {@const liveShown = sessions.active}
   <div
     class="session away-row"
-    class:on={away.open === one.token}
+    class:on={away.open === one.token || (away.open === null && liveShown !== null && byKey(liveShown)?.token === one.token)}
     class:cursor={current === `away:${one.token}`}
     data-row="away:{one.token}"
   >
@@ -3254,13 +3295,13 @@
         data-turn={one.turn}
       ></span>
       <span class="first">
-        <span class="label strong">{elsewhereName(one)}</span>
+        <span class="label strong" class:unread={liveOne !== null && (liveOne.unread || isAsking(liveOne))}>{elsewhereName(one)}</span>
         {#if last !== null}<span class="when">{one.turn === "running" ? "now" : since(last, now)}</span>{/if}
       </span>
       <span class="second">
         {#if one.machine !== null}<MachineTag name={apart(one.machine)} testid="elsewhere-row-machine" />{/if}
         <span class="note" data-testid="elsewhere-row-state"
-          >{#each rowParts(one) as part, at (part.text)}{#if at > 0}{" · "}{/if}<span
+          >{#each rowParts(one, liveOne?.note ?? null) as part, at (part.text)}{#if at > 0}{" · "}{/if}<span
               class:warm={part.tone === "warm"}
               class:live={part.tone === "live"}>{part.text}</span
             >{/each}</span
@@ -4429,7 +4470,7 @@
     opacity: 1;
   }
 
-  .session:hover > .row .when,
+  .session:not(.away-row):hover > .row .when,
   .idle:hover > .row .when {
     visibility: hidden;
   }
@@ -5060,6 +5101,7 @@
   }
 
   .tag.moved {
+    margin-right: 6px;
     align-self: center;
     border-style: dashed;
     border-color: var(--rule-strong);

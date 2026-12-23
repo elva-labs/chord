@@ -1080,5 +1080,68 @@ fn a_written_time_ahead_of_this_machine_s_clock_is_now() {
     stop(&core, &id);
 }
 
+/// Keeps `t-1` as a session that moved here from Juniper.
+#[cfg(not(target_env = "musl"))]
+fn moved_here(place: &Place, going_back: bool) -> PathBuf {
+    let file = crate::home::dir(&place.home).join(crate::held_moves::MOVED_HERE);
+    let entry = serde_json::json!({
+        "movedAt": 1, "goingBack": going_back,
+        "continued": {"machine": "Juniper", "placed": {"session": "c-1"}},
+    });
+    std::fs::write(&file, serde_json::json!({ "t-1": entry }).to_string()).unwrap();
+    file
+}
+
+#[cfg(not(target_env = "musl"))]
+#[test]
+fn a_message_taken_in_ends_the_way_back_of_a_session_that_moved_here() {
+    let place = Place::new("taken-goes-on-here");
+    let core = place.core();
+    let id = start(&core);
+    let file = moved_here(&place, false);
+    sends(&core, &id, M1, Some(now())).unwrap();
+    assert!(!file.exists());
+    assert_eq!(place.given(1).len(), 1);
+    stop(&core, &id);
+}
+
+#[cfg(not(target_env = "musl"))]
+#[test]
+fn a_message_left_by_an_earlier_run_ends_the_way_back_as_it_is_handed_over() {
+    let place = Place::new("left-goes-on-here");
+    place.history(&[]);
+    ended_at(&place, Point::AfterHeld, Some(now()));
+    let file = moved_here(&place, false);
+    let core = place.core();
+    let id = start(&core);
+    assert_eq!(place.given(1).len(), 1);
+    assert!(!file.exists());
+    stop(&core, &id);
+}
+
+#[cfg(not(target_env = "musl"))]
+#[test]
+fn a_session_going_back_takes_no_message_in_and_loses_none() {
+    let place = Place::new("taken-going-back");
+    place.history(&[]);
+    let core = place.core();
+    let id = start(&core);
+    ended_at(&place, Point::AfterHeld, Some(now()));
+    let file = moved_here(&place, true);
+    core.hand_over_left(&id);
+    let why = sends(&core, &id, M2, Some(now())).unwrap_err();
+    assert!(why.contains("going back to Juniper"), "{why}");
+    assert_eq!(place.given(0), Vec::<String>::new());
+    assert_eq!(state(&core, M1), Some(State::Held));
+    assert!(file.exists());
+
+    // It stays here after all.
+    moved_here(&place, false);
+    sends(&core, &id, M2, Some(now())).unwrap();
+    core.hand_over_left(&id);
+    assert_eq!(place.given(2).len(), 2);
+    stop(&core, &id);
+}
+
 #[path = "mailbox_tests.rs"]
 mod mailbox;

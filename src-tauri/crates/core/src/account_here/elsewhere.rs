@@ -192,6 +192,9 @@ pub(super) struct Held {
     /// The sessions archived or pruned off the list since the last pass,
     /// whose records go.
     pub forget: Vec<String>,
+    /// Those of them the window has said since, or as they were archived,
+    /// that it holds no more. Holding one again brings it back.
+    pub left: Vec<String>,
     /// Recent explicit removals for devices reconnecting to this host.
     pub removed: Vec<String>,
     /// When the last pass ended.
@@ -226,6 +229,15 @@ impl Held {
     pub fn report(&mut self, rows: Vec<SessionRow>, now: u64) -> bool {
         self.removed
             .retain(|token| !rows.iter().any(|row| row.token == *token));
+        // The window can still hold one for a moment as it is archived.
+        for token in &self.forget {
+            if !rows.iter().any(|row| row.token == *token) && !self.left.contains(token) {
+                self.left.push(token.clone());
+            }
+        }
+        let left = &self.left;
+        self.forget
+            .retain(|token| !left.contains(token) || !rows.iter().any(|row| row.token == *token));
         if self.rows == rows {
             return false;
         }
@@ -263,6 +275,13 @@ impl Held {
     pub fn forget(&mut self, tokens: Vec<String>, now: u64) {
         if tokens.is_empty() {
             return;
+        }
+        for token in &tokens {
+            let held = self.rows.iter().any(|row| row.token == *token);
+            self.left.retain(|left| left != token);
+            if !held {
+                self.left.push(token.clone());
+            }
         }
         self.rows.retain(|row| !tokens.contains(&row.token));
         self.ended.retain(|token| !tokens.contains(token));
@@ -317,10 +336,22 @@ impl Held {
         })
     }
 
+    /// Takes back the sessions `tokens` a pass could not forget yet, but
+    /// for those the window holds again.
+    pub fn forget_later(&mut self, tokens: Vec<String>) {
+        for token in tokens {
+            let back = self.left.contains(&token) && self.rows.iter().any(|r| r.token == token);
+            if !back && !self.forget.contains(&token) {
+                self.forget.push(token);
+            }
+        }
+    }
+
     /// Ends a pass at `now`, keeping what it read.
     pub fn finish(&mut self, now: u64, read: BTreeMap<PathBuf, Read>) {
         self.writing = false;
         self.written_at = Some(now);
+        self.left.retain(|token| self.forget.contains(token));
         if !read.is_empty() {
             self.read = read;
         }
@@ -381,6 +412,7 @@ impl super::AccountHere {
                 .retain(|row| !tokens.contains(&row.token));
             slot.held.forget(tokens.clone(), now);
         }
+        self.inner.not_moved_back(&tokens);
         self.inner.sink.emit(
             crate::sessions_held::SESSIONS_HELD,
             serde_json::json!({"rows":[],"gone":[],"removed":tokens}),
@@ -524,15 +556,18 @@ impl Inner {
                         .forget_sessions_here(&pass.forget, now)
                         .unwrap_or(false);
                     // A session held for a move is forgotten once its move
-                    // is taken back. One that went elsewhere has no record
-                    // of this machine's to forget.
+                    // is taken back, and one whose claim here waits once
+                    // that is answered. One that went elsewhere has no
+                    // record of this machine's to forget.
                     let held = pass.forget.iter().filter(|token| {
-                        match crate::held_moves::read(&inner.home, token) {
-                            Ok(mark) => mark.is_some_and(|mark| mark.left.is_none()),
-                            Err(_) => true,
-                        }
+                        crate::held_moves::claim_waits(&inner.home, token)
+                            || match crate::held_moves::read(&inner.home, token) {
+                                Ok(mark) => mark.is_some_and(|mark| mark.left.is_none()),
+                                Err(_) => true,
+                            }
                     });
-                    inner.slot().held.forget.extend(held.cloned());
+                    let held = held.cloned().collect();
+                    inner.slot().held.forget_later(held);
                 }
                 inner.note_sessions_for_snapshots(&engine, &pass.rows, now);
                 drop(writing);

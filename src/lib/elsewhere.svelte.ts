@@ -6,8 +6,8 @@
  * draws the other machines' under each project in a fold of their own
  * below Earlier, and opens a picked session on its machine when possible.
  *
- * Its card offers to continue here or start a fresh session of the
- * same harness in this project, briefed with its notes.
+ * One whose agent cannot bring its conversation along can start a fresh
+ * session of the same harness in this project, briefed with its notes.
  */
 import { goOnFromElsewhere } from "$lib/goingOn.svelte";
 import { apart } from "$lib/relay.svelte";
@@ -29,10 +29,12 @@ import {
   type SessionSyncRow,
   type WorkState,
 } from "$lib/core";
-import { continuing, runGone } from "$lib/continuing.svelte";
+import { continuing, type Move } from "$lib/continuing.svelte";
 import { installed } from "$lib/harness.svelte";
 import { GOING_ON_WAIT } from "$lib/instructions";
+import { openOnOf } from "$lib/openable";
 import { hostOf } from "$lib/remotePath";
+import { sources } from "$lib/sourceHold.svelte";
 import { outsideFolder } from "$lib/senders.svelte";
 import {
   create,
@@ -45,15 +47,71 @@ import {
   starterTokenOf,
   type Session,
 } from "$lib/sessions.svelte";
-import { workspace } from "$lib/workspace.svelte";
+import { close as closeProject, workspace } from "$lib/workspace.svelte";
 
-/** How often the card's times are said again, in milliseconds. */
+/** How often the times are said again, in milliseconds. */
 export const TICK_MS = 30_000;
 
 /** The most commits not pushed the core counts; more read as this many. */
 export const UNPUSHED_MOST = 999;
 
-type Mode = "pick" | "opening" | "card";
+/** A pick waits to know whether its machine can be opened, is opening
+    there, or stays here with its line, as it cannot be opened now. */
+type Mode = "pick" | "opening" | "still";
+
+const HOSTED_KEY = "chord.openedForSession";
+
+function readHosted(): string[] {
+  try {
+    const kept: unknown = JSON.parse(localStorage.getItem(HOSTED_KEY) ?? "[]");
+    return Array.isArray(kept) ? kept.filter((path) => typeof path === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function setHosted(paths: string[]) {
+  elsewhere.hosted = paths;
+  try {
+    localStorage.setItem(HOSTED_KEY, JSON.stringify(paths));
+  } catch {
+    // Non-fatal: the project is listed again after a restart.
+  }
+}
+
+/** The project at `path` was opened for a session of its machine alone. */
+export function host(path: string) {
+  if (!elsewhere.hosted.includes(path)) setHosted([...elsewhere.hosted, path]);
+}
+
+/** The project at `path` is one of the user's own to see, or was closed. */
+export function unhost(path: string) {
+  if (elsewhere.hosted.includes(path)) setHosted(elsewhere.hosted.filter((one) => one !== path));
+}
+
+/** Closes the project at `path` where it was opened for a session of
+    another machine alone and holds none any more. */
+export function leaveHosted(path: string | null) {
+  if (path === null || !elsewhere.hosted.includes(path)) return;
+  if (sessions.all.some((one) => one.project === path)) return;
+  unhost(path);
+  closeProject(path);
+}
+
+/** Whether the project at `path` was opened for a session alone, and each
+    of its sessions has its row under a project of this machine. */
+export function isHosted(path: string): boolean {
+  if (!elsewhere.hosted.includes(path)) return false;
+  const rows = sessions.all.filter((session) => session.project === path);
+  return rows.every((row) => projectShowing(row.token) !== null);
+}
+
+/** The open project another machine's session `token` has its row under. */
+export function projectShowing(token: string): string | null {
+  return (
+    workspace.open.find((project) => elsewhereFor(project.path).some((one) => one.token === token))?.path ?? null
+  );
+}
 
 export const elsewhere = $state({
   /** The token of the other machine's session on screen, if any. */
@@ -65,9 +123,10 @@ export const elsewhere = $state({
   going: null as string | null,
   /** Why going on from its notes failed, by token. */
   failed: {} as Record<string, string>,
-  /** The token whose card asks whether to start here while it still
-      runs there. */
-  asking: null as string | null,
+  /** The projects of other machines opened for a session of theirs alone,
+      by path. The sessions pane does not list them: the session keeps its
+      row under this machine's project. */
+  hosted: readHosted(),
   /** The time now, said again every [`TICK_MS`]. */
   now: Date.now(),
   /** The open projects the sessions pane draws in use, with their
@@ -92,9 +151,10 @@ export function showsElsewhere(path: string): boolean {
 /** The other machines' sessions of the project at `path`, newest first,
     but for those this window holds; then each run of continuing one here
     that waits on the user and the account does not list, whatever the
-    account says of it now or with no account at all, so its card stays
+    account says of it now or with no account at all, so it stays
     within reach. */
 export function elsewhereFor(path: string): ElsewhereSession[] {
+  if (elsewhere.hosted.includes(path)) return [];
   const identity = projectOf(path)?.identity;
   const overview = chordAccount.overview;
   const record = overview.projects.find((project) => sameProjectIdentity(project.identity, identity));
@@ -102,9 +162,11 @@ export function elsewhereFor(path: string): ElsewhereSession[] {
   // overview may list it a while longer. A row of a project on another
   // machine holds that machine's session, which stays listed under other
   // projects until it is live in this window; under its own project its
-  // row stands for it.
+  // row stands for it. A project opened for the session alone has no rows
+  // of its own in the pane, so the session stays listed.
   const here = new Set(
     sessions.all
+      .filter((session) => !elsewhere.hosted.includes(session.project))
       .filter((session) => session.project === path || hostOf(session.project) === null || isLive(session))
       .map((session) => session.token),
   );
@@ -113,7 +175,7 @@ export function elsewhereFor(path: string): ElsewhereSession[] {
       ? []
       : (overview.elsewhere ?? []).filter((one) => one.project === record.id && !here.has(one.token));
   const waiting = continuing.waiting
-    .filter((run) => !runGone(run.token) && waitsUnder(run) === path && !listed.some((one) => one.token === run.token))
+    .filter((run) => waitsUnder(run) === path && !listed.some((one) => one.token === run.token))
     .map((run) => waitingRow(run, record?.id ?? ""));
   return [...listed, ...waiting];
 }
@@ -134,7 +196,7 @@ function waitsUnder(run: ContinueWaitingRun): string | null {
 }
 
 /** A run of continuing that waits on the user with no project in use to
-    be shown under, as a row, with the project its card continues in: its
+    be shown under, as a row, with the project it moves into: its
     own, or none when its record names none. */
 export interface WaitingAlone {
   session: ElsewhereSession;
@@ -148,7 +210,7 @@ export interface WaitingAlone {
 export function waitingAlone(): WaitingAlone[] {
   const shown = new Set(workspace.open.flatMap((project) => elsewhereFor(project.path).map((one) => one.token)));
   return continuing.waiting
-    .filter((run) => !runGone(run.token) && waitsUnder(run) === null && !shown.has(run.token))
+    .filter((run) => waitsUnder(run) === null && !shown.has(run.token))
     .map((run) => ({ session: waitingRow(run, ""), project: run.project ?? "" }));
 }
 
@@ -201,10 +263,6 @@ export function openElsewhere(): { session: ElsewhereSession; project: string } 
   }
   const alone = waitingAlone().find((one) => one.session.token === token);
   if (alone !== undefined) return alone;
-  // A run that ended and is no longer listed has no row, but its card
-  // stays to say how it ended until it is left.
-  const ended = continuing.waiting.find((run) => run.token === token && runGone(token));
-  if (ended !== undefined) return { session: waitingRow(ended, ""), project: waitsUnder(ended) ?? ended.project ?? "" };
   const row = sessions.all.find((session) => session.token === token);
   const there = (chordAccount.overview.elsewhere ?? []).find((one) => one.token === token);
   if (row !== undefined && there !== undefined && showsElsewhere(row.project))
@@ -213,20 +271,18 @@ export function openElsewhere(): { session: ElsewhereSession; project: string } 
 }
 
 export function showElsewhere(token: string, mode: Mode = "pick") {
-  if (elsewhere.open === token && elsewhere.at && elsewhere.at.mode !== "card" && mode !== "card") {
+  if (elsewhere.open === token && elsewhere.at && elsewhere.at.mode !== "still" && mode !== "still") {
     // Discovery and connecting share one pick, including its deadline.
     if (mode === "opening") elsewhere.at.mode = mode;
     return;
   }
   elsewhere.open = token;
   elsewhere.at = { session: sessions.active, project: workspace.active, mode };
-  elsewhere.asking = null;
 }
 
 export function closeElsewhere() {
   elsewhere.open = null;
   elsewhere.at = null;
-  elsewhere.asking = null;
 }
 
 /** Closes the selection once the session or project in front is no longer the
@@ -257,14 +313,14 @@ function commitsWord(count: number): string {
 
 /** Whether the fold of a project's other machines' sessions stands open
     before the user opens or closes it: while one of them runs there or
-    has work not pushed, or its card shows a run of continuing it here. */
+    has work not pushed, or it is on its way here. */
 export function opensByItself(list: ElsewhereSession[]): boolean {
   return list.some(
     (one) =>
       one.turn === "running" ||
       unpushedThere(one) ||
       (one.workSince ?? null) !== null ||
-      continuing.runs[one.token] !== undefined,
+      continuing.moves[one.token] !== undefined,
   );
 }
 
@@ -288,7 +344,7 @@ export function lastThere(one: ElsewhereSession): number | null {
 }
 
 /** One part of a row's second line: its words and whether it is warm,
-    for what has not reached a remote, or live, for a turn running. */
+    for what cannot come along, or live, for a turn running. */
 export interface RowPart {
   text: string;
   tone: "warm" | "live" | null;
@@ -296,114 +352,53 @@ export interface RowPart {
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
-/** The row's second line after the machine: at most two of how its turn
-    and work stand there. */
-export function rowParts(one: ElsewhereSession): RowPart[] {
-  if (continuing.runs[one.token]?.phase === "unsure") return [{ text: "Continuing waits on you", tone: "warm" }];
+/** The row's second line while the session moves here. */
+function movePart(token: string, move: Move): RowPart {
+  switch (move.phase) {
+    case "moving":
+      return sources[token]?.waiting ? { text: "Moves here when it is done", tone: null } : { text: "Moving here", tone: "live" };
+    case "asking":
+      return { text: "Its move needs an answer", tone: "warm" };
+    case "failed":
+      return { text: "Could not move here", tone: "warm" };
+    case "returning":
+      return { text: "Moving back", tone: "live" };
+    case "unsure":
+      return move.waiting.onlyForget ? { text: "Its move needs a look", tone: "warm" } : { text: "Moving here", tone: "live" };
+  }
+}
+
+/** The row's second line after the machine: how its move here stands, or
+    at most two of how the session stands there. `note` is the last thing
+    it said, known while it is open live. Work not pushed is said quietly,
+    since it comes along; what cannot come along is warm. */
+export function rowParts(one: ElsewhereSession, note: string | null = null): RowPart[] {
+  const move = continuing.moves[one.token];
+  if (move !== undefined && !(move.phase === "failed" && !move.again)) return [movePart(one.token, move)];
+  if (note !== null) return [{ text: note, tone: null }];
   const parts: RowPart[] = [];
   if (one.turn === "running") parts.push({ text: "Running there", tone: "live" });
   if (one.turn === "cutOff") parts.push({ text: "Cut off mid-turn", tone: "warm" });
-  const work = one.work;
-  if (work !== null && work.unavailable) return [...parts, { text: "Work state unavailable", tone: null }].slice(0, 2);
+  const there = openOnOf(one);
+  const away = there?.kind === "off" ? (there.word ?? null) : null;
+  if (away !== null) parts.push({ text: away, tone: null });
   if (one.snapshot?.tooLarge === true) parts.push({ text: "Too large to carry", tone: "warm" });
-  if (
-    one.snapshot?.leftOut?.some(
-      (f) => f.reason === "inCommit" || f.reason === "scanLimit",
-    )
-  )
+  if (one.snapshot?.leftOut?.some((f) => f.reason === "inCommit" || f.reason === "scanLimit"))
     parts.push({ text: "Nothing in account", tone: "warm" });
-  if (work !== null && work.changed.count > 0) parts.push({ text: `${work.changed.count} not committed`, tone: "warm" });
-  if (work !== null && work.unpushed > 0)
-    parts.push({ text: `${commitsWord(work.unpushed)} not pushed`, tone: "warm" });
   if ((one.workSince ?? null) !== null) parts.push({ text: "Newer work there", tone: "warm" });
+  if (away !== null) return parts.slice(0, 2);
+  const work = one.work;
+  if (work !== null && work.unavailable) parts.push({ text: "Work state unavailable", tone: null });
+  else if (work !== null) {
+    if (work.changed.count > 0) parts.push({ text: `${work.changed.count} not committed`, tone: null });
+    if (work.unpushed > 0) parts.push({ text: `${commitsWord(work.unpushed)} not pushed`, tone: null });
+  }
   if (parts.length === 0)
     parts.push({
       text: work === null ? "No work state yet" : !work.remote ? "No remote" : !work.fetched ? "Not fetched" : "All pushed",
       tone: null,
     });
   return parts.slice(0, 2);
-}
-
-/** A line of the card's work: its words, optional monospace path, trailing
-    quiet hint, tooltip text, and mark. */
-export interface WorkLine {
-  icon: "branch" | "files" | "ok" | "warn" | "info";
-  text: string;
-  /** Optional text before `code` (e.g. `"Left out: "`). */
-  prefix?: string;
-  /** Optional monospace path rendered in `<code>`. */
-  code?: string;
-  /** Optional text after `code` (e.g. `", 48 MB"`). */
-  suffix?: string;
-  /** Optional trailing quiet label at the line's end. */
-  action?: string;
-  tip: string;
-  testid?: string;
-}
-
-/** Names the first changed files by their paths and counts the rest, as
-    a sentence. */
-function fileNames(work: WorkState): string {
-  const names = work.changed.files.map((file) => file.path);
-  const shown = names.slice(0, 3);
-  const rest = work.changed.count - shown.length;
-  if (rest > 0) return `${shown.join(", ")} and ${rest} more.`;
-  if (shown.length <= 1) return `${shown.join("")}.`;
-  return `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}.`;
-}
-
-/** The card's lines for how the work stands there. */
-export function workLines(work: WorkState): WorkLine[] {
-  const branch = work.branch === null ? "A detached commit" : `Branch ${work.branch}`;
-  const at = work.head === null ? "It has no commit yet." : `At ${work.head.slice(0, 7)}.`;
-  const files = plural(work.changed.count, "file", "files");
-  const changedLine = (): WorkLine => ({ icon: "files", text: `${files} not committed`, tip: fileNames(work) });
-  if (work.unavailable)
-    return [{ icon: "files", text: "Work state unavailable", tip: "Git could not say how the files or the commits stand there." }];
-  if (work.head === null) {
-    const lines: WorkLine[] = [{ icon: "branch", text: `${branch}, no commits yet`, tip: "Nothing was committed there." }];
-    if (work.changed.count > 0) lines.push(changedLine());
-    return lines;
-  }
-  if (!work.remote) {
-    const lines: WorkLine[] = [
-      { icon: "branch", text: `${branch}, no remote`, tip: `${at} The repository there has no remote to push to.` },
-    ];
-    if (work.changed.count > 0) lines.push(changedLine());
-    return lines;
-  }
-  if (!work.fetched) {
-    const lines: WorkLine[] = [
-      {
-        icon: "branch",
-        text: `${branch}, not fetched`,
-        tip: `${at} Nothing was fetched from its remote there, so what is pushed is not known.`,
-      },
-    ];
-    if (work.changed.count > 0) lines.push(changedLine());
-    return lines;
-  }
-  if (work.unpushed > 0) {
-    const commits = work.unpushed >= UNPUSHED_MOST ? `${UNPUSHED_MOST}+ commits` : plural(work.unpushed, "commit", "commits");
-    const lines: WorkLine[] = [
-      {
-        icon: "branch",
-        text: `${branch}, ${commits} not pushed`,
-        tip: work.upstream === null ? `${at} It has no upstream.` : at,
-      },
-    ];
-    if (work.changed.count > 0) lines.push(changedLine());
-    return lines;
-  }
-  if (work.changed.count > 0)
-    return [{ icon: "files", text: `${branch}, ${files} not committed`, tip: `Everything is pushed but these: ${fileNames(work)}` }];
-  return [{ icon: "ok", text: `${branch}, all pushed`, tip: `${at} Nothing is left to commit.` }];
-}
-
-/** When the work shown on the card was captured: the snapshot's time when
-    a copy is in the account, otherwise when git status was last read. */
-export function workAsOf(one: ElsewhereSession): number | null {
-  return carriedAt(one) ?? one.workAt;
 }
 
 /** When the work snapshot the account holds for `one` was taken, when it
@@ -413,20 +408,8 @@ export function carriedAt(one: ElsewhereSession): number | null {
   return snap !== null && !snap.tooLarge && snap.stream != null && one.snapshotRemoved !== true ? snap.at : null;
 }
 
-/** Tooltip for the "Newer work is still on <machine>" warning strip. */
-export function newerWorkTip(one: ElsewhereSession): string {
-  const since = one.workSince;
-  const copyAt = workAsOf(one);
-  const lead = one.turn === "cutOff" ? "It slept or quit during a turn. " : "";
-  const changes =
-    since !== null && since !== undefined
-      ? `Changes from ${clock(since)} have not reached the account.`
-      : "Newer changes have not reached the account.";
-  const copy = copyAt !== null ? ` This copy is from ${clock(copyAt)}.` : "";
-  return `${lead}${changes}${copy}`;
-}
-
-function leftOutTip(file: LeftOutFile, machine: string): string {
+/** Why a file stayed on its machine. */
+export function leftOutTip(file: LeftOutFile, machine: string): string {
   switch (file.reason) {
     case "tooLarge":
       return `Larger than the 10 MB a file can be. It stays on ${machine}.`;
@@ -453,157 +436,12 @@ function leftOutTip(file: LeftOutFile, machine: string): string {
   }
 }
 
-function inCommitLine(file: LeftOutFile, machine: string): WorkLine {
-  return {
-    icon: "warn",
-    text: `Nothing from this checkout is in the account: ${file.path} is in its unpushed commits.`,
-    prefix: "Nothing from this checkout is in the account: ",
-    code: file.path,
-    suffix: " is in its unpushed commits.",
-    tip: leftOutTip(file, machine),
-    testid: "elsewhere-snapshot-line",
-  };
-}
-
-function leftOutLine(file: LeftOutFile, machine: string): WorkLine {
-  const suffix = file.size !== null && file.size !== undefined ? `, ${formatBytes(file.size)}` : "";
-  return {
-    icon: "warn",
-    text: `Left out: ${file.path}${suffix}`,
-    prefix: "Left out: ",
-    code: file.path,
-    suffix,
-    tip: leftOutTip(file, machine),
-    testid: "elsewhere-left-out-line",
-  };
-}
-
-/** The card's lines describing what work snapshot is in the account and
-    which files were held back from it. */
-export function snapshotLines(one: ElsewhereSession): WorkLine[] {
-  const machine = machineName(one);
-  const snap = one.snapshot ?? null;
-  if (snap !== null && snap.tooLarge) {
-    return [
-      {
-        icon: "warn",
-        text: `Too large to carry · ${formatBytes(snap.size)}`,
-        action: "Push the commits",
-        tip: `Commits not pushed and changed tracked files are over the 64 MB snapshot limit. Push the commits from ${machine} so the rest fits (this hint is read-only here).`,
-        testid: "elsewhere-snapshot-line",
-      },
-    ];
-  }
-  if (snap !== null) {
-    const scanLimit = (snap.leftOut ?? []).find((file) => file.reason === "scanLimit");
-    if (scanLimit !== undefined && snap.stream == null) {
-      const noRemote = scanLimit.pattern === "noRemote" || one.work?.remote === false;
-      const tipFile = noRemote ? { ...scanLimit, pattern: "noRemote" } : scanLimit;
-      return [
-        {
-          icon: "warn",
-          text: noRemote
-            ? "No remote to compare with, so its commits can't be checked."
-            : "Too many commits not pushed to check. Push them.",
-          tip: leftOutTip(tipFile, machine),
-          testid: "elsewhere-snapshot-line",
-        },
-      ];
-    }
-    const inCommit = (snap.leftOut ?? []).filter((file) => file.reason === "inCommit");
-    if (inCommit.length > 0 && snap.stream == null) {
-      const more = snap.leftOutMore ?? 0;
-      const lines: WorkLine[] = [];
-      if (inCommit.length <= 3 && more === 0) {
-        for (const file of inCommit) lines.push(inCommitLine(file, machine));
-      } else {
-        for (const file of inCommit.slice(0, 2)) lines.push(inCommitLine(file, machine));
-        const rest = inCommit.slice(2);
-        const restCount = rest.length + more;
-        const sample = rest
-          .slice(0, 4)
-          .map((file) => file.path)
-          .join(", ");
-        lines.push({
-          icon: "warn",
-          text: `Nothing from this checkout is in the account: ${plural(restCount, "more file", "more files")} matched in its unpushed commits.`,
-          tip:
-            sample !== ""
-              ? `Also matched in unpushed commits on ${machine}: ${sample}. Chord checks file names against the never-carry list and project patterns, not file contents.`
-              : `Additional files matched in unpushed commits on ${machine}. Chord checks file names, not file contents.`,
-          testid: "elsewhere-left-out-line",
-        });
-      }
-      return lines;
-    }
-  }
-  if (snap !== null && one.snapshotRemoved === true) {
-    return [
-      {
-        icon: "warn",
-        text: "Its work is no longer in the account",
-        tip: `The copy from ${clock(snap.at)} was removed to make room in storage. What is pushed to the remote stays there.`,
-        testid: "elsewhere-snapshot-line",
-      },
-    ];
-  }
-  if (snap !== null) {
-    const lines: WorkLine[] = [
-      {
-        icon: "ok",
-        text: `In your account · ${formatBytes(snap.size)}`,
-        tip: `Encrypted copy from ${clock(snap.at)} holding unpushed commits, staged files and the working tree. Filtered by file name against the never-carry list and git ignores; file contents are not scanned.`,
-        testid: "elsewhere-snapshot-line",
-      },
-    ];
-    const items = snap.leftOut ?? [];
-    const more = snap.leftOutMore ?? 0;
-    if (items.length <= 3 && more === 0) {
-      for (const file of items) lines.push(leftOutLine(file, machine));
-    } else if (items.length > 0 || more > 0) {
-      for (const file of items.slice(0, 2)) lines.push(leftOutLine(file, machine));
-      const rest = items.slice(2);
-      const restCount = rest.length + more;
-      const sample = rest
-        .slice(0, 4)
-        .map((file) => file.path)
-        .join(", ");
-      const moreWords =
-        rest.length > 4 || more > 0
-          ? `${sample}${sample ? " and more" : ""}`
-          : sample;
-      lines.push({
-        icon: "warn",
-        text: `Left out: ${plural(restCount, "more file", "more files")}`,
-        tip:
-          moreWords !== ""
-            ? `Also stayed on ${machine}: ${moreWords}.`
-            : `Additional files stayed on ${machine}.`,
-        testid: "elsewhere-left-out-line",
-      });
-    }
-    return lines;
-  }
-  const work = one.work;
-  if (work !== null && !work.unavailable && (work.unpushed > 0 || work.changed.count > 0)) {
-    return [
-      {
-        icon: "info",
-        text: "Not in the account yet",
-        tip: `No copy of this work has reached your account yet from ${machine}.`,
-        testid: "elsewhere-snapshot-line",
-      },
-    ];
-  }
-  return [];
-}
-
-/** The time of day a moment fell at, as the card says it. */
+/** The time of day a moment fell at, as it is said. */
 export function clock(ms: number): string {
   return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-/** How long ago, as the card's line says it. */
+/** How long ago, as it is said. */
 export function agoWords(ms: number, now = Date.now()): string {
   const minutes = Math.max(0, Math.floor((now - ms) / 60_000));
   if (minutes < 1) return "just now";
@@ -613,38 +451,11 @@ export function agoWords(ms: number, now = Date.now()): string {
   return `${plural(Math.floor(hours / 24), "day", "days")} ago`;
 }
 
-/** The card's first line before the harness account: where the session
-    is and how its turn stands there. */
-export function kicker(one: ElsewhereSession, now = Date.now()): string {
-  const machine = machineName(one);
-  if (one.turn === "running") return `Running on ${machine} now`;
-  if (one.turn === "cutOff") return one.turnAt === null ? `On ${machine} · cut off` : `On ${machine} · cut off at ${clock(one.turnAt)}`;
-  const last = lastThere(one);
-  return last === null ? `On ${machine}` : `On ${machine} · last turn ${agoWords(last, now)}`;
-}
-
-/** Why the card's way to go on from its notes is off, or null while it
-    is on. */
-export function goOnOff(one: ElsewhereSession): string | null {
-  return keptNotes(one.notes) ? null : "It kept no notes";
-}
-
-/** The line that asks first while the session still runs there. */
-export function stillRunningWords(one: ElsewhereSession): string {
-  return `It's still running on ${machineName(one)}. Start here anyway?`;
-}
-
 /** What the changes pane says in its place while another machine's
     session is on screen. */
 export function awayWords(one: ElsewhereSession): string {
   const whose = `${machineName(one)}'s`;
-  const work = one.work === null ? "Its work is not known here yet." : "Its work is on the card.";
-  return `This is ${whose} session. ${work}`;
-}
-
-/** What the off composer under the card says. */
-export function composerWords(one: ElsewhereSession): string {
-  return one.turn === "running" ? `Running on ${machineName(one)}` : "Continue to write here";
+  return `This is ${whose} session. Its changes show here once it is open or moves here.`;
 }
 
 /** Starts a fresh session of the same harness in the project, briefed
@@ -653,8 +464,7 @@ export function composerWords(one: ElsewhereSession): string {
     not installed here. */
 export async function goOnFromNotes(token: string, project: string): Promise<Session | null> {
   const one = elsewhereFor(project).find((candidate) => candidate.token === token);
-  if (one === undefined || elsewhere.going !== null || goOnOff(one) !== null) return null;
-  elsewhere.asking = null;
+  if (one === undefined || elsewhere.going !== null || !keptNotes(one.notes)) return null;
   elsewhere.going = token;
   delete elsewhere.failed[token];
   try {
@@ -699,7 +509,7 @@ export function rowOf(session: Session): SessionSyncRow {
 
 /** Tells the core of every session this window holds, each as `rowFor`
     says it, whenever they change; the core decides what it writes and
-    when. Says the time again every [`TICK_MS`] for the card's times.
+    when. Says the time again every [`TICK_MS`] for the times shown.
     Answers the way to stop. */
 export function followSessionsHere(rowFor: (session: Session) => SessionHereRow): () => void {
   let last = "";

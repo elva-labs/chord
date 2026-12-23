@@ -3,28 +3,21 @@
 import type { ElsewhereSession, RelayMachine, RelayStanding } from "$lib/core";
 import { apart, atStart, lastSeenLine, relay } from "$lib/relay.svelte";
 
-/** What the card offers of opening the session on its machine:
-    - `looking`: the relay is still finding out whether it can open;
-    - `open`: the machine may be opened and is there, so Open on is the
-      card's first way on;
-    - `off`: it may be opened but cannot be now, so Open on stays off
-      beside Continue here, with why in `line`;
-    - `closed`: it does not let other machines open it, so there is no
-      Open on, only `line`;
-    - null while nothing is known of the machine: no Open on and no line. */
+/** Whether the session can be opened on its machine:
+    - `looking`: the relay is still finding out;
+    - `open`: the machine may be opened and is there;
+    - `off`: it may be opened but cannot be now, with why in `line`, and
+      in one `word` where it sleeps or is offline;
+    - `closed`: it does not let other machines open it, with how to change
+      that in `tip`;
+    - null while nothing is known of the machine. */
 export type OpenOn =
   | { kind: "looking"; name: string }
   | { kind: "open"; name: string; device: string }
-  | { kind: "off"; name: string; line: string }
-  | { kind: "closed"; name: string; line: string };
+  | { kind: "off"; name: string; line: string; tip: string | null; word?: "Asleep" | "Offline" }
+  | { kind: "closed"; name: string; line: string; tip: string };
 
-/** "last seen 14:02" as the tail of a sentence. */
-function seenTail(seconds: number, now: number): string {
-  const seen = lastSeenLine(seconds, now);
-  return `, ${seen[0].toLowerCase()}${seen.slice(1)}`;
-}
-
-/** What the card offers of opening `one` on its machine, from where the
+/** Whether to open `one` on its machine, from where the
     relay stands for the account and the machines it lists. */
 export function openOnFor(
   one: ElsewhereSession,
@@ -36,7 +29,7 @@ export function openOnFor(
   const machine = machines.find((listed) => listed.machine === one.machineId) ?? null;
   const named = one.machine ?? machine?.name ?? null;
   const name = named === null ? "another machine" : apart(named);
-  const off = (line: string): OpenOn => ({ kind: "off", name, line });
+  const off = (line: string, tip: string | null = null) => ({ kind: "off" as const, name, line, tip });
   switch (standing.state) {
     case "starting":
     case "connecting":
@@ -44,11 +37,11 @@ export function openOnFor(
     case "connected":
       break;
     case "off":
-      return off(`Opening machines through your Chord account is off for now, so ${name} can't be opened from here.`);
+      return off(`${atStart(name)} cannot be opened from here for now.`, "Opening machines through your Chord account is off.");
     case "blocked":
-      return off(`Opening machines through your Chord account is paused, so ${name} can't be opened from here.`);
+      return off(`${atStart(name)} cannot be opened from here for now.`, "Opening machines through your Chord account is paused.");
     case "upgrade":
-      return off(`This Chord is too old to open machines through your account. Update it to open ${name}.`);
+      return off(`Update Chord on this machine to open ${name}.`);
     default:
       return null;
   }
@@ -64,23 +57,22 @@ export function openOnFor(
       return {
         kind: "closed",
         name,
-        line: `${atStart(name)} doesn't let other machines open it. To open it from here, turn it on there: Settings › Remote machines › Let your other machines open this one.`,
+        line: `${atStart(name)} is not open to your other machines.`,
+        tip: `To open it from here, turn it on there: Settings › Remote machines › Let your other machines open this one.`,
       };
     case "asleep":
-      return off(`${atStart(name)} is asleep${seenTail(machine.lastSeen, now)}. Open on ${name} comes back when it wakes.`);
+      return { ...off(`${atStart(name)} is asleep.`, lastSeenLine(machine.lastSeen, now)), word: "Asleep" };
     case "offline":
-      return off(
-        `${atStart(name)} is offline${seenTail(machine.lastSeen, now)}. Once it is on and Chord runs there, Open on ${name} comes back.`,
-      );
+      return { ...off(`${atStart(name)} is offline.`, lastSeenLine(machine.lastSeen, now)), word: "Offline" };
     case "update":
-      return off(`${atStart(name)} needs Chord updated before it can be opened from here.`);
+      return off(`${atStart(name)} needs a newer Chord.`);
     case "app_update":
-      return off(`This Chord is too old to open ${name}. Update it to open ${name}.`);
+      return off(`Update Chord on this machine to open ${name}.`);
   }
   return null;
 }
 
-/** What the card offers of opening `one` on its machine now. */
+/** Whether to open `one` on its machine now. */
 export function openOnOf(one: ElsewhereSession, now = Date.now()): OpenOn | null {
   return openOnFor(one, relay.standing, relay.machines, now);
 }
