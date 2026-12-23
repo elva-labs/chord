@@ -32,7 +32,7 @@ import {
   type ContinueWaitingRun,
   type ElsewhereSession,
 } from "$lib/core";
-import { closeElsewhere, elsewhere, samePath, showElsewhere } from "$lib/elsewhere.svelte";
+import { closeElsewhere, elsewhere, samePath, showElsewhere, unhost } from "$lib/elsewhere.svelte";
 import { installed } from "$lib/harness.svelte";
 import { handleOf, resume as resumeRun } from "$lib/integrated.svelte";
 import { broughtBack } from "$lib/movedAway.svelte";
@@ -44,7 +44,7 @@ import { canIntegrate } from "$lib/sessionKind.svelte";
 import { byKey, close, create, keepTokenFor, named, placeAt, sessions, type Session } from "$lib/sessions.svelte";
 import { cancelHold, holdSource, moveNow as interruptSource, releaseSource, sources } from "$lib/sourceHold.svelte";
 import { handOver } from "$lib/terminals.svelte";
-import { goTo, openProject, workspace } from "$lib/workspace.svelte";
+import { close as closeProject, goTo, openProject, workspace } from "$lib/workspace.svelte";
 
 /** Where the move of a session stands, as its one line shows it. */
 export type Move =
@@ -67,6 +67,8 @@ export interface Arrived {
   worktree: boolean;
   branch: string | null;
   kept: string | null;
+  /** Messages that waited there came along and went on here. */
+  queued: boolean;
   /** It can still be moved back. */
   undo: boolean;
 }
@@ -398,6 +400,7 @@ function resume(project: string, title: string | null, continued: Continued): Se
     worktree: continued.worktree,
     branch: continued.branch,
     kept: continued.kept,
+    queued: (continued.transfer?.queue.length ?? 0) > 0,
     undo: false,
   };
   if (integrated) void refreshArrived();
@@ -405,8 +408,19 @@ function resume(project: string, title: string | null, continued: Continued): Se
   if (shown) {
     closeElsewhere();
     goTo(session.key);
-  } else sessions.active = front !== null && byKey(front) !== null ? front : null;
+  }
+  leaveHosted(held?.project ?? null);
+  if (!shown) sessions.active = front !== null && byKey(front) !== null ? front : null;
   return session;
+}
+
+/** Closes the project of another machine that was opened for one session
+    alone, once that session is here. */
+function leaveHosted(path: string | null) {
+  if (path === null || !elsewhere.hosted.includes(path)) return;
+  if (sessions.all.some((one) => one.project === path)) return;
+  unhost(path);
+  closeProject(path);
 }
 
 /** The sessions that went on here in this window: they are not offered to
@@ -425,7 +439,7 @@ export async function refreshArrived(): Promise<void> {
   for (const [token, one] of Object.entries(continuing.arrived)) if (!can.has(token)) one.undo = false;
   for (const { token, machineId: _, machine, ...one } of list) {
     if (stayed.has(token)) continue;
-    continuing.arrived[token] = { ...one, machine: nameOf(machine), undo: true };
+    continuing.arrived[token] = { ...one, machine: nameOf(machine), queued: false, undo: true };
   }
 }
 

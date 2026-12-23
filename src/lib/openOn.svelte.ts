@@ -8,7 +8,7 @@
 import { tick } from "svelte";
 import { onItsWay } from "$lib/continuing.svelte";
 import { core, type ElsewhereSession, type RelayMachine, type RelayStanding, type SessionHereRow } from "$lib/core";
-import { closeElsewhereIfMoved, elsewhere, showElsewhere } from "$lib/elsewhere.svelte";
+import { closeElsewhereIfMoved, elsewhere, host, showElsewhere } from "$lib/elsewhere.svelte";
 import { dropKept, followHeldRun, handleOf } from "$lib/integrated.svelte";
 import { apart, atStart, lastSeenLine, readRelay, relay } from "$lib/relay.svelte";
 import { hostOf } from "$lib/remotePath";
@@ -192,6 +192,9 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     if (hostOf(held.project) !== opened.host) throw new Error("the project is on another machine");
     if (held.terminal && held.run === null)
       throw new Error(`this terminal session needs to be started on ${name}`);
+    // The project is opened for this session alone, whose row stays where
+    // it is, unless the user has it open already.
+    if (!isOpen(held.project)) host(held.project);
     const path = await openProject(held.project, "background");
     if (!current()) return null;
     if (path === null) throw new Error(workspace.error ?? `${atStart(name)} couldn't open its project`);
@@ -233,8 +236,8 @@ export async function reattach(one: ElsewhereSession): Promise<void> {
   const offered = openOnOf(one);
   if (row === undefined || offered?.kind !== "open") return;
   try {
-    const { host } = await core().relayOpen(offered.device);
-    const held = (await core().sessionsHeld(host)).rows.find((each) => each.token === one.token);
+    const opened = await core().relayOpen(offered.device);
+    const held = (await core().sessionsHeld(opened.host)).rows.find((each) => each.token === one.token);
     if (held === undefined || (held.terminal && held.run === null)) return;
     const run = held.run ?? (await core().sessionsHeldResume(row.project, one.token)).id;
     if (byKey(row.key) === row && handleOf(row.key) !== run && row.ptyId !== run) await followHeld(row.project, held, run);

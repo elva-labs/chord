@@ -1,4 +1,7 @@
 <script lang="ts">
+  import MoveLine from "$lib/components/MoveLine.svelte";
+  import { continuing, onItsWay, undoMove } from "$lib/continuing.svelte";
+  import { arrivedTip } from "$lib/moveWords";
   import { setContext } from "svelte";
   import { appSession, appVisible } from "$lib/mcpApp";
   import TrustScope from "../TrustScope.svelte";
@@ -474,6 +477,13 @@
     session.status === "exited" || session.status === "crashed" || session.status === "failed",
   );
 
+  /** It is on its way here from its machine, or back to it: its run there
+      has ended, and it takes no message until it has arrived. */
+  let onWay = $derived(onItsWay(session.token));
+
+  /** It moved here in this window, or can still be moved back. */
+  let arrived = $derived(hostOf(session.project) === null ? (continuing.arrived[session.token] ?? null) : null);
+
   /** The machine a session waits for, kept there while it was out of reach. */
   let waitingOn = $derived(keptHandle(session.key) === null ? null : hostOf(session.project));
 
@@ -510,7 +520,7 @@
   /** It ended on its machine while the window was away from it. */
   let away = $derived(awayFoot(session.key, session.project));
   /** Its machine is out of reach, and why it takes no message. */
-  let offLine = $derived(composerOff(session.project));
+  let offLine = $derived(onWay ? `Message ${agent}` : composerOff(session.project));
   /** Its machine runs a Chord this app cannot use: why, in place of the
       composer. */
   let cannotUse = $derived(over ? null : blockedFoot(session.project));
@@ -744,6 +754,9 @@
       {reviews}
       onGoBack={backable ? goBackHere : null}
       {forkLines}
+      arrived={arrived === null
+        ? null
+        : { ...arrived, tip: arrivedTip(arrived), onUndo: arrived.undo && !onWay ? () => void undoMove(session.token) : null }}
       onForkHere={(message) => canForkAt(session.key, message)}
       onFork={forkHere}
       onUndo={() => void undoGoBack(session.key)}
@@ -760,7 +773,8 @@
       }}
     />
     <div class="foot" data-foot style:--conv-width={width > 0 ? `${width}px` : null}>
-      {#if over}
+      <MoveLine token={session.token} />
+      {#if over && !onWay}
         <div class="ended" data-testid="session-ended">
           <span class="why"
             ><Plain text={why} />{#if away !== null || stoppedFrom !== null}<small class="why-more">Resume picks up the conversation where it ended.</small

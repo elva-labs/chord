@@ -3638,6 +3638,8 @@ export interface Continued {
   workNotCarried: ContinueNotCarried | null;
   fromPlatform: CarryPlatform;
   projectRootThere: string | null;
+  /** What its machine let go of with it: the messages still to be sent. */
+  transfer?: { queue: unknown[] } | null;
 }
 
 /** How continuing ended. `left` names what could not be undone. */

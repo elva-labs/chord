@@ -1,4 +1,4 @@
-import { closeElsewhere } from "$lib/elsewhere.svelte";
+import { closeElsewhere, unhost } from "$lib/elsewhere.svelte";
 import { quickChats } from "$lib/quickChats.svelte";
 import type { SessionKind } from "$lib/sessionKind.svelte";
 import { untrack } from "svelte";
@@ -249,7 +249,10 @@ export async function openProject(path: string, where: "front" | "background" = 
 
   const already = workspace.open.find((project) => project.path === path);
   if (already !== undefined && !workspace.offline.includes(path)) {
-    if (where === "front") bringForward(already.path);
+    if (where === "front") {
+      unhost(already.path);
+      bringForward(already.path);
+    }
     return already.path;
   }
 

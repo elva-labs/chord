@@ -2,17 +2,18 @@
   /**
    * A session of this machine that went on on another machine, in its
    * conversation's place: its conversation as it was read when it left,
-   * under a strip that says where and when it went on and offers to bring
-   * it back here, and taking the newer work when the core did not take it
+   * under a strip that says where and when it went on and offers to move
+   * it here, and taking the newer work when the core did not take it
    * by itself. Nothing runs behind it, and its composer is off.
    */
   import { chordAccount } from "$lib/chordAccount.svelte";
+  import MoveLine from "$lib/components/MoveLine.svelte";
   import Thread from "$lib/components/conversation/Thread.svelte";
   import InfoTip from "$lib/components/InfoTip.svelte";
   import { Conversation } from "$lib/conversation.svelte";
   import type { MovedAway } from "$lib/core";
   import { layEarlier } from "$lib/earlier";
-  import { showElsewhere } from "$lib/elsewhere.svelte";
+  import { moveHere, moving } from "$lib/continuing.svelte";
   import { harnessLabel } from "$lib/harness.svelte";
   import {
     movedAway,
@@ -30,8 +31,8 @@
     void layEarlier(session, conversation, null, 0);
   });
 
-  /** The account lists it as the other machine's, so its card can
-      continue it here. */
+  /** The account lists it as the other machine's, so it can move
+      here. */
   let bringable = $derived((chordAccount.overview.elsewhere ?? []).some((one) => one.token === moved.token));
   let taking = $derived(movedAway.taking === moved.token);
   let failed = $derived(movedAway.failed[moved.token] ?? null);
@@ -66,10 +67,10 @@
       {/if}
       <button
         class="btn"
-        onclick={() => showElsewhere(moved.token, "card")}
-        disabled={!bringable}
+        onclick={() => void moveHere(moved.token)}
+        disabled={!bringable || moving(moved.token)}
         title={bringable ? undefined : "The account does not list it on another machine just now."}
-        data-testid="moved-bring-back">Bring it back here</button
+        data-testid="moved-bring-back">Move here</button
       >
     </div>
     {#if failed !== null}
@@ -78,6 +79,7 @@
   </div>
   <Thread {conversation} root={session.cwd ?? session.project} {intro} agent={harnessLabel(session.agent)} />
   <div class="foot">
+    <MoveLine token={moved.token} />
     <div class="compose off" aria-disabled="true" data-testid="moved-composer">{movedComposer(moved)}</div>
   </div>
 </div>
