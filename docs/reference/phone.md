@@ -742,8 +742,8 @@ where the computer no longer lets other devices open it, and “waits for
 your answer” while a request is open. The last message in line offers
 **Send now** while a turn runs and no request is open.
 
-Until the line says Sent, the message may be only on the phone. On Android it
-still goes [with the app closed](#with-the-app-closed-on-android). On an
+Until the line says Sent, the message may be only on the phone. On Android a
+sealed one still goes [with the app closed](#with-the-app-closed-on-android). On an
 iPhone, a message the system stopped the app before sending goes when Chord
 is next opened.
 
@@ -779,22 +779,31 @@ has answered that. If it ended the message, the words go out as a new
 message. If the computer had already collected it, it is on the computer
 like any other. Should the computer let go of it all the same, because it was
 asked back, the words stay on the phone, marked as not taken.
-Signing out or removing the phone ends every message of its that no computer
-has taken: the account gives them to no one.
+Once the service knows that the phone signed out or was removed, every
+message of the phone's that no computer has taken has ended: the account
+gives them to no one. Where the phone signs out without reaching the
+service, a computer can still collect those in the account, and one whose
+request was already under way on Android, until they run out of time or the
+phone is [removed from a desktop](#signing-out-on-the-phone).
 
 ### With the app closed on Android
 
 Once a message is sealed, Chord asks Android to send it as soon as there is a
-network. Android does so with the app open, closed or stopped by the system,
-and after the phone restarts, once it has been unlocked for the first time.
-Where the account can't be reached or takes no more for now, Android tries
-again after 30 seconds and then with growing pauses, up to five hours.
-Opening Chord tries at once.
+network. From the moment Android has stored that request, it does so with
+the app open, closed or stopped by the system, and after the phone restarts,
+once it has been unlocked for the first time. Where Android could not store
+the request, Chord asks again when it next tries to send the message, looks
+at how messages stand, or goes into the background. Where the account can't
+be reached or takes no more for now, Android tries again after 30 seconds
+and then with growing pauses, up to five hours. Until then nothing written
+later to the same computer goes ahead of the message. Opening Chord tries at
+once.
 
 This work sends the sealed file as it is. It opens no message, asks for no
 unlock and uses no key or sign-in. It shows no notification. It stops for a
 message the account has, one that was taken back, one no computer takes any
-more, and when the phone leaves the account. A message taken back without
+more, and when the phone leaves the account. A request already under way when
+the phone signs out is not called back. A message taken back without
 internet is taken back in the account the same way. Where the account takes
 no messages, no such work is asked for.
 
@@ -807,6 +816,8 @@ account or already collected by the computer, never both.
 What waits for Chord to be opened:
 
 - a message not sealed yet, as behind one with images or after a lock;
+- a message whose app was stopped in the instant between sealing it and
+  Android having stored the request, unless a later request sends it too;
 - every message after **Force stop** in Android's settings, which stops all
   of an app's work until the app is opened;
 - why the computer refused a message, and that a message in the account ran
