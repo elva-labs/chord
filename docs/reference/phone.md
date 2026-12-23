@@ -447,7 +447,8 @@ phone checks the run's receipts, then history, before sending again, also
 when the run ended or the desktop restarted. A receipt or a matching
 history entry prevents another send. A text match from a harness that
 renumbers messages counts only when the phone knew the earlier number of
-matches. A transcript can keep the words without the attachments.
+matches. Messages with the same text, such as pictures without words,
+are matched in the order they were sent. A transcript can keep the words without the attachments.
 Missing or truncated history, or an unknown earlier count, can require
 the writer to confirm another attempt. An already-sent
 reply triggers a fresh read to find whether the agent took the message.

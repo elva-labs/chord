@@ -847,8 +847,10 @@ export class Talk {
   async send(text: string, images: IntegratedImage[] = [], id = this.#outbox.idFor(text, images)) {
     const cursor = (this.#history?.part?.cursor ?? this.#history?.part?.ids.at(-1));
     if (cursor) this.#sentAfterCursor.set(id, cursor);
+    // One still in the outbox is counted there, by what becomes of it.
+    const pending = new Set(this.#outbox.unsent.map((message) => message.id));
     const alike = this.phase !== "open" || this.catchingUp || this.#history?.cut || this.#history?.part?.shortened ? -1 : Object.values(this.conversation.messages).filter(
-      (message) => message.placed && message.text.trim() === text.trim(),
+      (message) => message.placed && !pending.has(message.id) && message.text.trim() === text.trim(),
     ).length;
     this.markRead(this.#marked, true);
     this.conversation.sending(id, text, images);

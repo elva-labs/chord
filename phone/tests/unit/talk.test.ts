@@ -1238,6 +1238,23 @@ test("sending and answering survive a failed reading followed by a good one", as
   } finally { talk.close(); }
 });
 
+test("a photo still in the outbox is not also counted from the thread", async () => {
+  const fake = machine(snapshot({}));
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  try {
+    await talk.open();
+    fake.answerCall("integrated_send", () => null);
+    const image = (data: string) => [{ mediaType: "image/png", data }];
+    await talk.send("", image("AAAA"));
+    const outbox = outboxOf(MACHINE, TOKEN);
+    talk.conversation.messages[outbox.unsent[0].id].placed = true;
+    await talk.send("", image("BBBB"));
+    expect(outbox.unsent.map(message => message.alike)).toEqual([0, 0]);
+    outbox.heard({ type: "turnStarted", messages: [outbox.unsent[0].id] } as never);
+    expect(outbox.unsent.map(message => message.alike)).toEqual([1]);
+  } finally { talk.close(); }
+});
+
 test("take back leaves oversized images on the computer so other drafts can save", async () => {
   const image = { mediaType: "image/png", data: "A".repeat(3 * 1024 * 1024) };
   const receipt = { ...said("large", "See these", "queued"), images: [image, image, image] };

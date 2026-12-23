@@ -429,3 +429,36 @@ test("a resumed run's ledger is used when its first message's reply is lost", as
   expect(attempts).toBe(3); expect(outbox.unsent[0].state).toBe("held");
   expect(fake.calls.filter((call) => call.method === "integrated_send").every((call) => call.params.message === ID)).toBe(true);
 });
+
+test.each([
+  ["held", 1, 2], ["held", 2, 1], ["taken", 1, 2], ["taken", 2, 1],
+] as const)("with the first of two photos without words %s, %i in the history has the second go %i times", async (first, arrived, times) => {
+  const fake = fakePhone();
+  fake.setSessions(UP);
+  await fake.phone.conversationFollow("m", "s");
+  const another = "22222222-2222-4222-8222-222222222222";
+  const attempts = () => fake.calls.filter(call => call.method === "integrated_send" && call.params.message === another).length;
+  fake.answerCall("integrated_snapshot", () => ({ run: attempts() ? "new" : "old", instance: "boot", messages: [] }));
+  fake.answerCall("integrated_history", () => ({ cut: false, items: Array.from({ length: arrived }, (_, n) => said("", `item-${n}`).items[0]) }));
+  fake.answerCall("integrated_send", ({ message }) => { if (message === another && attempts() === 1) throw { message: "lost", unsure: true }; });
+  const b = box();
+  const photo = (data: string) => [{ mediaType: "image/png", data }];
+  void b.send(fake.phone, ID, "", photo("AAAA"), 0);
+  void b.send(fake.phone, another, "", photo("BBBB"), 0);
+  await vi.advanceTimersByTimeAsync(0);
+  if (first === "taken") b.heard({ type: "turnStarted", messages: [ID] } as never);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(attempts()).toBe(times);
+});
+
+test("reading one of two photos without words settles only the first", async () => {
+  const fake = fakePhone();
+  fake.setSessions(UP);
+  await fake.phone.conversationFollow("m", "s");
+  const another = "22222222-2222-4222-8222-222222222222";
+  const b = box();
+  await b.send(fake.phone, ID, "", [{ mediaType: "image/png", data: "AAAA" }], 0);
+  await b.send(fake.phone, another, "", [{ mediaType: "image/png", data: "BBBB" }], 0);
+  b.reconcile(b.held, { waiting: [], history: said("") as never });
+  expect(b.unsent).toMatchObject([{ id: another, state: "dropped", images: [{ data: "BBBB" }] }]);
+});
