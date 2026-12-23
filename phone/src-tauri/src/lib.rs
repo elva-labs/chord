@@ -26,6 +26,7 @@ mod background_android;
 pub mod conversation;
 pub mod edge;
 pub mod gate;
+mod handover;
 mod history_cache;
 #[cfg(target_os = "ios")]
 mod ios;

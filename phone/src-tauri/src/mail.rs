@@ -12,35 +12,32 @@
 //! before it. That is what is left of the link where the page's own words
 //! are lost, so that the same words are not sent on twice.
 //!
+//! How the files get to the account, from here or from the system's work
+//! while the app is closed, is the [`handover`](crate::handover)'s. That
+//! work is asked for with each file that is to be sent.
+//!
 //! What the page asks is an [`Ask`]. How a message stands is for the page
 //! to keep, beside its words.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use chord_link::account_api::Error;
-use chord_link::account_crypto::wire::{Id, MessageState, MessagesState, RefusalReason};
-use chord_link::account_mail::{self, Computer, Ready, Written};
+use chord_link::account_crypto::wire::{Id, MessagesState, RefusalReason};
+use chord_link::account_mail::{self, Computer, Written};
 use chord_link::account_signin::Client;
 use serde::{Deserialize, Serialize};
 
 use crate::edge::Failure;
+use crate::handover::{name, named, too_old, Folder, Stood};
 use crate::pairing::{Account, Pairing};
 
 /// The folder of the files, in the app's no-backup folder.
 const FOLDER: &str = "mail";
-const KNOWN: &str = "known";
-const PARTIAL: &str = "partial";
 
 /// How long the account's word on its mailbox is good for.
 const ASK_EVERY: Duration = Duration::from_secs(60 * 60);
-
-/// How old a message is that no computer takes any more.
-const TOO_OLD: Duration = Duration::from_secs(35 * 24 * 60 * 60);
 
 /// What the page asks of the mailbox.
 #[derive(Debug, Deserialize)]
@@ -76,6 +73,11 @@ pub enum Ask {
     },
     TakeBack {
         message: String,
+    },
+    /// What the account said of messages as they were left there, also while
+    /// the app was closed. It asks the account nothing.
+    Said {
+        messages: Vec<String>,
     },
     /// How messages stand; one the account does not hold is left out.
     Stands {
@@ -117,64 +119,6 @@ enum Onward {
     Later,
 }
 
-/// The message a file says its words were in before.
-#[derive(Default, Deserialize)]
-struct Before {
-    was: Option<Id>,
-}
-
-/// How a message stands, or why the account did not say.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Stood {
-    Waiting,
-    Taken,
-    TakenBack,
-    Refused,
-    Expired,
-    /// The computer is no longer in the account.
-    ComputerGone,
-    /// The message cannot be left in the account: it takes none, or not
-    /// this one.
-    Unfit,
-    /// The account was not reached.
-    Offline,
-    /// The account answered that it cannot now, or the message can't be
-    /// read here now.
-    Busy,
-}
-
-impl From<MessageState> for Stood {
-    fn from(state: MessageState) -> Self {
-        match state {
-            MessageState::Waiting | MessageState::Arriving => Stood::Waiting,
-            MessageState::Taken => Stood::Taken,
-            MessageState::TakenBack => Stood::TakenBack,
-            MessageState::Refused => Stood::Refused,
-            MessageState::Expired => Stood::Expired,
-            MessageState::Unknown => Stood::Busy,
-        }
-    }
-}
-
-impl From<&Error> for Stood {
-    fn from(error: &Error) -> Self {
-        match error {
-            Error::Unreachable(_) => Stood::Offline,
-            Error::RecipientGone => Stood::ComputerGone,
-            Error::NotFound
-            | Error::BadRequest
-            | Error::Unauthorized
-            | Error::DeviceRemoved
-            | Error::DeviceRequired
-            | Error::TooLarge
-            | Error::UpgradeRequired { .. }
-            | Error::NotSent(_) => Stood::Unfit,
-            _ => Stood::Busy,
-        }
-    }
-}
-
 /// What the phone last heard of the account and its computers.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Known {
@@ -186,20 +130,54 @@ struct Known {
     collect: BTreeSet<Id>,
 }
 
+/// Has the system run the hand-over once there is a network, also after the
+/// app was closed.
+pub type Later = Box<dyn Fn() + Send + Sync>;
+
 /// The files, while the phone is in an account.
 #[derive(Default)]
 pub struct Mail {
-    folder: Mutex<Option<PathBuf>>,
+    folder: Mutex<Option<Arc<Folder>>>,
+    later: OnceLock<Later>,
+}
+
+/// The folder of the sealed messages in the no-backup folder `folder`.
+pub fn folder(folder: &Path) -> Arc<Folder> {
+    Folder::at(&folder.join(FOLDER))
 }
 
 impl Mail {
-    fn folder(&self) -> MutexGuard<'_, Option<PathBuf>> {
+    fn folder(&self) -> MutexGuard<'_, Option<Arc<Folder>>> {
         self.folder.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Keeps the files in the no-backup folder `folder` from here on.
-    pub fn open(&self, folder: &Path) {
-        *self.folder() = Some(folder.join(FOLDER));
+    /// The folder for reading and for asking the account. What is written
+    /// anew is written under the lock of [`Mail::folder`].
+    fn files(&self) -> Option<Arc<Folder>> {
+        self.folder().clone()
+    }
+
+    /// Asks for the hand-over by `later` from here on. A second is ignored.
+    #[cfg_attr(not(any(test, target_os = "android")), allow(dead_code))]
+    pub fn hand_over_by(&self, later: Later) {
+        let _ = self.later.set(later);
+    }
+
+    fn later(&self) {
+        if let Some(later) = self.later.get() {
+            later();
+        }
+    }
+
+    /// Keeps the files in the no-backup folder `within` from here on, and
+    /// has what still waits there handed over: an app may end just before it
+    /// asks for that.
+    pub fn open(&self, within: &Path) {
+        let folder = folder(within);
+        *self.folder() = Some(Arc::clone(&folder));
+        if self.later.get().is_some() && folder.waits(now_millis()) {
+            self.later();
+        }
     }
 
     /// Writes nothing more until it is opened again.
@@ -232,63 +210,16 @@ impl Mail {
     }
 
     fn known(&self) -> Known {
-        self.folder()
-            .as_ref()
-            .and_then(|folder| fs::read(folder.join(KNOWN)).ok())
+        self.files()
+            .and_then(|folder| folder.known())
             .and_then(|kept| serde_json::from_slice(&kept).ok())
             .unwrap_or_default()
     }
 
     fn keep(&self, known: &Known) {
-        if let Ok(known) = serde_json::to_vec(known) {
+        if let (Some(folder), Ok(known)) = (self.folder().as_ref(), serde_json::to_vec(known)) {
             // Lost, it is asked again.
-            let _ = self.write(KNOWN, &known);
-        }
-    }
-
-    fn write(&self, name: &str, bytes: &[u8]) -> std::io::Result<()> {
-        let folder = self.folder();
-        let folder = folder.as_ref().ok_or(ErrorKind::NotConnected)?;
-        fs::create_dir_all(folder)?;
-        let partial = folder.join(PARTIAL);
-        let mut options = OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&partial)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        fs::rename(&partial, folder.join(name))?;
-        #[cfg(unix)]
-        fs::File::open(folder)?.sync_all()?;
-        Ok(())
-    }
-
-    /// The message as it was sealed, or nothing where it is not here. An
-    /// error is one of reading it, which may work later.
-    fn read(&self, message: &Id) -> std::io::Result<Option<Ready>> {
-        let kept = self.bytes(message)?;
-        Ok(kept.and_then(|kept| serde_json::from_slice(&kept).ok()))
-    }
-
-    /// The message the words of `message` were in before.
-    fn was(&self, message: &Id) -> Option<Id> {
-        let kept = self.bytes(message).ok().flatten()?;
-        serde_json::from_slice::<Before>(&kept).ok()?.was
-    }
-
-    fn bytes(&self, message: &Id) -> std::io::Result<Option<Vec<u8>>> {
-        let folder = self.folder();
-        let Some(folder) = folder.as_ref() else {
-            return Ok(None);
-        };
-        match fs::read(folder.join(name(message))) {
-            Ok(kept) => Ok(Some(kept)),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
+            let _ = folder.keep_known(&known);
         }
     }
 
@@ -325,21 +256,8 @@ impl Mail {
     /// Forgets the messages `gone`.
     fn forget<'a>(&self, gone: impl IntoIterator<Item = &'a Id>) {
         if let Some(folder) = self.folder().as_ref() {
-            for message in gone {
-                // One that stays is forgotten the next time.
-                let _ = fs::remove_file(folder.join(name(message)));
-            }
+            folder.forget(gone);
         }
-    }
-
-    /// The messages sealed here.
-    fn sealed(&self) -> Vec<Id> {
-        let folder = self.folder();
-        let files = folder.as_ref().and_then(|folder| fs::read_dir(folder).ok());
-        let files = files.into_iter().flatten().flatten();
-        files
-            .filter_map(|file| page_id(&file.file_name().to_string_lossy()))
-            .collect()
     }
 
     /// What is sealed here besides `known`, in the order written. Only one
@@ -347,20 +265,23 @@ impl Mail {
     /// One that can't be read or opened now stays for the next time.
     fn orphans(&self, client: &Client, known: &BTreeMap<Id, &str>, now: u64) -> serde_json::Value {
         let mut found = vec![];
-        let sealed = self.sealed();
+        let Some(folder) = self.files() else {
+            return serde_json::json!([]);
+        };
+        let sealed = folder.sealed();
         // Words sent on already are not found as the message they were in.
         let before: BTreeMap<Id, Id> = (sealed.iter())
-            .filter_map(|id| Some((*id, self.was(id)?)))
+            .filter_map(|id| Some((*id, folder.was(id)?)))
             .collect();
         self.forget(before.values());
         for id in sealed {
             if known.contains_key(&id) {
                 continue;
             }
-            let Ok(Some(ready)) = self.read(&id) else {
+            let Ok(Some(ready)) = folder.read(&id) else {
                 continue;
             };
-            if (now / 1000).saturating_sub(ready.deposit.written) > TOO_OLD.as_secs() {
+            if too_old(&ready, now) {
                 self.forget([&id]);
             } else if let Some(content) = account_mail::reopen(client, &ready) {
                 found.push((ready.deposit, content));
@@ -411,7 +332,11 @@ impl Mail {
                 let (Ok(to), Some(id)) = (machine.parse::<Id>(), page_id(&message)) else {
                     return Ok(serde_json::Value::Null);
                 };
-                let ready = match self.read(&id).ok().flatten() {
+                let Some(folder) = self.files() else {
+                    return Ok(serde_json::Value::Null);
+                };
+                let after = after.as_deref().and_then(page_id);
+                let ready = match folder.read(&id).ok().flatten() {
                     Some(ready) if ready.deposit.to == to => Some(ready),
                     Some(_) => None,
                     None => {
@@ -427,24 +352,26 @@ impl Mail {
                                 session: &token,
                                 text: &text,
                                 at: &at,
-                                after: after.as_deref().and_then(page_id),
+                                after,
                                 ago: now.saturating_sub(written) / 1000,
                             },
                         );
                         // Without it on the disk, it goes only directly.
-                        ready.ok().filter(|ready| {
-                            let mut kept = serde_json::json!(ready);
-                            if let Some(was) = &was {
-                                kept["was"] = serde_json::json!(was);
-                            }
-                            let bytes = kept.to_string().into_bytes();
-                            pairing
-                                .in_account(generation, || {
-                                    self.write(&name(&id), &bytes)
-                                        .map_err(|error| Failure::new(error.to_string()))
-                                })
-                                .is_ok()
-                        })
+                        let ready = ready.ok().filter(|ready| {
+                            let kept = pairing.in_account(generation, || {
+                                let folder = self.folder();
+                                let folder = folder.as_ref();
+                                let folder = folder.ok_or_else(|| Failure::new("closed"))?;
+                                folder
+                                    .seal(&id, ready, was, after)
+                                    .map_err(|error| Failure::new(error.to_string()))
+                            });
+                            kept.is_ok()
+                        });
+                        if ready.is_some() {
+                            self.later();
+                        }
+                        ready
                     }
                 };
                 if let (Some(was), Some(_)) = (&was, &ready) {
@@ -457,23 +384,24 @@ impl Mail {
             }
             Ask::Onward { machine } => serde_json::json!(self.onward(&account, &machine)),
             Ask::Deposit { message } => {
-                serde_json::json!(self.send(&message, |_, ready| {
-                    let answer = account.api.asking_once().deposit_message(&ready.deposit);
-                    if matches!(answer, Err(Error::NotFound)) {
-                        self.keep(&Known {
-                            on: false,
-                            ..self.known()
-                        });
-                    }
-                    answer.map(|message| message.state)
-                }))
+                let stood = self.of(&message, |folder, id| {
+                    folder.deposit(id, &account.api.asking_once())
+                });
+                serde_json::json!(stood)
             }
             Ask::TakeBack { message } => {
-                serde_json::json!(self.send(&message, |id, ready| {
-                    let api = account.api.asking_once();
-                    let answer = api.take_back_message(id, &ready.take_back);
-                    answer.map(|message| message.state)
-                }))
+                let stood = self.of(&message, |folder, id| {
+                    folder.take_back(id, &account.api.asking_once(), || self.later())
+                });
+                serde_json::json!(stood)
+            }
+            Ask::Said { messages } => {
+                let folder = self.files();
+                let said = page_ids(&messages).into_iter().filter_map(|(id, message)| {
+                    let stood = folder.as_ref()?.stood(&id)?;
+                    Some((message, stood))
+                });
+                serde_json::json!(said.collect::<BTreeMap<_, _>>())
             }
             Ask::Stands { messages } => self.stands(&account, &messages),
             Ask::Forget { messages } => {
@@ -490,21 +418,10 @@ impl Mail {
         pairing.in_account(generation, || Ok(answer))
     }
 
-    fn send(
-        &self,
-        message: &str,
-        ask: impl FnOnce(&Id, &Ready) -> Result<MessageState, Error>,
-    ) -> Stood {
-        let Some(id) = page_id(message) else {
-            return Stood::Unfit;
-        };
-        match self.read(&id) {
-            Err(_) => Stood::Busy,
-            Ok(None) => Stood::Unfit,
-            Ok(Some(ready)) => match ask(&id, &ready) {
-                Ok(state) => state.into(),
-                Err(error) => (&error).into(),
-            },
+    fn of(&self, message: &str, ask: impl FnOnce(&Folder, &Id) -> Stood) -> Stood {
+        match (page_id(message), self.files()) {
+            (Some(id), Some(folder)) => ask(&folder, &id),
+            _ => Stood::Unfit,
         }
     }
 
@@ -532,12 +449,9 @@ impl Mail {
     }
 }
 
-/// Deletes the files, in the no-backup folder `folder`.
-pub fn clear(folder: &Path) -> std::io::Result<()> {
-    match fs::remove_dir_all(folder.join(FOLDER)) {
-        Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
+/// Deletes the files, in the no-backup folder `within`.
+pub fn clear(within: &Path) -> std::io::Result<()> {
+    folder(within).clear()
 }
 
 /// The phone's time, in milliseconds.
@@ -554,15 +468,7 @@ fn page_ids(messages: &[String]) -> BTreeMap<Id, &str> {
 
 /// The account's id of the message the page calls by the UUID `message`.
 fn page_id(message: &str) -> Option<Id> {
-    let digits = message.replace('-', "");
-    if digits.len() != 32 || !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut id = [0; 16];
-    for (at, byte) in id.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&digits[at * 2..at * 2 + 2], 16).ok()?;
-    }
-    Some(Id::from(id))
+    named(&message.replace('-', ""))
 }
 
 /// The UUID the page calls the message `message` by.
@@ -570,10 +476,4 @@ fn page_name(message: &Id) -> String {
     let digits = name(message);
     let parts = [0..8, 8..12, 12..16, 16..20, 20..32].map(|part| &digits[part]);
     parts.join("-")
-}
-
-/// The file `message` is kept in.
-fn name(message: &Id) -> String {
-    let digits = message.0.iter().map(|byte| format!("{byte:02x}"));
-    digits.collect()
 }
