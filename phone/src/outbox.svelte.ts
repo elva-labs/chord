@@ -249,9 +249,9 @@ function took(history: IntegratedHistory, message: Unsent, ahead = 0): boolean {
 }
 
 /** Delivery evidence is read in this order; an absent receipt alone proves
-    nothing. Of the `ahead` messages of the same words before this one,
-    `unclear` may never have got there: words that those would account for
-    may then be this one's. */
+    nothing. Of the `ahead` messages of the same words that words in the
+    history may be of before they are this one's, `unclear` may never have
+    got there: words that those would account for may then be this one's. */
 export function deliveryDecision(message: Unsent, { waiting, history, partial, covered, taken }: Read, sameRun = false, ahead = 0, unclear = 0): "taken" | "held" | "dropped" | "unknown" | "ask" | "retry" {
   const receipt = waiting.find((receipt) => receipt.message === message.id);
   if (receipt?.state === "taken" || receipt?.state === "withdrawn") return "taken";
@@ -266,7 +266,7 @@ export function deliveryDecision(message: Unsent, { waiting, history, partial, c
     case "unknown": return "unknown";
   }
   if (history !== null && took(history, message, ahead)) return "taken";
-  if (!sameRun && history !== null && message.doubtful && unclear > 0 && took(history, message, ahead - unclear)) return "ask";
+  if (!sameRun && history !== null && (message.doubtful || message.state === "held") && unclear > 0 && took(history, message, ahead - unclear)) return "ask";
   if (partial && (message.heldBefore || message.state === "held")) return covered?.includes(message.id) ? "dropped" : "ask";
   const ambiguous = message.alike < 0 && history?.items.some(({ event }) => renumbered(event, message));
   if (ambiguous) return "ask";
@@ -317,6 +317,9 @@ export class Outbox {
   shown: Shown | null = null;
 
   #unsent = $state<Unsent[]>([]);
+  /** Since when its computer lists other sessions and not this one, in
+      milliseconds; 0 while it is listed. */
+  unlistedSince = $state(0);
   #wake: ((id?: string) => void) | null = null;
   /** The answers not sent yet, by the request each is for. */
   #asks = new Map<string, AskDraft>();
@@ -896,28 +899,37 @@ export class Outbox {
     if (!here?.spent && (here?.doubtful || here?.asked)) this.#doubts = [...this.#doubts.filter((doubt) => doubt.id !== here.id), here];
   }
 
-  /** How many messages of the same words stand before this one that the
-      agent may have taken: each would account for one in the history. */
-  #ahead(message: Unsent) {
+  /** The messages of the same words that words in the history may be of
+      before they are this one's: those before it that the agent may have
+      taken. One that may still arrive holds up none written after it, so
+      for that one they are also those after it that may have got there. */
+  #twins(message: Unsent) {
     const at = this.#unsent.findIndex((item) => item.id === message.id);
-    return this.#unsent.slice(0, Math.max(0, at)).filter((item) => item.text.trim() === message.text.trim() &&
-      item.state !== "failed" && (item.state !== "dropped" || item.doubtful)).length;
+    if (at < 0) return [];
+    const overtaken = message.state === "dropped" && message.doubtful;
+    return this.#unsent.filter((item, place) => place !== at && item.text.trim() === message.text.trim() && item.state !== "failed" &&
+      (item.doubtful || (place < at ? item.state !== "dropped" : item.state === "held" || item.state === "sending")) &&
+      (place < at || overtaken));
   }
 
-  /** How many of those ahead may never have got there. */
+  /** How many those are: each would account for one in the history. */
+  #ahead(message: Unsent) {
+    return this.#twins(message).length;
+  }
+
+  /** How many of them may never have got there, or come after it. */
   #unclear(message: Unsent) {
     const at = this.#unsent.findIndex((item) => item.id === message.id);
-    return this.#unsent.slice(0, Math.max(0, at)).filter((item) => item.text.trim() === message.text.trim() &&
-      item.state !== "failed" && item.doubtful).length;
+    return this.#twins(message).filter((item) => item.doubtful || this.#unsent.indexOf(item) > at).length;
   }
 
   /** The agent took the message. The history has it from now on, so it
-      counts among the words those after it were written behind. */
+      counts among the words the others were written behind. */
   #taken(id: string) {
     const at = this.#unsent.findIndex((message) => message.id === id);
     if (this.#unsent[at]?.mail?.back) this.#late = [...this.#late, id];
-    if (at >= 0) for (const later of this.#unsent.slice(at + 1)) {
-      if (later.alike >= 0 && later.text.trim() === this.#unsent[at].text.trim()) later.alike += 1;
+    if (at >= 0) for (const other of this.#unsent) {
+      if (other.id !== id && other.alike >= 0 && other.text.trim() === this.#unsent[at].text.trim()) other.alike += 1;
     }
     this.settle(id);
   }
@@ -1088,7 +1100,8 @@ export class Outbox {
           message.doubtful = false;
           break;
         case "ask":
-          if (message.mail?.back) break;
+          // One that may still arrive says so already.
+          if (message.mail?.back || (message.state === "dropped" && message.doubtful)) break;
           this.#ended(message);
           message.state = "dropped";
           message.error = UNSEEN;
@@ -1424,6 +1437,7 @@ export class Outbox {
     }
     void this.#cancels.length;
     void this.#gone.length;
+    void this.unlistedSince;
   }
 
   /** Track attachment edits separately from typing so a new pick, removal
@@ -1445,6 +1459,7 @@ export class Outbox {
       ...(this.#gone.length ? { gone: this.#gone } : {}),
       ...(this.images.length ? { addedAt: this.attachments.addedAt } : {}),
       ...(this.attachments.released ? { released: true } : {}),
+      ...(this.unlistedSince ? { unlistedSince: this.unlistedSince } : {}),
       missingImages: this.attachments.needsReattachment, unsent: this.#unsent, doubts };
   }
 
@@ -1496,6 +1511,7 @@ export class Outbox {
     for (const image of this.images.slice(0, saved.images.length)) confirmed.add(image);
     this.attachments.addedAt ||= saved.addedAt ?? 0;
     if (saved.released) this.attachments.released = true;
+    this.unlistedSince ||= saved.unlistedSince ?? 0;
     if (saved.missingImages) this.attachments.failed = true;
     this.#removed = [...new Set([...(saved.removed ?? []), ...this.#removed])];
     const omitted = new Set(this.#removed);
@@ -1554,11 +1570,16 @@ export class Outbox {
 /** The budget counts the base64 strings as they appear in the sealed file. */
 const MAX_IMAGES = 12;
 const MAX_DATA = 8 * 1024 * 1024;
+
+/** How long a session must be off its computer's list, and an image kept
+    for it, before the image may make room. One that was closed or did not
+    start is off the list too, and may be opened again. */
+const OFF_LIST = 7 * 24 * 60 * 60 * 1000;
 interface Holder { at: number; images: readonly IntegratedImage[]; release: (() => void) | null }
 
 /** Whether `extra` fits beside every image kept. Where it does not, the
-    oldest images of sessions their computers no longer list make room,
-    and only where that is enough. */
+    oldest images of sessions their computers have long not listed make
+    room, and only where that is enough. */
 function fits(owner: Outbox, extra: readonly IntegratedImage[], moving?: string) {
   let count = 0;
   let bytes = 0;
@@ -1568,11 +1589,14 @@ function fits(owner: Outbox, extra: readonly IntegratedImage[], moving?: string)
   };
   const within = () => count <= MAX_IMAGES && bytes <= MAX_DATA;
   add(extra);
+  noteListed();
+  const now = Date.now();
   const spare: Holder[] = [];
   for (const box of new Set([...boxes.values(), owner])) {
     const holders = box.holders(box === owner ? moving : undefined);
     for (const { images } of holders) add(images);
-    if (box !== owner && unlisted(box)) spare.push(...holders.filter(({ release }) => release !== null));
+    if (box !== owner && lists(box) === false)
+      spare.push(...holders.filter(({ at, release }) => release !== null && now - Math.max(at, box.unlistedSince) > OFF_LIST));
   }
   const going: Holder[] = [];
   for (const holder of spare.sort((a, b) => a.at - b.at)) {
@@ -1588,12 +1612,23 @@ function fits(owner: Outbox, extra: readonly IntegratedImage[], moving?: string)
 /** The sessions as last told, for whether one is still there. */
 let listed: (() => SessionsList | null) | null = null;
 
-/** A connected computer does not list the session. One that is away says
-    nothing of its sessions. */
-function unlisted({ machine, token }: Outbox) {
+/** Whether its computer lists the session; null where it does not say. One
+    that is away says nothing of its sessions, nor does one that lists none,
+    as while it quits. */
+function lists({ machine, token }: Outbox): boolean | null {
   const list = listed?.();
-  return !!list?.inAccount && connected(list, machine) &&
-    !list.sessions.some((row) => row.machine === machine && row.token === token);
+  if (!list?.inAccount || !connected(list, machine)) return null;
+  const rows = list.sessions.filter((row) => row.machine === machine);
+  return rows.length === 0 ? null : rows.some((row) => row.token === token);
+}
+
+/** Keeps since when each session is off its computer's list. */
+function noteListed() {
+  for (const box of boxes.values()) {
+    const there = lists(box);
+    if (there) box.unlistedSince = 0;
+    else if (there === false) box.unlistedSince ||= Date.now();
+  }
 }
 
 const boxes = new Map<string, Outbox>();
@@ -1771,6 +1806,7 @@ export function followOutgoing(phone: Phone, list?: () => SessionsList | null): 
       $effect(() => {
         void revision;
         const live = list?.();
+        untrack(noteListed);
         for (const box of boxes.values()) {
           if (live?.inAccount && connected(live, box.machine) &&
               live.machines.some(row => row.device === box.machine && row.removed?.includes(box.token)) &&

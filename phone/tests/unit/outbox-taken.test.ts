@@ -171,6 +171,45 @@ test.each([[0, [LATER], ["dropped", "held"]], [1, [], ["dropped", "dropped"]], [
   },
 );
 
+test("the words of a later message are not taken for an earlier one that may still arrive as the conversation is read", async () => {
+  const { fake, sent } = await computer(null);
+  fake.answerCall("integrated_history", () => renumbered(1));
+  const b = box();
+  b.restore(fake.phone, twins() as never);
+  // The page reads the history before the later one is looked at.
+  b.reconcile([], { history: renumbered(1) as never, waiting: [], taken: null });
+  expect(b.unsent.map(({ id, error }) => ({ id, error }))).toEqual([{ id: ID, error: MAY_ARRIVE }, { id: LATER, error: null }]);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(sent).toEqual([]);
+  expect(b.unsent[1]).toMatchObject({ id: LATER, state: "dropped", asked: true });
+});
+
+test("an earlier message that may still arrive stays once the later one of the same words is known to be taken", async () => {
+  const { fake } = await computer(null);
+  const b = box();
+  const { unsent, ...rest } = twins();
+  b.restore(fake.phone, { ...rest, unsent: [unsent[0]] } as never);
+  void b.send(fake.phone, LATER, "Go on", [], 0);
+  await vi.advanceTimersByTimeAsync(0);
+  b.heard({ type: "turnStarted", messages: [LATER] } as never);
+  b.reconcile([], { history: renumbered(1) as never, waiting: [], taken: null });
+  expect(b.unsent.map(({ id, error }) => ({ id, error }))).toEqual([{ id: ID, error: MAY_ARRIVE }]);
+  b.reconcile([], { history: renumbered(2) as never, waiting: [], taken: null });
+  expect(b.unsent).toEqual([]);
+});
+
+test("a message the computer had is not called untaken where its words may be an earlier one's", async () => {
+  const { fake } = await computer(null);
+  const b = box();
+  const { unsent, ...rest } = twins();
+  b.restore(fake.phone, { ...rest, unsent: [unsent[0]] } as never);
+  void b.send(fake.phone, LATER, "Go on", [], 0);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(b.held).toEqual([LATER]);
+  b.reconcile([LATER], { history: renumbered(1) as never, waiting: [], taken: null });
+  expect(b.unsent[1]).toMatchObject({ id: LATER, state: "dropped", doubtful: true, error: "whether the agent took it is not known" });
+});
+
 test("a message removed while the history lags keeps its id through Undo and Try again", async () => {
   const { fake, sent } = await computer(null);
   // The run has it, and its history does not say so yet.
