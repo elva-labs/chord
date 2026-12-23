@@ -1903,8 +1903,8 @@ Stop and reload affects only that window. Sessions and terminal processes
 keep running. The window returns to the selected session, restores
 composer drafts and attachments from its last copy in memory, and
 reattaches to the terminals. Only the output still held for a terminal
-can be replayed. Scroll positions, open menus and changes made inside a
-page or app are lost.
+can be replayed. Unsaved file edits, scroll positions, open menus and
+changes made inside a page or app are lost.
 
 The window cannot tell which script kept it busy. All the pages and apps
 that were running in it stay stopped. Run again opens a stopped page.

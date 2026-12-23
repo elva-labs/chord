@@ -169,7 +169,7 @@ fn monitor(view: Webview, watch: Arc<Watch>) {
         let stop = view
             .dialog()
             .message(
-                "A page or app may still be busy. Stopping it reloads this window. Your sessions keep running.",
+                "A page or app may still be busy. Reloading stops the pages and apps in this window. Sessions keep running, but unsaved file edits will be lost.",
             )
             .title("This window isn’t answering")
             .parent(&window)
