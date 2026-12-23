@@ -48,7 +48,7 @@
 
 import { untrack } from "svelte";
 import { Attachments } from "./attachments.svelte";
-import { outOfReach, unsure, accountPhone, connected } from "./phone";
+import { outOfReach, unsure, refused, accountPhone, connected } from "./phone";
 import type { Message } from "$lib/conversation.svelte";
 import { onceOpen } from "./gate.svelte";
 import { NO_CONVERSATION, NOT_RUNNING, completed, words, type ConversationMethod, type Phone, type SessionsList } from "./phone";
@@ -242,11 +242,21 @@ export class Outbox {
   removing(id: string) { return this.#removing.has(id); }
 
   /** A lost send reply leaves the computer free to deliver the message.
-      Stop local retries even when the withdrawal itself loses its reply. */
+      Local retries stop even when the withdrawal itself loses its reply.
+      A computer that refuses the withdrawal is asked what it has. A message
+      already marked as one that may arrive leaves the phone at once. */
   async requestRemoval(phone: Phone, id: string) {
     const message = this.#unsent.find(item => item.id === id);
-    if (!message || this.removing(id)) return;
-    if (!(message.state === "waiting" && message.doubtful) && message.error !== MAY_ARRIVE) {
+    if (!message) return;
+    const scoped = accountPhone(phone);
+    if (message.error === MAY_ARRIVE) {
+      const asking = this.#removing.delete(id);
+      this.remove(id);
+      // The computer may be back since it was last asked.
+      if (!asking) await this.#call(scoped, "integrated_withdraw", { message: id }).catch(() => {});
+      return;
+    }
+    if (!(message.state === "waiting" && message.doubtful)) {
       this.remove(id);
       return;
     }
@@ -256,17 +266,38 @@ export class Outbox {
     this.#wake?.(id);
     void persistNow?.().catch(() => {});
     try {
-      await this.#call(accountPhone(phone), "integrated_withdraw", { message: id });
+      await this.#call(scoped, "integrated_withdraw", { message: id });
       if (this.#unsent.includes(message)) this.withdrawn(id);
     } catch (error) {
-      if (!this.#unsent.includes(message)) return;
-      if (completed(error)) this.withdrawn(id);
-      else if (message.error === MAY_ARRIVE) {
-        this.shown?.uncertain?.(id, MAY_ARRIVE);
+      const fate = completed(error) ? "absent"
+        : refused(error) ? await this.#fate(scoped, message).catch(() => "unknown" as const) : "unknown";
+      if (!this.#unsent.includes(message) || message.error !== MAY_ARRIVE) return;
+      if (fate === "absent") this.withdrawn(id);
+      else if (fate === "unknown") this.shown?.uncertain?.(id, MAY_ARRIVE);
+      else {
+        if (fate === "taken") this.settle(id);
+        else this.#held(message);
+        this.shown?.readAgain();
       }
     } finally {
       this.#removing.delete(id);
     }
+  }
+
+  /** What receipts and history say of a message whose withdrawal the
+      computer refused. */
+  async #fate(phone: Phone, message: Unsent): Promise<"taken" | "held" | "absent" | "unknown"> {
+    const snapshot = await this.#call<IntegratedSnapshot>(phone, "integrated_snapshot").catch((error) => {
+      if (words(error) === NOT_RUNNING) return null;
+      throw error;
+    });
+    const history = await this.#call<IntegratedHistory | null>(phone, "integrated_history").catch((error): IntegratedHistory => {
+      if (words(error) === NO_CONVERSATION) return { items: [], cut: false };
+      throw error;
+    });
+    const sameRun = snapshot?.run != null && snapshot.instance != null && snapshot.run === message.run && snapshot.instance === message.instance;
+    const next = deliveryDecision(message, { waiting: snapshot?.messages ?? [], history }, sameRun);
+    return next === "ask" ? "unknown" : next === "retry" || next === "dropped" ? "absent" : next;
   }
 
   remove(id: string) {

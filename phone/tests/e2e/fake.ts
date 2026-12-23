@@ -20,6 +20,8 @@ export interface FakeConversation {
   holdSends?: boolean;
   /** The link disappears before a send is acknowledged. */
   loseReply?: boolean;
+  /** Why the machine refuses to withdraw a message. */
+  withdrawError?: string;
   /** Why the machine refuses a send, where it does. */
   sendError?: string;
   /** The session starts again only once the spec says so. */
@@ -194,6 +196,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
           return null;
         }
         case "integrated_withdraw":
+          if (followed.withdrawError !== undefined) throw { message: followed.withdrawError, refused: true };
           tellEvent({ type: "message", message: params.message as string, state: "withdrawn", error: null, text: null, images: [] });
           return null;
         case "integrated_compact": return null;

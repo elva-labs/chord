@@ -429,8 +429,12 @@ the order the agent read them.
 
 **Remove** discards a failed message or one still waiting on the phone.
 When a send reply went missing, the phone stops retrying and asks the
-computer to withdraw the message. Without confirmation the phone warns
-that the message may still arrive.
+computer to withdraw the message. If the computer refuses, the phone
+checks its receipts and history: a message the agent took stays in the
+conversation, and any other is removed. When neither can tell, or the
+computer does not answer, the phone warns that the message may still
+arrive. **Remove** on a message with that warning always clears it from
+the phone.
 The phone immediately saves the removal and retries failed saves while
 open. **Undo** restores the last removal for five seconds after it saves. Only the message id remains there so a
 repeated refusal from the computer cannot restore the message. The copy

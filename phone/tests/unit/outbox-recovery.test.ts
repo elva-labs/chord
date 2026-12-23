@@ -71,6 +71,67 @@ test.each([true, false])("Remove waits for withdrawal after a lost reply, confir
   }
 });
 
+const TAKEN_ALREADY = { message: "the agent has taken the message already", refused: true };
+const said = (text: string, message = "item-1") => ({ cut: false, items: [{ at: 1, event: { type: "message", message, text, images: [], state: "sent", error: null } }] });
+
+test.each([
+  ["never arrived", TAKEN_ALREADY, [], empty, "removed"],
+  ["never arrived and nothing runs", { message: NOT_RUNNING }, null, empty, "removed"],
+  ["is in the history", TAKEN_ALREADY, [], said("Look"), "settled"],
+  ["has a taken receipt", TAKEN_ALREADY, [{ message: ID, state: "taken" }], empty, "settled"],
+  ["is with the agent", TAKEN_ALREADY, [{ message: ID, state: "sent" }], empty, "held"],
+  ["cannot be looked up", { message: NOT_RUNNING }, null, { cut: true, items: [] }, "uncertain"],
+] as const)("a refused withdrawal of a message that %s", async (_, refusal, receipts, history, outcome) => {
+  const fake = fakePhone();
+  fake.setSessions(UP);
+  await fake.phone.conversationFollow("m", "s");
+  fake.answerCall("integrated_send", () => { throw { message: "lost", unsure: true }; });
+  fake.answerCall("integrated_withdraw", () => { throw refusal; });
+  fake.answerCall("integrated_snapshot", () => {
+    if (receipts === null && sends(fake)) throw { message: NOT_RUNNING };
+    return { run: "run", instance: "boot", messages: receipts ?? [] };
+  });
+  fake.answerCall("integrated_history", () => history);
+  const b = box();
+  const readAgain = vi.fn();
+  b.shown = { failed() {}, starting() {}, started() {}, readAgain };
+  void b.send(fake.phone, ID, "Look", [{ mediaType: "image/png", data: "AAAA" }], 0);
+  await vi.advanceTimersByTimeAsync(0);
+  await b.requestRemoval(fake.phone, ID);
+  expect(b.removed).toEqual(outcome === "removed" ? [ID] : []);
+  expect(b.unsent.map(item => item.state)).toEqual(outcome === "held" ? ["held"] : outcome === "uncertain" ? ["dropped"] : []);
+  expect(readAgain).toHaveBeenCalledTimes(outcome === "settled" || outcome === "held" ? 1 : 0);
+  if (outcome === "uncertain") {
+    expect(b.unsent[0].error).toContain("may still arrive");
+    await b.requestRemoval(fake.phone, ID);
+    expect(b.unsent).toEqual([]);
+    expect(b.removed).toEqual([ID]);
+  }
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(sends(fake)).toBe(1);
+});
+
+test("a second Remove clears the message while the computer has yet to answer the first", async () => {
+  const fake = fakePhone();
+  fake.setSessions(UP);
+  await fake.phone.conversationFollow("m", "s");
+  fake.answerCall("integrated_send", () => { throw { message: "lost", unsure: true }; });
+  let refuse!: (error: unknown) => void;
+  fake.answerCall("integrated_withdraw", () => new Promise((_, reject) => { refuse = reject; }));
+  const b = box();
+  void b.send(fake.phone, ID, "Look", [], 0);
+  await vi.advanceTimersByTimeAsync(0);
+  const first = b.requestRemoval(fake.phone, ID);
+  await vi.advanceTimersByTimeAsync(0);
+  await b.requestRemoval(fake.phone, ID);
+  expect(b.unsent).toEqual([]);
+  refuse(TAKEN_ALREADY);
+  await first;
+  expect(b.unsent).toEqual([]);
+  expect(b.removed).toEqual([ID]);
+  expect(fake.calls.filter(c => c.method === "integrated_withdraw")).toHaveLength(1);
+});
+
 test("a failed removal save retries without another edit before offering Undo", async () => {
   const fake = fakePhone();
   let sealed = JSON.stringify(beta35);

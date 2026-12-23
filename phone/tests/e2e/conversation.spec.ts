@@ -1052,6 +1052,29 @@ test("removing a waiting photo after a lost reply withdraws it before Undo", asy
   await expect(page.getByTestId("message-waiting")).toHaveCount(0);
 });
 
+test("a waiting photo the computer never got can be removed after it refuses to withdraw it", async ({ page }) => {
+  const conversation = { snapshot: relaySnapshot(false), history: relayDone(), loseReply: true, withdrawError: "the agent has taken the message already" };
+  await openConversation(page, conversation);
+  await sendPhoto(page, icon);
+  await page.getByTestId("message-waiting").getByTestId("remove-message").tap();
+  await expect(page.getByTestId("undo-remove")).toBeVisible();
+  await expect(page.locator('[data-testid="user-message"] img')).toHaveCount(0);
+});
+
+test("a second Remove clears a photo that may still arrive", async ({ page }) => {
+  const conversation = { snapshot: relaySnapshot(false), history: relayDone(), loseReply: true, withdrawError: "the agent has taken the message already" };
+  await openConversation(page, conversation);
+  await sendPhoto(page, icon);
+  await expect(page.getByTestId("message-waiting")).toBeVisible();
+  await setConversation(page, RELAY, { ...conversation, historyError: "Reading the history timed out." });
+  await page.getByTestId("message-waiting").getByTestId("remove-message").tap();
+  const doubtful = page.locator('[data-testid="user-message"][data-state="dropped"]');
+  await expect(doubtful.getByTestId("message-failure")).toContainText("may still arrive");
+  await doubtful.getByTestId("remove-message").tap();
+  await expect(doubtful).toHaveCount(0);
+  await expect(page.getByTestId("undo-remove")).toBeVisible();
+});
+
 test("removing an image-only refusal survives a replayed event and snapshot after restart", async ({ page, context }) => {
   const conversation = legacyConversation();
   await openConversation(page, conversation);

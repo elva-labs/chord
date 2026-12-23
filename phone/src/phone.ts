@@ -181,6 +181,12 @@ export function unsure(error: unknown): boolean {
   return error !== null && typeof error === "object" && (error as { unsure?: unknown }).unsure === true;
 }
 
+/** Whether the call was answered with a refusal, so that nothing was done. */
+export function refused(error: unknown): boolean {
+  if (error !== null && typeof error === "object" && "refused" in error && error.refused === true) return true;
+  return words(error) === NOT_RUNNING;
+}
+
 /** Whether a call failed because the machine is out of reach, so that
     nothing was sent. */
 export function outOfReach(error: unknown): boolean {
