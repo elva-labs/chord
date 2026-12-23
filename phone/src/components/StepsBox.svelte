@@ -72,8 +72,9 @@
     display: flex;
     flex-direction: column;
     /* With the keyboard up the list gives way, and the thread and the
-       composer keep their room. */
-    max-height: 50%;
+       composer keep their room. On a small phone the list is about one
+       step tall, and scrolls. */
+    max-height: max(92px, min(50%, 100% - 230px));
     margin: 0 10px 8px;
     border-radius: 14px;
     background: var(--field-bg);

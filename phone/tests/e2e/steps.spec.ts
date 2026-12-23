@@ -135,6 +135,36 @@ test("a finished list leaves after its turn and is kept in the thread", async ({
   await shoot(page, "history");
 });
 
+/** A turn the agent begins by itself, as when a command it left running
+    ends. */
+const woken: IntegratedEventBody[] = [
+  { type: "turnStarted", messages: [] },
+  { type: "text", block: "woken", parent: null, text: "The export finished.", done: true },
+];
+
+test("a finished list stays gone when the agent goes on by itself, until it takes it up again", async ({ page }) => {
+  const { line } = await open(page);
+  await tellEvent(page, plan(7));
+  await tellEvent(page, ended());
+  await expect(line).toHaveCount(0);
+  for (const event of woken) await tellEvent(page, event);
+  await expect(page.getByText("The export finished.")).toBeVisible();
+  await expect(line).toHaveCount(0);
+  await tellEvent(page, plan(6));
+  await expect(line).toHaveText(`6 of 6 ${NAMES[5]}`);
+  await tellEvent(page, plan(7));
+  await tellEvent(page, ended());
+  await expect(line).toHaveText("All 6 steps done");
+  await expect(line).toHaveCount(0);
+});
+
+test("a conversation opened as the agent goes on by itself shows no line for a list finished before", async ({ page }) => {
+  const { line } = await open(page, { history: history(plan(7), ended(), ...woken) });
+  await expect(page.getByText("The export finished.")).toBeVisible();
+  await expect(page.getByTestId("planned-toggle")).toHaveText("Planned 6 steps, all done");
+  await expect(line).toHaveCount(0);
+});
+
 test("a long list opens at the current step and scrolls inside itself", async ({ page }) => {
   const { line, rows } = await open(page, { history: history(plan(18, long(24))) });
   await line.tap();
@@ -289,6 +319,23 @@ test("with the keyboard up the list gives way, and a press keeps the keyboard", 
   await expect(field).toBeFocused();
 });
 
+test("on a small phone with the keyboard up the open list leaves the thread room", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  const { line, rows, composer } = await open(page, { history: history(plan(18, long(24))) });
+  await page.getByTestId("composer-field").tap();
+  await moveInsets(page, { top: 24, right: 0, bottom: 24, left: 0, keyboard: 290 });
+  await expect.poll(async () => (await composer.boundingBox())!.y).toBeLessThan(350);
+  await line.tap();
+  await expect(rows.locator("li").nth(17)).toBeInViewport();
+  await shoot(page, "keyboard-small");
+  expect((await rows.boundingBox())!.height).toBeGreaterThanOrEqual(40);
+  // What stands over the list is the thread's.
+  const card = (await page.getByTestId("conversation-card").boundingBox())!;
+  expect((await page.getByTestId("steps-box").boundingBox())!.y - card.y).toBeGreaterThanOrEqual(44);
+  const foot = (await composer.boundingBox())!;
+  expect(foot.y + foot.height).toBeLessThanOrEqual(350);
+});
+
 test("a computer that sends no steps shows no line and leaves the page as it was", async ({ page }) => {
   const { line, composer, thread } = await open(page, { history: history() });
   await expect(page.getByText("Doing the host side now")).toBeVisible();
@@ -349,6 +396,22 @@ test("the system's back closes the list, and the arrow leaves with it open", asy
   await page.locator('[data-testid="session-row"][data-token="relay"]').click();
   await expect(line).toBeVisible();
   await expect(rows).toHaveCount(0);
+  await page.goBack();
+  await expect(screen).toHaveCount(0);
+});
+
+test("a back under way as the list opens leaves nothing in the way of the next", async ({ page }) => {
+  const { line, rows } = await open(page);
+  const screen = page.getByTestId("conversation");
+  await expect(line).toBeVisible();
+  await line.evaluate((el: HTMLButtonElement) => { window.history.back(); el.click(); });
+  await expect(screen).toHaveCount(0);
+  await page.locator('[data-testid="session-row"][data-token="relay"]').click();
+  await line.tap();
+  await expect(rows).toBeVisible();
+  await page.goBack();
+  await expect(rows).toHaveCount(0);
+  await expect(screen).toBeVisible();
   await page.goBack();
   await expect(screen).toHaveCount(0);
 });

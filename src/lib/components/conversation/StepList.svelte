@@ -9,7 +9,7 @@
   onMount(() => {
     const current = list.querySelector<HTMLElement>(".active, .part");
     if (current && !history && list.scrollHeight > list.clientHeight)
-      list.scrollTop = current.offsetTop - list.offsetTop - 62;
+      list.scrollTop = current.offsetTop - list.offsetTop - Math.max(0, Math.min(62, (list.clientHeight - current.offsetHeight) / 2));
   });
 </script>
 
