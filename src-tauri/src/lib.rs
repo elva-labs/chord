@@ -98,7 +98,7 @@ fn to_window_and_hub(channel: Channel, hub: Arc<Hub>, id: &str) -> Output {
     let _ = hub.attach_here(&id, to_channel(channel));
     Box::new(move |bytes| {
         hub.output(&id, bytes);
-        true
+        hub.followed(&id)
     })
 }
 
@@ -5772,6 +5772,18 @@ mod tests {
         assert!(!attempts.begin("e", "s", later).unwrap().is_cancelled());
     }
     use super::*;
+
+    #[test]
+    fn pty_output_stops_when_the_last_window_channel_is_gone() {
+        let hub = Hub::new(Default::default());
+        let mut output = to_window_and_hub(Channel::new(|_| Ok(())), hub.clone(), "pty");
+        assert!(output(b"first"));
+        let gone = Channel::new(|_| Err(std::io::Error::other("window gone").into()));
+        let mut other = to_window_and_hub(gone, hub.clone(), "other");
+        assert!(!other(b"lost"));
+        hub.attach_here("pty", Box::new(|_| false)).unwrap();
+        assert!(!output(b"last"));
+    }
 
     fn text(items: &[&str]) -> Vec<String> {
         items.iter().map(|item| item.to_string()).collect()
