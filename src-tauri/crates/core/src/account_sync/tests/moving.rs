@@ -291,3 +291,156 @@ fn the_requests_carried_leave_out_the_oldest_where_the_record_would_be_too_large
     let held = b.engine.carrying(TOKEN).unwrap().unwrap();
     assert_eq!(held.version, Some(Version::new("2.1.0")));
 }
+
+fn offer(a: &Machine, b: &Machine) -> crate::account_sync::moving::Transfer {
+    use crate::account_sync::moving::{Change, Transfer};
+    let project = a.engine.project_id(&chord()).unwrap();
+    let checkpoint = crate::account_sync::conversations::Checkpoint {
+        stream: Some("AAAAAAAAAAAAAAAAAAAAAA".parse().unwrap()),
+        parts: vec![(1, [7; 32])],
+        ..Default::default()
+    };
+    a.engine
+        .publish_conversation(
+            TOKEN,
+            &project,
+            &checkpoint,
+            &Conversation::new(1, json!({"session":"c0ffee"})),
+            &Version::new("2.1.0"),
+            &Origin {
+                project_root: "/work".into(),
+                folder: "/work".into(),
+                home: "/home".into(),
+                platform: Platform::current(),
+            },
+            &[],
+            T0 + 7000,
+        )
+        .unwrap()
+        .unwrap();
+    a.engine.flush(T0 + 8000, true).unwrap();
+    b.engine.pull(T0 + 9000).unwrap();
+    let stream = b.engine.carrying(TOKEN).unwrap().unwrap().stream.unwrap();
+    let ticket = Transfer {
+        id: uuid::Uuid::new_v4().to_string(),
+        target: b.engine.this_device().unwrap().to_string(),
+        stream: json!({"id":stream.id,"head":stream.head,"seq":stream.seq}),
+        work: None,
+        snapshot: None,
+        queue: vec![json!({"text":"still waiting"})],
+        asks: vec![],
+    };
+    assert_eq!(
+        a.engine
+            .change_home(
+                TOKEN,
+                a.engine.this_device().unwrap(),
+                Change::Offer(&ticket),
+                T0 + 10000
+            )
+            .unwrap(),
+        Claim::Claimed
+    );
+    ticket
+}
+
+#[test]
+fn two_movers_cannot_take_one_offer_or_substitute_their_own_heads() {
+    use crate::account_sync::moving::Change;
+    let world = World::new();
+    let (a, b, c) = three(&world);
+    let from = a.engine.this_device().unwrap();
+    let ticket = offer(&a, &b);
+    let mut wrong = ticket.clone();
+    wrong.queue.clear();
+    assert_eq!(
+        b.engine
+            .change_home(TOKEN, from, Change::Take(Some(&wrong), None), T0 + 11000)
+            .unwrap(),
+        Claim::Gone
+    );
+    wrong = ticket.clone();
+    wrong.stream["head"] = json!("0".repeat(64));
+    assert_eq!(
+        b.engine
+            .change_home(TOKEN, from, Change::Take(Some(&wrong), None), T0 + 11000)
+            .unwrap(),
+        Claim::Gone
+    );
+    assert_eq!(
+        c.engine.claim_home(TOKEN, from, T0 + 11000).unwrap(),
+        Claim::Gone
+    );
+    std::thread::scope(|scope| {
+        let take = |machine: &Machine| {
+            machine
+                .engine
+                .change_home(TOKEN, from, Change::Take(Some(&ticket), None), T0 + 12000)
+                .unwrap()
+        };
+        let other = scope.spawn(move || take(&c));
+        assert_eq!(take(&b), Claim::Claimed);
+        assert_ne!(other.join().unwrap(), Claim::Claimed);
+    });
+    let home = b.engine.this_device().unwrap();
+    assert_eq!(
+        a.engine
+            .change_home(TOKEN, from, Change::Release(&ticket.id), T0 + 13000)
+            .unwrap(),
+        Claim::Moved(home)
+    );
+    assert_eq!(
+        b.engine
+            .change_home(TOKEN, from, Change::Take(Some(&ticket), None), T0 + 14000)
+            .unwrap(),
+        Claim::Claimed
+    );
+    let id = a.engine.ids().unwrap().id(&kinds::SESSION, TOKEN);
+    assert_eq!(
+        value_of(&world.held_named("session", &id).unwrap(), "moved")["queue"],
+        json!(ticket.queue)
+    );
+}
+
+#[test]
+fn cancelling_and_claiming_the_same_move_choose_one_home_even_after_retry() {
+    use crate::account_sync::moving::Change;
+    for race in [false, true] {
+        let world = World::new();
+        let (a, b, _) = three(&world);
+        let from = a.engine.this_device().unwrap();
+        let ticket = offer(&a, &b);
+        let cancel = || {
+            a.engine
+                .change_home(TOKEN, from, Change::Release(&ticket.id), T0 + 11000)
+                .unwrap()
+        };
+        let take = || {
+            b.engine
+                .change_home(TOKEN, from, Change::Take(Some(&ticket), None), T0 + 11000)
+                .unwrap()
+        };
+        let (released, claimed) = if race {
+            std::thread::scope(|scope| {
+                let other = scope.spawn(cancel);
+                let claimed = take();
+                (other.join().unwrap(), claimed)
+            })
+        } else {
+            (cancel(), take())
+        };
+        assert_ne!(released == Claim::Claimed, claimed == Claim::Claimed);
+        assert_eq!(take(), claimed);
+        assert_eq!(cancel(), released);
+        let id = a.engine.ids().unwrap().id(&kinds::SESSION, TOKEN);
+        let home = if released == Claim::Claimed {
+            from
+        } else {
+            b.engine.this_device().unwrap()
+        };
+        assert_eq!(
+            value_of(&world.held_named("session", &id).unwrap(), "home"),
+            json!(home.to_string())
+        );
+    }
+}

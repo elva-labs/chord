@@ -58,6 +58,28 @@ pub struct Carrying {
     pub home: Id,
 }
 
+/// A single invitation to take the frozen session. Only the named device
+/// can redeem it. The work record can change independently of the session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Transfer {
+    pub id: String,
+    pub target: String,
+    pub stream: Value,
+    pub snapshot: Option<crate::work_snapshot::WorkSnapshot>,
+    pub work: Option<crate::work_state::WorkState>,
+    pub queue: Vec<Value>,
+    pub asks: Vec<Value>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Change<'a> {
+    Offer(&'a Transfer),
+    Release(&'a str),
+    Inspect(&'a str),
+    Take(Option<&'a Transfer>, Option<&'a Took>),
+}
+
 /// How claiming a session's home ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Claim {
@@ -223,6 +245,16 @@ impl Engine {
         took: Option<&Took>,
         now: u64,
     ) -> Result<Claim, Error> {
+        self.change_home(token, from, Change::Take(None, took), now)
+    }
+
+    pub(crate) fn change_home(
+        &self,
+        token: &str,
+        from: Id,
+        change: Change<'_>,
+        now: u64,
+    ) -> Result<Claim, Error> {
         if !is_valid_record_id(token) {
             return Ok(Claim::Gone);
         }
@@ -262,27 +294,96 @@ impl Engine {
                     .get("home")
                     .and_then(Value::as_str)
                     .and_then(|home| home.parse::<Id>().ok());
-                match home {
-                    Some(home) if home == device => return Ok(Claim::Claimed),
-                    Some(home) if home == from => {}
-                    Some(home) => return Ok(Claim::Moved(home)),
-                    None => return Ok(Claim::Gone),
-                }
+                let Some(home) = home else {
+                    return Ok(Claim::Gone);
+                };
+                let held = item.get("transfer");
+                let matches_heads = |ticket: &Transfer| {
+                    item.get("stream") == Some(&ticket.stream)
+                        && item
+                            .get("asks")
+                            .and_then(Value::as_array)
+                            .map(Vec::as_slice)
+                            .unwrap_or_default()
+                            == ticket.asks
+                };
                 let version = mirror.version;
                 let mut body = mirror.body.clone();
                 let mut fields = Map::new();
-                fields.insert("home".into(), Value::String(device.to_string()));
-                fields.insert(
-                    "state".into(),
-                    serde_json::json!({ "state": "idle", "device": device.to_string(), "at": now }),
-                );
-                let mut moved = serde_json::json!({ "at": now, "from": from.to_string(), "to": device.to_string() });
-                if let Some(took) = took {
-                    moved["took"] = serde_json::to_value(took).unwrap_or(Value::Null);
+                match change {
+                    Change::Offer(ticket) => {
+                        if home != device {
+                            return Ok(Claim::Moved(home));
+                        }
+                        if held.is_some()
+                            || !matches_heads(ticket)
+                            || ticket.target == device.to_string()
+                            || ticket.target.parse::<Id>().is_err()
+                        {
+                            return Ok(Claim::Gone);
+                        }
+                        fields.insert("transfer".into(), serde_json::json!(ticket));
+                    }
+                    Change::Release(id) | Change::Inspect(id) => {
+                        if home != device {
+                            return Ok(Claim::Moved(home));
+                        }
+                        if held.is_some_and(|h| h["id"].as_str() != Some(id)) {
+                            return Ok(Claim::Gone);
+                        }
+                        if matches!(change, Change::Inspect(_)) {
+                            return Ok(Claim::Claimed);
+                        }
+                        // Even a missing offer needs a write: a publish sent
+                        // before a crash can still be in flight on this version.
+                        fields.insert("transfer".into(), Value::Null);
+                    }
+                    Change::Take(expected, took) => {
+                        if home == device {
+                            return Ok(
+                                if expected.is_none_or(|t| {
+                                    item.get("moved").is_some_and(|m| m["claim"] == t.id)
+                                }) {
+                                    Claim::Claimed
+                                } else {
+                                    Claim::Gone
+                                },
+                            );
+                        }
+                        if home != from {
+                            return Ok(Claim::Moved(home));
+                        }
+                        if let Some(ticket) = expected {
+                            if ticket.target != device.to_string()
+                                || held != Some(&serde_json::json!(ticket))
+                                || !matches_heads(ticket)
+                            {
+                                return Ok(Claim::Gone);
+                            }
+                            fields.insert("transfer".into(), Value::Null);
+                        } else if held.is_some() {
+                            return Ok(Claim::Gone);
+                        }
+                        fields.insert("home".into(), Value::String(device.to_string()));
+                        fields.insert(
+                            "state".into(),
+                            serde_json::json!({
+                                "state": "idle", "device": device.to_string(), "at": now
+                            }),
+                        );
+                        let mut moved = serde_json::json!({ "at": now, "from": from.to_string(), "to": device.to_string() });
+                        if let Some(took) = took {
+                            moved["took"] = serde_json::to_value(took).unwrap_or(Value::Null);
+                        }
+                        if let Some(ticket) = expected {
+                            moved["claim"] = Value::String(ticket.id.clone());
+                            moved["queue"] = Value::Array(ticket.queue.clone());
+                        }
+                        fields.insert("moved".into(), moved);
+                        // The session that started it stays on the machine it left.
+                        fields.insert("starter".into(), Value::Null);
+                    }
                 }
-                fields.insert("moved".into(), moved);
-                // The session that started it stays on the machine it left.
-                fields.insert("starter".into(), Value::Null);
                 for (field, value) in fields {
                     let stamp = locked.state.clock.stamp_over(body.fields.get(&field), now);
                     body.set(&field, super::body::Entry::new(value, stamp, device));
@@ -304,6 +405,9 @@ impl Engine {
             };
             let sealed = seal_record(&keys, &place, &body.to_json())
                 .map_err(|error| Error::Seal(error.to_string()))?;
+            if sealed.len() > super::engine::MOST_BODY {
+                return Err(Error::TooLarge(kind.kind));
+            }
             let put = PutRecord {
                 if_version: version,
                 schema: SCHEMA,

@@ -373,6 +373,7 @@ pub const SESSION_FIELDS: &[&str] = &[
     "work",
     "last_exchanges",
     "stream",
+    "transfer",
     "moved",
     "asks",
     "starter",
