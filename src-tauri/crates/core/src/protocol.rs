@@ -442,6 +442,16 @@ struct IntegratedSendParams {
     images: Vec<crate::integrated::Image>,
     #[serde(default)]
     answering: Vec<String>,
+    /// When the message was written, in milliseconds, by the device's
+    /// clock. Absent from one that predates it.
+    #[serde(default)]
+    written: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct IntegratedTakenParams {
+    token: String,
+    messages: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -1334,15 +1344,20 @@ fn run(
         }
         "integrated_send" => {
             let p: IntegratedSendParams = parse(params)?;
-            core.integrated_send_as(
+            core.integrated_take_in(
                 &p.id,
                 &p.message,
                 &p.text,
                 &p.images,
                 &p.answering,
                 crate::integrated::MessageSender::read(p.sender),
+                p.written,
             )?;
             Ok(Value::Null)
+        }
+        "integrated_taken" => {
+            let p: IntegratedTakenParams = parse(params)?;
+            value(core.integrated_taken(&p.token, &p.messages)?)
         }
         "integrated_interrupt" => {
             let p: IdParams = parse(params)?;

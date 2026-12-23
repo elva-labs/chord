@@ -1,0 +1,591 @@
+use super::*;
+use crate::caller::{acting, By};
+use crate::integrated::{Event, History, MessageState, Prepared};
+use crate::records::{Records, RecordsCtx};
+use crate::scratch::Scratch;
+use crate::taken::Point;
+use std::borrow::Cow;
+use std::time::{Duration, Instant};
+
+const M1: &str = "00000000-0000-4000-8000-000000000001";
+const M2: &str = "00000000-0000-4000-8000-000000000002";
+const M3: &str = "00000000-0000-4000-8000-000000000003";
+const MINUTE: u64 = 60_000;
+
+/// A harness whose agent writes each line it is given to `given` in the
+/// project's folder, and says it took a message where `takes` is there, and whose history is what the test wrote to
+/// `history.json` there: `[id, text, at]` each, null where it is cut, and
+/// unreadable where the file is absent.
+struct Keeper;
+
+static KEEPER: adapter::Description = adapter::Description {
+    id: Cow::Borrowed("keeper"),
+    product: Cow::Borrowed("Keeper"),
+    caps: adapter::Caps {
+        integrated: true,
+        ..adapter::Caps::NONE
+    },
+    ..super::super::tests::FIXED_HARNESS
+};
+
+impl crate::integrated::Protocol for Keeper {
+    fn name(&self) -> &'static str {
+        "keeper"
+    }
+    fn command(&self, launch: &crate::integrated::Launch) -> Result<Prepared, String> {
+        let mut command = std::process::Command::new("sh");
+        command.current_dir(launch.project).args([
+            "-c",
+            r#"echo "ready c-1"
+            while read -r line; do
+                printf '%s\n' "$line" >> given
+                set -- $line
+                if [ "$1" = send ] && [ -f takes ]; then echo "took $2"; fi
+            done"#,
+        ]);
+        Ok(Prepared {
+            command,
+            files: vec![],
+        })
+    }
+    fn driver(&self, _: &crate::integrated::Launch) -> Box<dyn crate::integrated::Driver> {
+        crate::integrated::tests::fake_driver()
+    }
+    fn trusted(&self, _: &Path, _: Option<&Path>, _: &HashMap<String, String>, _: &Path) -> bool {
+        true
+    }
+    fn trust(
+        &self,
+        _: &Path,
+        _: Option<&Path>,
+        _: &HashMap<String, String>,
+        _: &Path,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl Records for Keeper {
+    fn list_many(&self, _: &RecordsCtx, projects: &[PathBuf]) -> Vec<Vec<transcripts::Transcript>> {
+        projects.iter().map(|_| vec![]).collect()
+    }
+    fn title(&self, _: &RecordsCtx, _: &str) -> Option<String> {
+        None
+    }
+    fn history(
+        &self,
+        _: &RecordsCtx,
+        project: &Path,
+        _: Option<&Path>,
+        _: &str,
+    ) -> Result<History, String> {
+        let read = std::fs::read(project.join("history.json")).map_err(|e| e.to_string())?;
+        let said: Option<Vec<(String, String, u64)>> = serde_json::from_slice(&read).unwrap();
+        let cut = said.is_none();
+        let items = said.unwrap_or_default().into_iter().map(|(id, text, at)| {
+            let event = if id == "end" {
+                Event::TurnEnded {
+                    outcome: crate::integrated::Outcome::Done,
+                    error: None,
+                    total_cost_usd: None,
+                    duration_ms: None,
+                    usage: None,
+                    activity: None,
+                }
+            } else {
+                let mut event = Event::message(&id, MessageState::Sent, None);
+                if let Event::Message { text: words, .. } = &mut event {
+                    *words = Some(text);
+                }
+                event
+            };
+            crate::integrated::Said {
+                at,
+                model: None,
+                event,
+            }
+        });
+        Ok(History {
+            items: items.collect(),
+            cut,
+        })
+    }
+    fn going_on(
+        &self,
+        _: &RecordsCtx,
+        _: &Path,
+        _: Option<&Path>,
+        _: &str,
+        _: &crate::records::TakeUp,
+    ) -> crate::going_on::GoingOn {
+        crate::going_on::whole()
+    }
+}
+
+impl adapter::Harness for Keeper {
+    fn describe(&self) -> &adapter::Description {
+        &KEEPER
+    }
+    fn detect(&self, _: &HashMap<String, String>) -> Option<PathBuf> {
+        None
+    }
+    fn launch(&self, _: &LaunchCtx, _: &str) -> Result<Surface, String> {
+        Err("not started here".into())
+    }
+    fn resume(&self, _: &LaunchCtx, _: &str) -> Result<Surface, String> {
+        Err("not started here".into())
+    }
+    fn integrated(&self) -> Option<&dyn crate::integrated::Protocol> {
+        Some(self)
+    }
+    fn records(&self) -> Option<&dyn Records> {
+        Some(self)
+    }
+}
+
+struct Place {
+    home: Scratch,
+    project: PathBuf,
+}
+
+impl Place {
+    fn new(name: &str) -> Self {
+        let home = Scratch::new(name);
+        let project = home.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("takes"), "").unwrap();
+        Self { home, project }
+    }
+
+    /// The machine's core as its process starts.
+    fn core(&self) -> Core {
+        let mut registry = adapter::Registry::default();
+        registry.register(Arc::new(Keeper)).unwrap();
+        let sink = Arc::new(crate::events::testing::Recorder::default());
+        let core = Core::at_home_with_registry(sink, Some(self.home.to_path_buf()), registry);
+        core.session_store()
+            .unwrap()
+            .hand_over(crate::session_store::SessionData::default())
+            .unwrap();
+        core.sessions_held_here(vec![serde_json::from_value(serde_json::json!({
+            "token": "t-1", "project": self.project, "title": "Fix the relay",
+            "harness": "keeper", "conversation": "c-1",
+            "harnessAccount": null, "started": null, "lastTurn": null,
+            "running": false, "cwd": null, "run": null
+        }))
+        .unwrap()]);
+        core
+    }
+
+    /// What the harness's history holds: messages by id, words and time.
+    fn history(&self, said: &[(&str, &str, u64)]) {
+        std::fs::write(
+            self.project.join("history.json"),
+            serde_json::to_vec(said).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn cut_history(&self) {
+        std::fs::write(self.project.join("history.json"), "null").unwrap();
+    }
+
+    /// The lines the agent was given, once it had `count` or a while went.
+    fn given(&self, count: usize) -> Vec<String> {
+        let read = || -> Vec<String> {
+            std::fs::read_to_string(self.project.join("given"))
+                .unwrap_or_default()
+                .lines()
+                .filter(|line| line.starts_with("send ") || line.starts_with("From Chord"))
+                .map(str::to_string)
+                .collect()
+        };
+        until(|| read().len() >= count);
+        // Long enough for one too many to come.
+        std::thread::sleep(Duration::from_millis(150));
+        read()
+    }
+
+    fn forget_given(&self) {
+        std::fs::remove_file(self.project.join("given")).ok();
+    }
+}
+
+fn until(done: impl Fn() -> bool) -> bool {
+    let end = Instant::now() + Duration::from_secs(5);
+    while !done() {
+        if Instant::now() > end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    true
+}
+
+fn start(core: &Core) -> String {
+    let id = core.sessions_held_resume("t-1").unwrap().id;
+    assert!(until(|| {
+        crate::integrated::snapshot(&core.integrated, &id).is_ok_and(|now| now.ready.is_some())
+    }));
+    id
+}
+
+/// Ends the agent and waits until its process is gone.
+fn stop(core: &Core, id: &str) {
+    let agent = core.integrated.agent_pid(id).unwrap();
+    crate::integrated::stop(&core.integrated, id).unwrap();
+    assert!(until(|| {
+        crate::integrated::snapshot(&core.integrated, id).is_err()
+            && crate::processes::named(agent).is_none()
+    }));
+}
+
+fn taken(core: &Core) -> &Taken {
+    core.integrated.taken.as_ref().unwrap()
+}
+
+fn phone() -> Option<By> {
+    Some(By {
+        client: "p-1".into(),
+        label: "phone".into(),
+    })
+}
+
+fn sends(core: &Core, id: &str, message: &str, written: Option<u64>) -> Result<(), String> {
+    acting(phone(), || {
+        core.integrated_take_in(id, message, "Open a PR", &[], &[], None, written)
+    })
+}
+
+fn state(core: &Core, message: &str) -> Option<State> {
+    core.integrated_taken("t-1", &[message.to_string()])
+        .unwrap()
+        .states
+        .get(message)
+        .copied()
+}
+
+/// A process that ended at `point` as the phone's message came in.
+fn ended_at(place: &Place, point: Point, written: Option<u64>) {
+    let core = place.core();
+    let id = start(&core);
+    taken(&core).dies_at(point);
+    let _ = sends(&core, &id, M1, written);
+    assert!(until(|| taken(&core).dead()), "{point:?} is never reached");
+    stop(&core, &id);
+    drop(core);
+    place.forget_given();
+}
+
+fn now() -> u64 {
+    crate::integrated::now_millis()
+}
+
+#[test]
+fn a_message_held_as_the_process_ended_is_handed_over_once_by_the_next_run() {
+    for point in [Point::AfterHeld, Point::BeforeHanding] {
+        let place = Place::new("taken-held");
+        place.history(&[]);
+        ended_at(&place, point, Some(now()));
+        let core = place.core();
+        assert_eq!(state(&core, M1), Some(State::Held), "{point:?}");
+        let id = start(&core);
+        assert_eq!(place.given(1).len(), 1, "{point:?}");
+        assert_eq!(sends(&core, &id, M1, Some(now())), Err(ALREADY.into()));
+        assert_eq!(place.given(1).len(), 1, "{point:?}");
+        assert!(until(|| state(&core, M1) == Some(State::Given)));
+        stop(&core, &id);
+    }
+}
+
+#[test]
+fn a_message_on_its_way_the_history_lacks_is_handed_over_again_once() {
+    let place = Place::new("taken-lacks");
+    place.history(&[(M2, "Something else", now())]);
+    ended_at(&place, Point::AfterHanding, Some(now()));
+    let core = place.core();
+    let id = start(&core);
+    assert_eq!(place.given(1).len(), 1);
+    assert_eq!(sends(&core, &id, M1, Some(now())), Err(ALREADY.into()));
+    assert_eq!(place.given(1).len(), 1);
+    stop(&core, &id);
+}
+
+#[test]
+fn a_message_on_its_way_the_history_has_is_never_handed_over_again() {
+    for point in [Point::AfterHanding, Point::BeforeGiven, Point::AfterGiven] {
+        let place = Place::new("taken-has");
+        ended_at(&place, point, Some(now()));
+        place.history(&[(M1, "Open a PR", now())]);
+        let core = place.core();
+        let id = start(&core);
+        assert_eq!(state(&core, M1), Some(State::Given), "{point:?}");
+        assert_eq!(sends(&core, &id, M1, Some(now())), Err(ALREADY.into()));
+        assert_eq!(place.given(0), Vec::<String>::new(), "{point:?}");
+        stop(&core, &id);
+    }
+}
+
+#[test]
+fn a_message_the_history_cannot_tell_of_is_unknown_and_its_sender_told() {
+    let unreadable = |_: &Place| {};
+    let cut = |place: &Place| place.cut_history();
+    let other_id = |place: &Place| place.history(&[("item-7", "Open a PR", now())]);
+    let ways: [&dyn Fn(&Place); 3] = [&unreadable, &cut, &other_id];
+    for way in ways {
+        let place = Place::new("taken-unknown");
+        ended_at(&place, Point::AfterHanding, Some(now()));
+        way(&place);
+        let core = place.core();
+        let id = start(&core);
+        let told = crate::integrated::snapshot(&core.integrated, &id)
+            .unwrap()
+            .messages;
+        assert!(
+            told.iter().any(|event| matches!(event, Event::Message {
+                message, state: MessageState::Dropped, error: Some(error), text: Some(text), ..
+            } if message == M1 && error == UNKNOWN && text == "Open a PR")),
+            "{told:?}"
+        );
+        assert_eq!(state(&core, M1), Some(State::Unknown));
+        assert_eq!(sends(&core, &id, M1, Some(now())), Err(UNKNOWN.into()));
+        assert_eq!(place.given(0), Vec::<String>::new());
+        // The owner's own choice to send it again goes under a new id.
+        sends(&core, &id, M2, Some(now())).unwrap();
+        assert_eq!(place.given(1).len(), 1);
+        stop(&core, &id);
+    }
+}
+
+#[test]
+fn a_message_whose_agent_still_ends_waits_until_it_did() {
+    let place = Place::new("taken-ending");
+    std::fs::remove_file(place.project.join("takes")).unwrap();
+    place.history(&[]);
+    let before = place.core();
+    let old = start(&before);
+    sends(&before, &old, M1, Some(now())).unwrap();
+    assert_eq!(place.given(1).len(), 1);
+    let core = place.core();
+    let id = start(&core);
+    assert_eq!(state(&core, M1), Some(State::Handing));
+    assert_eq!(sends(&core, &id, M1, Some(now())), Err(ALREADY.into()));
+    assert_eq!(place.given(1).len(), 1);
+    taken(&before).dies_at(Point::AfterHeld);
+    let _ = taken(&before).take(&Incoming {
+        message: M3,
+        session: "t-other",
+        harness: "keeper",
+        written: None,
+        body: Body {
+            text: String::new(),
+            images: vec![],
+            answering: vec![],
+            by: By::default(),
+        },
+    });
+    stop(&before, &old);
+    place.forget_given();
+    // The phone's next question finds that the agent never read it.
+    assert!(until(
+        || state(&core, M1) != Some(State::Handing) || !place.given(0).is_empty()
+    ));
+    assert_eq!(place.given(1).len(), 1);
+    stop(&core, &id);
+}
+
+#[test]
+fn a_message_from_a_phone_that_says_no_time_waits_for_the_phone_itself() {
+    let place = Place::new("taken-older-phone");
+    place.history(&[]);
+    ended_at(&place, Point::AfterHanding, None);
+    let core = place.core();
+    let id = start(&core);
+    assert_eq!(place.given(0), Vec::<String>::new());
+    sends(&core, &id, M1, None).unwrap();
+    assert_eq!(sends(&core, &id, M1, None), Err(ALREADY.into()));
+    assert_eq!(place.given(1).len(), 1);
+    stop(&core, &id);
+}
+
+#[test]
+fn a_message_taken_before_a_restart_is_not_taken_after_it() {
+    let place = Place::new("taken-restart");
+    place.history(&[]);
+    let core = place.core();
+    let id = start(&core);
+    sends(&core, &id, M1, Some(now())).unwrap();
+    assert!(until(|| state(&core, M1) == Some(State::Given)));
+    stop(&core, &id);
+    drop(core);
+    let core = place.core();
+    let id = start(&core);
+    assert_eq!(sends(&core, &id, M1, Some(now())), Err(ALREADY.into()));
+    assert_eq!(place.given(1).len(), 1);
+    stop(&core, &id);
+}
+
+#[test]
+fn a_message_that_comes_many_times_at_once_is_taken_once() {
+    let place = Place::new("taken-at-once");
+    let core = place.core();
+    let id = start(&core);
+    let written = now();
+    let took = std::thread::scope(|scope| {
+        let ways: Vec<_> = (0..8)
+            .map(|_| scope.spawn(|| sends(&core, &id, M1, Some(written)).is_ok()))
+            .collect();
+        ways.into_iter()
+            .map(|way| way.join().unwrap())
+            .filter(|ok| *ok)
+            .count()
+    });
+    assert_eq!(took, 1);
+    assert_eq!(place.given(1).len(), 1);
+    stop(&core, &id);
+}
+
+#[test]
+fn a_refused_message_may_come_again_and_one_the_session_let_go_may_not() {
+    let place = Place::new("taken-refused");
+    std::fs::remove_file(place.project.join("takes")).unwrap();
+    let core = place.core();
+    let id = start(&core);
+    let bad = || {
+        acting(phone(), || {
+            core.integrated_take_in(&id, M1, "bad", &[], &[], None, Some(now()))
+        })
+    };
+    assert!(bad().unwrap_err().contains("not a message"));
+    assert_eq!(state(&core, M1), None);
+    sends(&core, &id, M1, Some(now())).unwrap();
+    stop(&core, &id);
+    assert_eq!(state(&core, M1), Some(State::Passed));
+    let id = start(&core);
+    assert_eq!(sends(&core, &id, M1, Some(now())), Err(LET_GO.into()));
+    assert_eq!(place.given(1).len(), 1);
+    stop(&core, &id);
+}
+
+#[test]
+fn a_message_left_waiting_can_be_taken_back_before_the_next_run() {
+    let place = Place::new("taken-back");
+    place.history(&[]);
+    ended_at(&place, Point::AfterHeld, Some(now()));
+    let core = place.core();
+    core.integrated_withdraw("no-run", M1).unwrap();
+    assert_eq!(state(&core, M1), Some(State::Passed));
+    let id = start(&core);
+    assert_eq!(place.given(0), Vec::<String>::new());
+    stop(&core, &id);
+}
+
+#[test]
+fn messages_left_go_in_the_order_written_and_say_they_are_late() {
+    let place = Place::new("taken-order");
+    let written = now() - 20 * MINUTE;
+    place.history(&[
+        ("m-new", "Newer", written + MINUTE),
+        ("end", "", written + 2 * MINUTE),
+    ]);
+    let core = place.core();
+    for (message, at) in [(M2, written + 5 * MINUTE), (M1, written)] {
+        let took = taken(&core).take(&Incoming {
+            message,
+            session: "t-1",
+            harness: "keeper",
+            written: Some(at),
+            body: Body {
+                text: message.into(),
+                images: vec![],
+                answering: vec![],
+                by: phone().unwrap(),
+            },
+        });
+        assert_eq!(took, Ok(Found::Ours));
+    }
+    drop(core);
+    let core = place.core();
+    let id = start(&core);
+    let given = place.given(2);
+    assert!(given[0].starts_with(&format!("send {M1} From Chord, not the user: the user wrote the message below on their phone at ")), "{given:?}");
+    assert!(given[0].contains("20 minutes before it reached you. Since then 1 turn has ended here, and you have already been given 1 message the user wrote later. "), "{given:?}");
+    assert!(
+        given[1].starts_with(&format!("send {M2} From Chord, not the user")),
+        "{given:?}"
+    );
+    let told = crate::integrated::snapshot(&core.integrated, &id)
+        .unwrap()
+        .messages;
+    for event in &told {
+        if let Event::Message {
+            text: Some(text),
+            message,
+            ..
+        } = event
+        {
+            assert_eq!(text, message, "the words are the user's alone");
+        }
+    }
+    stop(&core, &id);
+}
+
+#[test]
+fn the_history_says_when_a_phone_wrote_a_message() {
+    let place = Place::new("taken-history");
+    let core = place.core();
+    let id = start(&core);
+    let written = now() - 9 * MINUTE;
+    sends(&core, &id, M1, Some(written)).unwrap();
+    place.history(&[(M1, "Open a PR", now()), (M2, "Typed here", now())]);
+    let history = core
+        .integrated_history("keeper", &place.project, None, "c-1", None)
+        .unwrap()
+        .unwrap();
+    let times: Vec<Option<u64>> = history
+        .items
+        .iter()
+        .map(|said| match &said.event {
+            Event::Message { written, .. } => *written,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(times, [Some(written), None]);
+    stop(&core, &id);
+}
+
+#[test]
+fn the_machine_s_own_window_sends_as_before() {
+    let place = Place::new("taken-window");
+    let core = place.core();
+    let id = start(&core);
+    core.integrated_take_in(&id, M1, "Go on", &[], &[], None, None)
+        .unwrap();
+    assert_eq!(taken(&core).row(M1), Ok(None));
+    assert_eq!(place.given(1).len(), 1);
+    stop(&core, &id);
+}
+
+/// Chord's own end is no answer to the phone: what its agent had not taken
+/// waits for the next run, or is held against the history.
+#[test]
+fn a_message_not_taken_as_chord_quits_goes_with_the_next_run() {
+    let place = Place::new("taken-quit");
+    std::fs::remove_file(place.project.join("takes")).unwrap();
+    place.history(&[]);
+    let core = place.core();
+    let id = start(&core);
+    sends(&core, &id, M1, Some(now())).unwrap();
+    assert_eq!(place.given(1).len(), 1);
+    crate::integrated::stop_all(&core.integrated);
+    assert!(until(
+        || crate::integrated::snapshot(&core.integrated, &id).is_err()
+    ));
+    drop(core);
+    place.forget_given();
+    let core = place.core();
+    let id = start(&core);
+    assert_eq!(place.given(1).len(), 1);
+    assert_eq!(state(&core, M1), Some(State::Handing));
+    stop(&core, &id);
+}

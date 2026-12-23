@@ -3216,6 +3216,8 @@ struct Machine {
     wrote: HashMap<String, Wrote>,
     /// Where the messages from other devices are kept.
     taken: Option<Arc<Taken>>,
+    /// The conversation it was launched in, where that has its id already.
+    launched: Option<String>,
 }
 
 /// A message of the user's on its way to the agent.
@@ -3235,7 +3237,10 @@ impl Machine {
         if let Some(taken) = &self.taken {
             taken.handing(
                 message,
-                self.tracker.conversation().as_deref(),
+                self.tracker
+                    .conversation()
+                    .as_deref()
+                    .or(self.launched.as_deref()),
                 self.agent.and_then(crate::processes::named).as_deref(),
             )?;
         }
@@ -3328,6 +3333,7 @@ impl Machine {
             answering: Vec::new(),
             wrote: HashMap::new(),
             taken: None,
+            launched: None,
         }
     }
 
@@ -4629,6 +4635,10 @@ pub fn start(
         .map(|(home, token)| (home.to_path_buf(), token.to_string()));
     machine.agent = Some(child.id());
     machine.taken = sessions.taken.clone();
+    machine.launched = launch
+        .session
+        .filter(|_| launch.fork.is_none())
+        .map(str::to_string);
     machine.shell = (!machine.driver.runs_commands()).then_some(shell);
     let live = Live::new(id.clone(), machine, Arc::clone(&outbox), lines, kill);
     sessions

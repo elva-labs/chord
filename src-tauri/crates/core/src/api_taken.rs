@@ -1,0 +1,382 @@
+//! The one way in for messages from other devices, and what becomes of
+//! those a process that ended left behind.
+
+use super::*;
+use crate::integrated::{Event, Image, MessageSender};
+use crate::late::Before;
+use crate::taken::{Body, Found, Incoming, Row, State, Taken};
+
+/// Why a message an ended process left is not handed over again.
+pub(crate) const UNKNOWN: &str =
+    "Chord stopped just as the message was handed over, and can't tell whether the agent read it";
+
+const ALREADY: &str = "that message was sent already";
+
+const LET_GO: &str = "the session let go of that message before the agent took it";
+
+/// What [`Core::integrated_taken`] answers.
+#[derive(Debug, Default, serde::Serialize)]
+pub struct TakenStates {
+    /// The state of each message asked about that is known here.
+    pub states: HashMap<String, State>,
+}
+
+impl Core {
+    /// Takes in a message for the session `id`, from another device where
+    /// one is calling, and hands it to the agent. A device's message is
+    /// taken at most once, whichever way and however often it comes, also
+    /// where this process or an earlier one ended partway. `written` is
+    /// when the device says it was written, in milliseconds.
+    #[allow(clippy::too_many_arguments)]
+    pub fn integrated_take_in(
+        &self,
+        id: &str,
+        message: &str,
+        text: &str,
+        images: &[Image],
+        answering: &[String],
+        sender: Option<MessageSender>,
+        written: Option<u64>,
+    ) -> Result<(), String> {
+        let (Some(by), Some(taken)) = (crate::caller::current(), &self.integrated.taken) else {
+            return self.integrated_send_as(id, message, text, images, answering, sender);
+        };
+        let session =
+            crate::integrated::token(&self.integrated, id).unwrap_or_else(|| id.to_string());
+        let run = self.run(id).ok();
+        let written = written.filter(|_| sender.is_none());
+        let incoming = Incoming {
+            message,
+            session: &session,
+            harness: run.as_ref().map_or("", |run| &run.agent),
+            written,
+            body: Body {
+                text: text.to_string(),
+                images: images.to_vec(),
+                answering: answering.to_vec(),
+                by,
+            },
+        };
+        let mut found = taken.take(&incoming)?;
+        if found == Found::Known(State::Handing) && !taken.is_open(message) {
+            if let Some(row) = taken.row(message)? {
+                self.settle_left(taken, &row);
+                found = taken.take(&incoming)?;
+            }
+        }
+        match found {
+            Found::Ours => {}
+            Found::Known(State::Unknown) => return Err(UNKNOWN.into()),
+            Found::Known(State::Passed | State::Refused) => return Err(LET_GO.into()),
+            Found::Known(State::Held | State::Handing | State::Given) => return Err(ALREADY.into()),
+        }
+        let sent = self.send_taken(id, message, &incoming.body, sender, written);
+        if sent.is_err() && !crate::integrated::given(&self.integrated, id, message) {
+            taken.forget(message);
+        }
+        sent
+    }
+
+    fn send_taken(
+        &self,
+        id: &str,
+        message: &str,
+        body: &Body,
+        sender: Option<MessageSender>,
+        written: Option<u64>,
+    ) -> Result<(), String> {
+        let written = written.map(|at| (at, self.missed_before(id, at)));
+        self.integrated_send_written(
+            id,
+            message,
+            &body.text,
+            &body.images,
+            &body.answering,
+            sender,
+            written,
+        )
+    }
+
+    /// What became of the messages `messages` that other devices sent to
+    /// the session `token`. One that waits here for a run is handed over
+    /// where the session has one.
+    pub fn integrated_taken(
+        &self,
+        token: &str,
+        messages: &[String],
+    ) -> Result<TakenStates, String> {
+        let mut said = TakenStates::default();
+        let Some(taken) = &self.integrated.taken else {
+            return Ok(said);
+        };
+        let live = self.live_run(token);
+        for message in messages {
+            let Some(row) = taken.row(message)?.filter(|row| row.session == token) else {
+                continue;
+            };
+            let state = if taken.is_open(message) {
+                row.state
+            } else {
+                match (self.settle_left(taken, &row), &live) {
+                    (State::Held, Some(id)) => {
+                        self.hand_over(taken, id, &row);
+                        taken.row(message)?.map_or(State::Held, |row| row.state)
+                    }
+                    (state, _) => state,
+                }
+            };
+            said.states.insert(message.clone(), state);
+        }
+        Ok(said)
+    }
+
+    /// Hands the run `id` the messages an earlier run of its session left,
+    /// in the order written, and tells of those that may have been read.
+    pub(super) fn hand_over_left(&self, id: &str) {
+        let (Some(taken), Some(token)) = (
+            &self.integrated.taken,
+            crate::integrated::token(&self.integrated, id),
+        ) else {
+            return;
+        };
+        let rows = taken.left(&token).unwrap_or_else(|error| {
+            eprintln!("chord: {error}");
+            vec![]
+        });
+        for row in rows {
+            match self.settle_left(taken, &row) {
+                State::Held => self.hand_over(taken, id, &row),
+                State::Unknown => self.tell_left(id, &row, UNKNOWN),
+                _ => {}
+            }
+        }
+    }
+
+    /// Takes back a message that waits here for its session's next run.
+    /// False where no such message does.
+    pub(super) fn take_back_left(&self, message: &str) -> bool {
+        let Some(taken) = &self.integrated.taken else {
+            return false;
+        };
+        let left = taken.claim(message);
+        if left {
+            taken.settle(message, State::Passed);
+        }
+        left
+    }
+
+    fn hand_over(&self, taken: &Taken, id: &str, row: &Row) {
+        let Some(body) = &row.body else {
+            return;
+        };
+        if !taken.claim(&row.message) {
+            return;
+        }
+        let sent = crate::caller::acting(Some(body.by.clone()), || {
+            self.send_taken(id, &row.message, body, None, row.written)
+        });
+        if let Err(error) = sent {
+            if !crate::integrated::given(&self.integrated, id, &row.message) {
+                taken.settle(&row.message, State::Refused);
+                self.tell_left(id, row, &error);
+            }
+        }
+    }
+
+    fn tell_left(&self, id: &str, row: &Row, error: &str) {
+        let Some(body) = &row.body else {
+            return;
+        };
+        crate::caller::acting(Some(body.by.clone()), || {
+            crate::integrated::left_behind(
+                &self.integrated,
+                id,
+                &row.message,
+                &body.text,
+                &body.images,
+                row.written,
+                error,
+            )
+        });
+    }
+
+    /// The state of a message no run of this process has, with one found on
+    /// its way to the agent held against the harness's own history first.
+    fn settle_left(&self, taken: &Taken, row: &Row) -> State {
+        if row.state != State::Handing {
+            return row.state;
+        }
+        let state = self.fate(row);
+        match state {
+            State::Handing => {}
+            State::Held => {
+                if let Err(error) = taken.unhand(&row.message) {
+                    eprintln!("chord: {error}");
+                    return State::Handing;
+                }
+            }
+            state => taken.settle(&row.message, state),
+        }
+        state
+    }
+
+    /// What became of a message whose process ended as it was handed over:
+    /// `held` only where the history shows the agent does not have it, and
+    /// `handing` while the agent it went to still runs.
+    fn fate(&self, row: &Row) -> State {
+        let history = self.history_of(row);
+        let has = |history: &crate::integrated::History| {
+            history.items.iter().any(|said| {
+                matches!(&said.event, Event::Message { message, .. } if *message == row.message)
+            })
+        };
+        if history.as_ref().is_some_and(has) {
+            return State::Given;
+        }
+        if row.agent.as_deref().is_some_and(crate::processes::runs) {
+            return State::Handing;
+        }
+        // The agent may have written it as it ended, after the read above.
+        let Some(history) = self.history_of(row) else {
+            return State::Unknown;
+        };
+        if has(&history) {
+            return State::Given;
+        }
+        let handed = row.handed.unwrap_or(0);
+        let reaches = !history.cut || history.items.first().is_some_and(|said| said.at < handed);
+        if !reaches || self.said_under_another_id(row, &history, handed) {
+            return State::Unknown;
+        }
+        State::Held
+    }
+
+    /// Whether the history has the message's words since it was handed
+    /// over, as a harness that keeps ids of its own writes them. Words that
+    /// are not known may be any.
+    fn said_under_another_id(
+        &self,
+        row: &Row,
+        history: &crate::integrated::History,
+        handed: u64,
+    ) -> bool {
+        // The harness's clock is this machine's, read to the second by some.
+        let since = handed.saturating_sub(1_000);
+        history.items.iter().any(|said| {
+            let Event::Message { text, .. } = &said.event else {
+                return false;
+            };
+            said.at >= since
+                && row.body.as_ref().is_none_or(|body| {
+                    let text = text.as_deref().unwrap_or_default();
+                    text.trim_end().ends_with(body.text.trim())
+                })
+        })
+    }
+
+    /// The history of the conversation a message was handed over in.
+    fn history_of(&self, row: &Row) -> Option<crate::integrated::History> {
+        let conversation = row.conversation.as_deref()?;
+        let run = {
+            let runs = self
+                .runs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            runs.values()
+                .filter(|run| run.agent == row.harness)
+                .find(|run| run.token.as_deref().map(str::trim) == Some(row.session.as_str()))
+                .cloned()
+        };
+        let (agent, project, cwd, config_dir) = match run {
+            Some(run) => (run.agent, run.project, run.cwd, run.config_dir),
+            None => {
+                let held = self
+                    .sessions_held()
+                    .into_iter()
+                    .find(|held| held.token == row.session)?;
+                let config_dir = match held.harness_account.as_deref() {
+                    Some(name) => self.account_dir(name, &held.harness).ok()?,
+                    None => None,
+                };
+                (
+                    held.harness,
+                    PathBuf::from(held.project),
+                    held.cwd.map(PathBuf::from),
+                    config_dir,
+                )
+            }
+        };
+        if agent != row.harness {
+            return None;
+        }
+        self.integrated_history(
+            &agent,
+            &project,
+            cwd.as_deref(),
+            conversation,
+            config_dir.as_deref(),
+        )
+        .ok()
+        .flatten()
+    }
+
+    /// What the session went through between `written` and the run it is
+    /// in, by its history.
+    fn missed_before(&self, id: &str, written: u64) -> Before {
+        let Some(resumed) = crate::integrated::resumed_at(&self.integrated, id)
+            .filter(|resumed| *resumed > written)
+        else {
+            return Before::default();
+        };
+        let Some(history) = self.run(id).ok().and_then(|run| {
+            self.integrated_history(
+                &run.agent,
+                &run.project,
+                run.cwd.as_deref(),
+                run.session.as_deref()?,
+                run.config_dir.as_deref(),
+            )
+            .ok()
+            .flatten()
+        }) else {
+            return Before::default();
+        };
+        let mut before = Before::default();
+        for said in history.items.iter().filter(|said| said.at < resumed) {
+            match &said.event {
+                Event::TurnEnded { .. } if said.at > written => before.turns += 1,
+                Event::Message {
+                    sender: None | Some(None),
+                    written: at,
+                    ..
+                } if at.unwrap_or(said.at) > written => before.newer += 1,
+                _ => {}
+            }
+        }
+        before
+    }
+
+    /// Adds when the messages of a history were written, where a device
+    /// said.
+    pub(super) fn history_written(&self, history: &mut crate::integrated::History) {
+        let Some(taken) = &self.integrated.taken else {
+            return;
+        };
+        let times = taken.written();
+        if times.is_empty() {
+            return;
+        }
+        for said in &mut history.items {
+            if let Event::Message {
+                message, written, ..
+            } = &mut said.event
+            {
+                *written = times.get(message).copied();
+            }
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+#[path = "api_taken_tests.rs"]
+mod tests;

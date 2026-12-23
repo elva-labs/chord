@@ -58,6 +58,7 @@ integrated_snapshot
 integrated_start
 integrated_stop
 integrated_stop_command
+integrated_taken
 integrated_trust
 integrated_trust_status
 integrated_withdraw

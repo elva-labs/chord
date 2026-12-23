@@ -26,6 +26,8 @@ use crate::{activity, env, git, hook, project, pty, shell, transcripts, watch};
 mod goal_seat;
 #[path = "api_review.rs"]
 mod review;
+#[path = "api_taken.rs"]
+mod taken_in;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -687,6 +689,7 @@ impl Core {
             });
         let mut integrated = crate::integrated::Sessions::default();
         integrated.notifications = notifications;
+        integrated.taken = Some(Arc::new(crate::taken::Taken::new(home.clone())));
         let integrated = Arc::new(integrated);
         #[cfg(all(
             any(target_os = "macos", target_os = "windows", target_os = "linux"),
@@ -2866,6 +2869,7 @@ impl Core {
             run.session.is_none() && run.starter.is_none() && choice.selected.is_some()
         });
         let started = self.start_run(run, at)?;
+        self.hand_over_left(&started.id);
         if let Some(selected) = explicit.and_then(|choice| {
             let started_run = self.run(&started.id).ok()?;
             choice.resolve(None, started_run.reads_only).preference()
@@ -4246,12 +4250,29 @@ impl Core {
         answering: &[String],
         sender: Option<crate::integrated::MessageSender>,
     ) -> Result<(), String> {
+        self.integrated_send_written(id, message, text, images, answering, sender, None)
+    }
+
+    /// Sends a message as [`Core::integrated_send_as`] does, with when a
+    /// device wrote it and what the session went through between then and
+    /// this run.
+    #[allow(clippy::too_many_arguments)]
+    fn integrated_send_written(
+        &self,
+        id: &str,
+        message: &str,
+        text: &str,
+        images: &[crate::integrated::Image],
+        answering: &[String],
+        sender: Option<crate::integrated::MessageSender>,
+        written: Option<(u64, crate::late::Before)>,
+    ) -> Result<(), String> {
         let sender = sender.and_then(crate::integrated::MessageSender::trusted);
         if crate::integrated::given(&self.integrated, id, message) {
             return Err("that message was sent already".into());
         }
         let reservation = self.authors.reserve(message, sender.as_ref())?;
-        if let Err(error) = crate::integrated::send_as(
+        if let Err(error) = crate::integrated::send_written(
             &self.integrated,
             id,
             message,
@@ -4259,6 +4280,7 @@ impl Core {
             images,
             answering,
             sender,
+            written,
         ) {
             if !crate::integrated::given(&self.integrated, id, message) {
                 self.authors.forget(message, reservation);
@@ -4329,6 +4351,9 @@ impl Core {
 
     /// Takes back a message, or a command, the agent has not taken yet.
     pub fn integrated_withdraw(&self, id: &str, message: &str) -> Result<(), String> {
+        if self.take_back_left(message) {
+            return Ok(());
+        }
         crate::integrated::control(
             &self.integrated,
             id,
@@ -4694,6 +4719,7 @@ impl Core {
         };
         let mut history = records.history(&ctx, project, cwd, session)?;
         self.history_senders(&mut history);
+        self.history_written(&mut history);
         if crate::conversation_policy::ENABLED && registry.manifest_hash(agent).is_some() {
             self.history_decisions(agent, session, &mut history);
         }
@@ -4718,6 +4744,7 @@ impl Core {
         ctx.images_apart = true;
         let mut history = records.history(&ctx, project, cwd, session)?;
         self.history_senders(&mut history);
+        self.history_written(&mut history);
         if crate::conversation_policy::ENABLED && registry.manifest_hash(agent).is_some() {
             self.history_decisions(agent, session, &mut history);
         }
@@ -11071,7 +11098,7 @@ pub(crate) mod tests {
     /// fixed title and a fixed history, and which sees the directory of the
     /// account the call names.
     struct Fixed;
-    const FIXED_HARNESS: adapter::Description = adapter::Description {
+    pub(super) const FIXED_HARNESS: adapter::Description = adapter::Description {
         id: Cow::Borrowed("fixed"),
         product: Cow::Borrowed("Fixed"),
         name: Cow::Borrowed("Fixed"),
