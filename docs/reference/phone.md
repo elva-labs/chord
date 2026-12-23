@@ -479,8 +479,14 @@ For an older message saved without its image, **Try again** opens the
 picker so the writer can supply the missing image.
 
 A failed message stands where it was written. After five minutes its
-writing time appears beside **You**. Messages the agent takes stay in
-the order the agent read them.
+writing time appears beside **You**, as it does on a message that has
+waited that long. Messages the agent takes stay in the order the agent
+read them, and one read late keeps its writing time, on the phone and on
+the desktop. What makes a message late, and what the agent is told of it,
+is described under
+[messages from another device](../integrated.md#messages-from-another-device).
+The writing time goes with the message by the account's clock, where the
+account has told the phone that its own clock is wrong.
 
 **Remove** discards a failed message or one still waiting on the phone.
 When a send reply went missing, the phone stops retrying and asks the
@@ -503,10 +509,26 @@ when the run ended or the desktop restarted. A receipt or a matching
 history entry prevents another send. A text match from a harness that
 renumbers messages counts only when the phone knew the earlier number of
 matches. Messages with the same text, such as pictures without words,
-are matched in the order they were sent. A transcript can keep the words without the attachments.
+are matched in the order they were sent. Where an earlier one of them may
+never have arrived, the phone can't tell whose the match is, and asks the
+writer before sending again. A transcript can keep the words without the attachments.
 Missing or truncated history, or an unknown earlier count, can require
 the writer to confirm another attempt. An already-sent
 reply triggers a fresh read to find whether the agent took the message.
+
+A computer that keeps what it has taken is asked first what became of a
+message, and its answer counts over the history. A message it holds for a
+session that does not run has the session started again. One it let go of
+is marked as not taken, with its words kept. When the computer stopped at
+the very moment it handed a message over and its harness's history does
+not settle it, the phone says so and offers **Send again**, which sends
+the words as a new message. Nothing sends them by itself. A computer that
+does not keep this is read by its receipts and history alone.
+
+A message removed while the computer refuses to withdraw it, and which
+neither its receipts nor its history name, keeps its id. After **Undo**,
+**Try again** sends it under that id, so a computer that had it after all
+does not take it twice.
 
 Drafts and untaken messages survive process death. Writes follow a
 300-millisecond typing pause, flush when the page goes into the background,

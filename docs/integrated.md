@@ -815,6 +815,7 @@ the same way.
 | Start | Starts or resumes a session in a project, with a model, a mode, an effort, an account and, for a session that follows a workflow, its instructions, or forks a running session's conversation as described under [forking](#forking). Answers with the session's id and the conversation's id where Chord knows it then, or fails because the folder is not trusted or no tool server can reach a session under a workflow. |
 | Trust | Records trust for the folder named on the card or grants one start in the chats folder. |
 | Send | Sends the user's message, with any images, under an id the window chose: a UUID it has not used in the session. It may name questions the harness waits on that the message answers instead. Each one still open is settled with no answer in the same step as the message is written, and the harness reads the message as the user's reply in the same turn. Claude Code takes a message so. Codex takes it while its running turn waits on those questions and nothing else: the waiting messages are steered into the turn, and once Codex says it took the message, each question is declined with no answers, so the turn goes on and reads the message at its next step. A steer Codex refuses leaves the questions open and the message waiting for the turn to end. Otherwise the questions stay open, as they do when the message is held to go later, behind a command of the user's or its record. A question already answered or withdrawn is left as it is, and the message goes as any other. |
+| Taken | Says what became of messages other devices sent to a session, by the session's token and the messages' ids: `held`, `handing`, `given`, `passed`, `refused` or `unknown`, as described under [messages from another device](#messages-from-another-device). It leaves out an id it does not know. A message that waits for a run is handed over where the session has one. |
 | Interrupt | Stops the running turn. Messages already queued stay queued, and so does the record of a command the agent offered, which starts its turn after. |
 | Send now | Sends every message that waits for a turn now, in the order sent, as described under [sending now](#sending-now), and answers whether the turn was stopped for them, takes them in, or found none waiting. Fails saying why while a request waits for an answer, while the conversation is being compacted, when no turn runs, or when nothing waits. |
 | Run | Runs a command the user typed with a leading `!`, under an id the window chose: a UUID it has not used in the session. It waits for what was sent before it, as described under [commands the user runs](#commands-the-user-runs). Fails with nothing to run, or while the session goes back. |
@@ -970,6 +971,48 @@ project and branch when known. The card offers the agent's one-time
 answers. A team gate that holds a push or pull request takes precedence
 over every mode. Chord refuses it and shows the reason without offering
 approval.
+
+### Messages from another device
+
+A message that another device sends to a session here, a phone among them,
+is taken at most once, however often it comes and also where Chord ends
+partway. The core writes the message's id down before anything reaches the
+agent, in the database it keeps the runs in, which only the user can read.
+A message sent in the window of the machine itself does not go this way.
+
+| State | What it means |
+| --- | --- |
+| `held` | The core has the message and the agent does not. |
+| `handing` | The words are going to the harness. This is written just before they do. |
+| `given` | The agent took the message. |
+| `passed` | It was taken back, or its run ended without taking it. |
+| `refused` | The harness would not take it. |
+| `unknown` | Chord ended as the message was handed over, and nothing tells whether the agent read it. |
+
+The words are kept with the id only while the message is `held` or
+`handing`, and only for a message that says when it was written. A sender
+that does not say sends such a message again itself. An id is kept for 60
+days, and a message written longer ago than that is refused.
+
+The next run of the session is handed what an ended core left, in the order
+written. A `held` message goes as it is. One in `handing` is held against
+the harness's history of the conversation it was handed over in. Where the
+history has it, it was given. Where the whole history lacks both its id and
+its words since then, it is handed over again. While the harness's process
+from before still runs, it is left alone. Otherwise it becomes `unknown`:
+it is never handed over again, and the conversation shows it as not taken,
+saying why. A message left `held` can be taken back while no run is up.
+
+A message is late when the agent gets it five minutes or more after it was
+written, or after a newer message of the user's in the same session. The
+core decides this as it hands the message over, by the time the device sent
+with it; a time in the future counts as now. The agent is then given a note
+ahead of the words. It says when the message was written and how long before,
+how many turns have ended since, how many newer messages the agent was given
+already, and which newer ones are still to come. It asks the agent to read
+the message as said at that time. The conversation leaves the note out and
+shows the time beside **You**. A message that is a command to the harness
+gets no note, since the harness would no longer read it as a command.
 
 ### Across a restart
 
