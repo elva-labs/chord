@@ -25,6 +25,7 @@ import {
   moveHere,
   moveNow,
   onItsWay,
+  onResumeRun,
   refreshArrived,
   refreshWaiting,
   resetContinuing,
@@ -287,6 +288,12 @@ describe("moving a session here", () => {
     });
     expect(await moveHere("t1")).toBeNull();
     expect(move()).toBeUndefined();
+    // Nor starts another round where what changed is nothing to ask about.
+    fake.accountContinueChecks.mockResolvedValue(checks());
+    fake.accountContinue.mockResolvedValueOnce({ outcome: "refused", lines: [] });
+    expect(await moveHere("t1")).toBeNull();
+    expect(move()).toBeUndefined();
+    expect(fake.accountContinue).toHaveBeenCalledTimes(1);
     fake.sessionHold.mockImplementation(async (_host, request) =>
       request.cancel ? { state: "released" } : request.now ? { state: "held" } : (heldAs.shift() ?? { state: "held" }),
     );
@@ -468,7 +475,12 @@ describe("moving it back", () => {
     await moveHere("t1");
     await vi.waitFor(() => expect(continuing.arrived.t1.undo).toBe(true));
     fake.accountMoveBack.mockRejectedValueOnce(new Error("It runs in a terminal here."));
+    const resumed = vi.fn();
+    onResumeRun(resumed);
     await undoMove("t1");
+    // The core may have ended its run before the account said no.
+    expect(resumed).toHaveBeenCalledWith(sessions.all[0].key);
+    onResumeRun(() => {});
     expect(sessions.all).toHaveLength(1);
     expect(move()).toMatchObject({ phase: "failed", text: "It could not move back to Juniper, so it is still here." });
     expect(continuing.arrived.t1.undo).toBe(true);
