@@ -4314,8 +4314,9 @@ export async function installFakeCore(
           folders: string[],
           into: string | null,
           account: string | null,
+          now?: boolean,
         ) => {
-          accountCalls.push(["continueChecks", token, folders, into, account]);
+          accountCalls.push(["continueChecks", token, folders, into, account, now === true]);
           // The checks are `__continueChecks`, or by where the work goes in
           // `__continueChecksInto` (`auto` for none asked); a test holds a
           // read in `__continueChecksHold`, by the same key, to answer reads
@@ -4424,6 +4425,22 @@ export async function installFakeCore(
         accountContinueForget: async (token: string) => {
           accountCalls.push(["continueForget", token]);
           setContinueWaiting(continueWaiting().filter((one) => one.token !== token));
+        },
+        // The sessions that moved here and can move back are `__movedHere`;
+        // `__moveBackLeft` is what one leaves here, and `__moveBackFails`
+        // why it could not go.
+        accountMovedHere: async () => (window as unknown as { __movedHere?: unknown[] }).__movedHere ?? [],
+        accountMoveBack: async (token: string) => {
+          accountCalls.push(["moveBack", token]);
+          const w = window as unknown as { __movedHere?: { token: string }[]; __moveBackLeft?: string; __moveBackFails?: string };
+          if (w.__moveBackFails !== undefined) throw new Error(w.__moveBackFails);
+          w.__movedHere = (w.__movedHere ?? []).filter((one) => one.token !== token);
+          return { left: w.__moveBackLeft ?? null, worktree: false, backOn: null };
+        },
+        accountStayHere: async (token: string) => {
+          accountCalls.push(["stayHere", token]);
+          const w = window as unknown as { __movedHere?: { token: string }[] };
+          w.__movedHere = (w.__movedHere ?? []).filter((one) => one.token !== token);
         },
         sessionHold: async (project: string, request: { token: string; claim: string; now?: boolean; cancel?: boolean }) => {
           accountCalls.push(["sessionHold", project, request]);

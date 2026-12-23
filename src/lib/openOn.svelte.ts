@@ -1,12 +1,12 @@
 /**
- * Picking a session on another machine and choosing Open on from its
- * card both open the machine's project and select the session in it.
+ * Picking a session on another machine opens the machine's project and
+ * selects the session in it.
  *
  * Only the host knows which conversation and run belong to the token.
  * The same host guards a resume against a simultaneous start.
  */
 import { tick } from "svelte";
-import { continuing } from "$lib/continuing.svelte";
+import { onItsWay } from "$lib/continuing.svelte";
 import { core, type ElsewhereSession, type RelayMachine, type RelayStanding, type SessionHereRow } from "$lib/core";
 import { closeElsewhereIfMoved, elsewhere, showElsewhere } from "$lib/elsewhere.svelte";
 import { dropKept, followHeldRun, handleOf } from "$lib/integrated.svelte";
@@ -16,33 +16,25 @@ import { byKey, close, followTerminal, reopened, sessions, type Session } from "
 import { waitForHeldRun } from "$lib/sessionsHeld.svelte";
 import { goTo, isOpen, openProject, workspace } from "$lib/workspace.svelte";
 
-/** What the card offers of opening the session on its machine:
-    - `looking`: the relay is still finding out whether it can open;
-    - `open`: the machine may be opened and is there, so Open on is the
-      card's first way on;
-    - `off`: it may be opened but cannot be now, so Open on stays off
-      beside Continue here, with why in `line`;
-    - `closed`: it does not let other machines open it, so there is no
-      Open on, only `line`;
-    - null while nothing is known of the machine: no Open on and no line. */
+/** Whether the session can be opened on its machine:
+    - `looking`: the relay is still finding out;
+    - `open`: the machine may be opened and is there;
+    - `off`: it may be opened but cannot be now, with why in `line`;
+    - `closed`: it does not let other machines open it, with how to change
+      that in `tip`;
+    - null while nothing is known of the machine. */
 export type OpenOn =
   | { kind: "looking"; name: string }
   | { kind: "open"; name: string; device: string }
-  | { kind: "off"; name: string; line: string }
-  | { kind: "closed"; name: string; line: string };
+  | { kind: "off"; name: string; line: string; tip: string | null }
+  | { kind: "closed"; name: string; line: string; tip: string };
 
 export const openOn = $state({
   /** Why opening failed, by token. */
   failed: {} as Record<string, string>,
 });
 
-/** "last seen 14:02" as the tail of a sentence. */
-function seenTail(seconds: number, now: number): string {
-  const seen = lastSeenLine(seconds, now);
-  return `, ${seen[0].toLowerCase()}${seen.slice(1)}`;
-}
-
-/** What the card offers of opening `one` on its machine, from where the
+/** Whether to open `one` on its machine, from where the
     relay stands for the account and the machines it lists. */
 export function openOnFor(
   one: ElsewhereSession,
@@ -54,7 +46,7 @@ export function openOnFor(
   const machine = machines.find((listed) => listed.machine === one.machineId) ?? null;
   const named = one.machine ?? machine?.name ?? null;
   const name = named === null ? "another machine" : apart(named);
-  const off = (line: string): OpenOn => ({ kind: "off", name, line });
+  const off = (line: string, tip: string | null = null): OpenOn => ({ kind: "off", name, line, tip });
   switch (standing.state) {
     case "starting":
     case "connecting":
@@ -62,11 +54,11 @@ export function openOnFor(
     case "connected":
       break;
     case "off":
-      return off(`Opening machines through your Chord account is off for now, so ${name} can't be opened from here.`);
+      return off(`${atStart(name)} cannot be opened from here for now.`, "Opening machines through your Chord account is off.");
     case "blocked":
-      return off(`Opening machines through your Chord account is paused, so ${name} can't be opened from here.`);
+      return off(`${atStart(name)} cannot be opened from here for now.`, "Opening machines through your Chord account is paused.");
     case "upgrade":
-      return off(`This Chord is too old to open machines through your account. Update it to open ${name}.`);
+      return off(`Update Chord on this machine to open ${name}.`);
     default:
       return null;
   }
@@ -82,35 +74,33 @@ export function openOnFor(
       return {
         kind: "closed",
         name,
-        line: `${atStart(name)} doesn't let other machines open it. To open it from here, turn it on there: Settings › Remote machines › Let your other machines open this one.`,
+        line: `${atStart(name)} is not open to your other machines.`,
+        tip: `To open it from here, turn it on there: Settings › Remote machines › Let your other machines open this one.`,
       };
     case "asleep":
-      return off(`${atStart(name)} is asleep${seenTail(machine.lastSeen, now)}. Open on ${name} comes back when it wakes.`);
+      return off(`${atStart(name)} is asleep.`, lastSeenLine(machine.lastSeen, now));
     case "offline":
-      return off(
-        `${atStart(name)} is offline${seenTail(machine.lastSeen, now)}. Once it is on and Chord runs there, Open on ${name} comes back.`,
-      );
+      return off(`${atStart(name)} is offline.`, lastSeenLine(machine.lastSeen, now));
     case "update":
-      return off(`${atStart(name)} needs Chord updated before it can be opened from here.`);
+      return off(`${atStart(name)} needs a newer Chord.`);
     case "app_update":
-      return off(`This Chord is too old to open ${name}. Update it to open ${name}.`);
+      return off(`Update Chord on this machine to open ${name}.`);
   }
   return null;
 }
 
-/** What the card offers of opening `one` on its machine now. */
+/** Whether to open `one` on its machine now. */
 export function openOnOf(one: ElsewhereSession, now = Date.now()): OpenOn | null {
   return openOnFor(one, relay.standing, relay.machines, now);
 }
 
-/** A pick waits for discovery. A run that needs the user's attention
-    always takes precedence over opening the machine. */
-export function actionFor(one: ElsewhereSession): "wait" | "open" | "card" {
-  const phase = continuing.runs[one.token]?.phase;
-  if (phase === "running" || phase === "unsure") return "card";
+/** A pick waits for discovery. A session on its way here is shown with its
+    line, and one whose machine is out of reach with why. */
+export function actionFor(one: ElsewhereSession): "wait" | "open" | "still" {
+  if (onItsWay(one.token)) return "still";
   const kind = openOnOf(one)?.kind;
   if (kind === "looking") return "wait";
-  return kind === "open" ? "open" : "card";
+  return kind === "open" ? "open" : "still";
 }
 
 /** The terminal view supplies the grid and attaches to the pty while the
@@ -230,9 +220,26 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     const why = String(error).replace(/^Error: /, "");
     openOn.failed[token] = why.startsWith("no such method")
       ? `${atStart(name)} needs Chord updated before its sessions can be opened from here.`
-      : `Couldn't open ${name}: ${why}. Try again, or continue here.`;
-    showElsewhere(token, "card");
+      : `Couldn't open ${name}: ${why}.`;
+    showElsewhere(token, "still");
     return null;
+  }
+}
+
+/** Picks up a session opened live on its machine again once a move of it
+    here stopped, since the machine ended its run to let it go. */
+export async function reattach(one: ElsewhereSession): Promise<void> {
+  const row = sessions.all.find((session) => session.token === one.token && hostOf(session.project) !== null);
+  const offered = openOnOf(one);
+  if (row === undefined || offered?.kind !== "open") return;
+  try {
+    const { host } = await core().relayOpen(offered.device);
+    const held = (await core().sessionsHeld(host)).rows.find((each) => each.token === one.token);
+    if (held === undefined || (held.terminal && held.run === null)) return;
+    const run = held.run ?? (await core().sessionsHeldResume(row.project, one.token)).id;
+    if (byKey(row.key) === row && handleOf(row.key) !== run && row.ptyId !== run) await followHeld(row.project, held, run);
+  } catch {
+    // The row says that its session stopped, and offers to resume it.
   }
 }
 

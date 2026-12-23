@@ -138,7 +138,7 @@ beforeEach(() => {
   fake.refuse = null;
   fake.snapshotGate = null;
   fake.resumeError = null;
-  continuing.runs = {};
+  continuing.moves = {};
   resetWorkflows();
   resetIntegrated();
   resetOpenOn();
@@ -148,16 +148,17 @@ beforeEach(() => {
   closeElsewhere();
 });
 
-describe("what the card offers of opening a session on its machine", () => {
+describe("opening a session on its machine", () => {
   it("offers Open on a machine that lets others open it and is online", () => {
     expect(openOnFor(one(), CONNECTED, [machine()], NOW)).toEqual({ kind: "open", name: "Studio", device: "d-studio" });
   });
 
-  it("offers no button, only the quiet line, for a machine closed to others", () => {
+  it("says so, and how to change it, for a machine closed to others", () => {
     expect(openOnFor(one(), CONNECTED, [machine({ state: "closed", choosable: false })], NOW)).toEqual({
       kind: "closed",
       name: "Studio",
-      line: "Studio doesn't let other machines open it. To open it from here, turn it on there: Settings › Remote machines › Let your other machines open this one.",
+      line: "Studio is not open to your other machines.",
+      tip: "To open it from here, turn it on there: Settings › Remote machines › Let your other machines open this one.",
     });
   });
 
@@ -167,33 +168,35 @@ describe("what the card offers of opening a session on its machine", () => {
     try {
       expect(openOnFor(one(), CONNECTED, [machine({ state: "closed", choosable: false })], NOW)).toMatchObject({
         name: "the other Studio",
-        line: expect.stringMatching(/^The other Studio doesn't let other machines open it\./),
+        line: expect.stringMatching(/^The other Studio is not open to your other machines\./),
       });
     } finally {
       chordAccount.overview.machineName = here;
     }
   });
 
-  it("keeps Open on off for an asleep or offline machine, saying when it was last seen", () => {
+  it("says why for an asleep or offline machine, saying when it was last seen", () => {
     const at = (state: RelayMachine["state"]) => openOnFor(one(), CONNECTED, [machine({ state, choosable: false })], NOW);
     const seen = new Date(SEEN * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     expect(at("asleep")).toEqual({
       kind: "off",
       name: "Studio",
-      line: `Studio is asleep, last seen ${seen}. Open on Studio comes back when it wakes.`,
+      line: "Studio is asleep.",
+      tip: `Last seen ${seen}`,
     });
     expect(at("offline")).toEqual({
       kind: "off",
       name: "Studio",
-      line: `Studio is offline, last seen ${seen}. Once it is on and Chord runs there, Open on Studio comes back.`,
+      line: "Studio is offline.",
+      tip: `Last seen ${seen}`,
     });
   });
 
-  it("keeps Open on off with the relay's words where either side needs an update or the relay is off", () => {
+  it("says why where either side needs an update or the relay is off", () => {
     expect(openOnFor(one(), CONNECTED, [machine({ state: "update", choosable: false })], NOW)?.kind).toBe("off");
     expect(openOnFor(one(), CONNECTED, [machine({ state: "app_update", choosable: false })], NOW)?.kind).toBe("off");
-    expect(openOnFor(one(), { state: "off" }, [], NOW)).toMatchObject({ kind: "off", line: expect.stringContaining("is off for now") });
-    expect(openOnFor(one(), { state: "upgrade" }, [], NOW)).toMatchObject({ kind: "off", line: expect.stringContaining("too old") });
+    expect(openOnFor(one(), { state: "off" }, [], NOW)).toMatchObject({ kind: "off", line: expect.stringContaining("cannot be opened from here for now") });
+    expect(openOnFor(one(), { state: "upgrade" }, [], NOW)).toMatchObject({ kind: "off", line: expect.stringContaining("Update Chord on this machine") });
   });
 
   it("distinguishes discovery from a machine missing from the list", () => {
@@ -219,18 +222,16 @@ describe("opening a session on its machine", () => {
     expect(actionFor(one())).toBe("wait");
     expect(openOnOf(one())?.kind).toBe("looking");
     relay.machines = [machine({ state: "offline", choosable: false })];
-    expect(actionFor(one())).toBe("card");
+    expect(actionFor(one())).toBe("still");
     relay.machines = [machine()];
     expect(actionFor(one())).toBe("open");
-    expect(actionFor(one({ machineId: "absent" }))).toBe("card");
+    expect(actionFor(one({ machineId: "absent" }))).toBe("still");
   });
 
-  it("keeps a run waiting for an answer on its card even when the machine is online", () => {
-    continuing.runs["t-relay"] = {
-      phase: "unsure", acting: null, left: null, reason: "offline", checkout: "/here",
-      kept: null, whole: true, onlyForget: false, worktree: false, backOn: null,
-    };
-    expect(actionFor(one())).toBe("card");
+  it("keeps a session on its way here with its line even when the machine is online", () => {
+    continuing.moves["t-relay"] = { phase: "moving", count: null, total: null, cancelling: false, late: false };
+    expect(actionFor(one())).toBe("still");
+    delete continuing.moves["t-relay"];
   });
 
   it("leaves a later selection in front when the snapshot arrives", async () => {
@@ -263,9 +264,9 @@ describe("opening a session on its machine", () => {
   it("does not put a failure over a later pick of the same session", async () => {
     fake.refuse = "disconnected";
     const opening = openOnMachine(one());
-    showElsewhere("t-relay", "card");
+    showElsewhere("t-relay", "still");
     expect(await opening).toBeNull();
-    expect(elsewhere.at?.mode).toBe("card");
+    expect(elsewhere.at?.mode).toBe("still");
     expect(openOn.failed["t-relay"]).toBeUndefined();
   });
 
@@ -408,7 +409,7 @@ describe("opening a session on its machine", () => {
     expect(await openOnMachine(one())).toBeNull();
     expect(openOn.failed["t-relay"]).toContain("terminal session");
     expect(fake.calls).toEqual(["open d-studio", `held ${STUDIO}`]);
-    expect(elsewhere.at?.mode).toBe("card");
+    expect(elsewhere.at?.mode).toBe("still");
   });
 
   it("waits for the host's start to appear and follows it without resuming twice", async () => {
@@ -430,7 +431,7 @@ describe("opening a session on its machine", () => {
     fake.resumeError = "account unavailable";
     expect(await openOnMachine(one())).toBeNull();
     expect(openOn.failed["t-relay"]).toContain("account unavailable");
-    expect(elsewhere.at?.mode).toBe("card");
+    expect(elsewhere.at?.mode).toBe("still");
     expect(sessions.all).toEqual([]);
   });
 
@@ -445,14 +446,14 @@ describe("opening a session on its machine", () => {
     running();
     fake.rows[1].conversation = "old";
     expect(await openOnMachine(one())).toBeNull();
-    expect(elsewhere.at?.mode).toBe("card");
+    expect(elsewhere.at?.mode).toBe("still");
     expect(sessions.all).toEqual([]);
   });
 
   it("says why when the machine cannot be opened, and opens nothing", async () => {
     fake.refuse = "Studio stopped answering";
     expect(await openOnMachine(one())).toBeNull();
-    expect(openOn.failed["t-relay"]).toBe("Couldn't open Studio: Studio stopped answering. Try again, or continue here.");
+    expect(openOn.failed["t-relay"]).toBe("Couldn't open Studio: Studio stopped answering.");
     expect(workspace.open).toEqual([]);
   });
 

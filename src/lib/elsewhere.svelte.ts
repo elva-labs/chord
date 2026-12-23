@@ -53,7 +53,9 @@ export const TICK_MS = 30_000;
 /** The most commits not pushed the core counts; more read as this many. */
 export const UNPUSHED_MOST = 999;
 
-type Mode = "pick" | "opening" | "card";
+/** A pick waits to know whether its machine can be opened, is opening
+    there, or stays here with its line, as it cannot be opened now. */
+type Mode = "pick" | "opening" | "still";
 
 export const elsewhere = $state({
   /** The token of the other machine's session on screen, if any. */
@@ -213,7 +215,7 @@ export function openElsewhere(): { session: ElsewhereSession; project: string } 
 }
 
 export function showElsewhere(token: string, mode: Mode = "pick") {
-  if (elsewhere.open === token && elsewhere.at && elsewhere.at.mode !== "card" && mode !== "card") {
+  if (elsewhere.open === token && elsewhere.at && elsewhere.at.mode !== "still" && mode !== "still") {
     // Discovery and connecting share one pick, including its deadline.
     if (mode === "opening") elsewhere.at.mode = mode;
     return;
@@ -426,7 +428,8 @@ export function newerWorkTip(one: ElsewhereSession): string {
   return `${lead}${changes}${copy}`;
 }
 
-function leftOutTip(file: LeftOutFile, machine: string): string {
+/** Why a file stayed on its machine. */
+export function leftOutTip(file: LeftOutFile, machine: string): string {
   switch (file.reason) {
     case "tooLarge":
       return `Larger than the 10 MB a file can be. It stays on ${machine}.`;
