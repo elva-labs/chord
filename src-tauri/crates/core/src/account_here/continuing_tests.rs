@@ -4727,6 +4727,43 @@ fn a_damaged_record_of_the_moves_here_does_not_hide_a_new_one() {
 }
 
 #[test]
+fn a_session_that_goes_on_here_is_not_undone_whatever_the_list_beside_it_holds() {
+    let two = Two::new("stay-beside-damaged");
+    let (_source, asked, _) = two.sent(Vec::new());
+    assert!(continued(&two.taken(&asked)));
+    let beside = kept_in(&two, crate::held_moves::STAYS_HERE);
+    fs::write(&beside, "{").unwrap();
+    two.here.stay_here(TOKEN).unwrap();
+    assert_eq!(fs::read_to_string(&beside).unwrap(), "{");
+    fs::remove_file(&beside).unwrap();
+    assert!(two.undo().is_err());
+    assert_eq!(two.home_now(), two.engine().this_device().unwrap());
+}
+
+#[test]
+fn a_session_does_not_go_on_here_while_its_undo_cannot_be_ended() {
+    let two = Two::new("stay-unsure");
+    let (_source, asked, _) = two.sent(Vec::new());
+    assert!(continued(&two.taken(&asked)));
+    let file = kept_in(&two, crate::held_moves::MOVED_HERE);
+    let record = fs::read(&file).unwrap();
+    // A folder of its name cannot be read, and says nothing of the moves.
+    fs::remove_file(&file).unwrap();
+    fs::create_dir_all(file.join("in the way")).unwrap();
+    assert!(two.here.stay_here(TOKEN).is_err());
+    fs::remove_dir_all(&file).unwrap();
+    fs::write(&file, record).unwrap();
+    assert!(two.here.moved_here()[0].undo);
+    two.here.stay_here(TOKEN).unwrap();
+    assert!(two.undo().is_err());
+
+    // One that is damaged is set aside, so nothing in it is undone.
+    fs::write(&file, "{").unwrap();
+    two.here.stay_here(TOKEN).unwrap();
+    assert!(!file.exists());
+}
+
+#[test]
 fn an_undo_that_comes_late_leaves_a_newer_move_alone() {
     let two = Two::new("undo-late");
     let (_source, asked, _) = two.sent(Vec::new());

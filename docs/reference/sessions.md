@@ -3531,7 +3531,10 @@ ends it. It makes no difference which device that comes from, so a message
 from a phone ends it as well, and so does one that was already waiting for
 the session and is sent as it starts. A session that brought queued
 messages, one in a terminal and one archived here cannot be undone either.
-After that, Move here on the other machine does the same.
+After that, Move here on the other machine does the same. Where Chord cannot
+write down that work goes on here, or cannot read what it keeps of the moves
+that can be undone, it refuses the message and says why, since the session
+could otherwise still be moved back.
 
 Undo ends the session's run here first. Where that is not possible, as for
 one that runs in a terminal of another window, nothing moves, and the line

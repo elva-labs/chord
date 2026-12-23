@@ -590,7 +590,7 @@ impl super::AccountHere {
     /// Keeps the move of the session `token` here for good, as it goes on
     /// here. Refuses for one on its way back.
     pub fn stay_here(&self, token: &str) -> Result<(), String> {
-        self.inner.stay_here(token)
+        self.inner.keep_move(token)
     }
 
     /// Every run of continuing that waits on the user, whatever the
@@ -644,6 +644,9 @@ pub(super) struct Unsure {
     #[serde(skip)]
     settled: Option<String>,
 }
+
+/// The moves here as a file of the state folder holds them, by token.
+type Moves = serde_json::Map<String, serde_json::Value>;
 
 /// The runs that wait on the user, as the state folder holds them.
 #[derive(Default)]
@@ -2070,36 +2073,9 @@ impl Inner {
         aside: bool,
         edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> T,
     ) -> Result<T, String> {
-        type Moves = serde_json::Map<String, serde_json::Value>;
         let _one = super::holding::held(&self.moves.here);
-        let folder = crate::home::dir(&self.home);
-        let read = |name: &str| -> Result<Moves, String> {
-            let path = folder.join(name);
-            match std::fs::read(&path) {
-                Ok(bytes) => match serde_json::from_slice(&bytes) {
-                    Ok(all) => Ok(all),
-                    Err(_) if aside => std::fs::rename(&path, path.with_extension("damaged"))
-                        .map(|()| Moves::new())
-                        .map_err(|e| format!("{}: {e}", path.display())),
-                    Err(e) => Err(format!("{} could not be read ({e})", path.display())),
-                },
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Moves::new()),
-                Err(e) => Err(format!("{}: {e}", path.display())),
-            }
-        };
-        let write = |name: &str, all: &Moves| -> Result<(), String> {
-            let path = folder.join(name);
-            if all.is_empty() {
-                return match std::fs::remove_file(&path) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
-                    _ => Ok(()),
-                };
-            }
-            let text = serde_json::to_string(all).map_err(|e| e.to_string())?;
-            crate::hook::write_whole_at(&path, &text, None).map(|_| ())
-        };
-        let undoable = read(crate::held_moves::MOVED_HERE)?;
-        let staying = read(crate::held_moves::STAYS_HERE)?;
+        let undoable = self.read_kept(crate::held_moves::MOVED_HERE, aside)?;
+        let staying = self.read_kept(crate::held_moves::STAYS_HERE, aside)?;
         // One in both was being written as one that stays.
         let mut all = undoable.clone();
         all.extend(staying.clone());
@@ -2108,12 +2084,42 @@ impl Inner {
             .into_iter()
             .partition(|(_, entry)| crate::held_moves::stays(entry));
         if stays != staying {
-            write(crate::held_moves::STAYS_HERE, &stays)?;
+            self.write_kept(crate::held_moves::STAYS_HERE, &stays)?;
         }
         if moved != undoable {
-            write(crate::held_moves::MOVED_HERE, &moved)?;
+            self.write_kept(crate::held_moves::MOVED_HERE, &moved)?;
         }
         Ok(done)
+    }
+
+    /// One of the two files of the moves here. The caller holds the lock on
+    /// them. With `aside`, a damaged one is set aside under another name and
+    /// reads as empty.
+    fn read_kept(&self, name: &str, aside: bool) -> Result<Moves, String> {
+        let path = crate::home::dir(&self.home).join(name);
+        match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(all) => Ok(all),
+                Err(_) if aside => std::fs::rename(&path, path.with_extension("damaged"))
+                    .map(|()| Moves::new())
+                    .map_err(|e| format!("{}: {e}", path.display())),
+                Err(e) => Err(format!("{} could not be read ({e})", path.display())),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Moves::new()),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+
+    fn write_kept(&self, name: &str, all: &Moves) -> Result<(), String> {
+        let path = crate::home::dir(&self.home).join(name);
+        if all.is_empty() {
+            return match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+                _ => Ok(()),
+            };
+        }
+        let text = serde_json::to_string(all).map_err(|e| e.to_string())?;
+        crate::hook::write_whole_at(&path, &text, None).map(|_| ())
     }
 
     /// Keeps the move of `token` here, in place of an earlier one. One that
@@ -2146,18 +2152,23 @@ impl Inner {
     }
 
     /// Notes that the session `token` goes on here in the record of its
-    /// move, where that still waits.
-    fn note_went_on(&self, token: &str) {
+    /// move, where that still waits: once that is over it is not kept to
+    /// be undone. Answers whether there is such a record, and fails where
+    /// the note could not be written.
+    fn note_went_on(&self, token: &str) -> Result<bool, String> {
         let mut slot = self.waits();
-        let Some(run) = slot.waits.runs.get_mut(token).filter(|run| !run.went_on) else {
-            return;
+        let Some(run) = slot.waits.runs.get_mut(token) else {
+            return Ok(false);
         };
-        run.went_on = true;
-        if let Err(error) = self.write_waits(&slot.waits) {
-            if let Some(run) = slot.waits.runs.get_mut(token) {
-                run.unsaved = Some(error);
-            }
+        if run.went_on && run.unsaved.is_none() {
+            return Ok(true);
         }
+        run.went_on = true;
+        let saved = self.write_waits(&slot.waits);
+        if let Some(run) = slot.waits.runs.get_mut(token) {
+            run.unsaved = saved.as_ref().err().cloned();
+        }
+        saved.map(|()| true)
     }
 
     fn moved_here(&self) -> Vec<MovedHere> {
@@ -2477,32 +2488,47 @@ impl Inner {
         Ok(true)
     }
 
-    fn stay_here(&self, token: &str) -> Result<(), String> {
-        // Moves that do not read are never undone, so nothing is at stake.
-        if self.moves_here(|_| ()).is_err() {
-            self.note_went_on(token);
-            return Ok(());
-        }
-        self.keep_move(token)
-    }
-
     /// Takes the move of `token` out of those that can be undone, keeping
     /// what it placed. Refuses for one on its way back that the account may
-    /// have there.
+    /// have there, and where it cannot be made sure that the move is not
+    /// undone later. The file of the moves that stay offers no way back, so
+    /// it does not matter to that whether it reads.
     pub(super) fn keep_move(&self, token: &str) -> Result<(), String> {
-        let one = self
-            .moves_here(|all| match all.get(token) {
-                Some(value) if crate::held_moves::returning(value) => {
-                    Err(crate::held_moves::returning_words(value))
+        use crate::held_moves::{MOVED_HERE, STAYS_HERE};
+        let one = {
+            let _one = super::holding::held(&self.moves.here);
+            let mut all = match self.read_kept(MOVED_HERE, true) {
+                Ok(all) => all,
+                // A move that still waits is not in the file yet.
+                Err(_) if self.note_went_on(token)? => return Ok(()),
+                Err(why) => {
+                    return Err(format!(
+                        "Chord cannot tell whether this session can still be moved back, so it does not go on here yet. {why}"
+                    ))
                 }
-                _ => {
-                    self.note_went_on(token);
-                    Ok(all.remove(token))
+            };
+            if let Some(value) = all
+                .get(token)
+                .filter(|value| crate::held_moves::returning(value))
+            {
+                return Err(crate::held_moves::returning_words(value));
+            }
+            self.note_went_on(token)?;
+            let one = all.remove(token);
+            if one.is_some() {
+                self.write_kept(MOVED_HERE, &all)?;
+            }
+            // One left here is only listed longer.
+            if let Ok(mut stays) = self.read_kept(STAYS_HERE, false) {
+                if stays.remove(token).is_some() {
+                    let _ = self.write_kept(STAYS_HERE, &stays);
                 }
-            })??
-            // What one that brought messages placed is kept already.
-            .filter(|value| !crate::held_moves::stays(value))
-            .and_then(|value| serde_json::from_value::<Unsure>(value).ok());
+            }
+            one
+        }
+        // What one that brought messages placed is kept already.
+        .filter(|value| !crate::held_moves::stays(value))
+        .and_then(|value| serde_json::from_value::<Unsure>(value).ok());
         if let Some((one, (harness, placed))) =
             one.and_then(|one| one.placed.clone().map(|placed| (one, placed)))
         {
@@ -2518,7 +2544,7 @@ impl Inner {
     pub(super) fn not_moved_back(&self, tokens: &[String]) {
         for token in tokens {
             let _ = self.moved_back_told(token);
-            let _ = self.stay_here(token);
+            let _ = self.keep_move(token);
         }
     }
 
