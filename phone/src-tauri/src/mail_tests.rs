@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use chord_link::account_crypto::wire::{MessageState, MessagesState, RefusalReason};
+use chord_link::account_keys::new_key;
 use chord_link::account_mail::Letters;
 use serde_json::{json, Value};
 
@@ -352,6 +353,46 @@ fn a_message_refused_since_its_session_moved_says_where_to() {
             M2: { "state": "refused", "sessionGone": false, "moved": { "to": null } },
         })
     );
+}
+
+#[test]
+fn a_refusal_whose_reason_can_not_be_read_yet_leaves_the_message_as_it_is() {
+    let writer = Writer::new();
+    writer.seals(M1, "words");
+    writer.sends("deposit", M1);
+    let desk = &writer.desk.world.client;
+    let plan = new_key::plan(desk).unwrap();
+    new_key::make(desk, &plan, &[], 2_000).unwrap();
+    let letters = Letters::open(&writer.desk.world.client).unwrap();
+    let message = *writer
+        .desk
+        .server
+        .state()
+        .mailbox
+        .held
+        .keys()
+        .next()
+        .unwrap();
+    let moved = letters.refuse(&message, RefusalReason::SessionMoved, Some(id(5)));
+    assert_eq!(moved, Ok(MessageState::Refused));
+    let stands = || writer.ask(json!({ "ask": "stands", "messages": [M1] }));
+    writer
+        .desk
+        .server
+        .state()
+        .unreachable
+        .insert("account/keys".into());
+    assert_eq!(
+        stands(),
+        json!({ M1: { "state": "busy", "sessionGone": false } })
+    );
+    writer
+        .desk
+        .server
+        .state()
+        .unreachable
+        .remove("account/keys");
+    assert_eq!(stands()[M1]["moved"]["to"], json!(id(5).to_string()));
 }
 
 #[test]

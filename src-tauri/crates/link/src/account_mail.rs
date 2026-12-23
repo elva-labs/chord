@@ -139,7 +139,9 @@ pub fn reopen(client: &Client, ready: &Ready) -> Option<MessageContent> {
 }
 
 /// How a message of this phone's stands in the account, with why the
-/// computer refused it where it did and that can be read.
+/// computer refused it where it did and that can be read. A refusal whose
+/// reason is under a key this phone has not taken up yet is
+/// [`MessageState::Unknown`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stand {
     pub id: Id,
@@ -150,23 +152,62 @@ pub struct Stand {
 /// How the messages `ids` of this phone's stand. One the account does not
 /// hold is left out.
 pub fn stands(client: &Client, ids: &[Id]) -> Result<Vec<Stand>, Error> {
-    let (account, api, _) = client.account_snapshot()?;
+    let (mut account, api, _) = client.account_snapshot()?;
     let api = api.asking_once();
     let mut stands = Vec::new();
+    let mut renewed = false;
     for ids in ids.chunks(MESSAGE_IDS) {
-        stands.extend(api.message_states(ids)?.into_iter().map(|message| {
-            let reason = message.reason.as_ref().and_then(|sealed| {
-                let (keys, sealed) = (account.epoch_keys()?, sealed.as_slice());
-                open_reason(keys, account.id(), &message.id, &message.to, sealed).ok()
-            });
-            Stand {
-                id: message.id,
-                state: message.state,
-                reason,
+        for message in api.message_states(ids)? {
+            let mut why = Why::of(&account, &message);
+            if why == Why::NotYet && !renewed {
+                // Whatever it finds is the last word of this time.
+                renewed = true;
+                if keys::take_up(client).is_ok() {
+                    account = held(client)?;
+                    why = Why::of(&account, &message);
+                }
             }
-        }));
+            let (state, reason) = match why {
+                Why::Said(reason) => (message.state, Some(reason)),
+                Why::NotSaid => (message.state, None),
+                Why::NotYet => (MessageState::Unknown, None),
+            };
+            stands.push(Stand {
+                id: message.id,
+                state,
+                reason,
+            });
+        }
     }
     Ok(stands)
+}
+
+/// Why a computer refused a message, as far as this phone can read it.
+#[derive(Debug, PartialEq, Eq)]
+enum Why {
+    Said(RefusalContent),
+    /// It was not refused, or its reason can never be read.
+    NotSaid,
+    /// The reason is under a newer key than this phone has.
+    NotYet,
+}
+
+impl Why {
+    fn of(account: &Account, message: &Message) -> Why {
+        let Some(sealed) = &message.reason else {
+            return Why::NotSaid;
+        };
+        // A phone that has just joined has none.
+        let Some(keys) = account.epoch_keys() else {
+            return Why::NotYet;
+        };
+        let sealed = sealed.as_slice();
+        match open_reason(keys, account.id(), &message.id, &message.to, sealed) {
+            Ok(reason) => Why::Said(reason),
+            Err(crypto::Error::UnknownEpoch(epoch)) if epoch > keys.latest().epoch() => Why::NotYet,
+            Err(_) => Why::NotSaid,
+        }
+    }
 }
 
 /// How a computer stands with a phone that is about to send a message on to

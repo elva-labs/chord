@@ -250,6 +250,51 @@ fn a_phone_reads_how_its_messages_stand_and_why_one_was_refused() {
 }
 
 #[test]
+fn a_reason_under_a_newer_key_is_read_with_it_or_the_message_is_not_settled() {
+    let bench = bench();
+    let api = phone(&bench);
+    for n in [9, 10, 11] {
+        let ready = write(&bench, n, "words", None);
+        api.deposit_message(&ready.deposit).unwrap();
+    }
+    rotate(&bench.desk, &[]);
+    let letters = Letters::open(&bench.desk.world.client).unwrap();
+    for n in [10, 11] {
+        letters
+            .refuse(&id(n), RefusalReason::SessionMoved, Some(id(5)))
+            .unwrap();
+    }
+    let told = || {
+        let mut stands = stands(&bench.client, &[id(9), id(10), id(11)]).unwrap();
+        stands.sort_by_key(|stand| stand.id);
+        let told = stands.into_iter().map(|stand| (stand.state, stand.reason));
+        told.collect::<Vec<_>>()
+    };
+    let waits = (MessageState::Waiting, None);
+    let not_yet = (MessageState::Unknown, None);
+    let keys = || "account/keys".to_string();
+    bench.desk.server.state().unreachable.insert(keys());
+    assert_eq!(told(), [waits, not_yet, not_yet]);
+    bench.desk.server.state().unreachable.remove(&keys());
+    let moved = refusal(RefusalReason::SessionMoved, Some(id(5)));
+    let moved = (MessageState::Refused, Some(moved));
+    assert_eq!(told(), [waits, moved, moved]);
+
+    // One under a key the account does not tell of yet, and one that is no
+    // reason at all.
+    let change = |n: u8, change: &dyn Fn(&mut Vec<u8>)| {
+        let mut state = bench.desk.server.state();
+        let held = state.mailbox.held.get_mut(&id(n)).unwrap();
+        change(&mut held.reason.as_mut().unwrap().0);
+    };
+    change(10, &|sealed| {
+        sealed[1..5].copy_from_slice(&9_u32.to_be_bytes())
+    });
+    change(11, &|sealed| *sealed.last_mut().unwrap() ^= 1);
+    assert_eq!(told(), [waits, not_yet, (MessageState::Refused, None)]);
+}
+
+#[test]
 fn a_service_without_a_mailbox_is_off() {
     let bench = Bench::new();
     let api = phone(&bench);

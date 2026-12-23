@@ -1120,6 +1120,25 @@ test("one that was refused for another reason is not sent on", async () => {
   expect(it.texts()).toEqual([]);
 });
 
+test("a message whose reason can't be read yet is not settled, and goes on once it can", async () => {
+  const it = await account();
+  send(it, A);
+  await settle();
+  const mail = it.fake.phone.mail!;
+  let readable = false;
+  it.fake.phone.mail = async (ask) => ask.ask === "stands" && !readable ? { [A]: { state: "busy", sessionGone: false } } : mail(ask);
+  it.fake.answerCall("integrated_taken", () => ({ states: { [A]: "refused" } }));
+  movesOn(it);
+  await old().look();
+  await expect(old().kept(it.fake.phone, [A])).rejects.toMatchObject({ unsure: true });
+  await settle(60_000);
+  expect(old().unsent).toMatchObject([{ id: A, state: "waiting", error: null }]);
+  readable = true;
+  await old().look();
+  await settle();
+  expect(it.texts()).toEqual([["n", "Message 1"]]);
+});
+
 test("reading the conversation sends on a message whose computer never heard that its refusal was taken", async () => {
   const it = await account(BOTH);
   const talk = new Talk(it.fake.phone, "m", "s");

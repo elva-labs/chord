@@ -754,7 +754,8 @@ export class Outbox {
     const mail = accountPhone(phone).mail;
     if (!mail || !inAccount(message) || !(goes(message) || (message.state === "held" && !message.mail?.back))) return false;
     const stands = await onceOpen(() => mail({ ask: "stands", messages: [message.id] })).catch(() => null) as Record<string, MailStand> | null;
-    if (stands === null) throw { message: "The account did not say why.", unsure: true };
+    // One whose reason can't be read yet is as good as no answer.
+    if (stands === null || stands[message.id]?.state === "busy") throw { message: "The account did not say why.", unsure: true };
     if (!this.#unsent.includes(message) || message.onward || message.mail === undefined || message.mail.back) return true;
     const stand = stands[message.id];
     if (stand?.state !== "refused") return false;
