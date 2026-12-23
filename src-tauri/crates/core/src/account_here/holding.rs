@@ -1,0 +1,790 @@
+//! A source freezes before publishing an invitation. The only ways out
+//! are a successful claim elsewhere or a conditional write cancelling it.
+use super::{conversations, elsewhere, snapshots, AccountHere, Inner, SessionRow};
+use crate::account_sync::moving::{Change, Claim, Transfer};
+use crate::account_sync::Engine;
+use crate::held_moves::{self, Mark};
+use crate::sessions_held::HeldRow;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockWriteGuard};
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Request {
+    pub token: String,
+    pub claim: String,
+    pub target: String,
+    #[serde(default)]
+    pub now: bool,
+    #[serde(default)]
+    pub cancel: bool,
+    #[serde(default)]
+    pub renew: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum Status {
+    Waiting,
+    /// The session is stopped and its last copy is on its way to the
+    /// account.
+    Uploading,
+    /// The account holds the offer for the claim that asked.
+    Held,
+    Released,
+    Moved,
+}
+
+/// How long a hold stands without a word from the machine that asked.
+const RENEWED_FOR_MS: u64 = 90_000;
+
+const UNCONFIRMED: &str = "The account could not confirm the session’s home.";
+
+/// The moves under way from this machine in this run.
+#[derive(Default)]
+pub(super) struct Moves {
+    /// Read by each move as it starts, written while every move is settled.
+    starting: RwLock<()>,
+    /// One lock for each session, so that no move waits for another's.
+    sessions: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    active: Mutex<HashMap<String, Active>>,
+    /// The sessions whose copy is being uploaded, also after the move it
+    /// was for was taken back.
+    pub(super) uploads: Mutex<HashSet<String>>,
+}
+
+struct Active {
+    claim: String,
+    until: u64,
+    stage: Stage,
+}
+
+#[derive(Clone)]
+enum Stage {
+    Uploading,
+    Offered,
+    Failed(String),
+}
+
+pub(super) fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl Moves {
+    fn session(&self, token: &str) -> Arc<Mutex<()>> {
+        held(&self.sessions)
+            .entry(token.to_string())
+            .or_default()
+            .clone()
+    }
+
+    /// Hears from the machine that asked for the hold `claim`, and answers
+    /// how far it is.
+    fn renew(&self, token: &str, claim: &str, now: u64) -> Option<Stage> {
+        let mut active = held(&self.active);
+        let one = active.get_mut(token).filter(|one| one.claim == claim)?;
+        one.until = now.saturating_add(RENEWED_FOR_MS);
+        Some(one.stage.clone())
+    }
+
+    /// Whether the machine that asked for the hold still wants it.
+    fn wanted(&self, token: &str, now: u64) -> bool {
+        held(&self.active)
+            .get(token)
+            .is_some_and(|one| one.until > now && !matches!(one.stage, Stage::Failed(_)))
+    }
+
+    fn reach(&self, token: &str, claim: &str, stage: Stage) {
+        let mut active = held(&self.active);
+        if let Some(one) = active.get_mut(token).filter(|one| one.claim == claim) {
+            one.stage = stage;
+        }
+    }
+}
+
+/// An upload under way. However it ends, its move is not left waiting for
+/// it.
+struct Uploading {
+    inner: Arc<Inner>,
+    mark: Mark,
+    ended: Result<(), String>,
+}
+
+impl Uploading {
+    fn run(&mut self, engine: &Engine, row: &HeldRow) {
+        self.ended = self.inner.publish(engine, &self.mark, row);
+    }
+}
+
+impl Drop for Uploading {
+    fn drop(&mut self) {
+        let stage = match std::mem::replace(&mut self.ended, Ok(())) {
+            Ok(()) => Stage::Offered,
+            Err(why) => Stage::Failed(why),
+        };
+        let moves = &self.inner.moves;
+        moves.reach(&self.mark.token, &self.mark.claim, stage);
+        held(&moves.uploads).remove(&self.mark.token);
+        self.inner.poke();
+    }
+}
+
+impl AccountHere {
+    /// Starts a session here again that shows as gone to a machine which
+    /// deleted its record, once the user confirmed that it is not there. An
+    /// older version deletes the record of a session that has left it, so
+    /// the account cannot tell the two apart. The messages held for the move
+    /// wait for the next start here, and the next pass writes the record
+    /// anew. A session that the account still has is not taken this way.
+    pub fn start_here_anyway(&self, token: &str) -> Result<Status, String> {
+        let inner = &self.inner;
+        let lock = inner.moves.session(token);
+        let _guard = held(&lock);
+        let mark = held_moves::read(&inner.home, token)?
+            .filter(|mark| mark.deleted)
+            .ok_or("This session is not held for a machine that deleted it.")?;
+        let carried = match inner.home_of(&mark, Change::Inspect)?.1 {
+            Claim::DeletedBy(_) | Claim::Gone => false,
+            Claim::Claimed => inner
+                .engine_now()?
+                .queue_carried(token, &mark.claim)
+                .map_err(|e| e.to_string())?,
+            Claim::Moved(_) => {
+                return Err("The session is in the account again, on another machine. Continue it here from there.".into())
+            }
+            Claim::Changed | Claim::Unread => return Err(UNCONFIRMED.into()),
+        };
+        crate::kept_asks::take_in(
+            &crate::kept_asks::path(&inner.home),
+            &mark.conversation,
+            &[],
+        )?;
+        inner.brought_back(token);
+        inner.release(&mark, carried)?;
+        inner.slot().held.due = Some(inner.time.now());
+        Ok(Status::Released)
+    }
+
+    pub fn take_back(&self, token: &str) -> Result<Status, String> {
+        let lock = self.inner.moves.session(token);
+        let _guard = held(&lock);
+        let Some(mark) = held_moves::read(&self.inner.home, token)? else {
+            return Ok(Status::Released);
+        };
+        self.inner.resolve(&mark, true)
+    }
+
+    pub(crate) fn hold(
+        &self,
+        req: &Request,
+        row: &HeldRow,
+        stop: impl FnOnce(
+            &dyn Fn(Vec<Value>, &[crate::integrated::Event]) -> Result<(), String>,
+        ) -> Result<bool, String>,
+    ) -> Result<Status, String> {
+        let inner = &self.inner;
+        let _starting = inner.moves.starting.read().map_err(|e| e.to_string())?;
+        let lock = inner.moves.session(&req.token);
+        let _guard = held(&lock);
+        let engine = inner.engine_now()?;
+        let source = engine.this_device().map_err(|e| e.to_string())?;
+        if let Some(mark) = held_moves::read(&inner.home, &req.token)? {
+            if mark.claim != req.claim || mark.target != req.target {
+                return Err("This session is already moving.".into());
+            }
+            if mark.left.is_some() {
+                return inner.resolve(&mark, false);
+            }
+            if req.cancel {
+                return inner.resolve(&mark, true);
+            }
+            match inner.moves.renew(&req.token, &req.claim, inner.time.now()) {
+                Some(Stage::Uploading) => return Ok(Status::Uploading),
+                Some(Stage::Offered) => return Ok(Status::Held),
+                Some(Stage::Failed(why)) => {
+                    // Released now where the account answers, and else
+                    // once it does.
+                    let _ = inner.resolve(&mark, true);
+                    return Err(why);
+                }
+                None => {}
+            }
+            return Err("The move was interrupted. Take it back on its machine.".into());
+        }
+        if req.cancel {
+            return Ok(Status::Released);
+        }
+        if req.renew {
+            return Err("The session is no longer held.".into());
+        }
+        if req
+            .target
+            .parse::<crate::account_crypto::wire::Id>()
+            .is_err()
+            || req.target == source.to_string()
+            || uuid::Uuid::parse_str(&req.claim).is_err()
+        {
+            return Err("Invalid move destination or claim.".into());
+        }
+        let conversation = row
+            .conversation
+            .as_ref()
+            .ok_or("The session has no conversation yet.")?;
+        if !engine
+            .homed_here()
+            .map_err(|e| e.to_string())?
+            .contains(&req.token)
+        {
+            return Err("The session is no longer on this machine.".into());
+        }
+        if held(&inner.moves.uploads).contains(&req.token) {
+            return Ok(Status::Waiting);
+        }
+        // Nothing is stopped for a session whose copy cannot be uploaded.
+        engine
+            .conversation_checkpoint(&req.token)
+            .map_err(|e| e.to_string())?
+            .ok_or("The project or its sessions do not sync, so the session cannot move.")?;
+        // Messages kept from an earlier move that was taken back, or that
+        // came with the session and were not sent yet, wait in a file.
+        let waiting = held_moves::queued(&inner.home, &req.token)?;
+        let save_mark = |queue: Vec<Value>, requests: &[crate::integrated::Event]| {
+            let path = crate::kept_asks::path(&inner.home);
+            for request in requests {
+                crate::kept_asks::keep(&path, conversation, request)?
+            }
+            let carried = crate::kept_asks::carried(&path, conversation);
+            for request in requests {
+                use crate::integrated::Event;
+                if let Event::PermissionAsked { request, .. }
+                | Event::QuestionAsked { request, .. } = request
+                {
+                    if !carried
+                        .iter()
+                        .any(|entry| entry["asked"]["request"].as_str() == Some(request))
+                    {
+                        return Err("Could not carry the pending requests.".into());
+                    }
+                }
+            }
+            held_moves::save(
+                &inner.home,
+                &Mark {
+                    token: req.token.clone(),
+                    claim: req.claim.clone(),
+                    target: req.target.clone(),
+                    source: source.to_string(),
+                    conversation: conversation.clone(),
+                    account: engine.account_id().to_string(),
+                    queue: held_moves::joined(&waiting, &queue),
+                    left: None,
+                    deleted: false,
+                    extra: Default::default(),
+                },
+            )
+        };
+        if !stop(&save_mark)? {
+            return Ok(Status::Waiting);
+        }
+        let mark =
+            held_moves::read(&inner.home, &req.token)?.ok_or("The hold could not be saved.")?;
+        held(&inner.moves.active).insert(
+            req.token.clone(),
+            Active {
+                claim: req.claim.clone(),
+                until: inner.time.now().saturating_add(RENEWED_FOR_MS),
+                stage: Stage::Uploading,
+            },
+        );
+        held(&inner.moves.uploads).insert(req.token.clone());
+        let mut upload = Uploading {
+            inner: inner.clone(),
+            mark,
+            ended: Err("The upload of the session was cut off.".into()),
+        };
+        let row = row.clone();
+        // A thread that does not start drops the upload, which says so.
+        std::thread::Builder::new()
+            .name("account-move".into())
+            .spawn(move || upload.run(&engine, &row))
+            .map_err(|e| e.to_string())?;
+        Ok(Status::Uploading)
+    }
+}
+
+impl Inner {
+    /// Uploads the last copy of a held session and offers it. Only the
+    /// offer is made under the session's lock, on a move that still stands.
+    fn publish(&self, engine: &Engine, mark: &Mark, listed: &HeldRow) -> Result<(), String> {
+        let mut row = SessionRow::from(listed);
+        row.running = false;
+        let now = self.time.now();
+        let (sessions, notes, work) = elsewhere::gather(
+            engine,
+            &self.home,
+            std::slice::from_ref(&row),
+            &mut Default::default(),
+            false,
+            now,
+        );
+        if sessions.is_empty() {
+            return Err("The project is not synced.".into());
+        }
+        engine
+            .sessions_here(&sessions, &notes, &work, now)
+            .map_err(|e| e.to_string())?;
+        let stream = conversations::final_upload(self, engine, &row)?;
+        let asks = crate::kept_asks::carried(
+            &crate::kept_asks::path(&self.home),
+            row.conversation.as_deref().unwrap_or_default(),
+        );
+        if engine
+            .carried_asks(&mark.token)
+            .map_err(|e| e.to_string())?
+            != asks
+        {
+            return Err("Could not carry the pending requests.".into());
+        }
+        let snapshot = if let Some(one) = work.first() {
+            let dir = PathBuf::from(row.cwd.as_deref().unwrap_or(&row.project));
+            let checkout = crate::git::workdir(&dir).unwrap_or(dir);
+            let checkout = dunce::canonicalize(&checkout).unwrap_or(checkout);
+            let job = snapshots::SnapJob {
+                checkout,
+                work_id: one.id.clone(),
+                project_id: one.project.clone(),
+                worktree: one.worktree.clone(),
+                last_key: None,
+            };
+            let limits = self.slot().snapshots.limits;
+            use snapshots::JobDone;
+            match snapshots::run_one_job(engine, &job, limits, self.time.as_ref()) {
+                JobDone::Uploaded { .. }
+                | JobDone::Cleared { .. }
+                | JobDone::HeldBack { .. }
+                | JobDone::TooLarge { .. } => {}
+                _ => return Err("Could not upload the latest work.".into()),
+            }
+            engine
+                .work_snapshot_state(&one.id)
+                .map_err(|e| e.to_string())?
+                .0
+        } else {
+            None
+        };
+        engine
+            .flush(self.time.now(), true)
+            .map_err(|e| e.to_string())?;
+        let ticket = Transfer {
+            id: mark.claim.clone(),
+            from: mark.source.clone(),
+            target: mark.target.clone(),
+            stream,
+            snapshot,
+            work: work.first().map(|w| w.state.clone()),
+            queue: mark.queue.clone(),
+            asks,
+        };
+        let from = engine.this_device().map_err(|e| e.to_string())?;
+        let lock = self.moves.session(&mark.token);
+        let _guard = held(&lock);
+        let stands = held_moves::read(&self.home, &mark.token)?
+            .is_some_and(|now| now.claim == mark.claim && now.left.is_none());
+        if !stands {
+            return Err("The move was taken back.".into());
+        }
+        if engine
+            .change_home(&mark.token, from, Change::Offer(&ticket), self.time.now())
+            .map_err(|e| e.to_string())?
+            != Claim::Claimed
+        {
+            return Err("The session changed during the move.".into());
+        }
+        Ok(())
+    }
+
+    /// What the account it moved in answers `change` of a held session.
+    fn home_of(&self, mark: &Mark, change: Change<'_>) -> Result<(Arc<Engine>, Claim), String> {
+        let engine = self
+            .engine_now()
+            .ok()
+            .filter(|engine| engine.account_id().to_string() == mark.account)
+            .ok_or("Sign in to the account that started the move.")?;
+        // The device id the session was frozen under, which a later sign-in
+        // changes.
+        let source = mark
+            .source
+            .parse::<crate::account_crypto::wire::Id>()
+            .map_err(|_| "The record of this move names no machine.")?;
+        let claim = engine
+            .change_home(&mark.token, source, change, self.time.now())
+            .map_err(|e| e.to_string())?;
+        Ok((engine, claim))
+    }
+
+    /// Reads or takes back the home of a held session and acts on what the
+    /// account answers. A session the account no longer has cannot be
+    /// claimed by anyone, so it goes on here, unless another machine deleted
+    /// it: that one had claimed it, and the session went there. An answer
+    /// that does not come leaves it held.
+    fn resolve(&self, mark: &Mark, release: bool) -> Result<Status, String> {
+        if mark.left.is_some() {
+            return self.let_go(mark);
+        }
+        let change = if release {
+            Change::Release
+        } else {
+            Change::Inspect
+        };
+        let (engine, claim) = self.home_of(mark, change)?;
+        let carried = || {
+            engine
+                .queue_carried(&mark.token, &mark.claim)
+                .map_err(|e| e.to_string())
+        };
+        match claim {
+            Claim::Changed | Claim::Unread => Err(UNCONFIRMED.into()),
+            Claim::Claimed if !release => Ok(Status::Waiting),
+            Claim::Claimed => {
+                self.release(mark, carried()?)?;
+                self.forget_what_waited(&engine);
+                Ok(Status::Released)
+            }
+            Claim::Gone => {
+                self.release(mark, false)?;
+                self.forget_what_waited(&engine);
+                Ok(Status::Released)
+            }
+            Claim::DeletedBy(to) => {
+                // The mark alone keeps what waited, unsent.
+                held_moves::settle_queue(&self.home, mark, true)?;
+                let asks = crate::kept_asks::path(&self.home);
+                crate::kept_asks::went_elsewhere(&asks, &mark.conversation)?;
+                if let Some(told) = self.went_elsewhere.get() {
+                    told(&mark.conversation);
+                }
+                let left = Mark {
+                    left: Some(to.to_string()),
+                    deleted: true,
+                    ..mark.clone()
+                };
+                held_moves::save(&self.home, &left)?;
+                self.let_go(&left)
+            }
+            Claim::Moved(to) => {
+                held_moves::settle_queue(&self.home, mark, carried()?)?;
+                let left = Mark {
+                    left: Some(to.to_string()),
+                    queue: Vec::new(),
+                    ..mark.clone()
+                };
+                held_moves::save(&self.home, &left)?;
+                self.let_go(&left)
+            }
+        }
+    }
+
+    /// Takes away the mark of a session that went elsewhere once the list
+    /// of such sessions, which refuses its start too, holds it, or once it
+    /// is back here. The mark of one whose record was deleted there stands
+    /// until it is back, and lists it.
+    fn let_go(&self, mark: &Mark) -> Result<Status, String> {
+        let back = || {
+            self.engine_now()
+                .and_then(|engine| engine.homed_here().map_err(|e| e.to_string()))
+                .is_ok_and(|here| here.contains(&mark.token))
+        };
+        if back() {
+            self.unmark(&mark.token)?;
+        } else if let Some(to) = mark.left.as_ref().filter(|_| mark.deleted) {
+            self.list_deleted_there(&mark.token, to);
+        } else if self.move_saved(&mark.token) {
+            self.unmark(&mark.token)?;
+        }
+        Ok(Status::Moved)
+    }
+
+    fn release(&self, mark: &Mark, carried: bool) -> Result<(), String> {
+        held_moves::settle_queue(&self.home, mark, carried)?;
+        self.unmark(&mark.token)
+    }
+
+    /// Deletes the records that stayed for a held session only: of one
+    /// archived, or of a project that stopped syncing, meanwhile.
+    fn forget_what_waited(&self, engine: &Engine) {
+        let now = self.time.now();
+        let _ = engine.forget_switched_off(now);
+        let mut slot = self.slot();
+        if !slot.held.forget.is_empty() {
+            slot.held.due = Some(now);
+        }
+    }
+
+    /// Runs `act` on each mark under its session's lock, as it stands then.
+    /// Those of sessions something else is acting on are waited for when
+    /// `wait`, and passed over otherwise.
+    fn each_mark(&self, wait: bool, mut act: impl FnMut(&Mark)) {
+        for mark in held_moves::marks(&self.home) {
+            let lock = self.moves.session(&mark.token);
+            let _guard = if wait {
+                held(&lock)
+            } else {
+                let Ok(guard) = lock.try_lock() else {
+                    continue;
+                };
+                guard
+            };
+            if let Ok(Some(mark)) = held_moves::read(&self.home, &mark.token) {
+                act(&mark);
+            }
+        }
+    }
+
+    /// Takes back every move from this machine while the account can still
+    /// be asked. No move starts while what is answered first is held.
+    pub(super) fn settle_moves(
+        &self,
+    ) -> Result<(RwLockWriteGuard<'_, ()>, Result<(), String>), String> {
+        let guard = self.moves.starting.write().map_err(|e| e.to_string())?;
+        let mut settled = Ok(());
+        self.each_mark(true, |mark| {
+            if mark.left.is_none() {
+                let one = self.resolve(mark, true).map(|_| ());
+                settled = std::mem::replace(&mut settled, Ok(())).and(one);
+            }
+        });
+        Ok((guard, settled))
+    }
+
+    /// Releases the sessions held for a move in `account`, which is deleted
+    /// and has none of them any more.
+    pub(super) fn release_moves_of(&self, account: &crate::account_crypto::wire::Id) {
+        self.each_mark(true, |mark| {
+            if mark.left.is_none() && mark.account == account.to_string() {
+                let _ = self.release(mark, false);
+            }
+        });
+    }
+
+    /// Makes this machine the home of its sessions whose home is an earlier
+    /// device id of it, each in a write that another machine's claim wins
+    /// over.
+    pub(super) fn take_up_homes(self: &Arc<Self>, engine: &Arc<Engine>) {
+        use std::sync::atomic::Ordering;
+        let before = engine.homed_before().unwrap_or_default();
+        if before.is_empty() || self.taking_up.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (inner, engine) = (self.clone(), engine.clone());
+        let spawned = std::thread::Builder::new()
+            .name("account-homes".into())
+            .spawn(move || {
+                for (token, from) in before {
+                    let lock = inner.moves.session(&token);
+                    let _guard = held(&lock);
+                    // A held one is settled as its move is.
+                    if held_moves::check(&inner.home, &token).is_ok()
+                        && engine
+                            .change_home(&token, from, Change::Release, inner.time.now())
+                            .is_err()
+                    {
+                        break;
+                    }
+                }
+                inner.taking_up.store(false, Ordering::SeqCst);
+                inner.poke();
+            });
+        if spawned.is_err() {
+            self.taking_up.store(false, Ordering::SeqCst);
+        }
+    }
+
+    fn unmark(&self, token: &str) -> Result<(), String> {
+        held_moves::remove(&self.home, token)?;
+        held(&self.moves.active).remove(token);
+        self.poke();
+        Ok(())
+    }
+
+    /// Settles the mark an earlier move from here left, after this machine
+    /// claimed the session again: what it held went with that move, unless
+    /// the account does not name its claim as having carried it.
+    pub(super) fn came_back(&self, token: &str) -> Result<(), String> {
+        let lock = self.moves.session(token);
+        let _guard = held(&lock);
+        let Some(mark) = held_moves::read(&self.home, token)? else {
+            return Ok(());
+        };
+        let carried = self
+            .engine_now()?
+            .queue_carried(token, &mark.claim)
+            .map_err(|e| e.to_string())?
+            || mark.deleted;
+        crate::kept_asks::went_elsewhere(&crate::kept_asks::path(&self.home), &mark.conversation)?;
+        held_moves::settle_queue(&self.home, &mark, carried)?;
+        self.unmark(token)
+    }
+
+    pub(super) fn recover_moves(self: &Arc<Self>) {
+        let now = self.time.now();
+        {
+            let mut last = held(&self.last_recovery);
+            if last.is_some_and(|at| now.saturating_sub(at) < 3_000) {
+                return;
+            }
+            *last = Some(now);
+        }
+        self.each_mark(false, |mark| {
+            let _ = self.resolve(mark, !self.moves.wanted(&mark.token, now));
+        });
+    }
+}
+
+/// The tokens of the sessions held here, those whose mark does not read
+/// found among `rows`.
+pub(super) fn tokens(home: &std::path::Path, rows: &[SessionRow]) -> Vec<String> {
+    let mut list: Vec<_> = held_moves::marks(home)
+        .into_iter()
+        .map(|mark| mark.token)
+        .chain(
+            rows.iter()
+                .filter(|row| held_moves::check(home, &row.token).is_err())
+                .map(|row| row.token.clone()),
+        )
+        .collect();
+    list.sort();
+    list.dedup();
+    list
+}
+
+impl AccountHere {
+    /// The account device id is the one the session record uses for home.
+    pub fn hold_destination(&self) -> Result<String, String> {
+        self.inner
+            .engine_now()?
+            .this_device()
+            .map(|id| id.to_string())
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// A host without sessionHold cannot prevent another start. Confirm that
+/// the old process has gone before continuing a busy conversation. The
+/// running list alone omits a run as soon as its stop begins.
+pub fn stop_older(
+    token: &str,
+    call: impl Fn(&str, Value) -> Result<Value, String>,
+) -> Result<(), String> {
+    let rows = || -> Result<Vec<HeldRow>, String> {
+        serde_json::from_value(call("sessions_held", Value::Null)?["rows"].take())
+            .map_err(|e| e.to_string())
+    };
+    let listed = rows()?;
+    let row = listed
+        .iter()
+        .find(|r| r.token == token)
+        .ok_or("The session is no longer listed on its machine.")?;
+    if listed
+        .iter()
+        .any(|r| r.starter.as_deref() == Some(token) && r.running == Some(true))
+    {
+        return Err("A session it started is still running.".into());
+    }
+    let busy = row.running != Some(false) || row.waits.is_some();
+    let Some(run) = &row.run else {
+        return if busy {
+            Err("Could not confirm that the session stopped.".into())
+        } else {
+            Ok(())
+        };
+    };
+    let params = serde_json::json!({"id":run});
+    if !row.terminal {
+        let snap = call("integrated_snapshot", params.clone())?;
+        if !busy && snap["turn"] == false && snap["requests"].as_array().is_some_and(Vec::is_empty)
+        {
+            return Ok(());
+        }
+    } else if !busy {
+        return Ok(());
+    }
+    call(
+        if row.terminal {
+            "pty_kill"
+        } else {
+            "integrated_stop"
+        },
+        params.clone(),
+    )?;
+    let by = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::time::Instant::now() < by {
+        let gone = if row.terminal {
+            call("running", Value::Null)?
+                .as_array()
+                .is_some_and(|runs| runs.iter().all(|r| r["id"] != *run))
+        } else {
+            match call("integrated_snapshot", params.clone()) {
+                Err(e) if e == "no such session" || e == "the agent ended" => true,
+                Err(e) => return Err(e),
+                Ok(_) => false,
+            }
+        };
+        if gone
+            && rows()?
+                .iter()
+                .any(|r| r.token == token && r.run.is_none() && r.running != Some(true))
+        {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Err("Could not confirm that the session stopped.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::cell::Cell;
+
+    #[test]
+    fn old_source_must_confirm_the_end_of_a_waiting_run() {
+        for confirm in [true, false] {
+            let stopped = Cell::new(false);
+            let result = stop_older("held", |method, _| match method {
+                "sessions_held" => Ok(
+                    json!({"rows":[{"token":"held","project":"p","harness":"claude","run":(!stopped.get()).then_some("run"),"running":!stopped.get(),"waits":"permission"}]}),
+                ),
+                "integrated_snapshot" if stopped.get() => Err(if confirm {
+                    "no such session"
+                } else {
+                    "disconnected"
+                }
+                .into()),
+                "integrated_snapshot" => Ok(json!({"turn":true,"requests":[{}]})),
+                "integrated_stop" => {
+                    stopped.set(true);
+                    Ok(Value::Null)
+                }
+                _ => panic!("{method}"),
+            });
+            assert!(stopped.get());
+            assert_eq!(result.is_ok(), confirm);
+        }
+    }
+
+    #[test]
+    fn old_idle_session_can_move_without_a_stop() {
+        stop_older("held", |method, _| match method {
+            "sessions_held" => Ok(json!({"rows":[{
+                "token":"held","project":"p","harness":"claude","run":"id","running":false
+            }]})),
+            "integrated_snapshot" => Ok(json!({"turn":false,"requests":[]})),
+            _ => panic!("{method}"),
+        })
+        .unwrap();
+    }
+}

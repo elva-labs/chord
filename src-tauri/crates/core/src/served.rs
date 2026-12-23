@@ -365,6 +365,11 @@ impl Served {
                     .0);
             }
         };
+        if !self.daemon {
+            if let Some(can) = answer["can"].as_array_mut() {
+                can.push(Value::String("sessionHold".into()))
+            }
+        }
         let protocol = agreed("hello", &Ok(answer.clone())).unwrap_or(0);
         let wanted = params
             .resume

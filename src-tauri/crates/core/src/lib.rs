@@ -108,6 +108,7 @@ pub mod going_on;
 mod harness_conformance;
 #[cfg(test)]
 mod harness_literals;
+mod held_moves;
 pub mod history_part;
 mod history_picture;
 pub mod home;

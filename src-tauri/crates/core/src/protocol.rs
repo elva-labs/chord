@@ -1572,6 +1572,17 @@ fn run(
             Ok(Value::Null)
         }
         "running" => Ok(json!(core.running())),
+        "session_hold" => {
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows", target_os = "linux"),
+                not(target_env = "musl")
+            ))]
+            {
+                return value(core.session_hold(&parse(params)?)?);
+            }
+            #[allow(unreachable_code)]
+            Err("This machine cannot hold a move.".into())
+        }
         "sessions_held" => {
             let rows = core.sessions_held();
             let rows = if params["phoneList"] == true {

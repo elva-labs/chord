@@ -4425,6 +4425,30 @@ export async function installFakeCore(
           accountCalls.push(["continueForget", token]);
           setContinueWaiting(continueWaiting().filter((one) => one.token !== token));
         },
+        sessionHold: async (project: string, request: { token: string; claim: string; now?: boolean; cancel?: boolean }) => {
+          accountCalls.push(["sessionHold", project, request]);
+          if (request.cancel) return { state: "released" };
+          if ((window as unknown as { __waitForMove?: boolean }).__waitForMove && !request.now)
+            return { state: "waiting" };
+          return { state: "held" };
+        },
+        sessionTakeBack: async (token: string) => {
+          accountCalls.push(["takeBack", token]);
+          const moving = (heldAccount.overview.moving ?? []) as string[];
+          heldAccount.set({ ...heldAccount.overview, moving: moving.filter((id) => id !== token) });
+          return { state: "released" };
+        },
+        sessionStartHereAnyway: async (token: string) => {
+          accountCalls.push(["startHereAnyway", token]);
+          const moving = (heldAccount.overview.moving ?? []) as string[];
+          const moved = (heldAccount.overview.movedAway ?? []) as { token: string }[];
+          heldAccount.set({
+            ...heldAccount.overview,
+            moving: moving.filter((id) => id !== token),
+            movedAway: moved.filter((one) => one.token !== token),
+          });
+          return { state: "released" };
+        },
         // Taking the newer work of a session that went on elsewhere
         // answers `__takeNewerWork` for its token, or fails with
         // `__takeNewerWorkFails`; the overview then lists the answer.

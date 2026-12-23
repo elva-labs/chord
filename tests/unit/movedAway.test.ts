@@ -4,6 +4,8 @@ import type { MovedAway } from "$lib/core";
 import { clock } from "$lib/elsewhere.svelte";
 import {
   heldAway,
+  movingHere,
+  takeBack,
   movedAway,
   movedAwayOf,
   movedComposer,
@@ -134,4 +136,21 @@ describe("taking the newer work", () => {
     expect(movedAway.failed.t1).toBe("This checkout is in the middle of a rebase.");
     expect(movedAwayOf("t1")?.offer).toBe(true);
   });
+});
+
+it("waits for the account before enabling a held session, even after Take back", async () => {
+  chordAccount.overview.moving = ["t1"];
+  try {
+    Object.assign((window as unknown as { __CHORD_CORE__: object }).__CHORD_CORE__, {
+      sessionTakeBack: async () => { throw new Error("Cannot reach the account."); },
+    });
+    expect(movingHere("t1")).toBe(true);
+    expect(heldAway("t2")).toBe(false);
+    await takeBack("t1");
+    expect(movedAway.failed.t1).toBe("Cannot reach the account.");
+    expect(heldAway("t1")).toBe(true);
+  } finally {
+    chordAccount.overview.moving = [];
+  }
+  expect(heldAway("t1")).toBe(false);
 });

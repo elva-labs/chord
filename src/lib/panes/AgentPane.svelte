@@ -73,7 +73,8 @@
   import ElsewhereCard from "$lib/components/ElsewhereCard.svelte";
   import MachineTag from "$lib/components/MachineTag.svelte";
   import { apart } from "$lib/relay.svelte";
-  import { actionFor, openOn, openOnMachine, openOnOf } from "$lib/openOn.svelte";
+  import { actionFor, openOn, openOnMachine } from "$lib/openOn.svelte";
+  import { openOnOf } from "$lib/openable";
   import {
     closeElsewhere,
     closeElsewhereIfMoved,
@@ -88,7 +89,7 @@
   import Plain from "$lib/components/conversation/Plain.svelte";
   import { closeSubagentThread, openThreadOf, subagentThread } from "$lib/subagentThread.svelte";
   import { asked } from "$lib/subagents";
-  import { heldAway, movedAwayOf, movedMachine } from "$lib/movedAway.svelte";
+  import { heldAway, movedAwayOf, movedMachine, movedAway, movingHere, takeBack } from "$lib/movedAway.svelte";
 
   let current = $derived(activeSession());
   /** Another machine's session picked in the sessions pane, shown in the
@@ -300,6 +301,7 @@
     if (
       current?.status === "dormant" &&
       moved === null &&
+      !movingHere(current.token) &&
       linkOf(current.key)?.busy !== true &&
       !waitingForMachine(current.key)
     )
@@ -527,6 +529,13 @@
           {/if}
         </div>
       {/if}
+    {:else if current !== null && moved === null && movingHere(current.token)}
+      {@const token = current.token}
+      <div class="opening" data-testid="move-held">
+        <p class="message" role="status">{movedAway.failed[token] ?? "This session is moving to another machine."}</p>
+        <button class="quiet" disabled={movedAway.reclaiming !== null} onclick={() => void takeBack(token)}
+          data-testid="move-take-back">Take back</button>
+      </div>
     {:else if current !== null && subThread !== null}
       {#key subThread.thread}<SubagentThreadView session={current} open={subThread} />{/key}
     {:else if current !== null && moved !== null && covered}

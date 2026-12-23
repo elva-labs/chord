@@ -20,6 +20,7 @@
    * it is off. Its heading takes the focus as it opens, and the checks are
    * read again whenever what they are read from changes.
    */
+  import { moveNow, sources } from "$lib/sourceHold.svelte";
   import { tick, untrack } from "svelte";
   import { chordAccount } from "$lib/chordAccount.svelte";
   import InfoTip from "$lib/components/InfoTip.svelte";
@@ -61,7 +62,8 @@
   import { accounts } from "$lib/accounts.svelte";
   import { installed } from "$lib/harness.svelte";
   import { openAgentAccounts, openSetup } from "$lib/settings.svelte";
-  import { openOn, openOnOf } from "$lib/openOn.svelte";
+  import { openOn } from "$lib/openOn.svelte";
+  import { openOnOf } from "$lib/openable";
   import { workspace } from "$lib/workspace.svelte";
 
   let { session, project }: { session: ElsewhereSession; project: string } = $props();
@@ -345,7 +347,13 @@
         </div>
       {/if}
 
-      {#if running !== null}
+      {#if running !== null && sources[session.token]?.waiting}
+        <div class="ways" data-testid="move-armed">
+          <span role="status">Moves here when this turn ends.</span>
+          <button class="btn t" bind:this={cancelButton} onclick={() => cancelContinuing(session.token)} data-testid="continue-cancel">Cancel</button>
+          <button class="btn t" onclick={() => moveNow(session.token)} data-testid="move-now">Move now</button>
+        </div>
+      {:else if running !== null}
         <div class="steps" role="status" aria-label="Continuing it here" data-testid="continue-steps">
           {#each RUN_STEPS as step (step)}
             {@const now = running.steps[step]}

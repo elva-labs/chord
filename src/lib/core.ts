@@ -698,6 +698,9 @@ const tauriCore: Core = {
   accountContinueClaim: (token) => invoke<ContinueOutcome>("account_continue_claim", { token }),
   accountContinueUndo: (token) => invoke<ContinueUndone>("account_continue_undo", { token }),
   accountContinueForget: (token) => invoke<void>("account_continue_forget", { token }),
+  sessionHold: (project, request) => invoke("session_hold", { project, request }),
+  sessionTakeBack: (token) => invoke("session_take_back", { token }),
+  sessionStartHereAnyway: (token) => invoke("session_start_here_anyway", { token }),
   accountTakeNewerWork: (token) => invoke<MovedAway>("account_take_newer_work", { token }),
   accountContinueWaiting: () => invoke<ContinueWaitingRun[]>("account_continue_waiting"),
   accountProjectSync: (identity, name, on) =>
@@ -1475,6 +1478,9 @@ const detachedCore: Core = {
   async accountContinueForget() {
     throw new Error("no core");
   },
+  async sessionHold() { throw new Error("no core"); },
+  async sessionTakeBack() { throw new Error("no core"); },
+  async sessionStartHereAnyway() { throw new Error("no core"); },
   async accountTakeNewerWork() {
     throw new Error("no core");
   },
