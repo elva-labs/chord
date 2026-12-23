@@ -28,7 +28,7 @@
   import Picture from "../components/Picture.svelte";
   import Composer from "../components/Composer.svelte";
   import StepsBox from "../components/StepsBox.svelte";
-  import { CANT_TELL, COMPUTER_GONE, EXPIRED, MAY_ARRIVE, NO_IMAGE, SESSION_GONE, outboxOf, outgoing, type Unsent } from "../outbox.svelte";
+  import { CANT_TELL, COMPUTER_GONE, EXPIRED, MAY_ARRIVE, NO_IMAGE, SESSION_GONE, SESSION_MOVED, outboxOf, outgoing, type Unsent } from "../outbox.svelte";
   import { MADE_ROOM } from "../attachments.svelte";
   import { core } from "../core";
   import { phone } from "../phone";
@@ -147,7 +147,8 @@
         // Sent again, it would only end the same way.
         ...(pending.error === EXPIRED ? { again: "Put back in the composer", retry: () => putBack(id) }
           : pending.error === SESSION_GONE || pending.error === COMPUTER_GONE
-            ? { again: "Copy the message", retry: () => void core().copyText(pending.text).catch(() => {}) } : {}),
+            ? { again: "Copy the message", retry: () => void core().copyText(pending.text).catch(() => {}) }
+          : pending.error === SESSION_MOVED ? movedAction(pending) : {}),
         // Back in the composer it is gone from here too.
         ...(pending.error === EXPIRED ? {} : { remove: () => talk?.removeMessage(id) }),
       });
@@ -160,9 +161,23 @@
     if (message) talk?.putBack(message);
   }
 
+  /** The computer that has the session now, where the account lists it. */
+  function movedTo(pending: Unsent) {
+    const to = pending.movedTo ?? following.list?.sessions.find((row) => row.token === token && row.machine !== machine)?.machine;
+    return following.list?.machines.find((row) => row.device === to);
+  }
+
+  function movedAction(pending: Unsent) {
+    const to = movedTo(pending);
+    return to === undefined
+      ? { again: "Copy the message", retry: () => void core().copyText(pending.text).catch(() => {}) }
+      : { again: "Send it there", retry: () => outbox.sendThere(phone(), pending.id, to.device) };
+  }
+
   function failureReason(pending: Unsent) {
     return pending.error === MAY_ARRIVE ? MAY_ARRIVE
       : pending.error === SESSION_GONE ? `Not sent. This session was deleted on ${place}.`
+      : pending.error === SESSION_MOVED ? `Not sent. The session moved to ${machineName(movedTo(pending))}.`
       : pending.error === EXPIRED ? `Not sent. ${place} was away for 30 days.`
       : pending.error === COMPUTER_GONE ? `Not sent. ${place} was removed from your account.`
       : pending.error === CANT_TELL ? `${place} can’t tell whether ${agent} read it.`
@@ -207,6 +222,7 @@
       case "computer": return { icon: "checks", text: onComputer(waits), take, send: waits === undefined && !away && conversation?.turn != null && !conversation.open.length };
       case "back": return { icon: "ring", text: "Taking back", take, send: false };
       case "unsure": return { icon: "ring", text: "Not known if it was stopped", take, send: false };
+      case "onward": return { icon: "ring", text: `Goes on to ${machineName(following.list?.machines.find((row) => row.device === at.machine))}`, take, send: false };
       case "late": return { icon: "checks", text: `${agent} had already read it`, take, send: false, read: true };
     }
   }

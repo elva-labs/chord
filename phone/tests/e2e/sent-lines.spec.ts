@@ -2,8 +2,8 @@ import { expect, test, type Page } from "@playwright/test";
 import type { IntegratedEventBody } from "../../src/core";
 import type { MailState, SessionsList } from "../../src/phone";
 import { ASKS_TO_RUN, relayDone, relayHistory, relaySnapshot } from "../conversations";
-import { NOW, STUDIO, machine, session } from "../lists";
-import { heard, installFakePhone, onIphone, setMail, setSessions, tellEvent, type FakeConversation, type FakePhone } from "./fake";
+import { LAB, NOW, STUDIO, machine, session } from "../lists";
+import { heard, installFakePhone, onIphone, setMail, setMoved, setSessions, tellEvent, type FakeConversation, type FakePhone } from "./fake";
 
 /** The line under a message that is left in the account: how far it came,
     from the moment it is sent until the agent reads it. */
@@ -277,5 +277,82 @@ for (const width of [360, 412]) {
     expect(back.x + back.width).toBeLessThanOrEqual(width);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     await shoot(page, `long-${width}`);
+  });
+}
+
+/** The session is at juniper now, where it was at studio before. */
+function moved(over: Parameters<typeof machine>[2] = AWAY): SessionsList {
+  const before = list(AWAY);
+  return {
+    ...before,
+    machines: [...before.machines, machine(LAB, "juniper", over)],
+    sessions: before.sessions.map((row) => ({ ...row, machine: LAB })),
+  };
+}
+
+test("a message whose session moved says where it goes on to, and is then sent there", async ({ page }) => {
+  await open(page, idle());
+  await setSessions(page, list(AWAY));
+  await watch(page);
+  await send(page);
+  await expect(line(page)).toContainText("Sent, waits for studio");
+  await setSessions(page, moved());
+  await setMoved(page, { to: LAB, may: "later" });
+  await setMail(page, "waiting", "refused");
+  await page.clock.runFor(21_000);
+  await expect(line(page)).toHaveText(/^\s*Goes on to juniper\s*Take back\s*$/);
+  expect((await line(page).boundingBox())!.height).toBeLessThan(26);
+  await fits(page);
+  await shoot(page, "onward");
+  const seen = await lines(page);
+  expect(seen.map(({ text }) => text)).toEqual(["Sending", "Sent, waits for studio Take back", "Goes on to juniper Take back"]);
+  expect(new Set(seen.map(({ height }) => height)).size, JSON.stringify(seen)).toBe(1);
+  await expect(page.getByTestId("message-failure")).toHaveCount(0);
+
+  await setMoved(page, { to: LAB, may: "collects" });
+  await page.clock.runFor(61_000);
+  await expect(line(page)).toHaveCount(0);
+  await page.getByTestId("back").click();
+  await page.locator(`[data-testid="session-row"][data-token="${RELAY}"]`).click();
+  await expect(line(page)).toHaveText(/^\s*Sent, waits for juniper\s*Take back\s*$/);
+  await expect(page.getByTestId("user-message").last()).toContainText(WORDS);
+  const seals = (await heard(page)).mail.filter((ask) => ask.ask === "seal");
+  expect(seals.map(({ machine }) => machine)).toEqual([STUDIO, LAB]);
+});
+
+test("a message goes on to be taken back until it has gone", async ({ page }) => {
+  await open(page, idle());
+  await setSessions(page, list(AWAY));
+  await send(page);
+  await expect(line(page)).toContainText("Sent, waits for studio");
+  await setSessions(page, moved());
+  await setMoved(page, { to: LAB, may: "later" });
+  await setMail(page, "waiting", "refused");
+  await page.clock.runFor(21_000);
+  await expect(line(page)).toContainText("Goes on to juniper");
+  await page.getByTestId("take-back").click();
+  await expect(field(page)).toHaveValue(WORDS);
+  await expect(line(page)).toHaveCount(0);
+});
+
+for (const [to, name, act] of [[LAB, "juniper", "Send it there"], ["0909090909090909", "another machine", "Copy the message"]] as const) {
+  test(`a message that can't go on says so once: ${act}`, async ({ page }) => {
+    await open(page, idle());
+    await setSessions(page, list(AWAY));
+    await send(page);
+    await expect(line(page)).toContainText("Sent, waits for studio");
+    await setSessions(page, moved());
+    await setMoved(page, { to, may: "gone" });
+    await setMail(page, "waiting", "refused");
+    await page.clock.runFor(21_000);
+    await expect(page.getByTestId("message-failure")).toContainText(`Not sent. The session moved to ${name}.`);
+    await expect(page.getByTestId("retry-message")).toHaveText(act);
+    await expect(page.getByTestId("remove-message")).toHaveCount(1);
+    await expect(line(page)).toHaveCount(0);
+    await shoot(page, `moved-${name.replace(" ", "-")}`);
+    if (to !== LAB) return;
+    await page.getByTestId("retry-message").click();
+    await expect(page.getByTestId("message-failure")).toHaveCount(0);
+    await expect.poll(async () => (await heard(page)).mail.filter((ask) => ask.ask === "seal").at(-1)?.machine).toBe(LAB);
   });
 }
