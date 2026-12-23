@@ -1,5 +1,6 @@
 import { fakeIntegrated } from "../fakeIntegrated";
 import { withLoginCore } from "../fakeLogins";
+import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ElsewhereSession, RelayMachine, RelayStanding, SessionHereRow } from "$lib/core";
 
@@ -17,6 +18,7 @@ const fake = {
   calls: [] as string[],
   agent: fakeIntegrated(),
   refuse: null as string | null,
+  openGate: null as Promise<void> | null,
   rows: [] as SessionHereRow[],
   snapshotGate: null as Promise<void> | null,
   resumeError: null as string | null,
@@ -27,6 +29,7 @@ vi.mock("$lib/core", async (actual) => ({
   core: () => withLoginCore({
     relayOpen: async (device: string) => {
       fake.calls.push(`open ${device}`);
+      if (fake.openGate !== null) await fake.openGate;
       if (fake.refuse !== null) throw new Error(fake.refuse);
       return { host: STUDIO, version: "1.0.0" };
     },
@@ -71,7 +74,7 @@ import { conversationOf, handleOf, heard, reattach, resetIntegrated } from "$lib
 import { chordAccount } from "$lib/chordAccount.svelte";
 import { closeElsewhere, elsewhere, elsewhereFor, host, isHosted, showElsewhere, unhost } from "$lib/elsewhere.svelte";
 import { continuing } from "$lib/continuing.svelte";
-import { actionFor, openOn, openOnMachine, resetOpenOn } from "$lib/openOn.svelte";
+import { actionFor, openingFailed, openOn, openOnMachine, resetOpenOn } from "$lib/openOn.svelte";
 import { openOnFor, openOnOf } from "$lib/openable";
 import { relay, resetRelay } from "$lib/relay.svelte";
 import { close, closeProject, launch, takingUpPty, reopened, reset as resetSessions, sessions } from "$lib/sessions.svelte";
@@ -137,6 +140,7 @@ beforeEach(() => {
   fake.agent = fakeIntegrated();
   fake.rows = [held()];
   fake.refuse = null;
+  fake.openGate = null;
   fake.snapshotGate = null;
   fake.resumeError = null;
   continuing.moves = {};
@@ -271,6 +275,30 @@ describe("opening a session on its machine", () => {
     expect(await opening).toBeNull();
     expect(elsewhere.at?.mode).toBe("still");
     expect(openOn.failed["t-relay"]).toBeUndefined();
+  });
+
+  it("says nothing of an opening its machine went away from, however it ended", async () => {
+    for (const away of [{ standing: { state: "connecting" } as RelayStanding, machines: [machine()] },
+      { standing: CONNECTED, machines: [machine({ state: "asleep", choosable: false })] }])
+      for (const timedOut of [false, true]) {
+        let release!: () => void;
+        fake.openGate = new Promise((resolve) => { release = resolve; });
+        fake.refuse = "disconnected";
+        const opening = openOnMachine(one());
+        Object.assign(relay, away);
+        flushSync();
+        Object.assign(relay, { standing: CONNECTED, machines: [machine()] });
+        flushSync();
+        if (timedOut) openingFailed("t-relay", "Opening the session timed out.");
+        release();
+        expect(await opening).toBeNull();
+        expect(openOn.failed["t-relay"]).toBeUndefined();
+        expect(elsewhere.at?.mode).toBe("still");
+        // The next one had its machine there throughout, so it is not asked again.
+        fake.openGate = null;
+        expect(await openOnMachine(one())).toBeNull();
+        expect(openOn.failed["t-relay"]).toBe("Couldn't open Studio: disconnected.");
+      }
   });
 
   it.each(["idle", "running"] as const)("follows the host window's %s run by token without starting again", async (turn) => {

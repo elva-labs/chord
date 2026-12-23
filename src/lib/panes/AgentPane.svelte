@@ -78,7 +78,7 @@
   import MoveTag from "$lib/components/MoveTag.svelte";
   import MachineTag from "$lib/components/MachineTag.svelte";
   import { apart } from "$lib/relay.svelte";
-  import { actionFor, openOn, openOnMachine } from "$lib/openOn.svelte";
+  import { actionFor, openingFailed, openOn, openOnMachine } from "$lib/openOn.svelte";
   import { openOnOf } from "$lib/openable";
   import { opensThere, sendingAway } from "$lib/sending.svelte";
   import {
@@ -163,8 +163,7 @@
     const reveal = setTimeout(() => { showOpening = true; }, 300);
     const deadline = setTimeout(() => {
       if (elsewhere.at !== pick) return;
-      openOn.failed[token] = "Opening the session timed out.";
-      showElsewhere(token, "still");
+      openingFailed(token, "Opening the session timed out.");
     }, 20_000);
     return () => {
       clearTimeout(reveal);

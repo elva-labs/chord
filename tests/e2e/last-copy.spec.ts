@@ -66,6 +66,9 @@ type W = {
   __lastCopyHeld: (() => void)[];
   __setRelay: (read: unknown) => void;
   __setAccountOverview: (overview: unknown) => void;
+  __relayOpenHold?: Promise<void>;
+  __letOpen: () => void;
+  __remoteCalls: string[];
   __settingsChanged: (settings: unknown) => void;
 };
 
@@ -107,6 +110,7 @@ const relay = (page: Page, state: "online" | "asleep" | "closed") =>
   page.evaluate((read) => (window as unknown as W).__setRelay(read), relayWith(state));
 const calls = (page: Page, name: string) =>
   page.evaluate((name) => (window as unknown as W).__accountCalls.filter(([one]) => one === name), name);
+const row = (page: Page) => page.getByTestId("elsewhere-row").filter({ hasText: tide.title });
 const says = (page: Page) => page.getByTestId("move-text").filter({ visible: true });
 const thread = (page: Page) => page.getByTestId("away-view").getByTestId("thread");
 
@@ -289,4 +293,29 @@ test("the copy stays on screen and the keyboard where it is while the machine op
   await relay(page, "online");
   await expect(page.getByTestId("away-view")).toHaveCount(0);
   await expect(page.getByTestId("composer-input").filter({ visible: true })).toBeVisible();
+});
+
+const opened = (page: Page) =>
+  page.evaluate(() => (window as unknown as W).__remoteCalls.filter((call) => call.startsWith("relay open")).length);
+
+test("an opening its machine went away from is tried again by itself, and one refused is not", async ({ page }) => {
+  await open(page);
+  await expect(thread(page)).toContainText(SAID);
+  await page.evaluate(() => {
+    const w = window as unknown as W;
+    w.__relayOpenHold = new Promise((go) => (w.__letOpen = go));
+    localStorage.setItem("fake.relayOpenFails", "the connection was lost");
+  });
+  await relay(page, "online");
+  await expect.poll(() => opened(page)).toBe(1);
+  await relay(page, "asleep");
+  await expect(row(page)).toContainText("Asleep");
+  await relay(page, "online");
+  await expect(row(page)).not.toContainText("Asleep");
+  // The request from before the machine went away fails only now. The next
+  // one is refused with the machine there, and stays with its line.
+  await page.evaluate(() => (window as unknown as W).__letOpen());
+  await expect(says(page)).toContainText("Couldn't open Juniper: the connection was lost.");
+  expect(await opened(page)).toBe(2);
+  await expect(thread(page)).toContainText(SAID);
 });

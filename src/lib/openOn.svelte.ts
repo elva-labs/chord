@@ -11,7 +11,7 @@ import { core, type ElsewhereSession, type SessionHereRow } from "$lib/core";
 import { closeElsewhereIfMoved, elsewhere, host, leaveHosted, showElsewhere } from "$lib/elsewhere.svelte";
 import { dropKept, followHeldRun, handleOf } from "$lib/integrated.svelte";
 import { openOnOf } from "$lib/openable";
-import { atStart, readRelay } from "$lib/relay.svelte";
+import { atStart, readRelay, relay } from "$lib/relay.svelte";
 import { keepSpot } from "$lib/spot";
 import { hostOf } from "$lib/remotePath";
 import { byKey, close, followTerminal, reopened, sessions, type Session } from "$lib/sessions.svelte";
@@ -22,6 +22,31 @@ export const openOn = $state({
   /** Why opening failed, by token. */
   failed: {} as Record<string, string>,
 });
+
+/** The latest opening of each session, by token, and whether its machine
+    was away since it began. */
+const attempts = new Map<string, { away: boolean }>();
+
+/** Notes in `attempt` when the machine of `one` goes away, until stopped.
+    One that is only looked for on a relay that is connected is not away. */
+function watchFor(one: ElsewhereSession, attempt: { away: boolean }): () => void {
+  return $effect.root(() => {
+    $effect(() => {
+      const kind = openOnOf(one)?.kind;
+      if (kind !== "open" && !(kind === "looking" && relay.standing.state === "connected")) attempt.away = true;
+    });
+  });
+}
+
+/** Opening the session `token` ended with `why`. Where its machine went
+    away meanwhile, that ended it: nothing is said, and the session opens
+    by itself once the machine is there. Each new try needs its machine to
+    have gone away during the one before, so one that refuses is asked
+    once. */
+export function openingFailed(token: string, why: string) {
+  if (attempts.get(token)?.away !== true) openOn.failed[token] = why;
+  showElsewhere(token, "still");
+}
 
 /** A pick waits for discovery. A session on its way here is shown with its
     line, and one whose machine is out of reach with why. */
@@ -110,6 +135,9 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     return elsewhere.at === at;
   };
   delete openOn.failed[token];
+  const attempt = { away: false };
+  attempts.set(token, attempt);
+  const unwatch = watchFor(one, attempt);
   let path: string | null = null;
   try {
     const opened = await core().relayOpen(offered.device);
@@ -152,12 +180,16 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
   } catch (error) {
     if (!current()) return null;
     const why = String(error).replace(/^Error: /, "");
-    openOn.failed[token] = why.startsWith("no such method")
-      ? `${atStart(name)} needs Chord updated before its sessions can be opened from here.`
-      : `Couldn't open ${name}: ${why}.`;
-    showElsewhere(token, "still");
+    openingFailed(
+      token,
+      why.startsWith("no such method")
+        ? `${atStart(name)} needs Chord updated before its sessions can be opened from here.`
+        : `Couldn't open ${name}: ${why}.`,
+    );
     return null;
   } finally {
+    unwatch();
+    if (attempts.get(token) === attempt) attempts.delete(token);
     // A pick given up leaves no project behind that no row leads to; one
     // that is opening now may be opening the same project.
     if (elsewhere.at?.mode !== "opening") leaveHosted(path);
@@ -187,4 +219,5 @@ onReattach(reattach);
 /** Test seam. */
 export function resetOpenOn() {
   openOn.failed = {};
+  attempts.clear();
 }

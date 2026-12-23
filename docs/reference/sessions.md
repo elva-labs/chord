@@ -3868,7 +3868,10 @@ Move here on the line continues the session from the copy.
 When a newer copy reaches the account, it replaces the one shown. When the
 machine is back, the copy stays on screen while the session opens, and the
 live conversation then opens at the place you were reading. If you were at
-the end, it opens at the end.
+the end, it opens at the end. When the machine goes away again
+while the session opens, the session opens once the machine is back. When
+the machine is there and opening fails, the line says why, and selecting
+the session tries again.
 
 When there is no copy to show, the line gives the reason:
 

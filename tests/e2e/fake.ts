@@ -3246,6 +3246,8 @@ export async function installFakeCore(
           if (machine === undefined || !machine.choosable) throw new Error(`${device} is not there to open`);
           const host = `chord://${machine.machine}`;
           remoteCalls().push(`relay open ${device}`);
+          // A test holds the opening with `__relayOpenHold`.
+          await (window as unknown as { __relayOpenHold?: Promise<void> }).__relayOpenHold;
           // A machine that stops answering as it is opened, as a test says
           // in `fake.relayOpenFails`.
           const fails = localStorage.getItem("fake.relayOpenFails");
