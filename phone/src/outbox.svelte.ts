@@ -181,7 +181,7 @@ export class Outbox {
   readonly token: string;
   /** What is written in the composer. */
   text = $state("");
-  readonly attachments = new Attachments((image) => fits(this, image));
+  readonly attachments = new Attachments((image) => fits(this, [image]));
   get images() { return this.attachments.images; }
   set images(value: IntegratedImage[]) { this.attachments.images = value; }
   /** The session is being started again. */
@@ -344,15 +344,28 @@ export class Outbox {
   draft(text: string, images: readonly IntegratedImage[]) {
     if (this.#cleared) return;
     this.text = this.text === "" ? text : `${text}\n${this.text}`;
-    this.images = [...images, ...this.images];
+    if (!images.length) return;
+    // A pick or another withdrawal may have used space while the computer
+    // was answering. Keep the saved outbox within both limits.
+    const kept: IntegratedImage[] = [];
+    const missed: number[] = [];
+    for (const [index, image] of images.entries()) {
+      if (fits(this, [...kept, image])) kept.push(image);
+      else missed.push(index + 1);
+    }
+    this.images = [...kept, ...this.images];
+    if (missed.length) {
+      this.attachments.failed = true;
+      this.attachments.problem = `Couldn’t keep ${missed.length === 1 ? "image" : "images"} ${missed.join(", ")}. The phone’s saved image limit was reached.`;
+    }
   }
 
   /** Puts a message that was not sent, or not taken, back into the
       composer. */
   putBack(message: Message) {
-    this.draft(message.text, message.images);
     const here = this.#unsent.find((unsent) => unsent.id === message.id);
     this.settle(message.id);
+    this.draft(message.text, message.images);
     if (here?.doubtful || here?.asked) this.#doubts = [...this.#doubts.filter((doubt) => doubt.id !== here.id), here];
   }
 
@@ -389,8 +402,11 @@ export class Outbox {
 
   #withdrawals = new Map<string, { text: string; images: IntegratedImage[] }>();
 
-  withdrawing(message: Message) {
-    if (message.sender == null && !this.#withdrawals.has(message.id)) this.#withdrawals.set(message.id, { text: message.text, images: message.images });
+  withdrawing(message: Pick<Message, "id" | "sender" | "text" | "images">) {
+    if (message.sender != null) return true;
+    if (!fits(this, message.images, message.id)) return false;
+    this.#withdrawals.set(message.id, { text: message.text, images: message.images });
+    return true;
   }
 
   withdrawn(id: string) {
@@ -814,11 +830,12 @@ export class Outbox {
 /** The budget counts the base64 strings as they appear in the sealed file. */
 const MAX_IMAGES = 12;
 const MAX_DATA = 8 * 1024 * 1024;
-function fits(owner: Outbox, extra: IntegratedImage) {
-  let count = 1;
-  let bytes = extra.data.length;
+function fits(owner: Outbox, extra: readonly IntegratedImage[], moving?: string) {
+  let count = extra.length;
+  let bytes = extra.reduce((sum, image) => sum + image.data.length, 0);
   for (const box of new Set([...boxes.values(), owner])) {
-    for (const image of [...box.images, ...box.unsent.flatMap(message => message.images), ...box.undoImages]) {
+    const pending = box.unsent.filter(message => box !== owner || message.id !== moving);
+    for (const image of [...box.images, ...pending.flatMap(message => message.images), ...box.undoImages]) {
       count++;
       bytes += image.data.length;
     }

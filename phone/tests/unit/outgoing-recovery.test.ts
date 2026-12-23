@@ -53,6 +53,19 @@ test("15 one image pending retry is counted once", async () => {
   expect(b.notice).toBeNull();
 });
 
+test("a withdrawal shares the image budget with drafts edited while it waits", () => {
+  const b = outboxOf("m", "s");
+  const image = { mediaType: "image/png", data: "AAAA" };
+  const message = { id: ID, text: "notes", images: [image, image] };
+  expect(b.withdrawing(message)).toBe(true);
+  outboxOf("m", "another").images = Array(11).fill(image);
+  b.withdrawn(ID);
+  expect(b.images).toHaveLength(1);
+  expect(b.text).toBe("notes");
+  expect(b.attachments.problem).toContain("image 2");
+  expect(b.attachments.needsChoice).toBe(true);
+});
+
 test("a missing row keeps pictures until the computer confirms removal", async () => {
   const fake = fakePhone();
   fake.setSessions(DOWN);

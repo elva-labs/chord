@@ -480,7 +480,8 @@ immediately. All drafts and waiting messages share
 a limit of 12 images and 8 MiB of base64 data. A pick over either limit
 leaves earlier attachments in place and names the image that did not fit.
 
-Taking a message back moves its images to the draft. Removing an image
+Taking a message back moves its images to the draft. A message whose
+images would exceed either limit stays on the computer. Removing an image
 or confirmation that the agent took the message releases the outgoing
 copy. The phone clears a session's outgoing images when its computer
 reports archiving or pruning it. A temporary gap in the list keeps

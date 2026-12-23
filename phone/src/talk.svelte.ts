@@ -903,7 +903,11 @@ export class Talk {
       let go of it. */
   async takeBack(message: Message) {
     if (this.#outbox.removing(message.id)) return;
-    this.#outbox.withdrawing(message);
+    if (!this.#outbox.withdrawing(message)) {
+      this.answerNotice = "Can’t take this message back. Its images would exceed the phone’s saved image limit.";
+      return;
+    }
+    this.answerNotice = null;
     await this.#call("integrated_withdraw", { message: message.id }).catch((error) => {
       if (!completed(error)) { this.answerNotice = words(error); throw error; }
     });
