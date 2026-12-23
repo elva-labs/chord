@@ -3362,6 +3362,7 @@ bound.
 On other machines lists the main sessions of a project switched on for
 sync. A session another started stays off the list even when its starter
 is in another project, has continued on another machine or is gone.
+A session started by an agent outside Chord appears while it runs.
 
 For older account records without a starter, the machine that ran the
 session checks its [usage log](#usage-log) and the starts its desktop
