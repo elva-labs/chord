@@ -514,6 +514,9 @@ const tauriCore: Core = {
   pageFilesBase: (page) => invoke<string>("page_files_base", { page }),
   checkPageFile: (page, file) =>
     invoke<{ mime: string; size: number }>("check_page_file", { page, file }),
+  pageRecovery: () => invoke("page_recovery"),
+  pageWatch: (document, revision, live, snapshot) => invoke("page_watch", { document, revision, live, snapshot }),
+  pageBeat: (document) => invoke("page_beat", { document }),
   pageFrame: (html, drawing) => invoke<string>("page_frame", { html, drawing: drawing ?? null }),
   pageAnyhow: (page, root) =>
     invoke<{ folder: string[]; files: AnyhowFile[] }>("page_anyhow", { page, root }),
@@ -1252,6 +1255,9 @@ const detachedCore: Core = {
   async checkPageFile() {
     throw new Error("no core");
   },
+  pageRecovery: async () => ["", null],
+  pageWatch: async () => {},
+  pageBeat: async () => {},
   async pageFrame() {
     throw new Error("no core");
   },

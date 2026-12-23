@@ -41,7 +41,8 @@
   import { followSessionStore, followWaiting, loadRemembered } from "$lib/sessions.svelte";
   import { followGoals } from "$lib/goals.svelte";
   import { loadUsed } from "$lib/projects.svelte";
-  import { appEnding, reopen, restoreDesktop, settleWhen } from "$lib/reopen.svelte";
+  import { beginWatch } from "$lib/pageWatch.svelte";
+  import { appEnding, recoverySnapshot, reopen, restoreDesktop, settleWhen } from "$lib/reopen.svelte";
   import { repairMedia } from "$lib/media.svelte";
   import { core } from "$lib/core";
   import { followClients } from "$lib/clients.svelte";
@@ -170,9 +171,10 @@
         },
         () => {},
       );
-    const restored = Promise.all([restore(), listening, sessionStoreReady]).then(([arriving]) => {
+    const recovery = beginWatch(recoverySnapshot).catch(() => null);
+    const restored = Promise.all([restore(), listening, sessionStoreReady, recovery]).then(([arriving, , , saved]) => {
       arrivals = arriving;
-      if (!closed) stopReopen = reopen(arrivals, dirKnown, chatsKnown);
+      if (!closed) stopReopen = reopen(arrivals, dirKnown, chatsKnown, saved);
     });
     const startHooks = () => startChecks(open, arrivals);
     void restored.then(startHooks, startHooks);
