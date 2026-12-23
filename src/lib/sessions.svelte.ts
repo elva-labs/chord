@@ -1882,6 +1882,18 @@ export function pastStarter(project: string, id: string): string | null {
   return startedHistory(project, id) ?? savedHistory.get(host)?.get(id) ?? null;
 }
 
+/** The words that can reveal a finished child in a search. */
+export function childSearchText(entry: HistoryEntry): string {
+  return [hasName(entry) ? historyLabel(entry) : "", entry.title ?? "", entry.id].join(" ");
+}
+
+export function starterName(owner: string): string {
+  const row = byToken(owner);
+  if (row) return shownName(row);
+  const id = Object.keys(sessions.tokens).find(id => sessions.tokens[id].token === owner);
+  return id ? sessions.names[id] ?? id : "another session";
+}
+
 /** Display ownership never grants control of another machine's session. */
 export function rowStarter(session: Session): string | null {
   const host = hostOf(session.project);
@@ -1905,7 +1917,7 @@ export function historyFor(project: string): HistoryEntry[] {
   return closed(project).filter(row => listed(project, row) && pastStarter(project, row.id) === null);
 }
 
-/** Only an explicit lookup in the resume dialog includes finished starts. */
+/** The resume dialog includes finished children only during a search. */
 export function outsideFor(
   project: string,
   agent: HarnessId | null = null,

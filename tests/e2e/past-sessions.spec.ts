@@ -681,6 +681,34 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
+test("Go to finds a finished child by name and shows who started it", async ({ page }) => {
+  await installFakeCore(page, {
+    open: [PROJECT],
+    transcripts: [
+      { id: "lead", title: "Billing", modified: Math.floor(Date.now() / 1000), size: 12 },
+      { id: "kid", title: "Verify invoices", modified: Math.floor(Date.now() / 1000), size: 12 },
+    ],
+  });
+  await page.addInitScript(project => {
+    localStorage.setItem("chord.mine", JSON.stringify({ [project]: ["lead", "kid"] }));
+    localStorage.setItem("chord.tokens", JSON.stringify({ lead: { token: "lead-token", project } }));
+    localStorage.setItem("chord.names", JSON.stringify({ lead: "Billing" }));
+    localStorage.setItem("chord.started", JSON.stringify({
+      "lead-token": [{ project, id: "kid", left: "done", agent: "claude-code", worktree: null, name: null }],
+    }));
+  }, PROJECT);
+  await page.goto("/");
+  await expect(page.locator(AGENT)).toBeVisible();
+  await page.keyboard.press(`${MOD}+P`);
+  const result = page.getByTestId("palette-row").filter({ hasText: "Verify invoices" });
+  await expect(page.getByTestId("palette-field")).toBeVisible();
+  await expect(result).toHaveCount(0);
+  await page.getByTestId("palette-field").fill("invoices");
+  await expect(result).toContainText("Started by Billing");
+  await result.click();
+  await expect(page.getByTestId("palette")).toBeHidden();
+});
+
 test("a local manual reopen stays visible in remote history alongside the child record", async ({ page }) => {
   const host = "chord://lab";
   const project = host + PROJECT;

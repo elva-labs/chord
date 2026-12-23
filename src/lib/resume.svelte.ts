@@ -16,14 +16,12 @@ import { touch } from "$lib/projects.svelte";
 import {
   openPast,
   historyLabel,
-  hasName,
   forProject,
   select,
   outsideFor,
   pastStarter,
-  byToken,
-  shownName,
-  sessions,
+  starterName,
+  childSearchText,
   type HistoryEntry,
 } from "$lib/sessions.svelte";
 
@@ -66,11 +64,11 @@ export function offered(): HistoryEntry[] {
   if (words.length === 0) return all;
   return all.filter((entry) => {
     const child = pastStarter(project, entry.id) !== null;
-    const text = [
-      !child || hasName(entry) ? historyLabel(entry) : "",
+    const text = child ? childSearchText(entry).toLowerCase() : [
+      historyLabel(entry),
       entry.title ?? "",
       entry.id,
-      entry.cwd && !child ? lastSegment(entry.cwd) : "",
+      entry.cwd ? lastSegment(entry.cwd) : "",
     ]
       .join(" ")
       .toLowerCase();
@@ -82,11 +80,7 @@ export function offered(): HistoryEntry[] {
 export function startedBy(entry: HistoryEntry): string | null {
   if (resume.project === null) return null;
   const owner = pastStarter(resume.project, entry.id);
-  if (owner === null) return null;
-  const row = byToken(owner);
-  if (row) return shownName(row);
-  const id = Object.keys(sessions.tokens).find(id => sessions.tokens[id].token === owner);
-  return id ? sessions.names[id] ?? id : "another session";
+  return owner === null ? null : starterName(owner);
 }
 
 /** Starts the session as a live one and closes. */
