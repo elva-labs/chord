@@ -439,7 +439,7 @@ or is opened from the fold. It keeps its place there when the session takes
 another id, as when it goes on as a fresh conversation, goes back to an
 earlier message or resumes the whole conversation; a fork is a new row and
 starts in its own place. While the session asks, is unread, or a session it
-started asks or is unread, the row stands out of Earlier like any other
+started runs, asks or is unread, the row stands out of Earlier like any other
 that needs the user, and goes back once that is over unless the session
 was active since the move. Every window of the app sees the same moves. A row that is unread never folds away, however old it is: it stands
 and counts as one of the two until it is read, and with more than two
@@ -3035,20 +3035,26 @@ session's name, its id and the worktree it ran in, and Enter or a click on
 one to resume it. With more than one harness installed, the dialog says
 whose each one is. Resuming one adopts it.
 
-A session started by another stays in Earlier once its row is gone,
-regardless of its login or whether a restart left its end unrecorded.
-A project opened through the relay follows the same rule using the
-starts the other desktop remembers and the [usage log](#usage-log)
-on the machine running the project. This includes fresh runs from
-notes and starts requested from another desktop. Conversations can
-share a session token, so a shared token alone does not put a
-conversation in Earlier.
-Resuming the session while its starter is open puts it under that starter.
-When a fresh run from notes left no transcript, the earlier conversation
-stays in Earlier too. Opening that earlier conversation by hand gives it
-a row of its own under the project. It stays a main session after a
-restart. Choosing Resume whole conversation on the existing row
-keeps it under its starter.
+A finished session that another session started stays out of the project
+list, the Earlier count and the unfiltered dialog. This holds even when
+the starter is closed, put away or on another machine. A child that still
+runs, asks or is unread stays under its starter or stands in its own
+project while the starter is absent. Closing a row keeps its transcript.
+
+Open **Done** under the starter to see the finished conversations. The
+dialog also finds a child by name or id and says who started it when
+known. Where there are children to find and no outside sessions to
+list, **Search past sessions…** in the project menu opens the dialog.
+Resuming a child while its starter is open puts it under that starter.
+
+Chord uses the starts the desktop remembers and, for projects opened
+through the relay, the [usage log](#usage-log) on the other machine.
+A conversation with no clear record of a start by another session
+appears as a main session. A shared session token alone does not
+identify a child. A fresh run from notes can leave no transcript.
+Opening the earlier conversation by hand gives it a row of its own
+that stays independent across restarts. Choosing Resume whole
+conversation on the existing row keeps it under its starter.
 
 How long lately is, is a [setting](settings.md#sessions): forever to begin
 with, or a span after which a session of the app's own that has not changed

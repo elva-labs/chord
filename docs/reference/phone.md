@@ -377,21 +377,28 @@ the composer. Another session's and Chord's messages cannot be taken back.
 
 ## Sessions started by sessions
 
-Sessions started by another session fold beneath it. The starter's row has
-its own fold button with counts of running sessions, sessions that need you,
-and done sessions, in that order. Each fold starts closed and keeps its
-expanded state while the app runs. Children can have folds of their own.
-An expanded fold connects its starter's dot to each child's dot with a
-rounded rail that ends at the last child. Closed folds show no rail.
+A project's main sessions follow the [desktop's Earlier rule](sessions.md#what-a-row-says).
+Tap **Earlier · 8** to show the eight older rows below the line.
+Search includes folded rows. Clearing it restores the folds as you left
+them. The phone keeps each project's and each starter's folds for the
+life of the app.
+
+Sessions started by another session fold beneath it. The starter's row
+counts running sessions, sessions that need you and done sessions.
+Opening the count shows current children first. **Done** opens the
+finished children below them. Children can have folds of their own.
+A rounded rail joins the starter's dot to each child.
 
 With Needs you first, a child that needs attention appears once at the top,
 with its starter's name when known. Its starter's count still includes it.
-By project keeps a highlighted request beneath a folded starter; tapping
-that request opens the child. Search finds children inside closed folds.
-A machine filter leaves matching children visible even when their starter
-is on another machine. A child whose starter is absent stands on its own,
-with the starter's name when known. Cyclic starter relationships leave all
-sessions reachable.
+By project keeps a highlighted request beneath a folded starter. Tapping
+the request opens the child.
+
+A child whose starter is missing or on a machine excluded by the filter
+stands on its own while it runs, asks or is unread. A finished child
+appears only through a listed starter, including in search. A session
+without a known starter appears as a main session. A cycle in the
+starter records leaves its sessions reachable.
 
 ## Answers during reconnection
 
