@@ -294,6 +294,29 @@ test("a message the computer it went to never knows does not wait for good", asy
   expect(stands(next)).toEqual([{ id: ID, state: "dropped", error: CANT_TELL }]);
 });
 
+test("the time a computer is away does not count as time it does not know the message", async () => {
+  const there = { up: true, states: {} as TakenStates };
+  const { next, tell } = await moved(there);
+  for (let round = 0; round < 3; round += 1) {
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    there.up = false;
+    tell();
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    there.up = true;
+    tell();
+  }
+  expect(stands(next)).toEqual(HELD);
+  await vi.advanceTimersByTimeAsync(12 * 60_000);
+  expect(stands(next)).toEqual([{ id: ID, state: "dropped", error: CANT_TELL }]);
+});
+
+test("the time the app is suspended does not count as time the computer does not know the message", async () => {
+  const { next } = await moved({ up: true, states: {} });
+  vi.setSystemTime(Date.now() + 3_600_000);
+  await vi.advanceTimersByTimeAsync(3 * 60_000);
+  expect(stands(next)).toEqual(HELD);
+});
+
 test("a message that went on with its session once more is asked about there", async () => {
   const { next } = await moved({ up: true, states: { [ID]: "unknown" }, moved: { [ID]: "o" } });
   expect(stands(next)).toEqual([]);

@@ -623,8 +623,8 @@ does not keep this is read by its receipts and history alone.
 Where a session goes on on another computer, a message that no agent had
 yet goes along. The phone then keeps it with the session on that computer
 and asks there what became of it, however long that computer is away. A
-computer that is connected and has not known the message for ten minutes
-can't tell either.
+computer that has answered for ten minutes that it does not know the message
+can't tell either. Time in which it is out of reach does not count.
 
 A message removed while the computer refuses to withdraw it, and which
 neither its receipts nor its history name, keeps its id. After **Undo**,

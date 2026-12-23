@@ -202,8 +202,8 @@ const TRIES = [2000, 60_000] as const;
     shown. */
 const LOOK_EVERY = 20_000;
 
-/** How long a computer that is up may not know a message that went to it with
-    its session. It takes in what came along just after the session. */
+/** How long a computer that is up and answers may not know a message that went
+    to it with its session. It takes in what came along just after the session. */
 const COMES_ALONG = 10 * 60_000;
 
 const online = () => typeof navigator === "undefined" || navigator.onLine !== false;
@@ -1065,18 +1065,22 @@ export class Outbox {
   }
 
   /** Asks this computer about a message that came to it with its session,
-      until it knows it. One that is up and does not for long never will. */
+      until it knows it. One that answers for long that it does not never
+      will, however much of the time in between it is away. */
   async #askAfter(phone: Phone, message: Unsent) {
     const asks = () => !this.#cleared && this.#unsent.includes(message) && message.moved === true && message.state === "held" && !message.mail?.back;
-    let since: number | null = null;
+    let unknown = 0;
+    /** When it last answered so, unless it was out of reach since. */
+    let last: number | null = null;
     let wait: number = TRIES[0];
     while (asks()) {
       const list = await phone.sessions().catch(() => null);
       const gone = list?.inAccount === true && list.relay.state === "connected" && !list.machines.some(({ device }) => device === this.machine);
-      let answered = gone;
+      let unknownThere = gone;
       if (list !== null && connected(list, this.machine)) {
         try {
-          const state = (await this.kept(phone, [message.id]))?.[message.id];
+          const states = await this.kept(phone, [message.id]);
+          const state = states?.[message.id];
           if (!asks()) return;
           if (state !== undefined) {
             if (state === "given") this.#taken(message.id);
@@ -1089,14 +1093,17 @@ export class Outbox {
             this.shown?.readAgain();
             return;
           }
-          answered = true;
+          unknownThere = states !== null;
         } catch { /* It is asked again. */ }
       }
       if (!asks()) return;
-      if (answered) {
-        since ??= Date.now();
-        if (Date.now() - since >= COMES_ALONG) return this.#uncertain(message);
-      }
+      if (unknownThere) {
+        const now = Date.now();
+        // The app may have been suspended for longer than it paused.
+        unknown += Math.min(now - (last ?? now), TRIES[1]);
+        last = now;
+        if (unknown >= COMES_ALONG) return this.#uncertain(message);
+      } else last = null;
       await this.#pause(wait);
       wait = Math.min(wait * 2, TRIES[1]);
     }
