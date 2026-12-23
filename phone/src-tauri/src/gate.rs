@@ -35,6 +35,10 @@ use crate::platform::{Change, Lock, Network, Platform, Prompted, Standing};
 
 /// What the prompt says it is for.
 pub const REASON: &str = "Unlock Chord";
+/// How often a prompt the system takes away is shown again, and the pause
+/// before each.
+const PROMPTS_AGAIN: u32 = 3;
+const PROMPT_PAUSE: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// Where the app's lock stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -411,32 +415,54 @@ impl Gate {
 
     /// Shows the prompt and opens the app when the person at the phone
     /// passes it. It blocks until they answer, so it is not called on the
-    /// main thread.
+    /// main thread. A prompt the system took away is shown again once it
+    /// can be, and given up on when that keeps happening.
     pub fn unlock(&self) -> Unlocked {
+        if self.inner().state != State::Locked || self.prompting.swap(true, Ordering::SeqCst) {
+            return Unlocked::NotLocked;
+        }
+        let mut again = PROMPTS_AGAIN;
+        let unlocked = loop {
+            match self.platform.wait_to_prompt() {
+                // The app left the screen and came back.
+                Ok(true) => again = PROMPTS_AGAIN,
+                Ok(false) => {}
+                Err(_) => break Unlocked::Unavailable,
+            }
+            match self.prompt() {
+                Some(unlocked) => break unlocked,
+                None if again == 0 => break Unlocked::Unavailable,
+                None => again -= 1,
+            }
+            std::thread::sleep(PROMPT_PAUSE);
+        };
+        self.prompting.store(false, Ordering::SeqCst);
+        unlocked
+    }
+
+    /// Shows the prompt once, or answers `None` when the system took it
+    /// away.
+    fn prompt(&self) -> Option<Unlocked> {
         let locks = {
             let inner = self.inner();
             if inner.state != State::Locked {
-                return Unlocked::NotLocked;
+                return Some(Unlocked::NotLocked);
             }
             if self.platform.known_secured() != Some(true) {
                 drop(inner);
                 if self.platform.known_secured() == Some(false) {
                     self.heard(Change::Secured(false));
                 }
-                return Unlocked::Unavailable;
-            }
-            if self.prompting.swap(true, Ordering::SeqCst) {
-                return Unlocked::NotLocked;
+                return Some(Unlocked::Unavailable);
             }
             inner.locks
         };
-        let answer = self.platform.prompt(REASON);
-        self.prompting.store(false, Ordering::SeqCst);
-        match answer {
+        match self.platform.prompt(REASON) {
             Ok(Prompted::Passed) => {}
-            Ok(Prompted::Failed) => return Unlocked::Failed,
-            Ok(Prompted::Cancelled) => return Unlocked::Cancelled,
-            Err(_) => return Unlocked::Unavailable,
+            Ok(Prompted::Failed) => return Some(Unlocked::Failed),
+            Ok(Prompted::Cancelled) => return Some(Unlocked::Cancelled),
+            Ok(Prompted::Interrupted) => return None,
+            Err(_) => return Some(Unlocked::Unavailable),
         }
         {
             let mut inner = self.inner();
@@ -449,12 +475,12 @@ impl Gate {
             // reported after this is counted once `inner` is free, so it
             // closes the app again.
             if !unchanged || self.platform.standing() != passed || self.platform.lock_unheard() {
-                return Unlocked::Cancelled;
+                return Some(Unlocked::Cancelled);
             }
             self.set(&mut inner, State::Open, false);
         }
         self.tell();
-        Unlocked::Opened
+        Some(Unlocked::Opened)
     }
 
     /// Opens the settings where a screen lock is set, when the phone has
@@ -935,6 +961,41 @@ mod tests {
         assert_eq!(started.gate.view().state, State::Locked);
         assert!(started.gate.require_open().is_err());
         assert!(started.platform.shielded());
+    }
+
+    #[test]
+    fn a_prompt_the_system_takes_away_is_shown_again() {
+        let started = started(StandIn::default());
+        started.platform.answer(Ok(Prompted::Interrupted));
+        started.platform.answer(Ok(Prompted::Passed));
+        assert_eq!(started.gate.unlock(), Unlocked::Opened);
+        assert_eq!(started.platform.reasons(), vec![REASON; 2]);
+    }
+
+    #[test]
+    fn a_prompt_the_system_never_shows_is_given_up_on_and_said() {
+        let started = started(StandIn::default());
+        for _ in 0..=PROMPTS_AGAIN {
+            started.platform.answer(Ok(Prompted::Interrupted));
+        }
+        assert_eq!(started.gate.unlock(), Unlocked::Unavailable);
+        assert_eq!(started.gate.view().state, State::Locked);
+        started.platform.answer(Ok(Prompted::Passed));
+        assert_eq!(started.gate.unlock(), Unlocked::Opened);
+    }
+
+    #[test]
+    fn a_phone_locked_during_a_prompt_the_system_took_away_can_still_open() {
+        let started = started(StandIn::default());
+        started.platform.answer(Ok(Prompted::Interrupted));
+        started.platform.answer(Ok(Prompted::Passed));
+        let platform = started.platform.clone();
+        // The app leaves the screen and is back before the next prompt.
+        started.platform.before_second_prompt(move || {
+            platform.set_lock(Lock::Locked);
+            platform.set_lock(Lock::Unlocked);
+        });
+        assert_eq!(started.gate.unlock(), Unlocked::Opened);
     }
 
     #[test]

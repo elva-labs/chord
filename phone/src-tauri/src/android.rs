@@ -261,7 +261,11 @@ impl Platform for Android {
     }
 
     fn prompt(&self, reason: &str) -> Result<Prompted, PlatformError> {
-        mobile::prompt(&self.app, reason)
+        // The unlock that follows asks again.
+        mobile::prompt(&self.app, reason).map(|answer| match answer {
+            Prompted::Interrupted => Prompted::Cancelled,
+            answer => answer,
+        })
     }
 
     fn network(&self) -> Network {
