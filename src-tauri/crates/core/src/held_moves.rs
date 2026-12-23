@@ -108,9 +108,21 @@ pub(crate) fn check_claimed(home: &Path, token: &str) -> Result<(), String> {
 pub(crate) const MOVED_HERE: &str = "moved-here.json";
 
 /// Whether an entry of [`MOVED_HERE`] is of a session on its way back to
-/// the machine it came from.
+/// the machine it came from, or back there with no window told yet.
 pub(crate) fn returning(entry: &Value) -> bool {
     entry["goingBack"] == true
+}
+
+/// Whether the account may have the session of an entry of [`MOVED_HERE`]
+/// back where it came from: the write that says so was sent.
+pub(crate) fn asked_back(entry: &Value) -> bool {
+    entry["asked"] == true
+}
+
+/// How the way back of an entry of [`MOVED_HERE`] ended, kept until a
+/// window was told.
+pub(crate) fn went_back(entry: &Value) -> Option<&Value> {
+    entry.get("went")
 }
 
 /// Why a session on its way back takes no start and no message here.

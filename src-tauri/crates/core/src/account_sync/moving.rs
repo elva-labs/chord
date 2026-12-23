@@ -97,8 +97,9 @@ pub(crate) enum Change<'a> {
     Inspect,
     Take(Option<Taking<'a>>, Option<&'a Took>),
     /// Makes the machine this one claimed the session from its home again,
-    /// for a move that is undone.
-    GiveBack,
+    /// for a move that is undone. What it holds is run just before each
+    /// write is sent, and nothing is sent when it fails.
+    GiveBack(&'a dyn Fn() -> Result<(), String>),
 }
 
 /// The offer a claim takes along.
@@ -430,7 +431,7 @@ impl Engine {
                             );
                         }
                     }
-                    Change::GiveBack => {
+                    Change::GiveBack(_) => {
                         // The home can be the device id this machine had
                         // before a sign-out.
                         if home != device && !locked.state.earlier_devices.contains(&home) {
@@ -534,6 +535,9 @@ impl Engine {
                 body: sealed.into(),
                 deleted: false,
             };
+            if let Change::GiveBack(sending) = change {
+                sending().map_err(Error::Settings)?;
+            }
             match self.api().put_record(kind.kind, &id, &put) {
                 Ok(_) => {
                     let mut locked = self.folder.lock()?;
@@ -597,6 +601,19 @@ impl Engine {
         locked.state.earlier_devices.remove(&device);
         locked.save()?;
         Ok(())
+    }
+
+    /// The machine that is the home of the session `token` where that is
+    /// another than this one, under any device id this one had.
+    pub(crate) fn homed_elsewhere(&self, token: &str) -> Result<Option<Id>, Error> {
+        Ok(self
+            .carrying(token)?
+            .map(|carrying| carrying.home)
+            .filter(|home| {
+                self.folder
+                    .peek()
+                    .is_ok_and(|state| !state.earlier_devices.contains(home))
+            }))
     }
 
     /// The sessions whose home is an earlier device id of this machine,

@@ -47,7 +47,7 @@ const UNCONFIRMED: &str = "The account could not confirm the session’s home.";
 #[derive(Default)]
 pub(super) struct Moves {
     /// Read by each move as it starts, written while every move is settled.
-    starting: RwLock<()>,
+    pub(super) starting: RwLock<()>,
     /// One lock for each session, so that no move waits for another's.
     sessions: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     active: Mutex<HashMap<String, Active>>,
@@ -143,10 +143,16 @@ impl AccountHere {
     /// anew. A record that is there again and names this machine loses any
     /// offer it carries, so that no other machine takes the session by it.
     /// A session that another machine is the home of is not taken this way.
+    /// One on its way back to where it came from is started here likewise
+    /// while this machine is signed out of the account that would say.
     pub fn start_here_anyway(&self, token: &str) -> Result<Status, String> {
         let inner = &self.inner;
         let lock = inner.moves.session(token);
         let _guard = held(&lock);
+        if inner.returns_anyway(token)? {
+            inner.slot().held.due = Some(inner.time.now());
+            return Ok(Status::Released);
+        }
         let mark = held_moves::read(&inner.home, token)?
             .filter(|mark| mark.deleted)
             .ok_or("This session is not held for a machine that deleted it.")?;
@@ -566,8 +572,8 @@ impl Inner {
         }
     }
 
-    /// Takes back every move from this machine while the account can still
-    /// be asked. No move starts while what is answered first is held.
+    /// Takes back every move from this machine, and finishes every move back
+    /// to where a session came from, while the account can still be asked. No move starts while what is answered first is held.
     pub(super) fn settle_moves(
         &self,
     ) -> Result<(RwLockWriteGuard<'_, ()>, Result<(), String>), String> {
@@ -579,6 +585,7 @@ impl Inner {
                 settled = std::mem::replace(&mut settled, Ok(())).and(one);
             }
         });
+        let settled = settled.and(self.settle_moves_back());
         Ok((guard, settled))
     }
 
@@ -590,6 +597,7 @@ impl Inner {
                 let _ = self.release(mark, false);
             }
         });
+        self.release_moves_here_of(account);
     }
 
     /// Makes this machine the home of its sessions whose home is an earlier

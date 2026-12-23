@@ -238,7 +238,7 @@ pub struct Undone {
 }
 
 /// How moving a session back went.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     rename_all = "camelCase",
     rename_all_fields = "camelCase",
@@ -259,7 +259,15 @@ pub enum MovedBack {
     },
     /// Whether the account has it there is not known. It goes on neither
     /// here nor back until the account is asked again and answers.
-    Unsure { reason: String },
+    Unsure {
+        reason: String,
+        /// The account cannot be asked, as this machine is signed out of
+        /// it, so the user may say that the session is not there.
+        anyway: bool,
+    },
+    /// It went back and is in the account no more, as one archived there
+    /// since. What it has here stays.
+    Gone,
 }
 
 /// A session that moved here and can be moved back, or is on its way back,
@@ -534,13 +542,20 @@ impl super::AccountHere {
     /// here is undone. What changed here since stays as it is, and the
     /// answer says so. From before `stop` ends its run here, the session
     /// starts here no more and takes no message, also after a restart,
-    /// until the account answered. Called again, it asks again.
+    /// until the account answered. Called again, it asks again, or answers
+    /// how it ended until [`AccountHere::moved_back_told`].
     pub fn move_back(
         &self,
         token: &str,
         stop: impl FnOnce() -> Result<(), String>,
     ) -> Result<MovedBack, String> {
         self.inner.move_back(token, stop)
+    }
+
+    /// A window was told how moving the session `token` back ended, and
+    /// closed its row.
+    pub fn moved_back_told(&self, token: &str) -> Result<(), String> {
+        self.inner.moved_back_told(token)
     }
 
     /// Keeps the move of the session `token` here for good, as it goes on
@@ -1965,6 +1980,9 @@ impl Inner {
     fn can_move_back(&self, token: &str, unsure: &Unsure) -> Result<(), String> {
         let mut value = serde_json::to_value(unsure).map_err(|e| e.to_string())?;
         value["movedAt"] = self.time.now().into();
+        if let Ok(engine) = self.engine_now() {
+            value["account"] = engine.account_id().to_string().into();
+        }
         self.moves_here(|all| all.insert(token.to_string(), value))
             .map(|_| ())
     }
@@ -2006,80 +2024,246 @@ impl Inner {
         token: &str,
         stop: impl FnOnce() -> Result<(), String>,
     ) -> Result<MovedBack, String> {
+        // None begins while those under way are settled for a sign-out.
+        let _starting = self.moves.starting.read().map_err(|e| e.to_string())?;
         let lock = self.moves.session(token);
         let _guard = super::holding::held(&lock);
-        crate::held_moves::check(&self.home, token)?;
+        self.give_back(token, stop)
+    }
+
+    /// The account the session of `entry` moved in, to be asked about it.
+    fn account_of_move(&self, entry: &serde_json::Value) -> Result<Arc<Engine>, String> {
         let engine = self.engine_now()?;
-        // Saved before anything else, so that no start or message comes in
-        // between, and a restart finds it on its way back.
-        let (one, asked_before) = self
-            .moves_here(|all| {
-                let value = all.get_mut(token)?;
-                let one = serde_json::from_value::<Unsure>(value.clone()).ok()?;
-                let before = crate::held_moves::returning(value);
-                value["goingBack"] = true.into();
-                Some((one, before))
-            })?
-            .ok_or("This session can no longer be moved back this way.")?;
-        let stays = || {
-            let _ = self.moves_here(|all| {
-                if let Some(entry) = all.get_mut(token).and_then(|value| value.as_object_mut()) {
-                    entry.remove("goingBack");
-                }
-            });
-        };
-        if let Err(reason) = stop() {
-            if asked_before {
-                return Ok(MovedBack::Unsure { reason });
-            }
-            stays();
-            return Err(reason);
+        if entry["account"]
+            .as_str()
+            .is_some_and(|account| account != engine.account_id().to_string())
+        {
+            return Err("It moved here in another account. Sign in to that one.".into());
         }
+        Ok(engine)
+    }
+
+    /// Moves the session `token` back, its lock held by the caller. An
+    /// error says that it is still here, for certain: no write that gives
+    /// it back was sent, or the account has it here.
+    fn give_back(
+        &self,
+        token: &str,
+        stop: impl FnOnce() -> Result<(), String>,
+    ) -> Result<MovedBack, String> {
+        const NO_LONGER: &str = "This session can no longer be moved back this way.";
+        let Some(entry) = self.moves_here(|all| all.get(token).cloned())? else {
+            // An earlier request ended the way back, whoever heard of it.
+            let engine = self.engine_now().map_err(|_| NO_LONGER)?;
+            return match engine.homed_elsewhere(token).map_err(|e| e.to_string())? {
+                Some(id) => Ok(MovedBack::Back {
+                    machine: Some(self.name_of(&id)),
+                    left: None,
+                    conversation: false,
+                    files: false,
+                }),
+                None => Err(NO_LONGER.into()),
+            };
+        };
+        if let Some(went) = crate::held_moves::went_back(&entry) {
+            return serde_json::from_value(went.clone()).map_err(|e| e.to_string());
+        }
+        let one: Unsure = serde_json::from_value(entry.clone()).map_err(|_| NO_LONGER)?;
+        // Whether the account may have it there already. Until then nothing
+        // was sent, and it stays here where it cannot be.
+        let asked = std::cell::Cell::new(crate::held_moves::asked_back(&entry));
+        let not_now = |reason: String, anyway: bool| {
+            if asked.get() {
+                return Ok(MovedBack::Unsure { reason, anyway });
+            }
+            self.not_returning(token);
+            Err(reason)
+        };
+        if let Err(reason) = crate::held_moves::check(&self.home, token) {
+            return not_now(reason, false);
+        }
+        let engine = match self.account_of_move(&entry) {
+            Ok(engine) => engine,
+            Err(reason) => return not_now(reason, true),
+        };
+        // Saved before its run ends, so that no start or message comes in
+        // between.
+        let mark = |field: &'static str| {
+            self.moves_here(|all| {
+                if let Some(value) = all.get_mut(token) {
+                    value[field] = true.into();
+                }
+            })
+        };
+        if let Err(reason) = mark("goingBack").and_then(|()| stop()) {
+            return not_now(reason, false);
+        }
+        let sending = || {
+            mark("asked")?;
+            asked.set(true);
+            Ok(())
+        };
+        let change = Change::GiveBack(&sending);
         // An answer that says nothing of the home leaves open what became
         // of an earlier request whose answer was lost.
-        let machine = match engine.change_home(token, one.home, Change::GiveBack, self.time.now()) {
+        let machine = match engine.change_home(token, one.home, change, self.time.now()) {
             Ok(Claim::Claimed) => None,
-            Ok(Claim::Moved(id)) => Some(
-                self.label_of(&id)
-                    .unwrap_or_else(|| "another machine".into()),
-            ),
-            Err(error) => {
-                return Ok(MovedBack::Unsure {
-                    reason: error.to_string(),
-                })
-            }
-            Ok(Claim::Unread) if asked_before => {
-                return Ok(MovedBack::Unsure {
-                    reason: UNREAD_BACK.into(),
-                })
+            Ok(Claim::Moved(id)) => Some(self.name_of(&id)),
+            Err(error) => return not_now(error.to_string(), false),
+            Ok(Claim::Unread) => return not_now(UNREAD_BACK.into(), false),
+            Ok(Claim::Gone | Claim::DeletedBy(_)) if asked.get() => {
+                // It was there, and was archived there since: only the home
+                // deletes a session.
+                if let Some((harness, placed)) = &one.placed {
+                    let _ = self.keep_placing(&one.account_dir, harness, placed);
+                }
+                return Ok(self.went_back(token, &one, MovedBack::Gone));
             }
             Ok(Claim::Gone | Claim::DeletedBy(_)) => {
-                stays();
+                self.not_returning(token);
                 self.keep_move(token)?;
                 return Err("The session is no longer in the account.".into());
             }
-            Ok(Claim::Changed | Claim::Unread) => {
-                stays();
+            Ok(Claim::Changed) => {
+                self.not_returning(token);
                 return Err("The account could not confirm the session’s home.".into());
             }
         };
-        let session = one.continued.placed.session.clone();
-        let _ = crate::kept_asks::went_elsewhere(&crate::kept_asks::path(&self.home), &session);
-        let left = self.undo_run(&one.account_dir, one.placed.clone(), one.laid);
+        let left = self.undo_run(&one.account_dir, one.placed.clone(), one.laid.clone());
         if let Some((harness, placed)) = &left.placed {
             let _ = self.keep_placing(&one.account_dir, harness, placed);
         }
-        let _ = self.moves_here(|all| all.remove(token));
-        if let Some(runner) = self.slot().runner.as_ref() {
-            runner.wake();
-        }
-        self.poke();
-        Ok(MovedBack::Back {
+        let back = MovedBack::Back {
             machine,
             left: left.said,
             conversation: left.placed.is_some(),
             files: left.laid.is_some(),
-        })
+        };
+        Ok(self.went_back(token, &one, back))
+    }
+
+    fn name_of(&self, id: &Id) -> String {
+        self.label_of(id)
+            .unwrap_or_else(|| "another machine".into())
+    }
+
+    /// The session `token` stays here after all, and can still be moved
+    /// back.
+    fn not_returning(&self, token: &str) {
+        let _ = self.moves_here(|all| {
+            if let Some(entry) = all.get_mut(token).and_then(|value| value.as_object_mut()) {
+                entry.remove("goingBack");
+                entry.remove("asked");
+            }
+        });
+    }
+
+    /// Keeps how the way back of the session `token` ended until a window
+    /// says it was told: one that reloaded meanwhile, or was not there,
+    /// asks again.
+    fn went_back(&self, token: &str, one: &Unsure, back: MovedBack) -> MovedBack {
+        let _ = crate::kept_asks::went_elsewhere(
+            &crate::kept_asks::path(&self.home),
+            &one.continued.placed.session,
+        );
+        let _ = self.moves_here(|all| {
+            if let Some(entry) = all.get_mut(token) {
+                entry["went"] = serde_json::to_value(&back).unwrap_or_default();
+            }
+        });
+        if let Some(runner) = self.slot().runner.as_ref() {
+            runner.wake();
+        }
+        self.poke();
+        back
+    }
+
+    fn moved_back_told(&self, token: &str) -> Result<(), String> {
+        let lock = self.moves.session(token);
+        let _guard = super::holding::held(&lock);
+        let entry = self.moves_here(|all| all.get(token).cloned())?;
+        if entry
+            .as_ref()
+            .and_then(crate::held_moves::went_back)
+            .is_none()
+        {
+            return Ok(());
+        }
+        // Its row is closed, though the rows last told can still hold it:
+        // written again, it would be a session of this machine.
+        self.slot().held.rows.retain(|row| row.token != token);
+        self.moves_here(|all| all.remove(token)).map(|_| ())
+    }
+
+    /// The moves back whose write was sent and whose end is not known, and
+    /// those a stop of Chord cut off before it was.
+    fn returning_now(&self) -> Vec<String> {
+        let all = self.moves_here(|all| all.clone()).unwrap_or_default();
+        all.into_iter()
+            .filter(|(_, entry)| {
+                crate::held_moves::returning(entry) && crate::held_moves::went_back(entry).is_none()
+            })
+            .map(|(token, _)| token)
+            .collect()
+    }
+
+    /// Finishes every move back while the account can still be asked. The
+    /// caller holds off new ones.
+    pub(super) fn settle_moves_back(&self) -> Result<(), String> {
+        let mut settled = Ok(());
+        for token in self.returning_now() {
+            let lock = self.moves.session(&token);
+            let _guard = super::holding::held(&lock);
+            let entry = self.moves_here(|all| all.get(&token).cloned());
+            if !entry.is_ok_and(|entry| entry.is_some_and(|e| crate::held_moves::asked_back(&e))) {
+                self.not_returning(&token);
+                continue;
+            }
+            // Its run ended before the write was sent. One that errs is
+            // still here, and settled so.
+            if let Ok(MovedBack::Unsure { reason, .. }) = self.give_back(&token, || Ok(())) {
+                settled = settled.and(Err(reason));
+            }
+        }
+        settled
+    }
+
+    /// Lets go of the moves here made in `account`, which is deleted, so
+    /// that none can be undone. One the account may have had back there
+    /// stays until the user says that it is not.
+    pub(super) fn release_moves_here_of(&self, account: &Id) {
+        let all = self.moves_here(|all| all.clone()).unwrap_or_default();
+        for (token, entry) in all {
+            if entry["account"] != account.to_string().as_str() {
+                continue;
+            }
+            let lock = self.moves.session(&token);
+            let _guard = super::holding::held(&lock);
+            let _ = self.keep_move(&token);
+        }
+    }
+
+    /// Starts a session here again that the account may have back where it
+    /// came from, once the user confirmed that it is not there, while the
+    /// account cannot be asked. Whether `token` was on its way back.
+    pub(super) fn returns_anyway(&self, token: &str) -> Result<bool, String> {
+        let entry = self
+            .moves_here(|all| all.get(token).cloned())?
+            .filter(crate::held_moves::returning);
+        let Some(entry) = entry else {
+            return Ok(false);
+        };
+        if crate::held_moves::went_back(&entry).is_some() {
+            return Err("The session went back. Move it here from there.".into());
+        }
+        if self.account_of_move(&entry).is_ok() {
+            return Err(
+                "Your account can be asked again, and will say where the session is.".into(),
+            );
+        }
+        self.not_returning(token);
+        self.keep_move(token)?;
+        Ok(true)
     }
 
     fn stay_here(&self, token: &str) -> Result<(), String> {
@@ -2120,6 +2304,7 @@ impl Inner {
     /// the account answered.
     pub(super) fn not_moved_back(&self, tokens: &[String]) {
         for token in tokens {
+            let _ = self.moved_back_told(token);
             let _ = self.stay_here(token);
         }
     }

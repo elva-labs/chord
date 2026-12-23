@@ -4416,6 +4416,13 @@ async fn account_move_back(
     blocking(move || core.move_back(&token)).await
 }
 
+/// Says that a window was told how moving the session `token` back ended.
+#[tauri::command]
+async fn account_moved_back_told(core: State<'_, Arc<Core>>, token: String) -> Result<(), String> {
+    let core = Arc::clone(&core);
+    blocking(move || core.account()?.moved_back_told(&token)).await
+}
+
 /// Keeps the move of the session `token` here for good.
 #[tauri::command]
 async fn account_stay_here(core: State<'_, Arc<Core>>, token: String) -> Result<(), String> {
@@ -5703,6 +5710,7 @@ pub fn run() {
             account_continue_forget,
             account_moved_here,
             account_move_back,
+            account_moved_back_told,
             account_stay_here,
             account_take_newer_work,
             account_continue_waiting,
