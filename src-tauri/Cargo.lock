@@ -705,8 +705,8 @@ dependencies = [
 
 [[package]]
 name = "chord-account-wire"
-version = "0.7.0"
-source = "git+https://github.com/elva-labs/chord-account?tag=wire-v0.7.0#d62b15d480299f11a7af893b9981d49eabceeb15"
+version = "0.8.0"
+source = "git+https://github.com/elva-labs/chord-account?tag=wire-v0.8.0#ebd970bdfee9e54c74673a50471d62fee32e45cf"
 dependencies = [
  "base64 0.23.1",
  "serde",
@@ -1064,7 +1064,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
