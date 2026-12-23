@@ -293,7 +293,8 @@ impl Mail {
     }
 
     /// Whether a message may be sent on to `machine`, as the account says
-    /// now. One that may be is known from then on to collect messages.
+    /// now. One that may be is known from then on to collect messages, and
+    /// one that is gone no more.
     fn onward(&self, account: &Account, machine: &str) -> Onward {
         let Ok(to) = machine.parse::<Id>() else {
             return Onward::Gone;
@@ -310,7 +311,13 @@ impl Mail {
                 Onward::Collects
             }
             Ok(Computer::CollectsNone) => Onward::CollectsNone,
-            Ok(Computer::Gone) => Onward::Gone,
+            Ok(Computer::Gone) => {
+                let mut known = self.known();
+                if known.collect.remove(&to) {
+                    self.keep(&known);
+                }
+                Onward::Gone
+            }
             Ok(Computer::Withheld) | Err(_) => Onward::Later,
         }
     }

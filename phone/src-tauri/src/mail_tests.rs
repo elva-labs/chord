@@ -412,7 +412,13 @@ fn a_message_goes_on_only_to_a_computer_of_the_account_that_collects() {
     assert_eq!(writer.ask(leaves.clone()), json!(false));
     assert_eq!(onward(&there), json!("collects"));
     // A message to it is left in the account from now on.
-    assert_eq!(writer.ask(leaves), json!(true));
+    assert_eq!(writer.ask(leaves.clone()), json!(true));
+
+    // It left the account.
+    let left = writer.desk.server.state().devices.remove(&id(5)).unwrap();
+    assert_eq!(onward(&there), json!("gone"));
+    assert_eq!(writer.ask(leaves), json!(false));
+    writer.desk.server.state().devices.insert(id(5), left);
 
     // The account lists it under a certificate that is another's.
     let other = writer.desk.world.device(6, "Another").certificate;

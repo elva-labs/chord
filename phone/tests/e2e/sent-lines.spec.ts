@@ -335,22 +335,27 @@ test("a message goes on to be taken back until it has gone", async ({ page }) =>
   await expect(line(page)).toHaveCount(0);
 });
 
-for (const [to, name, act] of [[LAB, "juniper", "Send it there"], ["0909090909090909", "another machine", "Copy the message"]] as const) {
-  test(`a message that can't go on says so once: ${act}`, async ({ page }) => {
+for (const [to, may, name, act] of [
+  [LAB, "collects-none", "juniper", "Send it there"],
+  // The list still has it, and the account no more.
+  [LAB, "gone", "juniper", "Copy the message"],
+  ["0909090909090909", "gone", "another machine", "Copy the message"],
+] as const) {
+  test(`a message that can't go on says so once: ${name}, ${may}`, async ({ page }) => {
     await open(page, idle());
     await setSessions(page, list(AWAY));
     await send(page);
     await expect(line(page)).toContainText("Sent, waits for studio");
     await setSessions(page, moved());
-    await setMoved(page, { to, may: "gone" });
+    await setMoved(page, { to, may });
     await setMail(page, "waiting", "refused");
     await page.clock.runFor(21_000);
     await expect(page.getByTestId("message-failure")).toContainText(`Not sent. The session moved to ${name}.`);
     await expect(page.getByTestId("retry-message")).toHaveText(act);
     await expect(page.getByTestId("remove-message")).toHaveCount(1);
     await expect(line(page)).toHaveCount(0);
-    await shoot(page, `moved-${name.replace(" ", "-")}`);
-    if (to !== LAB) return;
+    await shoot(page, `moved-${name.replace(" ", "-")}-${may}`);
+    if (may === "gone") return;
     await page.getByTestId("retry-message").click();
     await expect(page.getByTestId("message-failure")).toHaveCount(0);
     await expect.poll(async () => (await heard(page)).mail.filter((ask) => ask.ask === "seal").at(-1)?.machine).toBe(LAB);

@@ -1004,6 +1004,8 @@ test("computers that each name the other do not pass a message round for ever", 
     await settle();
   }
   expect([...old().unsent, ...there().unsent]).toMatchObject([{ state: "dropped", error: SESSION_MOVED }]);
+  // That computer is still one of the account.
+  expect([...old().unsent, ...there().unsent][0].movedOut).toBe(undefined);
   expect(it.of("seal")).toHaveLength(6);
 });
 
@@ -1104,6 +1106,12 @@ for (const [why, to, may, movedTo] of [
     old().sendThere(it.fake.phone, A, "n");
     old().sendThere(it.fake.phone, A, "n");
     await settle(100);
+    if (may === "gone") {
+      // It is no computer of the account to send to.
+      expect(old().unsent).toMatchObject([{ id: A, movedOut: true }]);
+      expect(it.texts()).toEqual([]);
+      return;
+    }
     expect(old().unsent).toEqual([]);
     expect(it.texts()).toEqual([["n", "Message 1"]]);
   });

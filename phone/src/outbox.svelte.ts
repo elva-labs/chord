@@ -171,6 +171,8 @@ export interface Unsent {
   hops?: number;
   /** Where its session went, for one that was not sent on. */
   movedTo?: string;
+  /** The account says that this machine is not of it. */
+  movedOut?: boolean;
 }
 
 /** What the computer kept of a message it was sent. */
@@ -637,12 +639,13 @@ export class Outbox {
   }
 
   /** The words can't go on by themselves, and the message says why. */
-  #staysHere(message: Unsent, to?: string) {
+  #staysHere(message: Unsent, to?: string, out = false) {
     message.mail = message.onward = message.moved = undefined;
     message.spent = true;
     message.state = "dropped";
     message.error = SESSION_MOVED;
     message.movedTo = to;
+    message.movedOut = out || undefined;
     message.doubtful = false;
     this.#doubts = this.#doubts.filter((doubt) => doubt.id !== message.id);
     this.#forget(message.id);
@@ -675,13 +678,13 @@ export class Outbox {
           behind.waited += Math.min(Date.now() - since, TRIES[1]);
           continue;
         }
-        const may = (message.hops ?? 0) >= MOST_HOPS ? "gone"
+        const may = (message.hops ?? 0) >= MOST_HOPS ? "collects-none"
           : await onceOpen(() => phone.mail!({ ask: "onward", machine: onward.to })).catch(() => "later") as MailOnward;
         if (this.#cleared) return;
         // It was taken back or removed meanwhile.
         if (!this.#unsent.includes(message) || message.onward !== onward) continue;
         if (may === "collects") this.#handOver(message, onward.to, onward.id, (message.hops ?? 0) + 1);
-        else if (may === "gone" || may === "collects-none") this.#staysHere(message, onward.to);
+        else if (may === "gone" || may === "collects-none") this.#staysHere(message, onward.to, may === "gone");
         else {
           await this.#pause(wait);
           wait = Math.min(wait * 2, TRIES[1]);
@@ -743,7 +746,7 @@ export class Outbox {
       session at `machine`. */
   sendThere(phone: Phone, id: string, machine: string) {
     const message = this.#unsent.find((item) => item.id === id);
-    if (message?.error !== SESSION_MOVED) return;
+    if (message?.error !== SESSION_MOVED || (message.movedOut && message.movedTo === machine)) return;
     this.#phone = accountPhone(phone);
     this.#handOver(message, machine, crypto.randomUUID(), 0);
   }
@@ -1738,7 +1741,7 @@ export class Outbox {
     void this.attachments.needsReattachment;
     for (const message of this.#unsent) {
       void message.state; void message.error; void message.doubtful; void message.asked; void message.moved;
-      void message.onward; void message.was; void message.movedTo;
+      void message.onward; void message.was; void message.movedTo; void message.movedOut;
       const mail = message.mail;
       void mail?.from; void mail?.reached; void mail?.tried; void mail?.offline; void mail?.back; void mail?.direct; void mail?.gone;
     }

@@ -169,7 +169,7 @@
 
   function movedAction(pending: Unsent) {
     const to = movedTo(pending);
-    return to === undefined
+    return to === undefined || pending.movedOut
       ? { again: "Copy the message", retry: () => void core().copyText(pending.text).catch(() => {}) }
       : { again: "Send it there", retry: () => outbox.sendThere(phone(), pending.id, to.device) };
   }
