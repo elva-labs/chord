@@ -1030,6 +1030,28 @@ struct DirsParams {
     path: String,
 }
 
+/// The phone resolves transcript locations only when reading a conversation.
+/// The token belongs to a row this machine currently holds.
+fn history_params(core: &Core, mut params: Value) -> Result<Value, String> {
+    let Some(token) = params.get("heldToken").and_then(Value::as_str) else {
+        return Ok(params);
+    };
+    let row = core
+        .sessions_held()
+        .into_iter()
+        .find(|row| row.token == token)
+        .ok_or("That session is no longer listed.")?;
+    params["agent"] = json!(row.harness);
+    params["project"] = json!(row.project);
+    params["cwd"] = json!(row.cwd);
+    params["account"] = json!(row.harness_account);
+    params["configDir"] = Value::Null;
+    params["session"] = json!(row
+        .conversation
+        .ok_or("The session has no conversation to read.")?);
+    Ok(params)
+}
+
 /// The directory a history is read from: the one given, else the named
 /// account's for the harness.
 fn history_dir(
@@ -1379,7 +1401,7 @@ fn run(
             )?)
         }
         "integrated_history" => {
-            let p: IntegratedHistoryParams = parse(params)?;
+            let p: IntegratedHistoryParams = parse(history_params(core, params)?)?;
             let config_dir = history_dir(core, &p.agent, p.config_dir, p.account.as_deref())?;
             let read = if p.images_apart || p.part.is_some() {
                 Core::integrated_history_apart
@@ -1400,7 +1422,7 @@ fn run(
             }
         }
         "history_images" => {
-            let p: HistoryImagesParams = parse(params)?;
+            let p: HistoryImagesParams = parse(history_params(core, params)?)?;
             let config_dir = history_dir(core, &p.agent, p.config_dir, p.account.as_deref())?;
             value(core.history_images(
                 &p.agent,
@@ -1504,6 +1526,20 @@ fn run(
             Ok(Value::Null)
         }
         "running" => Ok(json!(core.running())),
+        "sessions_held" if params["phoneList"] == true => {
+            let rows = core.sessions_held().into_iter().map(|row| {
+                let mut summary = json!({
+                    "token":row.token, "project":row.project, "title":row.title, "harness":row.harness,
+                    "starter":row.starter, "started":row.started, "lastTurn":row.last_turn,
+                    "running":row.running, "run":row.run, "terminal":row.terminal,
+                    "unread":row.unread, "waits":row.waits, "waitsFor":row.waits_for,
+                    "historyByToken":row.conversation.is_some()
+                });
+                summary.as_object_mut().unwrap().retain(|_,v| !v.is_null());
+                summary
+            }).collect::<Vec<_>>();
+            Ok(json!({"rows":rows}))
+        }
         "sessions_held" => Ok(json!({ "rows": core.sessions_held() })),
         "sessions_held_resume" => {
             let p: TokenParams = parse(params)?;
@@ -3865,6 +3901,22 @@ mod tests {
             row("t-1", "/work/chord"),
             row("t-2", "chord://m-2/srv"),
         ]);
+        let summary =
+            dispatch(&core, "sessions_held", json!({"phoneList":true}), no_output).unwrap();
+        let phone = &summary["rows"][0];
+        assert_eq!(phone["historyByToken"], true);
+        assert_eq!(phone["waits"], "question");
+        assert!(phone.get("conversation").is_none() && phone.get("model").is_none());
+        let history = history_params(
+            &core,
+            json!({"heldToken":"t-1","configDir":"ignored","session":"wrong"}),
+        )
+        .unwrap();
+        assert_eq!(history["session"], "c-1");
+        assert_eq!(history["project"], "/work/chord");
+        assert!(history["configDir"].is_null());
+        assert!(history_params(&core, json!({"heldToken":"gone"})).is_err());
+
         let held = dispatch(&core, "sessions_held", Value::Null, no_output).unwrap();
         let rows = held["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 1, "{held}");

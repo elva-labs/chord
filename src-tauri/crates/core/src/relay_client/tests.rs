@@ -1140,6 +1140,74 @@ mod through_the_broker {
         assert!(connection.is_alive());
     }
 
+    fn large_list() -> Desktops {
+        let world = desktops();
+        let token = |n| {
+            incompressible(16, 2 * n + 1)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
+        world.served.core.sessions_held_here((0..1166).map(|i| {
+            serde_json::from_value(json!({
+                "token":token(i), "project":"/work/project", "title":format!("Follow up change {} in the session list", token(i+3000)),
+                "starter":(i>1000).then(||token(1000)), "conversation":token(i+2000),
+                "started":1798000000000u64+i*12345,"lastTurn":1798000000000u64+i*12345+987,
+                "harness":"codex","cwd":format!("/work/project/.worktrees/{}",token(i)),
+                "mode":"default","model":"test","run":(i==1000).then_some("running"),"unread":i==1000
+            })).unwrap()
+        }).collect());
+        world
+    }
+
+    #[test]
+    fn large_phone_list_over_the_broker() {
+        let mut baseline = 0;
+        for compact in [false, true] {
+            let world = large_list();
+            let start = Instant::now();
+            world.host();
+            let connection = Connection::unopened(Box::new(|_, _| {}));
+            connection.reopen_carried(world.opening.open(world.here.id).unwrap());
+            connection
+            .hello(
+                json!({"phoneList":compact,"label":"Phone","protocol":[RANGE.oldest,RANGE.newest]}),
+                PATIENCE,
+            )
+            .unwrap();
+            let before = world.hosting.published().len();
+            let answer = connection
+                .call("sessions_held", json!({"phoneList":compact}))
+                .unwrap();
+            let sent = world.hosting.published();
+            let bytes = |from: usize| sent[from..].iter().map(|(_, size)| size).sum::<usize>();
+            eprintln!(
+                "list: {:?}, {} json, {} frames, {} bytes, {} total host",
+                start.elapsed(),
+                answer.to_string().len(),
+                sent.len() - before,
+                bytes(before),
+                bytes(0)
+            );
+            assert_eq!(answer["rows"].as_array().unwrap().len(), 1166);
+            assert_eq!(
+                answer["rows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|r| r["starter"].is_string())
+                    .count(),
+                165
+            );
+            if compact {
+                assert!(answer.to_string().len() * 3 < baseline * 2);
+                assert!(bytes(before) < 409_600);
+            } else {
+                baseline = answer.to_string().len();
+            }
+        }
+    }
+
     #[test]
     fn a_slow_four_mb_answer_survives_check_probe_renewal_and_a_waiting_call() {
         let world = desktops();

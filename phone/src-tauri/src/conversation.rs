@@ -103,17 +103,21 @@ pub fn shape(
     let row = row.ok_or_else(|| Failure::new("That session is no longer on the machine."))?;
     match method {
         "integrated_history" | "history_images" => {
-            let conversation = row
-                .conversation
-                .as_deref()
-                .ok_or_else(|| Failure::new("The session has no conversation to read."))?;
-            let mut params = json!({
-                "agent": row.harness,
-                "project": row.project,
-                "cwd": row.cwd,
-                "session": conversation,
-                "account": row.harness_account,
-            });
+            let mut params = if row.history_by_token {
+                json!({"heldToken":row.token})
+            } else {
+                let conversation = row
+                    .conversation
+                    .as_deref()
+                    .ok_or_else(|| Failure::new("The session has no conversation to read."))?;
+                json!({
+                    "agent": row.harness,
+                    "project": row.project,
+                    "cwd": row.cwd,
+                    "session": conversation,
+                    "account": row.harness_account,
+                })
+            };
             if method == "integrated_history" {
                 params["imagesApart"] = json!(true);
                 if let Some(part) = given.get("part") {
@@ -388,6 +392,19 @@ mod tests {
             ] {
                 assert_eq!(ask(method, given), Err(Failure::new(ANOTHER_RUN)));
             }
+        }
+    }
+
+    #[test]
+    fn a_summary_uses_only_the_held_token_for_history() {
+        let mut summary = row(None);
+        summary.history_by_token = true;
+        summary.conversation = None;
+        let given = json!({"heldToken":"other","refs":["a"],"part":{}});
+        for method in ["history_images", "integrated_history"] {
+            let params = shape(method, &given, &followed(None), Some(&summary)).unwrap();
+            assert_eq!(params["heldToken"], "t-1");
+            assert!(params.get("project").is_none());
         }
     }
 
