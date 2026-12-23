@@ -3,7 +3,8 @@
 //! Whether the phone is locked or has a passcode, the network, the phone's
 //! name and the app's page in Settings come from the app's own Swift
 //! plugin, `SystemPlugin`, and the prompt from the biometric plugin, which
-//! allows the phone's passcode beside Face ID and Touch ID. TLS is checked
+//! allows the phone's passcode beside Face ID and Touch ID. The camera is
+//! the barcode scanner's Swift plugin, which reads codes with iOS itself. TLS is checked
 //! by the system's own trust evaluation, which needs nothing opened.
 //!
 //! iOS tells a suspended app nothing, so leaving the screen counts as the
@@ -22,9 +23,16 @@ use crate::platform::{
     Camera, Heard, Lock, Network, Platform, PlatformError, Prompted, Scanned, Standing, Wrapped,
 };
 use crate::reports::{iphone::ToldByIphone, Unheard};
-use crate::{ios_storage, mobile};
+use crate::{
+    ios_storage,
+    mobile::{self, Scanner},
+};
+
+// Links the scanner's Swift, which only the app's own binding below calls.
+use tauri_plugin_barcode_scanner as _;
 
 tauri::ios_plugin_binding!(init_plugin_chord_system);
+tauri::ios_plugin_binding!(init_plugin_barcode_scanner);
 
 /// The app's Swift plugin, once it is registered.
 struct System(PluginHandle<Wry>);
@@ -42,8 +50,21 @@ pub fn plugin() -> TauriPlugin<Wry> {
         .build()
 }
 
+/// The plugin that registers the barcode scanner's Swift plugin, which the
+/// page has no permission to call.
+pub fn scanner() -> TauriPlugin<Wry> {
+    Builder::new("chord-scanner")
+        .setup(|app, api| {
+            let handle = api.register_ios_plugin(init_plugin_barcode_scanner)?;
+            app.manage(Scanner(handle));
+            Ok(())
+        })
+        .build()
+}
+
 pub struct Iphone {
     system: PluginHandle<Wry>,
+    scanner: Scanner,
     app: AppHandle<Wry>,
     keychain: OnceLock<Arc<dyn Keychain>>,
     /// The locks reported that the app's lock has yet to hear of.
@@ -54,6 +75,7 @@ pub struct Iphone {
 #[derive(Deserialize)]
 struct Device {
     name: String,
+    camera: bool,
 }
 
 #[derive(Deserialize)]
@@ -62,11 +84,12 @@ struct Unlocked {
 }
 
 impl Iphone {
-    /// The iPhone's platform, or none when the app's Swift plugin did not
+    /// The iPhone's platform, or none when the Swift plugins did not
     /// register.
     pub fn new(app: &AppHandle<Wry>) -> Option<Self> {
         Some(Iphone {
             system: app.try_state::<System>()?.0.clone(),
+            scanner: app.try_state::<Scanner>()?.inner().clone(),
             app: app.clone(),
             keychain: OnceLock::new(),
             unheard: Arc::default(),
@@ -84,6 +107,10 @@ impl Iphone {
             .run_mobile_plugin::<Unlocked>("unlocked", ())
             .map(|unlocked| unlocked.waited)
             .map_err(|error| PlatformError::Refused(error.to_string()))
+    }
+
+    fn device(&self) -> Option<Device> {
+        self.system.run_mobile_plugin("device", ()).ok()
     }
 
     fn state(&self) -> Option<ToldByIphone> {
@@ -169,26 +196,36 @@ impl Platform for Iphone {
     }
 
     fn name(&self) -> String {
-        self.system
-            .run_mobile_plugin::<Device>("device", ())
+        self.device()
             .map(|device| device.name)
-            .ok()
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| "iPhone".to_string())
     }
 
-    /// The page offers the typed code when there is no camera to scan with.
+    /// A simulator has no camera.
     fn camera(&self) -> Camera {
-        Camera::Missing
+        match self.device() {
+            Some(device) if device.camera => Camera::Ready,
+            _ => Camera::Missing,
+        }
     }
 
     fn allow_camera(&self) -> Result<bool, PlatformError> {
-        Err(PlatformError::Unavailable)
+        self.scanner.allow()
     }
 
     fn scan(&self) -> Result<Scanned, PlatformError> {
-        Err(PlatformError::Unavailable)
+        self.scanner.scan()
     }
 
-    fn cancel_scan(&self) {}
+    /// A cancel can end the scan while its camera is still on its way up. The
+    /// scanner does both on the main thread in turn, so a second cancel comes
+    /// after the camera and puts it away.
+    fn settle_scan(&self) -> Result<(), PlatformError> {
+        self.scanner.put_away()
+    }
+
+    fn cancel_scan(&self) {
+        self.scanner.cancel();
+    }
 }

@@ -53,7 +53,6 @@ describe("the words", () => {
       keysUnread: "The phone's keystore did not answer just now. Nothing was changed. Try again in a moment.",
       keyKept: "Its key is kept in the Android Keystore.",
       madeFor: "for Android",
-      codeStep: ["Scan the code", " it shows, or type the short code under it."],
       noticesIn: "Android",
       openNoticeSettings: "Open system settings",
     });
@@ -62,7 +61,7 @@ describe("the words", () => {
   it("name nothing of Android's on an iPhone, nor what it cannot do", () => {
     onIphone();
     const said = Object.values(platformWords()).flat().join("\n");
-    expect(said).not.toMatch(/android|keystore|fingerprint|\bPIN\b|pattern|screenshot|\bscan/i);
+    expect(said).not.toMatch(/android|keystore|fingerprint|\bPIN\b|pattern|screenshot/i);
   });
 
   it("stand on the lock's pages", () => {
@@ -77,10 +76,10 @@ describe("the words", () => {
 });
 
 describe("what is offered", () => {
-  it("is the scan and notifications on Android, and back over the view menu on an iPhone", () => {
-    expect(offers()).toEqual({ scan: true, notifications: true, backClosesView: false });
+  it("is notifications on Android, and back over the view menu on an iPhone", () => {
+    expect(offers()).toEqual({ notifications: true, backClosesView: false });
     onIphone();
-    expect(offers()).toEqual({ scan: false, notifications: false, backClosesView: true });
+    expect(offers()).toEqual({ notifications: false, backClosesView: true });
   });
 
   it("leaves the search field's typing to Android, and holds an iPhone's keyboard back", () => {
@@ -89,12 +88,12 @@ describe("what is offered", () => {
     expect(searchTyping()).toEqual({ autocapitalize: "off", autocorrect: "off", spellcheck: "false" });
   });
 
-  it("leaves the typed code as Welcome's one way in on an iPhone", () => {
+  it("gives an iPhone Android's two ways in", () => {
     onIphone();
     pairing.view = { state: "unpaired", ended: null };
     render(Welcome);
-    expect(screen.queryByTestId("scan")).toBeNull();
-    expect(screen.getByTestId("type-code")).toHaveClass("pri");
-    expect(screen.getByTestId("welcome-steps")).toHaveTextContent("Type the short code it shows under the square one.");
+    expect(screen.getByTestId("scan")).toHaveClass("pri");
+    expect(screen.getByTestId("type-code")).not.toHaveClass("pri");
+    expect(screen.getByTestId("welcome-steps")).toHaveTextContent("Scan the code it shows, or type the short code under it.");
   });
 });

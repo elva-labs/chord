@@ -12,8 +12,6 @@ export function platform(): Platform {
 
 /** What the phone can do, so the page offers nothing it cannot. */
 export interface Offers {
-  /** Chord reads the pairing code with the camera. */
-  scan: boolean;
   /** Chord hears of its sessions while it is away. */
   notifications: boolean;
   /** Going back puts the list's view menu away. Elsewhere it does what it
@@ -22,8 +20,8 @@ export interface Offers {
 }
 
 const OFFERS: Record<Platform, Offers> = {
-  android: { scan: true, notifications: true, backClosesView: false },
-  iphone: { scan: false, notifications: false, backClosesView: true },
+  android: { notifications: true, backClosesView: false },
+  iphone: { notifications: false, backClosesView: true },
 };
 
 export function offers(): Offers {
@@ -50,8 +48,6 @@ export interface Words {
   keyKept: string;
   /** What the app is made for, after its version. */
   madeFor: string;
-  /** The second step of Welcome, its start in bold. */
-  codeStep: [strong: string, rest: string];
   /** Where the system's own switch for notifications is. */
   noticesIn: string;
   openNoticeSettings: string;
@@ -67,7 +63,6 @@ const WORDS: Record<Platform, Words> = {
     keysUnread: "The phone's keystore did not answer just now. Nothing was changed. Try again in a moment.",
     keyKept: "Its key is kept in the Android Keystore.",
     madeFor: "for Android",
-    codeStep: ["Scan the code", " it shows, or type the short code under it."],
     noticesIn: "Android",
     openNoticeSettings: "Open system settings",
   },
@@ -83,7 +78,6 @@ const WORDS: Record<Platform, Words> = {
     keysUnread: "The iPhone's keychain did not answer just now. Nothing was changed. Try again in a moment.",
     keyKept: "Its key is kept in the iPhone keychain.",
     madeFor: "for iPhone",
-    codeStep: ["Type the short code", " it shows under the square one."],
     noticesIn: "Settings",
     openNoticeSettings: "Open Settings",
   },

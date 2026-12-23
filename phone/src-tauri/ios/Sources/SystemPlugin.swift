@@ -1,3 +1,4 @@
+import AVFoundation
 import LocalAuthentication
 import Network
 import Tauri
@@ -10,6 +11,11 @@ struct FollowArgs: Decodable {
 
 struct UncoverArgs: Decodable {
   let cover: Int32
+}
+
+struct PhoneDevice: Encodable {
+  let name: String
+  let camera: Bool
 }
 
 /// The phone as it is when asked.
@@ -227,7 +233,8 @@ class SystemPlugin: Plugin {
 
   /// iOS gives the name the owner chose only to apps Apple allows it, and the model's name to the rest.
   @objc func device(_ invoke: Invoke) {
-    DispatchQueue.main.async { invoke.resolve(["name": UIDevice.current.name]) }
+    let camera = AVCaptureDevice.default(for: .video) != nil
+    DispatchQueue.main.async { invoke.resolve(PhoneDevice(name: UIDevice.current.name, camera: camera)) }
   }
 
   @objc func follow(_ invoke: Invoke) throws {

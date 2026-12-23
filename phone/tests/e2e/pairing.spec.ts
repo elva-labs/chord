@@ -82,7 +82,6 @@ test("cancelling on the phone goes back to Welcome with nothing said", async ({ 
 
 for (const scheme of ["light", "dark"] as const) {
   test(`Scan shows the camera through the page, its frame and the way out, ${scheme}`, async ({ page }) => {
-    test.skip(onIphone(page), "an iPhone does not scan");
     await page.emulateMedia({ colorScheme: scheme });
     await installFakePhone(page);
     await page.goto("/");
@@ -108,7 +107,6 @@ for (const scheme of ["light", "dark"] as const) {
 }
 
 test("leaving Scan by its arrow or the system's back puts the camera away", async ({ page }) => {
-  test.skip(onIphone(page), "an iPhone does not scan");
   await installFakePhone(page);
   await page.goto("/");
   await page.getByTestId("scan").click();
@@ -127,7 +125,6 @@ test("leaving Scan by its arrow or the system's back puts the camera away", asyn
 });
 
 test("the typed code takes the camera's place", async ({ page }) => {
-  test.skip(onIphone(page), "an iPhone does not scan");
   await installFakePhone(page);
   await page.goto("/");
   await page.getByTestId("scan").click();
@@ -151,7 +148,6 @@ const unusable = [
 
 for (const [scan, why] of unusable) {
   test(`a camera that cannot be used opens the typed code saying why: ${scan}`, async ({ page }) => {
-    test.skip(onIphone(page), "an iPhone does not scan");
     await installFakePhone(page, { scan });
     await page.goto("/");
     await page.getByTestId("scan").click();
@@ -163,7 +159,6 @@ for (const [scan, why] of unusable) {
 }
 
 test("a scanned code goes straight on to the digits", async ({ page }) => {
-  test.skip(onIphone(page), "an iPhone does not scan");
   await installFakePhone(page, { scan: "joined" });
   await page.goto("/");
   await page.getByTestId("scan").click();
@@ -173,7 +168,6 @@ test("a scanned code goes straight on to the digits", async ({ page }) => {
 });
 
 test("the app locking while the camera is up puts it away", async ({ page }) => {
-  test.skip(onIphone(page), "an iPhone does not scan");
   await installFakePhone(page);
   await page.goto("/");
   await page.getByTestId("scan").click();
@@ -282,7 +276,6 @@ for (const scheme of ["light", "dark"] as const) {
 }
 
 test("returning from the background requires another Scan tap", async ({ page }) => {
-  test.skip(onIphone(page), "an iPhone does not scan");
   await installFakePhone(page);
   await page.goto("/");
   await page.getByTestId("scan").click();
@@ -304,7 +297,6 @@ test("returning from the background requires another Scan tap", async ({ page })
 
 
 test("unfinished camera cleanup leaves Welcome usable for retry and typed entry", async ({ page }) => {
-  test.skip(onIphone(page), "an iPhone does not scan");
   await installFakePhone(page, { scanError: "The camera is still closing. Try Scan again or type the code." });
   await page.goto("/");
   await page.getByTestId("scan").click();

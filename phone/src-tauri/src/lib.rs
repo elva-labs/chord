@@ -1139,6 +1139,7 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_plugin_biometric::init())
         .plugin(ios::plugin())
+        .plugin(ios::scanner())
         .on_web_content_process_terminate(|page| {
             let _ = page.reload();
         });

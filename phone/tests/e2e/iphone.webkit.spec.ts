@@ -65,9 +65,9 @@ test("the page follows the bridge: the safe area, the keyboard and the bars", as
   await expect.poll(async () => (await heard(page)).bars).toEqual([false, true]);
 });
 
-test("Welcome offers the typed code alone, clear of the notch and the home indicator", async ({ page }) => {
+test("Welcome offers the scan and the typed code, clear of the notch and the home indicator", async ({ page }) => {
   await open(page);
-  await expect(page.getByTestId("scan")).toHaveCount(0);
+  await expect(page.getByTestId("scan")).toBeEnabled();
   const typed = await box(page.getByTestId("type-code"));
   await expect(page.getByTestId("welcome")).toHaveCSS("padding-top", `${NOTCH.top + 24}px`);
   expect(typed.y + typed.height).toBeLessThanOrEqual((await box(page.getByTestId("welcome"))).height - NOTCH.bottom);

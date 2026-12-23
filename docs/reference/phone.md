@@ -143,9 +143,9 @@ service can read those encrypted contents. They still receive the network
 addresses and routing information needed to deliver them. The agent and its
 provider receive messages on the machine under that agent's own terms.
 
-Camera access is requested only to read a pairing code. Scanning uses Google's
-ML Kit barcode scanner through Google Play services. Camera images and scan
-results are processed on the phone, as [Google's ML Kit privacy
+Camera access is requested only to read a pairing code. Scanning on Android
+uses Google's ML Kit barcode scanner through Google Play services. Camera
+images and scan results are processed on the phone, as [Google's ML Kit privacy
 terms](https://developers.google.com/ml-kit/terms#privacy) describe. The typed
 code works without a camera or Google Play services.
 
@@ -772,7 +772,12 @@ so its connections do not last there. It connects again on return.
 **Name.** iOS tells apps the model and not the name its owner chose, so the
 phone joins the account as "iPhone". The Name row in Settings renames it.
 
-**Adding the phone.** The pairing code is typed. The app does not scan.
+**Adding the phone.** iOS reads the pairing code in the camera's picture, on
+the iPhone and without Google's services. It asks for the camera the first
+time Scan the code is chosen, or a photo is taken for a message. After a no
+it does not ask again, and scanning opens the typed code instead, which says
+that the camera was not allowed. It can be allowed later in the app's own page
+in Settings.
 
 **Notifications.** The app does not notify, and Settings has no row for it.
 

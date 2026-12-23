@@ -5,7 +5,6 @@ const box = async (locator: import("@playwright/test").Locator) => (await locato
 
 for (const scheme of ["light", "dark"] as const) {
   test(`Welcome holds what the app is for at the top and the ways in at the foot, ${scheme}`, async ({ page }) => {
-    test.skip(onIphone(page), "an iPhone has one way in, which its own spec covers");
     await page.emulateMedia({ colorScheme: scheme });
     await installFakePhone(page);
     await page.goto("/");
