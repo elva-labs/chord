@@ -1742,7 +1742,7 @@ function closed(project: string): HistoryEntry[] {
   // A conversation another went on from is that one's, which lists it,
   // from the moment its row decides to go on.
   const leaving = leftBy(forProject(project).map(row => row.key));
-  const detached = desktopDetachments.get(hostOf(project));
+  const detached = detachedIn(project);
   const visible = new Set([...known.map(entry => entry.id), ...open]);
   const hidden = hiddenConversations(project, visible, open);
   if (detached?.size) {
@@ -1794,14 +1794,44 @@ const savedStarts = new SvelteMap<string | null, Map<string, string>>();
 
 const desktopDetachments = new SvelteMap<string | null, Set<string>>();
 
+// A window can open a remote conversation independently without changing
+// what its host remembers. A different token ends that decision.
+const remoteDetached = new SvelteMap<string, Record<string, string>>();
+
+const remoteMarks = $derived.by(() => {
+  const valid = new Map<string, Set<string>>();
+  for (const [project, marks] of remoteDetached) {
+    const ids = new Set(desktopDetachments.get(hostOf(project)));
+    for (const [id, token] of Object.entries(marks)) {
+      const binding = sessions.tokens[id];
+      if (binding?.project === project && binding.token === token) ids.add(id);
+    }
+    valid.set(project, ids);
+  }
+  return valid;
+});
+
+function detachedIn(project: string): Set<string> | undefined {
+  return remoteMarks.get(project) ?? desktopDetachments.get(hostOf(project));
+}
+
 function sameIds(previous: Set<string> | undefined, next: Set<string>): boolean {
   return previous?.size === next.size && [...next].every(id => previous.has(id));
 }
 
 export function takeRemoteStarts(host: string | null, data: SessionStoreData) {
+  if (host === null) {
+    for (const [project, marks] of Object.entries(data.desktop?.remoteDetached ?? {}))
+      if (hostOf(project) !== null) remoteDetached.set(project, marks);
+  }
   const detached = new Set<string>();
   for (const [id, token] of Object.entries(data.desktop?.detached ?? {}))
-    if (data.tokens[id]?.token === token) detached.add(id);
+    if (data.tokens[id]?.token === token) {
+      const project = data.tokens[id].project;
+      if (host === null && hostOf(project) !== null)
+        remoteDetached.set(project, { ...remoteDetached.get(project), [id]: token });
+      else detached.add(id);
+    }
   if (!sameIds(desktopDetachments.get(host), detached))
     desktopDetachments.set(host, detached);
   const starts = new Map<string, string>();
@@ -1848,14 +1878,14 @@ export function onStartedHistory(check: typeof startedHistory) {
 /** An empty owner marks a known start whose caller cannot be named. */
 export function pastStarter(project: string, id: string): string | null {
   const host = hostOf(project);
-  if (desktopDetachments.get(host)?.has(id)) return null;
+  if (detachedIn(project)?.has(id)) return null;
   return startedHistory(project, id) ?? savedHistory.get(host)?.get(id) ?? null;
 }
 
 /** Display ownership never grants control of another machine's session. */
 export function rowStarter(session: Session): string | null {
   const host = hostOf(session.project);
-  if (session.detached ?? (session.id !== null && desktopDetachments.get(host)?.has(session.id))) return null;
+  if (session.detached ?? (session.id !== null && detachedIn(session.project)?.has(session.id))) return null;
   // An open row needs a direct link. A successor alone cannot identify
   // a manually opened earlier conversation as its child.
   return starterOf(session.key) ?? (session.id === null ? null : savedStarts.get(host)?.get(session.id) ?? null);
@@ -4254,6 +4284,12 @@ export function close(key: string, keepShells = false, pruned = false) {
   interrupts.delete(key);
   answered.delete(key);
   worded.delete(key);
+  if (session.id && session.detached !== undefined && hostOf(session.project) !== null) {
+    const marks = { ...remoteDetached.get(session.project) };
+    if (session.detached) marks[session.id] = session.token;
+    else if (marks[session.id] === session.token) delete marks[session.id];
+    remoteDetached.set(session.project, marks);
+  }
   closing(session);
   // A plugin's start goes with its row. Closed for good, the core lets go
   // of it as well, so the plugin can send its session nothing more; a row
@@ -5307,6 +5343,7 @@ export function reset() {
   mirrorFlushScheduled = false;
   savedStarts.clear();
   desktopDetachments.clear();
+  remoteDetached.clear();
   resetSessionStore();
   resetExits();
 }

@@ -4093,7 +4093,7 @@ export interface SessionStoreData {
   /** Conversations identified by the serving core's usage logs. */
   usageStarters?: string[];
   usageOwners?: Record<string, string>;
-  desktop?: { rows: unknown; waiting: unknown; models?: unknown; starters?: Record<string, string>; detached?: Record<string, string> };
+  desktop?: { rows: unknown; waiting: unknown; models?: unknown; starters?: Record<string, string>; detached?: Record<string, string>; remoteDetached?: Record<string, Record<string, string>> };
   continuations?: Record<string, SessionContinuation>;
   sessionLogins?: Record<string, SessionLogin>;
   version?: number;

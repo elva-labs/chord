@@ -579,6 +579,14 @@ impl SessionData {
             .and_then(|desktop| desktop["detached"].as_object())
             .cloned()
             .unwrap_or_default();
+        // The remote host owns its bindings. The viewing window checks
+        // these tokens against that host's store when it loads the project.
+        let mut remote = self
+            .extra
+            .get("desktop")
+            .and_then(|desktop| desktop["remoteDetached"].as_object())
+            .cloned()
+            .unwrap_or_default();
         detached.retain(|id, token| {
             self.tokens
                 .get(id)
@@ -591,6 +599,29 @@ impl SessionData {
             let Some(id) = row["id"].as_str() else {
                 continue;
             };
+            let (Some(project), Some(token)) = (row["project"].as_str(), row["token"].as_str())
+            else {
+                continue;
+            };
+            if matches!(
+                crate::remote_path::route(project),
+                crate::remote_path::Route::Remote { .. }
+            ) {
+                let entries = remote
+                    .entry(project)
+                    .or_insert_with(|| serde_json::json!({}));
+                if let Some(marks) = entries.as_object_mut() {
+                    if manual {
+                        marks.insert(id.to_owned(), Value::String(token.to_owned()));
+                    } else if marks.get(id) == Some(&row["token"]) {
+                        marks.remove(id);
+                    }
+                    if marks.is_empty() {
+                        remote.remove(project);
+                    }
+                }
+                continue;
+            }
             let Some(binding) = self.tokens.get(id) else {
                 continue;
             };
@@ -602,6 +633,9 @@ impl SessionData {
             } else {
                 detached.remove(id);
             }
+        }
+        if !remote.is_empty() {
+            next["remoteDetached"] = Value::Object(remote);
         }
         if !detached.is_empty() {
             next["detached"] = Value::Object(detached);
@@ -2550,6 +2584,25 @@ mod tests {
         data.tokens.get_mut("first").unwrap().token = "new".into();
         assert!(data.apply(&closed));
         assert!(data.extra["desktop"].get("detached").is_none());
+    }
+
+    #[test]
+    fn a_remote_manual_reopen_survives_close_without_a_local_token() {
+        let mut data = SessionData::default();
+        let project = "chord://lab/work";
+        let snapshot = |open| Change::Desktop {
+            snapshot: serde_json::json!({"rows":{"open":open}}),
+        };
+        let row = |manual| serde_json::json!([{"project":project,"id":"first","token":"kid","detached":manual}]);
+        data.apply(&snapshot(row(true)));
+        data.apply(&snapshot(serde_json::json!([])));
+        assert_eq!(
+            data.extra["desktop"]["remoteDetached"][project]["first"],
+            "kid"
+        );
+        assert!(!data.detached("first"));
+        data.apply(&snapshot(row(false)));
+        assert!(data.extra["desktop"].get("remoteDetached").is_none());
     }
 
     #[test]

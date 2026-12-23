@@ -625,6 +625,41 @@ it("detaches a manually reopened earlier conversation without losing its session
   expect(heldRowOf(byKey(sessions.active!)!)).toMatchObject({ token, starter: null, detached: true });
 });
 
+it.each(["close", "stop"])("keeps a remote manual reopen independent after %s and reload", async action => {
+  const { emptySessionStore } = await import("$lib/sessionStore");
+  const { takeStoredContinuations } = await import("$lib/goingOn.svelte");
+  const { openPast, stopAndClose } = await import("$lib/sessions.svelte");
+  const host = "chord://lab";
+  const project = host + A;
+  const data = {
+    ...emptySessionStore(),
+    tokens: { first: { token: "kid", project }, fresh: { token: "kid", project } },
+    continuations: { fresh: { from: "first", back: null, took: "first" } },
+    usageStarters: ["fresh"],
+  };
+  takeStoredContinuations(host, data);
+  onTestFinished(() => takeStoredContinuations(host, emptySessionStore()));
+  takeRemoteStarts(host, data);
+  sessions.tokens.first = data.tokens.first;
+  const first = { id: "first", title: "By hand", agent: "claude-code", account: null, modified: Date.now() / 1000, size: 1 };
+  sessions.history[project] = [first, { ...first, id: "fresh" }];
+  sessions.mine[project] = ["first", "fresh"];
+  const manual = openPast(project, first);
+  expect(manual.detached).toBe(true);
+  if (action === "close") close(manual.key);
+  else stopAndClose(manual.key);
+  expect(historyFor(project)).toEqual([first]);
+  takeRemoteStarts(null, { ...emptySessionStore(), desktop: {
+    rows: {}, waiting: {}, remoteDetached: { [project]: { first: "kid" } },
+  } });
+  takeRemoteStarts(host, data);
+  expect(historyFor(project)).toEqual([first]);
+  sessions.mine[project] = [];
+  expect(outsideFor(project)).toEqual([first]);
+  sessions.tokens.first = { token: "other", project };
+  expect(outsideFor(project)).toEqual([]);
+});
+
 it.each([outsideCaller(B), B])("reports an outside start without sharing the caller's folder %s", async owner => {
   const { heldRowOf } = await import("$lib/sessionsHeld.svelte");
   const { mainOrActive } = await import("$lib/sessions.svelte");

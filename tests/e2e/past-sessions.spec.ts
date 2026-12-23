@@ -680,3 +680,26 @@ for (const scheme of ["light", "dark"] as const) {
     await shoot("open");
   });
 }
+
+test("a local manual reopen stays visible in remote history alongside the child record", async ({ page }) => {
+  const host = "chord://lab";
+  const project = host + PROJECT;
+  await installFakeCore(page, {
+    open: [project],
+    transcripts: ["first", "fresh"].map(id => ({ id, title: id, modified: Math.floor(Date.now() / 1000), size: 12 })),
+  });
+  await page.addInitScript(({ file, host, project }) => {
+    localStorage.setItem(file, JSON.stringify({
+      desktop: { rows: { open: [] }, waiting: {}, remoteDetached: { [project]: { first: "kid" } } },
+    }));
+    localStorage.setItem(file + "@" + host, JSON.stringify({
+      mine: { [project]: ["first", "fresh"] },
+      tokens: { first: { project, token: "kid" }, fresh: { project, token: "kid" } },
+      continuations: { fresh: { from: "first", back: null, took: "first" } },
+      usageStarters: ["fresh"],
+    }));
+  }, { file: SESSION_STORE_FILE, host, project });
+  await page.goto("/");
+  await expect(page.getByTestId("past-session")).toHaveCount(1);
+  await expect(page.getByTestId("past-session")).toContainText("first");
+});
