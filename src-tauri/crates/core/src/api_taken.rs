@@ -348,8 +348,11 @@ impl Core {
     }
 
     /// Why the message of `row` goes to no agent before the account was
-    /// asked of its phone. `None` where nothing is to be asked.
+    /// asked for it or of its phone. `None` where nothing is to be asked.
     fn waits(&self, row: &Row) -> Option<Waits> {
+        if row.unclaimed() {
+            return Some(Waits::Claim);
+        }
         row.needs_check().then(|| {
             let closed = self.mailbox.get().is_some_and(|mailbox| !mailbox.is_open());
             if closed {

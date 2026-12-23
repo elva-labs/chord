@@ -979,12 +979,17 @@ export class Outbox {
   }
 
   /** What the computer kept of the messages `ids`, or null where it keeps
-      nothing. Fails only where asking again may answer. */
+      nothing. One it has not claimed yet is the account's still and left
+      out, so that the account is asked on. Fails only where asking again may
+      answer. */
   async kept(phone: Phone, ids: string[]): Promise<TakenStates | null> {
     if (ids.length === 0) return null;
     try {
-      const answer = await this.#call<{ states: TakenStates } | null>(phone, "integrated_taken", { messages: ids });
-      return answer?.states ?? null;
+      const answer = await this.#call<{ states: TakenStates; waits?: Record<string, string> } | null>(phone, "integrated_taken", { messages: ids });
+      if (!answer?.states) return null;
+      const claimed = ([id]: [string, unknown]) => answer.waits?.[id] !== "claim" ||
+        this.#unsent.some((message) => message.id === id && message.mail?.reached === "computer");
+      return Object.fromEntries(Object.entries(answer.states).filter(claimed));
     } catch (error) {
       if (outOfReach(error) || unsure(error)) throw error;
       if (completed(error)) throw { message: words(error), unsure: true };

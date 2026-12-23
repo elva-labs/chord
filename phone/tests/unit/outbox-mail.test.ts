@@ -562,6 +562,35 @@ test("no saved words at all still leave what was sealed", async () => {
   expect(outboxOf("m", "s").unsent.map(({ id }) => id)).toEqual([A]);
 });
 
+test("a message the computer has not claimed yet is asked about in the account until it is refused there", async () => {
+  const it = await account();
+  send(it, A);
+  await settle();
+  const waits: Record<string, string> = { [A]: "claim" };
+  it.fake.answerCall("integrated_taken", () => ({ states: { [A]: "held" }, waits }));
+  const box = outboxOf("m", "s");
+  const reads = async () => box.reconcile(box.held, { waiting: [], history: null, taken: await box.kept(it.fake.phone, box.uncertain) });
+  await reads();
+  expect(at(A)).toBe("account");
+  it.gone = true;
+  it.held[A] = "refused";
+  await box.look();
+  expect(box.unsent[0]).toMatchObject({ state: "dropped", error: SESSION_GONE });
+});
+
+test("a message the account says was taken stays with the computer while its claim is made again", async () => {
+  const it = await account();
+  send(it, A);
+  await settle();
+  it.held[A] = "taken";
+  const box = outboxOf("m", "s");
+  await box.look();
+  it.fake.answerCall("integrated_taken", () => ({ states: { [A]: "held" }, waits: { [A]: "claim" } }));
+  box.reconcile(box.held, { waiting: [], history: { cut: false, items: [] }, taken: await box.kept(it.fake.phone, box.uncertain) });
+  expect(box.unsent[0].state).toBe("held");
+  expect(at(A)).toBe("computer");
+});
+
 test("a message sent as the phone locks is left in the account while it is locked", async () => {
   const it = await account();
   const mail = it.fake.phone.mail!;

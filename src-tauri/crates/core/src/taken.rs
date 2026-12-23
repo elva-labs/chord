@@ -121,6 +121,9 @@ pub(crate) struct Mailed<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Waits {
+    /// It is still the account's: only its sealed copy is here, and it may
+    /// yet be refused or taken back there.
+    Claim,
     /// The account has not said yet that its phone was not removed.
     Account,
     /// The same, and it is not asked while other devices may not open this

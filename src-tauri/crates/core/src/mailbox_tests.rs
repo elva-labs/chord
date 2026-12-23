@@ -688,6 +688,24 @@ fn a_message_to_a_session_no_longer_here_is_refused_only_after_a_while() {
 }
 
 #[test]
+fn a_message_only_written_down_here_is_told_as_still_the_accounts() {
+    let place = Place::new("mail-unclaimed");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    // It waits for one before it that is not here.
+    account.deposit(M1, "Open a PR", Some(M3));
+    visit(&core);
+    assert_eq!(state(&core, M1), Some(State::Held));
+    assert_eq!(account.now().claims, 0);
+    assert_eq!(waits(&core, M1), Some(Waits::Claim));
+    taken(&core).age(M1, Duration::from_secs(121));
+    visit(&core);
+    assert_eq!(account.now().claims, 1);
+    assert_ne!(waits(&core, M1), Some(Waits::Claim));
+    end(core);
+}
+
+#[test]
 fn an_account_without_a_mailbox_is_asked_once_and_nothing_else_is_done() {
     let place = Place::new("mail-off");
     let account = Account::new();

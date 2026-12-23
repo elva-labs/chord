@@ -715,7 +715,8 @@ one before it, so the agent gets them in that order. The phone tries until
 the account answers, first after two seconds and then with growing pauses
 up to a minute, and at once when it is back on a network or in front. While
 the page is shown it asks every 20 seconds how the messages in the account
-stand.
+stand. A message the computer has written down but not yet collected still
+counts as in the account, which may yet say that the computer refused it.
 
 **Take back** asks the account first. If the computer has not collected the
 message, the account ends it. The words return to the composer at once if
