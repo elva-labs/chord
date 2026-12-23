@@ -775,7 +775,10 @@ The words go on by themselves only to a computer that the account lists with
 a verified certificate and that collects messages. Several go on in the order
 written. One waits for those written before it, for ten minutes at most.
 While the account can't be reached or the phone is locked, they wait. Where
-the session moved again meanwhile they follow it, five times at most.
+the session moved again meanwhile they follow it, five times at most. A new
+message written at the new computer goes before an older one that still waits
+for the computer the session left to refuse it, since new messages do not
+wait for a computer that is away.
 
 The phone saves that the new message takes the place of the old one before it
 seals or sends the new one, and tries until that is saved. The new message
@@ -790,11 +793,17 @@ The words stay on the phone, marked as not sent, where the computer did not
 say where the session went, or where the new computer is not in the account
 or does not collect messages. The line names the computer the session is on
 where the phone knows it. **Send it there** sends the words to it, straight
-to the computer if it does not collect messages.
+to the computer if it does not collect messages. **Copy the message** takes
+its place where the account does not list that computer.
 
 A computer that says it refused a message does not say why. The phone asks
 the account before it marks such a message, since the reason is sealed there
-for the phone.
+for the phone. Where the reason is sealed with a newer key of the account
+than the phone has, the phone takes up the newer keys first. Until it can,
+the message stays as it is and the phone asks again later. The reason is
+sealed with the account's key and not signed by the computer, so another
+device of the account could name a different computer, but only one whose
+certificate the phone verifies.
 
 ## Images in earlier messages
 
