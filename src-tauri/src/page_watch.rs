@@ -145,6 +145,28 @@ pub fn page_beat(webview: Webview, watch: State<'_, Arc<Watch>>, document: Strin
     }
 }
 
+#[cfg(target_os = "macos")]
+fn exposed(state: objc2_app_kit::NSWindowOcclusionState, asleep: bool) -> bool {
+    state.contains(objc2_app_kit::NSWindowOcclusionState::Visible) && !asleep
+}
+
+#[cfg(target_os = "macos")]
+fn on_screen(view: &Webview) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    // AppKit owns both the occlusion state and the screen of the window.
+    let _ = view.with_webview(move |platform| {
+        let wk = unsafe { &*platform.inner().cast::<objc2_web_kit::WKWebView>() };
+        let visible = wk.window().is_some_and(|window| {
+            exposed(
+                window.occlusionState(),
+                crate::browser::capture::display_asleep(&window),
+            )
+        });
+        let _ = tx.send(visible);
+    });
+    rx.recv_timeout(SAMPLE).unwrap_or(false)
+}
+
 fn monitor(view: Webview, watch: Arc<Watch>) {
     let window = view.window();
     loop {
@@ -152,6 +174,8 @@ fn monitor(view: Webview, watch: Arc<Watch>) {
         let foreground = window.is_focused().unwrap_or(false)
             && window.is_visible().unwrap_or(false)
             && !window.is_minimized().unwrap_or(true);
+        #[cfg(target_os = "macos")]
+        let foreground = foreground && on_screen(&view);
         let beat = {
             let mut state = watch.0.lock().unwrap();
             if state.live.is_empty() {
@@ -227,6 +251,15 @@ fn recover(view: &Webview) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn covered_or_sleeping_displays_do_not_count() {
+        use objc2_app_kit::NSWindowOcclusionState as State;
+        assert!(exposed(State::Visible, false));
+        assert!(!exposed(State::empty(), false));
+        assert!(!exposed(State::Visible, true));
+    }
 
     #[test]
     fn only_consecutive_foreground_samples_count() {
