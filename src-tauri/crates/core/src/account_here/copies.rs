@@ -14,9 +14,15 @@
 //! out and when Chord ends, whatever the window said. One left by a Chord
 //! that could not end so is removed as Chord starts and as the next copy
 //! is read, which a lock its owner holds tells from one in use.
+//!
+//! A copy let go of while it is laid out is emptied at once, and a file
+//! takes the place of the folder it was laid in, so what lays it out can
+//! write no more of it. The rest goes as that ends.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -32,6 +38,10 @@ const PREFIX: &str = "chord-copy-";
 
 /// The file in a copy's folder its owner holds locked.
 const LOCK: &str = "lock";
+
+/// The longest letting go of a copy goes on emptying it while what lays it
+/// out still writes in it.
+const EMPTYING: Duration = Duration::from_millis(500);
 
 /// The newest version of a harness's handle on a conversation that the
 /// harnesses here read.
@@ -89,6 +99,8 @@ pub enum NoCopy {
 /// A copy's folder, removed with what is in it once dropped.
 struct CopyFolder {
     at: PathBuf,
+    /// The folder in it that holds all of the copy.
+    files: PathBuf,
     /// Held locked for as long as the folder is in use.
     lock: Option<File>,
 }
@@ -106,7 +118,11 @@ impl CopyFolder {
             builder
         };
         builder.create(&at)?;
-        let mut folder = CopyFolder { at, lock: None };
+        let mut folder = CopyFolder {
+            files: at.join("files"),
+            at,
+            lock: None,
+        };
         // It takes its name once it is locked, so a lock by its name that
         // is free is one whose owner is gone.
         let made = folder.at.join("lock.new");
@@ -116,7 +132,33 @@ impl CopyFolder {
         std::fs::rename(&made, folder.at.join(LOCK))?;
         // Agents name a folder by its resolved path.
         folder.at = dunce::canonicalize(&folder.at)?;
+        folder.files = folder.at.join("files");
         Ok(folder)
+    }
+
+    /// Removes the copy and keeps more of it from being written, by what
+    /// may still lay it out: a file stands where its folder was, so none
+    /// is made there again.
+    fn empty(&self) {
+        let gone = self.at.join("gone");
+        let until = Instant::now() + EMPTYING;
+        let bar = || File::create_new(&self.files).is_ok() || self.files.is_file();
+        loop {
+            // Moved away first, nothing new finds it by its path, and the
+            // file takes that path at once. Windows moves no folder with a
+            // file open in it.
+            let barred = bar()
+                || match std::fs::rename(&self.files, &gone) {
+                    Ok(()) => bar(),
+                    Err(_) => std::fs::remove_dir_all(&self.files).is_ok() && bar(),
+                };
+            let left = std::fs::remove_dir_all(&gone)
+                .is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound);
+            if (barred && !left) || Instant::now() > until {
+                return;
+            }
+            std::thread::yield_now();
+        }
     }
 }
 
@@ -178,13 +220,17 @@ fn is_own(_: &std::fs::Metadata) -> bool {
 pub(super) struct Held {
     id: String,
     cancel: Cancel,
-    /// None while it is fetched.
-    folder: Option<CopyFolder>,
+    /// None while it is fetched. What lays the copy out has it too, until
+    /// it is done.
+    folder: Option<Arc<CopyFolder>>,
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
         self.cancel.cancel();
+        if let Some(folder) = &self.folder {
+            folder.empty();
+        }
     }
 }
 
@@ -217,7 +263,10 @@ impl AccountHere {
     /// Lets go of every copy: the window that read them is gone, or loads
     /// its page again, or Chord ends.
     pub fn last_copies_done(&self) {
-        let gone = std::mem::take(&mut self.inner.slot().copies);
+        let gone = {
+            let mut slot = self.inner.slot();
+            std::mem::take(&mut slot.copies)
+        };
         drop(gone);
     }
 }
@@ -247,6 +296,9 @@ impl Inner {
         let cancel = Cancel::new();
         let replaced = {
             let mut slot = self.slot();
+            if slot.copies_over {
+                return Err((NoCopy::Cancelled, None));
+            }
             let (replaced, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut slot.copies)
                 .into_iter()
                 .partition(|held| held.id == id);
@@ -259,35 +311,52 @@ impl Inner {
             replaced
         };
         drop(replaced);
-        let read = self.lay_copy(token, project, &cancel);
+        let read = self.lay_copy(id, token, project, &cancel);
         let mut slot = self.slot();
-        let at = slot.copies.iter().position(|held| held.id == id);
-        match (read, at) {
-            (Ok((folder, copy)), Some(at)) => {
-                slot.copies[at].folder = Some(folder);
-                Ok(copy)
-            }
-            (Err(refused), at) => {
-                let gone = at.map(|at| slot.copies.remove(at));
+        // Let go of meanwhile, or read again under its id.
+        if cancel.is_cancelled() {
+            return Err((NoCopy::Cancelled, None));
+        }
+        let gone = match &read {
+            Ok(_) => None,
+            Err(_) => slot
+                .copies
+                .iter()
+                .position(|held| held.id == id)
+                .map(|at| slot.copies.remove(at)),
+        };
+        // The folder is removed with the slot free.
+        drop(slot);
+        drop(gone);
+        read
+    }
+
+    /// A folder for the copy `id`, known to its hold before anything is
+    /// written in it, so whoever lets go of the hold removes it.
+    fn held_folder(&self, id: &str, cancel: &Cancel) -> Result<Arc<CopyFolder>, Refused> {
+        let folder = CopyFolder::new(&self.copies_in())
+            .map_err(|e| (NoCopy::Failed, Some(e.to_string())))?;
+        let folder = Arc::new(folder);
+        let mut slot = self.slot();
+        let held = slot.copies.iter_mut().find(|held| held.id == id);
+        match held {
+            Some(held) if !cancel.is_cancelled() => held.folder = Some(folder.clone()),
+            _ => {
                 drop(slot);
-                drop(gone);
-                Err(refused)
-            }
-            // Let go of meanwhile: the folder goes with the slot free.
-            (Ok(laid), None) => {
-                drop(slot);
-                drop(laid);
-                Err((NoCopy::Cancelled, None))
+                return Err((NoCopy::Cancelled, None));
             }
         }
+        drop(slot);
+        Ok(folder)
     }
 
     fn lay_copy(
         &self,
+        id: &str,
         token: &str,
         project: Option<&Path>,
         cancel: &Cancel,
-    ) -> Result<(CopyFolder, LastCopy), Refused> {
+    ) -> Result<LastCopy, Refused> {
         let said = |why: NoCopy| move |reason: String| (why, Some(reason));
         let engine = self.engine_now().map_err(said(NoCopy::Unreached))?;
         let carrying = engine
@@ -315,12 +384,11 @@ impl Inner {
         let carried =
             fetch_carried(&engine, &carrying, &|_, _| cancel.is_cancelled()).map_err(refused)?;
 
-        let folder = CopyFolder::new(&self.copies_in())
-            .map_err(|e| (NoCopy::Failed, Some(e.to_string())))?;
+        let folder = self.held_folder(id, cancel)?;
         // The account's own directory as the settings name one, and the
         // harness's folder in it, which some keep a level below.
-        let config_dir = folder.at.join("account");
-        let state_dir = folder.at.join("state");
+        let config_dir = folder.files.join("account");
+        let state_dir = folder.files.join("state");
         let vars = &crate::env::environment().vars;
         let account_dir = crate::account::harness_dir(
             adapter.describe(),
@@ -330,7 +398,7 @@ impl Inner {
         );
         // One that nothing moves keeps its conversations in the user's own
         // folder, where no copy goes.
-        if !account_dir.starts_with(&folder.at) {
+        if !account_dir.starts_with(&folder.files) {
             return Err((NoCopy::Agent, None));
         }
         for dir in [&account_dir, &state_dir] {
@@ -371,7 +439,12 @@ impl Inner {
             agreed: Vec::new(),
         };
         let placed = carry
-            .place(&ctx, &carried, origin, &target, &mut |_| Ok(()))
+            .place(&ctx, &carried, origin, &target, &mut |_| {
+                if cancel.is_cancelled() {
+                    return Err(CarryError::Failed("the copy was let go of".into()));
+                }
+                Ok(())
+            })
             .map_err(|error| {
                 let why = match &error {
                     CarryError::Incompatible(_) => NoCopy::Newer,
@@ -385,18 +458,15 @@ impl Inner {
                 (why, Some(error.to_string()))
             })?;
         let said = |path: &Path| path.to_string_lossy().to_string();
-        Ok((
-            folder,
-            LastCopy::Here {
-                agent: harness,
-                project: said(&project_root),
-                cwd: said(&cwd),
-                session: placed.session,
-                config_dir: said(&config_dir),
-                head: stream.head,
-                at,
-            },
-        ))
+        Ok(LastCopy::Here {
+            agent: harness,
+            project: said(&project_root),
+            cwd: said(&cwd),
+            session: placed.session,
+            config_dir: said(&config_dir),
+            head: stream.head,
+            at,
+        })
     }
 }
 
@@ -464,6 +534,63 @@ mod tests {
         let at = folder.at.clone();
         let mode = std::fs::metadata(&at).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
+        drop(folder);
+        assert!(!at.exists());
+    }
+
+    #[test]
+    fn a_copy_let_go_of_while_it_is_laid_out_is_emptied_and_takes_no_more() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let temp = Scratch::new("copies-laid");
+        let folder = Arc::new(CopyFolder::new(&temp).unwrap());
+        let inner = folder.files.join("account").join("projects");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("said"), "plain").unwrap();
+        let held = Held {
+            id: "one".into(),
+            cancel: Cancel::new(),
+            folder: Some(folder.clone()),
+        };
+        // What lays it out makes the folders it writes in, all along.
+        let (ends, begun) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let writer = {
+            let (ends, begun, inner) = (ends.clone(), begun.clone(), inner.clone());
+            std::thread::spawn(move || {
+                let mut n = 0;
+                while !ends.load(Ordering::SeqCst) {
+                    let _ = std::fs::create_dir_all(&inner);
+                    let _ = std::fs::write(inner.join(n.to_string()), "plain");
+                    n = (n + 1) % 50;
+                    begun.store(true, Ordering::SeqCst);
+                }
+            })
+        };
+        while !begun.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        drop(held);
+        let names = || -> Vec<_> {
+            let mut names: Vec<_> = std::fs::read_dir(&folder.at)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        let left = names();
+        ends.store(true, Ordering::SeqCst);
+        writer.join().unwrap();
+        assert_eq!(left, ["files", LOCK]);
+        assert_eq!(names(), left);
+        assert!(
+            folder.files.is_file(),
+            "{:?}",
+            std::fs::symlink_metadata(&folder.files)
+        );
+        let at = folder.at.clone();
         drop(folder);
         assert!(!at.exists());
     }

@@ -848,6 +848,8 @@ struct Slot {
     moves: afterwards::Moves,
     /// The last copies of other machines' sessions the window reads.
     copies: Vec<copies::Held>,
+    /// Chord ends, so no copy is read any more.
+    copies_over: bool,
 }
 
 impl Slot {
@@ -1315,6 +1317,7 @@ impl AccountHere {
     /// `within` to finish. Answers whether they did.
     pub fn ending(&self, within: Duration) -> bool {
         let started = Instant::now();
+        self.inner.slot().copies_over = true;
         self.last_copies_done();
         // Before the store stops refreshes, which the cancel may need.
         self.inner

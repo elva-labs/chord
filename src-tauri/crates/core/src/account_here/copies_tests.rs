@@ -190,6 +190,43 @@ fn no_copy_goes_while_the_window_reads_it_and_all_go_with_the_window_or_chord() 
     assert!(all.iter().all(|at| !at.exists()));
 }
 
+#[test]
+fn a_copy_being_laid_out_as_chord_ends_leaves_nothing_of_it() {
+    let two = Two::new("copy-ends");
+    two.publish_claude(None);
+    until("the copy left behind to go", || {
+        copies_there(&two).is_empty()
+    });
+    // Laying a copy out waits for this.
+    let laying = crate::carry_files::lock();
+    std::thread::scope(|scope| {
+        let read = scope.spawn(|| two.copy("one"));
+        until("the copy's folder", || {
+            copies_there(&two)
+                .iter()
+                .any(|at| at.join("files").join("state").is_dir())
+        });
+        two.here.ending(Duration::from_secs(5));
+        for at in copies_there(&two) {
+            assert!(!at.join("files").is_dir());
+        }
+        drop(laying);
+        let none = LastCopy::None {
+            why: NoCopy::Cancelled,
+            reason: None,
+        };
+        assert_eq!(read.join().unwrap(), none);
+    });
+    assert!(copies_there(&two).is_empty());
+}
+
+fn copies_there(two: &Two) -> Vec<PathBuf> {
+    fs::read_dir(two.here.inner().copies_in())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect()
+}
+
 /// Why a thread of Codex's published as `text` has no copy to read.
 fn codex_refuses(label: &str, text: impl Fn(&str) -> String) -> NoCopy {
     let two = Two::new(label);
