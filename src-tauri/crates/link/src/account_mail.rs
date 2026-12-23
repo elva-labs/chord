@@ -23,6 +23,7 @@ use crate::account_crypto::wire::{
     MessagesState, RefusalReason, RefuseMessage, TakeBackMessage, MESSAGE_CONTENT_VERSION,
 };
 use crate::account_crypto::{self as crypto};
+use crate::account_devices::mark_collects;
 use crate::account_keys::held_removals::{self, Reader};
 use crate::account_phone::keys;
 use crate::account_signin::Client;
@@ -189,6 +190,12 @@ impl Letters {
 
     pub fn state(&self) -> Result<MessagesState, Error> {
         state(&self.api)
+    }
+
+    /// Has the account's list say whether this computer collects what is
+    /// left for it, which is where phones read it.
+    pub fn mark_collects(&self, collects: bool) -> Result<(), Error> {
+        mark_collects(&self.api, &self.device, collects)
     }
 
     /// Reads all that waits, a page at a time, and hands `take` what each

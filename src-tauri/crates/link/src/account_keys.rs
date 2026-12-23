@@ -445,6 +445,7 @@ fn request(
             platform: device.platform,
             chord_version: CHORD_VERSION.to_string(),
             label: Bytes::from(seal_label(&keys, account, &device.id, device.name)),
+            collects_messages: false,
         },
     })
 }

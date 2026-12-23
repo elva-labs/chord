@@ -91,6 +91,7 @@ impl Machine {
                 last_seen: 10,
                 current: false,
                 added_by: None,
+                collects_messages: false,
             },
         );
         let client = Client::new(BASE, fake.clone(), store.clone()).unwrap();

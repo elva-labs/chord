@@ -1193,6 +1193,7 @@ fn listed(device: &Id, certificate: DeviceCertificate) -> Device {
         last_seen: 2,
         current: false,
         added_by: None,
+        collects_messages: false,
     }
 }
 

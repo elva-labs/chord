@@ -53,9 +53,15 @@ pub(super) struct TestLocal {
     pub refuse_next: Mutex<bool>,
     /// The home whose harness manifests sync, when a test gives one.
     pub harnesses: Mutex<Option<std::path::PathBuf>>,
+    /// What each read of the feed said of messages.
+    pub mail: Mutex<Vec<bool>>,
 }
 
 impl Local for TestLocal {
+    fn feed_read(&self, mail: bool) {
+        self.mail.lock().unwrap().push(mail);
+    }
+
     fn registry(&self) -> std::sync::Arc<crate::adapter::Registry> {
         self.settings.registry()
     }
@@ -202,6 +208,7 @@ impl World {
             saved_meanwhile: Mutex::new(None),
             refuse_next: Mutex::new(false),
             harnesses: Mutex::new(None),
+            mail: Mutex::default(),
         });
         let engine = self.engine_over(&home, &store, local.clone(), device);
         Machine {

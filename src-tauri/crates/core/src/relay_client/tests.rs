@@ -30,6 +30,7 @@ fn listed(byte: u8, name: &str, current: bool) -> Listed {
         chord_version: "0.9.0".into(),
         last_seen: 1_800_000_000,
         current,
+        collects: false,
     }
 }
 

@@ -23,6 +23,8 @@ pub struct Mailbox {
     pub held: BTreeMap<Id, Message>,
     /// The next this many deposits are refused by a limit.
     pub full: u32,
+    /// Whether a read of the change feed says that something waits.
+    pub told: bool,
     /// The most messages in a page, or the API's own where it is 0.
     pub page: usize,
 }

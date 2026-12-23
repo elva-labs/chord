@@ -137,6 +137,7 @@ fn two_runs_register_the_token_id_and_retire_the_previous_id() {
                     last_seen: 2,
                     current: true,
                     added_by: None,
+                    collects_messages: false,
                 };
                 Ok((201, serde_json::to_vec(&device).unwrap()))
             } else if sent.method == Method::Get {
@@ -244,6 +245,7 @@ fn lost_registration_answers_reuse_durable_device_keys() {
                 last_seen: 2,
                 current: true,
                 added_by: None,
+                collects_messages: false,
             };
             Ok((201, serde_json::to_vec(&device).unwrap()))
         } else if sent.method == Method::Get {
@@ -294,6 +296,7 @@ fn a_failed_old_device_removal_keeps_its_id_for_retry() {
                     last_seen: 2,
                     current: true,
                     added_by: None,
+                    collects_messages: false,
                 })
                 .unwrap(),
             ))
@@ -436,6 +439,7 @@ fn a_replaced_registration_whose_answer_was_lost_is_removed_too() {
                 last_seen: 2,
                 current: true,
                 added_by: None,
+                collects_messages: false,
             };
             Ok((201, serde_json::to_vec(&device).unwrap()))
         } else if sent.method == Method::Get {

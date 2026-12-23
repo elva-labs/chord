@@ -197,13 +197,14 @@ impl Relay {
             let client = self.client(app, core)?;
             self.keep(|settings| settings.open = true)?;
             client.host(Some(self.hosting()));
-            self.served.core.mail_may_wait();
         } else {
             self.keep(|settings| settings.open = false)?;
             if let Some(client) = self.client.get() {
                 client.host(None);
             }
         }
+        // The account is told whether messages are collected here.
+        self.served.core.mail_may_wait();
         let _ = app.emit(HOSTING_CHANGED, Value::Null);
         Ok(())
     }
@@ -281,6 +282,8 @@ impl Relay {
                     chord_version: machine.version,
                     last_seen: machine.last_seen,
                     current: machine.current,
+                    // Only phones leave messages.
+                    collects: false,
                 })
             })
             .collect();

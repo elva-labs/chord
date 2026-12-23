@@ -175,6 +175,7 @@ impl AccountRelay {
                         chord_version: machine.chord_version,
                         last_seen: machine.last_seen,
                         current: machine.current,
+                        collects: machine.collects_messages,
                     })
                     .collect())
             },
@@ -201,6 +202,7 @@ fn clone_listed(listed: &[Listed]) -> Vec<Listed> {
             chord_version: machine.chord_version.clone(),
             last_seen: machine.last_seen,
             current: machine.current,
+            collects: machine.collects,
         })
         .collect()
 }
@@ -334,6 +336,7 @@ mod tests {
             last_seen: 0,
             current,
             added_by: None,
+            collects_messages: false,
         }
     }
 

@@ -580,6 +580,8 @@ pub struct Listed {
     pub chord_version: String,
     pub last_seen: u64,
     pub current: bool,
+    /// Whether it collects the messages phones leave for it.
+    pub collects: bool,
 }
 
 /// The picker's rows: every machine of the account but this one, those

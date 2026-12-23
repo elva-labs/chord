@@ -285,3 +285,30 @@ fn a_removal_kept_under_a_key_that_leads_nowhere_still_counts() {
     save_removals(&removals_path(desk.store().folder()), &id(1), &kept).unwrap();
     assert!(read(&bench).is_empty());
 }
+
+#[test]
+fn the_mark_of_a_computer_that_collects_stays_as_its_version_is_told_again() {
+    let bench = bench();
+    let desk = &bench.desk.world.client;
+    let letters = Letters::open(desk).unwrap();
+    let marked = || {
+        let machines = crate::account_devices::list(desk).unwrap();
+        let of = |id: Id| machines.devices.iter().find(|machine| machine.id == id);
+        let phone = of(bench.device).unwrap().collects_messages;
+        (of(*letters.device()).unwrap().collects_messages, phone)
+    };
+    letters.mark_collects(true).unwrap();
+    assert_eq!(marked(), (true, false));
+
+    // The account holds another version, as after an update.
+    let this = *letters.device();
+    {
+        let mut state = bench.desk.server.state();
+        state.devices.get_mut(&this).unwrap().chord_version = "0.0.1".into();
+    }
+    assert_eq!(crate::account_devices::announce_version(desk), Ok(true));
+    assert_eq!(marked(), (true, false));
+
+    letters.mark_collects(false).unwrap();
+    assert_eq!(marked(), (false, false));
+}

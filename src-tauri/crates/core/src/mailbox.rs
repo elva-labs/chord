@@ -8,7 +8,10 @@
 //! written down. A message that came directly as well owes the same claim.
 //!
 //! One thread visits the mailbox when told something may wait there and
-//! every [`REGULAR`]. An account without a mailbox is asked about one now
+//! every [`REGULAR`], or every [`FED`] while this machine reads the
+//! account's feed, which says when something waits. While it does, the
+//! account's device list says that this machine collects messages: a phone
+//! leaves none for a machine that is not marked so. An account without a mailbox is asked about one now
 //! and then and nothing else happens.
 
 use std::collections::HashMap;
@@ -29,6 +32,14 @@ use crate::Core;
 
 /// How often the mailbox is read without being told to.
 const REGULAR: Duration = Duration::from_secs(5 * 60);
+
+/// The same while the account's feed is read here, and how long after a
+/// read of it that is taken to go on.
+const FED: Duration = Duration::from_secs(60 * 60);
+const FEED_GOES_ON: Duration = Duration::from_secs(15 * 60);
+
+/// How long the mark in the device list is taken to stand as it was left.
+const MARKED: Duration = Duration::from_secs(60 * 60);
 
 /// How often an account whose mailbox is off is asked again.
 const OFF: Duration = Duration::from_secs(60 * 60);
@@ -68,6 +79,10 @@ pub(crate) trait Post: Send + Sync {
 
 /// The mailbox for one visit.
 pub(crate) trait Opened {
+    /// This machine, as the account knows it.
+    fn me(&self) -> Id;
+    /// Has the device list say whether this machine collects messages.
+    fn mark(&self, collects: bool) -> Result<(), String>;
     fn state(&self) -> Result<MessagesState, String>;
     fn read(&self, take: &mut dyn FnMut(Mail)) -> Result<(), String>;
     fn phone(&self, from: &Id) -> Result<Phone, String>;
@@ -101,6 +116,15 @@ impl Post for Client {
 }
 
 impl Opened for Letters {
+    fn me(&self) -> Id {
+        *self.device()
+    }
+
+    fn mark(&self, collects: bool) -> Result<(), String> {
+        self.mark_collects(collects)
+            .map_err(|error| error.to_string())
+    }
+
     fn state(&self) -> Result<MessagesState, String> {
         Letters::state(self).map_err(|error| error.to_string())
     }
@@ -171,6 +195,11 @@ pub struct Mailbox {
     wake: Condvar,
     /// What the account last said of its mailbox, and when.
     known: Mutex<Option<(MessagesState, Instant)>>,
+    /// What the device list was last left saying of this machine, by the
+    /// device it was then, and when.
+    marked: Mutex<Option<(Id, bool, Instant)>>,
+    /// When the account's feed was last read here.
+    fed: Mutex<Option<Instant>>,
     /// The sessions that could not be started, and when.
     not_started: Mutex<HashMap<String, Instant>>,
     /// The messages whose session is not here, and since when.
@@ -191,6 +220,8 @@ impl Mailbox {
             told: Mutex::new(true),
             wake: Condvar::new(),
             known: Mutex::default(),
+            marked: Mutex::default(),
+            fed: Mutex::default(),
             not_started: Mutex::default(),
             missing: Mutex::default(),
             waits: AtomicBool::new(false),
@@ -206,6 +237,44 @@ impl Mailbox {
     pub fn hint(&self) {
         *lock(&self.told) = true;
         self.wake.notify_one();
+    }
+
+    /// The account's feed was read, which said whether something waits.
+    pub(crate) fn feed_read(&self, mail: bool) {
+        *lock(&self.fed) = Some(Instant::now());
+        if mail {
+            self.hint();
+        }
+    }
+
+    /// Has the account's list say whether messages are collected here. Not
+    /// being able to is tried again by the next visit.
+    fn mark(&self, opened: &dyn Opened, collects: bool) -> Result<(), String> {
+        let mut marked = lock(&self.marked);
+        let me = opened.me();
+        let stands = marked
+            .is_some_and(|(of, said, at)| of == me && said == collects && at.elapsed() < MARKED);
+        if !stands {
+            *marked = None;
+            opened.mark(collects)?;
+            *marked = Some((me, collects, Instant::now()));
+        }
+        Ok(())
+    }
+
+    /// Other devices may not open this machine, so nothing is read and no
+    /// phone is to leave more. Answers when to look again.
+    pub(crate) fn rests(&self) -> Duration {
+        let told = self.post.open().and_then(|opened| {
+            if self.has_mail(&*opened)? {
+                self.mark(&*opened, false)?;
+            }
+            Ok(())
+        });
+        match told {
+            Ok(()) => OFF,
+            Err(_) => REGULAR,
+        }
     }
 
     /// A session may be there now that a message waits for.
@@ -250,11 +319,15 @@ impl Mailbox {
     /// Answers when to look again.
     pub(crate) fn visit(&self, core: &Core, taken: &Taken) -> Duration {
         self.waits.store(false, Ordering::SeqCst);
-        let mut again = REGULAR;
+        let fed = lock(&self.fed).is_some_and(|at| at.elapsed() < FEED_GOES_ON);
+        let mut again = if fed { FED } else { REGULAR };
         let since = Instant::now();
         let visited = self.post.open().and_then(|opened| {
             let mail = self.has_mail(&*opened)?;
             if mail {
+                if self.mark(&*opened, true).is_err() {
+                    again = REGULAR;
+                }
                 self.write_down(core, taken, &*opened)?;
             } else {
                 again = OFF;
@@ -578,7 +651,8 @@ fn work(core: &Weak<Core>, mailbox: &Mailbox) {
         };
         most = match &core.integrated.taken {
             Some(taken) if mailbox.is_open() => mailbox.visit(&core, taken),
-            _ => REGULAR,
+            Some(_) => mailbox.rests(),
+            None => REGULAR,
         };
     }
 }
@@ -595,6 +669,10 @@ impl Core {
         let made = Arc::new(Mailbox::new(Arc::new(client), Box::new(open)));
         let mailbox = Arc::clone(self.mailbox.get_or_init(|| Arc::clone(&made)));
         if Arc::ptr_eq(&made, &mailbox) {
+            if let Ok(account) = self.account() {
+                let of = Arc::clone(&mailbox);
+                account.on_feed_read(move |mail| of.feed_read(mail));
+            }
             let (core, of) = (Arc::downgrade(self), Arc::clone(&mailbox));
             let thread = std::thread::Builder::new()
                 .name("mailbox".into())
@@ -611,11 +689,6 @@ impl Core {
         if let Some(mailbox) = self.mailbox.get() {
             mailbox.hint();
         }
-    }
-
-    /// Whether messages left in the account are collected here.
-    pub fn collects_mail(&self) -> bool {
-        self.mailbox.get().is_some_and(|mailbox| mailbox.is_open())
     }
 
     /// Claims a message that came directly and is in the mailbox too. False

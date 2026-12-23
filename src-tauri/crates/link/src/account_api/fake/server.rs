@@ -384,6 +384,7 @@ impl State {
             &serde_json::json!({
                 "changes": changes,
                 "next_since": end,
+                "mail": self.mailbox.told,
                 "more": end < self.feed.len(),
             }),
         )
@@ -586,6 +587,10 @@ impl State {
                 }
                 if let Some(version) = update.chord_version {
                     device.chord_version = version;
+                    device.collects_messages = false;
+                }
+                if let Some(collects) = update.collects_messages {
+                    device.collects_messages = collects;
                 }
                 let device = device.clone();
                 if relabelled {
@@ -1311,6 +1316,7 @@ impl State {
             last_seen: self.now,
             current: true,
             added_by: None,
+            collects_messages: request.collects_messages,
         };
         self.devices.insert(did, device.clone());
         self.devices_version += 1;

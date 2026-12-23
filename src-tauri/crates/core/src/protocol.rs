@@ -72,7 +72,7 @@ fn hello(core: &Core, params: Value) -> Result<Value, String> {
     }
     let version = env!("CARGO_PKG_VERSION");
     let ours = [PROTOCOL_OLDEST, PROTOCOL];
-    let mut can = vec![
+    let can = vec![
         chord_link::protocol::FRAME_REPAIR,
         HISTORY_BY_ACCOUNT,
         HISTORY_PARTS,
@@ -80,9 +80,6 @@ fn hello(core: &Core, params: Value) -> Result<Value, String> {
         chord_link::protocol::NOTIFICATIONS,
         chord_link::protocol::NOTIFICATION_REFRESH,
     ];
-    if core.collects_mail() {
-        can.push(chord_link::protocol::COLLECTS_MAIL);
-    }
     match pick(ours, p.protocol) {
         Ok(protocol) => Ok(json!({
             "protocol": protocol,

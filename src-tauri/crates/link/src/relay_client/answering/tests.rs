@@ -155,6 +155,7 @@ fn machine(byte: u8, ask: &AccountSigningKey) -> Machine {
             last_seen: UNIX,
             current: false,
             added_by: None,
+            collects_messages: false,
         },
         keys,
     }

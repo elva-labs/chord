@@ -169,6 +169,9 @@ pub trait Local: Send + Sync {
     fn set_style(&self, _css: &str) -> Result<(), String> {
         Err("the style sheet is not synced here".into())
     }
+    /// A page of the account's feed was read, which said whether messages
+    /// wait for this machine.
+    fn feed_read(&self, _mail: bool) {}
     /// The plugins installed, or none when they are not synced here.
     fn plugins(&self) -> Option<Vec<Plugin>> {
         None
@@ -2616,6 +2619,7 @@ impl Engine {
                 }
                 Err(error) => return Err(error.into()),
             };
+            self.local.feed_read(page.mail);
             let mut removed_streams: Vec<Id> = Vec::new();
             let mut restored_streams: Vec<Id> = Vec::new();
             for change in page.changes {

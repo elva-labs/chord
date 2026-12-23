@@ -30,6 +30,10 @@ struct State_ {
     claims: usize,
     asked: usize,
     listed: usize,
+    /// What the device list says, and each time that was written.
+    marks: Vec<bool>,
+    /// The device this machine is.
+    me: Id,
     refused: Vec<(Id, RefusalReason)>,
     phone: Phone,
     /// The phones that were removed, whatever `phone` says.
@@ -51,6 +55,8 @@ impl Account {
             claims: 0,
             asked: 0,
             listed: 0,
+            marks: vec![],
+            me: chord_link::account_crypto::wire::Fixed([1; 16]),
             refused: vec![],
             phone: Phone::Allowed("Pixel".into()),
             removed: vec![],
@@ -134,6 +140,15 @@ impl Post for Account {
 }
 
 impl Opened for Account {
+    fn me(&self) -> Id {
+        self.now().me
+    }
+
+    fn mark(&self, collects: bool) -> Result<(), String> {
+        self.now().marks.push(collects);
+        Ok(())
+    }
+
     fn state(&self) -> Result<MessagesState, String> {
         let mut state = self.now();
         state.asked += 1;
@@ -925,4 +940,41 @@ fn the_words_that_wait_are_always_of_the_device_the_row_names() {
     let id = core.live_run("t-1").unwrap();
     assert_eq!(over(Some(PHONE), &core, &id, M2, None), Err(ALREADY.into()));
     end(core);
+}
+
+#[test]
+fn the_device_list_says_whether_messages_are_collected_here() {
+    let place = Place::new("mail-marks");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    let mailbox = core.mailbox.get().unwrap();
+    visit(&core);
+    visit(&core);
+    assert_eq!(account.now().marks, [true]);
+    // Closed to other devices, and open again.
+    mailbox.rests();
+    mailbox.rests();
+    visit(&core);
+    assert_eq!(account.now().marks, [true, false, true]);
+    // Signed in again, it is another device.
+    account.now().me = OTHER;
+    visit(&core);
+    assert_eq!(account.now().marks.len(), 4);
+
+    let account = Account::new();
+    account.now().mailbox = MessagesState::Off;
+    let core = collecting(&Place::new("mail-marks-off"), &account);
+    visit(&core);
+    core.mailbox.get().unwrap().rests();
+    assert!(account.now().marks.is_empty());
+}
+
+#[test]
+fn a_feed_that_says_when_something_waits_is_read_in_place_of_the_mailbox() {
+    let place = Place::new("mail-fed");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    assert_eq!(visit(&core), Duration::from_secs(5 * 60));
+    core.mailbox.get().unwrap().feed_read(false);
+    assert_eq!(visit(&core), Duration::from_secs(60 * 60));
 }

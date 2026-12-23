@@ -107,6 +107,7 @@ impl World {
             last_seen: 47,
             current: false,
             added_by: None,
+            collects_messages: false,
         }
     }
     pub fn assert_session_dropped(&self) {

@@ -69,6 +69,7 @@ pub(crate) fn listed(machines: &[&Machine]) -> DeviceList {
                 last_seen: UNIX,
                 current: false,
                 added_by: None,
+                collects_messages: false,
             })
             .collect(),
         version: 1,

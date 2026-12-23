@@ -112,7 +112,11 @@ pub struct HereLocal {
     settings: Arc<settings::Store>,
     plugins: Option<Plugins>,
     home: Option<PathBuf>,
+    /// Told of each read of the feed, and whether messages wait.
+    feed_read: Arc<FeedRead>,
 }
+
+type FeedRead = OnceLock<Box<dyn Fn(bool) + Send + Sync>>;
 
 impl HereLocal {
     pub fn new(settings: Arc<settings::Store>, plugins: Option<Plugins>) -> Self {
@@ -120,6 +124,7 @@ impl HereLocal {
             settings,
             plugins,
             home: None,
+            feed_read: Arc::default(),
         }
     }
 
@@ -131,6 +136,12 @@ impl HereLocal {
 }
 
 impl Local for HereLocal {
+    fn feed_read(&self, mail: bool) {
+        if let Some(told) = self.feed_read.get() {
+            told(mail);
+        }
+    }
+
     fn registry(&self) -> std::sync::Arc<crate::adapter::Registry> {
         self.settings.registry()
     }
@@ -699,6 +710,7 @@ struct Inner {
     /// Told of each conversation seen to go on on another machine, so that
     /// what its sessions here wait on the user for is withdrawn.
     went_elsewhere: OnceLock<WentElsewhere>,
+    feed_read: Arc<FeedRead>,
     moves: holding::Moves,
     last_recovery: Mutex<Option<u64>>,
     /// The homes of sessions under an earlier device id of this machine are
@@ -889,12 +901,14 @@ impl AccountHere {
         sink: Arc<dyn Sink>,
         time: Arc<dyn Time>,
     ) -> Self {
+        let local = HereLocal::new(settings.clone(), plugins).harnesses_in(home);
         AccountHere {
             inner: Arc::new(Inner {
                 notifications: Default::default(),
                 home: home.to_path_buf(),
                 sink,
-                local: Arc::new(HereLocal::new(settings.clone(), plugins).harnesses_in(home)),
+                feed_read: Arc::clone(&local.feed_read),
+                local: Arc::new(local),
                 settings,
                 time,
                 wiring: OnceLock::new(),
@@ -914,6 +928,12 @@ impl AccountHere {
     /// once a move, as its requests here are let go. Set once.
     pub fn on_went_elsewhere(&self, told: impl Fn(&str) + Send + Sync + 'static) {
         let _ = self.inner.went_elsewhere.set(Box::new(told));
+    }
+
+    /// Tells `told` of each read of the account's feed, and whether it said
+    /// that messages wait for this machine. Set once.
+    pub(crate) fn on_feed_read(&self, told: impl Fn(bool) + Send + Sync + 'static) {
+        let _ = self.inner.feed_read.set(Box::new(told));
     }
 
     /// Uses `store` and the issuer at `issuer` over `http`, in place of

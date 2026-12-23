@@ -61,6 +61,7 @@ impl Rig {
             last_seen: 47,
             current: false,
             added_by: Some(id(1)),
+            collects_messages: false,
         };
         store
             .update(&id(1), |record| {
