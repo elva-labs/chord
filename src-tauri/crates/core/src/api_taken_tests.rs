@@ -735,6 +735,22 @@ fn an_older_phone_s_message_the_history_has_is_not_taken_again() {
     stop(&core, &id);
 }
 
+#[test]
+fn an_older_phone_s_message_the_same_run_had_was_sent_already() {
+    let place = Place::new("taken-older-same-run");
+    let (core, id) = given_up(&place, None);
+    assert_eq!(state(&core, M1), Some(State::Unknown));
+    assert_eq!(sends(&core, &id, M1, None), Err(ALREADY.into()));
+    // One that says when it was written understands the longer answer.
+    assert_eq!(sends(&core, &id, M1, Some(now())), Err(UNKNOWN.into()));
+    sends(&core, &id, M2, None).unwrap();
+    taken(&core).settle(M2, State::Passed);
+    assert_eq!(sends(&core, &id, M2, None), Err(ALREADY.into()));
+    assert_eq!(sends(&core, &id, M2, Some(now())), Err(LET_GO.into()));
+    assert_eq!(place.given(2).len(), 2);
+    stop(&core, &id);
+}
+
 /// The phone knows this answer by its exact words.
 #[test]
 fn the_answer_about_an_unknown_message_does_not_say_that_chord_stopped() {

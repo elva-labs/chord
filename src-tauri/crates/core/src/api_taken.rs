@@ -160,8 +160,10 @@ impl Core {
         let session =
             crate::integrated::token(&self.integrated, id).unwrap_or_else(|| id.to_string());
         let run = self.run(id).ok();
-        // A run that had it takes no message under that id again.
-        let again = written.is_none() && !crate::integrated::given(&self.integrated, id, message);
+        // A run that had it takes no message under that id again. An older
+        // phone that hears so reads what became of it.
+        let had = crate::integrated::given(&self.integrated, id, message);
+        let (again, older_had) = (written.is_none() && !had, written.is_none() && had);
         // A phone's clock may be ahead of this machine's.
         let written = written
             .filter(|_| sender.is_none())
@@ -195,6 +197,7 @@ impl Core {
                     return Err(ALREADY.into());
                 }
             }
+            Found::Known(_) if older_had => return Err(ALREADY.into()),
             Found::Known(State::Unknown) => return Err(UNKNOWN.into()),
             Found::Known(State::Passed | State::Refused) => return Err(LET_GO.into()),
             Found::Known(State::Held | State::Handing | State::Given) => return Err(ALREADY.into()),

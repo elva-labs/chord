@@ -994,8 +994,10 @@ The words are kept with the id only while the message is `held` or
 that does not say sends such a message again itself, under the same id. The
 answer about what became of messages leaves out one that is `held` without
 its words, and one that is `passed`, `refused` or `unknown` is taken again
-from such a sender. One that is `given` never is. An id is kept for 60
-days, and a message written longer ago than that is refused.
+from such a sender, though not by a run that was handed it before: that
+run answers that it was sent already. One that is `given` is never taken
+again. An id is kept for 60 days, and a message written longer ago than that
+is refused.
 
 A message the agent does not confirm in time becomes `unknown`, and no
 later run is handed it. Where the agent says after all that it took the
