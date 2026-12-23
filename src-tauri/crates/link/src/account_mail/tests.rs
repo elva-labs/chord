@@ -1,0 +1,229 @@
+use super::*;
+use crate::account_api::fake::machine::id;
+use crate::account_phone::tests::rotate;
+use crate::account_records::tests::Bench;
+
+const NOW: &str = "2027-01-15T09:00:00+01:00";
+
+fn bench() -> Bench {
+    let bench = Bench::new();
+    bench.desk.server.state().mailbox.state = Some(MessagesState::On);
+    bench
+}
+
+fn write(bench: &Bench, message: u8, text: &str, after: Option<u8>) -> Ready {
+    ready(
+        &bench.client,
+        &Written {
+            message: &id(message),
+            to: &id(2),
+            session: "session",
+            text,
+            at: NOW,
+            after: after.map(id),
+            ago: 0,
+        },
+    )
+    .unwrap()
+}
+
+fn phone(bench: &Bench) -> Api {
+    bench.client.account_snapshot().unwrap().1.asking_once()
+}
+
+fn read(bench: &Bench) -> Vec<Mail> {
+    let letters = Letters::open(&bench.desk.world.client).unwrap();
+    let mut mail = vec![];
+    letters.read(|each| mail.push(each)).unwrap();
+    mail
+}
+
+fn texts(mail: &[Mail]) -> Vec<String> {
+    mail.iter()
+        .map(|mail| match mail {
+            Mail::Letter(letter) => letter.content.text.clone(),
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_deposited_message_is_read_claimed_once_and_gone() {
+    let bench = bench();
+    let ready = write(&bench, 9, "run the tests", Some(8));
+    let api = phone(&bench);
+    let state = |message: Message| message.state;
+    assert_eq!(
+        api.deposit_message(&ready.deposit).map(state),
+        Ok(MessageState::Waiting)
+    );
+    // The same bytes again create nothing.
+    assert_eq!(
+        api.deposit_message(&ready.deposit).map(state),
+        Ok(MessageState::Waiting)
+    );
+    let mail = read(&bench);
+    let [Mail::Letter(letter)] = mail.as_slice() else {
+        panic!("{mail:?}");
+    };
+    assert_eq!((letter.id, letter.from), (id(9), bench.device));
+    assert_eq!(letter.written, ready.deposit.written);
+    assert_eq!(letter.content.text, "run the tests");
+    assert_eq!(letter.content.after, Some(id(8)));
+
+    let letters = Letters::open(&bench.desk.world.client).unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            letters.claim(&letter.id, &letter.from, letter.written),
+            Ok(MessageState::Taken)
+        );
+    }
+    assert!(read(&bench).is_empty());
+    let kept = letters.content(&letter.id, &letter.from, letter.sealed.as_slice());
+    assert_eq!(kept.as_ref(), Some(&letter.content));
+    let stands = api.message_states(&[id(9), id(77)]).unwrap();
+    assert_eq!(stands.len(), 1);
+    assert_eq!(stands[0].state, MessageState::Taken);
+}
+
+#[test]
+fn of_a_claim_and_a_take_back_one_wins() {
+    let bench = bench();
+    let api = phone(&bench);
+    let first = write(&bench, 9, "one", None);
+    api.deposit_message(&first.deposit).unwrap();
+    let taken_back = api.take_back_message(&id(9), &first.take_back).unwrap();
+    assert_eq!(taken_back.state, MessageState::TakenBack);
+    let letters = Letters::open(&bench.desk.world.client).unwrap();
+    assert_eq!(
+        letters.claim(&id(9), &bench.device, first.deposit.written),
+        Ok(MessageState::TakenBack)
+    );
+
+    let second = write(&bench, 10, "two", None);
+    // The computer had it directly, before the deposit came.
+    assert_eq!(
+        letters.claim(&id(10), &bench.device, second.deposit.written),
+        Ok(MessageState::Taken)
+    );
+    let late = api.deposit_message(&second.deposit).unwrap();
+    assert_eq!(late.state, MessageState::Taken);
+    let late = api.take_back_message(&id(10), &second.take_back).unwrap();
+    assert_eq!(late.state, MessageState::Taken);
+    let asked = read(&bench);
+    assert!(
+        matches!(asked[..], [Mail::AskedBack { id: i, .. }] if i == id(10)),
+        "{asked:?}"
+    );
+    letters
+        .claim(&id(10), &bench.device, second.deposit.written)
+        .unwrap();
+    assert!(read(&bench).is_empty());
+}
+
+#[test]
+fn every_page_is_read() {
+    let bench = bench();
+    bench.desk.server.state().mailbox.page = 2;
+    let api = phone(&bench);
+    for n in 20..25 {
+        let ready = write(&bench, n, &format!("{n}"), None);
+        api.deposit_message(&ready.deposit).unwrap();
+    }
+    let mut texts = texts(&read(&bench));
+    texts.sort();
+    assert_eq!(texts, ["20", "21", "22", "23", "24"]);
+}
+
+#[test]
+fn a_message_the_service_changed_or_a_removed_phone_wrote_is_given_to_no_one() {
+    let bench = bench();
+    let api = phone(&bench);
+    for n in [20, 21] {
+        let ready = write(&bench, n, "words", None);
+        api.deposit_message(&ready.deposit).unwrap();
+    }
+    let change = |change: &dyn Fn(&mut Message)| {
+        change(
+            bench
+                .desk
+                .server
+                .state()
+                .mailbox
+                .held
+                .get_mut(&id(20))
+                .unwrap(),
+        )
+    };
+    change(&|message| message.written -= 60);
+    assert_eq!(texts(&read(&bench)), ["words"]);
+    change(&|message| message.written += 60);
+    assert_eq!(read(&bench).len(), 2);
+    let device = bench.device;
+    bench
+        .desk
+        .world
+        .store
+        .update(&id(1), |record| {
+            let mut gone = record.removed().clone();
+            gone.insert(device);
+            record.remember_removed(&gone);
+            Ok(())
+        })
+        .unwrap();
+    assert!(read(&bench).is_empty());
+}
+
+#[test]
+fn a_message_sealed_before_the_account_got_a_new_key_is_still_read() {
+    let bench = bench();
+    let api = phone(&bench);
+    let before = write(&bench, 20, "old key", None);
+    api.deposit_message(&before.deposit).unwrap();
+    rotate(&bench.desk, &[]);
+    assert_eq!(texts(&read(&bench)), ["old key"]);
+}
+
+#[test]
+fn a_message_this_computer_cannot_read_is_told_so_it_can_refuse_it() {
+    let bench = bench();
+    let api = phone(&bench);
+    let mut ready = write(&bench, 20, "words", None);
+    // An envelope for another message, signed by the phone all the same.
+    ready.deposit.id = id(21);
+    let held = keys::held(&bench.client).unwrap();
+    let hash: [u8; 32] = {
+        use sha2::Digest;
+        sha2::Sha256::digest(ready.deposit.sealed.as_slice()).into()
+    };
+    let signed = ready.deposit.signing_bytes(&hash.into());
+    ready.deposit.signature = held.device_keys().unwrap().sign(&signed);
+    api.deposit_message(&ready.deposit).unwrap();
+    assert_eq!(read(&bench), [Mail::Unreadable { id: id(21) }]);
+    let letters = Letters::open(&bench.desk.world.client).unwrap();
+    assert_eq!(
+        letters.refuse(&id(21), RefusalReason::Unreadable),
+        Ok(MessageState::Refused)
+    );
+    assert!(read(&bench).is_empty());
+}
+
+#[test]
+fn a_service_without_a_mailbox_is_off() {
+    let bench = Bench::new();
+    let api = phone(&bench);
+    assert_eq!(state(&api), Ok(MessagesState::Off));
+    bench.desk.server.state().mailbox.state = Some(MessagesState::Unknown);
+    assert_eq!(state(&api), Ok(MessagesState::Off));
+    bench.desk.server.state().mailbox.state = Some(MessagesState::Paused);
+    assert_eq!(state(&api), Ok(MessagesState::Paused));
+}
+
+#[test]
+fn what_is_kept_on_the_phone_reads_back_as_the_same_bytes() {
+    let bench = bench();
+    let ready = write(&bench, 9, "private words", None);
+    let kept = serde_json::to_string(&ready).unwrap();
+    assert!(!kept.contains("private"));
+    assert_eq!(serde_json::from_str::<Ready>(&kept).unwrap(), ready);
+}

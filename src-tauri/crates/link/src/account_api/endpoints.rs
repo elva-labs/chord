@@ -3,14 +3,15 @@
 use super::{check_kind, check_record_id, record_path, ApiClient, Call, Error};
 use crate::account_crypto::wire::{
     Account, AccountKeys, AccountSettings, AnswerPairing, AnswerPhonePairing, Asset, AssetList,
-    BeginAsset, BeginSegment, Changes, CommitResult, CreateKeys, CreateNotification,
-    DeclinePairing, Device, DeviceList, DeviceTicket, Download, EvictResult, EvictTranscripts,
-    FinishPairing, HistoryList, Id, JoinPhonePairing, Notification, OpenPhonePairing, Pairing,
-    PairingList, PhonePairing, PhonePairingOffer, PhonePairingSecret, PhonePairingStatus,
-    PushRegistered, PushRegistration, PutRecord, Record, RecordPage, RegisterDevice, RelayConfig,
-    RemovalPage, RemoveDevice, RequestDeviceTicket, RevealPhonePairing, RotateKeys,
-    SealedAccountKey, SignOutEverywhere, StartPairing, Transcript, TranscriptPage, UpdateDevice,
-    Upload, WriteResult,
+    BeginAsset, BeginSegment, Changes, ClaimMessage, CommitResult, CreateKeys, CreateNotification,
+    DeclinePairing, DepositMessage, Device, DeviceList, DeviceTicket, Download, EvictResult,
+    EvictTranscripts, FinishPairing, HistoryList, Id, JoinPhonePairing, Message, MessagePage,
+    Notification, OpenPhonePairing, Pairing, PairingList, PhonePairing, PhonePairingOffer,
+    PhonePairingSecret, PhonePairingStatus, PushRegistered, PushRegistration, PutRecord, Record,
+    RecordPage, RefuseMessage, RegisterDevice, RelayConfig, RemovalPage, RemoveDevice,
+    RequestDeviceTicket, RevealPhonePairing, RotateKeys, SealedAccountKey, SignOutEverywhere,
+    StartPairing, TakeBackMessage, Transcript, TranscriptPage, UpdateDevice, Upload, WriteResult,
+    MESSAGE_IDS,
 };
 use crate::account_signin::http::Method;
 
@@ -489,5 +490,64 @@ impl ApiClient<'_> {
 
     pub fn unregister_push(&self) -> Result<(), Error> {
         self.call_empty(Call::change(Method::Delete, "push/registration".into()))
+    }
+}
+
+/// The messages a phone leaves for a computer. The phone's two requests
+/// carry no token: they are signed, and are sent again with the same bytes
+/// until they are answered.
+impl ApiClient<'_> {
+    /// `POST /v1/messages`.
+    pub fn deposit_message(&self, message: &DepositMessage) -> Result<Message, Error> {
+        self.call(
+            Call::change(Method::Post, "messages".into())
+                .anonymous()
+                .json(message)?,
+        )
+    }
+
+    /// `POST /v1/messages/<id>/take-back`.
+    pub fn take_back_message(&self, id: &Id, request: &TakeBackMessage) -> Result<Message, Error> {
+        self.call(
+            Call::change(Method::Post, format!("messages/{id}/take-back"))
+                .anonymous()
+                .json(request)?,
+        )
+    }
+
+    /// `GET /v1/messages`, as a computer: one page of what waits for it.
+    pub fn messages(&self, after: Option<&Id>) -> Result<MessagePage, Error> {
+        self.call(Call::get("messages".into()).query("after", after).listing())
+    }
+
+    /// `GET /v1/messages?ids=`, as a phone: how its messages stand, at most
+    /// [`MESSAGE_IDS`] of them. One the account does not hold is left out.
+    pub fn message_states(&self, ids: &[Id]) -> Result<Vec<Message>, Error> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        if ids.len() > MESSAGE_IDS {
+            return Err(Error::NotSent("too many messages were named"));
+        }
+        let ids: Vec<String> = ids.iter().map(Id::to_string).collect();
+        let page: MessagePage = self.call(
+            Call::get("messages".into())
+                .query("ids", Some(ids.join(",")))
+                .listing(),
+        )?;
+        Ok(page.messages)
+    }
+
+    /// `POST /v1/messages/<id>/claim`. Its answer is the same however often
+    /// this computer claims the message.
+    pub fn claim_message(&self, id: &Id, claim: &ClaimMessage) -> Result<Message, Error> {
+        let path = format!("messages/{id}/claim");
+        self.call(Call::change(Method::Post, path).json(claim)?.repeatable())
+    }
+
+    /// `POST /v1/messages/<id>/refuse`.
+    pub fn refuse_message(&self, id: &Id, refuse: &RefuseMessage) -> Result<Message, Error> {
+        let path = format!("messages/{id}/refuse");
+        self.call(Call::change(Method::Post, path).json(refuse)?.repeatable())
     }
 }

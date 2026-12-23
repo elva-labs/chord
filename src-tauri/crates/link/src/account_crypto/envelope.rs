@@ -15,7 +15,7 @@ use super::bytes::ByteString;
 use super::derive::hkdf32;
 use super::keyring::{EpochKey, EpochKeys};
 use super::rng;
-use super::wire::{is_valid_kind, is_valid_record_id, Id};
+use super::wire::{is_valid_kind, is_valid_record_id, Id, REFUSAL_PADDED_BYTES};
 use super::Error;
 
 /// The envelope's version byte, which also opens its associated data.
@@ -101,6 +101,16 @@ enum Content<'a> {
         event: &'a Id,
         host: &'a Id,
     },
+    Message {
+        message: &'a Id,
+        from: &'a Id,
+        to: &'a Id,
+    },
+    /// Why a computer refused a message.
+    Refusal {
+        message: &'a Id,
+        computer: &'a Id,
+    },
     Record {
         kind: &'a str,
         id: &'a str,
@@ -134,6 +144,8 @@ impl Content<'_> {
                 .raw(b"chord record v1 ")
                 .raw(kind.as_bytes()),
             Content::Notification { .. } => ByteString::default().raw(b"chord notification v1"),
+            Content::Message { .. } => ByteString::default().raw(b"chord message v1"),
+            Content::Refusal { .. } => ByteString::default().raw(b"chord message refused v1"),
             Content::Label { .. } => ByteString::default().raw(b"chord device label v1"),
             Content::Segment { .. } => ByteString::default().raw(b"chord transcript v1"),
             Content::Asset { .. } => ByteString::default().raw(b"chord asset v1"),
@@ -176,6 +188,19 @@ impl Content<'_> {
                 .lp(account)
                 .lp(event.as_bytes())
                 .lp(host.as_bytes())
+                .u32(epoch),
+            Content::Message { message, from, to } => ByteString::default()
+                .lp(b"chord message v1")
+                .lp(account)
+                .lp(message.as_bytes())
+                .lp(from.as_bytes())
+                .lp(to.as_bytes())
+                .u32(epoch),
+            Content::Refusal { message, computer } => ByteString::default()
+                .lp(b"chord message refused v1")
+                .lp(account)
+                .lp(message.as_bytes())
+                .lp(computer.as_bytes())
                 .u32(epoch),
             Content::Label { device } => ByteString::default()
                 .lp(b"chord device label v1")
@@ -338,6 +363,85 @@ pub fn open_tombstone(
     envelope: &[u8],
 ) -> Result<Vec<u8>, Error> {
     let padded = open_content(keys, place.account, &place.tombstone(), envelope)?;
+    unpad_record(&padded).map(<[u8]>::to_vec)
+}
+
+/// The message an envelope is bound to: its id, the phone that wrote it and
+/// the computer it is for.
+#[derive(Debug, Clone, Copy)]
+pub struct MessagePlace<'a> {
+    pub account: &'a Id,
+    pub message: &'a Id,
+    pub from: &'a Id,
+    pub to: &'a Id,
+}
+
+impl<'a> MessagePlace<'a> {
+    fn content(&self) -> Content<'a> {
+        Content::Message {
+            message: self.message,
+            from: self.from,
+            to: self.to,
+        }
+    }
+}
+
+/// Seals a message's JSON under the newest epoch, padded as a record is.
+pub(super) fn seal_message_with(
+    rng: &mut impl CryptoRng,
+    keys: &EpochKeys,
+    place: &MessagePlace<'_>,
+    json: &[u8],
+) -> Result<Vec<u8>, Error> {
+    seal_content(
+        rng,
+        keys,
+        place.account,
+        &place.content(),
+        &pad_record(json),
+    )
+}
+
+/// Opens a message's envelope and strips its padding.
+pub(super) fn open_message(
+    keys: &EpochKeys,
+    place: &MessagePlace<'_>,
+    envelope: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let padded = open_content(keys, place.account, &place.content(), envelope)?;
+    unpad_record(&padded).map(|json| Zeroizing::new(json.to_vec()))
+}
+
+/// Seals the JSON of why `computer` refused `message`, padded to a fixed
+/// size so that the length says nothing of the reason.
+pub(super) fn seal_refusal_with(
+    rng: &mut impl CryptoRng,
+    keys: &EpochKeys,
+    account: &Id,
+    message: &Id,
+    computer: &Id,
+    json: &[u8],
+) -> Result<Vec<u8>, Error> {
+    if json.len() >= REFUSAL_PADDED_BYTES {
+        return Err(Error::Malformed("refusal length"));
+    }
+    let mut padded = Zeroizing::new(json.to_vec());
+    padded.push(0x80);
+    padded.resize(REFUSAL_PADDED_BYTES, 0);
+    let content = Content::Refusal { message, computer };
+    seal_content(rng, keys, account, &content, &padded)
+}
+
+/// Opens why `computer` refused `message`.
+pub(super) fn open_refusal(
+    keys: &EpochKeys,
+    account: &Id,
+    message: &Id,
+    computer: &Id,
+    envelope: &[u8],
+) -> Result<Vec<u8>, Error> {
+    let content = Content::Refusal { message, computer };
+    let padded = open_content(keys, account, &content, envelope)?;
     unpad_record(&padded).map(<[u8]>::to_vec)
 }
 

@@ -216,6 +216,7 @@ fn the_account_s_calls_send_their_requests() {
     let s = setup();
     let account = Account {
         notifications: None,
+        messages: None,
         id: id(1),
         created: 1_700_000_000,
         terms_version: "2026-11".into(),

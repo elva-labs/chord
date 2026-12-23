@@ -230,5 +230,6 @@ impl TokenSource for Tokens {
 pub mod clock;
 pub mod issuer;
 pub mod machine;
+pub mod messages;
 pub mod server;
 pub mod tickets;

@@ -16,6 +16,7 @@ pub mod device;
 pub mod envelope;
 pub mod key;
 pub mod keyring;
+pub mod message;
 pub mod pairing;
 pub mod phone_pairing;
 pub mod relay;
