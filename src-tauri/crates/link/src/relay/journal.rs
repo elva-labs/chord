@@ -33,7 +33,10 @@ pub enum Event {
     ProbeExpired,
     ProbeQueued,
     ProbeAnswered,
-    GapExpired,
+    LocalGap,
+    PeerGap,
+    PeerReconnected,
+    PeerGone,
     PeerClosed,
     AuthorizationChanged,
     Stopped,
@@ -57,7 +60,8 @@ impl Event {
         use super::session::End;
         use crate::account_crypto::wire::CloseReason;
         match end {
-            End::Closed(CloseReason::Gap) | End::Close(CloseReason::Gap) => Self::GapExpired,
+            End::Closed(CloseReason::Gap) => Self::PeerGap,
+            End::Close(CloseReason::Gap) => Self::LocalGap,
             End::Closed(CloseReason::Removed | CloseReason::NotAllowed)
             | End::Close(CloseReason::Removed | CloseReason::NotAllowed) => {
                 Self::AuthorizationChanged
@@ -103,7 +107,10 @@ impl Event {
             Self::ProbeExpired => "session-ended probe-expired",
             Self::ProbeQueued => "probe-queued",
             Self::ProbeAnswered => "probe-answered",
-            Self::GapExpired => "session-ended gap",
+            Self::LocalGap => "session-ended local-gap",
+            Self::PeerGap => "session-ended peer-gap",
+            Self::PeerReconnected => "peer-reconnected",
+            Self::PeerGone => "peer-gone",
             Self::PeerClosed => "session-ended peer-close",
             Self::AuthorizationChanged => "session-ended authorization-changed",
             Self::Stopped => "stopped",
@@ -213,6 +220,9 @@ mod tests {
             .write(Event::ended(End::Closed(CloseReason::Gap)))
             .unwrap();
         journal
+            .write(Event::ended(End::Close(CloseReason::Gap)))
+            .unwrap();
+        journal
             .write(Event::ended(End::Closed(CloseReason::Removed)))
             .unwrap();
         let log = std::fs::read_to_string(&journal.0).unwrap();
@@ -222,7 +232,11 @@ mod tests {
             .collect();
         assert_eq!(
             words,
-            ["session-ended gap", "session-ended authorization-changed"]
+            [
+                "session-ended peer-gap",
+                "session-ended local-gap",
+                "session-ended authorization-changed"
+            ]
         );
     }
 

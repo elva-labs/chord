@@ -892,6 +892,7 @@ impl<H: Hosts> Running<H> {
                     _ => false,
                 };
                 if went {
+                    self.journal.record(Recorded::PeerGone);
                     (self.changed)();
                 }
             }
@@ -1004,6 +1005,7 @@ impl<H: Hosts> Running<H> {
         self.peer_lives(from);
         let before = self.connections.insert(from, connection);
         if before.is_some_and(|before| before != connection) {
+            self.journal.record(Recorded::PeerReconnected);
             self.send_again(Some(from), now);
         }
         if probes(before, connection, to_all, here.flags) {

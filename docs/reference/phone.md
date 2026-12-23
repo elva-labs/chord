@@ -238,7 +238,14 @@ record. A timeout opening or following a list closes that attempt.
 
 Both apps keep `relay-events.log`, at most 32 KiB, containing Unix millisecond
 times and fixed connection, renewal, lifecycle, network and session-ending
-categories. On the phone, `follow-open`, `follow-hello`, `follow-list`
+categories. The relay client records `peer-gone` when a disconnect notice
+marks a peer offline and `peer-reconnected` when it verifies a new connection
+number for a known peer. A `session-ended local-gap` means this receiver
+ran out of time or space for out-of-order frames. A `session-ended peer-gap`
+means the other end reported a gap. Either can happen when a frame is
+delayed. Neither establishes where a frame went missing.
+
+On the phone, `follow-open`, `follow-hello`, `follow-list`
 and `follow-replay` mark the start of each wait. The number beside
 `follow-hello` is the stream opening time in milliseconds. `follow-live` and
 `follow-retry` include the total time for that attempt. Attempts for
