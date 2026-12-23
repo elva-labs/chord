@@ -3813,15 +3813,9 @@ switch. A project can finish opening in the background. Once Chord has
 asked the other machine to resume a session, that session still starts
 there even if you cancel here.
 
-When the machine cannot be opened, a line above a composer that is off
-says why: it is asleep or offline, with when it was last seen, it needs an
-update, the relay is off for the account, or it does not [let other
-machines open it](../remote.md#letting-other-machines-open-the-desktop),
-with where to turn that on. The line also has Move here, which uses the
-copy in the account, and says from when that copy is. When the machine was
-cut off in a turn or has work it could not send, the line says that
-instead, since what was done there after the copy stays there. The session
-opens live by itself once its machine is back.
+When the machine cannot be opened, the session shows [the last copy in
+your account](#reading-the-last-copy) until it can. The session opens live
+by itself once its machine is back.
 
 Chord finds the session by its token among [the sessions the
 machine holds](../remote.md#the-sessions-a-machine-holds) and opens the
@@ -3847,6 +3841,47 @@ one here.
 
 While it is open, the session keeps its row under On other machines, which
 stands for it.
+
+#### Reading the last copy
+
+A session whose machine cannot be opened shows its conversation as the
+account last received it, read only. The composer is off. Reading the copy
+does not move the session, stop it on its machine or change anything in
+the account. The copy is decrypted into a private temporary folder, which
+is removed when you leave the session. Images load when they come into
+view.
+
+The line above the composer says why the session is not live and from when
+the copy is, with the day when that is not today:
+
+- The machine is asleep or offline.
+- It does not [let other machines open
+  it](../remote.md#letting-other-machines-open-the-desktop). The tip says
+  where to turn that on.
+- It needs an update, or the relay is off for the account.
+- It was cut off in a turn, or has work it could not send. What was done
+  there after the copy stays there.
+- Opening it failed.
+
+Move here on the line continues the session from the copy.
+
+When a newer copy reaches the account, it replaces the one shown. When the
+machine is back, the copy stays on screen while the session opens, and the
+live conversation then opens at the place you were reading. If you were at
+the end, it opens at the end.
+
+When there is no copy to show, the line gives the reason:
+
+| Reason | Offered |
+| --- | --- |
+| The conversation has not reached your account | Nothing until the machine is back |
+| Your account no longer holds it | Nothing until the machine is back |
+| The copy is damaged | Nothing until the machine is back |
+| The copy needs a newer Chord or agent than this machine has | Nothing until this machine is updated or the other is back |
+| Its agent cannot read the copy on this machine, as with Antigravity CLI on Linux and Windows | Move here |
+| The account cannot be reached, or the copy could not be read here | Try again, Move here |
+
+The tip on the line has the details of an error where there are any.
 
 ### After a session goes on on another machine
 

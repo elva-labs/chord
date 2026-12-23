@@ -122,8 +122,9 @@ See [conversations in the account](reference/sessions.md#conversations-in-the-ac
 Select a session under On other machines to [open its live
 conversation](reference/sessions.md#opening-a-session-on-its-machine)
 where it runs. Both windows can follow and answer the same turn.
-When the machine cannot be reached or opened, a line above the composer
-says why. The list shows only main sessions, never one an agent started.
+When the machine is asleep or cannot be opened, the session shows [the last
+copy in your account](reference/sessions.md#reading-the-last-copy), read
+only, and opens live once the machine is back. The list shows only main sessions, never one an agent started.
 
 To bring a session to this machine, choose Move here in the menu of the
 tag that names its machine, or in the row's menu. A Claude Code, Codex or
