@@ -214,11 +214,26 @@ describe("a project's sessions", () => {
     expect(keys(ownFor(A))).toEqual([main.key]);
   });
 
+  it.each(["failed", "crashed"] as const)("keeps a %s child, and an ended one on screen", status => {
+    const child = live(A, "pty-1", "sid-1");
+    conductor.startedBy[child.key] = "gone";
+    child.status = status;
+    child.unread = false;
+    sessions.active = null;
+    expect(keys(ownFor(A))).toEqual([child.key]);
+    child.status = "exited";
+    sessions.active = child.key;
+    expect(keys(ownFor(A))).toEqual([child.key]);
+    sessions.active = null;
+    expect(ownFor(A)).toEqual([]);
+  });
+
   it("hides finished children of a missing starter unless they need attention or were detached", () => {
     const child = live(A, "pty-1", "sid-1");
     conductor.startedBy[child.key] = "gone";
     child.status = "dormant";
     child.unread = false;
+    sessions.active = null;
     expect(ownFor(A)).toEqual([]);
     child.unread = true;
     expect(keys(ownFor(A))).toEqual([child.key]);

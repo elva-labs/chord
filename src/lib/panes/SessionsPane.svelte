@@ -1107,9 +1107,13 @@
     return entry.kind === "session" && entry.session.status !== "dormant";
   }
 
-  /** Whether a row is waiting for attention. */
+  /** A child on screen or with a failed run keeps its place until the
+      user leaves it or handles the failure. */
   function wantsAttention(entry: Entry): boolean {
-    return entry.kind === "session" && (entry.session.unread || entry.session.needs !== null || isAsking(entry.session));
+    if (entry.kind !== "session") return false;
+    const { session } = entry;
+    return session.unread || session.needs !== null || isAsking(session) ||
+      (rowStarter(session) !== null && mainOrActive(session));
   }
 
   /** Whether an entry is a session with a session it started that is live,
@@ -1118,7 +1122,7 @@
   function holdsOne(entry: Entry): boolean {
     return (
       entry.kind === "session" &&
-      childrenOf(entry.session).some((kid) => isLive(kid) || isAsking(kid) || kid.needs !== null || kid.unread)
+      childrenOf(entry.session).some((kid) => mainOrActive(kid) || isAsking(kid))
     );
   }
 
@@ -1169,8 +1173,7 @@
     if (entry.kind !== "session") return false;
     const { session } = entry;
     if (!inEarlier(session, knownActive(session) ?? 0)) return false;
-    const wants = (one: Session) => one.needs !== null || one.unread || isAsking(one);
-    return !wants(session) && !childrenOf(session).some(kid => isLive(kid) || wants(kid));
+    return !wantsAttention(entry) && !holdsOne(entry);
   }
 
   /** Whether a session row's × moves it into Earlier: a row under its

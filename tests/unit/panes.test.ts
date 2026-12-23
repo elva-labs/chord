@@ -543,9 +543,7 @@ describe("SessionsPane", () => {
     expect(layout.focus).toBe("agent");
   });
 
-  // An old starter folds away behind Earlier unless a session it started
-  // is running: the rail of started sessions stands with its row.
-  it("keeps an old starter out of Earlier while a session it started is live", async () => {
+  it("keeps an old starter out of Earlier while its child runs or stays on screen", async () => {
     workspace.open.push(repo("/starter", "starter"));
     workspace.active = "/starter";
     const starter = create("/starter");
@@ -562,6 +560,10 @@ describe("SessionsPane", () => {
     expect(screen.queryByTestId("earlier-fold")).toBeNull();
 
     kid.status = "exited";
+    await tick();
+    expect(screen.getByTestId("started-session")).toBeInTheDocument();
+    expect(screen.queryByTestId("earlier-fold")).toBeNull();
+    sessions.active = null;
     await waitFor(() => expect(screen.getByTestId("earlier-fold")).toHaveTextContent("Earlier · 1"));
   });
 
@@ -1540,6 +1542,7 @@ describe("SessionsPane", () => {
     const kid = create("/repo", null, "claude-code");
     conductor.startedBy[kid.key] = one.token;
     started(kid.key, "pty-3", "session-3");
+    sessions.active = two.key;
     await waitFor(() => expect(fold()).toBeNull());
     byKey(kid.key)!.needs = "permission";
     byKey(kid.key)!.status = "dormant";

@@ -1892,7 +1892,8 @@ export function rowStarter(session: Session): string | null {
 }
 
 export function mainOrActive(session: Session): boolean {
-  return isLive(session) || session.unread || session.needs !== null || rowStarter(session) === null;
+  return session.key === sessions.active || session.status === "failed" || session.status === "crashed" ||
+    isLive(session) || session.unread || session.needs !== null || rowStarter(session) === null;
 }
 
 function listed(project: string, transcript: HistoryEntry): boolean {
