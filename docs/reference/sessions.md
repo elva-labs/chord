@@ -1946,6 +1946,21 @@ run began. That holds for an orchestrator's sessions and for an in-Chord
 session another session started, which comes back under its starter, as
 after a restart, when it waits to be resumed like any other.
 
+### When the session already runs in a terminal
+
+A conversation can be asked for while its session already runs in a
+terminal, on this machine or another. The row then shows that terminal.
+A first prompt and the messages waiting for the run are typed into it, one
+at a time, each once the agent has ended a turn, asks nothing and has none
+of the user's words half written on its line. A line typed sooner could
+answer a menu.
+
+Until then a line over the terminal reads Not sent yet, with the words.
+Send now types them at once, and its close button drops them. Words that
+begin with `/` or `!`, which the agent would run as a command, wait for
+Send now. A terminal takes no images, so the words say how many were left
+out. What still waits is kept until the row closes or the window reloads.
+
 ### The agent's steps
 
 When the agent starts work on a list of two or more steps, the desktop

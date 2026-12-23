@@ -476,6 +476,46 @@ test.describe("an integrated session", () => {
     expect((await calls(page)).filter((call) => call.method === "history")).toEqual([]);
   });
 
+  test("says a first prompt waits where the session already runs in a terminal, and sends it when asked", async ({ page }) => {
+    await openIntegrated(page);
+    await expect.poll(async () => (await calls(page)).filter((call) => call.method === "start").length).toBe(1);
+    await page.evaluate(() => {
+      localStorage.setItem("fake.remotePtys", JSON.stringify(["pty-9"]));
+      window.__CHORD_CORE__!.integratedStart = async () => {
+        throw new Error("session already running: pty-9");
+      };
+    });
+    await conduct(page, {
+      id: "c-won",
+      tool: "start",
+      arguments: { project: PROJECT, prompt: "Count the files", name: "Counting" },
+      session: "integrated-session-1",
+    });
+    await page.getByText("Counting").first().click();
+    const terminal = page.locator(`${AGENT} [data-testid="terminal"]:visible`);
+    await expect(terminal).toContainText("kept on the machine: pty-9");
+    const waiting = page.getByTestId("session-waiting");
+    await expect(waiting).toContainText("Not sent yet");
+    await expect(waiting).toContainText("Count the files");
+    // One line at the top of the terminal, its buttons in reach.
+    const line = (await waiting.boundingBox())!;
+    const pane = (await terminal.boundingBox())!;
+    expect(line.height).toBeLessThan(40);
+    expect(Math.abs(line.y - pane.y)).toBeLessThan(2);
+    expect(line.x + line.width).toBeLessThanOrEqual(pane.x + pane.width + 1);
+    const written = () =>
+      page.evaluate(() =>
+        ((window as unknown as { __written?: [string, string][] }).__written ?? [])
+          .filter(([id]) => id === "pty-9")
+          .map(([, text]) => text)
+          .join(""),
+      );
+    expect(await written()).toBe("");
+    await page.getByTestId("session-waiting-send").click();
+    await expect(waiting).toHaveCount(0);
+    expect(await written()).toMatch(/^Count the files.*\r$/);
+  });
+
   for (const target of ["folder", "repository"]) {
     test(`names the ${target} the core will trust on the conversation card`, async ({ page }) => {
       await installFakeCore(page, { open: [PROJECT], agents: ["codex"], integrable: ["codex"], settings: { integrated: ["codex"] } });

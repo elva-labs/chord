@@ -352,7 +352,7 @@ export class Link {
   /** Messages sent while the run behind the row starts again, in the order
       sent: each goes to the new run once it is up, or fails with why there
       is none. */
-  queued: { go: (handle: string) => void; miss: (error: unknown) => void }[] = [];
+  queued: { words: string; images: number; go: (handle: string) => void; miss: (error: unknown) => void }[] = [];
   /** The agent's word that the usage limit refused the running turn, as
       it came just before the turn's end: the window used up and when it
       starts over, in seconds. */
@@ -1375,13 +1375,39 @@ export function onForks(hooks: ForkHooks) {
     device is starting again at that moment. */
 const STARTED_ELSEWHERE = "being started again on another device";
 
+let terminalRun: (key: string, words: string[]) => void = () => {};
+
+/** Who takes what a row had to say to its run, where that run turns out
+    to be a terminal. */
+export function onTerminalRun(how: (key: string, words: string[]) => void) {
+  terminalRun = how;
+}
+
+/** Takes the first prompt not sent yet and the messages waiting for the
+    run off a row, in the order they were to go. A terminal is typed words
+    alone, so images left out are named. */
+function takeUnsent(row: Session, link: Link, error: unknown): string[] {
+  const words = (text: string, images: number) =>
+    images === 0 ? text : `${text} (${images === 1 ? "an image" : `${images} images`} left out)`.trim();
+  const unsent = row.prompt !== null && !link.prompted ? [row.prompt] : [];
+  for (const one of link.owed.splice(0)) unsent.push(words(one.text, one.images.length));
+  for (const one of link.queued.splice(0)) {
+    // What went ahead of the words counts as not told.
+    one.miss(error);
+    unsent.push(words(one.words, one.images));
+  }
+  return unsent.filter((text) => text.trim() !== "");
+}
+
 async function startFailed(key: string, link: Link, error: unknown) {
   link.busy = false;
   // A window can win the start without sending a started event.
   const row = byKey(key);
   if (error instanceof LiveRun && row) {
     if (error.terminal) {
+      const unsent = takeUnsent(row, link, error);
       followTerminal(row, error.handle);
+      if (unsent.length > 0) terminalRun(key, unsent);
       return;
     }
     if (await reattach(key, error.handle, true, { following: true }) === "up") {
@@ -2760,7 +2786,7 @@ export function send(
   // gone, a message waits its turn behind them.
   if (link.handle !== null && anew === null && !link.restarting && link.queued.length === 0) go(link.handle);
   else {
-    link.queued.push({ go, miss });
+    link.queued.push({ words, images: images.length, go, miss });
     if (anew !== null) void startAnew(key, link, anew);
   }
   return id;

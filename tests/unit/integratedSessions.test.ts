@@ -129,6 +129,7 @@ import { applyDetect, describeHarnesses, resetHarnesses } from "$lib/harness.sve
 import { adoptWorkflows, defaultWorkflow, reset as resetWorkflows, unknowWorkflows } from "$lib/workflows.svelte";
 import { adoptAccounts, reset as resetAccounts } from "$lib/accounts.svelte";
 import { orchestratorPrompt } from "$lib/workflowInstructions";
+import { dropWaiting, resetTerminalWork, sendWaitingNow, waitingFor } from "$lib/terminalWork.svelte";
 import { limitsOf, resetLimits } from "$lib/limits.svelte";
 import { catalogName, catalogOf, resetCatalogs } from "$lib/modelCatalog.svelte";
 import { backstopFor, backstopsOn, compactAt, resetCompactAt } from "$lib/compactAt.svelte";
@@ -3584,6 +3585,95 @@ describe("conversations taken up after their machine restarted", () => {
     expect(link.owed).toEqual([]);
   });
 
+  describe("where the live run is a terminal", () => {
+    const refusal = "session already running: pty-9";
+    afterEach(resetTerminalWork);
+    /** A row whose start the host refused for a terminal, as shown. */
+    async function wonByTerminal(prompt: string | null) {
+      const row = create(PROJECT, "conv-won", "claude-code", null, prompt, null, null, undefined, "integrated");
+      const seam = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+      seam.integratedStart = async () => { throw new Error(refusal); };
+      seam.ptyReattach = async () => null;
+      seam.resize = async () => {};
+      return row;
+    }
+    const typed = () => pty.written.filter(([id]) => id === "pty-9").map(([, text]) => text);
+    const attach = async (key: string) => {
+      expect(await launchTerminal(key, 80, 24, () => {})).toBe(true);
+      const row = byKey(key)!;
+      row.id = "conv-won";
+      return row;
+    };
+
+    it("types the first prompt and owed work into it, each once a turn of its agent has ended", async () => {
+      const row = await wonByTerminal("First prompt");
+      linkFor(row.key).owed.push({ text: "Owed\nwork", images: [], from: "starter" });
+      await launch(row.key);
+      expect(byKey(row.key)!.kind).toBe("terminal");
+      expect(waitingFor(row.key)).toEqual(["First prompt", "Owed\nwork"]);
+      await attach(row.key);
+      // What the terminal is at is not known until a turn ends in it.
+      await settled();
+      expect(typed()).toEqual([]);
+      exact("conv-won", "stop");
+      await vi.waitFor(() => expect(typed()).toEqual(["First prompt", "\r"]));
+      await vi.waitFor(() => expect(waitingFor(row.key)).toEqual(["Owed\nwork"]));
+      exact("conv-won", "prompt");
+      exact("conv-won", "stop");
+      await vi.waitFor(() => expect(typed()).toEqual(["First prompt", "\r", "Owed work", "\r"]));
+      await vi.waitFor(() => expect(waitingFor(row.key)).toEqual([]));
+    });
+
+    it("types nothing while it asks for permission, and sends when the user says so", async () => {
+      const row = await wonByTerminal("First prompt");
+      await launch(row.key);
+      await attach(row.key);
+      exact("conv-won", "permission");
+      await settled();
+      expect(typed()).toEqual([]);
+      await sendWaitingNow(row.key);
+      expect(typed()).toEqual(["First prompt", "\r"]);
+      expect(waitingFor(row.key)).toEqual([]);
+    });
+
+    it("leaves a line the terminal would run as a command for the user", async () => {
+      const row = await wonByTerminal("!rm notes.txt");
+      await launch(row.key);
+      await attach(row.key);
+      exact("conv-won", "stop");
+      await settled();
+      expect(typed()).toEqual([]);
+      dropWaiting(row.key);
+      expect(waitingFor(row.key)).toEqual([]);
+    });
+
+    it("keeps what waits when the terminal goes before it could be typed", async () => {
+      const row = await wonByTerminal("First prompt");
+      await launch(row.key);
+      await attach(row.key);
+      endedTerminal({ id: "pty-9", code: 0, clean: true } as never);
+      await settled();
+      expect(waitingFor(row.key)).toEqual(["First prompt"]);
+      close(row.key);
+      await vi.waitFor(() => expect(waitingFor(row.key)).toEqual([]));
+    });
+
+    it("holds a message sent while the run started again", async () => {
+      const { key, session, handle } = await started({ prompt: "Count the files" });
+      await wonByTerminal(null);
+      const link = linkFor(key);
+      link.restarting = true;
+      expect(send(key, "And the tests", [], null, [], true)).not.toBeNull();
+      link.restarting = false;
+      fake.end(handle, true);
+      const had = link.queued.length;
+      expect(had).toBe(1);
+      await resume(key);
+      expect(session.kind).toBe("terminal");
+      expect(waitingFor(key)).toEqual(["And the tests"]);
+    });
+  });
+
   it("keeps a vanished run id out of a refused start's error", async () => {
     const seam = (window as unknown as { __CHORD_CORE__: { integratedStart: () => Promise<never> } }).__CHORD_CORE__;
     seam.integratedStart = async () => { throw "session already running: int-777"; };
@@ -3608,7 +3698,7 @@ describe("conversations taken up after their machine restarted", () => {
     fake.transcript("conv-lab", written(1_000_000, "Count the files", "There are 12."));
     const row = reopened(project, "conv-lab", "claude-code", null, null, null, "integrated", null, true, "t-lab");
     const seam = (window as unknown as { __CHORD_CORE__: {
-      integratedStart: (options: FakeIntegratedOptions) => Promise<unknown>;
+      integratedStart: (options: Parameters<FakeIntegrated["start"]>[0]) => Promise<unknown>;
       integratedSnapshot: (id: string) => Promise<unknown>;
     } }).__CHORD_CORE__;
     const gate = () => {

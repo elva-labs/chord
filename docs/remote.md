@@ -867,6 +867,8 @@ for saying who did what, not for trust, which is in the account's keys.
 The machine reserves a session's token while it starts. A second start
 of a live session gets the id of the run to follow. The window sends
 any pending first prompt and outstanding messages to that run once.
+Where that run is a terminal, they wait to be typed into it, as
+described under [sessions](reference/sessions.md#when-the-session-already-runs-in-a-terminal).
 A window restarting its own run waits for the machine to accept the
 stop before starting again. Other windows follow the new run by the
 same token, even when the conversation changes after /clear.
