@@ -1,40 +1,130 @@
 <script lang="ts">
   /**
    * A session of another of the user's machines that is not open live: its
-   * machine is out of reach, or the session is on its way here. Its line
-   * says which, above a composer that is off.
+   * machine is out of reach or still opening, or the session is on its way
+   * here. It reads as the last copy the account holds, read only, above a
+   * composer that is off. Its line says why, and from when the copy is.
+   * Reading it moves nothing: the session stays its machine's.
    */
+  import { onDestroy, tick, untrack } from "svelte";
   import MoveLine from "$lib/components/MoveLine.svelte";
+  import Thread from "$lib/components/conversation/Thread.svelte";
   import { continuing } from "$lib/continuing.svelte";
-  import type { ElsewhereSession } from "$lib/core";
+  import { Conversation } from "$lib/conversation.svelte";
+  import { core, type ElsewhereSession, type NoCopy } from "$lib/core";
   import { elsewhere, machineName } from "$lib/elsewhere.svelte";
-  import { harnessName } from "$lib/harness.svelte";
-  import { copyFrom, copyLine } from "$lib/moveWords";
+  import { harnessLabel, harnessName } from "$lib/harness.svelte";
+  import { withImagesOf } from "$lib/historyImages";
+  import { stillLine } from "$lib/moveWords";
   import { openOnOf } from "$lib/openable";
   import { openOn } from "$lib/openOn.svelte";
-  import { atStart } from "$lib/relay.svelte";
+  import { hostOf } from "$lib/remotePath";
+  import { readsAt } from "$lib/spot";
 
-  let { session }: { session: ElsewhereSession } = $props();
+  let { session, project }: { session: ElsewhereSession; project: string } = $props();
+
+  /** The copy on screen, by the id it is held under. */
+  let copy = $state.raw<{ id: string; conversation: Conversation; root: string } | null>(null);
+  /** Why there is no copy to show. */
+  let none = $state.raw<{ why: NoCopy; reason: string | null } | null>(null);
+  let thread = $state<Thread | null>(null);
+  /** The read under way; one that ends after another began is let go. */
+  let reading: string | null = null;
+
+  const done = (id: string | null) => {
+    if (id !== null) void core().accountLastCopyDone(id).catch(() => {});
+  };
+
+  async function read() {
+    done(reading);
+    const id = crypto.randomUUID();
+    reading = id;
+    const { token } = session;
+    const folder = project === "" || hostOf(project) !== null ? null : project;
+    let missing: { why: NoCopy; reason: string | null };
+    try {
+      const found = await core().accountLastCopy(id, token, folder);
+      if (reading !== id) return done(id);
+      if (found.state === "here") {
+        const of = {
+          agent: found.agent,
+          project: found.project,
+          cwd: found.cwd,
+          session: found.session,
+          configDir: found.configDir,
+        };
+        const history = await core().integratedHistory({ ...of, imagesApart: true });
+        if (reading !== id) return done(id);
+        const conversation = new Conversation();
+        // All of it is from before: a turn it stops in is over here.
+        const items = (history?.items ?? []).map((item) => ({ ...withImagesOf(item, of), conversationId: of.session }));
+        conversation.lay({ items, cut: history?.cut ?? false }, { at: null, since: null });
+        // A newer copy takes the place of an older one under the reader.
+        const spot = thread?.spot() ?? null;
+        const before = copy?.id ?? null;
+        copy = { id, conversation, root: found.cwd };
+        none = null;
+        reading = null;
+        done(before);
+        await tick();
+        if (spot !== null) await thread?.goToSpot(spot);
+        return;
+      }
+      missing = { why: found.why, reason: found.reason };
+    } catch (error) {
+      missing = { why: "failed", reason: error instanceof Error ? error.message : String(error) };
+    }
+    done(id);
+    if (reading !== id) return;
+    reading = null;
+    // An older copy on screen stays while a newer one cannot be read.
+    if (copy === null) none = missing;
+  }
+
+  /** The copy the account holds now: a newer one is read as it comes. */
+  let head = $derived(session.copy?.head ?? null);
+  $effect(() => {
+    if (head !== null) untrack(() => void read());
+  });
+  let missing = $derived(copy !== null ? null : head === null ? { why: "notSynced" as const, reason: null } : none);
+
+  $effect(() => {
+    const { token } = session;
+    return readsAt(token, () => thread?.spot() ?? null);
+  });
+  onDestroy(() => {
+    done(reading);
+    done(copy?.id ?? null);
+    reading = null;
+  });
+
+  function again() {
+    none = null;
+    void read();
+  }
 
   let there = $derived(openOnOf(session, elsewhere.now));
-  let failed = $derived(openOn.failed[session.token] ?? null);
-  /** Why it is not open live, and how far the account's copy goes. */
-  let still = $derived.by(() => {
-    if (failed !== null) return { text: failed, tip: null, copy: false };
-    if (there?.kind === "open" || there?.kind === "looking") return null;
-    if (session.turn !== "idle" || (session.workSince ?? null) !== null) return { ...copyLine(session), copy: true };
-    const why = there?.line ?? `${atStart(machineName(session))} cannot be reached now.`;
-    const from = copyFrom(session);
-    return { text: `${why} Move here uses its ${from === null ? "last copy" : `copy from ${from}`}.`, tip: there?.tip ?? null, copy: true };
-  });
+  let still = $derived(stillLine(session, there, openOn.failed[session.token] ?? null, missing, again));
+  let agent = $derived(session.harness === null ? "the agent" : harnessLabel(session.harness));
+  let empty = $derived(copy?.conversation.entries.length === 0);
 </script>
 
 <div class="away" data-testid="away-view">
-  <div class="body">
-    {#if still !== null && failed === null && continuing.moves[session.token] === undefined}
-      <p data-testid="away-hint">Its conversation shows here once {machineName(session)} is back, or once it moves here.</p>
-    {/if}
-  </div>
+  {#if copy !== null && !empty}
+    {#key copy.id}
+      <Thread bind:this={thread} conversation={copy.conversation} root={copy.root} intro={null} {agent} />
+    {/key}
+  {:else}
+    <div class="body">
+      {#if missing !== null}
+        {#if there?.kind !== "open" && continuing.moves[session.token] === undefined}
+          <p data-testid="away-hint">Its conversation shows here once {machineName(session)} is back{still.move ? ", or once it moves here" : ""}.</p>
+        {/if}
+      {:else}
+        <p role="status" data-testid="away-reading">{empty ? "This copy holds no messages." : "Reading its conversation…"}</p>
+      {/if}
+    </div>
+  {/if}
   <div class="foot">
     <MoveLine token={session.token} {still} />
     <div class="compose" aria-disabled="true" data-testid="away-composer">
@@ -53,7 +143,18 @@
     background: var(--surface);
     font-family: var(--chrome);
     color: var(--ink);
+    --conv-size: 13.5px;
+    --conv-small: var(--row-size);
+    --conv-meta: var(--meta-size);
+    --conv-fine: calc(var(--meta-size) - 0.5px);
+    --conv-measure: 140ch;
+  }
+  .away > :global(*) {
     --conv-gutter: clamp(24px, 2.5%, 48px);
+    --conv-wide: calc((100% - 520px) * 1000);
+  }
+  :global(:root:not([data-look="modern"])) .away {
+    --conv-size: 12.5px;
   }
   :global(:root[data-cards]) .away {
     background: var(--paint-surface);
@@ -74,7 +175,7 @@
   }
   .foot {
     flex: none;
-    padding: 0 max(14px, var(--conv-gutter)) 14px;
+    padding: 0 max(14px, min(var(--conv-gutter), var(--conv-wide))) 14px;
   }
   .compose {
     height: 64px;

@@ -4,7 +4,8 @@
    * here or from here to another machine: on its way, waiting for its
    * turn, asking, stopped, or put back. `still` is what it says of a
    * session that cannot be opened on its machine now, with the button that
-   * moves it from the account's copy. Nothing is drawn while there is
+   * moves it from the account's copy where it can, and the one that reads
+   * the copy again where that failed. Nothing is drawn while there is
    * nothing to say.
    */
   import { tick } from "svelte";
@@ -24,7 +25,7 @@
   import { elsewhereFor, goOnFromNotes, machineName } from "$lib/elsewhere.svelte";
   import { focusPane } from "$lib/layout.svelte";
   import { bothDetail } from "$lib/movedAway.svelte";
-  import { cannotAskWords, partWords, unansweredWords, type Question } from "$lib/moveWords";
+  import { cannotAskWords, partWords, unansweredWords, type Question, type Still } from "$lib/moveWords";
   import { apart } from "$lib/relay.svelte";
   import { openAgentAccounts, openSetup } from "$lib/settings.svelte";
   import { moveTo } from "$lib/sending.svelte";
@@ -35,7 +36,7 @@
   let {
     token,
     still = null,
-  }: { token: string; still?: { text: string; tip: string | null; copy: boolean } | null } = $props();
+  }: { token: string; still?: Still | null } = $props();
 
   let move = $derived(continuing.moves[token] ?? null);
   /** The machine it is sent to; none for a move here. */
@@ -114,8 +115,12 @@
   <div class="line" data-testid="move-line" data-phase={waiting ? "waiting" : (move?.phase ?? "still")}>
     {#if move === null && still !== null}
       <div class="say" role="status"><span data-testid="move-text">{still.text}</span>{@render info(still.tip)}</div>
-      {#if one !== null}
-        <div class="acts"><button class="pri" onclick={() => void moveHere(token, still.copy)} data-testid="move-here">Move here</button></div>
+      {@const movable = one !== null && still.move}
+      {#if movable || still.again !== null}
+        <div class="acts">
+          {#if still.again !== null}<button onclick={still.again} data-testid="copy-again">Try again</button>{/if}
+          {#if movable}<button class="pri" onclick={() => void moveHere(token, still.copy)} data-testid="move-here">Move here</button>{/if}
+        </div>
       {/if}
     {:else if waiting}
       <div class="say" role="status">

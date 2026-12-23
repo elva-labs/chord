@@ -145,6 +145,9 @@
       (openOn.failed[session.token] !== undefined || continuing.moves[session.token] !== undefined);
     untrack(() => {
       if (action === "still" && elsewhere.at?.mode === "pick") showElsewhere(session.token, "still");
+      // Once its machine is away again, it opens by itself on its return.
+      const kind = openOnOf(session)?.kind;
+      if (kind === "off" || kind === "closed") delete openOn.failed[session.token];
       if (action === "open" && !stays) void openOnMachine(session);
     });
   });
@@ -172,7 +175,7 @@
   // Moving to another pane leaves the selection behind. A completed
   // opening takes focus through the active session's usual focus rule.
   $effect(() => {
-    if (pending && layout.focus !== "agent") untrack(closeElsewhere);
+    if (pending && !pending.over && layout.focus !== "agent") untrack(closeElsewhere);
   });
 
   function focusOpening(node: HTMLDivElement) {
@@ -554,8 +557,8 @@
     {/each}
 
     {#if away !== null}
-      {#if elsewhere.at?.mode === "still"}
-        <AwayView session={away.session} />
+      {#if elsewhere.at?.mode === "still" || elsewhere.at?.over}
+        {#key away.session.token}<AwayView session={away.session} project={away.project} />{/key}
       {:else}
         <div class="opening" tabindex="-1" use:focusOpening data-testid="elsewhere-opening">
           {#if showOpening}

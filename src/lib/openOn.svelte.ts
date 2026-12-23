@@ -12,6 +12,7 @@ import { closeElsewhereIfMoved, elsewhere, host, leaveHosted, showElsewhere } fr
 import { dropKept, followHeldRun, handleOf } from "$lib/integrated.svelte";
 import { openOnOf } from "$lib/openable";
 import { atStart, readRelay } from "$lib/relay.svelte";
+import { keepSpot } from "$lib/spot";
 import { hostOf } from "$lib/remotePath";
 import { byKey, close, followTerminal, reopened, sessions, type Session } from "$lib/sessions.svelte";
 import { waitForHeldRun } from "$lib/sessionsHeld.svelte";
@@ -145,6 +146,7 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     if (!isOpen(path) || !run?.startsWith(`${opened.host}#`)) throw new Error("the session is no longer available");
     const row = await followHeld(path, held, run);
     if (!current()) return null;
+    keepSpot(token);
     goTo(row.key);
     return row;
   } catch (error) {

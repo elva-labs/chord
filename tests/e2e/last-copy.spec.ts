@@ -1,0 +1,292 @@
+import { expect, test, type Page } from "@playwright/test";
+import type { FakeIntegrated } from "../fakeIntegrated";
+import type { SessionHereRow } from "../../src/lib/core";
+import { installFakeCore } from "./fake";
+
+// A session of a machine that cannot be opened reads as the last copy the
+// account holds of it, read only, and opens live in the copy's place once
+// its machine is back.
+
+const CHORD = "/home/ada/chord";
+const IDENTITY = { remote: "github.com/elva-labs/chord" };
+const THERE = "chord://m-juniper/Users/ada/chord";
+const COPY_DIR = "/tmp/chord-copy-1/account";
+/** The afternoon of a day, so no time in a test falls on the day before. */
+const NOW = new Date(2026, 9, 14, 15, 0).getTime();
+const AT = new Date(2026, 9, 14, 14, 20).getTime();
+test.use({ locale: "en-GB" });
+
+/** Set to a folder, the tests leave a screenshot of each state there. */
+const SHOTS = process.env.CHORD_COPY_SHOTS;
+
+const tide = {
+  token: "t-tide",
+  project: "p-chord",
+  title: "Tide times",
+  harness: "claude-code",
+  harnessAccount: null,
+  started: NOW - 3 * 3_600_000,
+  lastTurn: AT,
+  machineId: "m-juniper",
+  machine: "Juniper",
+  turn: "idle",
+  turnAt: null,
+  work: null,
+  workAt: null,
+  worktree: null,
+  notes: { brief: null, notes: [], items: [] },
+  copy: { head: "h-1", at: AT } as { head: string; at: number } | null,
+};
+const berth = { ...tide, token: "t-berth", title: "Search by berth", machineId: "m-willow", machine: "Willow", copy: null };
+
+const held: SessionHereRow = {
+  token: tide.token, project: THERE, title: tide.title, harness: tide.harness,
+  conversation: "conv-tide", harnessAccount: null, started: tide.started, lastTurn: tide.lastTurn,
+  running: false, cwd: null, starter: null, run: null, model: null, mode: null, unread: false,
+  terminal: false, waits: null, effort: null, profile: null, readsOnly: false,
+};
+
+const here = (head = "h-1", session = "copy-tide") => ({
+  state: "here", agent: "claude-code", project: CHORD, cwd: CHORD, session, configDir: COPY_DIR, head,
+});
+
+const relayWith = (state: "online" | "asleep" | "closed") => ({
+  relay: { state: "connected" },
+  machines: [{
+    device: "d-juniper", machine: "m-juniper", name: "Juniper", platform: "macos", state,
+    choosable: state === "online", chordVersion: "1.0.0", lastSeen: Math.floor(NOW / 1000) - 40 * 60,
+  }],
+});
+
+type Written = Parameters<FakeIntegrated["transcript"]>[1];
+type W = {
+  __integrated: FakeIntegrated;
+  __accountCalls: [string, ...unknown[]][];
+  __lastCopy: Record<string, unknown>;
+  __lastCopyHeld: (() => void)[];
+  __setRelay: (read: unknown) => void;
+  __setAccountOverview: (overview: unknown) => void;
+  __settingsChanged: (settings: unknown) => void;
+};
+
+const SAID = "The tide table now follows the harbour you pick, and falls back to the nearest one with data.";
+
+/** One turn as the mockup has it: what was asked, two steps, the answer. */
+const short: Written = [
+  { at: AT - 4000, event: { type: "message", message: "m-1", text: "Show today's tide times when I press a harbour", images: [], parent: null } },
+  { at: AT - 3000, event: { type: "turnStarted", messages: ["m-1"] } },
+  ...[["Edit", "edit", { file_path: `${CHORD}/src/map/TidePanel.tsx`, old_string: "a", new_string: "b" }], ["Bash", "execute", { command: "npm test -- tides" }]].flatMap(([name, kind, input], i) => [
+    { at: AT - 2000, event: { type: "toolStarted", call: `c-${i}`, parent: null, name, kind } },
+    { at: AT - 2000, event: { type: "toolInput", call: `c-${i}`, parent: null, delta: null, input, truncated: false } },
+    { at: AT - 2000, event: { type: "toolFinished", call: `c-${i}`, parent: null, output: "", error: false, truncated: false, changes: [] } },
+  ]),
+  { at: AT - 1000, event: { type: "text", block: "b-1", parent: null, text: SAID, done: true } },
+  { at: AT, event: { type: "turnEnded", outcome: "done", error: null, totalCostUsd: null, durationMs: 3000, usage: null } },
+] as unknown as Written;
+
+/** `turns` turns, a minute apart, each a few lines long. */
+const long = (turns: number): Written =>
+  Array.from({ length: turns }, (_, i) => {
+    const at = AT - (turns - i) * 60_000;
+    return [
+      { at, event: { type: "message", message: `m-${i}`, text: `Question ${i}`, images: [], parent: null } },
+      { at: at + 1000, event: { type: "turnStarted", messages: [`m-${i}`] } },
+      { at: at + 2000, event: { type: "text", block: `b-${i}`, parent: null, text: `Answer ${i}.\n\n${"It goes on. ".repeat(10 + (i % 7) * 25)}`, done: true } },
+      { at: at + 3000, event: { type: "turnEnded", outcome: "done", error: null, totalCostUsd: null, durationMs: 2000, usage: null } },
+    ];
+  }).flat() as unknown as Written;
+
+const overview = (one: Record<string, unknown>) => ({
+  signedIn: true, login: "ada", keys: "held", sync: { state: "running" }, lastSynced: NOW, machineName: "Birch",
+  projects: [{ id: "p-chord", identity: IDENTITY, name: "chord", sync: true, never: [] }],
+  elsewhere: [one, berth],
+});
+const list = (page: Page, one: Record<string, unknown>) =>
+  page.evaluate((said) => (window as unknown as W).__setAccountOverview(said), overview(one));
+const relay = (page: Page, state: "online" | "asleep" | "closed") =>
+  page.evaluate((read) => (window as unknown as W).__setRelay(read), relayWith(state));
+const calls = (page: Page, name: string) =>
+  page.evaluate((name) => (window as unknown as W).__accountCalls.filter(([one]) => one === name), name);
+const says = (page: Page) => page.getByTestId("move-text").filter({ visible: true });
+const thread = (page: Page) => page.getByTestId("away-view").getByTestId("thread");
+
+async function open(
+  page: Page,
+  { state = "asleep", one = tide, copy = here(), items = short, hold = false }: {
+    state?: "asleep" | "closed"; one?: Record<string, unknown>; copy?: unknown; items?: Written; hold?: boolean;
+  } = {},
+) {
+  await page.clock.setFixedTime(NOW);
+  await installFakeCore(page, {
+    open: [CHORD], keepIntegrated: true, keepWorkspace: true,
+    projectIdentities: { [CHORD]: { identity: IDENTITY } },
+    settings: { integrated: ["claude-code"] },
+  });
+  await page.addInitScript(({ relay, held, copy, hold }) => {
+    localStorage.setItem("fake.relay", JSON.stringify(relay));
+    Object.assign(window, { __heldRows: [held], __lastCopy: { [held.token]: copy }, __lastCopyHold: hold });
+  }, { relay: relayWith(state), held, copy, hold });
+  await page.goto("/");
+  await expect(page.getByTestId("status-bar")).toBeVisible();
+  await page.evaluate(({ items, dir }) => {
+    const agent = (window as unknown as W).__integrated;
+    agent.transcript("copy-tide", items, "claude-code", dir);
+    agent.transcript("conv-tide", items);
+  }, { items, dir: COPY_DIR });
+  await list(page, one);
+  const fold = page.getByTestId("elsewhere-fold");
+  if ((await fold.getAttribute("aria-expanded")) !== "true") await fold.click();
+  await page.getByTestId("elsewhere-row").filter({ hasText: tide.title }).click();
+  await expect(page.getByTestId("away-view")).toBeVisible();
+}
+
+async function shoot(page: Page, name: string) {
+  if (SHOTS === undefined) return;
+  for (const appearance of ["light", "dark"]) {
+    await page.evaluate((appearance) => (window as unknown as W).__settingsChanged({ appearance }), appearance);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", appearance);
+    await page.screenshot({ path: `${SHOTS}/${name}-${appearance}.png`, animations: "disabled" });
+  }
+}
+
+test("a sleeping machine's session reads as its last copy, and nothing is claimed or sent", async ({ page }) => {
+  await open(page);
+  await expect(thread(page)).toContainText(SAID);
+  await expect(says(page)).toHaveText(/^Juniper is asleep, and this is its copy from 14:20\.$/);
+  await expect(page.getByTestId("move-info")).toHaveCount(0);
+  await expect(page.getByTestId("move-here")).toBeEnabled();
+  await expect(page.getByTestId("away-composer")).toHaveAttribute("aria-disabled", "true");
+  await expect(page.getByTestId("composer-input").filter({ visible: true })).toHaveCount(0);
+  const box = (await thread(page).boundingBox())!;
+  const line = (await page.getByTestId("move-line").boundingBox())!;
+  expect(box.height).toBeGreaterThan(300);
+  expect(line.y).toBeGreaterThanOrEqual(box.y + box.height - 1);
+  await shoot(page, "11-asleep");
+  expect((await calls(page, "lastCopy")).map((call) => call.slice(2))).toEqual([[tide.token, CHORD]]);
+  for (const name of ["continueChecks", "continue", "sessionHold"]) expect(await calls(page, name)).toHaveLength(0);
+  const made = await page.evaluate(() => (window as unknown as W).__integrated.calls.map((call) => call.method));
+  expect(made).not.toContain("start");
+  expect(made).not.toContain("send");
+});
+
+test("a machine closed to others shows the copy too, with where to change it", async ({ page }) => {
+  await open(page, { state: "closed" });
+  await expect(thread(page)).toContainText(SAID);
+  await expect(says(page)).toHaveText(/^Juniper is not open to your other machines, and this is its copy from .+\.$/);
+  await expect(page.getByTestId("move-info")).toBeVisible();
+  await shoot(page, "11-closed");
+});
+
+test("a copy cut off in a turn says how far it goes, and draws nothing as live", async ({ page }) => {
+  await open(page, { one: { ...tide, turn: "cutOff" }, items: short.slice(0, -1) });
+  await expect(thread(page)).toContainText(SAID);
+  await expect(says(page)).toHaveText(/^Juniper fell asleep during a turn, so this goes on from .+\.$/);
+  await expect(page.getByTestId("stop").filter({ visible: true })).toHaveCount(0);
+  await shoot(page, "12-cut");
+});
+
+for (const [why, text, buttons] of [
+  ["notSynced", "Juniper is asleep, and its conversation has not reached your account.", []],
+  ["removed", "Juniper is asleep, and your account no longer holds its conversation.", []],
+  ["damaged", "Juniper is asleep, and its copy in your account is damaged.", []],
+  ["newer", "Juniper is asleep, and its copy needs a newer Chord or agent than this machine has.", []],
+  ["unreached", "Juniper is asleep, and your account cannot be reached to read its copy.", ["copy-again", "move-here"]],
+] as const)
+  test(`a copy that is ${why} says so on its line`, async ({ page }) => {
+    await open(page, { copy: { state: "none", why, reason: null } });
+    await expect(says(page)).toHaveText(text);
+    for (const button of ["copy-again", "move-here"])
+      await expect(page.getByTestId(button)).toHaveCount((buttons as readonly string[]).includes(button) ? 1 : 0);
+    await expect(page.getByTestId("away-hint")).toBeVisible();
+  });
+
+test("a session with no copy in the account says so without asking for one", async ({ page }) => {
+  await open(page, { one: { ...tide, copy: null } });
+  await expect(says(page)).toHaveText("Juniper is asleep, and its conversation has not reached your account.");
+  expect(await calls(page, "lastCopy")).toHaveLength(0);
+});
+
+test("a copy that could not be read is read again when asked", async ({ page }) => {
+  await open(page, { copy: { state: "none", why: "unreached", reason: "The network is down" } });
+  await page.getByTestId("move-info").hover();
+  await expect(page.getByRole("tooltip")).toContainText("The network is down");
+  await page.evaluate((copy) => ((window as unknown as W).__lastCopy = { "t-tide": copy }), here());
+  await page.getByTestId("copy-again").click();
+  await expect(thread(page)).toContainText(SAID);
+});
+
+test("leaving while the copy is read lets go of it", async ({ page }) => {
+  await open(page, { hold: true });
+  await expect(page.getByTestId("away-reading")).toBeVisible();
+  const [[, id]] = await calls(page, "lastCopy");
+  await page.getByTestId("elsewhere-row").filter({ hasText: berth.title }).click();
+  await expect.poll(async () => (await calls(page, "lastCopyDone")).map(([, one]) => one)).toContain(id);
+  await page.evaluate(() => (window as unknown as W).__lastCopyHeld.forEach((go) => go()));
+  await expect(page.getByTestId("away-view")).not.toContainText(SAID);
+});
+
+/** Scrolls the thread to the row that holds `text`, a little into it, as
+    a reader does, and answers how far it stands from the thread's top. */
+async function readTo(page: Page, text: string) {
+  const row = page.locator("[data-row]").filter({ visible: true }).filter({ hasText: text });
+  await thread(page).hover();
+  await expect(async () => {
+    if ((await row.count()) === 0) await page.mouse.wheel(0, -900);
+    await expect(row).toHaveCount(1, { timeout: 100 });
+  }).toPass();
+  const top = (await thread(page).boundingBox())!.y;
+  await page.mouse.wheel(0, (await row.boundingBox())!.y - top + 40);
+  await expect.poll(async () => Math.abs((await row.boundingBox())!.y - top + 40)).toBeLessThan(3);
+  return (await row.boundingBox())!.y - top;
+}
+const standsAt = async (page: Page, view: string, text: string) => {
+  const holder = page.getByTestId("thread").filter({ visible: true });
+  const row = holder.locator("[data-row]").filter({ hasText: text });
+  if ((await page.getByTestId("away-view").count()) !== (view === "copy" ? 1 : 0) || (await row.count()) !== 1) return Infinity;
+  return (await row.boundingBox())!.y - (await holder.boundingBox())!.y;
+};
+
+for (const turns of [20, 100])
+  test(`the live session takes the place of a copy of ${turns} turns where the reader was`, async ({ page }) => {
+    await open(page, { items: long(turns) });
+    const text = `Answer ${turns - 12}.`;
+    const was = await readTo(page, text);
+    await relay(page, "online");
+    await expect(page.getByTestId("composer-input").filter({ visible: true })).toBeVisible();
+    await expect.poll(async () => Math.abs((await standsAt(page, "live", text)) - was)).toBeLessThan(3);
+    await expect.poll(() => calls(page, "lastCopyDone")).toHaveLength(1);
+  });
+
+test("a newer copy takes the place of the one on screen where the reader was", async ({ page }) => {
+  await open(page, { items: long(30) });
+  const was = await readTo(page, "Answer 18.");
+  await page.evaluate(({ items, dir, copy }) => {
+    const w = window as unknown as W;
+    w.__integrated.transcript("copy-newer", items, "claude-code", dir);
+    w.__lastCopy = { "t-tide": copy };
+  }, { items: [...long(30), ...short], dir: COPY_DIR, copy: here("h-2", "copy-newer") });
+  await list(page, { ...tide, copy: { head: "h-2", at: AT + 60_000 } });
+  await expect.poll(() => calls(page, "lastCopyDone")).toHaveLength(1);
+  await expect.poll(async () => Math.abs((await standsAt(page, "copy", "Answer 18.")) - was)).toBeLessThan(3);
+});
+
+test("the copy stays on screen and the keyboard where it is while the machine opens", async ({ page }) => {
+  await open(page);
+  await expect(thread(page)).toContainText(SAID);
+  await page.keyboard.press("ControlOrMeta+1");
+  const nav = page.getByTestId("sessions-nav");
+  await expect(nav).toBeFocused();
+  await page.evaluate(() => localStorage.setItem("fake.relayOpenFails", "it stopped answering"));
+  await relay(page, "online");
+  await expect(says(page)).toContainText("Couldn't open Juniper: it stopped answering. This is its copy from");
+  await expect(thread(page)).toContainText(SAID);
+  await expect(page.getByTestId("elsewhere-opening")).toHaveCount(0);
+  await expect(nav).toBeFocused();
+  // Away and back once more, it opens by itself again.
+  await relay(page, "asleep");
+  await expect(says(page)).toContainText("Juniper is asleep");
+  await page.evaluate(() => localStorage.removeItem("fake.relayOpenFails"));
+  await relay(page, "online");
+  await expect(page.getByTestId("away-view")).toHaveCount(0);
+  await expect(page.getByTestId("composer-input").filter({ visible: true })).toBeVisible();
+});

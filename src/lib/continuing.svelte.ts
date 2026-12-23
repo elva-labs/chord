@@ -50,6 +50,7 @@ import { broughtBack } from "$lib/movedAway.svelte";
 import { questionOf, toldLine, type Question } from "$lib/moveWords";
 import { openOnOf } from "$lib/openable";
 import { apart, apartAtStart } from "$lib/relay.svelte";
+import { keepSpot } from "$lib/spot";
 import { hostOf } from "$lib/remotePath";
 import { canIntegrate } from "$lib/sessionKind.svelte";
 import { byKey, close, create, keepTokenFor, label, named, placeAt, sessions, type Session } from "$lib/sessions.svelte";
@@ -467,6 +468,7 @@ function resume(project: string, title: string | null, continued: Continued): Se
   if (integrated) void refreshArrived();
   else stayHere(token);
   if (shown) {
+    keepSpot(token);
     closeElsewhere();
     goTo(session.key);
   }

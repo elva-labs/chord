@@ -121,8 +121,9 @@ export const elsewhere = $state({
   /** The token of the other machine's session on screen, if any. */
   open: null as string | null,
   /** The session and project in front when it was put on screen; the
-      selection gives way once either changes. */
-  at: null as { session: string | null; project: string | null; mode: Mode } | null,
+      selection gives way once either changes. `over` says that it was
+      shown here with its line, which stays while its machine opens. */
+  at: null as { session: string | null; project: string | null; mode: Mode; over: boolean } | null,
   /** The token whose briefing is being fetched to go on from its notes. */
   going: null as string | null,
   /** Why going on from its notes failed, by token. */
@@ -280,8 +281,9 @@ export function showElsewhere(token: string, mode: Mode = "pick") {
     if (mode === "opening") elsewhere.at.mode = mode;
     return;
   }
+  const over = mode !== "still" && elsewhere.open === token && elsewhere.at?.mode === "still";
   elsewhere.open = token;
-  elsewhere.at = { session: sessions.active, project: workspace.active, mode };
+  elsewhere.at = { session: sessions.active, project: workspace.active, mode, over };
 }
 
 export function closeElsewhere() {

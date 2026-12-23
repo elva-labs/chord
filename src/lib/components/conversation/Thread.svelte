@@ -7,6 +7,7 @@
   import { ahead, agentAt, ownImages, reportsShown, spoken, wakeShown, withoutPluginLead } from "$lib/instructions";
   import { sentParts, unsent } from "$lib/mention";
   import { mentionsOf } from "$lib/mentioned.svelte";
+  import type { Spot } from "$lib/spot";
   import { threadHost, type Sender } from "$lib/threadHost";
   import { shareFolds } from "$lib/folds";
   import { shareAsking } from "$lib/stepAsking";
@@ -1265,6 +1266,40 @@
     const top = scroller.getBoundingClientRect().top;
     for (const node of rowNodes()) if (node.getBoundingClientRect().bottom > top) return node.dataset.row ?? null;
     return null;
+  }
+
+  /** Where the reader is in the thread, said so that another thread of the
+      same conversation finds it; null at the foot, which a thread opens at. */
+  export function spot(): Spot | null {
+    if (scroller === null || pinned || !shown()) return null;
+    const view = scroller.getBoundingClientRect().top;
+    const node = rowNodes().find((one) => one.getBoundingClientRect().bottom > view);
+    const at = node === undefined ? undefined : rowAt.get(node.dataset.row!);
+    if (node === undefined || at === undefined) return null;
+    const { kind } = rows[at];
+    const when = writtenAt(rows[at]);
+    const nth = rows.slice(0, at).filter((entry) => entry.kind === kind && writtenAt(entry) === when).length;
+    return { kind, at: when, nth, offset: node.getBoundingClientRect().top - view };
+  }
+
+  /** Brings the thread to where the reader was in another thread of the
+      same conversation: the same row, or the last one written before it
+      where this thread does not have it. */
+  export async function goToSpot(to: Spot) {
+    const same = rows.filter((entry) => entry.kind === to.kind && writtenAt(entry) === to.at)[to.nth];
+    const { at } = to;
+    const row = same ?? (at === null ? undefined : rows.findLast((entry) => (writtenAt(entry) ?? Infinity) <= at));
+    if (row === undefined || (await reveal(row.key, "start")) === null) return;
+    const node = box?.querySelector<HTMLElement>(`:scope > [data-row="${CSS.escape(row.key)}"]`) ?? null;
+    if (node === null || scroller === null) return;
+    pinned = false;
+    behind = false;
+    const offset = same === undefined ? 0 : to.offset;
+    scroller.scrollTop += node.getBoundingClientRect().top - scroller.getBoundingClientRect().top - offset;
+    ownTop = scroller.scrollTop;
+    lastTop = scroller.scrollTop;
+    if (windowed) mark();
+    look();
   }
 
   /**

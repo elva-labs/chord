@@ -42,6 +42,7 @@ const tide = {
   workAt: NOW - 12 * 60_000,
   worktree: null,
   notes: { brief: null, notes: [], items: [] },
+  copy: { head: "h-1", at: NOW - 12 * 60_000 },
 };
 const berth = { ...tide, token: "t-berth", title: "Search by berth", machineId: "m-willow", machine: "Willow" };
 
@@ -107,6 +108,10 @@ const checks = (lines: unknown[] = []) => ({
   unsure: null,
 });
 
+const lastCopy = {
+  state: "here", agent: "claude-code", project: CHORD, cwd: CHORD, session: "copy-tide", configDir: "/tmp/copy", head: "h-1",
+};
+
 type Standing = "online" | "asleep" | "closed";
 
 const relayWith = (state: Standing) => ({
@@ -162,10 +167,17 @@ async function setup(
   }, {
     relay: relayWith(state),
     held,
-    fake: { __continueChecks: { [tide.token]: checks() }, __continueOutcome: { [tide.token]: continued }, ...fake },
+    fake: { __lastCopy: { [tide.token]: lastCopy }, __continueChecks: { [tide.token]: checks() }, __continueOutcome: { [tide.token]: continued }, ...fake },
   });
   await page.goto("/");
   await expect(page.getByTestId("status-bar")).toBeVisible();
+  await page.evaluate(() => {
+    const at = Date.now() - 720_000;
+    (window as unknown as { __integrated: FakeIntegrated }).__integrated.transcript("copy-tide", [
+      { at, event: { type: "turnStarted", messages: [] } },
+      { at, event: { type: "text", block: "copied", parent: null, text: "Copied.", done: true } },
+    ]);
+  });
   await setOverview(page, one);
   const fold = page.getByTestId("elsewhere-fold");
   if ((await fold.getAttribute("aria-expanded")) !== "true") await fold.click();
@@ -426,7 +438,7 @@ const leftOut = {
 };
 
 test("a file left behind is asked about, and Move without goes on", async ({ page }) => {
-  await setup(page, { fake: { __continueChecks: { [tide.token]: checks([leftOut]) } } });
+  await setup(page, { fake: { __lastCopy: { [tide.token]: lastCopy }, __continueChecks: { [tide.token]: checks([leftOut]) } } });
   await openLive(page);
   await moveFromTag(page);
   await expect(line(page)).toHaveAttribute("data-phase", "asking");
@@ -445,7 +457,7 @@ test("a file left behind is asked about, and Move without goes on", async ({ pag
 
 test("an account missing here offers to sign in or to use another", async ({ page }) => {
   const line10 = { kind: "noAccount", id: "account", level: "refuse", account: "Harbour", text: "The account Harbour is not on this machine." };
-  await setup(page, { fake: { __continueChecks: { [tide.token]: checks([line10]) } } });
+  await setup(page, { fake: { __lastCopy: { [tide.token]: lastCopy }, __continueChecks: { [tide.token]: checks([line10]) } } });
   await openLive(page);
   await moveFromTag(page);
   await expect(says(page)).toHaveText("Its Claude account, Harbour, is not on this machine.");
@@ -475,10 +487,7 @@ test("a move that fails says where the session is, and it can be tried again", a
 test("a session of a sleeping machine says so on one line, and moves from the account's copy", async ({ page }) => {
   const row = await setup(page, { state: "asleep" });
   await row.click();
-  await expect(says(page)).toContainText(/^Juniper is asleep/);
-  await expect(says(page)).toContainText("Move here uses its copy from");
-  await expect(page.getByTestId("away-hint")).toHaveText("Its conversation shows here once Juniper is back, or once it moves here.");
-  await shoot(page, "11-asleep");
+  await expect(says(page)).toHaveText(/^Juniper is asleep, and this is its copy from .+\.$/);
   await page.getByTestId("move-here").click();
   await expect(page.getByTestId("moved-here").filter({ visible: true })).toBeVisible();
   expect(await named(page, "sessionHold")).toHaveLength(0);
@@ -487,8 +496,7 @@ test("a session of a sleeping machine says so on one line, and moves from the ac
 test("a session cut off mid-turn says how far the copy goes", async ({ page }) => {
   const row = await setup(page, { state: "asleep", one: { ...tide, turn: "cutOff" } });
   await row.click();
-  await expect(line(page)).toBeVisible();
-  await shoot(page, "12-cut");
+  await expect(says(page)).toHaveText(/^Juniper fell asleep during a turn, so this goes on from .+\.$/);
 });
 
 test("a machine whose Chord cannot hold a session still lets it move", async ({ page }) => {

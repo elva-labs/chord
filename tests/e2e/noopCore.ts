@@ -219,6 +219,8 @@ export const noopCore = (): Core => {
     onSessionsHeldUnread: listening,
     onSessionsHeld: nothing,
     accountElsewhereBriefing: nothing,
+    accountLastCopy: nothing,
+    accountLastCopyDone: nothing,
     accountContinueChecks: nothing,
     accountContinue: nothing,
     accountContinueCancel: nothing,

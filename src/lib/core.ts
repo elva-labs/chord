@@ -79,6 +79,7 @@ import {
   type IntegratedEvent,
   type IntegratedEventBody,
   type IntegratedHistory,
+  type LastCopy,
   type IntegratedImage,
   type IntegratedPoints,
   type IntegratedPreview,
@@ -693,6 +694,8 @@ const tauriCore: Core = {
   },
   accountSessionsGone: (tokens) => invoke<void>("account_sessions_gone", { tokens }),
   accountElsewhereBriefing: (token) => invoke<string>("account_elsewhere_briefing", { token }),
+  accountLastCopy: (id, token, project) => invoke<LastCopy>("account_last_copy", { id, token, project }),
+  accountLastCopyDone: (id) => invoke<void>("account_last_copy_done", { id }),
   accountContinueChecks: (token, folders, into, account, now) =>
     invoke<ContinueChecks>("account_continue_checks", { token, folders, into, account, now: now === true }),
   accountContinue: (choice, attempt) => invoke<ContinueOutcome>("account_continue", { choice, attempt }),
@@ -1473,6 +1476,10 @@ const detachedCore: Core = {
   async accountElsewhereBriefing() {
     throw new Error("no core");
   },
+  async accountLastCopy() {
+    throw new Error("no core");
+  },
+  async accountLastCopyDone() {},
   async accountContinueChecks() {
     throw new Error("no core");
   },

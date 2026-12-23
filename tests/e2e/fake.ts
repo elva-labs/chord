@@ -4320,6 +4320,22 @@ export async function installFakeCore(
           if (fail !== undefined && fail !== null) throw new Error(fail);
           return w.__elsewhereBriefing ?? `Going on from ${token}.`;
         },
+        // The copy the account holds of a session is what `__lastCopy` says
+        // for its token; one held back waits in `__lastCopyHeld` until the
+        // test calls it.
+        accountLastCopy: async (id: string, token: string, project: string | null) => {
+          accountCalls.push(["lastCopy", id, token, project]);
+          const w = window as unknown as {
+            __lastCopy?: Record<string, unknown>;
+            __lastCopyHold?: boolean;
+            __lastCopyHeld?: (() => void)[];
+          };
+          if (w.__lastCopyHold === true) await new Promise<void>((go) => (w.__lastCopyHeld ??= []).push(go));
+          return (w.__lastCopy?.[token] ?? { state: "none", why: "notSynced", reason: null }) as never;
+        },
+        accountLastCopyDone: async (id: string) => {
+          accountCalls.push(["lastCopyDone", id]);
+        },
         accountContinueChecks: async (
           token: string,
           folders: string[],

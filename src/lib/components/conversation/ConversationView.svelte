@@ -80,6 +80,7 @@
   import Dock from "./Dock.svelte";
   import FindBar from "./FindBar.svelte";
   import LimitNotice from "./LimitNotice.svelte";
+  import { takeSpot } from "$lib/spot";
   import { Steps, currentSteps, shownSteps } from "$lib/steps.svelte";
   import StepList from "./StepList.svelte";
   import StepLine from "./StepLine.svelte";
@@ -379,6 +380,18 @@
     const field = view?.querySelector<HTMLTextAreaElement>("[data-testid='composer-input']");
     field?.focus();
   }
+
+  // Where the reader was in a copy of this conversation is where it opens,
+  // once what was said before is laid.
+  $effect(() => {
+    if (!active || thread === null || conversation.earlier === "loading") return;
+    const shown = thread;
+    const { token } = session;
+    untrack(() => {
+      const spot = takeSpot(token);
+      if (spot !== null) void tick().then(() => shown.goToSpot(spot));
+    });
+  });
 
   // The thread brings the marked message into view as the mark moves.
   $effect(() => {

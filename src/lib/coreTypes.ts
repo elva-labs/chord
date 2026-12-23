@@ -3434,7 +3434,39 @@ export interface ElsewhereSession {
       taken, in milliseconds. */
   workSince?: number | null;
   notes: ElsewhereNotes;
+  /** The copy of its conversation the account holds, none where it never
+      reached the account. */
+  copy?: ConversationCopy | null;
 }
+
+/** The copy the account holds of a conversation. */
+export interface ConversationCopy {
+  /** Changes with each newer copy. */
+  head: string;
+  /** When its machine published it, in milliseconds. */
+  at: number;
+}
+
+/** Why a session has no copy to read: its conversation never reached the
+    account, the account no longer holds it, what it holds is not whole, a
+    newer Chord or agent wrote it, its agent cannot read it here, the
+    account could not be asked, reading it was given up, or it could not be
+    laid out here. */
+export type NoCopy = "notSynced" | "removed" | "damaged" | "newer" | "agent" | "unreached" | "cancelled" | "failed";
+
+/** The last copy of another machine's session: whose history it reads as
+    and the head it is, or why there is none to read. */
+export type LastCopy =
+  | {
+      state: "here";
+      agent: HarnessId;
+      project: string;
+      cwd: string;
+      session: string;
+      configDir: string;
+      head: string;
+    }
+  | { state: "none"; why: NoCopy; reason: string | null };
 
 /** Where continued work goes: this checkout, or a new worktree named for
     the branch. */
@@ -5171,6 +5203,13 @@ export interface Core {
   /** The briefing a fresh session goes on from for another machine's
       session, from its notes as they reached the account. */
   accountElsewhereBriefing(token: string): Promise<string>;
+  /** Reads the last copy the account holds of another machine's session
+      `token`, its paths mapped to `project` here, and keeps it to be read
+      as any history under `id` until `accountLastCopyDone`. The session
+      stays where it is. */
+  accountLastCopy(id: string, token: string, project: string | null): Promise<LastCopy>;
+  /** Lets go of the copy read under `id`, or stops reading it. */
+  accountLastCopyDone(id: string): Promise<void>;
   /** The checks of another machine's session, read against the project
       `folders` the window has open, with the work going `into` the
       place asked for and under the harness `account` named, when given;
