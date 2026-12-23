@@ -694,7 +694,9 @@ const tauriCore: Core = {
   },
   accountSessionsGone: (tokens) => invoke<void>("account_sessions_gone", { tokens }),
   accountElsewhereBriefing: (token) => invoke<string>("account_elsewhere_briefing", { token }),
-  accountLastCopy: (id, token, project) => invoke<LastCopy>("account_last_copy", { id, token, project }),
+  // The core refuses a copy asked for by a page that has gone since.
+  accountLastCopy: async (id, token, project) =>
+    invoke<LastCopy>("account_last_copy", { id, token, project, page: await invoke<number>("account_last_copy_page") }),
   accountLastCopyDone: (id) => invoke<void>("account_last_copy_done", { id }),
   accountContinueChecks: (token, folders, into, account, now) =>
     invoke<ContinueChecks>("account_continue_checks", { token, folders, into, account, now: now === true }),

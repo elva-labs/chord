@@ -848,6 +848,8 @@ struct Slot {
     moves: afterwards::Moves,
     /// The last copies of other machines' sessions the window reads.
     copies: Vec<copies::Held>,
+    /// Which page of the window may read copies, counted up as each goes.
+    copies_page: u64,
     /// Chord ends, so no copy is read any more.
     copies_over: bool,
 }

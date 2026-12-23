@@ -4261,18 +4261,31 @@ async fn account_elsewhere_briefing(
     blocking(move || core.account()?.elsewhere_briefing(&token)).await
 }
 
+/// The window's page now, which it hands back with each copy it asks for.
+#[tauri::command]
+async fn account_last_copy_page(core: State<'_, Arc<Core>>) -> Result<u64, String> {
+    let core = Arc::clone(&core);
+    blocking(move || Ok(core.account()?.last_copy_page())).await
+}
+
 /// Reads the last copy the account holds of another machine's session
-/// `token` under `id`, its paths mapped to `project` here. The session
-/// stays where it is.
+/// `token` under `id`, its paths mapped to `project` here, for the window's
+/// `page`. The session stays where it is.
 #[tauri::command]
 async fn account_last_copy(
     core: State<'_, Arc<Core>>,
     id: String,
     token: String,
     project: Option<PathBuf>,
+    page: u64,
 ) -> Result<chord_core::account_here::LastCopy, String> {
     let core = Arc::clone(&core);
-    blocking(move || Ok(core.account()?.last_copy(&id, &token, project.as_deref()))).await
+    blocking(move || {
+        Ok(core
+            .account()?
+            .last_copy(&id, &token, project.as_deref(), page))
+    })
+    .await
 }
 
 /// Lets go of the copy read under `id`.
@@ -5804,6 +5817,7 @@ pub fn run() {
             sessions_held_open,
             account_sessions_gone,
             account_elsewhere_briefing,
+            account_last_copy_page,
             account_last_copy,
             account_last_copy_done,
             account_continue_checks,

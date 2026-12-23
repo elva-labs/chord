@@ -57,7 +57,8 @@ impl Two {
     }
 
     fn copy(&self, id: &str) -> LastCopy {
-        self.here.last_copy(id, TOKEN, Some(&self.repo))
+        let page = self.here.last_copy_page();
+        self.here.last_copy(id, TOKEN, Some(&self.repo), page)
     }
 
     fn no_copy(&self) -> NoCopy {
@@ -188,6 +189,25 @@ fn no_copy_goes_while_the_window_reads_it_and_all_go_with_the_window_or_chord() 
     let all = read();
     two.here.ending(Duration::from_secs(5));
     assert!(all.iter().all(|at| !at.exists()));
+}
+
+#[test]
+fn a_page_that_is_gone_reads_no_copy_however_late_it_is_heard() {
+    let two = Two::new("copy-late");
+    two.publish_claude(None);
+    let page = two.here.last_copy_page();
+    two.here.last_copies_done();
+    let late = two.here.last_copy("late", TOKEN, Some(&two.repo), page);
+    let cancelled = LastCopy::None {
+        why: NoCopy::Cancelled,
+        reason: None,
+    };
+    assert_eq!(late, cancelled);
+    assert!(two.here.inner().slot().copies.is_empty());
+    // The page in its place reads, until Chord ends.
+    assert!(folder(two.copy("new")).exists());
+    two.here.ending(Duration::from_secs(5));
+    assert_eq!(two.copy("after"), cancelled);
 }
 
 #[test]

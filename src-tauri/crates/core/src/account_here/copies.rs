@@ -240,9 +240,12 @@ impl AccountHere {
     /// [`AccountHere::last_copy_done`] lets go of it. Its paths are mapped
     /// to `project`, the folder of its project here, where there is one.
     /// The session stays where it is.
-    pub fn last_copy(&self, id: &str, token: &str, project: Option<&Path>) -> LastCopy {
+    ///
+    /// `page` is what [`AccountHere::last_copy_page`] told the page that
+    /// asks. A page that is gone reads none, however late it is heard.
+    pub fn last_copy(&self, id: &str, token: &str, project: Option<&Path>, page: u64) -> LastCopy {
         self.inner
-            .last_copy(id, token, project)
+            .last_copy(id, token, project, page)
             .unwrap_or_else(|(why, reason)| LastCopy::None { why, reason })
     }
 
@@ -260,11 +263,19 @@ impl AccountHere {
         drop(gone);
     }
 
+    /// The window's page now, told to the page itself, which hands it back
+    /// with each copy it asks for.
+    pub fn last_copy_page(&self) -> u64 {
+        self.inner.slot().copies_page
+    }
+
     /// Lets go of every copy: the window that read them is gone, or loads
-    /// its page again, or Chord ends.
+    /// its page again, or Chord ends. What that page asked for and is not
+    /// heard yet is refused.
     pub fn last_copies_done(&self) {
         let gone = {
             let mut slot = self.inner.slot();
+            slot.copies_page += 1;
             std::mem::take(&mut slot.copies)
         };
         drop(gone);
@@ -292,11 +303,12 @@ impl Inner {
         id: &str,
         token: &str,
         project: Option<&Path>,
+        page: u64,
     ) -> Result<LastCopy, Refused> {
         let cancel = Cancel::new();
         let replaced = {
             let mut slot = self.slot();
-            if slot.copies_over {
+            if slot.copies_over || slot.copies_page != page {
                 return Err((NoCopy::Cancelled, None));
             }
             let (replaced, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut slot.copies)
