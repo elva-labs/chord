@@ -496,6 +496,8 @@ fn serve(
     let mut will_goes = true;
     // Whether this connection took its client id over from another.
     let mut took_over = false;
+    // When a paced upload has taken in what it read so far.
+    let mut taken_in = Instant::now();
     'serving: loop {
         let paused = me
             .as_ref()
@@ -516,9 +518,15 @@ fn serve(
                 .as_ref()
                 .and_then(|(device, _)| state.lock().unwrap().rate.get(device).copied());
             if let Some(rate) = rate {
-                thread::sleep(Duration::from_secs_f64(
-                    (buffer.len() - before) as f64 / f64::from(rate),
-                ));
+                // By the clock, so that sleeps that run long on a busy
+                // machine do not add up to a slower link.
+                let now = Instant::now();
+                if now > taken_in + Duration::from_secs(1) {
+                    taken_in = now;
+                }
+                taken_in +=
+                    Duration::from_secs_f64((buffer.len() - before) as f64 / f64::from(rate));
+                thread::sleep(taken_in.saturating_duration_since(now));
             }
         }
         while let (true, Ok(packet)) = (got, Packet::read(&mut buffer, None)) {
