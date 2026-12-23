@@ -212,6 +212,9 @@ export function localTime(at: number): string {
 /** Whether the message still goes to the computer from here. */
 const goes = (message: Unsent) => (message.state === "sending" || message.state === "waiting") && !message.mail?.back;
 
+/** Whether the account may have the message, and so the computer by it. */
+const inAccount = ({ mail }: Unsent) => mail !== undefined && (mail.tried === true || mail.reached !== "phone");
+
 /** Whether the computer may have the message, by the direct way or as one it
     said it holds. */
 const mightHave = (message: Unsent) => message.mail?.direct === true || message.doubtful || message.state === "held";
@@ -908,7 +911,7 @@ export class Outbox {
     if (at < 0) return [];
     const overtaken = message.state === "dropped" && message.doubtful;
     return this.#unsent.filter((item, place) => place !== at && item.text.trim() === message.text.trim() && item.state !== "failed" &&
-      (item.doubtful || (place < at ? item.state !== "dropped" : item.state === "held" || item.state === "sending")) &&
+      (item.doubtful || (place < at ? item.state !== "dropped" : item.state === "held" || item.state === "sending" || inAccount(item))) &&
       (place < at || overtaken));
   }
 

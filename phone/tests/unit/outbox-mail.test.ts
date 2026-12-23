@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { CANT_TELL, COMPUTER_GONE, EXPIRED, NOT_ACCEPTED, Outbox, SESSION_GONE, clearOutboxes, followOutgoing, localTime, outboxOf, savedOutboxes } from "../../src/outbox.svelte";
+import { CANT_TELL, COMPUTER_GONE, EXPIRED, MAY_ARRIVE, NOT_ACCEPTED, Outbox, SESSION_GONE, clearOutboxes, followOutgoing, localTime, outboxOf, savedOutboxes } from "../../src/outbox.svelte";
 import { lock } from "../../src/gate.svelte";
 import { Talk } from "../../src/talk.svelte";
 import { AWAY, NOT_RUNNING, type MailAsk, type MailOrphan, type MailStand, type MailState, type SessionsList } from "../../src/phone";
@@ -750,4 +750,21 @@ test("a message for a session that is started again goes there only once the pho
   it.fake.phone.outgoing = write;
   await settle(4000);
   expect(it.sent.map(({ message }) => message)).toEqual([A]);
+});
+
+test("the words of a later message that went by the account are not taken for an earlier one that may still arrive", async () => {
+  const it = await account();
+  const b = outboxOf("m", "s");
+  const earlier = { id: A, text: "Go on", images: [], state: "dropped", error: MAY_ARRIVE, alike: 0, doubtful: true, asked: false, at: NOW - 60_000 };
+  b.restore(it.fake.phone, { machine: "m", token: "s", text: "", images: [], missingImages: false, unsent: [earlier], doubts: [] } as never);
+  send(it, B, "Go on");
+  await settle();
+  expect(it.held).toEqual({ [B]: "waiting" });
+  expect(b.unsent[1]).toMatchObject({ state: "waiting", doubtful: false });
+  // The computer collected it, and its harness numbers the messages itself.
+  const history = (count: number) => ({ cut: false, items: Array.from({ length: count }, (_, at) => ({ at, event: { type: "message", message: `item-${at}`, text: "Go on", images: [], state: "sent", error: null } })) });
+  b.reconcile([], { history: history(1) as never, waiting: [], taken: null });
+  expect(b.unsent.map(({ id, error }) => ({ id, error }))).toEqual([{ id: A, error: MAY_ARRIVE }, { id: B, error: null }]);
+  b.reconcile([], { history: history(2) as never, waiting: [], taken: null });
+  expect(b.unsent.map(({ id }) => id)).not.toContain(A);
 });
