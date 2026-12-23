@@ -44,6 +44,12 @@ pub enum Event {
     HandshakeFailed,
     Unreadable,
     AcceptExpired,
+    FollowOpen,
+    FollowHello,
+    FollowList,
+    FollowRetry,
+    FollowLive,
+    FollowReplay,
 }
 
 impl Event {
@@ -107,6 +113,12 @@ impl Event {
             Self::SessionQuitting => "session-ended quitting",
             Self::HandshakeFailed => "session-ended handshake-failed",
             Self::Unreadable => "session-ended unreadable",
+            Self::FollowOpen => "follow-open",
+            Self::FollowHello => "follow-hello",
+            Self::FollowList => "follow-list",
+            Self::FollowRetry => "follow-retry",
+            Self::FollowLive => "follow-live",
+            Self::FollowReplay => "follow-replay",
             Self::AcceptExpired => "session-ended accept-deadline",
         }
     }
@@ -131,7 +143,16 @@ impl Journal {
         let _ = self.write(event);
     }
 
+    /// Stage duration contains no account or device identifiers.
+    pub fn elapsed(&self, event: Event, elapsed: std::time::Duration) {
+        let _ = self.append(event, Some(elapsed));
+    }
+
     fn write(&self, event: Event) -> io::Result<()> {
+        self.append(event, None)
+    }
+
+    fn append(&self, event: Event, elapsed: Option<std::time::Duration>) -> io::Result<()> {
         let _writing = WRITING
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -139,7 +160,10 @@ impl Journal {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
-        let line = format!("{time} {}\n", event.words());
+        let duration = elapsed
+            .map(|d| format!(" {}ms", d.as_millis()))
+            .unwrap_or_default();
+        let line = format!("{time} {}{duration}\n", event.words());
         let parent = self.0.parent().expect("journal folder");
         std::fs::create_dir_all(parent)?;
         let mut options = std::fs::OpenOptions::new();

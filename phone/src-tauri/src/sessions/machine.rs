@@ -32,6 +32,7 @@ use chord_link::connection::{Carried, Connection, Peer, CLOSED};
 use chord_link::protocol::{
     can, pick, unknown_method, HISTORY_BY_ACCOUNT, PHONE_METHODS, PROTOCOL, PROTOCOL_OLDEST,
 };
+use chord_link::relay::journal::{Event as Recorded, Journal};
 use serde_json::{json, Value};
 
 use super::held::{answered, Changes, HeldRow, SESSIONS_HELD};
@@ -40,8 +41,8 @@ use super::held::{answered, Changes, HeldRow, SESSIONS_HELD};
 pub const INTEGRATED_EVENT: &str = "integrated_event";
 use super::Link;
 
-/// How long the hello may take over a stream that is already up.
-pub const HELLO_WAIT: Duration = Duration::from_secs(20);
+/// Budget for opening a stream, greeting it, or reading its list.
+pub const STAGE_WAIT: Duration = Duration::from_secs(5);
 
 /// How long a call waits for a connection that opened to be announced,
 /// which comes as soon as its rows are told.
@@ -97,6 +98,7 @@ enum Told {
 
 /// An open connection to a machine, and what it told.
 pub struct Machine {
+    journal: Option<Journal>,
     connection: Arc<Connection>,
     told: Arc<Mutex<Standing>>,
     /// The connection was announced.
@@ -125,6 +127,16 @@ impl Machine {
         label: &str,
         heard: OnHeard,
         said: OnSaid,
+    ) -> Result<Arc<Machine>, String> {
+        Self::open_recording(carried, label, heard, said, None)
+    }
+
+    pub(super) fn open_recording(
+        carried: Carried,
+        label: &str,
+        heard: OnHeard,
+        said: OnSaid,
+        journal: Option<Journal>,
     ) -> Result<Arc<Machine>, String> {
         let told = Arc::new(Mutex::new(Standing {
             told: Told::Asking(0),
@@ -156,6 +168,7 @@ impl Machine {
             _ => {}
         }));
         let machine = Arc::new(Machine {
+            journal,
             connection,
             told,
             announced: Condvar::new(),
@@ -281,7 +294,7 @@ impl Machine {
         self.connection.reopen_carried(carried);
         let hello = self.connection.hello(
             json!({ "label": label, "protocol": [PROTOCOL_OLDEST, PROTOCOL] }),
-            HELLO_WAIT,
+            STAGE_WAIT,
         );
         if let Ok(answer) = &hello {
             if answer["resumed"] != true {
@@ -306,9 +319,17 @@ impl Machine {
                 return Err(why);
             }
         }
+        let since = std::time::Instant::now();
         for ask in 1..=ASKS {
+            if let Some(log) = &self.journal {
+                log.record(Recorded::FollowList);
+            }
             lock(&self.told).told = Told::Asking(0);
-            match self.call("sessions_held", Value::Null) {
+            match self.connection.call_within(
+                SESSIONS_HELD,
+                Value::Null,
+                STAGE_WAIT.saturating_sub(since.elapsed()),
+            ) {
                 Ok(answer) => {
                     let mut standing = lock(&self.told);
                     if matches!(standing.told, Told::Asking(0)) || ask == ASKS {

@@ -8,7 +8,7 @@
 //! machine to be tried again runs out. Connections are opened on threads
 //! of their own, since opening one waits on the network. A machine that
 //! failed is tried again after a wait that doubles, up to
-//! [`LONGEST_WAIT`]; Try now tries it at once. A machine that is no longer
+//! [`FOLLOW_BACKOFF`]; Try now tries it at once. A machine that is no longer
 //! online has its connection closed.
 //!
 //! A machine whose connection dropped is kept while it is tried again, so
@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 
 use chord_link::account_records::Synced;
 use chord_link::connection::Carried;
+use chord_link::relay::journal::{Event as Recorded, Journal};
 use chord_link::relay_client::{Row, Standing};
 
 use super::machine::{Heard, Machine, Said};
@@ -36,12 +37,18 @@ use super::{list, Link, List};
 /// How often the synced records are read again.
 pub const RECORDS_EVERY: Duration = Duration::from_secs(60);
 
-/// The longest wait before a machine that failed is tried again.
+/// A machine still answering discovery gets another attempt within four seconds.
+const FOLLOW_BACKOFF: Duration = Duration::from_secs(4);
+
+/// Upper bound for account listing retries.
 pub const LONGEST_WAIT: Duration = Duration::from_secs(60);
 
 /// The relay, as following needs it.
 pub trait Relay: Send + Sync {
     fn standing(&self) -> Standing;
+    fn journal(&self) -> Option<Journal> {
+        None
+    }
     fn listed_devices(&self) -> Option<Vec<String>> {
         None
     }
@@ -471,12 +478,31 @@ impl Inner {
         let tell = Arc::clone(&self.tell);
         let of = device.clone();
         let said = Arc::new(move |said: Said| tell(&of, said));
-        let opened = self.relay.open(&device).and_then(|carried| match &kept {
-            Some(machine) => machine
-                .reopen(carried, &self.label)
-                .map(|()| Arc::clone(machine)),
-            None => Machine::open(carried, &self.label, heard, said),
+        let journal = self.relay.journal();
+        let start = Instant::now();
+        if let Some(log) = &journal {
+            log.record(Recorded::FollowOpen);
+        }
+        let opened = self.relay.open(&device).and_then(|carried| {
+            if let Some(log) = &journal {
+                log.elapsed(Recorded::FollowHello, start.elapsed());
+            }
+            match &kept {
+                Some(machine) => machine
+                    .reopen(carried, &self.label)
+                    .map(|()| Arc::clone(machine)),
+                None => Machine::open_recording(carried, &self.label, heard, said, journal.clone()),
+            }
         });
+        if let Some(log) = &journal {
+            match &opened {
+                Ok(machine) if !machine.outdated() => {
+                    log.elapsed(Recorded::FollowLive, start.elapsed())
+                }
+                Err(_) => log.elapsed(Recorded::FollowRetry, start.elapsed()),
+                _ => {}
+            }
+        }
         let mut slots = lock(&self.slots);
         match opened {
             // A machine that went while it was opened is let go.
@@ -499,7 +525,7 @@ impl Inner {
                 slots.insert(
                     device,
                     Slot::Waiting {
-                        until: Instant::now() + wait_after(tries),
+                        until: Instant::now() + wait_after(tries).min(FOLLOW_BACKOFF),
                         tries: tries + 1,
                         kept,
                     },
@@ -824,6 +850,43 @@ pub(crate) mod tests {
             .filter(|s| s.held)
             .map(|s| s.token.clone())
             .collect()
+    }
+
+    #[test]
+    fn an_unanswered_list_retries_while_presence_stays_online() {
+        let relay = FakeRelay::new();
+        let first = AtomicBool::new(true);
+        let (ready, wait) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        let blocked = Arc::new(Mutex::new(blocked));
+        lock(&relay.far).insert(
+            "studio".into(),
+            Box::new(move || {
+                let silent = first.swap(false, Ordering::SeqCst);
+                let ready = ready.clone();
+                let blocked = Arc::clone(&blocked);
+                Ok(FarEnd::start(Box::new(move |method, _| {
+                    if method == "hello" {
+                        return hello_ok();
+                    }
+                    if silent {
+                        let _ = lock(&blocked).recv_timeout(Duration::from_secs(90));
+                    } else {
+                        let _ = ready.send(());
+                    }
+                    Ok(json!({"rows":[row("a")]}))
+                })))
+            }),
+        );
+        relay.set(vec![machine("studio", "online")]);
+        let started = Instant::now();
+        let (_following, heard) = follow(&relay);
+        wait.recv_timeout(Duration::from_secs(30)).unwrap();
+        release.send(()).unwrap();
+        until("list recovered", || {
+            heard.last().is_some_and(|list| held_tokens(&list) == ["a"])
+        });
+        eprintln!("silent list recovered in {:?}", started.elapsed());
     }
 
     #[test]
