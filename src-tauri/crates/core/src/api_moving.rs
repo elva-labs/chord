@@ -134,6 +134,27 @@ impl Core {
         self.replay_message(id, message, text, &images, sender)
     }
 
+    /// Takes in a session another machine sends here, into the project of
+    /// it among those open here.
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows", target_os = "linux"),
+        not(target_env = "musl")
+    ))]
+    pub fn session_take_in(
+        &self,
+        asked: &crate::account_here::taking::TakeIn,
+    ) -> Result<crate::account_here::taking::TakenIn, String> {
+        let folders: Vec<String> = self
+            .plugins
+            .as_ref()
+            .map(|plugins| plugins.open_projects())
+            .unwrap_or_default()
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        self.account()?.take_in(asked, &folders)
+    }
+
     #[cfg(all(
         any(target_os = "macos", target_os = "windows", target_os = "linux"),
         not(target_env = "musl")

@@ -103,14 +103,20 @@ pub(crate) fn check_claimed(home: &Path, token: &str) -> Result<(), String> {
     Err("The move is waiting for the account.".into())
 }
 
-/// The file in the state folder of the moves here that can be undone, by
-/// token.
+/// The file in the state folder of the moves here that have not gone on
+/// yet, by token.
 pub(crate) const MOVED_HERE: &str = "moved-here.json";
 
 /// Whether an entry of [`MOVED_HERE`] is of a session on its way back to
 /// the machine it came from, or back there with no window told yet.
 pub(crate) fn returning(entry: &Value) -> bool {
     entry["goingBack"] == true
+}
+
+/// Whether an entry of [`MOVED_HERE`] is of a session that brought messages,
+/// which is not moved back.
+pub(crate) fn stays(entry: &Value) -> bool {
+    entry["stays"] == true
 }
 
 /// Whether the account may have the session of an entry of [`MOVED_HERE`]

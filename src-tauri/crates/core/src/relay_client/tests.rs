@@ -1589,6 +1589,15 @@ mod through_the_broker {
         // A request goes through the dispatcher on the hosting core.
         let ping: Value = connection.call("ping", Value::Null).unwrap();
         assert_eq!(ping["version"], env!("CARGO_PKG_VERSION"));
+        // It says that it takes sessions in, and answers for them.
+        assert!(connection.session_hold() && connection.session_take_in());
+        assert!(connection.about().is_none());
+        for method in ["session_take_in", "session_move_back"] {
+            let refused = connection
+                .call(method, json!({ "token": "t-none" }))
+                .unwrap_err();
+            assert!(!refused.contains("unknown"), "{refused}");
+        }
         // A desktop answers nothing of a daemon's own.
         assert!(connection.call("daemon_stop", Value::Null).is_err());
 

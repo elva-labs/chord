@@ -282,8 +282,8 @@ pub enum CannotAsk {
     Deleted,
 }
 
-/// A session that moved here and can be moved back, or is on its way back,
-/// as the window shows it.
+/// A session that moved here and has not gone on yet, or is on its way
+/// back, as the window shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MovedHere {
@@ -300,6 +300,9 @@ pub struct MovedHere {
     /// It is on its way back, and whether the account has it there is not
     /// known yet.
     pub returning: bool,
+    /// It can be moved back. One that brought messages cannot: they are
+    /// sent as it starts.
+    pub undo: bool,
     /// The session's name when it moved, and what resuming it here needs,
     /// for a window that did not hear the move end.
     pub title: Option<String>,
@@ -543,8 +546,8 @@ impl super::AccountHere {
         self.inner.continue_forget(token)
     }
 
-    /// The sessions that moved here and can still be moved back, and those
-    /// on their way back until the account answered.
+    /// The sessions that moved here and have not gone on yet, and those on
+    /// their way back until the account answered.
     pub fn moved_here(&self) -> Vec<MovedHere> {
         self.inner.moved_here()
     }
@@ -789,6 +792,31 @@ fn broken_run(token: &str, raw: &serde_json::Value, error: &str) -> WaitingRun {
             worktree: false,
             back_on: text(&["backOn"]),
         },
+    }
+}
+
+/// One run of continuing a session, of which there is one at a time,
+/// whether this window or another machine began it.
+struct Continues<'a> {
+    inner: &'a Inner,
+    token: String,
+}
+
+impl<'a> Continues<'a> {
+    fn begin(inner: &'a Inner, token: &str) -> Result<Self, String> {
+        if !super::holding::held(&inner.moves.continues).insert(token.to_string()) {
+            return Err("The session is on its way here already.".into());
+        }
+        Ok(Continues {
+            inner,
+            token: token.to_string(),
+        })
+    }
+}
+
+impl Drop for Continues<'_> {
+    fn drop(&mut self) {
+        super::holding::held(&self.inner.moves.continues).remove(&self.token);
     }
 }
 
@@ -1323,6 +1351,7 @@ impl Inner {
         progress: &dyn Fn(ContinueProgress),
         cancel: &Cancel,
     ) -> Result<ContinueOutcome, String> {
+        let _one = Continues::begin(self, &choice.token)?;
         // A run left waiting holds the only record of what it changed
         // here; another run would lay and place over it. One whose record
         // cannot be read is refused too, since what it changed is not
@@ -1937,11 +1966,9 @@ impl Inner {
             .transfer
             .as_ref()
             .is_some_and(|ticket| !ticket.queue.is_empty());
-        if queued {
-            // Nor by what an earlier move of it here left.
-            let _ = self.moves_here(|all| all.remove(token));
-        }
-        if queued || self.can_move_back(token, unsure).is_err() {
+        // Kept either way, so that a window that did not make the move
+        // gives the session its row.
+        if self.keep_arrival(token, unsure, queued).is_err() || queued {
             // A receipt left behind is only ever read to undo a placing.
             let _ = self.keep_placing(&unsure.account_dir, harness, placed);
         }
@@ -1960,8 +1987,8 @@ impl Inner {
         self.poke();
     }
 
-    /// Edits what is kept of the moves here, in the state folder, while
-    /// each can be undone: until the first message sent here. Answers what
+    /// Edits what is kept of the moves here, in the state folder, until
+    /// the first message sent here. Answers what
     /// `edit` does. Entries that do not read are left as they are.
     fn moves_here<T>(
         &self,
@@ -1989,9 +2016,14 @@ impl Inner {
         Ok(done)
     }
 
-    fn can_move_back(&self, token: &str, unsure: &Unsure) -> Result<(), String> {
+    /// Keeps the move of `token` here, in place of an earlier one. One that
+    /// `stays` is not undone.
+    fn keep_arrival(&self, token: &str, unsure: &Unsure, stays: bool) -> Result<(), String> {
         let mut value = serde_json::to_value(unsure).map_err(|e| e.to_string())?;
         value["movedAt"] = self.time.now().into();
+        if stays {
+            value["stays"] = true.into();
+        }
         if let Ok(engine) = self.engine_now() {
             value["account"] = engine.account_id().to_string().into();
         }
@@ -2013,6 +2045,7 @@ impl Inner {
             .filter_map(|(token, value)| {
                 let at = value["movedAt"].as_u64()?;
                 let returning = crate::held_moves::returning(&value);
+                let undo = !returning && !crate::held_moves::stays(&value);
                 let one: Unsure = serde_json::from_value(value).ok()?;
                 Some(MovedHere {
                     token,
@@ -2024,6 +2057,7 @@ impl Inner {
                     branch: one.continued.branch.clone(),
                     kept: one.continued.kept.clone(),
                     returning,
+                    undo,
                     title: one.title,
                     continued: one.continued,
                 })
@@ -2093,6 +2127,9 @@ impl Inner {
                 None => Err(NO_LONGER.into()),
             };
         };
+        if crate::held_moves::stays(&entry) {
+            return Err(NO_LONGER.into());
+        }
         if let Some(went) = crate::held_moves::went_back(&entry) {
             return serde_json::from_value(went.clone()).map_err(|e| e.to_string());
         }
@@ -2316,7 +2353,7 @@ impl Inner {
     /// Takes the move of `token` out of those that can be undone, keeping
     /// what it placed. Refuses for one on its way back that the account may
     /// have there.
-    fn keep_move(&self, token: &str) -> Result<(), String> {
+    pub(super) fn keep_move(&self, token: &str) -> Result<(), String> {
         let one = self
             .moves_here(|all| match all.get(token) {
                 Some(value) if crate::held_moves::returning(value) => {
@@ -2324,6 +2361,8 @@ impl Inner {
                 }
                 _ => Ok(all.remove(token)),
             })??
+            // What one that brought messages placed is kept already.
+            .filter(|value| !crate::held_moves::stays(value))
             .and_then(|value| serde_json::from_value::<Unsure>(value).ok());
         if let Some((one, (harness, placed))) =
             one.and_then(|one| one.placed.clone().map(|placed| (one, placed)))

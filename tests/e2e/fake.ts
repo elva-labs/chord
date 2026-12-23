@@ -4440,7 +4440,7 @@ export async function installFakeCore(
           const w = window as unknown as { __movedHere?: { token: string }[]; __moveBackLeft?: string; __moveBackStays?: { files: boolean; conversation: boolean }; __moveBackFails?: string; __moveBackUnsure?: string };
           if (w.__moveBackFails !== undefined) throw new Error(w.__moveBackFails);
           if (w.__moveBackUnsure !== undefined) {
-            w.__movedHere = (w.__movedHere ?? []).map((one) => (one.token === token ? { ...one, returning: true } : one));
+            w.__movedHere = (w.__movedHere ?? []).map((one) => (one.token === token ? { ...one, returning: true, undo: false } : one));
             const anyway = (window as unknown as { __moveBackAnyway?: string }).__moveBackAnyway ?? null;
             return { outcome: "unsure", reason: w.__moveBackUnsure, anyway };
           }

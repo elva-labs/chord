@@ -56,6 +56,11 @@ pub(super) struct Moves {
     pub(super) uploads: Mutex<HashSet<String>>,
     /// Held while the file of the moves here that can be undone is edited.
     pub(super) here: Mutex<()>,
+    /// The sessions being continued here.
+    pub(super) continues: Mutex<HashSet<String>>,
+    /// The runs another machine began that sends its session here, by
+    /// token.
+    pub(super) taking: Mutex<HashMap<String, super::taking::Taking>>,
 }
 
 struct Active {
@@ -482,6 +487,9 @@ impl Inner {
                     ..mark.clone()
                 };
                 held_moves::save(&self.home, &left)?;
+                // A move here it had not gone on from is not undone any
+                // more, also once the session is back.
+                let _ = self.keep_move(&mark.token);
                 self.let_go(&left)
             }
         }

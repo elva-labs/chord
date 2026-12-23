@@ -3046,10 +3046,7 @@ fn a_file_that_stays_behind_is_asked_about_before_the_session_moves() {
         matches!(&lines[0].check, Check::LeftOut { files, .. } if files[0].path == "tides.sqlite"),
         "{lines:?}"
     );
-    assert!(matches!(
-        two.take_here(None),
-        ContinueOutcome::Continued(_)
-    ));
+    assert!(matches!(two.take_here(None), ContinueOutcome::Continued(_)));
 }
 
 #[test]
@@ -4107,7 +4104,10 @@ fn a_session_that_moved_here_again_with_messages_is_not_undone_by_its_earlier_mo
         two.here.continue_claim(TOKEN).unwrap(),
         ContinueOutcome::Continued(_)
     ));
-    assert!(!file.exists());
+    let listed = two.here.moved_here();
+    assert_eq!(listed.len(), 1);
+    assert!(!listed[0].undo && listed[0].at > 1);
+    assert!(two.undo().is_err());
     two.only_here(&source);
 }
 
@@ -4213,7 +4213,9 @@ fn a_move_that_brought_messages_is_not_undone() {
         two.here.continue_claim(TOKEN).unwrap(),
         ContinueOutcome::Continued(_)
     ));
-    assert!(two.here.moved_here().is_empty());
+    let listed = two.here.moved_here();
+    assert_eq!((listed.len(), listed[0].undo), (1, false));
+    assert!(two.undo().is_err());
     two.only_here(&source);
 }
 
@@ -4389,4 +4391,229 @@ fn a_session_whose_account_is_missing_here_moves_under_the_one_chosen() {
         panic!("not continued: {outcome:?}");
     };
     assert_eq!(continued.harness_account, None);
+}
+
+use crate::account_here::taking::{TakeIn, TakenIn};
+
+impl Two {
+    /// Holds the session on its machine for this one, as sending it does.
+    fn sent(&self, queue: Vec<serde_json::Value>) -> (AccountHere, TakeIn, Request) {
+        self.publish(true);
+        let source = self.source();
+        let row = self.moving_row();
+        source.inner().slot().held.rows = vec![crate::account_here::SessionRow::from(&row)];
+        let asked = TakeIn {
+            token: TOKEN.into(),
+            ..Default::default()
+        };
+        let TakenIn::Checks { device, checks } = self.asks(&asked) else {
+            panic!("no checks");
+        };
+        let checks = checks.expect("the session is seen here");
+        assert!(checks.can_continue, "{:?}", checks.lines);
+        let req = self.request(device.parse().unwrap());
+        self.held(&source, &req, queue);
+        let asked = TakeIn {
+            claim: Some(req.claim.clone()),
+            warnings: self.shown_warnings(),
+            ..asked
+        };
+        (source, asked, req)
+    }
+
+    fn asks(&self, asked: &TakeIn) -> TakenIn {
+        self.here.take_in(asked, &self.folders()).unwrap()
+    }
+
+    /// Asks again until the run ended, as the machine that sends does.
+    fn taken(&self, asked: &TakeIn) -> TakenIn {
+        let by = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let answer = self.asks(asked);
+            if !matches!(answer, TakenIn::Working { .. }) {
+                return answer;
+            }
+            assert!(std::time::Instant::now() < by, "the run did not end");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Whether each machine may run the session: the one it was sent from,
+    /// and this one.
+    fn runs_on(&self) -> (bool, bool) {
+        let there = self.a.homed_here().unwrap().contains(&TOKEN.to_string())
+            && crate::held_moves::check(self._a_home.path(), TOKEN).is_ok();
+        let engine = self.engine();
+        engine.pull(T0 + 80_000).unwrap();
+        let here = engine.homed_here().unwrap().contains(&TOKEN.to_string())
+            && crate::held_moves::check_claimed(self._home._home.path(), TOKEN).is_ok();
+        (there, here)
+    }
+}
+
+fn continued(answer: &TakenIn) -> bool {
+    matches!(answer, TakenIn::Ended { outcome } if matches!(**outcome, ContinueOutcome::Continued(_)))
+}
+
+#[test]
+fn a_session_sent_here_gets_a_row_and_its_messages_once() {
+    let two = Two::new("sent-queue");
+    let (source, asked, req) = two.sent(vec![message("next")]);
+    assert!(matches!(two.asks(&asked), TakenIn::Working { .. }));
+    assert!(continued(&two.taken(&asked)));
+    // Asked again, as after a lost answer, nothing runs again.
+    assert!(continued(&two.asks(&asked)));
+    let cancel = Request {
+        cancel: true,
+        ..req
+    };
+    let row = two.moving_row();
+    assert!(matches!(
+        source.hold(&cancel, &row, |_| panic!("stopped")).unwrap(),
+        Status::Moved
+    ));
+    assert_eq!(two.runs_on(), (false, true));
+    two.only_here(&source);
+
+    // A window that did not make the move lists it, also after a restart,
+    // until the messages go.
+    two.reread();
+    let listed = two.here.moved_here();
+    assert_eq!((listed.len(), listed[0].undo), (1, false));
+    two.here.stay_here(TOKEN).unwrap();
+    assert!(two.here.moved_here().is_empty());
+}
+
+#[test]
+fn a_session_sent_here_goes_back_until_it_goes_on() {
+    let two = Two::new("sent-undo");
+    let (source, asked, _) = two.sent(Vec::new());
+    assert!(continued(&two.taken(&asked)));
+    assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Moved));
+    assert!(two.here.moved_here()[0].undo);
+    assert_eq!(two.undo().unwrap(), GONE_BACK);
+    assert_eq!(two.home_now(), two.a.this_device().unwrap());
+    source.inner().act_on_moves_if_due();
+    until("it is back there", || {
+        source.inner().last_recovery.lock().unwrap().take();
+        source.inner().recover_moves();
+        source.moved_away(TOKEN).is_none() && two.runs_on() == (true, false)
+    });
+}
+
+#[test]
+fn a_session_taken_in_before_a_restart_is_not_taken_in_again() {
+    let two = Two::new("sent-restart");
+    let (source, asked, _) = two.sent(vec![message("next")]);
+    assert!(continued(&two.taken(&asked)));
+    let here = two.restarted();
+    here.inner().slot().engine = Some(two.engine());
+    let by = std::time::Instant::now() + Duration::from_secs(60);
+    let answer = loop {
+        let answer = here.take_in(&asked, &two.folders()).unwrap();
+        if !matches!(answer, TakenIn::Working { .. }) {
+            break answer;
+        }
+        assert!(std::time::Instant::now() < by, "the run did not end");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(matches!(answer, TakenIn::Failed { .. }), "{answer:?}");
+    // The account says that it went all the same.
+    assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Moved));
+    assert_eq!(two.runs_on(), (false, true));
+    two.only_here(&source);
+}
+
+#[test]
+fn a_session_taken_back_before_it_was_taken_in_stays_where_it_was() {
+    let two = Two::new("sent-late");
+    let (source, asked, _) = two.sent(vec![message("next")]);
+    assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Released));
+    let answer = two.taken(&asked);
+    assert!(matches!(answer, TakenIn::Failed { .. }), "{answer:?}");
+    assert_eq!(two.runs_on(), (true, false));
+    assert!(!two.carrier.placed.exists());
+    assert_eq!(queued_in(two._a_home.path()), ["next"]);
+    assert!(queued_in(two._home._home.path()).is_empty());
+}
+
+#[test]
+fn a_session_sent_here_can_be_cancelled_on_its_way() {
+    let two = Two::new("sent-cancel");
+    let (source, asked, _) = two.sent(vec![message("next")]);
+    let before = git(&two.repo, &["branch", "--show-current"]);
+    let gate = Gate::on(&two, "transcripts");
+    assert!(matches!(two.asks(&asked), TakenIn::Working { .. }));
+    gate.reached();
+    let cancel = TakeIn {
+        cancel: true,
+        ..asked.clone()
+    };
+    assert!(matches!(two.asks(&cancel), TakenIn::Working { .. }));
+    gate.open();
+    let answer = two.taken(&asked);
+    assert!(
+        matches!(&answer, TakenIn::Ended { outcome } if matches!(**outcome, ContinueOutcome::Cancelled { left: None, .. })),
+        "{answer:?}"
+    );
+    assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Released));
+    assert_eq!(two.runs_on(), (true, false));
+    assert!(!two.carrier.placed.exists());
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), before);
+    assert_eq!(queued_in(two._a_home.path()), ["next"]);
+}
+
+#[test]
+fn a_session_whose_claim_was_not_answered_ends_on_one_machine() {
+    for arrived in [true, false] {
+        let two = Two::new("sent-unsure");
+        let (source, asked, _) = two.sent(vec![message("next")]);
+        two.losing_the_way_back(arrived);
+        let answer = two.taken(&asked);
+        assert!(
+            matches!(&answer, TakenIn::Ended { outcome } if matches!(**outcome, ContinueOutcome::Unsure { .. })),
+            "{answer:?}"
+        );
+        // While the account does not answer it runs on neither.
+        assert!(source.take_back(TOKEN).is_err());
+        assert!(crate::held_moves::check(two._a_home.path(), TOKEN).is_err());
+        assert!(crate::held_moves::check_claimed(two._home._home.path(), TOKEN).is_err());
+        {
+            let mut state = two.server.state();
+            state.offline = false;
+            state.unreachable.clear();
+        }
+        let back = source.take_back(TOKEN).unwrap();
+        assert_eq!(matches!(back, Status::Moved), arrived, "{back:?}");
+        let outcome = two.here.continue_claim(TOKEN).unwrap();
+        assert_eq!(
+            matches!(outcome, ContinueOutcome::Continued(_)),
+            arrived,
+            "{outcome:?}"
+        );
+        assert_eq!(two.runs_on(), (!arrived, arrived));
+        let (there, here) = (two._a_home.path(), two._home._home.path());
+        let (with, without) = if arrived {
+            (here, there)
+        } else {
+            (there, here)
+        };
+        assert_eq!(queued_in(with), ["next"]);
+        assert!(queued_in(without).is_empty());
+    }
+}
+
+#[test]
+fn a_session_is_taken_in_by_one_run_at_a_time() {
+    let two = Two::new("sent-twice");
+    let (_source, asked, _) = two.sent(Vec::new());
+    let gate = Gate::on(&two, "transcripts");
+    assert!(matches!(two.asks(&asked), TakenIn::Working { .. }));
+    gate.reached();
+    let second = two
+        .here
+        .continue_here(&two.choice(), |_| {}, &Cancel::new());
+    assert!(second.is_err(), "{second:?}");
+    gate.open();
+    assert!(continued(&two.taken(&asked)));
 }

@@ -87,6 +87,7 @@ const movedHere = {
   branch: "tide-times",
   kept: null,
   returning: false,
+  undo: true,
   title: tide.title,
   continued,
 };

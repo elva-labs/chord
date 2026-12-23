@@ -1583,6 +1583,29 @@ fn run(
             #[allow(unreachable_code)]
             Err("This machine cannot hold a move.".into())
         }
+        "session_move_back" => {
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows", target_os = "linux"),
+                not(target_env = "musl")
+            ))]
+            {
+                let p: TokenParams = parse(params)?;
+                return value(core.move_back(&p.token)?);
+            }
+            #[allow(unreachable_code)]
+            Err("This machine takes no sessions in.".into())
+        }
+        "session_take_in" => {
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows", target_os = "linux"),
+                not(target_env = "musl")
+            ))]
+            {
+                return value(core.session_take_in(&parse(params)?)?);
+            }
+            #[allow(unreachable_code)]
+            Err("This machine takes no sessions in.".into())
+        }
         "sessions_held" => {
             let rows = core.sessions_held();
             let rows = if params["phoneList"] == true {

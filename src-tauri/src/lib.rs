@@ -4041,6 +4041,8 @@ async fn sessions_held(
     .await
 }
 
+/// Holds a session for a move: one on the host of `project` for this
+/// machine, or one of this machine for the one `request` names.
 #[tauri::command]
 async fn session_hold(
     core: State<'_, Arc<Core>>,
@@ -4048,10 +4050,14 @@ async fn session_hold(
     project: String,
     request: Value,
 ) -> Result<Value, String> {
-    let Route::Remote { host, .. } = route(&project) else {
-        return Err("Choose a session on another machine.".into());
-    };
     let core = Arc::clone(&core);
+    let Route::Remote { host, .. } = route(&project) else {
+        return blocking(move || {
+            let request = serde_json::from_value(request).map_err(|e| e.to_string())?;
+            value(core.session_hold(&request)?)
+        })
+        .await;
+    };
     let remotes = Arc::clone(&remotes);
     blocking(move || {
         let connection = remotes.connection(&host)?;
@@ -4067,6 +4073,48 @@ async fn session_hold(
         }
         params["target"] = Value::String(core.account()?.hold_destination()?);
         connection.call("session_hold", params)
+    })
+    .await
+}
+
+/// Asks the machine `host` to take in a session of this one, or how far it
+/// is. One that cannot says which kind it is: `server` or `older`.
+#[tauri::command]
+async fn session_take_in(
+    remotes: State<'_, Arc<Remotes>>,
+    host: String,
+    request: Value,
+) -> Result<Value, String> {
+    let remotes = Arc::clone(&remotes);
+    blocking(move || {
+        let connection = remotes.connection(&host)?;
+        if !connection.session_take_in() {
+            // Only a daemon says how it was installed.
+            let state = if connection.about().is_some() {
+                "server"
+            } else {
+                "older"
+            };
+            return Ok(json!({ "state": state }));
+        }
+        connection.call("session_take_in", request)
+    })
+    .await
+}
+
+/// Has the machine `host` give back the session `token` that was sent
+/// there.
+#[tauri::command]
+async fn session_move_back(
+    remotes: State<'_, Arc<Remotes>>,
+    host: String,
+    token: String,
+) -> Result<Value, String> {
+    let remotes = Arc::clone(&remotes);
+    blocking(move || {
+        remotes
+            .connection(&host)?
+            .call("session_move_back", json!({ "token": token }))
     })
     .await
 }
@@ -5695,6 +5743,8 @@ pub fn run() {
             sessions_held,
             sessions_held_resume,
             session_hold,
+            session_take_in,
+            session_move_back,
             session_take_back,
             session_start_here_anyway,
             sessions_held_read,

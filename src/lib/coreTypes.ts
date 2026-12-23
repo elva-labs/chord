@@ -3589,8 +3589,8 @@ export type MovedBack =
   | { outcome: "unsure"; reason: string; anyway: CannotAsk | null }
   | { outcome: "gone" };
 
-/** A session that moved here and can still be moved back, or is on its
-    way back. */
+/** A session that moved here and has not gone on yet, or is on its way
+    back. */
 export interface MovedHere {
   token: string;
   machineId: string;
@@ -3604,6 +3604,8 @@ export interface MovedHere {
   kept: string | null;
   /** On its way back, with the account's answer still out. */
   returning: boolean;
+  /** It can be moved back. One that brought messages cannot. */
+  undo: boolean;
   /** Its name when it moved, and what resuming it here needs. */
   title: string | null;
   continued: Continued;

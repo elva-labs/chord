@@ -2484,6 +2484,8 @@ mod setup;
 #[path = "account_here/snapshots.rs"]
 mod snapshots;
 mod streams;
+#[path = "account_here/taking.rs"]
+pub mod taking;
 #[path = "account_here/version.rs"]
 mod version;
 

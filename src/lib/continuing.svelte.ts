@@ -470,10 +470,10 @@ export async function refreshArrived(rowsBack = false): Promise<void> {
   const can = new Set(list.map((one) => one.token));
   for (const [token, one] of Object.entries(continuing.arrived)) if (!can.has(token)) one.undo = false;
   for (const one of list) {
-    const { token, at, checkout, worktree, branch, kept, returning } = one;
+    const { token, at, checkout, worktree, branch, kept, returning, undo } = one;
     if (stayed.has(token) && !returning) continue;
-    const queued = continuing.arrived[token]?.queued ?? false;
-    continuing.arrived[token] = { machine: nameOf(one.machine), at, checkout, worktree, branch, kept, queued, undo: !returning };
+    const queued = !undo && !returning;
+    continuing.arrived[token] = { machine: nameOf(one.machine), at, checkout, worktree, branch, kept, queued, undo };
     if (returning && !moving(token)) {
       continuing.moves[token] = { phase: "returning", reason: NOT_ASKED, tries: 0, anyway: null };
       askBack(token);
@@ -494,7 +494,8 @@ async function openArrived({ token, title, continued }: MovedHere): Promise<void
     rowHere(token) === undefined &&
     sessions.tokens[continued.placed.session]?.token !== token &&
     continuing.moves[token] === undefined &&
-    continuing.arrived[token]?.undo === true;
+    !stayed.has(token) &&
+    continuing.arrived[token] !== undefined;
   if (!wanted()) return;
   const open = workspace.open.find((one) => samePath(one.path, continued.project))?.path;
   const project = open ?? (await openProject(continued.project, "background"));
