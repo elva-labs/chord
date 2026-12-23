@@ -235,7 +235,7 @@ fn recover(view: &Webview) {
     };
     let _ = view.with_webview(|webview| unsafe {
         // WKWebView reload queues behind a stuck script. This private
-        // selector resets this view and WebKit loads its document again.
+        // selector resets this view. Tauri's termination handler reloads it.
         let v = webview.inner() as *mut AnyObject;
         let available: Bool =
             msg_send![v, respondsToSelector:sel!(_killWebContentProcessAndResetState)];
