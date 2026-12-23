@@ -1,19 +1,24 @@
-//! Claude returns a new task's id with the result. Keep the requested
-//! change until that result arrives, separately for each run.
+//! Claude assigns task ids across a session. Any agent can update a task,
+//! but the step belongs to the run that created it.
 use crate::integrated::{Event, PlanStep, StepStatus};
 use serde_json::Value;
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Default)]
 pub(crate) struct Lists {
     pending: HashMap<String, Change>,
-    runs: HashMap<Option<String>, Vec<(String, PlanStep)>>,
+    tasks: BTreeMap<u64, Task>,
+    seen_first_id: bool,
+}
+
+struct Task {
+    creator: Option<String>,
+    step: PlanStep,
 }
 
 struct Change {
     parent: Option<String>,
-    id: Option<String>,
+    id: Option<u64>,
     subject: Option<String>,
     status: Option<String>,
 }
@@ -27,48 +32,20 @@ fn status(value: &str) -> StepStatus {
 }
 
 impl Lists {
-    /// The session's task files survive resuming and compacting. Reading
-    /// them seeds later updates without announcing work on an idle list.
-    pub fn resume(&mut self, config: &Path, session: &str) {
-        if session.is_empty()
-            || !session
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-')
-        {
-            return;
-        }
-        let Ok(files) = std::fs::read_dir(config.join("tasks").join(session)) else {
-            return;
-        };
-        let mut tasks: Vec<_> = files
-            .flatten()
-            .filter_map(|file| {
-                let path = file.path();
-                if path.extension()?.to_str()? != "json" || !file.file_type().ok()?.is_file() {
-                    return None;
-                }
-                let task: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-                Some((
-                    task["id"].as_str()?.to_owned(),
-                    PlanStep {
-                        text: task["subject"].as_str()?.to_owned(),
-                        status: status(task["status"].as_str()?),
-                    },
-                ))
-            })
-            .collect();
-        tasks.sort_by_key(|(id, _)| id.parse::<u64>().unwrap_or(u64::MAX));
-        self.runs.insert(None, tasks);
+    pub fn awaits(&self, block: &Value) -> bool {
+        block["tool_use_id"]
+            .as_str()
+            .is_some_and(|id| self.pending.contains_key(id))
     }
 
     pub fn input(&mut self, parent: Option<&str>, call: &str, name: &str, input: &Value) {
         let id = match name {
             "TaskCreate" => None,
             "TaskUpdate" => {
-                let Some(id) = input["taskId"].as_str() else {
+                let Some(id) = input["taskId"].as_str().and_then(|id| id.parse().ok()) else {
                     return;
                 };
-                Some(id.to_owned())
+                Some(id)
             }
             _ => return,
         };
@@ -83,52 +60,162 @@ impl Lists {
         );
     }
 
-    pub fn result(&mut self, call: &str, result: &Value, failed: bool) -> Option<Event> {
+    pub fn result(&mut self, call: &str, result: &Value, block: &Value) -> Option<Event> {
         let change = self.pending.remove(call)?;
-        if failed || result["success"] == false {
+        if block["is_error"] == true || result["success"] == false {
             return None;
         }
-        let tasks = self.runs.entry(change.parent.clone()).or_default();
-        if let Some(id) = change.id {
-            let at = tasks.iter().position(|(key, _)| *key == id)?;
+        let creator = if let Some(id) = change.id {
+            let task = self.tasks.get_mut(&id)?;
+            let creator = task.creator.clone();
             if change.status.as_deref() == Some("deleted") {
-                tasks.remove(at);
+                self.tasks.remove(&id);
             } else {
-                let step = &mut tasks[at].1;
-                let before = step.clone();
                 if let Some(subject) = change.subject {
-                    step.text = subject;
+                    task.step.text = subject;
                 }
                 if let Some(value) = change.status {
-                    step.status = status(&value);
-                }
-                if *step == before {
-                    return None;
+                    task.step.status = status(&value);
                 }
             }
+            // Reasserting the current status takes up a stopped list, too.
+            creator
         } else {
             let task = &result["task"];
-            let id = task["id"].as_str()?;
-            if tasks.iter().any(|(key, _)| key == id) {
-                return None;
-            }
+            // Subagent results have only the text of the confirmation.
+            let id = task["id"]
+                .as_str()
+                .or_else(|| {
+                    let text = block["content"].as_str()?.strip_prefix("Task #")?;
+                    let (id, _) = text.split_once(" created successfully")?;
+                    Some(id)
+                })?
+                .parse()
+                .ok()?;
             let text = task["subject"]
                 .as_str()
                 .map(str::to_owned)
                 .or(change.subject)?;
-            tasks.push((
-                id.to_owned(),
-                PlanStep {
-                    text,
-                    status: StepStatus::Pending,
+            // A fork carries its source transcript but numbers from one again.
+            if id == 1 && self.seen_first_id {
+                self.tasks.clear();
+            }
+            self.seen_first_id |= id == 1;
+            let creator = change.parent;
+            if self
+                .tasks
+                .values()
+                .filter(|task| task.creator == creator)
+                .all(|task| task.step.status == StepStatus::Done)
+            {
+                self.tasks.retain(|_, task| task.creator != creator);
+            }
+            self.tasks.insert(
+                id,
+                Task {
+                    creator: creator.clone(),
+                    step: PlanStep {
+                        text,
+                        status: StepStatus::Pending,
+                    },
                 },
-            ));
-        }
+            );
+            creator
+        };
+        let steps = self
+            .tasks
+            .values()
+            .filter(|task| task.creator == creator)
+            .map(|task| task.step.clone())
+            .collect();
         Some(Event::Plan {
             call: Some(call.to_owned()),
-            parent: change.parent,
+            parent: creator,
             text: None,
-            steps: tasks.iter().map(|(_, step)| step.clone()).collect(),
+            steps,
         })
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use StepStatus::{Active, Done, Pending};
+
+    // Claude Code 2.1.354 on Haiku. Only tool blocks, results and the
+    // compaction boundary are kept. Calls and message ids are shortened.
+    pub fn session() -> (crate::scratch::Scratch, std::path::PathBuf) {
+        let home = crate::scratch::Scratch::new("shared-tasks");
+        let path = home.join("session.jsonl");
+        std::fs::write(
+            &path,
+            include_str!("../fixtures/claude-steps/history.jsonl"),
+        )
+        .unwrap();
+        let children = path.with_extension("").join("subagents");
+        std::fs::create_dir_all(&children).unwrap();
+        std::fs::write(
+            children.join("agent-child.meta.json"),
+            r#"{"toolUseId":"agent"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            children.join("agent-child.jsonl"),
+            include_str!("../fixtures/claude-steps/child.jsonl"),
+        )
+        .unwrap();
+        (home, path)
+    }
+
+    pub fn live() -> Vec<Value> {
+        include_str!("../fixtures/claude-steps/live.jsonl")
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn plans(events: impl IntoIterator<Item = Event>) -> Vec<(Option<String>, Vec<PlanStep>)> {
+        events
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::Plan { parent, steps, .. } => Some((parent, steps)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn step(text: &str, status: StepStatus) -> PlanStep {
+        PlanStep {
+            text: text.to_owned(),
+            status,
+        }
+    }
+
+    pub fn check(events: impl IntoIterator<Item = Event>) {
+        let working = vec![step("Alpha", Active), step("Beta", Pending)];
+        assert_eq!(
+            plans(events),
+            vec![
+                (None, vec![step("Alpha", Pending)]),
+                (None, vec![step("Alpha", Pending), step("Beta", Pending)]),
+                (None, working.clone()),
+                (None, working),
+                (None, vec![step("Alpha", Done), step("Beta", Pending)]),
+                (Some("agent".into()), vec![step("Child", Pending)]),
+                (None, vec![step("Alpha", Done), step("Beta", Done)]),
+                (None, vec![step("Gamma", Pending)]),
+                (None, vec![step("Gamma", Pending), step("Delta", Pending)]),
+                (None, vec![step("Gamma", Active), step("Delta", Pending)]),
+                (None, vec![step("Review", Active), step("Ship", Pending)]),
+                (None, vec![step("Gamma", Done), step("Delta", Pending)]),
+            ]
+        );
+    }
+
+    pub fn check_fork(events: impl IntoIterator<Item = Event>) {
+        assert_eq!(
+            plans(events).last(),
+            Some(&(None, vec![step("Fork task", Pending)]))
+        );
     }
 }

@@ -1,0 +1,4 @@
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call6","name":"TaskUpdate","input":{"taskId":"1","status":"completed"},"caller":{"type":"direct"}}],"id":"m5"},"uuid":"u1","parentUuid":null}
+{"type":"user","message":{"content":[{"tool_use_id":"call6","type":"tool_result","content":"Updated task #1 status"}]},"uuid":"u2","parentUuid":"u1"}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call7","name":"TaskCreate","input":{"subject":"Child","description":"Child task"},"caller":{"type":"direct"}}],"id":"m5"},"uuid":"u3","parentUuid":"u2"}
+{"type":"user","message":{"content":[{"tool_use_id":"call7","type":"tool_result","content":"Task #3 created successfully: Child"}]},"uuid":"u4","parentUuid":"u3"}

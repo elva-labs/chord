@@ -364,9 +364,11 @@ impl Protocol for ClaudeStream {
                 launch.project.to_path_buf(),
             )
         });
-        if launch.resume {
-            if let Some((config, _)) = &stream.records_at {
-                stream.lists.resume(config, &stream.session);
+        if launch.resume && launch.fork.is_none() {
+            if let Some(path) = stream.records_at.as_ref().and_then(|(config, project)| {
+                crate::claude_history::find(config, project, None, &stream.session)
+            }) {
+                stream.lists = crate::claude_history::resumed_lists(&path, launch.resume_at);
             }
         }
         Box::new(stream)
@@ -2163,7 +2165,7 @@ impl Stream {
             } else {
                 &Value::Null
             };
-            if let Some(plan) = self.lists.result(call, result, block["is_error"] == true) {
+            if let Some(plan) = self.lists.result(call, result, block) {
                 out.events.push(plan);
             }
             out.events.push(Event::ToolFinished {
@@ -5124,73 +5126,59 @@ mod tests {
     }
 
     #[test]
-    fn task_changes_are_confirmed_and_belong_to_their_run() {
-        let mut stream = stream();
-        let config = crate::scratch::Scratch::new("resumed-steps");
-        let dir = config.join("tasks/session");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("1.json"),
-            r#"{"id":"1","subject":"Read","status":"in_progress"}"#,
-        )
-        .unwrap();
-        stream.lists.resume(&config, "session");
-        let mut lines = vec![];
-        for (call, parent, tool, input, result) in [
-            (
-                "c",
-                None,
-                "TaskCreate",
-                json!({"subject":"Write"}),
-                json!({"task":{"id":"7"}}),
-            ),
-            (
-                "s",
-                Some("child"),
-                "TaskCreate",
-                json!({"subject":"Other"}),
-                json!({"task":{"id":"7"}}),
-            ),
-            (
-                "f",
-                None,
-                "TaskUpdate",
-                json!({"taskId":"7","status":"deleted"}),
-                json!({"success":false}),
-            ),
-            (
-                "u",
-                None,
-                "TaskUpdate",
-                json!({"taskId":"1","status":"completed"}),
-                json!({"success":true}),
-            ),
-            (
-                "d",
-                None,
-                "TaskUpdate",
-                json!({"taskId":"7","status":"deleted"}),
-                json!({"success":true}),
-            ),
-        ] {
-            lines.push(json!({"type":"assistant","parent_tool_use_id":parent,"message":{"id":call,"content":[{"type":"tool_use","id":call,"name":tool,"input":input}]}}));
-            lines.push(json!({"type":"user","parent_tool_use_id":parent,"message":{"content":[{"type":"tool_result","tool_use_id":call}]},"tool_use_result":result}));
-        }
-        let plans: Vec<_> = events(&mut stream, &lines)
-            .into_iter()
-            .filter_map(|event| match event {
-                Event::Plan { parent, steps, .. } => Some((parent, steps)),
-                _ => None,
-            })
+    fn session_steps_from_live_results() {
+        let lines = crate::claude_steps::tests::live();
+        crate::claude_steps::tests::check(events(&mut stream(), &lines));
+        let fork: Vec<Value> = include_str!("../fixtures/claude-steps/fork-live.jsonl")
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        assert_eq!(plans.len(), 4);
-        assert_eq!(plans[0].1.len(), 2);
-        assert_eq!(plans[0].1[0].status, StepStatus::Active);
-        assert_eq!(plans[1].0.as_deref(), Some("child"));
-        assert_eq!(plans[1].1.len(), 1);
-        assert_eq!(plans[2].1[1].text, "Write");
-        assert_eq!(plans[3].1.len(), 1);
-        assert_eq!(plans[3].1[0].status, StepStatus::Done);
+        crate::claude_steps::tests::check_fork(events(&mut stream(), &fork));
+    }
+
+    #[test]
+    fn session_steps_resume_at_compaction_with_the_creators_lists() {
+        let (_home, path) = crate::claude_steps::tests::session();
+        let lines = crate::claude_steps::tests::live();
+        let at = lines
+            .iter()
+            .position(|line| line["subtype"] == "compact_boundary")
+            .unwrap()
+            + 1;
+        let mut seen = events(&mut stream(), &lines[..at]);
+        let mut resumed = stream();
+        resumed.lists = crate::claude_history::resumed_lists(&path, Some("u10"));
+        seen.extend(events(&mut resumed, &lines[at..]));
+        crate::claude_steps::tests::check(seen);
+    }
+
+    #[test]
+    fn only_a_successful_deletion_removes_a_task() {
+        let mut stream = stream();
+        let lines = crate::claude_steps::tests::live();
+        events(&mut stream, &lines[..6]);
+        for success in [false, true] {
+            let removed = events(
+                &mut stream,
+                &[
+                    json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"remove","name":"TaskUpdate","input":{"taskId":"1","status":"deleted"}}]}}),
+                    json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"remove"}]},"tool_use_result":{"success":success}}),
+                ],
+            );
+            let lists: Vec<_> = removed
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Plan { steps, .. } => Some(steps),
+                    _ => None,
+                })
+                .collect();
+            if success {
+                assert_eq!(lists[0].len(), 1);
+                assert_eq!(lists[0][0].text, "Beta");
+            } else {
+                assert!(lists.is_empty());
+            }
+        }
     }
 
     #[test]

@@ -506,14 +506,51 @@ fn subagent_stamp(folder: &Path) -> Vec<(PathBuf, u64, Option<std::time::SystemT
 }
 
 fn read_uncached(path: &Path, until: Option<&str>, images_apart: bool) -> History {
+    let mut reader = Reader::new(Subagents::beside(path));
+    reader.images_apart = images_apart;
+    let partial = replay(path, until, |value| reader.main(value));
+    let mut history = reader.finish(modified_millis(path));
+    history.cut |= partial;
+    history
+}
+
+/// The task folder mixes every agent's tasks and keeps finished lists.
+/// Replay their creation and updates on the same branch as the history.
+pub(crate) fn resumed_lists(path: &Path, until: Option<&str>) -> crate::claude_steps::Lists {
+    let mut reader = Reader::new(Subagents::beside(path));
+    replay(path, until, |entry| {
+        match entry["type"].as_str() {
+            Some("assistant") => {
+                for block in entry["message"]["content"].as_array().into_iter().flatten() {
+                    let (Some(call), Some(name)) = (block["id"].as_str(), block["name"].as_str())
+                    else {
+                        continue;
+                    };
+                    reader.lists.input(None, call, name, &block["input"]);
+                    if tool_kind(name) == ToolKind::Agent {
+                        reader.subagent(call, 1);
+                    }
+                }
+            }
+            Some("user") if results(entry).any(|block| reader.lists.awaits(block)) => {
+                reader.user(entry, None);
+            }
+            _ => {}
+        }
+        reader.items.clear();
+    });
+    reader.lists
+}
+
+/// Visits the entries on the selected branch. Returns whether its start
+/// falls outside the part of the transcript we can read.
+fn replay(path: &Path, until: Option<&str>, mut each: impl FnMut(&Value)) -> bool {
     let found = survey(path);
     let Some(span) = found.span else {
-        return History::default();
+        return false;
     };
     let partial = span.start > 0;
     let kept = conversation(&found.placed, &found.parents, partial, until);
-    let mut reader = Reader::new(Subagents::beside(path));
-    reader.images_apart = images_apart;
     let mut index = 0;
     lines(path, Some(span), |line| {
         let at = index;
@@ -527,11 +564,9 @@ fn read_uncached(path: &Path, until: Option<&str>, images_apart: bool) -> Histor
         if only_results && results(&value).next().is_none() {
             return;
         }
-        reader.main(&value);
+        each(&value);
     });
-    let mut history = reader.finish(modified_millis(path));
-    history.cut |= partial;
-    history
+    partial
 }
 
 /// The images that refs of a history read with its images apart name, in
@@ -1400,7 +1435,7 @@ impl Reader {
             };
             open.retain(|known| known != call);
             let result = if single { structured } else { &Value::Null };
-            if let Some(plan) = self.lists.result(call, result, block["is_error"] == true) {
+            if let Some(plan) = self.lists.result(call, result, block) {
                 self.push(plan);
             }
             self.push(Event::ToolFinished {

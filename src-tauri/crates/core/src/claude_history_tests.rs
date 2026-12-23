@@ -1037,3 +1037,16 @@ fn task_results_name_the_steps_later_updates_change() {
     assert_eq!(plans[1][0].text, "Write");
     assert_eq!(plans[1][0].status, crate::integrated::StepStatus::Active);
 }
+
+#[test]
+fn session_steps_from_saved_results() {
+    let (_home, path) = crate::claude_steps::tests::session();
+    crate::claude_steps::tests::check(read(&path).items.into_iter().map(|item| item.event));
+
+    let (_home, path) = transcript(
+        "fork-tasks",
+        PROJECT,
+        include_str!("../fixtures/claude-steps/fork-history.jsonl"),
+    );
+    crate::claude_steps::tests::check_fork(read(&path).items.into_iter().map(|item| item.event));
+}
