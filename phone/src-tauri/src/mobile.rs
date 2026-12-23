@@ -1,18 +1,19 @@
 //! What the Android and iPhone platforms do alike, through the app's own
-//! plugin on each and the biometric plugin.
+//! plugin on each, the biometric plugin and the barcode scanner.
 
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 use chord_link::account_store::{Keychain, KeychainError};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::ipc::{Channel, InvokeResponseBody};
+use tauri::plugin::mobile::PluginInvokeError;
 use tauri::plugin::PluginHandle;
 use tauri::{AppHandle, Manager, Wry};
 use tauri_plugin_biometric::{AuthOptions, BiometricExt};
 use zeroize::Zeroizing;
 
-use crate::platform::{Heard, PlatformError, Prompted, Wrapped};
+use crate::platform::{Heard, PlatformError, Prompted, Scanned, Wrapped};
 use crate::reports::{kept_name, prompted, Report, Reported, Unheard};
 
 #[derive(Serialize)]
@@ -105,9 +106,9 @@ pub(crate) fn prompt(app: &AppHandle<Wry>, reason: &str) -> Result<Prompted, Pla
     };
     match app.biometric().authenticate(reason.to_string(), options) {
         Ok(()) => Ok(Prompted::Passed),
-        Err(tauri_plugin_biometric::Error::PluginInvoke(
-            tauri::plugin::mobile::PluginInvokeError::InvokeRejected(rejected),
-        )) => Ok(prompted(rejected.code.as_deref())),
+        Err(tauri_plugin_biometric::Error::PluginInvoke(PluginInvokeError::InvokeRejected(
+            rejected,
+        ))) => Ok(prompted(rejected.code.as_deref())),
         Err(error) => Err(PlatformError::Refused(error.to_string())),
     }
 }
@@ -138,4 +139,71 @@ pub(crate) fn unwrap(
         .get(&kept_name(wrapped))
         .map_err(refused)?
         .ok_or(PlatformError::KeyGone)
+}
+
+/// The barcode scanner's own plugin, once it is registered. The app calls it
+/// itself rather than through the scanner's Tauri plugin, so what it reads
+/// comes to the app's Rust and never to the page, which has no permission to
+/// call it. It shows the camera behind the page, which it makes transparent.
+#[derive(Clone)]
+pub(crate) struct Scanner(pub PluginHandle<Wry>);
+
+/// What the scanner says of the camera's permission.
+#[derive(Deserialize)]
+struct Permissions {
+    camera: String,
+}
+
+#[derive(Serialize)]
+struct ScanOptions {
+    formats: [&'static str; 1],
+    windowed: bool,
+}
+
+/// What the scanner read. Only its content is taken.
+#[derive(Deserialize)]
+struct Read {
+    content: String,
+}
+
+impl Scanner {
+    /// Asks for the camera unless the person has answered before, and says
+    /// whether the app may use it.
+    pub(crate) fn allow(&self) -> Result<bool, PlatformError> {
+        let asked: Permissions = self
+            .0
+            .run_mobile_plugin("requestPermissions", ())
+            .map_err(|_| PlatformError::Refused("the camera's permission was not asked".into()))?;
+        Ok(asked.camera == "granted")
+    }
+
+    /// The scanner's answer carries what it read; it is never logged.
+    pub(crate) fn scan(&self) -> Result<Scanned, PlatformError> {
+        let options = ScanOptions {
+            formats: ["QR_CODE"],
+            windowed: true,
+        };
+        match self.0.run_mobile_plugin::<Read>("scan", options) {
+            Ok(read) => Ok(Scanned::Read(Zeroizing::new(read.content))),
+            Err(PluginInvokeError::InvokeRejected(rejected))
+                if rejected.message.as_deref() == Some("cancelled") =>
+            {
+                Ok(Scanned::Cancelled)
+            }
+            Err(_) => Err(PlatformError::Refused("the scanner did not scan".into())),
+        }
+    }
+
+    /// Puts the camera away and says whether it did.
+    pub(crate) fn put_away(&self) -> Result<(), PlatformError> {
+        self.0
+            .run_mobile_plugin::<()>("cancel", ())
+            .map_err(|_| PlatformError::Refused("the camera did not close".into()))
+    }
+
+    pub(crate) fn cancel(&self) {
+        if self.put_away().is_err() {
+            eprintln!("chord-phone: the camera was not put away");
+        }
+    }
 }
