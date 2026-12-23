@@ -112,6 +112,8 @@ export class Steps {
   /** The list last shown before its turn ended. One first met finished has
       no line to take away. */
   #met: string | null = null;
+  /** When the end of that list's turn was first seen here. */
+  #ended: { key: string; at: number } | null = null;
   #going: { key: string; timer: ReturnType<typeof setTimeout> } | null = null;
   leaving = $state(false);
   line = $derived(this.#key === this.#gone && this.#current?.until !== null ? null : this.#current);
@@ -130,7 +132,10 @@ export class Steps {
       const current = this.#current;
       const key = this.#key;
       const over = current !== null && current.until !== null;
-      if (current && !over) this.#met = key;
+      if (current && !over) {
+        this.#met = key;
+        this.#ended = null;
+      } else if (key !== null && this.#ended?.key !== key) this.#ended = { key, at: Date.now() };
       const stays = !over || this.#gone === key || this.open || this.#hovered === key;
       // What the conversation says meanwhile does not start the leaving over.
       if (!stays && this.#going?.key === key) return;
@@ -140,8 +145,8 @@ export class Steps {
         this.#gone = key;
         return;
       }
-      // The end can be told by another machine's clock.
-      const left = Math.min(LINGER, Math.max(0, current!.until! - Date.now()));
+      // The end can be told by another machine's clock, ahead of this one.
+      const left = Math.max(0, Math.min(current!.until!, this.#ended!.at + LINGER) - Date.now());
       const timer = setTimeout(() => this.#leave(key), left);
       return () => clearTimeout(timer);
     });
