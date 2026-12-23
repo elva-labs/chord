@@ -2230,8 +2230,10 @@ mod through_the_broker {
                 "{} publishes in a second",
                 second.len()
             );
+            // Openings, refusals and announcements count but never wait, so a few
+            // small frames can come on top of a second that is already full.
             assert!(
-                bytes <= MAX_BYTES_PER_SECOND as usize,
+                bytes <= MAX_BYTES_PER_SECOND as usize + 8 * 1024,
                 "{bytes} bytes in a second"
             );
             sent += went[last].1;

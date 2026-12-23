@@ -9763,7 +9763,7 @@ function goneOn(token: string, stage: MovedAway["stage"] = "done") {
 }
 
 describe("a session that went on on another machine", () => {
-  const GONE = "Session sid-1 continues on Studio MacBook. Bring it back here first.";
+  const GONE = "Session sid-1 continues on Studio MacBook. Move it here first.";
 
   it("takes no line sent to it, though it is up and idle here", async () => {
     const row = own(A, "pty-1", "sid-1");
@@ -9784,7 +9784,7 @@ describe("a session that went on on another machine", () => {
     exact(id, "stop");
     flushSync();
     goneOn(row.token);
-    const gone = `Session ${id} continues on Studio MacBook. Bring it back here first.`;
+    const gone = `Session ${id} continues on Studio MacBook. Move it here first.`;
     await handle(call("start", { session: id }));
     expect(last().error).toBe(gone);
     // At rest after a restart, with the turn the stage was saved in.

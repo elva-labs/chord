@@ -2490,7 +2490,8 @@ mod version;
 pub use afterwards::{MovedAwayView, Stage as MoveStage};
 pub use continuing::{
     Check, CheckLine, ContinueChecks, ContinueChoice, ContinueOutcome, ContinueProgress, Continued,
-    Level, NotCarried, PlaceView, Step, StepState, Undone, Waiting, WaitingRun,
+    Level, MovedBack, MovedHere, NotCarried, PlaceView, Step, StepState, Undone, Waiting,
+    WaitingRun,
 };
 pub use elsewhere::{ElsewhereView, SessionRow, TurnThere};
 pub use export::{ExportProgress, ExportStage, Exported};

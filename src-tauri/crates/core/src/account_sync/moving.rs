@@ -96,6 +96,10 @@ pub(crate) enum Change<'a> {
     /// Only reads whether this machine is still the home.
     Inspect,
     Take(Option<Taking<'a>>, Option<&'a Took>),
+    /// Makes the machine this one claimed the session from its home again,
+    /// for a move that is undone. What it holds is run just before each
+    /// write is sent, and nothing is sent when it fails.
+    GiveBack(&'a dyn Fn() -> Result<(), String>),
 }
 
 /// The offer a claim takes along.
@@ -312,8 +316,8 @@ impl Engine {
 
     /// Changes who is the home of the session `token`, or what is offered
     /// of it, in one conditional write. `from` is the home a claim takes
-    /// over from, and for a machine releasing its own session the device id
-    /// it froze it under.
+    /// over from, for a machine releasing its own session the device id it
+    /// froze it under, and for one given back the machine it goes to.
     pub(crate) fn change_home(
         &self,
         token: &str,
@@ -427,6 +431,31 @@ impl Engine {
                             );
                         }
                     }
+                    Change::GiveBack(_) => {
+                        // The home can be the device id this machine had
+                        // before a sign-out.
+                        if home != device && !locked.state.earlier_devices.contains(&home) {
+                            // An earlier try may have reached the account.
+                            return Ok(if home == from {
+                                Claim::Claimed
+                            } else {
+                                Claim::Moved(home)
+                            });
+                        }
+                        let came = item.get("moved").and_then(|moved| moved["from"].as_str());
+                        if came != Some(from.to_string().as_str()) {
+                            return Ok(Claim::Changed);
+                        }
+                        fields.insert("home".into(), Value::String(from.to_string()));
+                        fields.insert(
+                            "state".into(),
+                            serde_json::json!({
+                                "state": "idle", "device": from.to_string(), "at": now
+                            }),
+                        );
+                        fields.insert("moved".into(), Value::Null);
+                        fields.insert("transfer".into(), Value::Null);
+                    }
                     Change::Take(taking, took) => {
                         let carried = item.get("carried").and_then(Value::as_array);
                         // A claim made before a sign-out names the device id
@@ -506,6 +535,9 @@ impl Engine {
                 body: sealed.into(),
                 deleted: false,
             };
+            if let Change::GiveBack(sending) = change {
+                sending().map_err(Error::Settings)?;
+            }
             match self.api().put_record(kind.kind, &id, &put) {
                 Ok(_) => {
                     let mut locked = self.folder.lock()?;
@@ -569,6 +601,19 @@ impl Engine {
         locked.state.earlier_devices.remove(&device);
         locked.save()?;
         Ok(())
+    }
+
+    /// The machine that is the home of the session `token` where that is
+    /// another than this one, under any device id this one had.
+    pub(crate) fn homed_elsewhere(&self, token: &str) -> Result<Option<Id>, Error> {
+        Ok(self
+            .carrying(token)?
+            .map(|carrying| carrying.home)
+            .filter(|home| {
+                self.folder
+                    .peek()
+                    .is_ok_and(|state| !state.earlier_devices.contains(home))
+            }))
     }
 
     /// The sessions whose home is an earlier device id of this machine,

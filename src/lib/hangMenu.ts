@@ -1,7 +1,8 @@
 /**
  * Hangs a menu from the element it stands in, whole inside the window. The
  * menu keeps its natural width, its right edge a row's padding in from the
- * anchor's, and moves right where it would cross the window's left edge. It
+ * anchor's, or its left edge at the anchor's with `start`, and moves over
+ * where it would cross the window's edge. It
  * hangs under the anchor, or stands over it when it carries the `up` class
  * or the room under is too small.
  *
@@ -9,7 +10,7 @@
  * clips it or paints over it, and stays the anchor's child, so events and
  * scoped styles reach it as any other. It follows the anchor while open.
  */
-export function hangMenu(node: HTMLElement, options: { gap?: number } = {}) {
+export function hangMenu(node: HTMLElement, options: { gap?: number; start?: boolean } = {}) {
   const anchor = node.parentElement!;
   const gap = options.gap ?? 2;
   const edge = 4;
@@ -32,7 +33,7 @@ export function hangMenu(node: HTMLElement, options: { gap?: number } = {}) {
     const width = node.offsetWidth;
     const height = node.offsetHeight;
     const inset = parseFloat(getComputedStyle(node).getPropertyValue("--row-pad-x")) || 0;
-    const left = Math.max(edge, Math.min(at.right - inset - width, window.innerWidth - width - edge));
+    const left = Math.max(edge, Math.min(options.start ? at.left : at.right - inset - width, window.innerWidth - width - edge));
     const under = at.bottom + gap;
     const over = at.top - gap - height;
     const fitsUnder = under + height <= window.innerHeight - edge;

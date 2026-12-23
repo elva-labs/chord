@@ -92,6 +92,8 @@ import {
   type ManifestHarness,
   type Media,
   type MovedAway,
+  type MovedBack,
+  type MovedHere,
   type NameRequest,
   type NamedProfile,
   type NotesKept,
@@ -688,8 +690,8 @@ const tauriCore: Core = {
   },
   accountSessionsGone: (tokens) => invoke<void>("account_sessions_gone", { tokens }),
   accountElsewhereBriefing: (token) => invoke<string>("account_elsewhere_briefing", { token }),
-  accountContinueChecks: (token, folders, into, account) =>
-    invoke<ContinueChecks>("account_continue_checks", { token, folders, into, account }),
+  accountContinueChecks: (token, folders, into, account, now) =>
+    invoke<ContinueChecks>("account_continue_checks", { token, folders, into, account, now: now === true }),
   accountContinue: (choice, attempt) => invoke<ContinueOutcome>("account_continue", { choice, attempt }),
   accountContinueCancel: (attempt) => invoke<void>("account_continue_cancel", { attempt }),
   async onAccountContinueProgress(handler) {
@@ -698,6 +700,10 @@ const tauriCore: Core = {
   accountContinueClaim: (token) => invoke<ContinueOutcome>("account_continue_claim", { token }),
   accountContinueUndo: (token) => invoke<ContinueUndone>("account_continue_undo", { token }),
   accountContinueForget: (token) => invoke<void>("account_continue_forget", { token }),
+  accountMovedHere: () => invoke<MovedHere[]>("account_moved_here"),
+  accountMoveBack: (token) => invoke<MovedBack>("account_move_back", { token }),
+  accountMovedBackTold: (token) => invoke<void>("account_moved_back_told", { token }),
+  accountStayHere: (token) => invoke<void>("account_stay_here", { token }),
   sessionHold: (project, request) => invoke("session_hold", { project, request }),
   sessionTakeBack: (token) => invoke("session_take_back", { token }),
   sessionStartHereAnyway: (token) => invoke("session_start_here_anyway", { token }),
@@ -1478,6 +1484,14 @@ const detachedCore: Core = {
   async accountContinueForget() {
     throw new Error("no core");
   },
+  async accountMovedHere() {
+    return [];
+  },
+  async accountMoveBack() {
+    throw new Error("no core");
+  },
+  async accountMovedBackTold() {},
+  async accountStayHere() {},
   async sessionHold() { throw new Error("no core"); },
   async sessionTakeBack() { throw new Error("no core"); },
   async sessionStartHereAnyway() { throw new Error("no core"); },

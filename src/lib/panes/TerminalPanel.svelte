@@ -45,7 +45,7 @@
     withOwner,
     type Shell,
   } from "$lib/terminals.svelte";
-  import { startup } from "$lib/reopen.svelte";
+  import { startup } from "$lib/startup.svelte";
   import { byKey as sessionByKey, shownName } from "$lib/sessions.svelte";
   import { projectLabel } from "$lib/workspace.svelte";
   import { shellClosedNote } from "$lib/reconnect.svelte";
