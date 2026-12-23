@@ -803,6 +803,7 @@ export function isHeld(error: unknown): boolean {
     it by from the history it came in; `from` is that history, which the
     window sets on it. */
 export interface IntegratedImage {
+  picture?: { id: string; width: number; height: number };
   mediaType: string;
   data: string;
   ref?: string;

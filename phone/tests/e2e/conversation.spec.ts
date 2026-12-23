@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import type { SessionsList } from "../../src/phone";
 import { ASKS_TO_RUN, relayDone, relayHistory, relaySnapshot } from "../conversations";
@@ -1233,4 +1234,93 @@ test("a replacement request clears the reconnecting notice", async ({ page }) =>
   await tellEvent(page, { ...ASKS_TO_RUN, input: { command: "different" } });
   await expect(page.getByTestId("permission-object")).toContainText("different");
   await expect(page.getByTestId("dock-error")).toHaveCount(0);
+});
+
+function pagedPictures(): FakeConversation {
+  const conversation = imageConversation();
+  const event = conversation.history!.items.at(-1)!.event;
+  if (event.type !== "message") throw new Error("Missing photo fixture");
+  event.text = "Here’s the board on my computer.";
+  event.images[0].picture = { id: "board", width: 1280, height: 800 };
+  conversation.images = { board: { mediaType: "image/png", data: readFileSync("../docs/orchestrator-board.png").toString("base64") } };
+  conversation.thumbnails = { board: { mediaType: "image/png", data: PIXEL } };
+  return conversation;
+}
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`a picture reserves its frame, opens in parts and closes with Back, ${scheme}`, async ({ page, browserName }) => {
+    const conversation = pagedPictures();
+    const data = conversation.images!.board.data;
+    const small = await page.evaluate(async data => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${data}`;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = 320;
+      canvas.height = 200;
+      canvas.getContext("2d")!.drawImage(image, 0, 0, 320, 200);
+      return canvas.toDataURL("image/jpeg", .75).split(",")[1];
+    }, data);
+    conversation.thumbnails!.board = { mediaType: "image/jpeg", data: small };
+    await openConversation(page, conversation, { scheme });
+    const tile = page.getByTestId("sent-image");
+    await expect(tile).toBeEnabled();
+    await expect.poll(() => tile.locator("img").evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(320);
+    const frame = await tile.boundingBox();
+    expect(frame!.width / frame!.height).toBeCloseTo(1.6);
+    const requests = async () => (await heard(page)).calls.filter(c => c.method === "history_images").map(c => c.params);
+    expect(await requests()).toEqual([{ picture: "board", full: false, offset: 0 }]);
+    await pick(page, { name: "chord.png", mimeType: "image/png", buffer: readFileSync("../docs/app-icon.png") });
+    await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
+    await shoot(page, `pictures-${scheme}`);
+    await tile.tap();
+    const viewer = page.getByTestId("picture-viewer");
+    await expect(viewer).toBeVisible();
+    const picture = viewer.locator("img");
+    await expect.poll(() => picture.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1280);
+    expect((await requests()).slice(1).map(p => p.offset)).toEqual(Array.from({ length: Math.ceil(data.length / 32768) }, (_, n) => n * 32768));
+    expect((await picture.boundingBox())!.width).toBe(page.viewportSize()!.width);
+    await shoot(page, `viewer-${scheme}`);
+    if (browserName === "chromium") {
+      const cdp = await page.context().newCDPSession(page);
+      for (const [type, gap] of [["touchStart", 30], ["touchMove", 80], ["touchEnd", 0]] as const) {
+        await cdp.send("Input.dispatchTouchEvent", { type, touchPoints: gap ? [{ x: 200-gap, y: 450 }, { x: 200+gap, y: 450 }] : [] });
+      }
+      await expect.poll(async () => (await picture.boundingBox())!.width).toBeGreaterThan(600);
+    }
+    await page.goBack();
+    await expect(viewer).toHaveCount(0);
+    await expect(tile).toBeVisible();
+    const count = (await requests()).length;
+    await tile.tap();
+    await expect.poll(() => picture.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1280);
+    expect((await requests()).length).toBe(count);
+    await page.getByTestId("close-image").click();
+    await expect(viewer).toHaveCount(0);
+  });
+}
+
+test("a missing picture explains the loss without shifting the thread", async ({ page }) => {
+  await openConversation(page, { ...pagedPictures(), thumbnails: {} });
+  await expect(page.getByTestId("image-unread")).toHaveText("Gone from computer.");
+  await expect(page.getByTestId("sent-image")).toBeDisabled();
+  await page.clock.fastForward(60000);
+  expect((await heard(page)).calls.filter(c => c.method === "history_images")).toHaveLength(1);
+});
+
+test("offscreen pictures wait for the user to scroll to them", async ({ page }) => {
+  const conversation = pagedPictures();
+  const items = conversation.history!.items;
+  const last = items.pop()!;
+  items.unshift(last);
+  for (let i=0; i<35; i++) items.push({ at: NOW, event: { type: "message", message: `later-${i}`, text: "A later message", state: "sent", error: null, images: [] } });
+  await openConversation(page, conversation);
+  const tile = page.getByTestId("sent-image");
+  await expect(tile).toBeAttached();
+  await expect(tile).not.toBeInViewport();
+  expect((await heard(page)).calls.filter(c => c.method === "history_images")).toHaveLength(0);
+  const before = await tile.boundingBox();
+  await tile.scrollIntoViewIfNeeded();
+  await expect(tile.locator("img")).toBeVisible();
+  expect((await tile.boundingBox())!.height).toBe(before!.height);
 });

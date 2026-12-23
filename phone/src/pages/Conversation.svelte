@@ -24,6 +24,7 @@
   import type { Message } from "$lib/conversation.svelte";
   import type { RequestAnswers } from "$lib/requestAsk";
   import SessionMenu from "../components/SessionMenu.svelte";
+  import Picture from "../components/Picture.svelte";
   import Composer from "../components/Composer.svelte";
   import { outboxOf, outgoing } from "../outbox.svelte";
   import { phone } from "../phone";
@@ -33,6 +34,7 @@
   import { onlyOnTheMachine, shownTalk, talkFor, type Talk } from "../talk.svelte";
 
   setContext<HistoryImagePolicy>(HISTORY_IMAGE_POLICY, {
+    tile: Picture,
     unavailable(image) {
       const of = image.from;
       if (!of) return null;
