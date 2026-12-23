@@ -93,3 +93,9 @@ body {
   z-index: -1;
   background: linear-gradient(var(--tint-side), var(--tint-side)), var(--tint-backdrop);
 }
+
+/* A see-through card is close in tone to the ground around it, so on an
+   iPhone its edge is a hairline of the background's own line over a drop. */
+:root[data-platform="iphone"][data-background][data-cards] {
+  --card-cast: 0 0 0 0.5px var(--tint-line-strong), 0 2px 8px rgb(0 0 0 / 0.08);
+}

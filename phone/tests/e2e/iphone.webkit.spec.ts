@@ -104,6 +104,20 @@ test("a list longer than the screen keeps its background to the end", async ({ p
   expect(ground.own).toBe("none");
 });
 
+for (const scheme of ["light", "dark"] as const) {
+  test(`a see-through card has an edge and a drop on a colour background, ${scheme === "light" ? "by day" : "by night"}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await open(page, signedIn({ appearance: DUSK }));
+    await expect(page.locator("html")).toHaveAttribute("data-cards", "");
+    const edged = (card: Locator) => expect(card).toHaveCSS("box-shadow", /rgba\(.+\) 0px 0px 0px 0\.5px, rgba\(0, 0, 0, 0\.08\) 0px 2px 8px 0px/);
+    await page.getByTestId("settings-button").click();
+    await edged(page.getByTestId("settings").locator("section").first());
+    await page.getByTestId("back").click();
+    await page.getByTestId("session-row").filter({ hasText: "Bound the relay" }).click();
+    await edged(page.locator(".conversation .card"));
+  });
+}
+
 test("Settings says what an iPhone has and offers no notifications", async ({ page }) => {
   await open(page, signedIn());
   await page.getByTestId("settings-button").click();
