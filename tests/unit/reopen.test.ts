@@ -78,6 +78,7 @@ const takenUp = vi.hoisted(() => ({
   ids: [] as string[],
   killed: [] as string[],
   detached: [] as string[],
+  written: [] as [string, string][],
   gone: new Set<string>(),
   away: new Set<string>(),
   ended: new Map<string, { code: number | null; clean: boolean }>(),
@@ -93,6 +94,7 @@ vi.mock("$lib/core", async (actual) => ({
       if (takenUp.conflict) throw new Error("session already running: " + takenUp.conflict);
       return { ptyId: `pty-${spawned.length + 10}`, sessionId: options.session ?? null };
     },
+    write: async (id: string, text: string) => { takenUp.written.push([id, text]); },
     ptyDetach: async (id: string) => { takenUp.detached.push(id); },
     kill: async (id: string) => { takenUp.killed.push(id); },
     resize: async () => {},
@@ -442,6 +444,7 @@ describe("terminals on another machine", () => {
   beforeEach(() => {
     takenUp.ids.length = 0;
     takenUp.detached.length = 0;
+    takenUp.written.length = 0;
     takenUp.gone.clear();
     takenUp.away.clear();
     takenUp.ended.clear();
@@ -526,6 +529,73 @@ describe("terminals on another machine", () => {
       expect(await launch(row.key, 80, 24, () => {})).toBe(false);
       expect(row.status).toBe("exited");
       expect(waitingFor(row.key)).toEqual(["Count the files"]);
+    });
+
+    /** The window loads again on what is on record, with nothing in memory. */
+    const reload = () => {
+      flushSync();
+      stop();
+      resetTerminalWork();
+      resetSessions();
+      stop = reopen();
+      return forProject(R)[0];
+    };
+    const kept = () => (JSON.parse(localStorage.getItem(KEY)!) as { open: { waiting?: unknown }[] }).open;
+
+    it("keeps what waits over a reload of the window, and types it once a turn ends", async () => {
+      stop = reopen();
+      const row = asked();
+      await launch(row.key, 80, 24, () => {});
+      const back = reload();
+      expect(waitingFor(back.key)).toEqual(["Count the files"]);
+      expect(await launch(back.key, 80, 24, () => {})).toBe(true);
+      expect(waitingFor(back.key)).toEqual(["Count the files"]);
+      exact("conv-7", "stop");
+      await vi.waitFor(() => expect(waitingFor(back.key)).toEqual([]));
+      expect(takenUp.written.map(([id, text]) => [id, text])).toEqual([[PTY, "Count the files"], [PTY, "\r"]]);
+      flushSync();
+      expect(kept()[0]).not.toHaveProperty("waiting");
+    });
+
+    it("keeps what waits over a reload where its terminal has ended", async () => {
+      stop = reopen();
+      const row = asked();
+      takenUp.ended.set(PTY, { code: 0, clean: true });
+      await launch(row.key, 80, 24, () => {});
+      expect(row.status).toBe("exited");
+      expect(row.unread).toBe(false);
+      expect(waitingFor(reload().key)).toEqual(["Count the files"]);
+    });
+
+    it("lets go of what waits on record when it is dropped, and when the row closes", async () => {
+      stop = reopen();
+      const row = asked();
+      await launch(row.key, 80, 24, () => {});
+      flushSync();
+      expect(kept()[0].waiting).toEqual(["Count the files"]);
+      dropWaiting(row.key);
+      flushSync();
+      expect(kept()[0]).not.toHaveProperty("waiting");
+      const back = reload();
+      expect(waitingFor(back.key)).toEqual([]);
+
+      const other = create(R, "conv-8", "claude-code", null, "And the tests", null, null, undefined, "terminal");
+      await launch(other.key, 80, 24, () => {});
+      flushSync();
+      expect(kept().map((entry) => entry.waiting)).toContainEqual(["And the tests"]);
+      close(other.key);
+      flushSync();
+      expect(localStorage.getItem(KEY)).not.toContain("And the tests");
+    });
+
+    it.each([{ bad: "Count the files" }, { bad: ["Count the files", 7] }, { bad: null }])("brings the row back without words it cannot read: $bad", ({ bad }) => {
+      localStorage.setItem(KEY, JSON.stringify({
+        open: [{ project: R, id: "conv-7", agent: "claude-code", startIn: null, model: null, pty: PTY, waiting: bad }],
+        active: null,
+      }));
+      stop = reopen();
+      expect(forProject(R)).toHaveLength(1);
+      expect(waitingFor(forProject(R)[0].key)).toEqual([]);
     });
 
     it("gives it to the run the row starts where a terminal here has gone", async () => {

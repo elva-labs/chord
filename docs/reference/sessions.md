@@ -1960,7 +1960,8 @@ Until then a line over the terminal reads Not sent yet, with the words.
 Send now types them at once, and its close button drops them. Words that
 begin with `/` or `!`, which the agent would run as a command, wait for
 Send now. A terminal takes no images, so the words say how many were left
-out. What still waits is kept until the row closes or the window reloads.
+out. What waits is kept with the row until it is sent, dropped or the row
+closes, also when the window reloads or Chord starts again.
 
 ### The agent's steps
 

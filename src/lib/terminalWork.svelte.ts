@@ -6,7 +6,8 @@
  * to it meanwhile are typed in there, each once a turn of the agent has
  * ended, since a line typed into a menu could answer it. Until then the
  * pane says they wait, and the user can send or drop them. A line the
- * agent would run as a command waits for the user.
+ * agent would run as a command waits for the user. What waits is on record
+ * with the row, so it outlives a reload of the window.
  */
 import { SvelteMap } from "svelte/reactivity";
 import { idle, oneLine, runsShell, slashLed, typeLine } from "$lib/conductor.svelte";
@@ -80,7 +81,9 @@ export function sendWaitingNow(key: string): Promise<void> {
   return deliver(key);
 }
 
-onTerminalRun((key, words) => {
+/** Holds words for a row until they are sent, dropped or the row closes.
+    The record of the open rows keeps them with it. */
+export function holdWaiting(key: string, words: string[]) {
   waiting.set(key, [...waitingFor(key), ...words]);
   if (watching.has(key)) return;
   const stop = $effect.root(() => {
@@ -99,7 +102,9 @@ onTerminalRun((key, words) => {
     });
   });
   watching.set(key, stop);
-});
+}
+
+onTerminalRun(holdWaiting);
 
 /** Test seam. */
 export function resetTerminalWork() {
