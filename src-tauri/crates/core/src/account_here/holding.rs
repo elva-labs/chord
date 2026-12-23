@@ -59,6 +59,9 @@ impl AccountHere {
             if mark.claim != req.claim || mark.target != req.target {
                 return Err("This session is already moving.".into());
             }
+            if mark.left.is_some() {
+                return inner.resolve(&mark, false);
+            }
             if req.cancel {
                 return inner.resolve(&mark, true);
             }
@@ -95,7 +98,10 @@ impl AccountHere {
         {
             return Err("The session is no longer on this machine.".into());
         }
-        let save_mark = |queue, requests: &[crate::integrated::Event]| {
+        // Messages kept from an earlier move that was taken back, or that
+        // came with the session and were not sent yet, wait in a file.
+        let waiting = held_moves::queued(&inner.home, &req.token)?;
+        let save_mark = |queue: Vec<Value>, requests: &[crate::integrated::Event]| {
             let path = crate::kept_asks::path(&inner.home);
             for request in requests {
                 crate::kept_asks::keep(&path, conversation, request)?
@@ -123,7 +129,8 @@ impl AccountHere {
                     source: source.to_string(),
                     conversation: conversation.clone(),
                     account: engine.account_id().to_string(),
-                    queue,
+                    queue: held_moves::joined(&waiting, &queue),
+                    left: None,
                     extra: Default::default(),
                 },
             )
@@ -224,7 +231,14 @@ impl Inner {
         Ok(ticket)
     }
 
+    /// Reads or takes back the home of a held session and acts on what the
+    /// account answers. A session the account no longer has cannot be
+    /// claimed by anyone, so it goes on here; an answer that does not come
+    /// leaves it held.
     fn resolve(&self, mark: &Mark, release: bool) -> Result<Status, String> {
+        if mark.left.is_some() {
+            return self.let_go(mark);
+        }
         let engine = self.engine_now()?;
         let source = engine.this_device().map_err(|e| e.to_string())?;
         if source.to_string() != mark.source || engine.account_id().to_string() != mark.account {
@@ -235,33 +249,76 @@ impl Inner {
         } else {
             Change::Inspect
         };
-        let status = match engine
+        let claim = engine
             .change_home(&mark.token, source, change, self.time.now())
-            .map_err(|e| e.to_string())?
-        {
-            Claim::Gone | Claim::Changed => {
-                return Err("The account could not confirm the session’s home.".into())
-            }
-            Claim::Claimed if !release => return Ok(Status::Waiting),
+            .map_err(|e| e.to_string())?;
+        let carried = || {
+            engine
+                .queue_carried(&mark.token, &mark.claim)
+                .map_err(|e| e.to_string())
+        };
+        match claim {
+            Claim::Changed => Err("The account could not confirm the session’s home.".into()),
+            Claim::Claimed if !release => Ok(Status::Waiting),
             Claim::Claimed => {
-                if !mark.queue.is_empty() {
-                    held_moves::save_queue(&self.home, &mark.token, &mark.queue)?;
-                }
-                Status::Released
+                held_moves::settle_queue(&self.home, mark, carried()?)?;
+                self.unmark(&mark.token)?;
+                Ok(Status::Released)
+            }
+            Claim::Gone => {
+                held_moves::settle_queue(&self.home, mark, false)?;
+                self.unmark(&mark.token)?;
+                Ok(Status::Released)
             }
             Claim::Moved(to) => {
-                // Keep the gate closed until normal move handling owns it.
-                if !self.move_saved(&mark.token, &to.to_string()) {
-                    return Ok(Status::Moved);
-                }
-                Status::Moved
+                held_moves::settle_queue(&self.home, mark, carried()?)?;
+                let left = Mark {
+                    left: Some(to.to_string()),
+                    queue: Vec::new(),
+                    ..mark.clone()
+                };
+                held_moves::save(&self.home, &left)?;
+                self.let_go(&left)
             }
+        }
+    }
+
+    /// Takes away the mark of a session that went elsewhere once the list
+    /// of such sessions, which refuses its start too, holds it, or once it
+    /// is back here.
+    fn let_go(&self, mark: &Mark) -> Result<Status, String> {
+        let back = || {
+            self.engine_now()
+                .and_then(|engine| engine.homed_here().map_err(|e| e.to_string()))
+                .is_ok_and(|here| here.contains(&mark.token))
         };
-        std::fs::remove_file(held_moves::file(&self.home, &mark.token))
-            .map_err(|e| e.to_string())?;
-        self.offers.lock().expect("offers").remove(&mark.token);
+        if self.move_saved(&mark.token) || back() {
+            self.unmark(&mark.token)?;
+        }
+        Ok(Status::Moved)
+    }
+
+    fn unmark(&self, token: &str) -> Result<(), String> {
+        held_moves::remove(&self.home, token)?;
+        self.offers.lock().expect("offers").remove(token);
         self.poke();
-        Ok(status)
+        Ok(())
+    }
+
+    /// Settles the mark an earlier move from here left, after this machine
+    /// claimed the session again: what it held went with that move, unless
+    /// the account does not name its claim as having carried it.
+    pub(super) fn came_back(&self, token: &str) -> Result<(), String> {
+        let Some(mark) = held_moves::read(&self.home, token)? else {
+            return Ok(());
+        };
+        let carried = self
+            .engine_now()?
+            .queue_carried(token, &mark.claim)
+            .map_err(|e| e.to_string())?;
+        crate::kept_asks::went_elsewhere(&crate::kept_asks::path(&self.home), &mark.conversation)?;
+        held_moves::settle_queue(&self.home, &mark, carried)?;
+        self.unmark(token)
     }
 
     pub(super) fn recover_moves(self: &Arc<Self>) {

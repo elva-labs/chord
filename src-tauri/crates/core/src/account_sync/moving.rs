@@ -126,7 +126,8 @@ pub enum Claim {
     Moved(Id),
     /// What was to be claimed or offered is not what the record holds.
     Changed,
-    /// The session is not in the account any more, or does not sync.
+    /// The session is not in the account any more. For a claim or an offer
+    /// also that it does not sync.
     Gone,
 }
 
@@ -318,44 +319,52 @@ impl Engine {
         let device = self.this_device()?;
         let id = ids.id(&kinds::SESSION, token);
         let kind = &kinds::SESSION;
+        let ours = matches!(change, Change::Release | Change::Inspect);
         for _ in 0..ATTEMPTS {
             self.go_on()?;
             match self.api().record(kind.kind, &id) {
-                Ok(record) => self.take_in_current(record, now)?,
+                Ok(record) => {
+                    let deleted = record.deleted;
+                    self.take_in_current(record, now)?;
+                    if deleted {
+                        return Ok(Claim::Gone);
+                    }
+                }
                 Err(account_api::Error::NotFound) => return Ok(Claim::Gone),
                 Err(error) => return Err(error.into()),
             }
+            // Only the account says that the session is gone. For its own
+            // home, what this machine cannot read says nothing.
+            let unread = if ours { Claim::Changed } else { Claim::Gone };
             let (version, body) = {
                 let mut locked = self.folder.lock()?;
                 if !switched_on(&locked.state, kind.part) {
-                    return Ok(Claim::Gone);
+                    return Ok(unread);
                 }
                 if held_newer(&locked.state, kind.kind) {
                     return Err(Error::SchemaNewer(kind.kind));
                 }
                 let Some(mirror) = locked.state.mirror(kind.kind, &id) else {
-                    return Ok(Claim::Gone);
+                    return Ok(unread);
                 };
                 if mirror.gone || mirror.deleting {
-                    return Ok(Claim::Gone);
+                    return Ok(unread);
                 }
                 let Some(item) = items::winning(kind, &id, &mirror.body, &ids) else {
-                    return Ok(Claim::Gone);
+                    return Ok(unread);
                 };
                 let project = item.get("project").and_then(Value::as_str).unwrap_or("");
                 // A session frozen here is released whether or not its
                 // project still syncs.
-                if !matches!(change, Change::Release | Change::Inspect)
-                    && !project_syncs(&locked.state, &ids, project)
-                {
-                    return Ok(Claim::Gone);
+                if !ours && !project_syncs(&locked.state, &ids, project) {
+                    return Ok(unread);
                 }
                 let home = item
                     .get("home")
                     .and_then(Value::as_str)
                     .and_then(|home| home.parse::<Id>().ok());
                 let Some(home) = home else {
-                    return Ok(Claim::Gone);
+                    return Ok(unread);
                 };
                 let held = item.get("transfer");
                 let matches_heads = |ticket: &Transfer| {

@@ -253,11 +253,14 @@ impl Inner {
         }
     }
 
-    pub(super) fn move_saved(&self, token: &str, to: &str) -> bool {
+    /// Whether the state folder lists the session `token` as gone on on
+    /// another machine.
+    pub(super) fn move_saved(&self, token: &str) -> bool {
         let slot = self.moves();
-        slot.moves.entries.get(token).is_some_and(|entry| {
-            entry.to == to && read_moves(&self.moved_path()).get(token) == Some(entry)
-        })
+        slot.moves
+            .entries
+            .get(token)
+            .is_some_and(|entry| read_moves(&self.moved_path()).get(token) == Some(entry))
     }
 
     fn moved_path(&self) -> PathBuf {

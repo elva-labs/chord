@@ -1229,6 +1229,9 @@ impl Inner {
                 left: None,
             });
         }
+        // The mark an earlier move from here left is settled once this
+        // machine is the home again, so it has to read.
+        crate::held_moves::read(&self.home, &choice.token)?;
         if choice.claim.is_some() {
             self.engine_now()?
                 .pull(self.time.now())
@@ -1311,6 +1314,12 @@ impl Inner {
     /// offered.
     pub(super) fn continue_claim(&self, token: &str) -> Result<ContinueOutcome, String> {
         let mut unsure = self.take_unsure(token)?;
+        if self.took_in(&unsure.continued) {
+            // Only its record was left to take away.
+            let continued = unsure.continued.clone();
+            let _ = self.settle_done(token, unsure);
+            return Ok(ContinueOutcome::Continued(continued));
+        }
         if unsure.only_forget() {
             self.settle_unsure(token, None);
             return Err("Only letting it go is offered for it".into());
@@ -1379,7 +1388,8 @@ impl Inner {
     /// again.
     pub(super) fn continue_undo(&self, token: &str) -> Result<Undone, String> {
         let mut unsure = self.take_unsure(token)?;
-        if unsure.continued.transfer.is_some() && unsure.whole() {
+        let took_in = self.took_in(&unsure.continued);
+        if took_in || unsure.continued.transfer.is_some() && unsure.whole() {
             self.settle_unsure(token, None);
             return Err("Check the session’s home before undoing the move.".into());
         }
@@ -1415,7 +1425,8 @@ impl Inner {
             }
         }
         let mut unsure = self.take_unsure(token)?;
-        if unsure.continued.transfer.is_some() && unsure.whole() {
+        let waits = unsure.continued.transfer.is_some() && !self.took_in(&unsure.continued);
+        if waits && unsure.whole() {
             self.settle_unsure(token, None);
             return Err("Check the session’s home before undoing the move.".into());
         }
@@ -1761,15 +1772,24 @@ impl Inner {
         .map_err(|error| error.to_string())
     }
 
-    /// Save the queue and pending requests before releasing the journal.
+    /// Whether what came with the claim of `continued` was taken in here,
+    /// after which the session may have started and sent it.
+    fn took_in(&self, continued: &Continued) -> bool {
+        continued.transfer.as_ref().is_some_and(|ticket| {
+            crate::held_moves::took_in(&self.home, &continued.token, &ticket.id).unwrap_or(false)
+        })
+    }
+
+    /// Saves the queue and pending requests before releasing the journal.
     fn keep_transfer(&self, continued: &Continued) -> Result<(), String> {
+        self.came_back(&continued.token)?;
         if let Some(ticket) = &continued.transfer {
             crate::kept_asks::take_in(
                 &crate::kept_asks::path(&self.home),
                 &continued.placed.session,
                 &ticket.asks,
             )?;
-            crate::held_moves::save_queue(&self.home, &continued.token, &ticket.queue)?;
+            crate::held_moves::take_in(&self.home, &continued.token, &ticket.id, &ticket.queue)?;
         }
         Ok(())
     }

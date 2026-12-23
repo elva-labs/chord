@@ -26,9 +26,28 @@ pub(crate) struct Mark {
     pub account: String,
     pub source: String,
     pub queue: Vec<Value>,
+    /// The machine that claimed the session, once the account named it. The
+    /// queue is settled then, and the mark only stands until the move is
+    /// listed among those that went elsewhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<String>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, Value>,
 }
+
+/// The messages that wait for a session's next start here.
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct Queue {
+    /// The claims made here whose messages were taken in, so that none is
+    /// taken in twice.
+    #[serde(default)]
+    pub claims: Vec<String>,
+    #[serde(default)]
+    pub messages: Vec<Value>,
+}
+
+/// The most claims a queue names.
+const CLAIMS_MOST: usize = 32;
 
 fn folder(home: &Path) -> PathBuf {
     crate::home::dir(home).join("moving")
@@ -60,19 +79,23 @@ pub(crate) fn check_conversation(home: &Path, conversation: &str) -> Result<(), 
 }
 
 /// Refuses a session whose move here the account has not confirmed. It
-/// stands in the runs that wait until its claim is answered.
+/// stands in the runs that wait until its claim is answered and its queue
+/// taken in.
 pub(crate) fn check_claimed(home: &Path, token: &str) -> Result<(), String> {
     let Ok(bytes) = std::fs::read(crate::home::dir(home).join("continuing.json")) else {
         return Ok(());
     };
     let runs: serde_json::Map<String, Value> = serde_json::from_slice(&bytes).unwrap_or_default();
-    let waits = runs
+    let Some(claim) = runs
         .get(token)
-        .is_some_and(|run| run["continued"]["transfer"]["id"].is_string());
-    if waits {
-        return Err("The move is waiting for the account.".into());
+        .and_then(|run| run["continued"]["transfer"]["id"].as_str())
+    else {
+        return Ok(());
+    };
+    if took_in(home, token, claim)? {
+        return Ok(());
     }
-    Ok(())
+    Err("The move is waiting for the account.".into())
 }
 
 pub(crate) fn read(home: &Path, token: &str) -> Result<Option<Mark>, String> {
@@ -110,17 +133,106 @@ fn queue_file(home: &Path, token: &str) -> PathBuf {
     file(home, token).with_extension("queue")
 }
 
-pub(crate) fn save_queue(home: &Path, token: &str, queue: &[Value]) -> Result<(), String> {
-    let data = serde_json::to_string(queue).map_err(|e| e.to_string())?;
-    crate::hook::write_whole_at(&queue_file(home, token), &data, None).map(|_| ())
-}
-
-pub(crate) fn queued(home: &Path, token: &str) -> Result<Vec<Value>, String> {
+pub(crate) fn queue(home: &Path, token: &str) -> Result<Queue, String> {
     let path = queue_file(home, token);
     match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
+            format!(
+                "The messages waiting for this session cannot be read. They are in {} ({e}).",
+                path.display()
+            )
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Queue::default()),
         Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+fn write_queue(home: &Path, token: &str, queue: &Queue) -> Result<(), String> {
+    let path = queue_file(home, token);
+    if queue.claims.is_empty() && queue.messages.is_empty() {
+        return match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        };
+    }
+    let data = serde_json::to_string(queue).map_err(|e| e.to_string())?;
+    crate::hook::write_whole_at(&path, &data, None).map(|_| ())
+}
+
+/// The messages that wait for the session's next start here.
+pub(crate) fn queued(home: &Path, token: &str) -> Result<Vec<Value>, String> {
+    queue(home, token).map(|queue| queue.messages)
+}
+
+/// Puts `messages` in place of those that wait.
+pub(crate) fn save_queue(home: &Path, token: &str, messages: &[Value]) -> Result<(), String> {
+    let queue = Queue {
+        messages: messages.to_vec(),
+        ..queue(home, token)?
+    };
+    write_queue(home, token, &queue)
+}
+
+/// `first` and then those of `then` it does not hold, by message id.
+pub(crate) fn joined(first: &[Value], then: &[Value]) -> Vec<Value> {
+    let mut all = first.to_vec();
+    for message in then {
+        if !holds(&all, message) {
+            all.push(message.clone());
+        }
+    }
+    all
+}
+
+fn holds(messages: &[Value], message: &Value) -> bool {
+    messages
+        .iter()
+        .any(|held| held["message"] == message["message"])
+}
+
+/// Whether the messages of the claim `claim` were taken in here.
+pub(crate) fn took_in(home: &Path, token: &str, claim: &str) -> Result<bool, String> {
+    Ok(queue(home, token)?.claims.iter().any(|held| held == claim))
+}
+
+/// Takes in the messages a claim made here brought, once for each claim.
+pub(crate) fn take_in(
+    home: &Path,
+    token: &str,
+    claim: &str,
+    messages: &[Value],
+) -> Result<(), String> {
+    let mut queue = queue(home, token)?;
+    if queue.claims.iter().any(|held| held == claim) {
+        return Ok(());
+    }
+    queue.messages = joined(&queue.messages, messages);
+    queue.claims.push(claim.to_string());
+    let over = queue.claims.len().saturating_sub(CLAIMS_MOST);
+    queue.claims.drain(..over);
+    write_queue(home, token, &queue)
+}
+
+/// Settles the messages a mark holds: those that went with a claim no
+/// longer wait here, and the others wait for the next start here. Done
+/// again it changes nothing.
+pub(crate) fn settle_queue(home: &Path, mark: &Mark, carried: bool) -> Result<(), String> {
+    if mark.queue.is_empty() {
+        return Ok(());
+    }
+    let mut queue = queue(home, &mark.token)?;
+    if carried {
+        queue.messages.retain(|held| !holds(&mark.queue, held));
+    } else {
+        queue.messages = joined(&mark.queue, &queue.messages);
+    }
+    write_queue(home, &mark.token, &queue)
+}
+
+pub(crate) fn remove(home: &Path, token: &str) -> Result<(), String> {
+    match std::fs::remove_file(file(home, token)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
     }
 }
 
@@ -136,6 +248,7 @@ pub(crate) fn mark_for_test(home: &Path, token: &str) {
             account: "account".into(),
             source: "here".into(),
             queue: vec![],
+            left: None,
             extra: Default::default(),
         },
     )
@@ -159,6 +272,7 @@ mod tests {
                 account: "account".into(),
                 source: "here".into(),
                 queue: vec![],
+                left: None,
                 extra: Default::default(),
             },
         )

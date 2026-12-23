@@ -3015,3 +3015,143 @@ fn an_offer_left_for_another_machine_goes_along_with_a_plain_move_here() {
     );
     assert_eq!(queued_in(two._home._home.path()), ["next"]);
 }
+
+#[test]
+fn a_queue_taken_back_goes_along_with_the_next_move() {
+    let two = Two::new("queue-again");
+    two.publish(true);
+    let source = two.source();
+    let there = two._a_home.path();
+    two.held(&source, &two.request(id(9)), vec![message("first")]);
+    source.take_back(TOKEN).unwrap();
+    assert_eq!(queued_in(there), ["first"]);
+    let req = two.request(two.engine().this_device().unwrap());
+    two.held(&source, &req, vec![message("first"), message("second")]);
+    assert!(matches!(
+        two.take_here(Some(&req.claim)),
+        ContinueOutcome::Continued(_)
+    ));
+    assert_eq!(queued_in(two._home._home.path()), ["first", "second"]);
+    source.inner().last_recovery.lock().unwrap().take();
+    source.inner().recover_moves();
+    assert!(queued_in(there).is_empty());
+}
+
+#[test]
+fn a_mark_left_behind_does_not_bring_its_queue_back() {
+    use crate::account_here::holding::Status;
+    let two = Two::new("old-mark");
+    two.publish(true);
+    let source = two.source();
+    let there = two._a_home.path();
+    let req = two.request(two.engine().this_device().unwrap());
+    two.held(&source, &req, vec![message("sent")]);
+    assert!(matches!(
+        two.take_here(Some(&req.claim)),
+        ContinueOutcome::Continued(_)
+    ));
+    // The session comes back before the source looked at its mark, and
+    // brings a message of its own.
+    let from = two.engine().this_device().unwrap();
+    crate::held_moves::take_in(there, TOKEN, "return", &[message("new")]).unwrap();
+    assert_eq!(
+        two.a
+            .change_home(TOKEN, from, Change::Take(None, None), T0 + 70_000)
+            .unwrap(),
+        Claim::Claimed
+    );
+    assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Released));
+    assert_eq!(queued_in(there), ["new"]);
+}
+
+#[test]
+fn a_mark_whose_session_went_blocks_its_start_with_its_queue_settled() {
+    use crate::account_here::holding::Status;
+    let two = Two::new("left-mark");
+    two.publish(true);
+    let source = two.source();
+    let there = two._a_home.path();
+    let req = two.request(two.engine().this_device().unwrap());
+    two.held(&source, &req, vec![message("sent")]);
+    assert!(matches!(
+        two.take_here(Some(&req.claim)),
+        ContinueOutcome::Continued(_)
+    ));
+    // Its row is closed on the source, so the move is never listed there.
+    assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Moved));
+    let mark = crate::held_moves::read(there, TOKEN).unwrap().unwrap();
+    assert!(mark.left.is_some() && mark.queue.is_empty());
+    assert!(queued_in(there).is_empty());
+}
+
+#[test]
+fn a_claim_whose_record_stayed_is_not_taken_in_twice() {
+    let two = Two::new("record-stayed");
+    two.publish(true);
+    let source = two.source();
+    let here = two._home._home.path();
+    let req = two.request(two.engine().this_device().unwrap());
+    two.held(&source, &req, vec![message("sent")]);
+    two.engine().pull(T0 + 60_000).unwrap();
+    let choice = ContinueChoice {
+        claim: Some(req.claim.clone()),
+        ..two.choice()
+    };
+    let ContinueOutcome::Continued(continued) = two
+        .here
+        .continue_here(&choice, |_| {}, &Cancel::new())
+        .unwrap()
+    else {
+        panic!("not continued")
+    };
+    // The run's record as it stood before the claim, as a restart finds it
+    // when it could not be removed.
+    let unsure = Unsure {
+        account_dir: two._home._home.join("account"),
+        home: two.a.this_device().unwrap(),
+        laid: None,
+        placed: None,
+        continued: continued.clone(),
+        title: None,
+        back_on: None,
+        ending: false,
+        doubt: None,
+        busy: false,
+        unsaved: None,
+        settled: None,
+    };
+    let all = json!({ TOKEN: serde_json::to_value(&unsure).unwrap() });
+    fs::write(two.waiting_file(), all.to_string()).unwrap();
+    two.reread();
+    crate::held_moves::save_queue(here, TOKEN, &[]).unwrap();
+    assert!(crate::held_moves::check_claimed(here, TOKEN).is_ok());
+    assert!(two.here.continue_undo(TOKEN).is_err());
+    assert!(matches!(
+        two.here.continue_claim(TOKEN).unwrap(),
+        ContinueOutcome::Continued(_)
+    ));
+    assert!(queued_in(here).is_empty());
+    assert!(!two.waiting_file().exists());
+}
+
+#[test]
+fn a_session_gone_from_the_account_is_released_with_its_queue() {
+    use crate::account_here::holding::Status;
+    let two = Two::new("record-gone");
+    two.publish(true);
+    let source = two.source();
+    let there = two._a_home.path();
+    let req = two.request(two.engine().this_device().unwrap());
+    two.held(&source, &req, vec![message("kept")]);
+    two.server.state().offline = true;
+    assert!(source.take_back(TOKEN).is_err());
+    assert!(crate::held_moves::check(there, TOKEN).is_err());
+    two.server.state().offline = false;
+    two.a
+        .forget_sessions_here(&[TOKEN.to_string()], T0 + 60_000)
+        .unwrap();
+    two.a.flush(T0 + 60_000, true).unwrap();
+    assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Released));
+    assert!(crate::held_moves::check(there, TOKEN).is_ok());
+    assert_eq!(queued_in(there), ["kept"]);
+}
