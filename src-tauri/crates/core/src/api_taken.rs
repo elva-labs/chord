@@ -328,22 +328,23 @@ impl Core {
         }
     }
 
-    /// Whether the session is known not to be on this machine. Before a
-    /// window told its sessions, and where there are none at all, nothing
-    /// is known.
+    /// Whether the session is known not to be on this machine. Nothing is
+    /// known while no window tells its sessions, or where the store they are
+    /// kept in is not there to be read.
     pub(crate) fn lacks_session(&self, token: &str) -> bool {
-        let window = self.sessions_held.told_by_window();
         let headless = self
             .integrated
             .notifications
             .as_ref()
             .is_some_and(|host| host.daemon);
         let held = self.sessions_held();
-        (window.is_some() || headless)
-            && !held.is_empty()
+        (self.sessions_held.window_tells() || headless)
             && !held.iter().any(|row| row.token == token)
             && self.live_run(token).is_none()
             && self.continues_on(token).is_none()
+            && self
+                .session_store_get()
+                .is_ok_and(|kept| kept.stored && !kept.unreadable)
     }
 
     /// Takes back a message of the session `token`, run by `id` where it

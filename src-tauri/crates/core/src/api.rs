@@ -5385,15 +5385,27 @@ impl Core {
     /// Takes every session row the window holds, and tells other devices
     /// of this machine's when they changed.
     pub fn sessions_held_here(&self, rows: Vec<crate::sessions_held::HeldRow>) {
-        if let Some(host) = &self.integrated.notifications {
-            host.names(&rows);
-            let _ = host.reconcile(&crate::sessions_held::here(&rows));
-        }
-        let first = self.sessions_held.told_by_window().is_none();
+        self.notifications_hear(&rows);
+        let first = !self.sessions_held.window_tells();
         self.sessions_held.window(rows);
         self.tell_sessions_held();
         if let Some(mailbox) = self.mailbox.get().filter(|_| first) {
             mailbox.sessions_changed();
+        }
+    }
+
+    /// The window that told the sessions went. It holds none any more,
+    /// which does not say that they were deleted.
+    pub fn sessions_window_closed(&self) {
+        self.notifications_hear(&[]);
+        self.sessions_held.window_closed();
+        self.tell_sessions_held();
+    }
+
+    fn notifications_hear(&self, rows: &[crate::sessions_held::HeldRow]) {
+        if let Some(host) = &self.integrated.notifications {
+            host.names(rows);
+            let _ = host.reconcile(&crate::sessions_held::here(rows));
         }
     }
 

@@ -5491,7 +5491,7 @@ pub fn run() {
             // The main window gone holds no sessions.
             if matches!(event, tauri::WindowEvent::Destroyed) && window.label() == "main" {
                 if let Some(core) = window.app_handle().try_state::<Arc<Core>>() {
-                    core.sessions_held_here(Vec::new());
+                    core.sessions_window_closed();
                     if let Ok(account) = core.account() {
                         account.window_closed();
                     }

@@ -1259,3 +1259,41 @@ fn a_message_the_agent_was_given_is_never_said_to_be_taken_back() {
     assert!(take_back(&core, &id, M1, &signed).is_err());
     end(core);
 }
+
+/// Has the session of `message` be missing for longer than it may.
+fn long_missing(core: &Core, message: &str) {
+    visit(core);
+    core.mailbox
+        .get()
+        .unwrap()
+        .missing_for(message, Duration::from_secs(601));
+    visit(core);
+}
+
+#[test]
+fn a_message_is_refused_once_the_last_session_is_deleted_and_not_where_the_window_went() {
+    let place = Place::new("mail-last-session");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    // Its session can't be started, so only a deletion ends its message.
+    std::fs::rename(&place.project, place.home.join("away")).unwrap();
+    account.deposit(M1, "Open a PR", None);
+    core.sessions_window_closed();
+    long_missing(&core, M1);
+    assert_eq!(account.stands(M1), Some(Stands::Waiting));
+
+    core.sessions_held_here(vec![]);
+    let store = crate::session_store::store_path(&place.home);
+    let kept = std::fs::read(&store).unwrap();
+    std::fs::write(&store, "{").unwrap();
+    long_missing(&core, M1);
+    assert_eq!(account.stands(M1), Some(Stands::Waiting));
+
+    std::fs::write(&store, kept).unwrap();
+    long_missing(&core, M1);
+    assert_eq!(account.stands(M1), Some(Stands::Refused));
+    assert_eq!(
+        account.now().refused,
+        [(id(M1), RefusalReason::SessionGone)]
+    );
+}
