@@ -253,7 +253,9 @@ record. A timeout opening or following a list closes that attempt.
 
 Both apps keep `relay-events.log`, at most 32 KiB, containing Unix millisecond
 times and fixed connection, renewal, lifecycle, network and session-ending
-categories. The relay client records `peer-gone` when a disconnect notice
+categories. The number after `renewed` counts sessions held across the
+connection change, both hosted and outgoing, including sessions waiting
+for a greeting. It excludes record checks. The relay client records `peer-gone` when a disconnect notice
 marks a peer offline and `peer-reconnected` when it verifies a new connection
 number for a known peer. A `session-ended local-gap` means this receiver
 ran out of time or space for out-of-order frames. A `session-ended peer-gap`

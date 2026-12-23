@@ -1716,6 +1716,32 @@ mod through_the_broker {
     }
 
     #[test]
+    fn renewal_logs_only_the_number_of_sessions_in_each_direction() {
+        let world = desktops();
+        world.host();
+        let (live, _events) = world.open();
+        let _pending = world.opening.open(world.here.id).unwrap();
+        world.hosting.woke();
+        world.opening.woke();
+        for folder in ["here", "there"] {
+            let path = world
+                ._scratch
+                .path()
+                .join(folder)
+                .join("remote/relay-events.log");
+            until("renewal names only the held session count", || {
+                std::fs::read_to_string(&path).is_ok_and(|log| {
+                    log.lines().any(|line| {
+                        line.split_once(' ')
+                            .is_some_and(|(_, event)| event == "renewed 2")
+                    })
+                })
+            });
+        }
+        live.call("ping", Value::Null).unwrap();
+    }
+
+    #[test]
     fn reopening_without_a_close_leaves_one_relay_client() {
         let world = desktops();
         world.host();

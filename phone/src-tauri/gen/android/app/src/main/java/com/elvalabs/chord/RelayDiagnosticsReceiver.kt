@@ -6,7 +6,7 @@ import android.content.Intent
 import android.util.Log
 import java.io.File
 
-internal val diagnosticLine = Regex("[0-9]+ (?:[a-z -]+|follow-(?:hello|live|retry) [0-9]+ms)")
+internal val diagnosticLine = Regex("[0-9]+ (?:[a-z -]+|renewed [0-9]+|follow-(?:hello|live|retry) [0-9]+ms)")
 
 /** A DUMP-permission caller can copy the bounded connection journal to logcat. */
 class RelayDiagnosticsReceiver : BroadcastReceiver() {

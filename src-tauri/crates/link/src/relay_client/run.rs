@@ -1747,7 +1747,9 @@ impl<H: Hosts> Running<H> {
                     }
                     self.replaced.push((old.seq, old.connection));
                 }
-                self.journal.record(Recorded::Renewed);
+                let hosted: usize = self.host.attached().iter().map(|(_, n)| n).sum();
+                self.journal
+                    .record(Recorded::Renewed(hosted + self.sessions.len()));
                 self.send_again(None, Instant::now());
                 self.say_here(number, renewing);
             }

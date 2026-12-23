@@ -1,4 +1,4 @@
-//! Bounded connection diagnostics. Entries contain a time and fixed words only.
+//! Bounded connection diagnostics. Entries contain fixed words, durations and counts.
 
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ pub struct Journal(PathBuf);
 pub enum Event {
     Connected,
     Dropped,
-    Renewed,
+    Renewed(usize),
     RenewalFailed,
     CheckQueued,
     CheckSent,
@@ -91,7 +91,7 @@ impl Event {
         match self {
             Self::Connected => "connected",
             Self::Dropped => "dropped",
-            Self::Renewed => "renewed",
+            Self::Renewed(_) => "renewed",
             Self::RenewalFailed => "renewal-failed",
             Self::CheckQueued => "check-queued",
             Self::CheckSent => "check-sent",
@@ -171,10 +171,13 @@ impl Journal {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
-        let duration = elapsed
-            .map(|d| format!(" {}ms", d.as_millis()))
-            .unwrap_or_default();
-        let line = format!("{time} {}{duration}\n", event.words());
+        let detail = match event {
+            Event::Renewed(count) => format!(" {count}"),
+            _ => elapsed
+                .map(|d| format!(" {}ms", d.as_millis()))
+                .unwrap_or_default(),
+        };
+        let line = format!("{time} {}{detail}\n", event.words());
         let parent = self.0.parent().expect("journal folder");
         std::fs::create_dir_all(parent)?;
         let mut options = std::fs::OpenOptions::new();
