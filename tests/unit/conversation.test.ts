@@ -386,6 +386,37 @@ describe("a conversation, from the core's events", () => {
     expect(currentSteps(conversation)).toBeNull();
   });
 
+  it("starts a fresh count and shows steps completed without an active update", () => {
+    const { conversation, fake, id } = played();
+    fake.startTurn(id);
+    const pending = { text: "Next", status: "pending" } as const;
+    const done = { text: "Old", status: "done" } as const;
+    fake.plan(id, [done, { text: "Before", status: "active" }]);
+    fake.plan(id, [done, { text: "Before", status: "done" }]);
+    expect(currentSteps(conversation)?.label).toBe("All 2 steps done");
+    fake.plan(id, [pending]);
+    fake.plan(id, [pending, pending]);
+    expect(currentSteps(conversation)).toBeNull();
+    fake.plan(id, [pending, { text: "New", status: "done" }]);
+    expect(currentSteps(conversation)).toMatchObject({ label: "New", count: "1 of 2", done: 1 });
+    fake.plan(id, [pending, { text: "New", status: "active" }, pending]);
+    fake.plan(id, [pending, { text: "New", status: "done" }, done]);
+    expect(currentSteps(conversation)).toMatchObject({ label: "New", count: "2 of 3", done: 2 });
+  });
+
+  it("keeps the line through a refusal and ends it with only a server left", () => {
+    const { conversation, fake, id, send } = played();
+    send(M1, "go");
+    fake.startTurn(id);
+    fake.plan(id, [{ text: "Try", status: "active" }, { text: "Test", status: "pending" }]);
+    send(M2, "more");
+    fake.drop(id, M2, "refused");
+    expect(currentSteps(conversation)?.label).toBe("Try");
+    fake.task(id, null, { kind: "shell", background: true, description: "npm run dev" });
+    fake.endTurn(id);
+    expect(currentSteps(conversation)?.label).toBe("Ended with 2 of 2 steps left");
+  });
+
   it("keeps child lists off the line, including a late child with no call", () => {
     const { conversation, fake, id } = played();
     fake.startTurn(id);

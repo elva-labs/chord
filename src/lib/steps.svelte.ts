@@ -9,7 +9,10 @@ export function currentSteps(conversation: Conversation) {
   let latest: Turn | undefined;
   for (let i = conversation.entries.length - 1; i >= 0; i--) {
     const entry = conversation.entries[i];
-    if (entry.kind === "user") message ??= entry.message;
+    if (entry.kind === "user") {
+      const state = conversation.messages[entry.message]?.state;
+      if (state !== "dropped" && state !== "failed") message ??= entry.message;
+    }
     if (entry.kind !== "agent") continue;
     const turn = conversation.turns[entry.turn];
     if (!turn || (message && !turn.messages.includes(message))) return null;
@@ -20,16 +23,18 @@ export function currentSteps(conversation: Conversation) {
     if (n < 2) return null;
     const done = plan.steps.filter((step) => step.status === "done").length;
     const complete = done === n;
-    if (!plan.progress && !complete) return null;
+    const active = plan.steps.some((step) => step.status === "active");
+    const name = plan.progress ?? plan.steps.findLast((step) => step.status === "done")?.text;
+    if (name === undefined) return null;
     const stopped = latest.outcome === "interrupted";
-    const waiting = conversation.tasks.some((task) => !task.ambient && task.status === "running");
+    const waiting = conversation.tasks.some((task) => task.kind === "agent" && !task.ambient && task.status === "running");
     const ended = latest.endedAt !== null && !stopped && !waiting && conversation.current === null;
-    const count = `${complete ? n : Math.min(n, plan.progress?.count ?? n)} of ${n}`;
+    const count = `${done + Number(active)} of ${n}`;
     const label = complete
       ? `All ${n} steps done`
       : ended
         ? `Ended with ${n - done} of ${n} steps left`
-        : plan.progress!.name;
+        : name;
     return {
       plan, n, done, complete, label, count,
       prefix: complete || ended ? "" : stopped ? `Stopped at ${count}` : count,
@@ -59,6 +64,7 @@ export class Steps {
     private read: () => ReturnType<typeof currentSteps>,
     public asked: () => boolean,
     private found: (plan: PlanPart) => boolean,
+    private toComposer: () => void,
   ) {
     $effect(() => {
       const current = this.#current;
@@ -88,8 +94,10 @@ export class Steps {
     });
   }
 
-  toggle() {
-    if (!this.asked()) this.#expanded = this.open ? null : this.line?.plan ?? null;
+  toggle(keyboard: boolean) {
+    if (this.asked()) return;
+    if (keyboard && this.open && this.line?.complete) this.toComposer();
+    this.#expanded = this.open ? null : this.line?.plan ?? null;
   }
 
   hover(on: boolean) {

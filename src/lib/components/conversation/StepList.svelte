@@ -38,6 +38,7 @@
   }
   .history { padding: 2px 0; max-height: none; }
   li {
+    position: relative;
     display: grid;
     grid-template-columns: 14px minmax(0, 1fr) auto;
     column-gap: 9px;

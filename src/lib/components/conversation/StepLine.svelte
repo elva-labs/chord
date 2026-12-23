@@ -42,7 +42,7 @@
     aria-expanded={steps.open}
     aria-disabled={steps.asked()}
     title={line.label}
-    onclick={() => steps.toggle()}
+    onclick={(event) => steps.toggle(event.detail === 0)}
     onpointerenter={() => steps.hover(true)}
     onpointerleave={() => steps.hover(false)}
     data-testid={compact ? "step-count" : "step-line"}

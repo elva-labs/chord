@@ -225,8 +225,8 @@ export interface PlanPart extends Timed {
   call: string | null;
   text: string | null;
   steps: IntegratedPlanStep[];
-  /** Words and count held between finishing one step and starting another. */
-  progress?: { name: string; count: number };
+  /** Words held between finishing one step and starting another. */
+  progress?: string;
   /** Distinguishes a list from a written plan recorded at the same time. */
   listKey?: string;
 }
@@ -1384,9 +1384,8 @@ export class Conversation {
           plan.until = now;
         }
         const active = event.steps.find((step) => step.status === "active");
-        if (active) {
-          plan.progress = { name: active.text, count: event.steps.filter((step) => step.status === "done").length + 1 };
-        } else if (event.steps.length === 0) delete plan.progress;
+        if (active) plan.progress = active.text;
+        else if (event.steps.every((step) => step.status === "done")) delete plan.progress;
         break;
       }
       case "turnDiff": {

@@ -193,7 +193,7 @@
     },
   };
 
-  /** The keyboard back to the composer, once the goal form closes. */
+  /** The keyboard back to the composer, once a control above it closes. */
   function toComposer() {
     view?.querySelector<HTMLTextAreaElement>("[data-testid='composer-input']")?.focus();
   }
@@ -517,6 +517,7 @@
     () => over || cannotUse ? null : currentSteps(conversation),
     () => docked.some(answerable),
     (plan) => !!plan.listKey && conversation.opened.has(plan.listKey),
+    toComposer,
   );
   setContext(desktopSteps, steps);
   let onGoal = $derived(goals && goal !== null && !goalForms.has(session.key) && strip?.showingRun());

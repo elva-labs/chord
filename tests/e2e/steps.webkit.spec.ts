@@ -57,6 +57,56 @@ test("steps open upwards at the current item and yield to an unanswered question
   await expect(line).toHaveText("Ended with 4 of 6 steps left");
 });
 
+test("a repeated update resumes stopped steps through a refused message", async ({ page }) => {
+  await open(page);
+  const line = page.getByTestId("step-line");
+  await act(page, begin + list(2, 1) + 'f.endTurn(id, "interrupted");');
+  await expect(line).toContainText("Stopped at 1 of 2");
+  await act(page, begin);
+  await expect(line).toHaveCount(0);
+  await act(page, list(2, 1));
+  await expect(line).toHaveText("1 of 2 Step 1");
+  await act(page, 'const message = crypto.randomUUID(); f.send(id, message, "more"); f.drop(id, message, "refused");');
+  await expect(line).toHaveText("1 of 2 Step 1");
+  await act(page, 'f.task(id, null, {kind:"shell", background:true, description:"npm run dev"}); f.endTurn(id);');
+  await expect(line).toHaveText("Ended with 2 of 2 steps left");
+});
+
+test("the last of 61 steps scrolls within the list and leaves the composer in place", async ({ page }) => {
+  await open(page);
+  await act(page, begin + list(61, 58));
+  const line = page.getByTestId("step-line");
+  const input = page.getByTestId("composer-input");
+  await expect(line).toContainText("58 of 61");
+  const top = (await input.boundingBox())!.y;
+  await line.click();
+  const items = page.getByTestId("step-list").locator("li");
+  await expect(items.nth(57)).toBeInViewport();
+  await items.last().locator(".sr").evaluate((el) => el.scrollIntoView());
+  await expect(items.last()).toBeInViewport();
+  await expect(input).toBeInViewport();
+  expect((await input.boundingBox())!.y).toBe(top);
+});
+
+test("a fresh list waits for work and keyboard close returns to the composer", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await open(page);
+  const line = page.getByTestId("step-line");
+  await act(page, begin + list(2, 2) + list(2, 3));
+  await expect(line).toHaveText("All 2 steps done");
+  await act(page, list(1, 0) + list(2, 0) + list(3, 0));
+  await expect(line).toHaveCount(0);
+  await act(page, 'f.plan(id, [{text:"Review",status:"done"}, {text:"Ship",status:"pending"}]);');
+  await expect(line).toContainText("1 of 2");
+  await expect(line).toContainText("Review");
+  await line.press("Enter");
+  await expect(page.getByTestId("step-list")).toBeVisible();
+  await act(page, list(2, 3) + "f.endTurn(id);");
+  await expect(line).toHaveText("All 2 steps done");
+  await line.press("Enter");
+  await expect(page.getByTestId("composer-input")).toBeFocused();
+});
+
 test("finished steps wait for the user before giving the list to history", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await open(page);
