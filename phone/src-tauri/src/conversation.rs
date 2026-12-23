@@ -3,8 +3,8 @@
 //! The page follows one session at a time, by its machine and token, and
 //! names that session with every call. A call that names another is
 //! refused, except a message and the start it needs to a session the page
-//! followed before or whose destination the phone’s own list names, and
-//! the snapshot and history used to check delivery:
+//! followed before or whose destination the phone’s own list names, taking
+//! that message back, and the snapshot and history used to check delivery:
 //! a message goes to the session it was written to, also
 //! once the page has left it. Besides the session, the page names a method
 //! and what is its own to give, such as the text of a message; the
@@ -31,7 +31,10 @@ use crate::sessions::watch::{Followed, Watch};
 /// The methods on the session's run, and what of the page's they take.
 const ON_THE_RUN: &[(&str, &[&str])] = &[
     ("integrated_snapshot", &[]),
-    ("integrated_send", &["message", "text", "images", "written"]),
+    (
+        "integrated_send",
+        &["message", "text", "images", "written", "signed"],
+    ),
     ("integrated_send_now", &[]),
     ("integrated_withdraw", &["message"]),
     ("integrated_configure", &["model", "effort", "mode"]),
@@ -74,6 +77,7 @@ const WRITES: &[&str] = &[
     "integrated_snapshot",
     "integrated_history",
     "integrated_taken",
+    "integrated_withdraw",
 ];
 
 /// Moves when a message was written by `correction`, what the phone's clock
@@ -709,6 +713,16 @@ mod tests {
                 ),
             ]
         );
+        // The machine's own answer: it was asked.
+        assert!(
+            ask("integrated_withdraw", json!({ "message": "m-1" }))
+                .unwrap_err()
+                .refused
+        );
+        assert_eq!(
+            asked(&far).last().unwrap().1,
+            json!({ "id": "int-2", "message": "m-1" })
+        );
         assert_eq!(watch.followed().unwrap().run.as_deref(), Some("int-9"));
     }
 
@@ -758,7 +772,6 @@ mod tests {
             "integrated_reply",
             "integrated_interrupt",
             "integrated_send_now",
-            "integrated_withdraw",
             "sessions_held_read",
         ] {
             assert_eq!(ask(method), Err(Failure::new(NOT_OPEN)), "{method}");

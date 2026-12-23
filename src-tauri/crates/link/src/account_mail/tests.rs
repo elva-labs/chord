@@ -209,6 +209,35 @@ fn a_message_this_computer_cannot_read_is_told_so_it_can_refuse_it() {
 }
 
 #[test]
+fn a_phone_reads_how_its_messages_stand_and_why_one_was_refused() {
+    let bench = bench();
+    let api = phone(&bench);
+    for n in [9, 10] {
+        let ready = write(&bench, n, "words", None);
+        api.deposit_message(&ready.deposit).unwrap();
+    }
+    let letters = Letters::open(&bench.desk.world.client).unwrap();
+    letters.refuse(&id(10), RefusalReason::SessionGone).unwrap();
+    let mut stand = stands(&bench.client, &[id(9), id(10), id(77)]).unwrap();
+    stand.sort_by_key(|stand| stand.id);
+    let told: Vec<_> = stand
+        .into_iter()
+        .map(|stand| (stand.id, stand.state, stand.reason))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (id(9), MessageState::Waiting, None),
+            (
+                id(10),
+                MessageState::Refused,
+                Some(RefusalReason::SessionGone)
+            ),
+        ]
+    );
+}
+
+#[test]
 fn a_service_without_a_mailbox_is_off() {
     let bench = Bench::new();
     let api = phone(&bench);

@@ -19,6 +19,8 @@ use chord_link::relay_client::{
     map_path, removals_path, ClientAccount, Listed, NoHost, RelayClient, Row, Standing,
 };
 
+use crate::mail::Mail;
+
 use super::follow::{wait_after, Changed, Records, Relay};
 
 /// How often the account's machines are listed again, besides when the
@@ -115,6 +117,7 @@ pub struct AccountRelay {
     journal: chord_link::relay::journal::Journal,
     listing: Arc<Listing>,
     changed: Changed,
+    mail: Arc<Mail>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -124,8 +127,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl AccountRelay {
     /// Starts the relay client of `client`, keeping its machine map and
     /// removals in `folder`, answering other devices' checks of record
-    /// versions from `reader`, and listing the account's machines into
-    /// `listing`.
+    /// versions from `reader`, listing the account's machines into
+    /// `listing`, and telling `mail` which of them collect messages.
     pub fn start(
         client: Client,
         reader: Arc<Reader>,
@@ -133,6 +136,7 @@ impl AccountRelay {
         folder: &Path,
         changed: Changed,
         journal: chord_link::relay::journal::Journal,
+        mail: Arc<Mail>,
     ) -> Self {
         let relay = RelayClient::start_recording(
             Arc::new(ClientAccount::new(client.clone())),
@@ -150,6 +154,7 @@ impl AccountRelay {
             relay,
             listing,
             changed,
+            mail,
         }
     }
 
@@ -157,6 +162,7 @@ impl AccountRelay {
     /// its own when due.
     fn listed(&self) -> Vec<Listed> {
         let client = self.client.clone();
+        let mail = Arc::clone(&self.mail);
         self.listing.ask(
             move || {
                 let machines = account_devices::list(&client).map_err(|error| error.to_string())?;
@@ -164,6 +170,12 @@ impl AccountRelay {
                     // A report that fails is made again with the next listing.
                     let _ = account_devices::announce_version(&client);
                 }
+                let collect = machines.devices.iter();
+                let collect = collect.filter(|machine| machine.collects_messages);
+                let collect = collect.map(|machine| machine.id).collect();
+                let (asking, now) = (client.clone(), crate::mail::now_millis() / 1000);
+                // It may ask the account, which the list does not wait for.
+                thread::spawn(move || mail.learn(&asking, collect, now));
                 Ok(machines
                     .devices
                     .into_iter()

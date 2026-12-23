@@ -276,6 +276,7 @@ pub fn clear(chain: &dyn Keychain, folder: &Path) -> Result<(), String> {
             Err(e) => return Err(e.to_string()),
         }
     }
+    crate::mail::clear(folder).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     if folder.exists() {
         File::open(folder)

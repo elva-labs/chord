@@ -31,6 +31,7 @@ mod history_cache;
 mod ios;
 #[cfg(any(target_os = "ios", test))]
 pub mod ios_storage;
+mod mail;
 #[cfg(mobile)]
 mod mobile;
 mod outgoing;
@@ -346,6 +347,25 @@ async fn outgoing(
         Ok(words)
     })
     .await
+}
+
+/// Asks of the messages left in the account for a computer.
+#[tauri::command]
+async fn mail(
+    app: tauri::AppHandle,
+    phone: State<'_, Phone>,
+    account: u64,
+    ask: mail::Ask,
+) -> Result<serde_json::Value, Failure> {
+    let while_locked = ask.while_locked();
+    let answer = move || {
+        let mail = Arc::clone(&app.state::<sessions::Sessions>().mail);
+        mail.answer(&app.state::<Pairing>(), account, ask, mail::now_millis())
+    };
+    if while_locked {
+        return blocking("mail", answer).await;
+    }
+    guarded_blocking(&phone, "mail", answer).await
 }
 
 /// Follows the conversation of `token` on `machine`. Answers the number of
@@ -1084,6 +1104,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         sessions,
         sessions_try_now,
         outgoing,
+        mail,
         history_cache,
         conversation_follow,
         conversation_unfollow,
@@ -1115,6 +1136,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         sessions,
         sessions_try_now,
         outgoing,
+        mail,
         history_cache,
         conversation_follow,
         conversation_unfollow,

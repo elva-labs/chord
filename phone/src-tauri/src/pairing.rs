@@ -315,6 +315,16 @@ impl Pairing {
         call()
     }
 
+    /// The account of `generation`, for asking what may answer once the
+    /// phone has left it. What comes of that is kept in
+    /// [`Pairing::in_account`].
+    pub(crate) fn account_of(&self, generation: u64) -> Result<Arc<Account>, Failure> {
+        let account = lock(&self.shared.state).account.clone();
+        self.in_account(generation, || {
+            account.ok_or_else(|| Failure::new("Chord is still starting."))
+        })
+    }
+
     /// Runs a network operation without holding the pairing state lock.
     pub(crate) fn conversation_operation<T>(
         &self,

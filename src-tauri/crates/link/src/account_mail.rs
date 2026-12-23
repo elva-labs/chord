@@ -16,11 +16,12 @@ use serde::{Deserialize, Serialize};
 use crate::account_api::{Api, Error};
 use crate::account_crypto::envelope::{open_label, MessagePlace};
 use crate::account_crypto::message::{
-    open_content, seal_message, seal_reason, sign_take_back, verify_message,
+    open_content, open_reason, seal_message, seal_reason, sign_take_back, verify_message,
 };
 use crate::account_crypto::wire::{
     Bytes, ClaimMessage, DepositMessage, Id, Message, MessageContent, MessageKind, MessageState,
     MessagesState, RefusalReason, RefuseMessage, TakeBackMessage, MESSAGE_CONTENT_VERSION,
+    MESSAGE_IDS,
 };
 use crate::account_crypto::{self as crypto};
 use crate::account_devices::mark_collects;
@@ -110,6 +111,37 @@ pub fn ready(client: &Client, written: &Written) -> Result<Ready, Error> {
         })?;
     let take_back = sign_take_back(device, &place, time);
     Ok(Ready { deposit, take_back })
+}
+
+/// How a message of this phone's stands in the account, with why the
+/// computer refused it where it did and that can be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stand {
+    pub id: Id,
+    pub state: MessageState,
+    pub reason: Option<RefusalReason>,
+}
+
+/// How the messages `ids` of this phone's stand. One the account does not
+/// hold is left out.
+pub fn stands(client: &Client, ids: &[Id]) -> Result<Vec<Stand>, Error> {
+    let (account, api, _) = client.account_snapshot()?;
+    let api = api.asking_once();
+    let mut stands = Vec::new();
+    for ids in ids.chunks(MESSAGE_IDS) {
+        stands.extend(api.message_states(ids)?.into_iter().map(|message| {
+            let reason = message.reason.as_ref().and_then(|sealed| {
+                let (keys, sealed) = (account.epoch_keys()?, sealed.as_slice());
+                open_reason(keys, account.id(), &message.id, &message.to, sealed).ok()
+            });
+            Stand {
+                id: message.id,
+                state: message.state,
+                reason,
+            }
+        }));
+    }
+    Ok(stands)
 }
 
 /// A message this computer can give to a session's agent.
