@@ -35,6 +35,16 @@ export default defineConfig({
       name: "chromium",
       use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } },
     },
+    // WebView2 can run an app in a separate renderer from the window.
+    {
+      name: "chromium-site-per-process",
+      testMatch: /mcp-interaction\.webkit\.spec\.ts$/,
+      use: {
+        ...devices["Desktop Chrome"],
+        viewport: { width: 1440, height: 900 },
+        launchOptions: { args: ["--site-per-process"] },
+      },
+    },
     // WebKit is the app's own webview on macOS, where Tab passes over a
     // control unless it is made a stop; what depends on that runs there too.
     // A spec named .webkit runs in both, and one that holds only in WebKit

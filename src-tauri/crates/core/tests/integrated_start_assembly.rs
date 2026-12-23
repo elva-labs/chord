@@ -179,9 +179,13 @@ impl Bench {
         let out = self.home.join("bin").join("out");
         let args = out.join(format!("args.{number}"));
         let deadline = Instant::now() + Duration::from_secs(30);
-        // A resume reuses the token once the core has observed the stand-in's exit.
+        // The stand-in publishes its arguments before it exits. A resume
+        // with the same token needs the core to have seen the exit too.
         while !args.exists() || self.core.integrated_running() {
-            assert!(Instant::now() < deadline, "the stand-in did not finish");
+            assert!(
+                Instant::now() < deadline,
+                "stand-in {number} did not finish"
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
         let env = std::fs::read_to_string(out.join(format!("env.{number}"))).unwrap();

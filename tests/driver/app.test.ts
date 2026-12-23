@@ -965,6 +965,8 @@ describe("the real app", () => {
             frame.setAttribute("sandbox", "allow-scripts");
             const receive = (event: MessageEvent) => {
               if (event.source !== frame.contentWindow) return;
+              // An app's frame hands over its channel for presses first.
+              if (event.data === "app-input") return;
               window.removeEventListener("message", receive);
               frame.remove();
               resolve(event);

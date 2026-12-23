@@ -76,6 +76,8 @@ pub static ANTIGRAVITY: Profile = Profile {
         },
         approves: crate::antigravity_install::approves_in_conversation,
         names_call: Some(crate::antigravity_history::mcp_call),
+        server_tool: crate::antigravity_install::server_tool,
+        own_server: crate::antigravity_install::own_server,
         names_asked: Some(crate::antigravity_history::asked_call),
     }),
     trust: Some(Trust {

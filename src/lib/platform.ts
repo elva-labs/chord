@@ -12,3 +12,9 @@ export function isMac(nav: { platform?: string; userAgent?: string } | undefined
 export function isWindows(nav: { platform?: string } | undefined = globalThis.navigator): boolean {
   return /Win/.test(nav?.platform ?? "");
 }
+
+/** WKWebView and WebKitGTK. WebView2 also reports AppleWebKit alongside Chrome. */
+export function isWebKit(nav: { userAgent?: string } | undefined = globalThis.navigator): boolean {
+  const agent = nav?.userAgent ?? "";
+  return /AppleWebKit\//.test(agent) && !/(Chrome|Chromium|Edg)\//.test(agent);
+}
