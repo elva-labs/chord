@@ -391,10 +391,10 @@ histories of many long conversations at once: past 16 MB of them waiting, the
 next waits for room, and the client is cut off only when it has taken nothing
 for two minutes.
 
-A host keeps one relay client per device. A new session that passes the
-handshake detaches that device's previous client and discards its queued
-traffic before the new client joins. A broker renewal keeps the same
-session. Record checks run separately and leave the client attached.
+A regular `hello` on a new authenticated session detaches that device's
+previous regular client and discards its queued traffic. Opening a session
+alone leaves the client attached. Updates, identity probes and record
+checks run alongside it. A broker renewal keeps the same session.
 
 **The connection** is the near end: calls that block for their answer, events
 to a callback, and a pty's bytes to the output attached for it. Bytes that

@@ -44,9 +44,28 @@ pub enum Out {
     ReadDevices,
 }
 
-/// One session of Chord's protocol the host holds, a client of the hub,
-/// and the device at its other end.
+/// Only a regular client replaces another client of the same device.
+enum Purpose {
+    Pending,
+    Client,
+    Auxiliary,
+}
+
+fn ordinary_hello(line: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+        return false;
+    };
+    let params = &value["params"];
+    // Desktop identity probes send only the protocol range.
+    value["method"] == "hello"
+        && params["update"] != true
+        && !params
+            .as_object()
+            .is_some_and(|p| p.len() == 1 && p.contains_key("protocol"))
+}
+
 struct Held {
+    purpose: Purpose,
     peer: Id,
     session: Session,
 }
@@ -512,12 +531,28 @@ impl Host {
             self.checks.take(from, session, accepted.keys, now);
             return Vec::new();
         }
-        // A verified session replaces this device's previous hub client.
-        // Presence announcements and record checks leave it attached.
+        self.sessions.insert(
+            session,
+            Held {
+                purpose: Purpose::Pending,
+                peer: from,
+                session: Session::new(accepted.keys, now),
+            },
+        );
+        vec![Out::Attach {
+            peer: from,
+            session,
+        }]
+    }
+
+    fn replace_client(&mut self, from: Id, current: Id) -> Vec<Out> {
         let previous: Vec<_> = self
             .sessions
             .iter()
-            .filter_map(|(&id, held)| (held.peer == from).then_some(id))
+            .filter_map(|(&id, held)| {
+                (id != current && held.peer == from && matches!(held.purpose, Purpose::Client))
+                    .then_some(id)
+            })
             .collect();
         let mut out = Vec::new();
         for old in previous {
@@ -535,17 +570,6 @@ impl Host {
             });
             out.extend(self.end(old, End::Close(CloseReason::Done)));
         }
-        self.sessions.insert(
-            session,
-            Held {
-                peer: from,
-                session: Session::new(accepted.keys, now),
-            },
-        );
-        out.push(Out::Attach {
-            peer: from,
-            session,
-        });
         out
     }
 
@@ -579,7 +603,15 @@ impl Host {
         }
         let mut out = Vec::new();
         let lines: Vec<String> = received.incoming.into_iter().map(incoming_line).collect();
-        if !lines.is_empty() {
+        if let Some(first) = lines.first() {
+            if matches!(held.purpose, Purpose::Pending) {
+                if ordinary_hello(first) {
+                    held.purpose = Purpose::Client;
+                    out.extend(self.replace_client(from, header.session));
+                } else {
+                    held.purpose = Purpose::Auxiliary;
+                }
+            }
             out.push(Out::Lines {
                 session: header.session,
                 lines,

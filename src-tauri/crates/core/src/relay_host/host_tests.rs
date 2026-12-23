@@ -882,7 +882,7 @@ fn new_unverified_or_removed_certificates_receive_no_announcement() {
 }
 
 #[test]
-fn only_a_verified_session_replaces_its_devices_previous_client() {
+fn only_a_verified_normal_hello_replaces_its_devices_previous_client() {
     let mut world = world();
     let now = world.t0;
     let other = machine(0xc2, &world.ask);
@@ -898,6 +898,9 @@ fn only_a_verified_session_replaces_its_devices_previous_client() {
     let mut client = opened(&mut world, old);
     let mut check = checking(&mut world, id(12));
     let topic = to_host(&world.client, &world.host_machine);
+    let greeting = outgoing(r#"{"id":1,"method":"hello","params":{"label":"phone"}}"#);
+    let first = client.send(&greeting, now).unwrap();
+    world.host.heard(&topic, &first[0], now, UNIX);
     let impostor = machine(0xc1, &world.ask);
     let (_, forged) = opening(&impostor, &world.host_machine, id(13), now);
     assert_eq!(
@@ -908,18 +911,14 @@ fn only_a_verified_session_replaces_its_devices_previous_client() {
     assert_eq!(world.host.attached(), attached);
 
     let new = id(14);
-    let (_, next) = opening(&world.client, &world.host_machine, new, now);
-    let out = world.host.heard(&topic, &next, now, UNIX);
-    assert!(out.starts_with(&[
-        Out::Detach {
-            session: old,
-            end: End::Close(CloseReason::Done)
-        },
-        Out::Attach {
-            peer: world.client.id,
-            session: new
-        },
-    ]));
+    let mut next = opened(&mut world, new);
+    assert_eq!(world.host.attached(), [(world.client.id, 2), (other.id, 1)]);
+    let hello = next.send(&greeting, now).unwrap();
+    let out = world.host.heard(&topic, &hello[0], now, UNIX);
+    assert!(out.starts_with(&[Out::Detach {
+        session: old,
+        end: End::Close(CloseReason::Done)
+    }]));
     assert_eq!(world.host.attached(), attached);
     let (_, header, body) = published(&out)
         .into_iter()
@@ -929,7 +928,7 @@ fn only_a_verified_session_replaces_its_devices_previous_client() {
         client.receive(&header, &body, now).end,
         Some(End::Closed(CloseReason::Done))
     );
-    assert!(world.host.heard(&topic, &next, now, UNIX).is_empty());
+    assert!(world.host.heard(&topic, &hello[0], now, UNIX).is_empty());
     assert!(world.host.client_gone(old, now).is_empty());
     assert_eq!(world.host.attached(), attached);
     world.host.client_gone(new, now);
@@ -954,13 +953,16 @@ fn replacing_a_client_discards_its_backlog_and_queued_replay() {
         .send(&outgoing(r#"{"id":1,"method":"hello"}"#), now)
         .unwrap();
     world.host.heard(&topic, &hello[0], now, UNIX);
+    let new = id(12);
+    let mut next = opened(&mut world, new);
     world.host = world.host.on_shared_connection();
     world.host.send(old, r#"{"id":1,"result":{}}"#, now);
     world.host.connected(2, UNIX, true, now);
 
-    let new = id(12);
-    let (_, frame) = opening(&world.client, &world.host_machine, new, now);
-    world.host.heard(&topic, &frame, now, UNIX);
+    let hello = next
+        .send(&outgoing(r#"{"id":1,"method":"hello"}"#), now)
+        .unwrap();
+    world.host.heard(&topic, &hello[0], now, UNIX);
     let drain = |host: &mut Host| {
         std::iter::from_fn(|| host.take_waiting(now))
             .map(|(_, frame)| {
