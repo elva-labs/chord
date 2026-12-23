@@ -1,6 +1,10 @@
 //! The one way in for messages from other devices, and what becomes of
 //! those a process that ended left behind.
 
+use std::collections::HashSet;
+use std::sync::Weak;
+use std::time::Duration;
+
 use super::*;
 use crate::integrated::{Event, Image, MessageSender};
 use crate::late::Before;
@@ -13,6 +17,64 @@ pub(crate) const UNKNOWN: &str =
 const ALREADY: &str = "that message was sent already";
 
 const LET_GO: &str = "the session let go of that message before the agent took it";
+
+/// How long after a session finds an old agent still at work it looks again,
+/// and the longest it waits between two looks.
+const LOOKS: (Duration, Duration) = (Duration::from_millis(250), Duration::from_secs(5));
+
+/// The agents of earlier processes that still run with a message of a
+/// session here, watched in the background until they end.
+#[derive(Default)]
+pub(super) struct OldAgents {
+    core: std::sync::OnceLock<Weak<Core>>,
+    /// The agents of each session watched, one thread per session.
+    watched: Mutex<HashMap<String, HashSet<String>>>,
+}
+
+impl OldAgents {
+    fn watched(&self) -> std::sync::MutexGuard<'_, HashMap<String, HashSet<String>>> {
+        self.watched.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[cfg(test)]
+    fn watching(&self) -> usize {
+        self.watched().len()
+    }
+}
+
+/// Hands over what the old agents of the session `token` leave as each
+/// ends. It holds the core only while it looks, so it ends with the app.
+fn watch(core: &Weak<Core>, token: &str) {
+    let mut wait = LOOKS.0;
+    loop {
+        std::thread::sleep(wait);
+        wait = (wait * 2).min(LOOKS.1);
+        let Some(core) = core.upgrade() else {
+            return;
+        };
+        let agents = core.old_agents.watched().get(token).cloned();
+        let ended: Vec<String> = agents
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|agent| !crate::processes::runs(agent))
+            .collect();
+        if !ended.is_empty() {
+            if let Some(agents) = core.old_agents.watched().get_mut(token) {
+                agents.retain(|agent| !ended.contains(agent));
+            }
+            // A session with no run now looks as its next one starts.
+            if let Some(id) = core.live_run(token) {
+                core.hand_over_left(&id);
+            }
+            wait = LOOKS.0;
+        }
+        let mut watched = core.old_agents.watched();
+        if watched.get(token).is_none_or(HashSet::is_empty) {
+            watched.remove(token);
+            return;
+        }
+    }
+}
 
 /// Where a session's harness keeps its histories.
 struct Place {
@@ -45,6 +107,37 @@ pub struct TakenStates {
 }
 
 impl Core {
+    /// Gives the core itself, for what it does in the background.
+    pub(crate) fn knows_itself(self: &Arc<Self>) {
+        let _ = self.old_agents.core.set(Arc::downgrade(self));
+    }
+
+    /// Watches `agents`, which still run with messages of the session
+    /// `token`, and hands those over once they ended.
+    fn watch_old(&self, token: &str, agents: HashSet<String>) {
+        let Some(core) = self.old_agents.core.get().cloned() else {
+            return;
+        };
+        if agents.is_empty() {
+            return;
+        }
+        let mut watched = self.old_agents.watched();
+        if let Some(already) = watched.get_mut(token) {
+            already.extend(agents);
+            return;
+        }
+        let session = token.to_string();
+        let thread = std::thread::Builder::new()
+            .name("old-agents".into())
+            .spawn(move || watch(&core, &session));
+        match thread {
+            Ok(_) => {
+                watched.insert(token.to_string(), agents);
+            }
+            Err(error) => eprintln!("chord: an old agent is not watched: {error}"),
+        }
+    }
+
     /// Takes in a message for the session `id`, from another device where
     /// one is calling, and hands it to the agent. A device's message is
     /// taken at most once, whichever way and however often it comes, also
@@ -168,7 +261,8 @@ impl Core {
     }
 
     /// Hands the run `id` the messages an earlier run of its session left,
-    /// in the order written, and tells of those that may have been read.
+    /// in the order written, and tells of those that may have been read. One
+    /// whose agent still runs is looked at again once that ends.
     pub(super) fn hand_over_left(&self, id: &str) {
         let (Some(taken), Some(token)) = (
             &self.integrated.taken,
@@ -180,13 +274,16 @@ impl Core {
             eprintln!("chord: {error}");
             vec![]
         });
+        let mut old = HashSet::new();
         for row in rows {
             match self.settle_left(taken, &row) {
                 (State::Held, _) => self.hand_over(taken, id, &row),
                 (State::Unknown, true) => self.tell_left(id, &row, UNKNOWN),
+                (State::Handing, _) => old.extend(row.agent),
                 _ => {}
             }
         }
+        self.watch_old(&token, old);
     }
 
     /// Takes back a message that waits here for its session's next run.

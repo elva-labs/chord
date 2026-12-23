@@ -654,6 +654,50 @@ fn a_message_given_up_on_is_given_once_the_agent_says_so_late() {
 }
 
 #[test]
+fn an_old_agent_that_ends_later_has_its_message_handed_over_with_nobody_asking() {
+    let place = Place::new("taken-watched");
+    std::fs::remove_file(place.project.join("takes")).unwrap();
+    place.history(&[]);
+    let before = place.core();
+    let old = start(&before);
+    sends(&before, &old, M1, Some(now())).unwrap();
+    assert_eq!(place.given(1).len(), 1);
+    let core = Arc::new(place.core());
+    core.knows_itself();
+    let id = start(&core);
+    core.hand_over_left(&id);
+    core.hand_over_left(&id);
+    assert_eq!(core.old_agents.watching(), 1);
+    assert_eq!(place.given(1).len(), 1);
+    // The old process says nothing of its end, as one that was killed.
+    taken(&before).dies_at(Point::AfterHeld);
+    taken(&before).reaches(Point::AfterHeld);
+    place.forget_given();
+    stop(&before, &old);
+    assert_eq!(place.given(1).len(), 1);
+    assert!(until(|| core.old_agents.watching() == 0));
+    stop(&core, &id);
+}
+
+#[test]
+fn watching_an_old_agent_ends_with_the_app() {
+    let place = Place::new("taken-watch-ends");
+    std::fs::remove_file(place.project.join("takes")).unwrap();
+    place.history(&[]);
+    let before = place.core();
+    let old = start(&before);
+    sends(&before, &old, M1, Some(now())).unwrap();
+    let core = Arc::new(place.core());
+    core.knows_itself();
+    let id = start(&core);
+    let watch = Arc::downgrade(&core.old_agents);
+    stop(&core, &id);
+    drop(core);
+    assert!(until(|| watch.upgrade().is_none()));
+    stop(&before, &old);
+}
+
+#[test]
 fn an_older_phone_may_send_again_what_the_agent_is_not_known_to_have() {
     let place = Place::new("taken-older-again");
     let (core, id) = given_up(&place, None);
@@ -813,6 +857,57 @@ fn a_message_is_looked_for_in_the_conversation_the_session_went_on_in_too() {
     assert_eq!(after(&unreadable), (0, Some(State::Unknown)));
     let lacks = |file: PathBuf| std::fs::write(file, "[]").unwrap();
     assert_eq!(after(&lacks), (1, Some(State::Given)));
+}
+
+#[test]
+fn a_fork_started_again_is_handed_what_was_left_too() {
+    let place = Place::new("taken-fork");
+    place.history(&[]);
+    ended_at(&place, Point::AfterHeld, Some(now()));
+    let core = place.core();
+    let started = core
+        .integrated_start(
+            "keeper",
+            &place.project,
+            None,
+            Some("c-1".into()),
+            Some("t-1"),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            false,
+            None,
+            None,
+            None,
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+            false,
+            false,
+            LastChosen::default(),
+            None,
+            None,
+            None,
+            Some(Forking::Again(UnsaidFork {
+                from: "c-0".into(),
+                at: now(),
+                message: None,
+                entry: None,
+            })),
+            None,
+            Default::default(),
+            None,
+        )
+        .unwrap();
+    assert_eq!(place.given(1).len(), 1);
+    stop(&core, &started.id);
 }
 
 #[test]

@@ -164,6 +164,8 @@ pub struct Core {
     pub sessions: Arc<Sessions>,
     /// The integrated sessions, beside the ptys.
     pub integrated: Arc<crate::integrated::Sessions>,
+    /// The agents of earlier processes that still have a message.
+    old_agents: Arc<taken_in::OldAgents>,
     pub watchers: Arc<Watchers>,
     pub sink: Arc<dyn Sink>,
     home: Option<PathBuf>,
@@ -747,6 +749,7 @@ impl Core {
             deadlines: Arc::default(),
             limits,
             runs,
+            old_agents: Arc::default(),
             held: Arc::new(crate::rewind::Held::new(home.as_deref())),
             sign_ins: Arc::default(),
             running: Arc::default(),
@@ -2855,7 +2858,11 @@ impl Core {
         let _leading = self.claim_start(run.token.as_deref())?;
         match fork {
             Some(Forking::From(from)) => return self.start_fork(run, &from),
-            Some(Forking::Again(unsaid)) => return self.start_fork_again(run, unsaid),
+            Some(Forking::Again(unsaid)) => {
+                let started = self.start_fork_again(run, unsaid)?;
+                self.hand_over_left(&started.id);
+                return Ok(started);
+            }
             None => {}
         }
         let led_none = self.lead_again(&mut run)?;
@@ -7693,6 +7700,7 @@ pub(crate) mod tests {
             deadlines: Arc::default(),
             limits,
             runs,
+            old_agents: Arc::default(),
             held: Arc::new(crate::rewind::Held::new(Some(home))),
             sign_ins: Arc::default(),
             running: Arc::default(),
