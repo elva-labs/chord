@@ -43,6 +43,16 @@
  * A delayed restore merges saved words with edits already made. Delivery
  * waits for the read and sends saved messages before newer queued ones.
  *
+ * Where the account takes messages and the computer collects them, words
+ * without images are also left in the account, beside the direct way and
+ * under the same id, which the computer takes once. Such a message is done
+ * with the phone once the account has it. How far it came only goes on,
+ * never back. It is left there in the order written, and tried without a
+ * limit until the account answers. One the user takes back is taken back
+ * in the account first, and stays, said to be taken back, until the account
+ * or the computer answered. One that ends here otherwise is taken back
+ * there too, so nothing said to be not sent arrives later.
+ *
  * Drafts and untaken words are sealed in an account-bound no-backup file.
  * Its independent random key is held by the platform keychain. Request
  * answers remain in memory. An ordinary lock of the phone leaves it as it
@@ -55,6 +65,7 @@ import { untrack } from "svelte";
 import { Attachments, MADE_ROOM } from "./attachments.svelte";
 import { outOfReach, unsure, refused, accountPhone, connected } from "./phone";
 import type { Message } from "$lib/conversation.svelte";
+import type { MailStand, MailState } from "./phone";
 import { writtenBefore } from "$lib/instructions";
 import { onceOpen } from "./gate.svelte";
 import { NO_CONVERSATION, NOT_RUNNING, completed, words, type ConversationMethod, type Phone, type SessionsList } from "./phone";
@@ -71,8 +82,37 @@ export interface AskDraft {
   deny: string;
 }
 
+/** What is kept of a message that is left in the account too. */
+export interface Mail {
+  /** What the computer knows it by, once it is sealed: the phone, and when
+      it was written, in seconds. */
+  from?: string;
+  written?: number;
+  /** How far it came: kept here; in the account; there, and the computer
+      was away since; at the computer. */
+  reached: "phone" | "account" | "away" | "computer";
+  /** The account may have it. */
+  tried?: boolean;
+  /** The account was not reached for a while. */
+  offline?: boolean;
+  /** The account answered, but does not take it for now. */
+  slow?: boolean;
+  /** The user takes it back. */
+  back?: boolean;
+}
+
+/** Where a message left in the account is, for its line. */
+export interface Standing {
+  at: "sending" | "offline" | "account" | "away" | "computer" | "back" | "late";
+  /** It can be taken back. */
+  take: boolean;
+}
+
 /** A message its agent has not taken. */
 export interface Unsent {
+  mail?: Mail;
+  /** Its id is used up: sent again, it goes under another. */
+  spent?: boolean;
   /** When the words were written, in milliseconds. Older copies may omit it. */
   at?: number;
   id: string;
@@ -129,6 +169,40 @@ export const CANT_TELL = "Chord can't tell whether the agent read the message";
 
 /** What the computer answers a message with that it had and let go of. */
 const LET_GO = "the session let go of that message before the agent took it";
+
+/** Why a message left in the account ended there. */
+export const SESSION_GONE = "this session was deleted on the computer";
+export const EXPIRED = "the computer was away for 30 days";
+export const COMPUTER_GONE = "the computer was removed from the account";
+export const NOT_ACCEPTED = "the computer refused the message";
+const ENDS: Partial<Record<MailState, string>> = { refused: NOT_ACCEPTED, expired: EXPIRED, "computer-gone": COMPUTER_GONE };
+
+/** What the computer answers a signed message with as its session's run
+    ends. */
+const NO_RUN = "the session does not run";
+
+/** How long the account may be out of reach before a message says that it
+    waits for internet, and the waits between two tries. */
+const OFFLINE_AFTER = 5000;
+const TRIES = [2000, 60_000] as const;
+
+/** How often the account is asked about what it holds while the page is
+    shown. */
+const LOOK_EVERY = 20_000;
+
+const online = () => typeof navigator === "undefined" || navigator.onLine !== false;
+
+/** When a message was written, as the time of day there, in RFC 3339. */
+export function localTime(at: number): string {
+  const date = new Date(at);
+  const off = -date.getTimezoneOffset();
+  const two = (value: number) => String(Math.floor(value)).padStart(2, "0");
+  const local = new Date(at + off * 60_000).toISOString().slice(0, 19);
+  return `${local}${off < 0 ? "-" : "+"}${two(Math.abs(off) / 60)}:${two(Math.abs(off) % 60)}`;
+}
+
+/** Whether the message still goes to the computer from here. */
+const goes = (message: Unsent) => (message.state === "sending" || message.state === "waiting") && !message.mail?.back;
 
 /** Why neither the run nor history can establish the delivery. */
 const UNSEEN = "whether the agent took it is not known";
@@ -235,6 +309,20 @@ export class Outbox {
       Only its id survives. The last removal can be undone in memory. */
   #removed = $state<string[]>([]);
   #undo = $state.raw<{ message: Unsent; index: number; timer: ReturnType<typeof setTimeout> | null } | null>(null);
+  /** The account took the last message sealed for this computer, or would
+      take one. */
+  leaves = $state(false);
+  /** Messages taken back after the agent had read them. */
+  #late = $state<string[]>([]);
+  /** Messages that ended here, to be taken back in the account. */
+  #cancels = $state<string[]>([]);
+  #cancelling = false;
+  #sealing = new Map<string, Promise<void>>();
+  #leaving = false;
+  #looking = false;
+  #phone: Phone | null = null;
+  /** The pauses under way, each ended early by a nudge. */
+  #pauses = new Set<() => void>();
   /** The delivery of the last message written. */
   #last: Promise<void> = Promise.resolve();
   #cleared = false;
@@ -247,6 +335,319 @@ export class Outbox {
   constructor(machine: string, token: string) {
     this.machine = machine;
     this.token = token;
+  }
+
+  /** Where the message `id` stands, for one left in the account; null for
+      any other. */
+  standing(id: string): Standing | null {
+    if (this.#late.includes(id)) return { at: "late", take: false };
+    const at = this.#unsent.findIndex((message) => message.id === id);
+    const { mail, state } = this.#unsent[at] ?? {};
+    if (mail === undefined || state === "failed" || state === "dropped" || (mail.from === undefined && !this.leaves)) return null;
+    if (mail.back) return { at: "back", take: false };
+    if (mail.reached !== "phone") return { at: mail.reached, take: true };
+    // It goes once those before it went, which only the computer takes.
+    if (this.#unsent.slice(0, at).some((before) => goes(before) && before.mail === undefined)) return null;
+    return mail.offline ? { at: "offline", take: true } : { at: "sending", take: mail.slow === true };
+  }
+
+  /** Those in the account wait for the computer, which is away. */
+  computerAway() {
+    for (const { mail } of this.#unsent) if (mail?.reached === "account") mail.reached = "away";
+  }
+
+  /** Asks whether a message to this computer would be left in the
+      account. */
+  async asksLeaves(phone: Phone) {
+    const scoped = accountPhone(phone);
+    const leaves = await scoped.mail?.({ ask: "leaves", machine: this.machine }).catch(() => null);
+    if (typeof leaves === "boolean") this.leaves = leaves;
+  }
+
+  /** The ids of the messages whose sealed bytes are still needed. */
+  get mailed(): string[] {
+    return [...this.#cancels, ...this.#unsent.filter((message) => message.mail !== undefined).map((message) => message.id)];
+  }
+
+  /** Ends the pauses between tries, as once there is internet again. */
+  nudge() {
+    for (const end of [...this.#pauses]) end();
+  }
+
+  #pause(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const end = () => {
+        clearTimeout(timer);
+        this.#pauses.delete(end);
+        resolve();
+      };
+      const timer = setTimeout(end, ms);
+      this.#pauses.add(end);
+    });
+  }
+
+  async #save() {
+    try { await persistNow?.(); } catch { /* It goes on from memory when a save fails. */ }
+  }
+
+  #forget(id: string) {
+    void this.#phone?.mail?.({ ask: "forget", messages: [id] }).catch(() => {});
+  }
+
+  /** Seals the message, once, for the account and the computer. */
+  #seal(message: Unsent): Promise<void> {
+    const under = this.#sealing.get(message.id);
+    if (under) return under;
+    const sealing = (async () => {
+      const mail = message.mail;
+      const phone = this.#phone;
+      if (mail === undefined || mail.from !== undefined || !phone?.mail) return;
+      await loadingWords;
+      const ours = () => !this.#cleared && this.#unsent.includes(message) && message.mail === mail;
+      const before = this.#unsent.slice(0, this.#unsent.indexOf(message)).findLast((item) => item.state !== "failed" && item.state !== "dropped" && !item.mail?.back);
+      const at = message.at ?? Date.now();
+      const ask = { ask: "seal", machine: this.machine, token: this.token, message: message.id, text: message.text, written: at, at: localTime(at), after: before?.id ?? null } as const;
+      const seal = async (): Promise<{ from: string; written: number } | null> => {
+        try { return await onceOpen(() => phone.mail!(ask)) as { from: string; written: number } | null; } catch (error) {
+          // The answer was kept back by a lock. The same bytes are found.
+          return completed(error) && ours() ? seal() : null;
+        }
+      };
+      const sealed = await seal();
+      if (!ours()) {
+        if (sealed !== null && !this.#cancels.includes(message.id)) this.#forget(message.id);
+        return;
+      }
+      this.leaves = sealed !== null;
+      if (sealed === null) message.mail = undefined;
+      else {
+        mail.from = sealed.from;
+        mail.written = sealed.written;
+      }
+    })().finally(() => this.#sealing.delete(message.id));
+    this.#sealing.set(message.id, sealing);
+    return sealing;
+  }
+
+  /** The next message to leave in the account: the first not there, unless
+      one before it goes only directly. */
+  #toLeave(): Unsent | undefined {
+    for (const message of this.#unsent) {
+      if (!goes(message)) continue;
+      if (message.mail === undefined) return undefined;
+      if (message.mail.reached === "phone") return message;
+    }
+  }
+
+  /** Leaves the messages in the account, one after another. */
+  async #leave() {
+    const phone = this.#phone;
+    if (this.#leaving || !phone?.mail) return;
+    this.#leaving = true;
+    let failing = { id: "", since: 0, wait: TRIES[0] as number };
+    try {
+      for (;;) {
+        const message = this.#toLeave();
+        if (message === undefined || this.#cleared) return;
+        await this.#seal(message);
+        const mail = message.mail;
+        if (mail === undefined || !goes(message) || !this.#unsent.includes(message)) continue;
+        if (!mail.tried) {
+          mail.tried = true;
+          await this.#save();
+          if (!goes(message) || !this.#unsent.includes(message)) continue;
+        }
+        const state = await this.#asked({ ask: "deposit", message: message.id });
+        if (this.#cleared) return;
+        if (!this.#unsent.includes(message) || message.mail !== mail || mail.back) continue;
+        if (state !== "offline" && state !== "busy") {
+          failing.id = "";
+          this.#stood(message, state);
+          continue;
+        }
+        if (failing.id !== message.id) failing = { id: message.id, since: Date.now(), wait: TRIES[0] };
+        const left = failing.since + OFFLINE_AFTER - Date.now();
+        if (state === "busy") {
+          mail.offline = false;
+          if (left <= 0) mail.slow = true;
+        } else if (!online() || left <= 0) mail.offline = true;
+        await this.#pause(!mail.offline && !mail.slow && left > 0 ? Math.min(failing.wait, left) : failing.wait);
+        failing.wait = Math.min(failing.wait * 2, TRIES[1]);
+      }
+    } finally {
+      this.#leaving = false;
+    }
+  }
+
+  async #asked(ask: { ask: "deposit" | "takeBack"; message: string }): Promise<MailState> {
+    try { return await this.#phone!.mail!(ask) as MailState; } catch { return "busy"; }
+  }
+
+  /** Takes in how the account says the message stands. */
+  #stood(message: Unsent, state: MailState, sessionGone = false) {
+    const mail = message.mail!;
+    mail.offline = mail.slow = false;
+    switch (state) {
+      case "waiting":
+        if (mail.reached === "phone") mail.reached = "account";
+        return;
+      case "taken":
+        // An agent that has it already is heard from, or found in the history.
+        mail.reached = "computer";
+        if (goes(message)) this.#held(message);
+        this.#wake?.(message.id);
+        return;
+      case "unfit":
+        // Only the direct way goes on.
+        message.mail = undefined;
+        this.#forget(message.id);
+        void this.#leave();
+        return;
+      case "offline": case "busy":
+        return;
+    }
+    message.mail = undefined;
+    message.spent = true;
+    this.#forget(message.id);
+    if (state === "taken-back") this.#letGo(message);
+    else if (message.doubtful && state !== "computer-gone") return;
+    else {
+      message.state = "dropped";
+      message.error = sessionGone ? SESSION_GONE : ENDS[state] ?? NOT_ACCEPTED;
+      message.doubtful = false;
+    }
+    this.#wake?.(message.id);
+    this.shown?.uncertain?.(message.id, message.error!);
+    void this.#leave();
+  }
+
+  /** Asks the account about the messages it holds. */
+  async look() {
+    const phone = this.#phone;
+    const there = this.#unsent.filter(({ mail }) => mail !== undefined && !mail.back && (mail.reached === "account" || mail.reached === "away"));
+    if (this.#looking || !phone?.mail || there.length === 0) return;
+    this.#looking = true;
+    try {
+      const stands = await phone.mail({ ask: "stands", messages: there.map((message) => message.id) }).catch(() => null) as Record<string, MailStand> | null;
+      if (stands === null || this.#cleared) return;
+      const still = (message: Unsent) => this.#unsent.includes(message) && message.mail !== undefined && !message.mail.back && message.mail.reached !== "computer";
+      for (const message of there) {
+        if (!still(message)) continue;
+        const stand = stands[message.id];
+        // One the account lost is left there once more.
+        const state = stand?.state ?? await this.#asked({ ask: "deposit", message: message.id });
+        if (still(message)) this.#stood(message, state, stand?.sessionGone === true);
+      }
+    } finally {
+      this.#looking = false;
+    }
+  }
+
+  /** Has the account let go of what ended here. */
+  async #cancel() {
+    if (this.#cancelling || !this.#phone?.mail) return;
+    this.#cancelling = true;
+    let wait: number = TRIES[0];
+    try {
+      while (this.#cancels.length > 0 && !this.#cleared) {
+        const id = this.#cancels[0];
+        const state = await this.#asked({ ask: "takeBack", message: id });
+        if (this.#cleared) return;
+        if (state === "offline" || state === "busy") {
+          await this.#pause(wait);
+          wait = Math.min(wait * 2, TRIES[1]);
+          continue;
+        }
+        this.#cancels = this.#cancels.filter((each) => each !== id);
+        this.#forget(id);
+      }
+    } finally {
+      this.#cancelling = false;
+    }
+  }
+
+  /** The message ended here, so the account is not to give it out. */
+  #ended(message: Unsent) {
+    const mail = message.mail;
+    if (mail === undefined) return;
+    message.mail = undefined;
+    if (mail.tried) {
+      message.spent = true;
+      this.#cancels = [...this.#cancels, message.id];
+      void this.#cancel();
+    } else this.#forget(message.id);
+  }
+
+  /** Takes a message left in the account back into the composer. Answers
+      whether it is one. */
+  takeBackMailed(phone: Phone, id: string): boolean {
+    const message = this.#unsent.find((item) => item.id === id);
+    if (message?.mail === undefined) return false;
+    if (message.mail.back) return true;
+    this.#phone = accountPhone(phone);
+    if (!message.mail.tried && !message.doubtful && message.state !== "held") {
+      this.#cameBack(message);
+      return true;
+    }
+    message.mail.back = true;
+    this.#wake?.(id);
+    void this.#save();
+    void this.#bringBack(message);
+    void this.#leave();
+    return true;
+  }
+
+  /** The message is no one's but the user's again. */
+  #cameBack(message: Unsent) {
+    this.settle(message.id);
+    this.shown?.removed?.(message.id);
+    this.draft(message.text, message.images);
+    void this.#save();
+  }
+
+  /** Asks the account, and where the computer has the message already the
+      computer, until one of them answered. */
+  async #bringBack(message: Unsent) {
+    const { id } = message;
+    const phone = this.#phone!;
+    const going = () => !this.#cleared && this.#unsent.includes(message) && message.mail?.back === true;
+    let wait: number = TRIES[0];
+    let atComputer = !message.mail?.tried;
+    while (going()) {
+      if (!atComputer) {
+        const state = await this.#asked({ ask: "takeBack", message: id });
+        if (!going()) return;
+        if (state === "taken" || state === "unfit") atComputer = true;
+        else if (state !== "offline" && state !== "busy" && state !== "waiting") return this.#cameBack(message);
+      }
+      if (atComputer) {
+        try {
+          await this.#call(phone, "integrated_withdraw", { message: id });
+          if (going()) this.#cameBack(message);
+          return;
+        } catch (error) {
+          if (!going()) return;
+          if (completed(error)) return this.#cameBack(message);
+          if (refused(error)) {
+            const fate = await this.#fate(phone, message).catch(() => null);
+            if (!going()) return;
+            if (fate === "taken") {
+              this.#taken(id);
+              this.shown?.readAgain();
+              return;
+            }
+            if (fate === "dropped" || fate === "absent") return this.#cameBack(message);
+            if (fate === "unknown") {
+              this.#cantTell(message);
+              this.shown?.uncertain?.(id, message.error!);
+              return;
+            }
+          }
+        }
+      }
+      await this.#pause(wait);
+      wait = Math.min(wait * 2, TRIES[1]);
+    }
   }
 
   /** The messages not taken, in the order written. */
@@ -438,7 +839,7 @@ export class Outbox {
     const here = this.#unsent.find((unsent) => unsent.id === message.id);
     this.settle(message.id);
     this.draft(message.text, message.images);
-    if (here?.doubtful || here?.asked) this.#doubts = [...this.#doubts.filter((doubt) => doubt.id !== here.id), here];
+    if (!here?.spent && (here?.doubtful || here?.asked)) this.#doubts = [...this.#doubts.filter((doubt) => doubt.id !== here.id), here];
   }
 
   /** How many messages of the same words stand before this one that the
@@ -460,6 +861,7 @@ export class Outbox {
       counts among the words those after it were written behind. */
   #taken(id: string) {
     const at = this.#unsent.findIndex((message) => message.id === id);
+    if (this.#unsent[at]?.mail?.back) this.#late = [...this.#late, id];
     if (at >= 0) for (const later of this.#unsent.slice(at + 1)) {
       if (later.alike >= 0 && later.text.trim() === this.#unsent[at].text.trim()) later.alike += 1;
     }
@@ -469,9 +871,12 @@ export class Outbox {
   /** The message is no longer kept here. */
   settle(id: string) {
     if (this.#undo?.message.id === id) this.#expireUndo();
+    if (this.#unsent.some((message) => message.id === id && message.mail !== undefined)) this.#forget(id);
     this.#unsent = this.#unsent.filter((message) => message.id !== id);
     this.#doubts = this.#doubts.filter((message) => message.id !== id);
     this.#wake?.(id);
+    // One behind it may be next.
+    void this.#leave();
   }
 
   /** Takes in what an event says of the messages here. Answers whether it
@@ -487,7 +892,9 @@ export class Outbox {
     const failed = message?.state === "failed";
     if (state === "withdrawn") this.withdrawn(id);
     else if (state === "taken") this.#taken(id);
+    else if (message?.mail?.back && state === "dropped") this.#cameBack(message);
     else if (message !== undefined && state === "dropped") {
+      this.#ended(message);
       message.state = "dropped";
       message.error = event.error ?? NOT_TAKEN;
       message.doubtful = false;
@@ -516,6 +923,7 @@ export class Outbox {
       this.remove(id);
       return;
     }
+    if (message?.mail?.back) return this.#cameBack(message);
     const draft = this.#withdrawals.get(id);
     this.#withdrawals.delete(id);
     this.#doubts = this.#doubts.filter((doubt) => doubt.id !== id);
@@ -527,6 +935,7 @@ export class Outbox {
     message.state = "held";
     message.error = null;
     message.doubtful = false;
+    if (message.mail) message.mail.reached = "computer";
   }
 
   /** What the computer kept of the messages `ids`, or null where it keeps
@@ -546,12 +955,13 @@ export class Outbox {
   /** The messages whose fate the computer may know better than a run's
       receipts and the history. */
   get uncertain(): string[] {
-    return this.#unsent.filter((message) => message.state === "held" || message.doubtful).map((message) => message.id);
+    return this.#unsent.filter((message) => message.state === "held" || message.doubtful || message.mail?.tried).map((message) => message.id);
   }
 
   /** The computer can't tell whether the agent read it. Only the user sends
       it again, as another message. */
   #cantTell(message: Unsent) {
+    this.#ended(message);
     message.state = "dropped";
     message.error = CANT_TELL;
     message.doubtful = false;
@@ -562,7 +972,7 @@ export class Outbox {
       take them: the session is started again for them. */
   sendOn(phone: Phone, ids: readonly string[]) {
     const scoped = accountPhone(phone);
-    for (const message of this.#unsent.filter((message) => message.state === "held" && ids.includes(message.id))) {
+    for (const message of this.#unsent.filter((message) => message.state === "held" && !message.mail?.back && ids.includes(message.id))) {
       message.state = "waiting";
       message.doubtful = true;
       message.heldBefore = true;
@@ -602,17 +1012,21 @@ export class Outbox {
           break;
         case "held":
           // One on its way is asked about as it goes.
-          if (receipt === undefined && (message.state === "waiting" || message.state === "sending")) break;
+          if (receipt === undefined && message.mail === undefined && (message.state === "waiting" || message.state === "sending")) break;
           this.#held(message);
+          this.#wake?.(message.id);
           if (receipt === undefined && read.idle) idle.push(message.id);
           break;
         case "unknown": this.#cantTell(message); break;
         case "dropped":
+          if (message.mail?.back) { this.#cameBack(message); break; }
+          this.#ended(message);
           message.state = "dropped";
           message.error = receipt?.error ?? NOT_TAKEN;
           message.doubtful = false;
           break;
         case "ask":
+          this.#ended(message);
           message.state = "dropped";
           message.error = UNSEEN;
           message.doubtful = true;
@@ -633,12 +1047,15 @@ export class Outbox {
       again first where it runs no process. Resolves once it is sent or
       marked as not sent. */
   send(phone: Phone, id: string, text: string, images: IntegratedImage[], alike: number, prepare?: () => Promise<unknown>): Promise<void> {
-    const behind = this.#unsent.some((message) => message.state === "sending" || message.state === "waiting");
-    let message: Unsent = { at: Date.now(), id, text, images, state: behind ? "waiting" : "sending", error: null, alike, doubtful: false, asked: false };
+    const behind = this.#unsent.some(goes);
+    const scoped = accountPhone(phone);
+    this.#phone = scoped;
+    const left = scoped.mail !== undefined && images.length === 0 && text.trim() !== "";
+    let message: Unsent = { at: Date.now(), id, text, images, state: behind ? "waiting" : "sending", error: null, alike, doubtful: false, asked: false, ...(left ? { mail: { reached: "phone" as const } } : {}) };
     this.#unsent.push(message);
     message = this.#unsent[this.#unsent.length - 1];
     if (behind) this.shown?.waiting?.(id);
-    const scoped = accountPhone(phone);
+    void this.#leave();
     const last = this.#last.then(async () => {
       await loadingWords;
       if (prepare) {
@@ -651,10 +1068,12 @@ export class Outbox {
   }
 
   async #deliver(phone: Phone, message: Unsent) {
-    const waits = () => (message.state === "sending" || message.state === "waiting") && this.#unsent.includes(message);
+    const waits = () => goes(message) && this.#unsent.includes(message);
     // A start that failed before it failed it too.
     if (!waits()) return;
     const { id, text, images } = message;
+    await this.#seal(message);
+    if (!waits()) return;
     const list = await phone.sessions().catch(() => null);
     if (!waits()) return;
     if (list?.inAccount && !connected(list, this.machine)) {
@@ -664,7 +1083,7 @@ export class Outbox {
     }
     for (;;) {
       if (!waits()) return;
-      const earlier = this.#unsent.slice(0, this.#unsent.indexOf(message)).find((item) => item.state === "sending" || item.state === "waiting");
+      const earlier = this.#unsent.slice(0, this.#unsent.indexOf(message)).find(goes);
       if (earlier) { await this.#deliver(phone, earlier); continue; }
       try {
         if (await this.#gotThere(phone, message)) {
@@ -679,7 +1098,8 @@ export class Outbox {
           this.shown?.uncertain?.(id, NO_IMAGE);
           return;
         }
-        const params = { message: id, text, images, ...(message.at === undefined ? {} : { written: message.at }) };
+        const { from, written } = message.mail ?? {};
+        const params = { message: id, text, images, ...(message.at === undefined ? {} : { written: message.at }), ...(from === undefined ? {} : { signed: { from, written } }) };
         if (message.run === undefined) {
           const snapshot = await this.#call<IntegratedSnapshot>(phone, "integrated_snapshot").catch(() => null);
           if (!waits()) return;
@@ -710,11 +1130,12 @@ export class Outbox {
           await this.#call(phone, "integrated_send", params);
         }
         if (waits()) this.#held(message);
+        void this.#leave();
         return;
       } catch (error) {
         if (!waits()) return;
         const why = words(error);
-        if (outOfReach(error) || unsure(error)) {
+        if (outOfReach(error) || unsure(error) || (why === NO_RUN && message.mail !== undefined)) {
           if (unsure(error) && message.doubtful) this.#doubts = [...this.#doubts.filter((doubt) => doubt.id !== id), message];
           message.state = "waiting";
           this.shown?.waiting?.(id);
@@ -734,6 +1155,7 @@ export class Outbox {
     }
   }
   #letGo(message: Unsent) {
+    this.#ended(message);
     message.state = "dropped";
     message.error = NOT_TAKEN;
     message.doubtful = false;
@@ -773,6 +1195,7 @@ export class Outbox {
   }
 
   #fail(message: Unsent, why: string) {
+    this.#ended(message);
     if (message.asked) {
       message.state = "dropped";
       message.error = why;
@@ -838,6 +1261,8 @@ export class Outbox {
         // Fails where the machine is away, and the doubts stay.
         await waiting();
         settled();
+        // Its computer takes the id once, whatever the history says.
+        if (message.mail !== undefined && doubts.every((doubt) => doubt.id === message.id)) return false;
         message.asked = true;
         throw { message: ASK_AGAIN };
       }
@@ -856,7 +1281,7 @@ export class Outbox {
       this.shown?.uncertain?.(message.id, message.error!);
       return true;
     }
-    if (decisions.some(({ next }) => next === "ask")) {
+    if (decisions.some(({ doubt, next }) => next === "ask" && (doubt.id !== message.id || message.mail === undefined))) {
       message.asked = true;
       throw { message: ASK_AGAIN };
     }
@@ -891,8 +1316,10 @@ export class Outbox {
         throw { message: "Another session was started." };
       runs = true;
     } catch (error) {
+      // The computer may have started it for a message it collected.
+      if (words(error).endsWith("runs already")) { runs = true; return; }
       if (!outOfReach(error) && !unsure(error))
-        for (const message of this.#unsent) if (message.state === "sending" || message.state === "waiting") this.#fail(message, words(error));
+        for (const message of this.#unsent) if (goes(message)) this.#fail(message, words(error));
       throw error;
     } finally {
       this.starting = false;
@@ -906,7 +1333,10 @@ export class Outbox {
     void this.attachments.needsReattachment;
     for (const message of this.#unsent) {
       void message.state; void message.error; void message.doubtful; void message.asked;
+      const mail = message.mail;
+      void mail?.from; void mail?.reached; void mail?.tried; void mail?.offline; void mail?.back;
     }
+    void this.#cancels.length;
   }
 
   /** Track attachment edits separately from typing so a new pick, removal
@@ -924,6 +1354,7 @@ export class Outbox {
     }));
     return { machine: this.machine, token: this.token, text: this.text, images: this.images,
       ...(this.#removed.length ? { removed: this.#removed } : {}),
+      ...(this.#cancels.length ? { cancels: this.#cancels } : {}),
       ...(this.images.length ? { addedAt: this.attachments.addedAt } : {}),
       ...(this.attachments.released ? { released: true } : {}),
       missingImages: this.attachments.needsReattachment, unsent: this.#unsent, doubts };
@@ -968,6 +1399,9 @@ export class Outbox {
 
   /** Restores words and checks uncertain deliveries before any retry. */
   restore(phone: Phone, saved: ReturnType<Outbox["saved"]>) {
+    this.#phone ??= accountPhone(phone);
+    this.#cancels = [...new Set([...(saved.cancels ?? []), ...this.#cancels])];
+    void this.#cancel();
     this.text = [saved.text, this.text].filter((text) => text !== "").join("\n");
     const pending = [...this.#unsent];
     this.images = [...saved.images, ...this.images];
@@ -986,7 +1420,9 @@ export class Outbox {
       if (message.released && message.state === "dropped") return message;
       if (message.missingImages && message.state !== "held") return { ...message, state: "dropped" as const, error: NO_IMAGE, doubtful: true };
       if (message.state === "sending" || message.state === "waiting" || message.state === "held") {
-        return { ...message, state: "waiting" as const, doubtful: message.doubtful || message.state === "held", heldBefore: message.state === "held" || message.heldBefore };
+        // The account may have what was being left there as the app closed.
+        const mail = message.mail && { ...message.mail, slow: false, tried: message.mail.tried || message.mail.from !== undefined };
+        return { ...message, ...(mail ? { mail } : {}), state: "waiting" as const, doubtful: message.doubtful || message.state === "held", heldBefore: message.state === "held" || message.heldBefore };
       }
       return message;
     });
@@ -997,11 +1433,14 @@ export class Outbox {
     const scoped = accountPhone(phone);
     for (const message of this.#unsent.filter((message) => restored.some((saved) => saved.id === message.id))) {
       if (message.state !== "waiting") continue;
+      if (message.mail?.back) { void this.#bringBack(message); continue; }
       if (message.doubtful) {
         this.#doubts = [...this.#doubts.filter(doubt => doubt.id !== message.id), message];
       }
       this.#last = this.#last.then(() => this.#deliver(scoped, message));
     }
+    void this.#leave();
+    void this.look();
   }
 
   /** Forgets all of it. A message on its way is sent no more. */
@@ -1010,6 +1449,9 @@ export class Outbox {
     this.#removed = [];
     this.#cleared = true;
     this.#wake?.();
+    this.nudge();
+    this.#cancels = [];
+    this.#late = [];
     this.#unsent = [];
     this.#doubts = [];
     this.#asks.clear();
@@ -1168,6 +1610,25 @@ export function followOutgoing(phone: Phone, list?: () => SessionsList | null): 
     });
     return write;
   };
+  const look = () => {
+    if (stopped || document.visibilityState === "hidden") return;
+    for (const box of boxes.values()) { box.nudge(); void box.look(); }
+  };
+  const looks = setInterval(() => {
+    if (document.visibilityState !== "hidden") for (const box of boxes.values()) void box.look();
+  }, LOOK_EVERY);
+  document.addEventListener("visibilitychange", look);
+  window.addEventListener("online", look);
+  let joined = "";
+  const connects = $effect.root(() => {
+    $effect(() => {
+      const live = list?.();
+      const now = live ? live.machines.filter((row) => connected(live, row.device)).map((row) => row.device).sort().join() : "";
+      const more = now !== joined && now !== "";
+      joined = now;
+      if (more) untrack(look);
+    });
+  });
   const hidden = () => { if (document.visibilityState === "hidden") void flush().catch(() => {}); };
   const load = async () => {
     try {
@@ -1188,6 +1649,10 @@ export function followOutgoing(phone: Phone, list?: () => SessionsList | null): 
       if (!stopped) timer = setTimeout(() => void load(), 2000);
       return;
     }
+    if (stopped) return;
+    // Nothing is sealed until this is answered or fails.
+    const needed = [...boxes.values()].flatMap((box) => box.mailed);
+    if (!loaded) await scoped.mail?.({ ask: "keep", messages: needed }).catch(() => {});
     if (stopped) return;
     loaded = true;
     finishLoading?.();
@@ -1232,6 +1697,10 @@ export function followOutgoing(phone: Phone, list?: () => SessionsList | null): 
     if (listed === sessions) listed = null;
     stopped = true;
     dispose();
+    connects();
+    clearInterval(looks);
+    document.removeEventListener("visibilitychange", look);
+    window.removeEventListener("online", look);
     document.removeEventListener("visibilitychange", hidden);
     if (timer !== null) clearTimeout(timer);
     if (checkpoint !== null) clearTimeout(checkpoint);

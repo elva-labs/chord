@@ -38,6 +38,10 @@ const ASK_EVERY: Duration = Duration::from_secs(60 * 60);
 #[derive(Debug, Deserialize)]
 #[serde(tag = "ask", rename_all = "camelCase")]
 pub enum Ask {
+    /// Whether a message to the computer would be left in the account.
+    Leaves {
+        machine: String,
+    },
     /// Seals a message, or finds it sealed already. Answers what the
     /// computer knows it by, or nothing where it cannot be left.
     Seal {
@@ -251,6 +255,11 @@ impl Mail {
     ) -> Result<serde_json::Value, Failure> {
         let account = pairing.account_of(generation)?;
         let answer = match ask {
+            Ask::Leaves { machine } => {
+                let known = self.known();
+                let to = machine.parse::<Id>();
+                serde_json::json!(known.on && to.is_ok_and(|to| known.collect.contains(&to)))
+            }
             Ask::Seal {
                 machine,
                 token,

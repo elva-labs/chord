@@ -1,0 +1,476 @@
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { COMPUTER_GONE, EXPIRED, NOT_ACCEPTED, Outbox, SESSION_GONE, clearOutboxes, followOutgoing, localTime, outboxOf, savedOutboxes } from "../../src/outbox.svelte";
+import { lock } from "../../src/gate.svelte";
+import { Talk } from "../../src/talk.svelte";
+import { AWAY, type MailAsk, type MailStand, type MailState, type SessionsList } from "../../src/phone";
+import { fakePhone } from "./fakePhone";
+
+const HERE: SessionsList = { inAccount: true, relay: { state: "connected" }, sessions: [], machines: [{ device: "m", name: "Studio", platform: "linux", state: "online", lastSeen: 0, follows: "held" }] };
+const GONE: SessionsList = { ...HERE, machines: [{ ...HERE.machines[0], state: "asleep", follows: "synced" }] };
+const [A, B, C] = ["1", "2", "3"].map((digit) => `${digit.repeat(8)}-1111-4111-8111-111111111111`);
+const NOW = 1_766_472_480_000;
+const stops: (() => void)[] = [];
+
+beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(NOW); clearOutboxes(); });
+afterEach(() => { for (const stop of stops.splice(0)) stop(); clearOutboxes(); lock.state = "starting"; vi.useRealTimers(); });
+
+/** A phone with an account that takes messages, unless told otherwise. */
+async function account(list = GONE) {
+  const fake = fakePhone();
+  fake.setSessions(list);
+  await fake.phone.conversationFollow("m", "s");
+  /** What the account holds, by id, and its bytes. */
+  const held: Record<string, MailState> = {};
+  const files = new Set<string>();
+  const asks: MailAsk[] = [];
+  const it = {
+    fake, held, files, asks,
+    on: true,
+    /** The answer to every deposit and take-back while set. */
+    fails: null as MailState | null,
+    /** Deposits get there and their answers are lost. */
+    lost: false,
+    gone: false,
+    sent: [] as Record<string, unknown>[],
+    of: (kind: MailAsk["ask"]) => asks.filter((ask) => ask.ask === kind),
+    deposits: () => asks.flatMap((ask) => ask.ask === "deposit" ? [ask.message] : []),
+  };
+  fake.phone.mail = async (ask) => {
+    asks.push(ask);
+    switch (ask.ask) {
+      case "leaves": return it.on;
+      case "seal":
+        if (!it.on) return null;
+        files.add(ask.message);
+        return { from: "phone", written: Math.floor(ask.written / 1000) };
+      case "deposit":
+        if (it.fails) return it.fails;
+        if (!files.has(ask.message)) return "unfit";
+        held[ask.message] ??= "waiting";
+        return it.lost ? "offline" : held[ask.message];
+      case "takeBack":
+        if (it.fails) return it.fails;
+        if (held[ask.message] === undefined || held[ask.message] === "waiting") held[ask.message] = "taken-back";
+        return held[ask.message];
+      case "stands":
+        return Object.fromEntries(ask.messages.filter((id) => held[id]).map((id): [string, MailStand] => [id, { state: held[id], sessionGone: it.gone }]));
+      case "forget": ask.messages.forEach((id) => files.delete(id)); return null;
+      case "keep": for (const id of files) if (!ask.messages.includes(id)) files.delete(id); return null;
+    }
+  };
+  fake.answerCall("integrated_snapshot", () => ({ run: "r", instance: "i", messages: [] }));
+  fake.answerCall("integrated_history", () => ({ cut: false, items: [] }));
+  fake.answerCall("integrated_taken", () => ({ states: {} }));
+  fake.answerCall("integrated_send", (params) => { it.sent.push(params); });
+  let words: string | null = null;
+  fake.phone.outgoing = async (next) => { if (next === undefined) return words; words = next; return null; };
+  const follow = async () => {
+    stops.push(followOutgoing(fake.phone, () => null));
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  await follow();
+  return Object.assign(it, {
+    /** The app is closed and opened again. */
+    async reopen() {
+      await vi.advanceTimersByTimeAsync(400);
+      const kept = words;
+      for (const stop of stops.splice(0)) stop();
+      clearOutboxes();
+      await vi.advanceTimersByTimeAsync(0);
+      words = kept;
+      asks.length = 0;
+      await follow();
+    },
+    /** The app ends with what `words` said. */
+    async crash(at: string) {
+      for (const stop of stops.splice(0)) stop();
+      clearOutboxes();
+      await vi.advanceTimersByTimeAsync(0);
+      words = at;
+      asks.length = 0;
+      await follow();
+    },
+    words: () => words,
+  });
+}
+
+const send = (it: { fake: ReturnType<typeof fakePhone> }, id: string, text = `Message ${id[0]}`) => void outboxOf("m", "s").send(it.fake.phone, id, text, [], 0);
+const settle = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
+const at = (id: string) => outboxOf("m", "s").standing(id)?.at;
+
+test("the time a message was written is told as the time of day there", () => {
+  expect(new Date(localTime(NOW)).getTime()).toBe(NOW);
+  expect(localTime(NOW)).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$/);
+});
+
+test("a message for a computer that is away is in the account at once, and kept there after closing the app", async () => {
+  const it = await account();
+  send(it, A);
+  await settle();
+  expect(it.held).toEqual({ [A]: "waiting" });
+  expect(it.sent).toEqual([]);
+  expect(at(A)).toBe("account");
+  await it.reopen();
+  await settle();
+  expect(at(A)).toBe("account");
+  expect(it.deposits()).toEqual([]);
+});
+
+test("the message is on the phone's disk before the account is asked to take it", async () => {
+  const it = await account();
+  const mail = it.fake.phone.mail!;
+  let kept: string | null = null;
+  it.fake.phone.mail = async (ask) => { if (ask.ask === "deposit") kept = it.words(); return mail(ask); };
+  send(it, A);
+  await settle();
+  expect(JSON.parse(kept!).boxes[0].unsent[0]).toMatchObject({ id: A, mail: { tried: true } });
+});
+
+test("it goes straight to the computer too, saying what it is known by", async () => {
+  const it = await account(HERE);
+  send(it, A);
+  await settle();
+  expect(it.sent).toEqual([{ message: A, text: "Message 1", images: [], written: NOW, signed: { from: "phone", written: NOW / 1000 } }]);
+  expect(at(A)).toBe("computer");
+});
+
+test("with the mailbox off it goes as it does without one", async () => {
+  const it = await account(HERE);
+  it.on = false;
+  send(it, A);
+  await settle();
+  expect(it.deposits()).toEqual([]);
+  expect(it.sent).toEqual([{ message: A, text: "Message 1", images: [], written: NOW }]);
+  expect(outboxOf("m", "s").standing(A)).toBeNull();
+  expect(outboxOf("m", "s").unsent[0].mail).toBeUndefined();
+});
+
+test("a deposit whose answer is lost is tried with the same bytes, also by an app started again", async () => {
+  const it = await account();
+  it.lost = true;
+  send(it, A);
+  await settle(100);
+  expect(it.deposits()).toEqual([A]);
+  await it.reopen();
+  it.lost = false;
+  await settle(3000);
+  expect(at(A)).toBe("account");
+  expect(it.of("seal")).toEqual([]);
+});
+
+test("an app that ends before the message was sealed seals and leaves it when it starts", async () => {
+  const it = await account();
+  const saved = { version: 1, boxes: [{ machine: "m", token: "s", text: "", images: [], missingImages: false, doubts: [], unsent: [{ id: A, text: "Message 1", images: [], state: "sending", error: null, alike: 0, doubtful: false, asked: false, at: NOW, mail: { reached: "phone" } }] }] };
+  await it.crash(JSON.stringify(saved));
+  await settle();
+  expect(it.deposits()).toEqual([A]);
+  expect(at(A)).toBe("account");
+});
+
+test("an app that ends as the account answers asks it again and gets the same", async () => {
+  const it = await account();
+  it.held[A] = "waiting";
+  it.files.add(A);
+  const saved = { version: 1, boxes: [{ machine: "m", token: "s", text: "", images: [], missingImages: false, doubts: [], unsent: [{ id: A, text: "Message 1", images: [], state: "waiting", error: null, alike: 0, doubtful: false, asked: false, at: NOW, mail: { reached: "phone", tried: true, from: "phone", written: 1 } }] }] };
+  await it.crash(JSON.stringify(saved));
+  await settle();
+  expect(at(A)).toBe("account");
+  expect(it.files.has(A)).toBe(true);
+});
+
+test("several are left in the order written, each naming the one before", async () => {
+  const it = await account();
+  send(it, A); send(it, B); send(it, C);
+  await settle();
+  expect(it.deposits()).toEqual([A, B, C]);
+  expect(it.of("seal").map((ask) => ask.ask === "seal" && ask.after)).toEqual([null, A, B]);
+});
+
+test("one behind an image waits for it, since the account does not take images", async () => {
+  const it = await account();
+  void outboxOf("m", "s").send(it.fake.phone, A, "Look", [{ mediaType: "image/png", data: "aa" }], 0);
+  send(it, B);
+  await settle();
+  expect(it.deposits()).toEqual([]);
+  expect(outboxOf("m", "s").standing(B)).toBeNull();
+  it.fake.setSessions(HERE);
+  await settle(3000);
+  expect(it.sent.map((params) => params.message)).toEqual([A, B]);
+});
+
+test("it says that it waits for internet after five seconds, and no more once the account answers", async () => {
+  const it = await account();
+  it.fails = "offline";
+  send(it, A);
+  await settle(4900);
+  expect(at(A)).toBe("sending");
+  await settle(200);
+  expect(at(A)).toBe("offline");
+  await settle(600_000);
+  expect(at(A)).toBe("offline");
+  expect(it.deposits().length).toBeLessThan(20);
+  it.fails = null;
+  window.dispatchEvent(new Event("online"));
+  await settle();
+  expect(at(A)).toBe("account");
+});
+
+test("an account that takes no more for now leaves a way to take the message back", async () => {
+  const it = await account();
+  it.fails = "busy";
+  send(it, A);
+  await settle(6000);
+  expect(outboxOf("m", "s").standing(A)).toEqual({ at: "sending", take: true });
+});
+
+test("how far it came never goes back, however the connection comes and goes", async () => {
+  const it = await account();
+  const box = outboxOf("m", "s");
+  send(it, A);
+  await settle();
+  box.computerAway();
+  expect(at(A)).toBe("away");
+  it.fake.answerCall("integrated_send", () => { throw { message: AWAY }; });
+  it.fake.setSessions(HERE);
+  await settle(5000);
+  it.fake.setSessions(GONE);
+  await settle(5000);
+  expect(at(A)).toBe("away");
+  it.held[A] = "taken";
+  await settle(20_000);
+  expect(at(A)).toBe("computer");
+  await it.reopen();
+  expect(at(A)).toBe("computer");
+  box.computerAway();
+  expect(at(A)).toBe("computer");
+});
+
+test("a message the computer collected first is not doubted when it also comes directly", async () => {
+  const it = await account();
+  send(it, A);
+  await settle();
+  it.fake.answerCall("integrated_send", () => { throw { message: "that message was sent already", refused: true }; });
+  it.fake.setSessions(HERE);
+  await settle(3000);
+  expect(at(A)).toBe("computer");
+});
+
+test("a lost answer of the computer is asked again under the same id, whatever its history says", async () => {
+  const it = await account(HERE);
+  let lost = true;
+  it.fake.answerCall("integrated_history", () => { throw { message: "unreadable" }; });
+  it.fake.answerCall("integrated_send", (params) => { it.sent.push(params); if (lost) { lost = false; throw { message: "lost", unsure: true }; } });
+  send(it, A);
+  await settle(3000);
+  expect(it.sent.map((params) => params.message)).toEqual([A, A]);
+  expect(at(A)).toBe("computer");
+});
+
+test("a computer whose run is just ending is asked again, and one that started it itself is no failure", async () => {
+  const it = await account(HERE);
+  const answers = [() => { throw { message: "the session does not run", refused: true }; }, () => { throw { message: "The session is not running." }; }, () => {}];
+  it.fake.answerCall("integrated_send", () => answers.shift()!());
+  it.fake.answerCall("sessions_held_resume", () => { throw { message: "the session s runs already", refused: true }; });
+  send(it, A);
+  await settle(5000);
+  expect(at(A)).toBe("computer");
+});
+
+test("one the account has comes back into the composer once the account says so", async () => {
+  const it = await account();
+  send(it, A);
+  await settle();
+  it.fails = "offline";
+  const box = outboxOf("m", "s");
+  expect(box.takeBackMailed(it.fake.phone, A)).toBe(true);
+  await settle(60_000);
+  expect(at(A)).toBe("back");
+  expect(box.text).toBe("");
+  it.fails = null;
+  await settle(60_000);
+  expect(box.unsent).toEqual([]);
+  expect(box.text).toBe("Message 1");
+  expect(it.held[A]).toBe("taken-back");
+  expect(it.files.size).toBe(0);
+});
+
+test("a take-back goes on after the app was closed, and the message goes nowhere meanwhile", async () => {
+  const it = await account();
+  send(it, A);
+  await settle();
+  it.fails = "offline";
+  outboxOf("m", "s").takeBackMailed(it.fake.phone, A);
+  await it.reopen();
+  expect(at(A)).toBe("back");
+  it.fake.setSessions(HERE);
+  await settle(5000);
+  expect(it.sent).toEqual([]);
+  it.fails = null;
+  await settle(60_000);
+  expect(outboxOf("m", "s").text).toBe("Message 1");
+  expect(it.deposits()).toEqual([]);
+});
+
+test("a take-back while a deposit is under way ends it in the account whichever comes first", async () => {
+  const it = await account();
+  const mail = it.fake.phone.mail!;
+  let go = () => {};
+  it.fake.phone.mail = async (ask) => {
+    if (ask.ask === "deposit") await new Promise<void>((resolve) => { go = resolve; });
+    return mail(ask);
+  };
+  send(it, A);
+  await settle();
+  outboxOf("m", "s").takeBackMailed(it.fake.phone, A);
+  await settle();
+  go();
+  await settle();
+  expect(it.held[A]).toBe("taken-back");
+  expect(outboxOf("m", "s").text).toBe("Message 1");
+  expect(outboxOf("m", "s").unsent).toEqual([]);
+});
+
+test("one the computer has is asked back from the computer", async () => {
+  const it = await account(HERE);
+  send(it, A);
+  await settle();
+  it.held[A] = "taken";
+  let reached = false;
+  it.fake.answerCall("integrated_withdraw", () => { if (!reached) throw { message: AWAY }; });
+  outboxOf("m", "s").takeBackMailed(it.fake.phone, A);
+  await settle(5000);
+  expect(at(A)).toBe("back");
+  reached = true;
+  await settle(60_000);
+  expect(outboxOf("m", "s").text).toBe("Message 1");
+});
+
+test("one the agent read in the same moment stays, and says so", async () => {
+  const it = await account(HERE);
+  send(it, A);
+  await settle();
+  it.held[A] = "taken";
+  it.fake.answerCall("integrated_withdraw", () => { throw { message: "the agent took that message", refused: true }; });
+  it.fake.answerCall("integrated_taken", () => ({ states: { [A]: "given" } }));
+  outboxOf("m", "s").takeBackMailed(it.fake.phone, A);
+  await settle();
+  expect(outboxOf("m", "s").standing(A)).toEqual({ at: "late", take: false });
+  expect(outboxOf("m", "s").text).toBe("");
+  expect(outboxOf("m", "s").unsent).toEqual([]);
+});
+
+test("a message taken back before it went anywhere is only the phone's", async () => {
+  const it = await account();
+  it.on = true;
+  const mail = it.fake.phone.mail!;
+  let go = () => {};
+  it.fake.phone.mail = async (ask) => { if (ask.ask === "seal") await new Promise<void>((resolve) => { go = resolve; }); return mail(ask); };
+  send(it, A);
+  await settle();
+  outboxOf("m", "s").takeBackMailed(it.fake.phone, A);
+  go();
+  await settle(1000);
+  expect(outboxOf("m", "s").text).toBe("Message 1");
+  expect(it.of("deposit")).toEqual([]);
+  expect(it.of("takeBack")).toEqual([]);
+  expect(it.files.size).toBe(0);
+});
+
+test.each([["expired", false, EXPIRED], ["computer-gone", false, COMPUTER_GONE], ["refused", true, SESSION_GONE], ["refused", false, NOT_ACCEPTED]] as const)(
+  "one the account says is %s is not sent, and its words stay", async (state, gone, error) => {
+    const it = await account();
+    send(it, A);
+    await settle();
+    it.held[A] = state;
+    it.gone = gone;
+    await settle(20_000);
+    expect(outboxOf("m", "s").unsent).toMatchObject([{ id: A, text: "Message 1", state: "dropped", error, spent: true }]);
+  });
+
+test("a message the computer refuses is taken back in the account before anything else can take it", async () => {
+  const it = await account();
+  send(it, A);
+  await settle();
+  it.fails = "offline";
+  it.fake.answerCall("integrated_send", () => { throw { message: "too large", refused: true }; });
+  it.fake.setSessions(HERE);
+  await settle(3000);
+  expect(outboxOf("m", "s").unsent).toMatchObject([{ state: "failed" }]);
+  await it.reopen();
+  it.fails = null;
+  await settle(60_000);
+  expect(it.held[A]).toBe("taken-back");
+  expect(JSON.parse(savedOutboxes()).boxes[0].cancels).toBeUndefined();
+});
+
+test("a message that ended is sent again as another one", async () => {
+  const it = await account();
+  const talk = new Talk(it.fake.phone, "m", "s");
+  void talk.send("Open a PR", [], A);
+  await settle();
+  it.held[A] = "expired";
+  await settle(20_000);
+  talk.retryMessage(A);
+  await settle();
+  const box = outboxOf("m", "s");
+  expect(box.unsent).toHaveLength(1);
+  expect(box.unsent[0].id).not.toBe(A);
+  expect(at(box.unsent[0].id)).toBe("account");
+  talk.close();
+});
+
+test("one the account no longer knows is left there again", async () => {
+  const it = await account();
+  send(it, A);
+  await settle();
+  delete it.held[A];
+  await settle(20_000);
+  expect(it.held[A]).toBe("waiting");
+  expect(at(A)).toBe("account");
+});
+
+test("sealed bytes no message needs are deleted when the app starts", async () => {
+  const it = await account();
+  send(it, A);
+  await settle();
+  it.files.add(B);
+  await it.reopen();
+  expect([...it.files]).toEqual([A]);
+});
+
+test("a message sent as the phone locks is left in the account while it is locked", async () => {
+  const it = await account();
+  const mail = it.fake.phone.mail!;
+  let locked = false;
+  it.fake.phone.mail = async (ask) => { if (locked && (ask.ask === "seal" || ask.ask === "stands")) throw { message: "Chord is locked." }; return mail(ask); };
+  const outgoing = it.fake.phone.outgoing!;
+  it.fake.phone.outgoing = async (words) => { if (words !== undefined) locked = true; return outgoing(words); };
+  send(it, A);
+  await settle();
+  expect(it.held).toEqual({ [A]: "waiting" });
+});
+
+test("a run that ends leaves the line of a message in the account as it is", async () => {
+  const it = await account();
+  const talk = new Talk(it.fake.phone, "m", "s");
+  await talk.open();
+  await settle();
+  void talk.send("Open a PR", [], A);
+  await settle();
+  it.fake.tellItem({ event: { type: "exited", code: 0, clean: true, id: "r" } as never });
+  expect(talk.conversation.messages[A]).toMatchObject({ placed: false });
+  expect(at(A)).toBe("account");
+  talk.close();
+});
+
+test("an outbox that is cleared leaves nothing more", async () => {
+  const it = await account();
+  it.fails = "offline";
+  send(it, A);
+  await settle(100);
+  const before = it.deposits().length;
+  clearOutboxes();
+  await settle(120_000);
+  expect(it.deposits().length).toBe(before);
+  expect(new Outbox("m", "s").standing(A)).toBeNull();
+});

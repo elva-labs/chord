@@ -251,6 +251,7 @@ export class Talk {
       },
     };
     this.#showUnsent(this.conversation);
+    void this.#outbox.asksLeaves(this.#phone);
   }
 
   get closed(): boolean {
@@ -392,6 +393,12 @@ export class Talk {
     }
     const wasCompacting = conversation.compacting;
     conversation.apply(body);
+    // A run that ended ends no message that waits in the account.
+    for (const { id, mail, state } of this.#outbox.unsent) {
+      if (mail === undefined || state === "dropped" || state === "failed" || conversation.messages[id]?.state !== "dropped") continue;
+      conversation.forget(id, true);
+      this.#showUnsent(conversation);
+    }
     if (body.type === "compacted") {
       const entry = conversation.entries.findLast(e => e.kind === "compaction");
       if (entry) this.#provisional.add(entry.key);
@@ -885,7 +892,7 @@ export class Talk {
     }
     this.#outbox.settle(id);
     this.conversation.forget(id, true);
-    const used = pending.state === "dropped" && !pending.doubtful;
+    const used = pending.spent || (pending.state === "dropped" && !pending.doubtful);
     void this.send(pending.text, pending.images, used ? crypto.randomUUID() : id);
   }
 
@@ -914,6 +921,7 @@ export class Talk {
       let go of it. */
   async takeBack(message: Message) {
     if (this.#outbox.removing(message.id)) return;
+    if (this.#outbox.takeBackMailed(this.#phone, message.id)) return;
     if (!this.#outbox.withdrawing(message)) {
       this.answerNotice = "Can’t take this message back. Its images would exceed the phone’s saved image limit.";
       return;

@@ -46,6 +46,20 @@
    * above it changes height or entries come above it. A short one is drawn
    * whole.
    */
+  interface Standing {
+    icon: string;
+    text: string;
+    take: boolean;
+    send: boolean;
+    /** It stays under a message the agent has read. */
+    read?: boolean;
+  }
+  interface Failure {
+    reason: string;
+    again?: string;
+    retry: () => void;
+    remove: () => void;
+  }
   interface Props {
     autoEarlier?: boolean;
     chatCards?: import("svelte").Snippet<[number]>;
@@ -65,7 +79,7 @@
     /** A message that failed to send is taken back into the composer. */
     onPutBack?: (message: Message) => void;
     /** Local failures stand at the time they were written. */
-    failures?: ReadonlyMap<string, { reason: string; again?: string; retry: () => void; remove: () => void }>;
+    failures?: ReadonlyMap<string, Failure>;
     /** The session that sent a message, or null for the user. */
     sender?: (message: Message) => Sender | null;
     /** What opens a file a message mentions, or null for one the viewer
@@ -87,6 +101,10 @@
       /** The line under each, which says what it waits for. */
       line: string;
       lineFor?: (id: string) => string;
+      /** How far a message came that has a line of its own from the
+          moment it is sent until it is read, always one row: an icon, the
+          words, and what can be done there. Null for any other. */
+      standing?: (id: string) => Standing | null;
       /** Whether they can be sent now. */
       canSend: boolean;
       /** Whether a message can be taken back: not while they are on
@@ -1746,6 +1764,7 @@
   {@const images = ownImages(said.text, said.images)}
   {@const written = from === null ? writtenShown(said, at, "written" in words ? words.written : undefined) : null}
   {@const failure = (said.state === "dropped" || said.state === "failed") && failures?.get(said.id)}
+  {@const stands = waiting?.standing?.(said.id) ?? null}
   <article
     class="msg you"
     class:from={from !== null}
@@ -1920,7 +1939,30 @@
       >
       {#if unfolded[said.id]}<p class="state" data-testid="workbench-instructions-text">{words.instructions}</p>{/if}
     {/if}
-    {#if said.state === "queued"}
+    {#if waiting && stands !== null && (!said.placed || stands.read)}
+      {@const send = stands.send && said.id === lastQueued && waiting.canSend}
+      <p class="state stands" data-testid="message-standing">
+        <span class="say"><Icon name={stands.icon} size={14} /><span class="words">{stands.text}</span></span>{#if send || stands.take}<span class="acts"
+            >{#if send}<button
+                class="link"
+                tabindex="-1"
+                data-thread-item
+                onclick={waiting.sendNow}
+                title={waiting.title}
+                aria-label="Send the waiting messages now"
+                data-testid="send-now">Send now</button
+              >{/if}{#if stands.take}<button
+                class="link"
+                tabindex="-1"
+                data-thread-item
+                onclick={() => waiting.takeBack(said)}
+                title={waiting.takeTitle}
+                aria-label="Take back “{shortly(words.text)}”"
+                data-testid="take-back">Take back</button
+              >{/if}</span
+          >{/if}
+      </p>
+    {:else if said.state === "queued"}
       {@const last = waiting !== undefined && said.id === lastQueued}
       {@const send = waiting !== undefined && last && waiting.canSend}
       {@const take = waiting !== undefined && (from === null || from.plugin === true) && place === null && waiting.canTake}
@@ -2460,6 +2502,34 @@
     font-size: var(--conv-fine);
     color: var(--ink-2);
     text-align: right;
+  }
+
+  /* One row: a long name of a computer ends in an ellipsis. Only text far
+     larger than usual takes the actions to a row of their own. */
+  .state.stands {
+    align-self: stretch;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .stands .say {
+    flex: 1 1 9em;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 5px;
+  }
+
+  .stands .say :global(svg) {
+    flex: none;
+  }
+
+  .stands .words {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .state.turned {
