@@ -125,9 +125,8 @@ pub(crate) fn without_note(text: &str) -> &str {
         let many = r"(?:[2-9]|[1-9]\d+)";
         let unit = |name: &str| format!("(?:1 {name}|{many} {name}s)");
         let (day, hour, minute) = (unit("day"), unit("hour"), unit("minute"));
-        let lasted = format!(
-            "(?:less than a minute|{day}(?: {hour})?|{hour}(?: {minute})?|{minute})"
-        );
+        let lasted =
+            format!("(?:less than a minute|{day}(?: {hour})?|{hour}(?: {minute})?|{minute})");
         let turns = format!("(?:1 turn has|{many} turns have) ended here");
         let messages = format!("(?:1 message|{many} messages) the user wrote later");
         let given = format!("you have already been given {messages}");
@@ -309,9 +308,7 @@ mod tests {
                     for after in [6, 60, 61, 125, 1440, 1441, 1500, 2885, 30_000] {
                         let before = Before { turns, newer };
                         let times = (1..=waiting).map(|at| AT + at);
-                        let note = past
-                            .note(AT, AT + after * MINUTE, before, times)
-                            .unwrap();
+                        let note = past.note(AT, AT + after * MINUTE, before, times).unwrap();
                         assert_eq!(without_note(&noted(&note, "Go on")), "Go on", "{note}");
                     }
                 }

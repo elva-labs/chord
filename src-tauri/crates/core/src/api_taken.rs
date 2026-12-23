@@ -36,7 +36,7 @@ impl OldAgents {
         self.watched.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn watching(&self) -> usize {
         self.watched().len()
     }
@@ -189,7 +189,8 @@ impl Core {
         match found {
             Found::Ours => {}
             Found::Left => {
-                if taken.row(message)?.is_some_and(|row| self.has(&row)) {
+                let row = taken.row(message).ok().flatten();
+                if row.is_some_and(|row| self.has(&row)) {
                     taken.settle(message, State::Given);
                     return Err(ALREADY.into());
                 }

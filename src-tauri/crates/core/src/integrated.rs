@@ -4528,13 +4528,13 @@ impl Sessions {
     }
 
     /// Gives up on the message `message` as when its time ran out.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn gives_up(&self, id: &str, message: &str) {
         self.get(id).unwrap().overdue(message);
     }
 
     /// Takes in `line` as if the agent wrote it.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn hears(&self, id: &str, line: &str) {
         self.get(id).unwrap().take(line);
     }
