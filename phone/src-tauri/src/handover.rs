@@ -7,10 +7,12 @@
 //!
 //! Beside each message lies its [`Mark`]: whether the account may have it,
 //! whether the user asked for it back, and what the account last said of it.
-//! A mark is on the disk before the request it speaks of leaves. So whoever
-//! comes next, in this process or a later one, goes on from there, and a
-//! message no request left for is taken back without asking the account.
-//! What the account said only goes on, never back.
+//! The first mark is on the disk before the message is, and each later one
+//! before the request it speaks of leaves. So whoever comes next, in this
+//! process or a later one, goes on from there, and a message no request left
+//! for is taken back without asking the account. One whose mark is missing or
+//! does not read whole may be in the account. What the account said only goes
+//! on, never back.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
@@ -122,29 +124,31 @@ struct Beside {
     was: Option<Id>,
     /// The message written before it to the same session.
     after: Option<Id>,
-    /// Its mark is kept, so that one without a mark never left the phone.
-    #[serde(default)]
-    marked: bool,
 }
 
-/// What is known of a message.
+/// What is known of a message. One that lacks any of these is not read.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Mark {
     /// The account may have it.
-    #[serde(default)]
     tried: bool,
     /// The user asked for it back, so it is left in the account no more.
-    #[serde(default)]
     back: bool,
     /// The account answered that.
-    #[serde(default)]
     told_back: bool,
     /// What the account last said.
-    #[serde(default)]
+    #[serde(deserialize_with = "Option::deserialize")]
     state: Option<Stood>,
 }
 
 impl Mark {
+    /// Of a message that may have left the phone.
+    fn may_have_left() -> Self {
+        Mark {
+            tried: true,
+            ..Mark::default()
+        }
+    }
+
     /// Whether the account is still to be asked something of the message.
     fn waits(&self) -> bool {
         match self.back {
@@ -242,11 +246,14 @@ impl Folder {
         let mut kept = serde_json::json!(ready);
         kept["was"] = serde_json::json!(was);
         kept["after"] = serde_json::json!(after);
-        kept["marked"] = serde_json::json!(true);
         let _files = self.files.lock();
         fs::create_dir_all(&self.path)?;
-        // One left by an earlier message of the id says nothing of this one.
-        remove(&self.path.join(mark_name(id)))?;
+        // One here that does not read may have left.
+        let mark = match self.has(id) {
+            true => Mark::may_have_left(),
+            false => Mark::default(),
+        };
+        self.keep(id, &mark)?;
         self.put(&name(id), kept.to_string().as_bytes())
     }
 
@@ -280,18 +287,11 @@ impl Folder {
         self.path.join(name(id)).exists()
     }
 
-    /// What is known of the message. One whose mark can't be read may be in
-    /// the account.
+    /// What is known of the message.
     fn mark(&self, id: &Id) -> Mark {
-        let tried = |tried| Mark {
-            tried,
-            ..Mark::default()
-        };
-        match fs::read(self.path.join(mark_name(id))) {
-            Ok(kept) => serde_json::from_slice(&kept).unwrap_or_else(|_| tried(true)),
-            Err(error) if error.kind() == ErrorKind::NotFound => tried(!self.beside(id).marked),
-            Err(_) => tried(true),
-        }
+        let kept = fs::read(self.path.join(mark_name(id))).ok();
+        kept.and_then(|kept| serde_json::from_slice(&kept).ok())
+            .unwrap_or_else(Mark::may_have_left)
     }
 
     /// The caller holds `files`.
@@ -310,13 +310,29 @@ impl Folder {
             .collect()
     }
 
+    /// Deletes the marks whose messages are not here, as where the process
+    /// ended between the two.
+    pub fn tidy(&self) {
+        let _files = self.files.lock();
+        let files = fs::read_dir(&self.path).into_iter().flatten().flatten();
+        for file in files {
+            let of = file.file_name();
+            let of = of.to_string_lossy();
+            let of = of.strip_suffix(MARK).and_then(named);
+            if of.is_some_and(|id| !self.has(&id)) {
+                // One that stays goes the next time.
+                let _ = remove(&file.path());
+            }
+        }
+    }
+
     /// Forgets the messages `gone`.
     pub fn forget<'a>(&self, gone: impl IntoIterator<Item = &'a Id>) {
         let _files = self.files.lock();
         for id in gone {
             step();
             // One that stays is forgotten the next time. The mark goes last:
-            // without it the message would seem never to have left.
+            // without it the message would be left in the account again.
             if remove(&self.path.join(name(id))).is_ok() {
                 step();
                 let _ = remove(&self.path.join(mark_name(id)));

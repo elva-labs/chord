@@ -174,6 +174,7 @@ impl Mail {
     /// asks for that. `now` is the phone's time in milliseconds.
     pub fn open(&self, within: &Path, now: u64) {
         let folder = folder(within);
+        folder.tidy();
         *self.folder() = Some(Arc::clone(&folder));
         if self.later.get().is_some() && folder.waits(now) {
             self.later();

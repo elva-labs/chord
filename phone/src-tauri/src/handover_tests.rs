@@ -1,6 +1,7 @@
 //! The hand-over of sealed messages, by the page and by the system's work,
 //! each ended at every step a process may end at.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -186,14 +187,40 @@ fn a_message_half_forgotten_never_seems_not_to_have_left() {
             assert_eq!(work.folder.read(id).unwrap(), None);
         },
     );
-    let left = std::fs::read_dir(writer.phone.home.path().join("mail")).unwrap();
-    let marks = left.filter(|file| {
-        let name = file.as_ref().unwrap().file_name();
-        name.to_string_lossy().ends_with(".mark")
-    });
-    // Nothing reads one without its message, and the message sealed under
-    // the same id starts without it.
-    assert!(marks.count() <= 1);
+    assert!(marks(&writer).len() <= 1);
+    writer.mail.open(writer.phone.home.path(), NOW);
+    assert_eq!(marks(&writer), Vec::<PathBuf>::new());
+}
+
+/// The marks on the disk.
+fn marks(writer: &Writer) -> Vec<PathBuf> {
+    let files = std::fs::read_dir(writer.phone.home.path().join("mail")).unwrap();
+    files
+        .map(|file| file.unwrap().path())
+        .filter(|file| file.extension().is_some_and(|end| end == "mark"))
+        .collect()
+}
+
+#[test]
+fn a_message_is_never_on_the_disk_without_its_mark() {
+    let writer = Writer::new();
+    let work = Work::of(&writer);
+    let steps = ended_at_each(
+        |message, _| {
+            writer.seals(message, "words");
+        },
+        |_, id, _| {
+            let marked = |id: &Id| {
+                let name = crate::handover::name(id) + ".mark";
+                marks(&writer).iter().any(|mark| mark.ends_with(&name))
+            };
+            assert!(marked(id) || work.folder.read(id).unwrap().is_none());
+            // A mark alone goes as the app opens, and the others stay.
+            writer.mail.open(writer.phone.home.path(), NOW);
+            assert_eq!(marked(id), work.folder.read(id).unwrap().is_some());
+        },
+    );
+    assert!(steps >= 6, "{steps}");
 }
 
 #[test]
@@ -400,19 +427,22 @@ fn the_page_and_the_work_leave_a_message_once() {
 }
 
 #[test]
-fn a_message_whose_mark_can_not_be_read_may_be_in_the_account() {
-    let writer = Writer::new();
-    writer.seals(M1, "words");
-    writer.sends("deposit", M1);
-    let folder = writer.phone.home.path().join("mail");
-    let mark = std::fs::read_dir(&folder)
-        .unwrap()
-        .map(|file| file.unwrap().path())
-        .find(|file| file.extension().is_some_and(|end| end == "mark"))
-        .unwrap();
-    std::fs::write(&mark, b"{").unwrap();
-    assert_eq!(writer.sends("takeBack", M1), json!("taken-back"));
-    assert_eq!(writer.holds(), [MessageState::TakenBack]);
+fn a_message_whose_mark_does_not_read_whole_may_be_in_the_account() {
+    let untried = r#"{"tried":false,"back":false,"told_back":false}"#;
+    for broken in [None, Some("{"), Some("{}"), Some(untried)] {
+        let writer = Writer::new();
+        writer.seals(M1, "words");
+        writer.sends("deposit", M1);
+        let [mark] = &marks(&writer)[..] else {
+            panic!("not one mark");
+        };
+        match broken {
+            Some(broken) => std::fs::write(mark, broken).unwrap(),
+            None => std::fs::remove_file(mark).unwrap(),
+        }
+        assert_eq!(writer.sends("takeBack", M1), json!("taken-back"));
+        assert_eq!(writer.holds(), [MessageState::TakenBack], "{broken:?}");
+    }
 }
 
 #[test]
