@@ -4405,15 +4405,15 @@ async fn account_moved_here(core: State<'_, Arc<Core>>) -> Result<Value, String>
     blocking(move || value(core.account()?.moved_here())).await
 }
 
-/// Moves the session `token`, which does not run here any more, back to the
-/// machine it came from.
+/// Moves the session `token` back to the machine it came from, ending its
+/// run here first.
 #[tauri::command]
 async fn account_move_back(
     core: State<'_, Arc<Core>>,
     token: String,
-) -> Result<chord_core::account_here::Undone, String> {
+) -> Result<chord_core::account_here::MovedBack, String> {
     let core = Arc::clone(&core);
-    blocking(move || core.account()?.move_back(&token)).await
+    blocking(move || core.move_back(&token)).await
 }
 
 /// Keeps the move of the session `token` here for good.

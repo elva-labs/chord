@@ -431,7 +431,9 @@ impl Engine {
                         }
                     }
                     Change::GiveBack => {
-                        if home != device {
+                        // The home can be the device id this machine had
+                        // before a sign-out.
+                        if home != device && !locked.state.earlier_devices.contains(&home) {
                             // An earlier try may have reached the account.
                             return Ok(if home == from {
                                 Claim::Claimed

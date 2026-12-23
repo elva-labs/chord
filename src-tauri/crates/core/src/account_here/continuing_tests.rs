@@ -3766,6 +3766,97 @@ impl Two {
     }
 }
 
+const GONE_BACK: MovedBack = MovedBack::Back {
+    machine: None,
+    left: None,
+    conversation: false,
+    files: false,
+};
+
+impl Two {
+    fn undo(&self) -> Result<MovedBack, String> {
+        self.here.move_back(TOKEN, || Ok(()))
+    }
+
+    /// Moves the session here and back, with the account's answer to the
+    /// way back lost: it has the session there where `heard`.
+    fn back_unanswered(&self, heard: bool) {
+        self.publish(true);
+        assert!(matches!(
+            self.take_here(None),
+            ContinueOutcome::Continued(_)
+        ));
+        let undone = self
+            .here
+            .move_back(TOKEN, || {
+                self.server.state().offline = true;
+                Ok(())
+            })
+            .unwrap();
+        assert!(matches!(undone, MovedBack::Unsure { .. }), "{undone:?}");
+        self.server.state().offline = false;
+        if heard {
+            let to = self.a.this_device().unwrap();
+            let engine = self.engine();
+            let claim = engine.change_home(TOKEN, to, Change::GiveBack, T0 + 61_000);
+            assert_eq!(claim.unwrap(), Claim::Claimed);
+            engine.pull(T0 + 62_000).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_way_back_the_account_did_not_answer_is_held_and_asked_again() {
+    for heard in [true, false] {
+        let two = Two::new("back-unanswered");
+        two.back_unanswered(heard);
+        // It stays listed after a sync that has it there, and nothing of it
+        // goes on here, also in another process.
+        let listed = two.here.moved_here();
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].returning);
+        let home = &*two.here.inner().home;
+        for check in [
+            crate::held_moves::check_returning(home, Some(TOKEN), None),
+            crate::held_moves::check_returning(home, None, Some("resumed")),
+            two.here.stay_here(TOKEN),
+        ] {
+            assert!(check.unwrap_err().contains("going back to"));
+        }
+        assert!(crate::held_moves::claim_waits(home, TOKEN));
+        assert!(two.carrier.placed.exists());
+
+        assert_eq!(two.undo().unwrap(), GONE_BACK);
+        assert!(two.here.moved_here().is_empty());
+        assert!(!two.carrier.placed.exists());
+        assert!(crate::held_moves::check_returning(home, Some(TOKEN), None).is_ok());
+        assert_eq!(two.home_now(), two.a.this_device().unwrap());
+    }
+}
+
+#[test]
+fn a_session_that_moved_here_again_with_messages_is_not_undone_by_its_earlier_move() {
+    let two = Two::new("earlier-move-left");
+    let source = two.claimed_unheard();
+    let file = crate::home::dir(&two.here.inner().home).join(crate::held_moves::MOVED_HERE);
+    fs::write(&file, json!({ TOKEN: { "movedAt": 1 } }).to_string()).unwrap();
+    assert!(matches!(
+        two.here.continue_claim(TOKEN).unwrap(),
+        ContinueOutcome::Continued(_)
+    ));
+    assert!(!file.exists());
+    two.only_here(&source);
+}
+
+#[test]
+fn a_session_archived_here_is_not_offered_to_go_back() {
+    let two = Two::new("archived-after-move");
+    two.publish(true);
+    assert!(matches!(two.take_here(None), ContinueOutcome::Continued(_)));
+    two.here.sessions_gone(vec![TOKEN.to_string()]).unwrap();
+    assert!(two.here.moved_here().is_empty());
+}
+
 #[test]
 fn a_move_is_undone_until_the_session_goes_on_here() {
     let two = Two::new("move-back");
@@ -3788,14 +3879,15 @@ fn a_move_is_undone_until_the_session_goes_on_here() {
     assert_eq!(listed[0].token, TOKEN);
     assert_eq!(listed[0].branch.as_deref(), Some("feature"));
 
-    two.server.state().offline = true;
-    assert!(two.here.move_back(TOKEN).is_err());
-    assert_eq!(two.here.moved_here().len(), 1, "it can be tried again");
+    // One whose run here does not stop stays.
+    assert!(two
+        .here
+        .move_back(TOKEN, || Err("It runs on.".into()))
+        .is_err());
+    assert!(!two.here.moved_here()[0].returning);
     assert!(two.carrier.placed.exists());
-    two.server.state().offline = false;
 
-    let undone = two.here.move_back(TOKEN).unwrap();
-    assert_eq!(undone.left, None);
+    assert_eq!(two.undo().unwrap(), GONE_BACK);
     assert!(!two.carrier.placed.exists());
     assert_eq!(git(&two.repo, &["branch", "--show-current"]), before);
     assert!(two.here.moved_here().is_empty());
@@ -3818,8 +3910,19 @@ fn moving_back_leaves_what_changed_here_since() {
     two.publish(true);
     assert!(matches!(two.take_here(None), ContinueOutcome::Continued(_)));
     fs::write(two.repo.join("notes.txt"), "changed here\n").unwrap();
-    let undone = two.here.move_back(TOKEN).unwrap();
-    assert!(undone.left.is_some());
+    let undone = two.undo().unwrap();
+    assert!(
+        matches!(
+            &undone,
+            MovedBack::Back {
+                machine: None,
+                left: Some(_),
+                files: true,
+                ..
+            }
+        ),
+        "{undone:?}"
+    );
     assert_eq!(
         fs::read_to_string(two.repo.join("notes.txt")).unwrap(),
         "changed here\n"
@@ -3835,7 +3938,7 @@ fn a_session_that_went_on_here_is_not_moved_back() {
     assert!(matches!(two.take_here(None), ContinueOutcome::Continued(_)));
     two.here.stay_here(TOKEN).unwrap();
     assert!(two.here.moved_here().is_empty());
-    assert!(two.here.move_back(TOKEN).is_err());
+    assert!(two.undo().is_err());
     assert_eq!(two.home_now(), two.engine().this_device().unwrap());
 }
 
