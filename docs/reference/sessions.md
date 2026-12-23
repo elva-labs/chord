@@ -1972,7 +1972,9 @@ While a subagent or a command still runs in the background, the line
 stays as it was.
 
 “All 6 steps done” stays through the answer and for about a second and
-a half after the turn ends. The line waits for you to close the list and
+a half after the turn ends. It stays away through a turn the agent
+begins by itself, as when a command ends, unless the agent takes up the
+list again. The line waits for you to close the list and
 move the pointer away. Closing the finished list with the keyboard puts
 focus back in the message box. With reduced motion the words change and
 the line leaves without a fade.

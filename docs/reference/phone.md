@@ -462,8 +462,8 @@ the message box says which it is on, as [on the desktop](sessions.md#the-agents-
 A question takes the message box’s place under the line.
 
 Press the line to open the list upward. It scrolls inside itself, and with
-the keyboard up it takes at most half of the conversation. Opening it
-leaves the keyboard as it was. Press the line again or go back to close
+the keyboard up it takes at most half of the conversation, and less on a
+small phone. Opening it leaves the keyboard as it was. Press the line again or go back to close
 it; the arrow at the top leaves the conversation at once. A question
 closes the list until you answer.
 
@@ -481,6 +481,8 @@ counts first. A subagent’s list is never told.
 In these cases the line waits for the agent’s next update:
 
 - The computer or the phone has a Chord that does not tell the list.
+- The agent took a message of yours in the middle of a turn. The line can
+  be missing where the conversation is read again after that.
 - Chord was restarted on the computer after the list was made, and the
   agent keeps no list in its records, as Codex does not.
 - The list has more than 256 steps. Very long step names are cut short.
