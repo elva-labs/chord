@@ -42,6 +42,14 @@ session and removed when it ends, so it needs no entry in the account's
 configuration. With the tool server attached, its tools that run without asking, as [the hooks](hooks.md#the-agents-tools) list, are given as allow rules, `mcp__chord__notify` and the rest, as a terminal session's are. `--bare` is never used: it would skip the hooks, the
 instructions and the MCP servers, and refuse the user's login.
 
+With [list tools](reference/settings.md#let-claude-code-list-its-steps) on,
+Chord sets `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`. The stream and the transcript
+pair each `TaskCreate` with its result to learn the task id. A successful
+`TaskUpdate` can rename a step, change its status or delete it. Each
+change gives the window the whole list for that run. `TodoWrite` supplies
+a whole list itself. The tasks survive compaction. On resume the reader
+takes the session’s saved tasks as the starting list for later changes.
+
 The harness is also asked, through its environment, to say when its session
 goes idle: after a turn, and after the turns that report the subagents it
 left running. That is the moment nothing it began can still be at work. It
