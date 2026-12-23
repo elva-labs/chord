@@ -102,8 +102,10 @@
     }
   }
 
+  // An iPhone's bridge tells the insets anew when the text size changes.
   $effect(() => {
     void text;
+    void screen.insets;
     grow();
   });
 
@@ -447,7 +449,8 @@
     .composer {
       box-sizing: border-box;
       flex: 0 1 auto;
-      min-height: 86px;
+      font-size: 1rem;
+      min-height: calc(62px + 1.5em);
       max-height: calc(100% - 42px);
       display: flex;
       flex-direction: column;
@@ -461,7 +464,7 @@
 
     .draft {
       flex: 0 1 auto;
-      min-height: 24px;
+      min-height: 1.5em;
       margin-bottom: 4px;
       display: grid;
       grid-template: auto minmax(0, 1fr) / auto minmax(0, 1fr);

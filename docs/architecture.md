@@ -111,8 +111,9 @@ itself by the insets the app's bridge reports, which also takes the bars'
 appearance. Android's activity is the bridge there, since the WebView's
 safe-area insets are always zero. An iPhone's is a script that reads the safe
 area on the page and hears the keyboard's height from native code, which
-keeps WebKit from moving the page for the keyboard itself. The bridge also
-says which phone it is on. The page's words that name a part of the system,
+keeps WebKit from moving the page for the keyboard itself. It also reads the
+size of the system's body text and scales the page's text by it, which
+Android's WebView does by itself. The bridge also says which phone it is on. The page's words that name a part of the system,
 and what it offers of what only some phones do, come from one module that
 reads it.
 

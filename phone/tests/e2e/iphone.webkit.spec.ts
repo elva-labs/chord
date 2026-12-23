@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { AccountAppearance, AccountSettings } from "../../src/phone";
 import { relayHistory, relaySnapshot } from "../conversations";
 import { NOW, STUDIO, mockupList } from "../lists";
-import { heard, installFakePhone, moveInsets, type FakePhone } from "./fake";
+import { drawTextSize, heard, installFakePhone, moveInsets, sizeText, type FakePhone } from "./fake";
 
 /** What holds on an iPhone alone. The page has the bridge the app puts on
     the window, as every spec in WebKit does. */
@@ -280,3 +280,49 @@ test("on its side, a sheet's close button keeps clear of the notch", async ({ pa
   const close = await box(page.getByRole("button", { name: "Close Composer controls" }));
   expect(close.x + close.width).toBeLessThanOrEqual(956 - 62);
 });
+
+const textSize = (page: Page) => page.evaluate(() => document.documentElement.style.getPropertyValue("--text-size"));
+
+test("the page's text is told the share the iPhone's text size is of the standard one", async ({ page }) => {
+  await open(page);
+  expect(await textSize(page)).toBe("100%");
+  await sizeText(page, 23);
+  await expect.poll(() => textSize(page)).toBe("135%");
+  await sizeText(page, 14);
+  await expect.poll(() => textSize(page)).toBe("82%");
+  // The sizes for accessibility count as the largest of the others.
+  await sizeText(page, 53);
+  await expect.poll(() => textSize(page)).toBe("135%");
+});
+
+for (const [name, viewport, insets] of [
+  ["a small iPhone", { width: 375, height: 667 }, { top: 20, right: 0, bottom: 0, left: 0 }],
+  ["a small iPhone on its side", LOW, LOW_KEYBOARD],
+] as const) {
+  test(`the largest text keeps the page in ${name}`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await open(page, signedIn({ insets, textSize: 23 }));
+    const row = page.getByTestId("session-row").filter({ hasText: "Bound the relay" });
+    const title = row.getByText("Bound the relay");
+    const before = (await box(title)).height;
+    await drawTextSize(page);
+    await expect.poll(async () => (await box(title)).height / before).toBeCloseTo(1.35, 1);
+    const within = async () => expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+    await within();
+    // The mark stands at the middle of the title's line.
+    const [mark, line] = [await box(row.locator(".dot")), await box(title)];
+    expect(Math.abs(mark.y + mark.height / 2 - line.y - line.height / 2)).toBeLessThan(2);
+
+    await row.click();
+    const field = page.getByTestId("composer-field");
+    await field.fill("one line");
+    await expect.poll(async () => (await box(field)).height).toBeGreaterThan(32);
+    await within();
+    const floor = viewport.height - ("keyboard" in insets ? insets.keyboard : 0);
+    for (const id of ["send", "attach", "composer-controls"]) {
+      const control = await box(page.getByTestId(id));
+      expect(control.y + control.height, id).toBeLessThanOrEqual(floor);
+      expect((await box(field)).y + (await box(field)).height, id).toBeLessThanOrEqual(control.y + 1);
+    }
+  });
+}

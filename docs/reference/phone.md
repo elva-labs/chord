@@ -98,7 +98,7 @@ or the system preference, palette colours, and colour-dot backgrounds with
 grain and the cards' share. The desktop's painter supplies the contrast
 guard. A newer record schema is ignored. Unknown appearance values fall
 back to the phone's default. Custom CSS is removed before the appearance
-reaches the page. On Android, text size follows the font size setting.
+reaches the page. Text size follows the phone's own setting.
 
 The account reader refreshes its feed every minute. The page reads the
 sealed cache once on unlock and when the follower reports changed records.
@@ -782,6 +782,7 @@ field takes the room the keyboard leaves and scrolls past that, with attached
 images beside it. A swipe from the left edge goes back, as the arrow at the
 top does, and first closes an open menu, sheet or dialog. A drag that goes
 more up or down than across scrolls, and nothing goes back while text is
-selected. Two fingers do not zoom the page, and text size does
-not follow the iPhone's setting. The page names Face ID, Touch ID, the
+selected. Two fingers do not zoom the page. Text follows the iPhone's text
+size setting, also while the app runs. The larger sizes for accessibility
+show as the largest of the ordinary ones. The page names Face ID, Touch ID, the
 passcode and Settings where the Android app names Android's own.

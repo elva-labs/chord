@@ -51,6 +51,8 @@ export interface FakePhone {
   signOutOffline?: boolean;
   stage?: Stage;
   insets?: Insets;
+  /** The iPhone's body text in pixels, 17 at its standard text size. */
+  textSize?: number;
   /** Where the lock stands when the page loads; open unless set. */
   gate?: GateState;
   /** The answers to the unlocks in turn; each one after them opens. An
@@ -120,7 +122,8 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
   if (iphone) {
     // The bridge needs the document's element, which the app's web view has
     // made by the time it runs it and a browser's init script does not.
-    const moved = `window.__MOVE_INSETS__(${JSON.stringify(options.insets ?? { top: 0, right: 0, bottom: 0, left: 0 })})`;
+    const moved = `window.__MOVE_INSETS__(${JSON.stringify(options.insets ?? { top: 0, right: 0, bottom: 0, left: 0 })});
+      window.__SIZE_TEXT__(${options.textSize ?? 17})`;
     await page.route("/", async (route) => {
       const response = await route.fetch();
       const body = (await response.text()).replace("<head>", () => `<head><script>${BRIDGE};${moved}</script>`);
@@ -520,6 +523,9 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       options.appearance = value;
       if (gate === 'open') for (const listener of appearanceListeners) listener();
     };
+    page.__SIZE_TEXT__ = (size: number) => {
+      document.querySelector<HTMLElement>("[data-text-size]")!.style.width = `${size}px`;
+    };
     page.__MOVE_INSETS__ = (next: Insets) => {
       insets = next;
       if (iphone) {
@@ -539,6 +545,37 @@ export async function heard(page: Page): Promise<Heard> {
 
 export async function moveInsets(page: Page, insets: Insets) {
   await page.evaluate((insets) => (window as unknown as { __MOVE_INSETS__: (i: Insets) => void }).__MOVE_INSETS__(insets), insets);
+}
+
+/** Chooses a text size on the iPhone. */
+export async function sizeText(page: Page, size: number) {
+  await page.evaluate((size) => (window as unknown as { __SIZE_TEXT__: (s: number) => void }).__SIZE_TEXT__(size), size);
+}
+
+/**
+ * Draws the page's text at the share the bridge told. A desktop's WebKit has
+ * no `-webkit-text-size-adjust`, so its effect is made here: every size a
+ * style sheet sets in pixels or rem is multiplied, and those in em or percent
+ * follow what they stand in. Called once a page, as it multiplies again.
+ */
+export async function drawTextSize(page: Page) {
+  await page.evaluate(() => {
+    const share = parseFloat(document.documentElement.style.getPropertyValue("--text-size")) / 100;
+    const times = (size: string) => (/(em|%|inherit)$/.test(size) && !size.endsWith("rem") ? size : `calc(${size} * ${share})`);
+    const sized = (rules: CSSRuleList) => {
+      for (const rule of rules) {
+        if ("cssRules" in rule) sized(rule.cssRules as CSSRuleList);
+        const style = (rule as CSSStyleRule).style;
+        if (!style) continue;
+        const size = style.getPropertyValue("font-size") || style.getPropertyValue("font").match(/[\d.]+(px|rem)|var\(--[a-z]+-size\)/)?.[0];
+        if (size) style.setProperty("font-size", times(size), style.getPropertyPriority("font-size"));
+        const line = style.getPropertyValue("line-height");
+        if (line.endsWith("px")) style.setProperty("line-height", times(line), style.getPropertyPriority("line-height"));
+      }
+    };
+    for (const sheet of document.styleSheets) sized(sheet.cssRules);
+    window.dispatchEvent(new Event("chord-insets"));
+  });
 }
 
 /** Tells the page the lock moved, as the app's Rust does. */

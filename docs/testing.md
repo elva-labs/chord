@@ -153,7 +153,8 @@ Its browser tests install a fake behind both, and run on their own with
 desktop's. They run in Chromium, the engine of Android's WebView, at a phone's
 412 by 915, and in WebKit at an iPhone's size. In WebKit the page has the
 app's own iPhone bridge, and a test moves the notch and the keyboard through
-it. Some run in Chromium alone: the tests of notifications and of scanning,
+it. A desktop's WebKit cannot scale text as an iPhone's does, so a test of
+the text size makes that effect itself. Some run in Chromium alone: the tests of notifications and of scanning,
 as the iPhone app has neither, the dark half of what is tested light and dark,
 and the tests tagged `@state`, whose answer lies in the page's stores and not
 in the engine. What holds on an iPhone alone is in the specs whose

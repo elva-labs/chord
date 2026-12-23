@@ -8,6 +8,12 @@
  * the keyboard from the last height the app's Swift plugin told. Either one
  * moving sends the event the page listens for.
  *
+ * The page's text follows the size chosen in the iPhone's settings, as
+ * Android's WebView does by itself. The page is drawn for the standard size
+ * and is told the chosen one's share of it, which WebKit applies to every
+ * text and to nothing else. The five sizes for accessibility count as the
+ * largest of the others.
+ *
  * The page also tells whether text is selected, which the swipe back asks.
  */
 (() => {
@@ -28,6 +34,27 @@
     }),
   );
   const covers = (side) => parseFloat(getComputedStyle(area[side]).width);
+
+  // One em of the system's body text, 17 pixels at the standard size and 23
+  // at the largest but for accessibility. WebKit sets it again as the
+  // setting changes.
+  const body = document.createElement("div");
+  body.setAttribute("aria-hidden", "true");
+  body.dataset.textSize = "";
+  body.style.cssText =
+    "position:fixed;top:0;left:0;height:0;visibility:hidden;pointer-events:none;" +
+    "font:-apple-system-body;-webkit-text-size-adjust:none;width:1em";
+  document.documentElement.append(body);
+  const sizeText = () => {
+    const share = Math.min(parseFloat(getComputedStyle(body).width), 23) / 17;
+    document.documentElement.style.setProperty("--text-size", `${Math.round(share * 100)}%`);
+  };
+  sizeText();
+  // What the page measured of its text is measured again.
+  new ResizeObserver(() => {
+    sizeText();
+    changed();
+  }).observe(body);
 
   // The swipe back does not start while text is selected, as a handle of the
   // selection may be what is dragged. Told as the selection changes, and at

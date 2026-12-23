@@ -32,8 +32,9 @@ body {
 
 :root[data-platform="iphone"] {
   --inset-foot: max(var(--inset-bottom), var(--inset-keyboard));
-  /* Held on its side, an iPhone draws text larger unless it is told not to. */
-  -webkit-text-size-adjust: 100%;
+  /* The text size chosen on the iPhone, which its bridge tells. Any share
+     also keeps WebKit from drawing text larger on the phone's side. */
+  -webkit-text-size-adjust: var(--text-size, 100%);
 }
 
 /* A long press on an iPhone selects the text under it and offers to copy it,

@@ -118,8 +118,9 @@
     opacity: 0.62;
   }
 
+  /* As tall as the title's line at any text size. */
   .dotcol {
-    height: 22px;
+    height: max(22px, 1.45em);
     display: flex;
     align-items: center;
   }
