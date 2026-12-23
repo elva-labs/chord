@@ -83,6 +83,7 @@ export interface HarnessCaps {
   /** A run compacts at the context figure Chord gives it, and keeps its
       cache for as long as Chord says. */
   compactsAtFigure: boolean;
+  offersStepTools: boolean;
   /** A message the user sends while a conversation waits on a question of
       its own settles the question, and is read in that turn. One that
       steers messages into a running turn takes it so only while the turn
@@ -3105,6 +3106,7 @@ export interface Settings {
   /** Whether agents, teams and their gates are offered at all. A file
       from before has none, which reads as on. */
   agentsOn: boolean;
+  stepTools?: boolean;
   /** Whether the sessions pane leaves the layout and slides in over the
       panes from the window's left edge. A file from before has none,
       which reads as off. */

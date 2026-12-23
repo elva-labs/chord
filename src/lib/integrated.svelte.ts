@@ -1171,7 +1171,10 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
       ? null
       : { model: carried.model, effort: effort ?? null, mode: mode === carried.mode ? carried.mode : null };
   const went = wentOn(key);
-  const agentSettings = startAgentSettings(starting);
+  const agentSettings = {
+    ...startAgentSettings(starting),
+    ...(!switches.steps && capsOf(starting.agent).offersStepTools ? { stepTools: "off" } : {}),
+  };
   // A fork's start forks the conversation of the session it is a fork of,
   // and one nothing was said in yet forks it again.
   const fork = forks.start(key);
