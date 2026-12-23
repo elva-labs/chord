@@ -62,6 +62,7 @@ export type Follows = "held" | "connecting" | "update" | "synced";
 
 /** One of the account's machines that hold sessions. */
 export interface FollowedMachine {
+  removed?: string[];
   notifications?: boolean|null;
   device: string;
   /** Its name in the account, none when its label does not open. */

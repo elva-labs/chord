@@ -551,6 +551,7 @@ impl Inner {
                 if let Some(Slot::Open(machine)) = slots.get(&row.device) {
                     if matches!(row.follows, super::Follows::Held) {
                         row.notifications = Some(machine.notifications());
+                        row.removed = machine.removed();
                     }
                 }
             }
@@ -862,6 +863,13 @@ pub(crate) mod tests {
         lock(&relay.ends)[0].event(json!({ "rows": [row("b")], "gone": ["a"] }));
         until("the change is listed", || {
             heard.last().is_some_and(|list| held_tokens(&list) == ["b"])
+        });
+        assert!(heard.last().unwrap().machines[0].removed.is_empty());
+        lock(&relay.ends)[0].event(json!({ "rows": [], "gone": [], "removed": ["a"] }));
+        until("an explicit removal reaches the phone", || {
+            heard
+                .last()
+                .is_some_and(|list| list.machines[0].removed == ["a"])
         });
     }
 

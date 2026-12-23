@@ -85,6 +85,7 @@ pub fn unheard() -> OnSaid {
 /// said on.
 struct Standing {
     told: Told,
+    removed: Vec<String>,
     announced: bool,
 }
 
@@ -127,6 +128,7 @@ impl Machine {
         said: OnSaid,
     ) -> Result<Arc<Machine>, String> {
         let told = Arc::new(Mutex::new(Standing {
+            removed: Vec::new(),
             told: Told::Asking(0),
             announced: false,
         }));
@@ -135,6 +137,16 @@ impl Machine {
         let connection = Connection::unopened(Box::new(move |event, payload| match event {
             SESSIONS_HELD => {
                 let mut standing = lock(&events);
+                if let Some(removed) = payload["removed"].as_array() {
+                    standing
+                        .removed
+                        .extend(removed.iter().filter_map(Value::as_str).map(str::to_owned));
+                }
+                if let Some(rows) = payload["rows"].as_array() {
+                    standing
+                        .removed
+                        .retain(|token| !rows.iter().any(|row| row["token"] == *token));
+                }
                 let announced = standing.announced;
                 match &mut standing.told {
                     Told::Held(rows) => {
@@ -313,6 +325,8 @@ impl Machine {
                     let mut standing = lock(&self.told);
                     if matches!(standing.told, Told::Asking(0)) || ask == ASKS {
                         standing.told = Told::Held(answered(&answer));
+                        standing.removed =
+                            serde_json::from_value(answer["removed"].clone()).unwrap_or_default();
                         break;
                     }
                 }
@@ -339,7 +353,11 @@ impl Machine {
         self.connection.close();
     }
 
-    /// The rows the machine told, none before it told them.
+    /// Tokens the host explicitly archived or pruned.
+    pub fn removed(&self) -> Vec<String> {
+        lock(&self.told).removed.clone()
+    }
+
     pub fn rows(&self) -> Option<Vec<HeldRow>> {
         match &lock(&self.told).told {
             Told::Held(rows) => Some(rows.clone()),

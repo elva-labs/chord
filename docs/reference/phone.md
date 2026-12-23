@@ -479,9 +479,10 @@ leaves earlier attachments in place and names the image that did not fit.
 
 Taking a message back moves its images to the draft. Removing an image
 or confirmation that the agent took the message releases the outgoing
-copy. A session absent for five seconds from its connected computer's
-list loses its outgoing images. Its words stay available and messages
-that lost images cannot go automatically. Time offline does not count.
+copy. The phone clears a session's outgoing images when its computer
+reports archiving or pruning it. A temporary gap in the list keeps
+attachments intact. Older computers omit removal reports. The words
+stay available and messages that lost images cannot go automatically.
 
 ## Images in earlier messages
 

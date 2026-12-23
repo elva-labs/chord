@@ -1509,7 +1509,20 @@ fn run(
             Ok(Value::Null)
         }
         "running" => Ok(json!(core.running())),
-        "sessions_held" => Ok(json!({ "rows": core.sessions_held() })),
+        "sessions_held" => {
+            let rows = core.sessions_held();
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows", target_os = "linux"),
+                not(target_env = "musl")
+            ))]
+            if let Ok(account) = core.account() {
+                let removed = account.removed_sessions();
+                if !removed.is_empty() {
+                    return Ok(json!({ "rows": rows, "removed": removed }));
+                }
+            }
+            Ok(json!({ "rows": rows }))
+        }
         "sessions_held_resume" => {
             let p: TokenParams = parse(params)?;
             value(core.sessions_held_resume(&p.token)?)

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { flushSync } from "svelte";
+import { fromStore, writable } from "svelte/store";
 import { render, waitFor } from "@testing-library/svelte";
 import App from "../../src/App.svelte";
 import { Outbox, clearOutboxes, followOutgoing, outboxOf, savedOutboxes } from "../../src/outbox.svelte";
@@ -52,19 +53,22 @@ test("15 one image pending retry is counted once", async () => {
   expect(b.notice).toBeNull();
 });
 
-test("a confirmed missing destination releases draft and waiting pictures, keeping words", async () => {
+test("a missing row keeps pictures until the computer confirms removal", async () => {
   const fake = fakePhone();
   fake.setSessions(DOWN);
-  const stop = followOutgoing(fake.phone, () => UP);
+  const live = writable(UP);
+  const list = fromStore(live);
+  const stop = followOutgoing(fake.phone, () => list.current);
   await vi.advanceTimersByTimeAsync(0);
   const b = outboxOf("m", "s");
   b.text = "a draft";
   b.images = [{ mediaType: "image/png", data: "private" }];
   void b.send(fake.phone, ID, "queued", b.images, 0);
   flushSync();
-  await vi.advanceTimersByTimeAsync(4999);
+  await vi.advanceTimersByTimeAsync(60_000);
   expect(savedOutboxes()).toContain("private");
-  await vi.advanceTimersByTimeAsync(1);
+  live.set({ ...UP, machines: [{ ...UP.machines[0], removed: ["s"] }] });
+  flushSync();
   expect(savedOutboxes()).not.toContain("private");
   expect(b.text).toBe("a draft");
   expect(b.unsent[0]).toMatchObject({ text: "queued", state: "dropped", missingImages: true });

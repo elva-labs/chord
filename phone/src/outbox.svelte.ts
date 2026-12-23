@@ -822,7 +822,6 @@ export function followOutgoing(phone: Phone, list?: () => SessionsList | null): 
   let timer: ReturnType<typeof setTimeout> | null = null;
   let tracked = false;
   let previous: unknown[] = [];
-  const absent = new Map<Outbox, ReturnType<typeof setTimeout>>();
   let failedReads = 0;
   let checkpoint: ReturnType<typeof setTimeout> | null = null;
 
@@ -889,13 +888,10 @@ export function followOutgoing(phone: Phone, list?: () => SessionsList | null): 
         void revision;
         const live = list?.();
         for (const box of boxes.values()) {
-          const gone = live?.inAccount && connected(live, box.machine) &&
-            !live.sessions.some(row => row.machine === box.machine && row.token === box.token);
-          if (!gone || !box.pending) {
-            clearTimeout(absent.get(box));
-            absent.delete(box);
-          } else if (!absent.has(box)) {
-            absent.set(box, setTimeout(() => box.forgetImages(), 5000));
+          if (live?.inAccount && connected(live, box.machine) &&
+              live.machines.some(row => row.device === box.machine && row.removed?.includes(box.token)) &&
+              !live.sessions.some(row => row.machine === box.machine && row.token === box.token)) {
+            untrack(() => box.forgetImages());
           }
         }
       });
@@ -919,7 +915,6 @@ export function followOutgoing(phone: Phone, list?: () => SessionsList | null): 
   };
   void load();
   return () => {
-    for (const timeout of absent.values()) clearTimeout(timeout);
     if (loaded && tracked) void flush().catch(() => {});
     persistNow = null;
     stopped = true;
