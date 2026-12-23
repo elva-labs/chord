@@ -1,10 +1,16 @@
-//! What Android's own code reports, read into the platform's terms. The
-//! Android platform reads its Kotlin plugin and the biometric plugin with
-//! these; they are kept apart from it so the tests run on any machine.
+//! What the phone's own code reports, read into the platform's terms. The
+//! Android platform reads its Kotlin plugin with these, the iPhone's its
+//! Swift plugin, and both the biometric plugin; they are kept apart from
+//! them so the tests run on any machine.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::Deserialize;
 
 use crate::platform::{Change, Lock, Network, Prompted, Wrapped};
+
+#[cfg(any(test, target_os = "ios"))]
+pub(crate) mod iphone;
 
 /// What the Kotlin plugin says of the phone.
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -18,7 +24,7 @@ pub(crate) struct Told {
     pub identity: u64,
 }
 
-/// What the Kotlin plugin reports as it happens.
+/// What the app's own plugin reports as it happens.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum Reported {
@@ -68,6 +74,34 @@ impl From<Reported> for Report {
     }
 }
 
+/// How many reports close the app, a locked phone or one without a screen
+/// lock, that the app's lock has yet to hear of. An app back from being
+/// suspended goes on where it stopped, which may be between the two.
+#[derive(Debug, Default)]
+pub(crate) struct Unheard(AtomicUsize);
+
+impl Unheard {
+    pub fn arrived(&self, report: &Report) {
+        if matches!(report, Report::Change(change) if closes(*change)) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    pub fn heard(&self, change: Change) {
+        if closes(change) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    pub fn any(&self) -> bool {
+        self.0.load(Ordering::SeqCst) > 0
+    }
+}
+
+fn closes(change: Change) -> bool {
+    matches!(change, Change::Lock(Lock::Locked) | Change::Secured(false))
+}
+
 pub(crate) fn lock(locked: bool) -> Lock {
     if locked {
         Lock::Locked
@@ -94,6 +128,7 @@ pub(crate) fn kept_name(wrapped: &Wrapped) -> String {
 pub(crate) fn prompted(code: Option<&str>) -> Prompted {
     match code {
         Some("authenticationFailed" | "biometryLockout") => Prompted::Failed,
+        Some("systemCancel" | "notInteractive") => Prompted::Interrupted,
         _ => Prompted::Cancelled,
     }
 }
@@ -131,6 +166,33 @@ mod tests {
     }
 
     #[test]
+    fn a_lock_is_unheard_from_its_report_until_the_apps_lock_heard_it() {
+        let unheard = Unheard::default();
+        let (locked, bare) = (Change::Lock(Lock::Locked), Change::Secured(false));
+        let others = [
+            Change::Foreground(false),
+            Change::Lock(Lock::Unlocked),
+            Change::Secured(true),
+            Change::Network(Network::Offline),
+        ];
+        for change in others {
+            unheard.arrived(&Report::Change(change));
+        }
+        unheard.arrived(&Report::Settled(1));
+        assert!(!unheard.any());
+
+        unheard.arrived(&Report::Change(locked));
+        unheard.arrived(&Report::Change(bare));
+        for change in others {
+            unheard.heard(change);
+        }
+        unheard.heard(locked);
+        assert!(unheard.any());
+        unheard.heard(bare);
+        assert!(!unheard.any());
+    }
+
+    #[test]
     fn network_identity_survives_the_android_report() {
         assert_eq!(
             parse(r#"{"kind":"network","online":true,"metered":false,"identity":123}"#),
@@ -160,7 +222,8 @@ mod tests {
         assert_eq!(prompted(Some("authenticationFailed")), Prompted::Failed);
         assert_eq!(prompted(Some("biometryLockout")), Prompted::Failed);
         assert_eq!(prompted(Some("userCancel")), Prompted::Cancelled);
-        assert_eq!(prompted(Some("systemCancel")), Prompted::Cancelled);
+        assert_eq!(prompted(Some("systemCancel")), Prompted::Interrupted);
+        assert_eq!(prompted(Some("notInteractive")), Prompted::Interrupted);
         assert_eq!(prompted(None), Prompted::Cancelled);
     }
 

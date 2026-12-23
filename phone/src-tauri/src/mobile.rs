@@ -1,0 +1,141 @@
+//! What the Android and iPhone platforms do alike, through the app's own
+//! plugin on each and the biometric plugin.
+
+use std::sync::{mpsc, Arc};
+use std::time::Duration;
+
+use chord_link::account_store::{Keychain, KeychainError};
+use serde::Serialize;
+use tauri::ipc::{Channel, InvokeResponseBody};
+use tauri::plugin::PluginHandle;
+use tauri::{AppHandle, Manager, Wry};
+use tauri_plugin_biometric::{AuthOptions, BiometricExt};
+use zeroize::Zeroizing;
+
+use crate::platform::{Heard, PlatformError, Prompted, Wrapped};
+use crate::reports::{kept_name, prompted, Report, Reported, Unheard};
+
+#[derive(Serialize)]
+struct Follow {
+    channel: Channel<serde_json::Value>,
+}
+
+#[derive(Serialize)]
+struct Uncover {
+    cover: i32,
+}
+
+/// How long the page has to hear what it was told before its cover goes
+/// all the same: the lock has closed by then, and a page that does not
+/// answer, as one being loaded, must not stay covered.
+const HEARD_WITHIN: Duration = Duration::from_secs(2);
+
+/// Has the plugin lift the app's cover with this number, once the page has
+/// heard the events sent to it before. The script runs behind theirs,
+/// since all of them reach the page in the order they are sent.
+fn uncover(app: &AppHandle<Wry>, system: &PluginHandle<Wry>, cover: i32) {
+    if let Some(page) = app.get_webview_window("main") {
+        let (answer, answered) = mpsc::channel();
+        let asked = page.eval_with_callback("null", move |_| {
+            let _ = answer.send(());
+        });
+        if asked.is_ok() {
+            let _ = answered.recv_timeout(HEARD_WITHIN);
+        }
+    }
+    if let Err(error) = system.run_mobile_plugin::<()>("uncover", Uncover { cover }) {
+        eprintln!("chord-phone: the cover did not lift: {error}");
+    }
+}
+
+/// Follows what the app's plugin reports. The plugin reports on the main
+/// thread, which every call into the plugin waits on, so the reports are
+/// handed to a thread of their own and `heard` is never called on the main
+/// thread. `unheard` counts the locks between the two. A cover is lifted
+/// from another thread, so waiting on the page holds no change back.
+pub(crate) fn follow(
+    app: &AppHandle<Wry>,
+    system: &PluginHandle<Wry>,
+    unheard: &Arc<Unheard>,
+    heard: Heard,
+) -> Result<(), PlatformError> {
+    let (send, reports) = mpsc::channel::<Report>();
+    let (app, lifting) = (app.clone(), system.clone());
+    let (arriving, hearing) = (unheard.clone(), unheard.clone());
+    std::thread::spawn(move || {
+        for report in reports {
+            match report {
+                Report::Change(change) => {
+                    heard(change);
+                    hearing.heard(change);
+                }
+                Report::Settled(cover) => {
+                    let (app, system) = (app.clone(), lifting.clone());
+                    std::thread::spawn(move || uncover(&app, &system, cover));
+                }
+            }
+        }
+    });
+    let channel = Channel::new(move |body| {
+        if let InvokeResponseBody::Json(json) = body {
+            match serde_json::from_str::<Reported>(&json) {
+                Ok(reported) => {
+                    let report = reported.into();
+                    arriving.arrived(&report);
+                    let _ = send.send(report);
+                }
+                Err(error) => eprintln!("chord-phone: an unknown change: {error}"),
+            }
+        }
+        Ok(())
+    });
+    system
+        .run_mobile_plugin::<()>("follow", Follow { channel })
+        .map_err(|error| PlatformError::Refused(error.to_string()))
+}
+
+/// Shows the system's prompt, which takes the phone's code beside a
+/// fingerprint or face. Only its own word that the person passed counts.
+pub(crate) fn prompt(app: &AppHandle<Wry>, reason: &str) -> Result<Prompted, PlatformError> {
+    let options = AuthOptions {
+        allow_device_credential: true,
+        title: Some(reason.to_string()),
+        confirmation_required: Some(false),
+        ..AuthOptions::default()
+    };
+    match app.biometric().authenticate(reason.to_string(), options) {
+        Ok(()) => Ok(Prompted::Passed),
+        Err(tauri_plugin_biometric::Error::PluginInvoke(
+            tauri::plugin::mobile::PluginInvokeError::InvokeRejected(rejected),
+        )) => Ok(prompted(rejected.code.as_deref())),
+        Err(error) => Err(PlatformError::Refused(error.to_string())),
+    }
+}
+
+/// The store's refusal in its own words, which never hold an item's bytes.
+pub(crate) fn refused(error: KeychainError) -> PlatformError {
+    PlatformError::Refused(error.to_string())
+}
+
+/// Keeps a device key in the keychain under a random name, which is all
+/// the wrapped key holds.
+pub(crate) fn wrap(
+    keychain: &dyn Keychain,
+    key: &Zeroizing<Vec<u8>>,
+) -> Result<Wrapped, PlatformError> {
+    let mut name = [0u8; 16];
+    getrandom::fill(&mut name).map_err(|_| PlatformError::Refused("no random bytes".into()))?;
+    let wrapped = Wrapped(name.to_vec());
+    keychain.set(&kept_name(&wrapped), key).map_err(refused)?;
+    Ok(wrapped)
+}
+
+pub(crate) fn unwrap(
+    keychain: &dyn Keychain,
+    wrapped: &Wrapped,
+) -> Result<Zeroizing<Vec<u8>>, PlatformError> {
+    keychain
+        .get(&kept_name(wrapped))
+        .map_err(refused)?
+        .ok_or(PlatformError::KeyGone)
+}
