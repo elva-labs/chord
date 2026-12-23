@@ -38,6 +38,39 @@ test("a lost image reply followed by a new run and text-only history does not se
   expect(b.unsent).toEqual([]);
 });
 
+test.each([true, false])("Remove waits for withdrawal after a lost reply, confirmed %s", async confirmed => {
+  const fake = fakePhone();
+  fake.setSessions(UP);
+  await fake.phone.conversationFollow("m", "s");
+  fake.answerCall("integrated_send", () => { throw { message: "lost", unsure: true }; });
+  let finish!: () => void;
+  const reply = new Promise<void>(resolve => { finish = resolve; });
+  fake.answerCall("integrated_withdraw", async () => {
+    await reply;
+    if (!confirmed) throw { message: "unreachable" };
+  });
+  const b = box();
+  const images = [{ mediaType: "image/png", data: "AAAA" }];
+  void b.send(fake.phone, ID, "", images, 0);
+  await vi.advanceTimersByTimeAsync(0);
+  const removal = b.requestRemoval(fake.phone, ID);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(fake.calls.filter(c => c.method === "integrated_withdraw")).toHaveLength(1);
+  expect(b.undoable).toBeUndefined();
+  expect(b.removed).toEqual([]);
+  finish();
+  await removal;
+  expect(sends(fake)).toBe(1);
+  if (confirmed) {
+    expect(b.removed).toEqual([ID]);
+    expect(b.undoable?.images).toEqual(images);
+    expect(b.unsent).toEqual([]);
+  } else {
+    expect(b.undoable).toBeUndefined();
+    expect(b.unsent[0]).toMatchObject({ state: "dropped", images, error: expect.stringContaining("may still arrive") });
+  }
+});
+
 test("beta.35 drops the empty image record and removes the caption before Undo expires", async () => {
   const fake = fakePhone();
   fake.setSessions(UP);

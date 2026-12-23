@@ -103,6 +103,7 @@ export interface Read {
 
 /** Why a message is marked that neither the history nor the run has. */
 const NOT_TAKEN = "the agent did not take it";
+export const MAY_ARRIVE = "The computer didn’t confirm removal. This message may still arrive.";
 export const NO_IMAGE = "The image wasn’t saved on this phone.";
 
 /** Why neither the run nor history can establish the delivery. */
@@ -159,6 +160,7 @@ const same = (message: Unsent, text: string, images: readonly IntegratedImage[])
     the start they share. */
 export interface Shown {
   failed(id: string, error: string): void;
+  removed?(id: string): void;
   waiting?(id: string): void;
   sending?(id: string): void;
   uncertain?(id: string, error: string): void;
@@ -224,15 +226,48 @@ export class Outbox {
     this.#undo = null;
   }
 
+  #removing = new Set<string>();
+
+  removing(id: string) { return this.#removing.has(id); }
+
+  /** A lost send reply leaves the computer free to deliver the message.
+      Stop local retries even when the withdrawal itself loses its reply. */
+  async requestRemoval(phone: Phone, id: string) {
+    const message = this.#unsent.find(item => item.id === id);
+    if (!message || this.removing(id)) return;
+    if (!(message.state === "waiting" && message.doubtful) && message.error !== MAY_ARRIVE) {
+      this.remove(id);
+      return;
+    }
+    this.#removing.add(id);
+    message.state = "dropped";
+    message.error = MAY_ARRIVE;
+    this.#wake?.(id);
+    void persistNow?.().catch(() => {});
+    try {
+      await this.#call(accountPhone(phone), "integrated_withdraw", { message: id });
+      if (this.#unsent.includes(message)) this.withdrawn(id);
+    } catch (error) {
+      if (!this.#unsent.includes(message)) return;
+      if (completed(error)) this.withdrawn(id);
+      else if (message.error === MAY_ARRIVE) {
+        this.shown?.uncertain?.(id, MAY_ARRIVE);
+      }
+    } finally {
+      this.#removing.delete(id);
+    }
+  }
+
   remove(id: string) {
     const index = this.#unsent.findIndex(message => message.id === id);
     const message = this.#unsent[index];
     if (!message || !(message.state === "dropped" || message.state === "failed" ||
-        (message.state === "waiting" && !message.heldBefore))) return false;
+        (message.state === "waiting" && !message.doubtful && !message.heldBefore))) return false;
     this.#expireUndo();
     this.#removed.push(id);
     this.#withdrawals.delete(id);
     this.settle(id);
+    this.shown?.removed?.(id);
     this.#undo = { message, index, timer: setTimeout(() => this.#expireUndo(), 5000) };
     void persistNow?.().catch(() => {});
     return true;
@@ -347,6 +382,15 @@ export class Outbox {
   }
 
   withdrawn(id: string) {
+    if (this.#removed.includes(id)) return;
+    const message = this.#unsent.find(item => item.id === id);
+    if (message && (this.removing(id) || message.error === MAY_ARRIVE)) {
+      message.state = "dropped";
+      message.doubtful = false;
+      message.error = NOT_TAKEN;
+      this.remove(id);
+      return;
+    }
     const draft = this.#withdrawals.get(id);
     this.#withdrawals.delete(id);
     this.#doubts = this.#doubts.filter((doubt) => doubt.id !== id);
@@ -462,6 +506,7 @@ export class Outbox {
         const params = { message: id, text, images };
         if (message.run === undefined) {
           const snapshot = await this.#call<IntegratedSnapshot>(phone, "integrated_snapshot").catch(() => null);
+          if (!waits()) return;
           message.run = snapshot?.run ?? null;
           message.instance = snapshot?.instance ?? null;
         }
@@ -480,6 +525,7 @@ export class Outbox {
           await this.#startAgain(phone);
           if (!waits()) return;
           const snapshot = await this.#call<IntegratedSnapshot>(phone, "integrated_snapshot").catch(() => null);
+          if (!waits()) return;
           message.run = snapshot?.run ?? null;
           message.instance = snapshot?.instance ?? null;
           message.doubtful = true;
@@ -601,6 +647,7 @@ export class Outbox {
         throw { message: ASK_AGAIN };
       }
     }
+    if (message.error === MAY_ARRIVE) return true;
     const sameRun = run !== null && instance !== null && run === message.run && instance === message.instance;
     const decisions = doubts.map((doubt) => ({ doubt, next: deliveryDecision(doubt, { waiting: waits, history }, sameRun && doubt.id === message.id) }));
     for (const { doubt, next } of decisions) if (next === "taken") this.settle(doubt.id);

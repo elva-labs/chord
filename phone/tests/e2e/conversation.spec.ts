@@ -1042,6 +1042,16 @@ test("a refused image message retries in place without touching another draft", 
   await expect(page.getByTestId("composer-field")).toHaveValue("Separate draft");
 });
 
+test("removing a waiting photo after a lost reply withdraws it before Undo", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone(), loseReply: true });
+  await sendPhoto(page, icon);
+  await page.getByTestId("message-waiting").getByTestId("remove-message").tap();
+  await expect(page.getByTestId("undo-remove")).toBeVisible();
+  const withdrawn = (await heard(page)).calls.filter(call => call.method === "integrated_withdraw");
+  expect(withdrawn.map(call => call.params.message)).toEqual([(await sent(page))[0].params.message]);
+  await expect(page.getByTestId("message-waiting")).toHaveCount(0);
+});
+
 test("removing an image-only refusal survives a replayed event and snapshot after restart", async ({ page, context }) => {
   const conversation = legacyConversation();
   await openConversation(page, conversation);

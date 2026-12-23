@@ -428,6 +428,9 @@ writing time appears beside **You**. Messages the agent takes stay in
 the order the agent read them.
 
 **Remove** discards a failed message or one still waiting on the phone.
+When a send reply went missing, the phone stops retrying and asks the
+computer to withdraw the message. Without confirmation the phone warns
+that the message may still arrive.
 **Undo** restores the last removal for five seconds. Removal updates
 the sealed outbox immediately. Only the message id remains there so a
 repeated refusal from the computer cannot restore the message. The copy

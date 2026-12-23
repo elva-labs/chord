@@ -239,6 +239,7 @@ export class Talk {
         if (message?.state === "queued") message.state = "sending";
         this.conversation.sendFailed(id, error);
       },
+      removed: id => this.conversation.forget(id, true),
       uncertain: (id, error) => this.conversation.apply({ type: "message", message: id, state: "dropped", error, text: null, images: [] }),
       sending: (id) => { const message = this.conversation.messages[id]; if (message) message.state = "sending"; },
       waiting: (id) => { const message = this.conversation.messages[id]; if (message) message.state = "queued"; },
@@ -859,6 +860,7 @@ export class Talk {
   /** A dropped receipt consumes the id in the run. A refused or
       unconfirmed attempt keeps its id so it cannot arrive twice. */
   retryMessage(id: string) {
+    if (this.#outbox.removing(id)) return;
     const pending = this.#outbox.unsent.find(message => message.id === id);
     if (!pending || (pending.state !== "dropped" && pending.state !== "failed")) return;
     const message = this.conversation.messages[id];
@@ -877,7 +879,7 @@ export class Talk {
   }
 
   removeMessage(id: string) {
-    if (this.#outbox.remove(id)) this.conversation.forget(id, true);
+    void this.#outbox.requestRemoval(this.#phone, id);
   }
 
   undoRemoval() {
@@ -900,6 +902,7 @@ export class Talk {
   /** Takes a message that waits back into the composer, once the agent
       let go of it. */
   async takeBack(message: Message) {
+    if (this.#outbox.removing(message.id)) return;
     this.#outbox.withdrawing(message);
     await this.#call("integrated_withdraw", { message: message.id }).catch((error) => {
       if (!completed(error)) { this.answerNotice = words(error); throw error; }
