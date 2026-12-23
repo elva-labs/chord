@@ -248,6 +248,14 @@ fn codex_takes_a_repository_root_only_from_a_worktree_s_main_checkout() {
     assert!(!codex_trusts(&config, &module), "super2");
     trusting(&[&module]);
     assert!(codex_trusts(&config, &module), "its own record");
+
+    std::fs::write(&config, "").unwrap();
+    for folder in [base.path(), &sep, &module, &inside] {
+        assert_eq!(
+            codex_trust_target(&home, &config, folder),
+            dunce::canonicalize(folder).unwrap()
+        );
+    }
 }
 
 #[test]
@@ -278,6 +286,15 @@ fn a_worktrees_codex_trust_goes_to_the_home_the_launch_environment_names() {
 
     test_trust_like(&home, &project, &worktree, &[], &env).unwrap();
     assert!(codex_trusts(&shell.join("config.toml"), &worktree));
+
+    // A worktree path may have a decision from an earlier checkout.
+    let own_record = format!("{trusting}[projects.'{}']\nnote = 1\n", key(&worktree));
+    std::fs::write(shell.join("config.toml"), &own_record).unwrap();
+    test_trust_like(&home, &project, &worktree, &[], &env).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(shell.join("config.toml")).unwrap(),
+        own_record
+    );
     assert!(
         !codex_trusts(&own.join("config.toml"), &worktree),
         "nothing under the user's own home"
@@ -960,4 +977,41 @@ fn codex_run_hook_trust_is_scoped_to_the_session_command() {
         trust.contains("572f6dd1b1e14f4590ca9c27e352860d56e7b734999d2620b7ef79519a734c79"),
         "{trust}"
     );
+}
+
+#[test]
+#[cfg(unix)]
+fn copying_worktree_trust_preserves_either_spelling() {
+    let home = Scratch::new("trust-alias");
+    let config = home.join("config.toml");
+    let tree = home.join("tree");
+    std::fs::create_dir(&tree).unwrap();
+    let tree = dunce::canonicalize(tree).unwrap();
+    let alias = home.join("link");
+    std::os::unix::fs::symlink(&tree, &alias).unwrap();
+    for (record, to) in [(&alias, &tree), (&tree, &alias)] {
+        let initial = format!(
+            "[projects.repo]\ntrust_level='trusted'\n[projects.'{}']\ntrust_level='untrusted'\n",
+            record.display()
+        );
+        std::fs::write(&config, &initial).unwrap();
+        trust_codex(&config, "repo", to.to_str().unwrap()).unwrap();
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), initial);
+    }
+}
+
+#[test]
+fn windows_worktree_trust_prefers_lowercase_then_the_first_ascii_match() {
+    let mut doc = r#"[projects.'C:\REPO']
+trust_level='untrusted'
+[projects.'C:\Repo']
+trust_level='trusted'
+"#
+    .parse::<toml_edit::DocumentMut>()
+    .unwrap();
+    let key = |doc: &toml_edit::DocumentMut| lookup_key(doc, r"C:\Repo", true);
+    assert_eq!(key(&doc).unwrap(), r"C:\REPO");
+    doc["projects"][r"c:\repo"] = toml_edit::table();
+    assert_eq!(key(&doc).unwrap(), r"c:\repo");
+    assert_eq!(lookup_key(&doc, r"C:\Repo", false).unwrap(), r"C:\Repo");
 }

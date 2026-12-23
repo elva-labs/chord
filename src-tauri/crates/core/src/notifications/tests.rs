@@ -187,6 +187,79 @@ fn quiet_decision_is_once_and_open_reports_expire_or_close_independently() {
 }
 
 #[test]
+fn a_child_request_can_be_seen_in_its_own_page_or_the_starters_dock() {
+    let (_home, host, clock) = setup();
+    let mut permission = ask("grant");
+    permission.kind = NotificationKind::Permission;
+    permission.session.starter = Some("lead".into());
+    let mut rows = ["token", "lead"].map(|token| {
+        serde_json::from_value(json!({"token":token,"project":"/project","harness":"test"}))
+            .unwrap()
+    });
+    for token in ["token", "lead"] {
+        host.report_open(token, "viewer".into(), true).unwrap();
+        host.wait(permission.clone()).unwrap();
+        assert_eq!(count(&host), 0);
+        host.annotate(&mut rows).unwrap();
+        for row in &rows {
+            assert_eq!(row.requests, ["grant"]);
+            assert_eq!(
+                host.unseen(&row.token).unwrap()["requests"],
+                json!([["token", "grant"]])
+            );
+        }
+        host.seen(token, None, &["grant".into()]).unwrap();
+        clock.fetch_add(5000, Ordering::SeqCst);
+        host.flush().unwrap();
+        assert_eq!(count(&host), 0);
+        host.annotate(&mut rows).unwrap();
+        for row in &rows {
+            assert_eq!(row.seen_requests, ["grant"]);
+            assert_eq!(host.unseen(&row.token).unwrap()["requests"], json!([]));
+        }
+        host.report_open(token, "viewer".into(), false).unwrap();
+        host.resolve("token", Some("grant")).unwrap();
+    }
+}
+
+#[test]
+fn closing_the_dock_leaves_the_child_time_to_show_the_request() {
+    let (_home, host, clock) = setup();
+    let mut permission = ask("grant");
+    permission.kind = NotificationKind::Permission;
+    permission.session.starter = Some("lead".into());
+    host.report_open("lead", "desktop".into(), true).unwrap();
+    host.report_open("token", "phone".into(), true).unwrap();
+    host.wait(permission).unwrap();
+    host.disconnect("desktop");
+    host.seen("token", None, &["different".into()]).unwrap();
+    assert_eq!(count(&host), 0);
+    clock.fetch_add(5000, Ordering::SeqCst);
+    host.flush().unwrap();
+    assert_eq!(count(&host), 1);
+}
+
+#[test]
+fn an_ambiguous_seen_report_leaves_both_requests_waiting() {
+    let (_home, host, _) = setup();
+    host.report_open("token", "phone".into(), true).unwrap();
+    host.wait(ask("one")).unwrap();
+    let mut child = ask("one");
+    child.kind = NotificationKind::Permission;
+    child.session.token = "child".into();
+    child.session.starter = Some("token".into());
+    host.wait(child).unwrap();
+    host.seen("token", None, &["one".into()]).unwrap();
+    host.report_open("token", "phone".into(), false).unwrap();
+    assert_eq!(count(&host), 2);
+    host.seen("child", None, &["one".into()]).unwrap();
+    assert_eq!(
+        host.unseen("token").unwrap()["requests"],
+        json!([["token", "one"]])
+    );
+}
+
+#[test]
 fn no_create_after_answer_or_retry_deadline_and_no_updates_after_expiry() {
     let (_home, host, clock) = setup();
     host.wait(ask("gone")).unwrap();

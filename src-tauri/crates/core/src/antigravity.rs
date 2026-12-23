@@ -499,6 +499,10 @@ fn user_settings_path(home: &Path) -> PathBuf {
         .join("settings.json")
 }
 
+pub(crate) fn trust_project(home: &Path, folder: &Path) -> Option<PathBuf> {
+    crate::trust::offer(home, folder).map(|repo| repo.root)
+}
+
 /// Adds the folder, by its resolved path, to the user's own settings'
 /// `trustedWorkspaces`, as `agy`'s own question does when the user trusts
 /// it in a terminal. The path goes last in the list, spaced as the entry
@@ -507,9 +511,13 @@ fn user_settings_path(home: &Path) -> PathBuf {
 /// that is not a JSON object, and one whose list is not a list are errors,
 /// and the file is left as it is.
 pub fn trust_folder(home: &Path, folder: &Path) -> Result<(), String> {
+    record_folder(home, &crate::trust::resolved(folder))
+}
+
+/// The path checked against the card is the exact string to append.
+pub(crate) fn record_folder(home: &Path, folder: &Path) -> Result<(), String> {
     const KEY: &str = "trustedWorkspaces";
-    let resolved = dunce::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
-    let Some(named) = resolved.to_str() else {
+    let Some(named) = folder.to_str() else {
         return Err(format!(
             "{} cannot be trusted from Chord, since its path is not valid Unicode, which Antigravity CLI's settings cannot name.",
             folder.display()
@@ -563,8 +571,8 @@ pub fn user_trusts(home: &Path, folder: &Path) -> bool {
     };
     let resolve = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut wanted = vec![resolve(folder)];
-    if let Some(project) = crate::git::main_worktree(folder) {
-        wanted.push(resolve(&project));
+    if let Some(project) = trust_project(home, folder) {
+        wanted.push(project);
     }
     listed
         .iter()

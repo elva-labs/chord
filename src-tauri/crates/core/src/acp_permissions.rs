@@ -14,10 +14,57 @@ pub(super) struct Evidence {
     other_locations: Option<Value>,
     diffs: Option<Value>,
     conflict: bool,
+    pub(super) input_changed: bool,
     confirmed: bool,
     todo_tool: bool,
     glob: bool,
     pub(super) subagent: bool,
+}
+
+// JSON integers must not lose precision when compared with floating point defaults.
+pub(super) fn same_value(a: &Value, b: &Value) -> bool {
+    fn integer(n: &serde_json::Number) -> Option<i128> {
+        if let Some(i) = n.as_i64() {
+            return Some(i.into());
+        }
+        if let Some(u) = n.as_u64() {
+            return Some(u.into());
+        }
+        let f = n.as_f64()?;
+        (f.fract() == 0.).then_some(f as i128)
+    }
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) if x.is_f64() != y.is_f64() => {
+            integer(x) == integer(y)
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same_value(a, b))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, a)| y.get(k).is_some_and(|b| same_value(a, b)))
+        }
+        _ => a == b,
+    }
+}
+
+/// Updates are partial. Keep omitted fields and remember contradictions even
+/// when a later update restores the first value.
+fn extend(old: &mut Value, next: &Value) -> bool {
+    if let (Value::Object(fields), Value::Object(extra)) = (&mut *old, next) {
+        let mut changed = false;
+        for (k, v) in extra {
+            if let Some(value) = fields.get_mut(k) {
+                changed |= extend(value, v);
+            } else {
+                fields.insert(k.clone(), v.clone());
+            }
+        }
+        changed
+    } else {
+        !same_value(old, next)
+    }
 }
 
 fn merge(slot: &mut Option<Value>, value: &Value) -> bool {
@@ -25,7 +72,7 @@ fn merge(slot: &mut Option<Value>, value: &Value) -> bool {
         return false;
     }
     match slot {
-        Some(old) => old != value,
+        Some(old) => !same_value(old, value),
         None => {
             *slot = Some(value.clone());
             false
@@ -58,6 +105,38 @@ pub(super) fn complete_input(call: &Value) -> bool {
 }
 
 impl Evidence {
+    pub(super) fn matches_card(mut self, card: &Self) -> bool {
+        if let (Some(a), Some(b)) = (&self.raw, &card.raw) {
+            if !same_value(a, b) {
+                return false;
+            }
+            self.raw = card.raw.clone();
+        }
+        &self == card
+    }
+
+    pub(super) fn input(&self) -> Result<Value, &'static str> {
+        let mut fields = super::as_fields(self.raw.clone());
+        for (key, place) in [("locations", &self.locations), ("diffs", &self.diffs)] {
+            if let Some(place) = place {
+                if fields.get(key).is_some_and(|v| !same_value(v, place)) {
+                    return Err("its arguments hide a location or diff");
+                }
+                fields.entry(key).or_insert_with(|| place.clone());
+            }
+        }
+        if let (Some(Value::Array(extra)), Some(Value::Array(locations))) =
+            (&self.other_locations, fields.get_mut("locations"))
+        {
+            for location in extra {
+                if !locations.contains(location) {
+                    locations.push(location.clone());
+                }
+            }
+        }
+        Ok(Value::Object(fields))
+    }
+
     pub(super) fn needs_input(&self, open: bool, call: &Value) -> bool {
         if self.todo_tool && self.kind.as_ref().and_then(Value::as_str) == Some("other") {
             return self.raw.as_ref().and_then(|v| v.get("todos")).is_none();
@@ -79,7 +158,10 @@ impl Evidence {
             || call["args"].get("subagent_type").is_some()
             || call["name"] == "task"
             || call["title"] == "task";
-        self.conflict |= merge(&mut self.kind, &call["kind"]);
+        let kind_changed = merge(&mut self.kind, &call["kind"]);
+        self.conflict |= kind_changed;
+        // A directory permission may have a different kind from the operation.
+        self.input_changed |= kind_changed && call.get("sessionUpdate").is_some();
         // An announcement can carry the session directory before the tool has its input.
         if call["sessionUpdate"] == "tool_call"
             && call["status"] == "pending"
@@ -94,21 +176,19 @@ impl Evidence {
         self.confirmed |= call.get("sessionUpdate").is_some() && complete_input(call);
         for key in ["args", "rawInput"] {
             let value = &call[key];
-            if let (Some(Value::Object(old)), Some(fields)) = (&mut self.raw, value.as_object()) {
-                for (k, v) in fields {
-                    if let Some(previous) = old.get(k) {
-                        self.conflict |= previous != v
-                    } else {
-                        old.insert(k.clone(), v.clone());
-                    }
+            if !value.is_null() {
+                if let Some(old) = &mut self.raw {
+                    self.input_changed |= extend(old, value);
+                } else {
+                    self.raw = Some(value.clone());
                 }
-            } else {
-                self.conflict |= merge(&mut self.raw, value);
             }
         }
+        self.conflict |= self.input_changed;
         if !call["locations"].as_array().is_some_and(Vec::is_empty)
             && merge(&mut self.locations, &call["locations"])
         {
+            self.input_changed |= call.get("sessionUpdate").is_some();
             self.conflict |= merge(&mut self.other_locations, &call["locations"]);
         }
         if let Some(content) = call.get("content").filter(|v| !v.is_null()) {
@@ -119,7 +199,8 @@ impl Evidence {
                     .cloned()
                     .collect();
                 if !diffs.is_empty() {
-                    self.conflict |= merge(&mut self.diffs, &Value::Array(diffs));
+                    self.input_changed |= merge(&mut self.diffs, &Value::Array(diffs));
+                    self.conflict |= self.input_changed;
                 }
             } else {
                 self.conflict = true
@@ -150,6 +231,17 @@ impl Evidence {
     fn decode(&self) -> Option<Request<'_>> {
         self.decode_at(Path::new("."))
     }
+    /// Classifying an unasked call must never start a filesystem walk.
+    pub(super) fn read_only_tool(&self, base: &Path) -> bool {
+        match self.decode_at(base).map(|request| request.action) {
+            Some(Action::Grep { .. } | Action::Todo | Action::Fetch) => true,
+            Some(Action::Files(files)) => files
+                .iter()
+                .all(|(kind, _)| matches!(kind, Kind::Read | Kind::List)),
+            _ => false,
+        }
+    }
+
     fn decode_at(&self, base: &Path) -> Option<Request<'_>> {
         if self.conflict || self.subagent {
             return None;
@@ -411,7 +503,12 @@ enum Action<'a> {
 }
 
 impl Request<'_> {
-    fn analyze(&self, host: &mut Host) -> Vec<Analysis> {
+    fn analyze(&self, host: &mut Host, roots_only: bool) -> Vec<Analysis> {
+        let analyze = if roots_only {
+            effects::analyze_search_roots
+        } else {
+            effects::analyze
+        };
         let mut reports = vec![];
         if let Some(cwd) = self.cwd {
             reports.push(effects::analyze(
@@ -434,7 +531,7 @@ impl Request<'_> {
                 // This is a direct tool. No executable is selected from the session PATH.
                 host.lookup = effects::Lookup::Supplied;
                 host.identities.insert("rg".into(), "ACP grep".into());
-                let mut report = effects::analyze(host, Input::Argv(&argv));
+                let mut report = analyze(host, Input::Argv(&argv));
                 for effect in &mut report.effects {
                     if effect.kind == Kind::Read
                         && effect
@@ -473,7 +570,7 @@ impl Request<'_> {
                 } else {
                     Shell::Posix
                 };
-                let mut report = effects::analyze(host, Input::Text(shell, s));
+                let mut report = analyze(host, Input::Text(shell, s));
                 if report.commands.is_empty() {
                     report.ambiguous.push("No identifiable command".into())
                 }
@@ -482,7 +579,7 @@ impl Request<'_> {
                 }
                 reports.push(report)
             }
-            Action::Argv(args) => reports.push(effects::analyze(host, Input::Argv(args))),
+            Action::Argv(args) => reports.push(analyze(host, Input::Argv(args))),
         }
         reports
     }
@@ -625,7 +722,18 @@ pub(super) struct Snapshot {
 }
 
 impl Evidence {
-    pub(super) fn inspect(&self, mut host: Host, foreign: bool, opencode: bool) -> Snapshot {
+    #[cfg(test)]
+    fn inspect(&self, host: Host, foreign: bool, opencode: bool) -> Snapshot {
+        self.inspect_request(host, foreign, opencode, false)
+    }
+
+    pub(super) fn inspect_request(
+        &self,
+        mut host: Host,
+        foreign: bool,
+        opencode: bool,
+        roots_only: bool,
+    ) -> Snapshot {
         let request = self.decode_at(&host.cwd).filter(|request| {
             !opencode
                 || request.cwd.is_some()
@@ -637,7 +745,7 @@ impl Evidence {
         );
         let todo = matches!(request.as_ref().map(|r| &r.action), Some(Action::Todo));
         let reports = request
-            .map(|request| request.analyze(&mut host))
+            .map(|request| request.analyze(&mut host, roots_only))
             .unwrap_or_default();
         let publishes = reports.iter().any(|a| {
             a.commands.iter().any(|s| crate::run::hands_over(s))
@@ -684,10 +792,17 @@ impl Snapshot {
             || self.reports.iter().any(|a| {
                 !a.unresolved.is_empty()
                     || !a.ambiguous.is_empty()
-                    || a.effects
-                        .iter()
-                        .any(|e| !matches!(e.kind, Kind::Read | Kind::List))
+                    || a.effects.iter().any(|e| {
+                        !matches!(
+                            e.kind,
+                            Kind::Read | Kind::List | Kind::Network | Kind::Secret
+                        )
+                    })
             })
+    }
+
+    pub(super) fn search_limited(&self) -> bool {
+        self.reports.iter().any(Analysis::search_limited)
     }
 
     pub(super) fn fingerprints(&self) -> Vec<[u8; 32]> {
@@ -744,6 +859,10 @@ impl Snapshot {
             AllowOnce
         };
         for report in &self.reports {
+            if self.grep && report.search_limited() {
+                decision = Ask;
+                continue;
+            }
             let result = report.decide(mode, read_only, false, None);
             match result.verdict {
                 Verdict::Refuse => return Refuse(result.reason),
@@ -922,7 +1041,7 @@ mod tests {
             let e = evidence(
                 json!({"kind":"move","rawInput":{"cwd":"src","source":"a","destination":name}}),
             );
-            let reports = e.decode().unwrap().analyze(&mut h);
+            let reports = e.decode().unwrap().analyze(&mut h, false);
             assert_eq!(reports.len(), 3);
             assert_eq!(
                 reports[2]
@@ -940,9 +1059,9 @@ mod tests {
         let link = h.cwd.join("link");
         let e = evidence(json!({"kind":"edit","rawInput":{"filePath":"link/new/file"}}));
         let req = e.decode().unwrap();
-        let first = req.analyze(&mut h);
+        let first = req.analyze(&mut h, false);
         std::os::unix::fs::symlink(temp.path(), link).unwrap();
-        let next = req.analyze(&mut h);
+        let next = req.analyze(&mut h, false);
         assert_ne!(first[0].fingerprint, next[0].fingerprint);
         assert_eq!(
             next[0]

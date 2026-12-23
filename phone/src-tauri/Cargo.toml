@@ -1,6 +1,6 @@
 [package]
 name = "chord-phone"
-version = "1.0.0-beta.34"
+version = "1.0.0-beta.35"
 license = "MIT"
 description = "Chord for phones: follow and answer your sessions"
 authors = ["Elva Labs"]
@@ -34,6 +34,12 @@ serde = { version = "1", features = ["derive"] }
 zeroize = "1.9.2"
 serde_json = "1"
 getrandom = "0.4.3"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSFileManager", "NSPathUtilities", "NSString", "NSURL", "NSValue"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSFileManager", "NSPathUtilities", "NSString", "NSURL", "NSValue"] }
 
 # Android's own: the Keystore through chord-link's store, the system's
 # certificate verifier, which the app gives its context and whose Kotlin

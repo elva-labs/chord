@@ -1817,6 +1817,18 @@ impl Plugins {
         self.inner.set_projects(paths);
     }
 
+    /// The project folders the window last reported on this machine.
+    pub(crate) fn open_projects(&self) -> Vec<PathBuf> {
+        self.inner
+            .projects
+            .lock()
+            .expect("plugins lock")
+            .iter()
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .collect()
+    }
+
     /// The tree moved under a watched root: every open project the root is
     /// in hears about it.
     pub fn tree_moved(&self, root: &str) {

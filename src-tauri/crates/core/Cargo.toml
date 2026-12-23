@@ -1,6 +1,6 @@
 [package]
 name = "chord-core"
-version = "1.0.0-beta.34"
+version = "1.0.0-beta.35"
 license = "MIT"
 description = "Chord core: ptys, git, watching, transcripts and hooks, with no window attached"
 edition = "2021"
@@ -70,6 +70,7 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2
 qrcode = { version = "0.15.0", default-features = false }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+same-file = "1"
 # The named pipe a session's tool server reaches the core's secrets on, and
 # the process id of the client at its other end.
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading"] }

@@ -1,6 +1,6 @@
 [package]
 name = "chord-link"
-version = "1.0.0-beta.34"
+version = "1.0.0-beta.35"
 license = "MIT"
 description = "Chord link: the account, its keys and devices, and the relay between its machines, with nothing of the desktop"
 edition = "2021"
@@ -80,6 +80,8 @@ security-framework = "3.7.0"
 # The data protection keychain, the only one iOS has.
 [target.'cfg(target_os = "ios")'.dependencies]
 apple-native-keyring-store = { version = "1.0.3", features = ["protected"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFString"] }
+objc2-security = { version = "0.3.2", default-features = false, features = ["std", "SecItem", "SecBase"] }
 security-framework = "3.7.0"
 
 # The Keystore and the app's shared preferences, which the app gives the

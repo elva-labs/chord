@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use git2::{AttrCheckFlags, AttrValue, DiffFormat, DiffOptions, Repository, Status, StatusOptions};
 use serde::{Deserialize, Serialize};
@@ -1287,6 +1288,278 @@ pub fn head(dir: &Path) -> Option<String> {
         .filter(|hash| !hash.is_empty())
 }
 
+/// A key with no value is a checkout that existed but could not be read.
+pub(crate) type Checkouts = HashMap<PathBuf, Option<Checkout>>;
+
+/// Commit ids of local branches, by shared Git directory.
+pub(crate) type BranchTips = HashMap<PathBuf, Vec<String>>;
+
+fn local_tips(repo: &Repository, until: Option<Instant>) -> Vec<String> {
+    let mut tips = Vec::new();
+    if let Ok(branches) = repo.branches(Some(git2::BranchType::Local)) {
+        for branch in branches {
+            if until.is_some_and(|end| Instant::now() >= end) {
+                break;
+            }
+            if let Some(id) = branch.ok().and_then(|(branch, _)| branch.get().target()) {
+                tips.push(id.to_string());
+            }
+        }
+    }
+    tips
+}
+
+/// Local branches in the run's repositories and the heads of its
+/// folders, including detached heads. Unreadable tips get no waiver.
+pub(crate) fn waiver_tips<'a>(
+    folders: impl Iterator<Item = &'a Path>,
+    repositories: impl Iterator<Item = &'a Path>,
+) -> BranchTips {
+    let mut tips = BranchTips::new();
+    for folder in folders {
+        let Ok(repo) = open(folder) else { continue };
+        let common = canonical(repo.commondir());
+        if common.to_str().is_none() {
+            continue;
+        }
+        let local = tips
+            .entry(common)
+            .or_insert_with(|| local_tips(&repo, None));
+        if let Some(head) = repo.head().ok().and_then(|head| head.target()) {
+            local.push(head.to_string());
+        }
+    }
+    // A member's worktree can be gone while its repository remains.
+    for common in repositories {
+        if !tips.contains_key(common) {
+            if let Ok(repo) = Repository::open(common) {
+                tips.insert(common.to_path_buf(), local_tips(&repo, None));
+            }
+        }
+    }
+    tips
+}
+
+/// Inventory first, so that a slow working tree cannot cost the other
+/// checkouts their starting commits. Only results received before this
+/// returns can go into the run, even if a filesystem call stalls.
+pub(crate) fn starting_checkouts<'a>(
+    projects: impl Iterator<Item = &'a Path>,
+) -> (Checkouts, BranchTips) {
+    use std::sync::{mpsc, Arc, Mutex};
+    let until = Instant::now() + Duration::from_millis(1700);
+    let mut starts = Checkouts::new();
+    let mut roots = Vec::new();
+    let mut tips = BranchTips::new();
+    let mut linked = Vec::new();
+    for dir in projects {
+        if Instant::now() >= until {
+            break;
+        }
+        let Ok(repo) = open(dir) else { continue };
+        if let Some(root) = repo.workdir() {
+            roots.push(canonical(root));
+        }
+        let common = canonical(repo.commondir());
+        if common.to_str().is_none() || tips.contains_key(&common) {
+            continue;
+        }
+        tips.insert(common, local_tips(&repo, Some(until)));
+        if let Ok(main) = Repository::open(repo.commondir()) {
+            roots.extend(main.workdir().map(canonical));
+        }
+        if let Ok(names) = repo.worktrees() {
+            for name in names.iter().flatten().flatten() {
+                if Instant::now() >= until {
+                    break;
+                }
+                if let Ok(tree) = repo.find_worktree(name) {
+                    linked.push(canonical(tree.path()));
+                }
+            }
+        }
+    }
+    let mut jobs = Vec::new();
+    for root in roots.into_iter().chain(linked) {
+        if root.to_str().is_none() || starts.contains_key(&root) {
+            continue;
+        }
+        jobs.push(root.clone());
+        starts.insert(root, None);
+    }
+    let workers = jobs.len().min(4);
+    let jobs = Arc::new(Mutex::new(jobs.into_iter()));
+    let (send, receive) = mpsc::channel();
+    for _ in 0..workers {
+        let jobs = jobs.clone();
+        let send = send.clone();
+        std::thread::spawn(move || {
+            let mut pending = Vec::new();
+            while Instant::now() < until {
+                let Some(dir) = jobs.lock().unwrap().next() else {
+                    break;
+                };
+                let limit = Instant::now() + Duration::from_millis(350);
+                let Some(start) = Checkout::read(&dir, None) else {
+                    continue;
+                };
+                if send.send((dir.clone(), Some(start.clone()))).is_err() {
+                    return;
+                }
+                if start.index.is_some() && Instant::now() < limit {
+                    pending.push((dir, start, limit.saturating_duration_since(Instant::now())));
+                }
+            }
+            for (dir, mut start, budget) in pending {
+                if Instant::now() >= until {
+                    break;
+                }
+                let limit = until.min(Instant::now() + budget);
+                start.tree = working_files(&dir, limit);
+                if Instant::now() < limit
+                    && start.tree.is_some()
+                    && send.send((dir, Some(start))).is_err()
+                {
+                    break;
+                }
+            }
+        });
+    }
+    drop(send);
+    while let Ok((dir, start)) =
+        receive.recv_timeout(until.saturating_duration_since(Instant::now()))
+    {
+        starts.insert(dir, start);
+    }
+    (starts, tips)
+}
+
+/// The checkout Chord saw before any session of a run could write.
+/// The index matters even when an unstaged edit hides a staged change.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Checkout {
+    pub head: String,
+    pub committed: String,
+    branch: String,
+    pub index: Option<String>,
+    pub tree: Option<String>,
+}
+
+impl Checkout {
+    pub fn read(dir: &Path, tree: Option<&str>) -> Option<Self> {
+        let repo = open(dir).ok()?;
+        let root = repo.workdir()?;
+        if tree.is_none() && canonical(root) != dir {
+            return None;
+        }
+        let reference = repo.head().ok()?;
+        let commit = reference.peel_to_commit().ok()?;
+        let index = (|| {
+            if tree.is_none() {
+                repo.odb().ok()?.add_new_mempack_backend(1000).ok()?;
+            }
+            repo.index()
+                .ok()?
+                .write_tree_to(&repo)
+                .ok()
+                .map(|id| id.to_string())
+        })()
+        .or_else(|| index_tree(root, &repo));
+        Some(Self {
+            head: commit.id().to_string(),
+            committed: commit.tree_id().to_string(),
+            branch: reference.name().ok()?.to_string(),
+            index,
+            tree: tree.map(str::to_string),
+        })
+    }
+
+    pub fn had_edits(&self) -> bool {
+        self.index
+            .iter()
+            .chain(&self.tree)
+            .any(|tree| tree != &self.committed)
+    }
+
+    /// The starting commit can narrow the change only on its own branch,
+    /// while still in its history and ahead of the usual base.
+    pub fn continues(&self, dir: &Path, before: &Self, base: Option<&str>) -> bool {
+        let start = before.head.as_str();
+        base != Some(start)
+            && self.branch == before.branch
+            && (self.head == start || merge_base(dir, &self.head, start).as_deref() == Some(start))
+            && base.is_none_or(|id| merge_base(dir, id, start).as_deref() == Some(id))
+    }
+}
+
+/// Keep untracked contents out of the object store. No project hooks
+/// or clean filters run in checkouts that may never join the run.
+fn working_files(dir: &Path, until: Instant) -> Option<String> {
+    let repo = Repository::open(dir).ok()?;
+    repo.odb().ok()?.add_new_mempack_backend(1000).ok()?;
+    let mut files = repo.index().ok()?;
+    // Skip every path on the first pass. Check the combined size
+    // before adding any blobs, then enforce the limit again on read.
+    for skip in [true, false] {
+        let mut any = false;
+        let mut left = 64_u64 * 1024 * 1024;
+        let mut budget = |path: &Path, _: &[u8]| {
+            if Instant::now() >= until {
+                return -1;
+            }
+            any = true;
+            let bytes = match dir.join(path).symlink_metadata() {
+                Ok(meta) if meta.is_file() || meta.is_symlink() => meta.len(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+                _ => return -1,
+            };
+            let Some(rest) = left.checked_sub(bytes) else {
+                return -1;
+            };
+            left = rest;
+            i32::from(skip)
+        };
+        if files
+            .add_all(["*"], git2::IndexAddOption::DEFAULT, Some(&mut budget))
+            .is_err()
+        {
+            return None;
+        }
+        if !any {
+            break;
+        }
+    }
+    files.write_tree_to(&repo).ok().map(|id| id.to_string())
+}
+
+/// Git understands split and sparse indexes that libgit2 cannot open.
+/// Give it private copies of both the index and the writable object store.
+fn index_tree(dir: &Path, repo: &Repository) -> Option<String> {
+    let scratch = tempfile::tempdir().ok()?;
+    let index = scratch.path().join("index");
+    copy_index(&repo.path().join("index"), &index).ok()?;
+    printed(
+        as_named(dir)
+            .env("GIT_INDEX_FILE", &index)
+            .env("GIT_OBJECT_DIRECTORY", scratch.path())
+            .env(
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                repo.commondir().join("objects"),
+            )
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .args([
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.splitIndex=false",
+                "write-tree",
+            ]),
+    )
+    .ok()
+}
+
 /// Whether a commit after `base` up to the folder's HEAD, or any commit
 /// to its HEAD where there is no base, predates `at`, excluding commits
 /// on the known default branch.
@@ -2244,6 +2517,28 @@ pub(crate) fn from_start(repo: &Repository, commit: git2::Oid, start: git2::Oid)
     commit == start || shared(repo, commit, start).contains(&start)
 }
 
+/// The latest known starting point for an outgoing commit. When it
+/// merges unrelated lines of known work, neither line alone is a base.
+pub(crate) fn outgoing_base(
+    repo: &Repository,
+    commit: git2::Oid,
+    known: &[git2::Oid],
+) -> Option<git2::Oid> {
+    let starts: Vec<_> = known
+        .iter()
+        .copied()
+        .filter(|start| from_start(repo, commit, *start))
+        .collect();
+    let latest = starts
+        .iter()
+        .copied()
+        .reduce(|a, b| if from_start(repo, b, a) { b } else { a })?;
+    starts
+        .iter()
+        .all(|start| from_start(repo, latest, *start))
+        .then_some(latest)
+}
+
 /// The newest commit both are or come after, by the commits' own objects
 /// and nothing else in the repository; see [`shared`]. None where they
 /// share no history that is here.
@@ -2834,11 +3129,15 @@ pub fn without_landed(
             return None;
         }
         let on_main = repo.find_commit(tip).ok()?.tree().ok()?;
-        let base = repo
-            .find_commit(git2::Oid::from_str(base?).ok()?)
-            .ok()?
-            .tree()
-            .ok()?;
+        let base = git2::Oid::from_str(base?).ok()?;
+        // A checkout can start ahead of the common ancestor. Restoring
+        // the ancestor's version is work even where main still has it.
+        let original = if base != start && !from_start(&repo, tip, base) {
+            Some(repo.find_commit(start).ok()?.tree().ok()?)
+        } else {
+            None
+        };
+        let base = repo.find_commit(base).ok()?.tree().ok()?;
         let now = repo.find_tree(git2::Oid::from_str(tree).ok()?).ok()?;
         let diff = repo.diff_tree_to_tree(Some(&base), Some(&now), None).ok()?;
         let mut update = git2::build::TreeUpdateBuilder::new();
@@ -2846,17 +3145,14 @@ pub fn without_landed(
         for delta in diff.deltas() {
             let (old, new) = (delta.old_file(), delta.new_file());
             let path = new.path().or(old.path())?;
-            let there = on_main.get_path(path).ok();
-            let landed = match there {
-                None => !new.exists(),
-                Some(entry) => {
-                    new.exists()
-                        && entry.id() == new.id()
-                        && entry.filemode() == i32::from(new.mode())
-                }
-            };
-            if !landed {
+            let there = entry(&on_main, path).ok()?;
+            if there != entry(&now, path).ok()? {
                 continue;
+            }
+            if let Some(original) = &original {
+                if there == entry(original, path).ok()? {
+                    continue;
+                }
             }
             if old.exists() {
                 update.upsert(path, old.id(), old.mode());
@@ -4900,6 +5196,8 @@ pub(crate) mod tests {
         }
         let run = crate::run::Run {
             lead: "lead".into(),
+            checkouts: HashMap::new(),
+            branch_tips: HashMap::new(),
             team: crate::team::shipped().remove(0),
             folder: dir.to_path_buf(),
             base: start.map(str::to_string),

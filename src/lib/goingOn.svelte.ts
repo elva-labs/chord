@@ -807,6 +807,16 @@ export function wentOnFrom(given: string): string | null {
   return found.length === 1 ? newestFrom(found[0]) : null;
 }
 
+/** Whether a fresh run went on from this exact conversation on this machine.
+    Its transcript can be gone while the earlier conversation is still offered. */
+export function wentOnFromConversation(project: string, id: string): boolean {
+  load();
+  const graph = hostLinks.get(hostOf(project));
+  return graph === undefined
+    ? Object.values(going.lineage).includes(id)
+    : Object.values(graph).some(entry => entry.from === id);
+}
+
 /** The newest conversation of each chain where one went on from a
     conversation `given` names, by its whole id or the start of it. */
 export function wentOnTo(given: string): string[] {

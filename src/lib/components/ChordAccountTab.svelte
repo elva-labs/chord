@@ -376,8 +376,7 @@
             <span class="s-name"
               ><span>Your Chord account is deleted</span><small
                 >Everything stored on it is removed. This machine is signed out, and its settings and sessions stay as
-                they are.{#if leaving.deletedUncleared}
-                  Its key and sign-in could not be removed from this machine's keychain; they open nothing now.{/if}</small
+                they are.{#if leaving.deletedUncleared}{" "}Its key and sign-in could not be removed from this machine's keychain; they open nothing now.{/if}</small
               ></span
             >
           </span>
