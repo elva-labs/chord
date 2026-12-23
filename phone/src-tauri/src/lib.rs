@@ -437,34 +437,38 @@ async fn conversation_call(
         .await;
     }
     guarded_blocking(&phone, "conversation_call", move || {
-        app.state::<Pairing>().conversation_operation(account, || {
-            let sessions = app.state::<sessions::Sessions>();
-            let of = conversation::Of {
-                device: &machine,
-                token: &token,
-            };
-            if [
-                "integrated_send",
-                "sessions_held_resume",
-                "integrated_snapshot",
-                "integrated_history",
-            ]
-            .contains(&method.as_str())
-            {
-                let list = sessions.list();
-                if list.in_account {
-                    conversation::admit_listed(
-                        sessions.watch(),
-                        of,
-                        list.sessions
-                            .iter()
-                            .map(|row| (row.machine.as_str(), row.token.as_str())),
-                    );
+        app.state::<Pairing>()
+            .conversation_operation(account, |account| {
+                let params =
+                    conversation::by_the_accounts_clock(params, account.client.clock_correction());
+                let sessions = app.state::<sessions::Sessions>();
+                let of = conversation::Of {
+                    device: &machine,
+                    token: &token,
+                };
+                if [
+                    "integrated_send",
+                    "sessions_held_resume",
+                    "integrated_snapshot",
+                    "integrated_history",
+                    "integrated_taken",
+                ]
+                .contains(&method.as_str())
+                {
+                    let list = sessions.list();
+                    if list.in_account {
+                        conversation::admit_listed(
+                            sessions.watch(),
+                            of,
+                            list.sessions
+                                .iter()
+                                .map(|row| (row.machine.as_str(), row.token.as_str())),
+                        );
+                    }
                 }
-            }
-            let open = sessions.machine(&machine);
-            conversation::call(sessions.watch(), open.as_deref(), of, &method, &params)
-        })
+                let open = sessions.machine(&machine);
+                conversation::call(sessions.watch(), open.as_deref(), of, &method, &params)
+            })
     })
     .await
 }
@@ -481,7 +485,7 @@ async fn session_action(
     params: serde_json::Value,
 ) -> Result<serde_json::Value, Failure> {
     guarded_blocking(&phone, "session_action", move || {
-        app.state::<Pairing>().conversation_operation(account, || {
+        app.state::<Pairing>().conversation_operation(account, |_| {
             let sessions = app.state::<sessions::Sessions>();
             let open = sessions.machine(&machine);
             conversation::listed_call(

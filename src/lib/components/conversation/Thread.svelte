@@ -65,7 +65,7 @@
     /** A message that failed to send is taken back into the composer. */
     onPutBack?: (message: Message) => void;
     /** Local failures stand at the time they were written. */
-    failures?: ReadonlyMap<string, { reason: string; retry: () => void; remove: () => void }>;
+    failures?: ReadonlyMap<string, { reason: string; again?: string; retry: () => void; remove: () => void }>;
     /** The session that sent a message, or null for the user. */
     sender?: (message: Message) => Sender | null;
     /** What opens a file a message mentions, or null for one the viewer
@@ -714,14 +714,15 @@
     return conversation.messages[id] ?? null;
   }
 
-  let failureClock = $state(Date.now());
+  let waitedClock = $state(Date.now());
   $effect(() => {
-    if (!failures?.size) return;
-    const written = [...failures.keys()].map(id => message(id)?.at);
+    const written = [...(failures?.keys() ?? [])].map(id => message(id)?.at)
+      .concat(conversation.waiting.map((said) => said.written ?? said.at));
+    if (written.length === 0) return;
     let timer: ReturnType<typeof setTimeout>;
     function updateClock() {
       const now = Date.now();
-      failureClock = now;
+      waitedClock = now;
       const next = written.reduce<number>((soonest, at) =>
         at != null && at + QUIET_MS > now ? Math.min(soonest, at + QUIET_MS) : soonest, Infinity);
       if (Number.isFinite(next)) timer = setTimeout(updateClock, Math.min(next - now, QUIET_MS));
@@ -729,6 +730,16 @@
     updateClock();
     return () => clearTimeout(timer);
   });
+
+  /** When a message was written, where it says so: one read late, and one
+      still not read minutes after. */
+  function writtenShown(said: Message, at: number | null, noted: number | undefined): number | null {
+    if (said.placed && said.state !== "dropped" && said.state !== "failed")
+      return noted !== undefined || said.late === true ? (said.written ?? noted ?? null) : null;
+    const since = said.written ?? at;
+    const local = !said.placed || failures?.has(said.id) === true;
+    return local && since !== null && waitedClock - since >= QUIET_MS ? since : null;
+  }
 
   /** The error a session ended with is said where it offers to resume,
       and not again at the foot of the thread. */
@@ -1733,6 +1744,7 @@
   {@const putBack = from?.workbench ? undefined : onPutBack}
   {@const place = from === null ? elsewhere(said.by) : null}
   {@const images = ownImages(said.text, said.images)}
+  {@const written = from === null ? writtenShown(said, at, "written" in words ? words.written : undefined) : null}
   {@const failure = (said.state === "dropped" || said.state === "failed") && failures?.get(said.id)}
   <article
     class="msg you"
@@ -1752,9 +1764,9 @@
         {#if words.text !== ""}
           <Copy label="Copy" name="Copy the message" text={() => unsent(words.text, mentionsOf(said.id)).draft} host="message" testid="copy-message" />
         {/if}
-        {#if failure && at !== null && failureClock - at >= QUIET_MS}
-          {@const day = dayName(at)}
-          <span class="place" data-testid="written-at">Written {day === "today" ? "" : day + " "}{clock(at)}</span>
+        {#if written !== null}
+          {@const day = dayName(written)}
+          <span class="when" data-testid="written-at">Written {day === "today" ? "" : day + " "}{clock(written)}</span>
         {/if}
         <b>You</b>
         {#if place !== null}<span class="place" data-testid="message-place">from <Plain text={place} /></span>{/if}
@@ -1945,7 +1957,7 @@
       <p class="state bad" data-testid="message-failure">
         {failure.reason}
         <span class="acts">
-          <button class="link" data-thread-item onclick={failure.retry} data-testid="retry-message">Try again</button>
+          <button class="link" data-thread-item onclick={failure.retry} data-testid="retry-message">{failure.again ?? "Try again"}</button>
           <button class="link" data-thread-item onclick={failure.remove} data-testid="remove-message">Remove</button>
         </span>
       </p>
@@ -2166,6 +2178,12 @@
     letter-spacing: var(--label-track-fine);
     text-transform: var(--label-case);
     color: var(--ink-2);
+  }
+
+  .who .when {
+    color: var(--quiet-ink, color-mix(in srgb, var(--ink-2) 60%, var(--ink-3)));
+    font-variant-numeric: tabular-nums;
+    text-transform: none;
   }
 
   .who b {

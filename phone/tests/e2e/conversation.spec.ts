@@ -265,6 +265,43 @@ test("a message written before leaving is sent to its own session once that star
   await expect(page.getByText("Delete the old branch")).toHaveCount(0);
 });
 
+test("a late message says when it was written, where the agent read it, and a waiting one after five minutes", async ({ page }) => {
+  const history = relayDone();
+  const last = history.items[history.items.length - 1].at;
+  const written = NOW - 26 * 60 * 60_000;
+  const note = "From Chord, not the user: the user wrote the message below on their phone at 07:48 (2026-12-23T07:48+01:00), 2 hours 14 minutes before it reached you. Read it as said at that time. If what it asks is already done, answered or changed by something later, say so briefly and do not do it again. If you can't tell, ask before you do anything that is hard to undo.";
+  history.items.push({ at: last + 1000, event: { ...said("late", `${note}\n\nCap the host side too`), written } as never });
+  await openConversation(page, { snapshot: { ...relaySnapshot(true), messages: [said("m-wait", "Then open a PR", "queued") as never] }, history });
+  const late = page.getByTestId("user-message").filter({ hasText: "Cap the host side too" });
+  await expect(late.getByTestId("written-at")).toHaveText(/^Written \S+ \d\d?[:.]\d\d/);
+  await expect(late).not.toContainText("From Chord");
+  // Quieter than the names beside it, and never capitals, in a look whose
+  // labels are.
+  await page.evaluate(() => document.documentElement.style.setProperty("--label-case", "uppercase"));
+  const style = await late.getByTestId("written-at").evaluate((at) => {
+    const quiet = document.createElement("i");
+    quiet.style.color = "var(--quiet-ink)";
+    at.after(quiet);
+    const [own, header, ink] = [at, at.parentElement!, quiet].map((each) => getComputedStyle(each));
+    const read = { case: own.textTransform, around: header.textTransform, digits: own.fontVariantNumeric, quiet: own.color === ink.color && own.color !== header.color };
+    quiet.remove();
+    return read;
+  });
+  expect(style).toEqual({ case: "none", around: "uppercase", digits: "tabular-nums", quiet: true });
+  await shoot(page, "late-message-capitals");
+  await page.evaluate(() => document.documentElement.style.removeProperty("--label-case"));
+  await page.getByTestId("composer-field").fill("And run the tests");
+  await page.getByTestId("send").click();
+  const waits = page.getByTestId("user-message").filter({ hasText: "And run the tests" });
+  await expect(waits).toBeVisible();
+  await expect(waits.getByTestId("written-at")).toHaveCount(0);
+  const before = await waits.boundingBox();
+  await page.clock.fastForward(300_000);
+  await expect(waits.getByTestId("written-at")).toHaveText(/^Written \d\d?[:.]\d\d/);
+  expect((await waits.boundingBox())!.height).toBe(before!.height);
+  await shoot(page, "late-message");
+});
+
 test("a message that could not be sent is there, marked, after reading again, leaving and a lock", { tag: "@state" }, async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone(), sendError: "connection closed" });
   await page.getByTestId("composer-field").fill("A long text I typed");
@@ -1080,7 +1117,7 @@ test("a refused image message retries in place without touching another draft", 
   await failed.getByRole("button", { name: "Try again" }).click();
   await expect.poll(async () => (await sent(page)).length).toBe(2);
   const [before, after] = await sent(page);
-  expect(after.params).toEqual(before.params);
+  expect({ ...after.params, written: null }).toEqual({ ...before.params, written: null });
   await expect(failed).toHaveCount(0);
   await expect(page.getByTestId("composer-field")).toHaveValue("Separate draft");
 });

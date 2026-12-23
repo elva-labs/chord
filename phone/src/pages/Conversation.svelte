@@ -26,7 +26,7 @@
   import SessionMenu from "../components/SessionMenu.svelte";
   import Picture from "../components/Picture.svelte";
   import Composer from "../components/Composer.svelte";
-  import { MAY_ARRIVE, NO_IMAGE, outboxOf, outgoing, type Unsent } from "../outbox.svelte";
+  import { CANT_TELL, MAY_ARRIVE, NO_IMAGE, outboxOf, outgoing, type Unsent } from "../outbox.svelte";
   import { MADE_ROOM } from "../attachments.svelte";
   import { phone } from "../phone";
   import { back } from "../route.svelte";
@@ -133,12 +133,13 @@
   const outbox = $derived(outboxOf(machine, token));
 
   const failures = $derived.by(() => {
-    const actions = new Map<string, { reason: string; retry: () => void; remove: () => void }>();
+    const actions = new Map<string, { reason: string; again?: string; retry: () => void; remove: () => void }>();
     for (const pending of outbox.unsent) {
       if (pending.state !== "failed" && pending.state !== "dropped") continue;
       const { id } = pending;
       actions.set(id, {
         reason: failureReason(pending),
+        ...(pending.error === CANT_TELL ? { again: "Send again" } : {}),
         retry: () => talk?.retryMessage(id),
         remove: () => talk?.removeMessage(id),
       });
@@ -148,6 +149,7 @@
 
   function failureReason(pending: Unsent) {
     return pending.error === MAY_ARRIVE ? MAY_ARRIVE
+      : pending.error === CANT_TELL ? `${place} can’t tell whether ${agent} read it.`
       : pending.missingImages ? pending.released ? MADE_ROOM : NO_IMAGE
       : pending.error === "Not confirmed by the agent. It may still arrive." ? pending.error
       : pending.asked || (pending.state === "dropped" && pending.doubtful) ? "The computer didn’t confirm delivery. This message may still arrive."

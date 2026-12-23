@@ -20,7 +20,8 @@ A conversation opens on its last turns and reads earlier messages as you
 scroll up. The phone keeps read text and recently viewed pictures sealed
 and available offline. Tap a thumbnail to open an image and pinch to zoom.
 Drafts and waiting messages keep their attachments across restarts.
-A failed message stays at its writing time. You can try it again or
+A message the agent reads late says when it was written, and the agent is
+told so too. A failed message stays at its writing time. You can try it again or
 [remove it with a short Undo](reference/phone.md#outgoing-messages).
 The [image reference](reference/phone.md#images-in-earlier-messages)
 covers availability and storage limits.
