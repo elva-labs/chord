@@ -1716,6 +1716,30 @@ mod through_the_broker {
     }
 
     #[test]
+    fn reopening_without_a_close_leaves_one_relay_client() {
+        let world = desktops();
+        world.host();
+        // Keep every handle alive so none can send a close on drop.
+        let clients: Vec<_> = (0..27).map(|_| world.open()).collect();
+        let (current, _) = clients.last().unwrap();
+        current.call("ping", Value::Null).unwrap();
+        assert_eq!(
+            world.hosting.attached(),
+            [Attached {
+                device: world.there.id.to_string(),
+                sessions: 1,
+            }]
+        );
+        until("only the current client remains in the hub", || {
+            world.served.hub.attached() == 1
+        });
+        for (old, _) in &clients[..26] {
+            until("the superseded session closes", || !old.is_alive());
+        }
+        current.call("ping", Value::Null).unwrap();
+    }
+
+    #[test]
     fn disconnect_closes_a_devices_sessions_and_it_may_open_again() {
         let world = desktops();
         world.host();

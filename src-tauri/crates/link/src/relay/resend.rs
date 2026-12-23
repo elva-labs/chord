@@ -47,6 +47,14 @@ impl Sent {
         self.again += 1;
     }
 
+    /// A frame at this zero-based position leaves the outbox without
+    /// being published. Only the leading replay frames count toward `again`.
+    pub fn discard_queued(&mut self, position: usize) {
+        if position < self.again {
+            self.again -= 1;
+        }
+    }
+
     /// Notes `frame`, published to `to` at `now`, unless it goes again.
     pub fn sent(&mut self, now: Instant, to: Id, frame: &[u8]) {
         if self.again > 0 {

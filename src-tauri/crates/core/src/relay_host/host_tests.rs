@@ -880,3 +880,97 @@ fn new_unverified_or_removed_certificates_receive_no_announcement() {
     assert!(published(&world.host.set_peers(removed.clone(), false, world.t0)).is_empty());
     assert!(published(&world.host.set_peers(removed, false, world.t0)).is_empty());
 }
+
+#[test]
+fn only_a_verified_session_replaces_its_devices_previous_client() {
+    let mut world = world();
+    let now = world.t0;
+    let other = machine(0xc2, &world.ask);
+    let list = listed(&[&world.host_machine, &world.client, &other]);
+    world
+        .host
+        .set_peers(peers(&world.ask, &list, RemovalLog::default()), false, now);
+    let (_, frame) = opening(&other, &world.host_machine, id(10), now);
+    world
+        .host
+        .heard(&to_host(&other, &world.host_machine), &frame, now, UNIX);
+    let old = id(11);
+    let mut client = opened(&mut world, old);
+    let mut check = checking(&mut world, id(12));
+    let topic = to_host(&world.client, &world.host_machine);
+    let impostor = machine(0xc1, &world.ask);
+    let (_, forged) = opening(&impostor, &world.host_machine, id(13), now);
+    assert_eq!(
+        refusal(&world.host.heard(&topic, &forged, now, UNIX)),
+        Some(CloseReason::HandshakeFailed)
+    );
+    let attached = vec![(world.client.id, 1), (other.id, 1)];
+    assert_eq!(world.host.attached(), attached);
+
+    let new = id(14);
+    let (_, next) = opening(&world.client, &world.host_machine, new, now);
+    let out = world.host.heard(&topic, &next, now, UNIX);
+    assert!(out.starts_with(&[
+        Out::Detach {
+            session: old,
+            end: End::Close(CloseReason::Done)
+        },
+        Out::Attach {
+            peer: world.client.id,
+            session: new
+        },
+    ]));
+    assert_eq!(world.host.attached(), attached);
+    let (_, header, body) = published(&out)
+        .into_iter()
+        .find(|(_, h, _)| h.session == old)
+        .unwrap();
+    assert_eq!(
+        client.receive(&header, &body, now).end,
+        Some(End::Closed(CloseReason::Done))
+    );
+    assert!(world.host.heard(&topic, &next, now, UNIX).is_empty());
+    assert!(world.host.client_gone(old, now).is_empty());
+    assert_eq!(world.host.attached(), attached);
+    world.host.client_gone(new, now);
+    let out = world
+        .host
+        .close_device(&world.client.id, CloseReason::Done, now);
+    assert_eq!(
+        check_ended(&mut check, &out, now),
+        End::Closed(CloseReason::Done)
+    );
+}
+
+#[test]
+fn replacing_a_client_discards_its_backlog_and_queued_replay() {
+    let mut world = world();
+    let now = world.t0;
+    world.host.connected(1, UNIX, false, now);
+    let old = id(11);
+    let mut client = opened(&mut world, old);
+    let topic = to_host(&world.client, &world.host_machine);
+    let hello = client
+        .send(&outgoing(r#"{"id":1,"method":"hello"}"#), now)
+        .unwrap();
+    world.host.heard(&topic, &hello[0], now, UNIX);
+    world.host = world.host.on_shared_connection();
+    world.host.send(old, r#"{"id":1,"result":{}}"#, now);
+    world.host.connected(2, UNIX, true, now);
+
+    let new = id(12);
+    let (_, frame) = opening(&world.client, &world.host_machine, new, now);
+    world.host.heard(&topic, &frame, now, UNIX);
+    let drain = |host: &mut Host| {
+        std::iter::from_fn(|| host.take_waiting(now))
+            .map(|(_, frame)| {
+                let (header, _) = FrameHeader::parse(&frame).unwrap();
+                (header.session, header.kind)
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = [(new, FrameKind::Accept), (old, FrameKind::Close)];
+    assert_eq!(drain(&mut world.host), expected);
+    world.host.connected(3, UNIX, true, now);
+    assert_eq!(drain(&mut world.host), expected);
+}

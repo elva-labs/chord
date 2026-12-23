@@ -512,6 +512,29 @@ impl Host {
             self.checks.take(from, session, accepted.keys, now);
             return Vec::new();
         }
+        // A verified session replaces this device's previous hub client.
+        // Presence announcements and record checks leave it attached.
+        let previous: Vec<_> = self
+            .sessions
+            .iter()
+            .filter_map(|(&id, held)| (held.peer == from).then_some(id))
+            .collect();
+        let mut out = Vec::new();
+        for old in previous {
+            let mut position = 0;
+            self.outbox.retain(|(to, frame)| {
+                if *to == Some(from)
+                    && FrameHeader::parse(frame).is_ok_and(|(header, _)| header.session == old)
+                {
+                    self.sent.discard_queued(position);
+                    false
+                } else {
+                    position += 1;
+                    true
+                }
+            });
+            out.extend(self.end(old, End::Close(CloseReason::Done)));
+        }
         self.sessions.insert(
             session,
             Held {
@@ -519,10 +542,11 @@ impl Host {
                 session: Session::new(accepted.keys, now),
             },
         );
-        vec![Out::Attach {
+        out.push(Out::Attach {
             peer: from,
             session,
-        }]
+        });
+        out
     }
 
     fn refuse(&mut self, to: Id, session: Id, reason: CloseReason) -> Vec<Out> {
