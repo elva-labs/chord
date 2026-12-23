@@ -87,7 +87,14 @@ pub(crate) trait Opened {
     fn state(&self) -> Result<MessagesState, String>;
     fn read(&self, take: &mut dyn FnMut(Mail)) -> Result<(), String>;
     fn phone(&self, from: &Id) -> Result<Phone, String>;
-    fn content(&self, message: &Id, from: &Id, sealed: &[u8]) -> Option<MessageContent>;
+    /// What the envelope holds, `None` where that can't be read any more.
+    /// An error is no answer.
+    fn content(
+        &self,
+        message: &Id,
+        from: &Id,
+        sealed: &[u8],
+    ) -> Result<Option<MessageContent>, String>;
     /// Claims the message. An error is no answer.
     fn claim(&self, message: &Id, from: &Id, written: u64) -> Result<Claimed, String>;
     fn refuse(&self, message: &Id, reason: RefusalReason) -> Result<(), String>;
@@ -137,8 +144,13 @@ impl Opened for Letters {
         Letters::phone(self, from).map_err(|error| error.to_string())
     }
 
-    fn content(&self, message: &Id, from: &Id, sealed: &[u8]) -> Option<MessageContent> {
-        Letters::content(self, message, from, sealed)
+    fn content(
+        &self,
+        message: &Id,
+        from: &Id,
+        sealed: &[u8],
+    ) -> Result<Option<MessageContent>, String> {
+        Letters::content(self, message, from, sealed).map_err(|error| error.to_string())
     }
 
     fn claim(&self, message: &Id, from: &Id, written: u64) -> Result<Claimed, String> {
@@ -499,9 +511,11 @@ impl Mailbox {
             Phone::Withheld => return Ok(Step::Waits(REGULAR)),
         };
         let sealed = row.sealed.as_deref().unwrap_or_default();
-        let Some(content) = opened.content(&id, &from, sealed) else {
+        let content = match opened.content(&id, &from, sealed) {
+            Ok(Some(content)) => content,
             // Written to who this machine was before it signed in again.
-            return gone(&row.message);
+            Ok(None) => return gone(&row.message),
+            Err(_) => return Ok(Step::Waits(REGULAR)),
         };
         // Claimed while it was of its time and not heard so before a crash,
         // it is this machine's alone however old it is by now.

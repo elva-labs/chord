@@ -7,7 +7,7 @@
 //! [`Letters`] verified. The API holds no word of a message in clear, and
 //! nothing here puts one in an error.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
@@ -19,13 +19,16 @@ use crate::account_crypto::message::{
     open_content, open_reason, seal_message, seal_reason, sign_take_back, verify_message,
 };
 use crate::account_crypto::wire::{
-    Bytes, ClaimMessage, DepositMessage, Id, Message, MessageContent, MessageKind, MessageState,
-    MessagesState, RefusalReason, RefuseMessage, TakeBackMessage, MESSAGE_CONTENT_VERSION,
-    MESSAGE_IDS,
+    Bytes, ClaimMessage, CloseReason, DepositMessage, Id, Message, MessageContent, MessageKind,
+    MessageState, MessagesState, RefusalReason, RefuseMessage, TakeBackMessage,
+    MESSAGE_CONTENT_VERSION, MESSAGE_IDS,
 };
 use crate::account_crypto::{self as crypto};
 use crate::account_devices::mark_collects;
-use crate::account_keys::held_removals::{self, Reader};
+use crate::account_keys::{
+    self,
+    held_removals::{self, Reader},
+};
 use crate::account_phone::keys;
 use crate::account_signin::Client;
 use crate::account_store::Account;
@@ -190,24 +193,41 @@ pub enum Claimed {
 pub enum Phone {
     /// With its name, empty where that can't be read.
     Allowed(String),
+    /// The account does not list it, or a removal names it.
     Gone,
-    /// The server withholds a removal, which may be of any phone.
+    /// Not known for now: the server withholds a removal, which may be of
+    /// any phone, or lists this one under a key this computer does not
+    /// trust, as while the account's key changes.
     Withheld,
 }
 
 struct Phones {
     peers: Peers,
     names: HashMap<Id, String>,
+    /// The devices the account lists, whatever their certificates say.
+    listed: HashSet<Id>,
+}
+
+impl Phones {
+    /// Whether the account lists `from` and no removal names it, while its
+    /// certificate is not under the key trusted here.
+    fn unsettled(&self, from: &Id) -> bool {
+        self.listed.contains(from) && self.peers.allowed(from) == Err(CloseReason::NotAllowed)
+    }
 }
 
 /// The computer's side of the mailbox, as one sign-in. It holds the keys it
 /// was opened with, so it is opened again for each visit.
 pub struct Letters {
+    client: Client,
     account: Account,
     api: Api,
     device: Id,
     folder: PathBuf,
     phones: OnceLock<Option<Phones>>,
+    /// The mailbox with the account's keys as they are now, where they
+    /// changed since this one was opened.
+    renewed: OnceLock<Option<Box<Letters>>>,
 }
 
 impl Letters {
@@ -217,12 +237,45 @@ impl Letters {
             return Err(Error::NotSignedIn);
         }
         Ok(Letters {
+            client: client.clone(),
             account,
             // The caller tries again by itself, so nothing waits on a pause.
             api: api.asking_once(),
             device,
             folder: client.store().folder().to_path_buf(),
             phones: OnceLock::new(),
+            renewed: OnceLock::new(),
+        })
+    }
+
+    /// Takes up the keys the account has now. `None` where those are the
+    /// ones this was opened with.
+    fn renewed(&self) -> Result<Option<&Letters>, Error> {
+        if let Some(renewed) = self.renewed.get() {
+            return Ok(renewed.as_deref());
+        }
+        account_keys::ask(&self.api, self.client.store(), self.account.id()).map_err(|error| {
+            match error {
+                account_keys::Error::Api(error) => error,
+                _ => Error::Invalid("the account's keys"),
+            }
+        })?;
+        let now = Letters::open(&self.client)?;
+        let epoch = |of: &Letters| of.account.epoch_keys().map(|keys| keys.latest().epoch());
+        let aspk = |of: &Letters| of.account.trusted().map(|trusted| trusted.aspk.clone());
+        let changed = now.account.id() == self.account.id()
+            && (epoch(&now) != epoch(self) || aspk(&now) != aspk(self));
+        // Whatever it finds is the last word of this visit.
+        let _ = now.renewed.set(None);
+        let renewed = self.renewed.get_or_init(|| changed.then(|| Box::new(now)));
+        Ok(renewed.as_deref())
+    }
+
+    /// The mailbox with the keys that `from` is known under.
+    fn knowing(&self, from: &Id) -> Result<&Letters, Error> {
+        Ok(match self.phones()? {
+            Some(phones) if phones.unsettled(from) => self.renewed()?.unwrap_or(self),
+            _ => self,
         })
     }
 
@@ -252,11 +305,15 @@ impl Letters {
         loop {
             let page = self.api.messages(after.as_ref())?;
             if !page.messages.is_empty() {
-                let Some(phones) = self.phones()? else {
+                if self.phones()?.is_none() {
                     return Ok(());
-                };
+                }
                 for message in page.messages {
-                    if let Some(mail) = self.verified(&phones.peers, message) {
+                    let letters = self.knowing(&message.from)?;
+                    let Some(phones) = letters.phones()? else {
+                        return Ok(());
+                    };
+                    if let Some(mail) = letters.verified(&phones.peers, message) {
                         take(mail);
                     }
                 }
@@ -271,15 +328,15 @@ impl Letters {
         }
     }
 
-    /// The name of the phone `from` where its messages are taken now, and
-    /// `Phone::Gone` for one the account no longer lists or a removal
-    /// names.
+    /// How the phone `from` stands, with its name where its messages are
+    /// taken now.
     pub fn phone(&self, from: &Id) -> Result<Phone, Error> {
-        Ok(match self.phones()? {
+        Ok(match self.knowing(from)?.phones()? {
             None => Phone::Withheld,
             Some(phones) if phones.peers.allowed(from).is_ok() => {
                 Phone::Allowed(phones.names.get(from).cloned().unwrap_or_default())
             }
+            Some(phones) if phones.unsettled(from) => Phone::Withheld,
             Some(_) => Phone::Gone,
         })
     }
@@ -318,6 +375,7 @@ impl Letters {
         let phones = peers.map(|peers| Phones {
             peers,
             names: names.collect(),
+            listed: devices.devices.iter().map(|device| device.id).collect(),
         });
         Ok(self.phones.get_or_init(|| phones).as_ref())
     }
@@ -364,14 +422,28 @@ impl Letters {
     }
 
     /// Opens the envelope of a message this computer keeps. `None` where
-    /// the keys it was sealed under are gone, as after signing out.
-    pub fn content(&self, message: &Id, from: &Id, sealed: &[u8]) -> Option<MessageContent> {
-        open_content(
-            self.account.epoch_keys()?,
-            &self.place(message, from),
-            sealed,
-        )
-        .ok()
+    /// the keys it was sealed under are gone, as after signing out, and an
+    /// error where this computer has not taken up a key as new as its.
+    pub fn content(
+        &self,
+        message: &Id,
+        from: &Id,
+        sealed: &[u8],
+    ) -> Result<Option<MessageContent>, Error> {
+        let open = |letters: &Letters| {
+            let keys = letters.account.epoch_keys()?;
+            let opened = open_content(keys, &letters.place(message, from), sealed);
+            Some((opened, keys.latest().epoch()))
+        };
+        let newer = |opened: &Option<(Result<_, crypto::Error>, u32)>| matches!(opened, Some((Err(crypto::Error::UnknownEpoch(epoch)), latest)) if epoch > latest);
+        let mut opened = open(self);
+        if newer(&opened) {
+            opened = self.renewed()?.map_or(opened, open);
+            if newer(&opened) {
+                return Err(Error::Invalid("a message under a key not taken up yet"));
+            }
+        }
+        Ok(opened.and_then(|(opened, _)| opened.ok()))
     }
 
     /// Takes a message for this computer, before it is given to anyone. An

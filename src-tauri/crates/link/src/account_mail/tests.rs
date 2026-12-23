@@ -82,7 +82,7 @@ fn a_deposited_message_is_read_claimed_once_and_gone() {
     }
     assert!(read(&bench).is_empty());
     let kept = letters.content(&letter.id, &letter.from, letter.sealed.as_slice());
-    assert_eq!(kept.as_ref(), Some(&letter.content));
+    assert_eq!(kept.unwrap().as_ref(), Some(&letter.content));
     let stands = api.message_states(&[id(9), id(77)]).unwrap();
     assert_eq!(stands.len(), 1);
     assert_eq!(stands[0].state, MessageState::Taken);
@@ -342,6 +342,60 @@ fn the_mark_of_a_computer_that_collects_stays_as_its_version_is_told_again() {
 
     letters.mark_collects(false).unwrap();
     assert_eq!(marked(), (false, false));
+}
+
+#[test]
+fn a_phone_whose_certificate_was_renewed_during_a_visit_is_not_gone() {
+    let bench = bench();
+    let ready = write(&bench, 20, "words", None);
+    phone(&bench).deposit_message(&ready.deposit).unwrap();
+    let before = Letters::open(&bench.desk.world.client).unwrap();
+    rotate(&bench.desk, &[]);
+    assert!(matches!(before.phone(&bench.device), Ok(Phone::Allowed(_))));
+    let mut mail = vec![];
+    before.read(|each| mail.push(each)).unwrap();
+    assert_eq!(texts(&mail), ["words"]);
+}
+
+#[test]
+fn a_phone_listed_under_a_key_not_trusted_here_is_not_known_and_one_not_listed_is_gone() {
+    let bench = bench();
+    let stands = || {
+        let letters = Letters::open(&bench.desk.world.client).unwrap();
+        letters.phone(&bench.device).unwrap()
+    };
+    let certificate = {
+        let mut state = bench.desk.server.state();
+        let own = state.devices[&id(2)].certificate.clone();
+        let phone = state.devices.get_mut(&bench.device).unwrap();
+        std::mem::replace(&mut phone.certificate, own)
+    };
+    assert_eq!(stands(), Phone::Withheld);
+    {
+        let mut state = bench.desk.server.state();
+        state.devices.get_mut(&bench.device).unwrap().certificate = certificate;
+    }
+    assert!(matches!(stands(), Phone::Allowed(_)));
+    bench.desk.server.state().devices.remove(&bench.device);
+    assert_eq!(stands(), Phone::Gone);
+}
+
+#[test]
+fn an_envelope_under_a_newer_key_opens_with_it_or_is_kept() {
+    let bench = bench();
+    let before = Letters::open(&bench.desk.world.client).unwrap();
+    rotate(&bench.desk, &[]);
+    keys::take_up(&bench.client).unwrap();
+    let ready = write(&bench, 20, "new key", None);
+    let sealed = ready.deposit.sealed.as_slice();
+    let content = before.content(&id(20), &bench.device, sealed).unwrap();
+    assert_eq!(content.unwrap().text, "new key");
+
+    // An envelope of a key the account does not tell of yet.
+    let mut ahead = sealed.to_vec();
+    ahead[1..5].copy_from_slice(&9_u32.to_be_bytes());
+    assert_eq!(crate::account_crypto::envelope::epoch_of(&ahead), Ok(9));
+    assert!(before.content(&id(20), &bench.device, &ahead).is_err());
 }
 
 #[test]

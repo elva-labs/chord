@@ -46,6 +46,8 @@ struct State_ {
     asking: usize,
     /// The envelopes open with the keys this machine has.
     opens: bool,
+    /// They are under a key this machine has not taken up yet.
+    keys_behind: bool,
 }
 
 #[derive(Clone)]
@@ -68,6 +70,7 @@ impl Account {
             slow: Duration::ZERO,
             asking: 0,
             opens: true,
+            keys_behind: false,
         })))
     }
 
@@ -186,9 +189,12 @@ impl Opened for Account {
         })
     }
 
-    fn content(&self, _: &Id, _: &Id, sealed: &[u8]) -> Option<MessageContent> {
-        let content = serde_json::from_slice(sealed).ok()?;
-        self.now().opens.then_some(content)
+    fn content(&self, _: &Id, _: &Id, sealed: &[u8]) -> Result<Option<MessageContent>, String> {
+        let state = self.now();
+        match state.keys_behind {
+            true => Err("no key yet".into()),
+            false => Ok(serde_json::from_slice(sealed).ok().filter(|_| state.opens)),
+        }
     }
 
     fn claim(&self, message: &Id, from: &Id, written: u64) -> Result<Claimed, String> {
@@ -335,6 +341,22 @@ fn a_message_left_while_the_computer_was_away_starts_its_session_and_goes_once()
     assert_eq!(account.stands(M1), Some(Stands::Taken));
     assert!(until(|| state(&core, M1) == Some(State::Given)));
     assert_eq!(row(&core, M1).sealed, None);
+    visit(&core);
+    assert_eq!(place.given(1).len(), 1);
+    end(core);
+}
+
+#[test]
+fn a_message_under_a_key_not_taken_up_yet_is_kept_until_it_is() {
+    let place = Place::new("mail-keys-behind");
+    let account = Account::new();
+    account.deposit(M1, "Open a PR", None);
+    let core = collecting(&place, &account);
+    account.now().keys_behind = true;
+    visit(&core);
+    assert_eq!(row(&core, M1).state, State::Held);
+    assert_eq!(account.stands(M1), Some(Stands::Waiting));
+    account.now().keys_behind = false;
     visit(&core);
     assert_eq!(place.given(1).len(), 1);
     end(core);
