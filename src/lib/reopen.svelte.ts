@@ -305,7 +305,10 @@ function record(session: Session): Open {
 
 type EndedRow = Pick<Session, "status" | "exitCode" | "error">;
 
+let connecting: (() => { rows: Open[]; shells: KeptShell[]; active: string | null }) | undefined;
+
 interface Recovery {
+  waitingFor: string | null;
   ended: [string, EndedRow][];
   open: Open[];
   front: string | null;
@@ -318,13 +321,15 @@ interface Recovery {
 /** Only the process running this window holds these values. In particular
     local pty ids and unsent words never enter the restart record. */
 export function recoverySnapshot(): string {
+  const pending = connecting?.();
   const saved: Recovery = {
+    waitingFor: pending?.active ?? null,
     ended: [],
     open: [],
     front: activeSession()?.token ?? null,
     drafts: [],
     terminals: [],
-    shells: keptShells(true),
+    shells: [...keptShells(true), ...(pending?.shells ?? [])],
     media: files.media,
   };
   for (const session of sessions.all) {
@@ -341,6 +346,7 @@ export function recoverySnapshot(): string {
     }
     saved.open.push({ ...record(session), token: session.token });
   }
+  if (pending) saved.open.push(...pending.rows);
   return JSON.stringify(saved);
 }
 
@@ -617,7 +623,7 @@ export function reopen(
   const ptys = new Map(recovery?.terminals);
   const ended = new Map(recovery?.ended);
   if (recovery) recovery.drafts = [];
-  const active = recovery ? frontRow?.id ?? null : last;
+  const active = recovery ? frontRow?.id ?? recovery.waitingFor : last;
   const open = recovery?.open ?? saved;
   ending = false;
   owed.clear();
@@ -844,6 +850,12 @@ export function reopen(
   for (const entry of open) bring(entry);
   const shells = recovery?.shells ?? readShells();
   let heldShells = $state(shells.filter((shell) => !here(shell.project)));
+  const pending = () => ({
+    rows: held,
+    shells: heldShells,
+    active: held.some(row => row.id === active) && untouched() ? active : null,
+  });
+  connecting = pending;
   for (const shell of shells) if (here(shell.project)) bringShell(shell);
   front(workspace.active);
   startup.settled = true;
@@ -912,6 +924,7 @@ export function reopen(
   });
   return () => {
     stopped = true;
+    if (connecting === pending) connecting = undefined;
     for (const timer of timers) clearTimeout(timer);
     for (const key of [...holds.keys()]) letStart(key);
     stop();

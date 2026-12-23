@@ -1620,3 +1620,23 @@ it("keeps an ended terminal in front without making it eligible for automatic wa
   stop = reopen(new Map(), null, null, snapshot);
   expect(activeSession()).toMatchObject({ id: "done", status: "exited", exitCode: 0 });
 });
+
+it("retains rows and shells while a remote project is still connecting", () => {
+  const project = "chord://lab/srv/x";
+  const row = { project, id: "conv-7", agent: "claude-code", startIn: null, model: null, pty: "chord://lab#pty-7" };
+  const shell = { project, owner: null, ptyId: "chord://lab#pty-9" };
+  localStorage.setItem(KEY, JSON.stringify({ open: [row], active: null }));
+  localStorage.setItem("chord.remoteShells", JSON.stringify([shell]));
+  const arrivals = new Map([[project, new Promise<void>(() => {})]]);
+  stop = reopen(arrivals);
+  live(A, "local");
+  flushSync();
+  const snapshot = recoverySnapshot();
+  stop();
+  resetSessions();
+  resetShells();
+  stop = reopen(arrivals, null, null, snapshot);
+  flushSync();
+  expect(record().open).toContainEqual(row);
+  expect(JSON.parse(localStorage.getItem("chord.remoteShells")!)).toEqual([shell]);
+});
