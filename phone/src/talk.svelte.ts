@@ -170,6 +170,7 @@ export class Talk {
       const known = new Set(kept.items);
       const unnamed = ["plan", "compacted", "notice", "goal", "reviewStarted", "reviewed"];
       this.conversation.lay({ items: this.#history.items.filter((item) => !known.has(item) || !unnamed.includes(item.event.type)).map((item) => withImagesOf(item, of)), cut: this.#history.cut }, null);
+      this.#hideRemoved(this.conversation);
       this.hasEarlier = read.part.before;
       this.#keepHistory();
     } catch (error) {
@@ -369,6 +370,7 @@ export class Talk {
     // What it says of a message counts also where the snapshot has it.
     const { id: _run, ...body } = event;
     if (body.type === "message") {
+      if (body.state === "dropped" && this.#outbox.removed.includes(body.message)) return;
       const local = this.#outbox.unsent.find(message => message.id === body.message);
       if (local?.state === "waiting" && conversation.messages[body.message]) conversation.messages[body.message].state = "sending";
       if (local?.images.length && !body.images.length) body.images = local.images;
@@ -600,8 +602,15 @@ export class Talk {
     }
   }
 
-  /** Shows the messages the agent has not taken under what was read. */
+  #hideRemoved(conversation: Conversation) {
+    for (const id of this.#outbox.removed) {
+      if (conversation.messages[id]?.state === "dropped") conversation.forget(id, true);
+    }
+  }
+
+  /** Shows the messages the agent has not taken alongside what was read. */
   #showUnsent(conversation: Conversation) {
+    this.#hideRemoved(conversation);
     for (const { id, text, images, state, error, at } of this.#outbox.unsent) {
       const known = conversation.messages[id];
       if (known !== undefined) {
@@ -609,7 +618,7 @@ export class Talk {
         if (!known.text) known.text = text;
         if (images.length) known.images = images;
         if (state === "waiting" && !known.placed) known.state = "queued";
-        if (at !== undefined && !known.placed) known.at = at;
+        if (at !== undefined && (!known.placed || known.state === "dropped")) known.at = at;
         continue;
       }
       if (state === "dropped") {
@@ -643,6 +652,7 @@ export class Talk {
     const { before, after, marked } = aroundSnapshot(held, snapshot);
     for (const event of before) this.#apply(conversation, event);
     conversation.restore(snapshot, marked ? [] : held);
+    this.#hideRemoved(conversation);
     conversation.late = conversation.earlier !== "read";
     this.#laid = snapshotSeq(snapshot);
     for (const event of after) this.#apply(conversation, event);
@@ -848,7 +858,7 @@ export class Talk {
 
   /** A dropped receipt consumes the id in the run. A refused or
       unconfirmed attempt keeps its id so it cannot arrive twice. */
-  retryImage(id: string) {
+  retryMessage(id: string) {
     const pending = this.#outbox.unsent.find(message => message.id === id);
     if (!pending || (pending.state !== "dropped" && pending.state !== "failed")) return;
     const message = this.conversation.messages[id];
@@ -860,18 +870,26 @@ export class Talk {
       this.#outbox.attachments.openPicker();
       return;
     }
-    if (!pending.images.length) return;
     this.#outbox.settle(id);
     this.conversation.forget(id, true);
     const used = pending.state === "dropped" && !pending.doubtful;
     void this.send(pending.text, pending.images, used ? crypto.randomUUID() : id);
   }
 
+  removeMessage(id: string) {
+    if (this.#outbox.remove(id)) this.conversation.forget(id, true);
+  }
+
+  undoRemoval() {
+    this.#outbox.undoRemoval(this.#phone);
+    this.#showUnsent(this.conversation);
+  }
+
   /** Puts a message that was not sent, or not answered, back into the
       composer. */
   putBack(message: Message) {
     this.#outbox.putBack(message);
-    this.conversation.forget(message.id);
+    this.conversation.forget(message.id, true);
   }
 
   /** Sends the messages that wait for the running turn now. */

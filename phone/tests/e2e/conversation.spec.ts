@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import type { SessionsList } from "../../src/phone";
-import { ASKS_TO_RUN, relayDone, relayHistory, relaySnapshot } from "../conversations";
+import { ASKS_TO_RUN, relayDone, relayHistory, relaySnapshot, said } from "../conversations";
 import { NOW, STUDIO, machine, session } from "../lists";
 import { endStarts, heard, installFakePhone, setConversation, moveInsets, setSessions, setPairing, tellAgain, tellEvent, tellGate, type FakeConversation } from "./fake";
 
@@ -271,6 +271,9 @@ test("a message that could not be sent is there, marked, after reading again, le
   await page.getByTestId("send").click();
   const failed = page.locator('[data-testid="user-message"][data-state="failed"]');
   await expect(failed).toContainText("A long text I typed");
+  await expect(failed.getByTestId("written-at")).toHaveCount(0);
+  await page.clock.fastForward(300_000);
+  await expect(failed.getByTestId("written-at")).toBeVisible();
   await tellAgain(page);
   await expect.poll(async () => (await heard(page)).calls.filter((call) => call.method === "integrated_history").length).toBe(2);
   await expect(failed).toContainText("A long text I typed");
@@ -285,8 +288,15 @@ test("a message that could not be sent is there, marked, after reading again, le
   await expect(page.getByTestId("conversation")).toHaveCount(0);
   await tellGate(page, { state: "open", ask: false });
   await expect(page.getByTestId("composer-field")).toHaveValue("And half a thought");
-  await failed.getByTestId("put-back").click();
-  await expect(page.getByTestId("composer-field")).toHaveValue("A long text I typed\nAnd half a thought");
+  await expect(failed.getByRole("button", { name: "Try again" })).toBeVisible();
+  await failed.getByTestId("remove-message").click();
+  await expect(page.getByTestId("composer-field")).toHaveValue("And half a thought");
+  await expect(failed).toHaveCount(0);
+  await page.getByTestId("undo-remove").click();
+  await expect(failed).toContainText("A long text I typed");
+  await failed.getByTestId("remove-message").click();
+  await page.clock.runFor(5000);
+  await expect(page.getByTestId("undo-remove")).toHaveCount(0);
   await expect(failed).toHaveCount(0);
 });
 
@@ -922,24 +932,96 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
-test("a legacy image-only message without its bytes offers the picker instead of sending empty words", async ({ page }) => {
-  const unsent = [{ id: "old", state: "waiting", text: "", images: [], missingImages: true, error: null, alike: 0, doubtful: false, asked: false }];
-  const outgoing = JSON.stringify({ version: 1, boxes: [{ machine: STUDIO, token: RELAY, text: "", images: [], unsent, doubts: [] }] });
-  await installFakePhone(page, { sessions: list(), outgoing, conversations: { [RELAY]: { snapshot: relaySnapshot(false), history: relayDone() } } });
+// The version 1 payload from v1.0.0-beta.35's savedOutboxes after two offline sends.
+const beta35 = readFileSync("tests/fixtures/outgoing-beta35.json", "utf8");
+const written = JSON.parse(beta35).boxes[0].unsent[0].at as number;
+const legacyConversation = () => ({
+  snapshot: relaySnapshot(false),
+  history: { cut: false, items: [
+    { at: written - 60_000, event: said("older", "Before the photo") },
+    { at: written + 600_000, event: said("later", "After the photo") },
+  ] },
+});
+
+async function openSaved(page: Page, outgoing: string, conversation: FakeConversation = legacyConversation()) {
+  await page.clock.install({ time: written + 900_000 });
+  await installFakePhone(page, { sessions: list(), outgoing, conversations: { [RELAY]: conversation } });
   await page.goto("/");
   await row(page, RELAY).click();
+  await expect(page.getByText("After the photo", { exact: true })).toBeVisible();
+}
+
+test("beta.35 moves the surviving words to the composer and leaves no empty or placed failure", async ({ page }) => {
+  await openSaved(page, beta35);
   const failed = page.locator('[data-testid="user-message"][data-state="dropped"]');
-  await expect(failed.getByText("Image unavailable")).toBeVisible();
-  await expect(failed.getByTestId("image-failure")).toContainText("wasn’t saved");
+  await expect(failed).toHaveCount(1);
+  await expect(failed).toContainText("Check the spacing in this image.");
+  await expect(failed.getByTestId("message-failure")).toContainText("wasn’t saved");
   expect(await sent(page)).toHaveLength(0);
   const picker = page.waitForEvent("filechooser");
   await failed.getByRole("button", { name: "Try again" }).click();
   await (await picker).setFiles(icon);
+  await expect(page.getByTestId("composer-field")).toHaveValue("Check the spacing in this image.");
   await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
   await expect(failed).toHaveCount(0);
   await expect(page.getByTestId("send")).toBeEnabled();
   expect(await sent(page)).toHaveLength(0);
 });
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`beta.35 failures stay at writing time and removal survives a new page and reconnect, ${scheme}`, async ({ page, context }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.setViewportSize({ width: 360, height: 780 });
+    await openSaved(page, beta35);
+    const failed = page.getByTestId("message-failure");
+    const ordered = async () => {
+      await expect(failed).toHaveCount(1);
+      const before = await page.getByText("Before the photo", { exact: true }).boundingBox();
+      const after = await page.getByText("After the photo", { exact: true }).boundingBox();
+      const inBetween = await failed.boundingBox();
+      expect(inBetween!.y).toBeGreaterThan(before!.y);
+      expect(inBetween!.y + inBetween!.height).toBeLessThan(after!.y);
+    };
+    await ordered();
+    await expect(page.getByTestId("written-at")).toContainText("Written");
+    const conversation = legacyConversation();
+    conversation.history.items.push({ at: written + 800_000, event: said("newer", "A later message") });
+    await setConversation(page, RELAY, conversation);
+    await tellAgain(page);
+    await expect(page.getByText("A later message", { exact: true })).toBeVisible();
+    await ordered();
+    const remove = failed.getByTestId("remove-message");
+    const retry = failed.getByTestId("retry-message");
+    await expect(remove).toBeInViewport();
+    expect((await remove.boundingBox())!.y).toBe((await retry.boundingBox())!.y);
+    await shoot(page, `remove-${scheme}`);
+    await remove.tap();
+    await expect(failed).toHaveCount(0);
+    await expect(page.getByTestId("undo-remove")).toBeVisible();
+    await shoot(page, `undo-${scheme}`);
+    await page.getByTestId("undo-remove").tap();
+    await ordered();
+    await remove.tap();
+    await page.getByTestId("back").click();
+    await row(page, RELAY).click();
+    await expect(page.getByText("A later message", { exact: true })).toBeVisible();
+    await expect(failed).toHaveCount(0);
+    await expect.poll(async () => JSON.parse((await heard(page)).outgoing!).boxes[0].unsent).toEqual([]);
+    const saved = (await heard(page)).outgoing!;
+    expect(saved).not.toContain("Check the spacing");
+    await page.close();
+    const reopened = await context.newPage();
+    await openSaved(reopened, saved);
+    await setSessions(reopened, interrupted());
+    await setSessions(reopened, list());
+    await tellAgain(reopened);
+    await expect.poll(async () => (await heard(reopened)).calls.filter(call => call.method === "integrated_history").length).toBeGreaterThan(1);
+    await expect(reopened.getByTestId("message-failure")).toHaveCount(0);
+    await expect(reopened.getByTestId("user-message")).toHaveCount(2);
+    expect(await sent(reopened)).toHaveLength(0);
+    await reopened.close();
+  });
+}
 
 test("a refused image message retries in place without touching another draft", async ({ page }) => {
   const conversation = { snapshot: relaySnapshot(false), history: relayDone() };
@@ -948,7 +1030,7 @@ test("a refused image message retries in place without touching another draft", 
   const failed = page.locator('[data-testid="user-message"][data-state="failed"]');
   await expect(failed.getByTestId("sent-image").locator("img")).toBeVisible();
   await expect(failed).toContainText("Please review.");
-  await expect(failed.getByTestId("image-failure")).toContainText("couldn’t accept");
+  await expect(failed.getByTestId("message-failure")).toContainText("couldn’t accept");
   await expect(failed.getByTestId("put-back")).toHaveCount(0);
   await page.getByTestId("composer-field").fill("Separate draft");
   await setConversation(page, RELAY, conversation);
@@ -958,6 +1040,37 @@ test("a refused image message retries in place without touching another draft", 
   expect(after.params).toEqual(before.params);
   await expect(failed).toHaveCount(0);
   await expect(page.getByTestId("composer-field")).toHaveValue("Separate draft");
+});
+
+test("removing an image-only refusal survives a replayed event and snapshot after restart", async ({ page, context }) => {
+  const conversation = legacyConversation();
+  await openConversation(page, conversation);
+  await sendPhoto(page, icon);
+  await expect.poll(async () => (await sent(page)).length).toBe(1);
+  const id = (await sent(page))[0].params.message as string;
+  const rejected = { type: "message" as const, message: id, state: "dropped" as const, text: "", images: [], error: "rejected" };
+  await tellEvent(page, rejected);
+  const photo = page.locator('[data-testid="user-message"][data-state="dropped"]');
+  await expect(photo.locator("img")).toBeVisible();
+  await photo.getByTestId("remove-message").tap();
+  await expect(photo).toHaveCount(0);
+  await page.getByTestId("undo-remove").tap();
+  await expect(photo.locator("img")).toBeVisible();
+  await photo.getByTestId("remove-message").tap();
+  await tellEvent(page, rejected);
+  await expect(photo).toHaveCount(0);
+  await expect.poll(async () => JSON.parse((await heard(page)).outgoing!).boxes[0].unsent).toEqual([]);
+  const saved = (await heard(page)).outgoing!;
+  expect(saved).not.toContain(icon.buffer.toString("base64"));
+  await page.close();
+  const next = await context.newPage();
+  conversation.snapshot.messages.push(rejected);
+  await openSaved(next, saved, conversation);
+  await expect(next.getByTestId("user-message")).toHaveCount(2);
+  await expect(next.getByTestId("undo-remove")).toHaveCount(0);
+  await expect(next.getByTestId("put-back")).toHaveCount(0);
+  expect(await sent(next)).toHaveLength(0);
+  await next.close();
 });
 
 test("a dropped image can be sent again after a receipt without its bytes", async ({ page }) => {

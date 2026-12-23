@@ -26,7 +26,7 @@
   import SessionMenu from "../components/SessionMenu.svelte";
   import Picture from "../components/Picture.svelte";
   import Composer from "../components/Composer.svelte";
-  import { NO_IMAGE, outboxOf, outgoing } from "../outbox.svelte";
+  import { NO_IMAGE, outboxOf, outgoing, type Unsent } from "../outbox.svelte";
   import { phone } from "../phone";
   import { back } from "../route.svelte";
   import { delayedNotice } from "../recovery.svelte";
@@ -131,15 +131,28 @@
       screen so a lock or a way back to the list loses none of it. */
   const outbox = $derived(outboxOf(machine, token));
 
-  function imageFailure(message: Message) {
-    const pending = outbox.unsent.find(item => item.id === message.id);
-    if (!pending || (!pending.images.length && !pending.missingImages)) return null;
-    const reason = pending.missingImages ? NO_IMAGE
+  const failures = $derived.by(() => {
+    const actions = new Map<string, { reason: string; retry: () => void; remove: () => void }>();
+    for (const pending of outbox.unsent) {
+      if (pending.state !== "failed" && pending.state !== "dropped") continue;
+      const { id } = pending;
+      actions.set(id, {
+        reason: failureReason(pending),
+        retry: () => talk?.retryMessage(id),
+        remove: () => talk?.removeMessage(id),
+      });
+    }
+    return actions;
+  });
+
+  function failureReason(pending: Unsent) {
+    return pending.missingImages ? NO_IMAGE
+      : pending.error === "Not confirmed by the agent. It may still arrive." ? pending.error
       : pending.asked || (pending.state === "dropped" && pending.doubtful) ? "The computer didn’t confirm delivery. This message may still arrive."
       : /too large|too big/i.test(pending.error ?? "") ? "This message is too large to send."
       : pending.state === "dropped" ? "The agent didn’t take this message."
+      : !pending.images.length ? "The computer couldn’t accept this message."
       : pending.images.length === 1 ? "The computer couldn’t accept the image." : "The computer couldn’t accept the images.";
-    return { reason, retry: () => talk?.retryImage(message.id) };
   }
 
   const queued = $derived(conversation?.waiting.filter((message) => message.state === "queued") ?? []);
@@ -148,6 +161,8 @@
     : "Waiting for the agent to finish what it is doing");
   const waiting = $derived({
     sendNow: () => void talk?.sendNow().catch(() => {}),
+    remove: (id: string) => outbox.unsent.some(item => item.id === id && item.state === "waiting" && !item.heldBefore)
+      ? () => talk?.removeMessage(id) : null,
     // One the agent took already stays in the thread.
     takeBack: (message: Message) => {
       if (outbox.unsent.some((unsent) => unsent.id === message.id && unsent.state === "waiting" && !unsent.doubtful && !unsent.heldBefore)) talk?.putBack(message);
@@ -279,7 +294,7 @@
           intro={null}
           {agent}
           onPutBack={(message) => talk?.putBack(message)}
-          {imageFailure}
+          {failures}
           {waiting}
         />
       {/if}
@@ -287,6 +302,12 @@
         <p class="note" data-testid="conversation-stalled">{place} is away. The conversation goes on when it is back.</p>
       {:else if showCatchUp()}
         <p class="note" data-testid="conversation-catching-up">Catching up…</p>
+      {/if}
+      {#if outbox.undoable}
+        <div class="undo" role="status" data-testid="removed-message">
+          Message removed
+          <button onclick={() => talk?.undoRemoval()} data-testid="undo-remove">Undo</button>
+        </div>
       {/if}
       {#if asked !== null && onlyThere}
         <div class="dock">
@@ -331,6 +352,23 @@
 {#if menu && session}<SessionMenu session={{ ...session, run: talk?.run, instance: talk?.instance, running: conversation?.turn != null }} top onClose={() => (menu = false)} onUnread={back} />{/if}
 
 <style>
+  .undo {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    color: var(--ink-2);
+    font-size: 14px;
+  }
+  .undo button {
+    padding: 0 12px;
+    min-height: 48px;
+    background: none;
+    border: 0;
+    color: var(--accent);
+    font: inherit;
+  }
   .status { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; }
   .card.unread { box-shadow: var(--card-cast); }
   .status .line { flex: none; }
