@@ -1,10 +1,11 @@
 <script lang="ts">
   /**
    * The one line above the composer that says how a session's move stands,
-   * here or from here to another machine: on its way, waiting for its turn there, asking, stopped, or
-   * put back. `still` is what it says of a session that cannot be opened
-   * on its machine now, with the button that moves it from the account's
-   * copy. Nothing is drawn while there is nothing to say.
+   * here or from here to another machine: on its way, waiting for its
+   * turn, asking, stopped, or put back. `still` is what it says of a
+   * session that cannot be opened on its machine now, with the button that
+   * moves it from the account's copy. Nothing is drawn while there is
+   * nothing to say.
    */
   import { tick } from "svelte";
   import ConfirmStrip from "$lib/components/ConfirmStrip.svelte";

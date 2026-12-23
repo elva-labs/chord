@@ -282,6 +282,24 @@ test("a file that would stay here is asked about before anything stops", async (
   await expect(went(page)).toBeVisible();
 });
 
+test("an account missing there is asked about before anything stops, and another can be used", async ({ page }) => {
+  await setup(page);
+  await set(page, {
+    __takeIn: { [HOST]: { lines: [{ kind: "noAccount", account: "Harbour", level: "refuse", text: "Not here.", id: "account" }] } },
+  });
+  await moveToJuniper(page);
+  await expect(says(page)).toHaveText("Its Claude account, Harbour, is not on Juniper.");
+  await expect(page.getByTestId("move-go")).toHaveCount(0);
+  await expect(composer(page)).toBeEditable();
+  expect(await calls(page, "sessionHold")).toEqual([]);
+  await shoot(page, "10-account");
+  await set(page, { __takeIn: {} });
+  await page.getByTestId("move-other").click();
+  await expect(went(page)).toBeVisible();
+  const asked = (await calls(page, "takeIn")).map(([, , request]) => request as { claim?: string; account?: string | null });
+  expect(asked.find((request) => request.claim !== undefined)?.account).toBe("Default");
+});
+
 test("an older Chord is refused by name, and the session goes on here", async ({ page }) => {
   await setup(page);
   await set(page, { __takeIn: { [HOST]: { state: "older" } } });
