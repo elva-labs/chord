@@ -3558,6 +3558,7 @@ export interface ContinueUndone {
 
 /** What the window chose on the card. */
 export interface ContinueChoice {
+  transfer?: unknown;
   token: string;
   /** The project folders the window has open. */
   folders: string[];
@@ -3878,6 +3879,7 @@ export interface AccountOverview {
   /** The sessions of the user's other machines in projects that sync. */
   elsewhere: ElsewhereSession[];
   /** This machine's sessions that went on on another machine. */
+  moving?: string[];
   movedAway?: MovedAway[];
   /** The account's Sessions storage usage, once read. */
   storage?: AccountStorage | null;
@@ -5097,6 +5099,9 @@ export interface Core {
   /** Lets go of the run of the session `token` whose claim could not be
       read, keeping the conversation and the work as they are. */
   accountContinueForget(token: string): Promise<void>;
+  sessionHold(project: string, request: { token: string; claim: string; now?: boolean; cancel?: boolean; renew?: boolean }):
+    Promise<{ state: "held"; transfer: unknown } | { state: "waiting" | "released" | "moved" | "legacy" }>;
+  sessionTakeBack(token: string): Promise<{ state: "released" | "moved" }>;
   /** Takes the newer work of this machine's session `token`, which went
       on on another machine, into its checkout, keeping what it holds
       first. */

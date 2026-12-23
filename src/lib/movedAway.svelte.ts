@@ -20,6 +20,7 @@ import type { Session } from "$lib/sessions.svelte";
 export const movedAway = $state({
   /** The token whose newer work is being taken. */
   taking: null as string | null,
+  reclaiming: null as string | null,
   /** Why taking the newer work failed, by token. */
   failed: {} as Record<string, string>,
 });
@@ -33,6 +34,7 @@ export function movedAwayOf(token: string): MovedAway | null {
 /** Whether the session `token` went on on another machine and no turn of
     it runs here any more: nothing of it here takes input. */
 export function heldAway(token: string): boolean {
+  if (movingHere(token)) return true;
   const one = movedAwayOf(token);
   return one !== null && one.stage !== "turn";
 }
@@ -115,5 +117,24 @@ export async function takeNewerWork(token: string): Promise<void> {
     movedAway.failed[token] = String(error).replace(/^Error: /, "");
   } finally {
     movedAway.taking = null;
+  }
+}
+
+/** A local process stopped for a move whose home is still being decided. */
+export function movingHere(token: string): boolean {
+  return chordAccount.overview.moving?.includes(token) === true;
+}
+
+export async function takeBack(token: string): Promise<void> {
+  if (movedAway.reclaiming !== null) return;
+  movedAway.reclaiming = token;
+  delete movedAway.failed[token];
+  try {
+    await core().sessionTakeBack(token);
+    // The overview unlocks the row only once the account confirms its home.
+  } catch (error) {
+    movedAway.failed[token] = String(error).replace(/^Error: /, "");
+  } finally {
+    movedAway.reclaiming = null;
   }
 }

@@ -24,6 +24,7 @@
  * stops listing for a while keeps its watch.
  */
 import { apart, apartAtStart } from "$lib/relay.svelte";
+import { cancelHold, holdSource, releaseSource } from "$lib/sourceHold.svelte";
 import { untrack } from "svelte";
 import { formatBytes } from "$lib/accountStorage.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
@@ -198,7 +199,13 @@ export async function continueHere(token: string, project: string, title: string
     void readChecks(token);
     return null;
   }
+  let cancel = true;
   try {
+    const one = chordAccount.overview.elsewhere?.find((row) => row.token === token);
+    const transfer = one && await holdSource(one, () => {
+      const current = continuing.runs[token];
+      return current?.phase !== "running" || current.cancelling;
+    });
     const now = continuing.runs[token];
     if (now?.phase === "running" && now.cancelling) {
       continuing.runs[token] = { phase: "ended", title: "Cancelled.", detail: "Nothing was done here." };
@@ -209,6 +216,7 @@ export async function continueHere(token: string, project: string, title: string
     const outcome = await core().accountContinue(
       {
         token,
+        ...(transfer === undefined ? {} : { transfer }),
         folders: folders(),
         into,
         account: null,
@@ -216,6 +224,7 @@ export async function continueHere(token: string, project: string, title: string
       },
       invoked.get(token)!,
     );
+    cancel = outcome.outcome !== "continued" && outcome.outcome !== "unsure";
     return settle(token, project, title, outcome, { backOn, into });
   } catch (error) {
     continuing.runs[token] = { phase: "ended", title: "It could not continue here.", detail: words(error) };
@@ -224,6 +233,7 @@ export async function continueHere(token: string, project: string, title: string
   } finally {
     invoked.delete(token);
     stop();
+    await releaseSource(token, cancel);
   }
 }
 
@@ -233,6 +243,7 @@ export function cancelContinuing(token: string) {
   const run = continuing.runs[token];
   if (run?.phase !== "running" || run.cancelling) return;
   run.cancelling = true;
+  cancelHold(token);
   const attempt = invoked.get(token);
   if (attempt !== undefined) void core().accountContinueCancel(attempt);
 }

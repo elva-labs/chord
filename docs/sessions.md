@@ -129,6 +129,10 @@ one line told to the agent ahead of your first message. A question or
 permission it waited on there comes back on its card, as after a restart
 of Chord. Selecting a session being moved or waiting on you opens its card.
 
+A reachable desktop can [hold the session for the move](reference/sessions.md#holding-a-session-for-a-move).
+Take back on that desktop cancels a pending move. A sleeping or unreachable
+machine can still run the session until it sees the new home.
+
 A move waiting on you with no project in use appears under Waits on you
 at the foot of the sessions pane, above the chat bubble. See
 [continuing a session here](reference/sessions.md#continuing-a-session-here).
