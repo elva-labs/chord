@@ -98,6 +98,51 @@ describe("the back stack", () => {
       went.mockRestore();
       pushed.mockRestore();
     });
+
+    it("puts away one at a time, the last first", () => {
+      const list = vi.fn();
+      const sheet = vi.fn();
+      covered(list);
+      covered(sheet);
+      popTo(1);
+      expect(sheet).toHaveBeenCalledOnce();
+      expect(list).not.toHaveBeenCalled();
+      popTo(1);
+      expect(list).toHaveBeenCalledOnce();
+      expect(current().screen).toBe("session");
+    });
+
+    it("leaves one entry at a time where two go at once, then goes back where asked", () => {
+      const went = vi.spyOn(history, "back").mockImplementation(() => {});
+      const list = covered(() => {});
+      const sheet = covered(() => {});
+      sheet();
+      list();
+      back();
+      expect(went).toHaveBeenCalledTimes(1);
+      popTo(1);
+      expect(went).toHaveBeenCalledTimes(2);
+      popTo(1);
+      expect(went).toHaveBeenCalledTimes(3);
+      popTo(0);
+      expect(current().screen).toBe("sessions");
+      went.mockRestore();
+    });
+
+    it("goes with its screen on the way home", () => {
+      const back = vi.spyOn(history, "back").mockImplementation(() => {});
+      const went = vi.spyOn(history, "go").mockImplementation(() => {});
+      const close = vi.fn();
+      const uncover = covered(close);
+      home();
+      uncover();
+      expect(went).toHaveBeenCalledExactlyOnceWith(-2);
+      expect(back).not.toHaveBeenCalled();
+      popTo(0);
+      expect(close).not.toHaveBeenCalled();
+      went.mockRestore();
+      back.mockRestore();
+    });
   });
 
   it("puts a screen in place of the one on top, as the same entry of the history", () => {

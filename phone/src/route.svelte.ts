@@ -39,7 +39,8 @@ export function replace(next: Route) {
     before the history has moved goes back no further. */
 export function home() {
   if (route.stack.length === 1) return;
-  const steps = 1 - route.stack.length;
+  const steps = 1 - route.stack.length - covers.filter((cover) => cover.pushed).length;
+  covers = [];
   route.stack.length = 1;
   history.go(steps);
 }
@@ -50,29 +51,38 @@ export function back() {
   if (route.stack.length > 1) history.back();
 }
 
-/** What covers the screen on top, put away by `close`. */
-let cover: { close: () => void; pushed: boolean } | null = null;
+/** What covers the screen on top, the last over the others, each put away
+    by its `close`. */
+let covers: { close: () => void; pushed: boolean }[] = [];
 /** The entry of a cover put away by the page is being left: the history
-    goes back on its own time. */
+    goes back on its own time. Another put away meanwhile is `owed`. */
 let leaving = false;
+let owed = 0;
 let afterCover = false;
 
-function pushCover() {
-  if (cover === null || leaving) return;
-  cover.pushed = true;
-  history.pushState({ depth: route.stack.length - 1 }, "");
+function pushCovers() {
+  if (leaving) return;
+  for (const cover of covers) {
+    if (cover.pushed) continue;
+    cover.pushed = true;
+    history.pushState({ depth: route.stack.length - 1 }, "");
+  }
 }
 
 /** Covers the screen on top, so the system's back calls `close` instead
     of leaving the screen. The returned function says the cover is gone. */
 export function covered(close: () => void): () => void {
   const mine = { close, pushed: false };
-  cover = mine;
-  pushCover();
+  covers.push(mine);
+  pushCovers();
   return () => {
-    if (cover !== mine) return;
-    cover = null;
+    if (!covers.includes(mine)) return;
+    covers = covers.filter((cover) => cover !== mine);
     if (!mine.pushed) return;
+    if (leaving) {
+      owed += 1;
+      return;
+    }
     leaving = true;
     history.back();
   };
@@ -83,15 +93,19 @@ export function covered(close: () => void): () => void {
 export function followHistory(): () => void {
   const popped = (event: PopStateEvent) => {
     if (leaving) {
+      if (owed > 0) {
+        owed -= 1;
+        history.back();
+        return;
+      }
       leaving = false;
       if (afterCover) { afterCover = false; back(); return; }
-      pushCover();
+      pushCovers();
       return;
     }
-    if (cover !== null) {
-      const { close } = cover;
-      cover = null;
-      close();
+    const cover = covers.pop();
+    if (cover !== undefined) {
+      cover.close();
       return;
     }
     const depth = typeof event.state?.depth === "number" ? event.state.depth : 0;
@@ -103,8 +117,9 @@ export function followHistory(): () => void {
 
 /** Test seam. */
 export function resetRoute() {
-  cover = null;
+  covers = [];
   leaving = false;
+  owed = 0;
   afterCover = false;
   route.stack = [{ screen: "sessions" }];
 }
