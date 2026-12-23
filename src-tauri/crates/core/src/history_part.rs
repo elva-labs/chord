@@ -1,5 +1,5 @@
 //! Turn-aligned history windows shared by all transcript readers.
-use crate::integrated::{Event, History};
+use crate::integrated::{CurrentPlan, Event, History, MessageState, Said};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -13,6 +13,51 @@ const PLAIN_BYTES: usize = 512 * 1024;
 pub struct Read {
     pub before: Option<String>,
     pub after: Option<String>,
+}
+
+/// The agent's list of steps where a window of `items` starts after it was
+/// made, in the work that answers the user's latest messages. None where
+/// the window holds a list itself.
+fn plan_before(items: &[Said], window: std::ops::Range<usize>) -> Option<CurrentPlan> {
+    let list = |item: &Said| {
+        matches!(
+            &item.event,
+            Event::Plan {
+                parent: None,
+                text: None,
+                ..
+            }
+        )
+    };
+    let began = items.iter().rposition(
+        |item| matches!(&item.event, Event::TurnStarted { messages } if !messages.is_empty()),
+    );
+    if began.is_some_and(|at| at >= window.start) || items[window.clone()].iter().any(list) {
+        return None;
+    }
+    let work = began.unwrap_or(0);
+    let made = work + items[work..window.start].iter().rposition(list)?;
+    let Event::Plan { steps, .. } = &items[made].event else {
+        return None;
+    };
+    let mut messages: Vec<String> = Vec::new();
+    for item in &items[work..] {
+        let named = match &item.event {
+            Event::TurnStarted { messages } => messages.as_slice(),
+            Event::Message {
+                message,
+                state: MessageState::Sent | MessageState::Taken,
+                ..
+            } => std::slice::from_ref(message),
+            _ => &[],
+        };
+        for id in named {
+            if !messages.contains(id) {
+                messages.push(id.clone());
+            }
+        }
+    }
+    CurrentPlan::told(&messages, items[made].at, steps)
 }
 
 /// Cursors identify content, rather than a position that a rewind can reuse.
@@ -165,11 +210,15 @@ pub fn read(mut history: History, request: Read) -> Result<Value, String> {
             cursor_at = Some(cursor_at.unwrap_or(0).max(addition_floor));
         }
         let cursor = cursor_at.map(|at| original_ids[at].clone());
-        json!({"items": &history.items[range.clone()], "cut": history.cut || range.start > 0 || shortened,
+        let mut answer = json!({"items": &history.items[range.clone()], "cut": history.cut || range.start > 0 || shortened,
             "part": {"ids": &ids[range.clone()], "keys": ids[range.clone()].iter().map(|id| id.split('@').next().unwrap()).collect::<Vec<_>>(), "before": range.start > 0,
                 "after": range.end < len, "missing": missing, "shortened": shortened,
                 "cursor": cursor, "anchors": ids[range.clone()].iter().map(|id| anchors.get(id)).collect::<Vec<_>>(),
-                "edges": range.clone().map(|at| at == range.start || edges.binary_search(&at).is_ok()).collect::<Vec<_>>()}})
+                "edges": range.clone().map(|at| at == range.start || edges.binary_search(&at).is_ok()).collect::<Vec<_>>()}});
+        if let Some(plan) = plan_before(&history.items, range) {
+            answer["plan"] = json!(plan);
+        }
+        answer
     };
     let finish = |answer: Value| {
         if let Some(cursor) = answer["part"]["cursor"].as_str() {
@@ -599,6 +648,53 @@ mod tests {
         assert_eq!(all[boundary]["event"]["tokensBefore"], 9000);
         assert_eq!(all[boundary - 1]["event"]["type"], "turnEnded");
         assert_eq!(all[boundary + 1]["event"]["type"], "turnStarted");
+    }
+
+    fn list(history: &mut History, at: usize, n: usize, parent: Option<&str>) {
+        let event = crate::integrated::tests::listed(1, n, parent);
+        history.items.insert(
+            at,
+            Said {
+                at: 7,
+                model: None,
+                event,
+            },
+        );
+    }
+
+    #[test]
+    fn a_window_from_the_middle_of_the_latest_work_tells_the_list_before_it() {
+        let mut history = transcript(60, 4_000);
+        history.items[0].event = Event::TurnStarted {
+            messages: vec!["m1".into()],
+        };
+        list(&mut history, 1, 3, None);
+        list(&mut history, 2, 4, None);
+        list(&mut history, 3, 9, Some("sub"));
+        let tail = read(history.clone(), Read::default()).unwrap();
+        assert_eq!(tail["part"]["before"], true);
+        assert_eq!(tail["plan"]["steps"].as_array().unwrap().len(), 4);
+        assert_eq!(tail["plan"]["messages"], json!(["m1"]));
+        assert_eq!(tail["plan"]["at"], 7);
+
+        let mut in_window = history.clone();
+        let end = in_window.items.len();
+        list(&mut in_window, end, 5, None);
+        let tail = read(in_window, Read::default()).unwrap();
+        assert!(tail.get("plan").is_none(), "the window holds one itself");
+
+        let mut answered = history;
+        let last = answered.items.len() - 3;
+        answered.items[last].event = Event::TurnStarted {
+            messages: vec!["m2".into()],
+        };
+        let tail = read(answered, Read::default()).unwrap();
+        assert!(tail.get("plan").is_none(), "the user wrote since");
+
+        let mut only_subagents = transcript(60, 4_000);
+        list(&mut only_subagents, 1, 4, Some("sub"));
+        let tail = read(only_subagents, Read::default()).unwrap();
+        assert!(tail.get("plan").is_none());
     }
 
     #[test]
