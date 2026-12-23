@@ -757,6 +757,18 @@ impl Taken {
         .unwrap();
     }
 
+    /// Has the message have been signed at `written`.
+    #[cfg(test)]
+    pub(crate) fn signed_at(&self, message: &str, written: u64) {
+        self.with(0, false, |conn| {
+            conn.execute(
+                "UPDATE taken_messages SET signed = ?2 WHERE message = ?1",
+                params![message, written as i64],
+            )
+        })
+        .unwrap();
+    }
+
     /// Has the row not say whose message it is.
     #[cfg(test)]
     pub(crate) fn forget_sender(&self, message: &str) {

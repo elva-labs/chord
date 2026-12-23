@@ -1168,3 +1168,37 @@ fn a_message_asked_back_before_its_claim_is_made_again_goes_to_no_agent() {
         end(core);
     }
 }
+
+#[test]
+fn a_message_claimed_before_a_crash_is_given_however_old_it_is_by_then() {
+    for claimed in [true, false] {
+        let place = Place::new(&format!("mail-old-claim-{claimed}"));
+        let account = Account::new();
+        let day = 24 * 60 * 60;
+        account.deposit_at(M1, "Open a PR", None, now() / 1_000 - 29 * day, "t-1");
+        let core = collecting(&place, &account);
+        taken(&core).dies_at(if claimed {
+            Point::AfterClaim
+        } else {
+            Point::AfterMailed
+        });
+        visit(&core);
+        end(core);
+
+        // A week goes by, and the account ended what nobody claimed.
+        let old = now() / 1_000 - 36 * day;
+        let core = collecting(&place, &account);
+        taken(&core).signed_at(M1, old);
+        account.now().held[0].letter.written = old;
+        if !claimed {
+            account.now().held[0].stands = Stands::Expired;
+        }
+        visit(&core);
+        let given = place.given(usize::from(claimed));
+        assert_eq!(given.len(), usize::from(claimed));
+        if !claimed {
+            assert_eq!(state(&core, M1), Some(State::Passed));
+        }
+        end(core);
+    }
+}

@@ -436,9 +436,6 @@ impl Mailbox {
             taken.settle(message, State::Passed);
             taken.claimed(message, "", None).map(|()| Step::Went)
         };
-        if !timely(claim.signed.written) {
-            return gone(&row.message);
-        }
         let label = match opened.phone(&from)? {
             Phone::Allowed(label) => label,
             Phone::Gone => return gone(&row.message),
@@ -449,6 +446,12 @@ impl Mailbox {
             // Written to who this machine was before it signed in again.
             return gone(&row.message);
         };
+        // Claimed while it was of its time and not heard so before a crash,
+        // it is this machine's alone however old it is by now.
+        let old = !timely(claim.signed.written);
+        if old && ask()? != (Claimed::Taken { asked_back: false }) {
+            return gone(&row.message);
+        }
         if let Some(wait) = waits_for(taken, row)? {
             return Ok(Step::Waits(wait));
         }
