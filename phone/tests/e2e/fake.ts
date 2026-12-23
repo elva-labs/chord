@@ -28,6 +28,8 @@ export interface FakeConversation {
   sendError?: string;
   /** The session starts again only once the spec says so. */
   holdStart?: boolean;
+  /** The snapshot is answered only once the spec says so. */
+  holdSnapshot?: boolean;
   /** Suppress one completed reply across a lock. */
   lockAfter?: string;
 }
@@ -155,6 +157,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
           }
           return (params.refs as string[]).map((ref) => followed.images?.[ref] ?? null);
         case "integrated_snapshot":
+          if (followed.holdSnapshot) await new Promise<void>((resolve) => starts.push(resolve));
           if (followed.snapshot === null) throw notRunning;
           return followed.snapshot === null ? null : { ...followed.snapshot, phoneComposer: followed.composerSupport !== false, phoneHarness: { modes: [], compact: true } };
         case "integrated_answer":
@@ -534,7 +537,7 @@ export async function tellAgain(page: Page) {
   await page.evaluate(() => (window as unknown as { __TELL_AGAIN__: () => void }).__TELL_AGAIN__());
 }
 
-/** Ends the starts the machine holds. */
+/** Lets go the starts and snapshots the machine holds. */
 export async function endStarts(page: Page) {
   await page.evaluate(() => (window as unknown as { __END_STARTS__: () => void }).__END_STARTS__());
 }

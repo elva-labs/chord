@@ -13,7 +13,7 @@
    * The conversation stays followed while the app is locked over it, and
    * catches up once the screen is back.
    */
-  import { setContext } from "svelte";
+  import { setContext, untrack } from "svelte";
   import { innerWidth } from "svelte/reactivity/window";
   import { HISTORY_IMAGE_POLICY, type HistoryImagePolicy } from "$lib/historyImages";
   import { SETTLE } from "$lib/components/AskChoices.svelte";
@@ -248,10 +248,10 @@
   $effect(() => {
     if (opening && notice && followed && !listed?.held) {
       message(`This session is no longer on ${notice.name ?? place}.`);
-      back();
+      untrack(leave);
     } else if (target && reachable && talk?.requestsLoaded && asked === null) {
       message("This notification has expired. Open a session from the list.");
-      back();
+      untrack(leave);
     }
   });
   function focusRequest(node: HTMLElement) {
