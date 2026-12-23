@@ -18,6 +18,22 @@ function setOverview(page: Page, overview: Record<string, unknown>) {
   );
 }
 
+/** Set to a folder, the tests leave a screenshot of the view there. */
+const SHOTS = process.env.CHORD_MOVE_SHOTS;
+
+async function shoot(page: Page, name: string) {
+  if (SHOTS === undefined) return;
+  for (const appearance of ["light", "dark"]) {
+    await page.evaluate(
+      (appearance) =>
+        (window as unknown as { __settingsChanged: (settings: unknown) => void }).__settingsChanged({ appearance }),
+      appearance,
+    );
+    await expect(page.locator("html")).toHaveAttribute("data-theme", appearance);
+    await page.screenshot({ path: `${SHOTS}/${name}-${appearance}.png`, animations: "disabled" });
+  }
+}
+
 /** The token of the first session the window told the core of. */
 async function firstToken(page: Page): Promise<string> {
   let token = "";
@@ -201,6 +217,51 @@ test("Move here brings it back from its own view, with its line there", async ({
   await page.getByTestId("moved-bring-back").click();
   await expect(page.getByTestId("move-text").filter({ visible: true })).toContainText("Moving here from");
   await expect(page.getByTestId("moved-bring-back")).toBeDisabled();
+});
+
+test("one deleted on its machine starts here only once the user confirms it", async ({ page }) => {
+  const why =
+    "That machine deleted the session from the account since, so nothing newer can be taken from there.";
+  const token = await setup(page, { kept: null, laid: false, laidThere: false, deleted: true, why });
+  const calls = () =>
+    page.evaluate(() =>
+      (window as unknown as { __accountCalls: unknown[][] }).__accountCalls.filter(([one]) => one === "startHereAnyway"),
+    );
+  const spawns = () => page.evaluate(() => ((window as unknown as { __spawns?: unknown[] }).__spawns ?? []).length);
+  await expect.poll(spawns).toBe(1);
+  const row = sessionRowOf(page, 1);
+  await expect(row.getByTestId("session-moved-note")).toHaveText("No longer in the account");
+  await row.click();
+  await expect(page.getByTestId("moved-composer")).toHaveText("This session is no longer in the account");
+  await expect(page.getByTestId("moved-bring-back")).toHaveCount(0);
+  await shoot(page, "14-deleted");
+
+  const button = page.getByTestId("moved-anyway");
+  await expect(button).toHaveText("Start it here anyway");
+  await button.click();
+  const ask = page.getByTestId("moved-anyway-ask");
+  await expect(ask).toBeInViewport();
+  await expect(ask).toContainText("If it is, it can then run on both machines.");
+  await expect(page.getByTestId("moved-anyway-ask-cancel")).toBeFocused();
+  await shoot(page, "14-confirm");
+  await page.keyboard.press("Escape");
+  await expect(ask).toHaveCount(0);
+  expect(await calls()).toEqual([]);
+
+  // Refused, it stays as it is and says why.
+  const refusal = "The session is in the account again, on another machine. Move it here from there.";
+  await page.evaluate((why) => Object.assign(window, { __startAnywayFails: why }), refusal);
+  await button.click();
+  await page.getByTestId("moved-anyway-ask-confirm").click();
+  await expect(page.getByTestId("moved-failed")).toHaveText(refusal);
+  expect(await spawns()).toBe(1);
+
+  await page.evaluate(() => Object.assign(window, { __startAnywayFails: undefined }));
+  await button.click();
+  await page.getByTestId("moved-anyway-ask-confirm").click();
+  await expect(page.getByTestId("moved-away")).toHaveCount(0);
+  await expect.poll(spawns).toBe(2);
+  expect(await calls()).toEqual([["startHereAnyway", token], ["startHereAnyway", token]]);
 });
 
 for (const look of ["modern", "terminal"] as const) {

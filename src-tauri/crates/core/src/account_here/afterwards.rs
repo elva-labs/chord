@@ -180,6 +180,9 @@ pub struct MovedAwayView {
     /// Taking the newer work is offered, and why.
     pub offer: bool,
     pub why: Option<String>,
+    /// That machine deleted the session's record, so it can only be started
+    /// here again on the user's word.
+    pub deleted: bool,
 }
 
 /// The work to lay in.
@@ -329,6 +332,7 @@ impl Inner {
     /// The sessions of this machine that went on on another, as their
     /// rows show it.
     pub(super) fn moved_away_views(&self) -> Vec<MovedAwayView> {
+        let marks = crate::held_moves::marks(&self.home);
         let slot = self.moves();
         slot.moves
             .entries
@@ -350,6 +354,7 @@ impl Inner {
                     laid_there: entry.laid_there,
                     offer: entry.offer,
                     why: entry.why.clone(),
+                    deleted: marks.iter().any(|m| m.deleted && &m.token == token),
                 }
             })
             .collect()

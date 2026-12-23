@@ -3941,6 +3941,9 @@ export interface MovedAway {
   /** Taking the newer work is offered, and why in plain words. */
   offer: boolean;
   why: string | null;
+  /** That machine deleted the session's record, so it can only be started
+      here again on the user's word. An older core leaves it out. */
+  deleted?: boolean;
 }
 
 /** The overview of a machine in no account. */

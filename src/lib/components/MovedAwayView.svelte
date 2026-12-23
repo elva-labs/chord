@@ -4,9 +4,12 @@
    * conversation's place: its conversation as it was read when it left,
    * under a strip that says where and when it went on and offers to move
    * it here, and taking the newer work when the core did not take it
-   * by itself. Nothing runs behind it, and its composer is off.
+   * by itself. One whose record was deleted there cannot be moved: it is
+   * started here once the user confirms it. Nothing runs behind it, and its
+   * composer is off.
    */
   import { chordAccount } from "$lib/chordAccount.svelte";
+  import ConfirmStrip from "$lib/components/ConfirmStrip.svelte";
   import MoveLine from "$lib/components/MoveLine.svelte";
   import Thread from "$lib/components/conversation/Thread.svelte";
   import InfoTip from "$lib/components/InfoTip.svelte";
@@ -16,13 +19,15 @@
   import { moveHere, moving } from "$lib/continuing.svelte";
   import { harnessLabel } from "$lib/harness.svelte";
   import {
+    anywayDetail,
     movedAway,
     movedComposer,
+    startHereAnyway,
     stripTip,
     stripTitle,
     takeNewerWork,
   } from "$lib/movedAway.svelte";
-  import type { Session } from "$lib/sessions.svelte";
+  import { leftToStart, wake, type Session } from "$lib/sessions.svelte";
 
   let { session, moved }: { session: Session; moved: MovedAway } = $props();
 
@@ -36,6 +41,18 @@
   let bringable = $derived((chordAccount.overview.elsewhere ?? []).some((one) => one.token === moved.token));
   let taking = $derived(movedAway.taking === moved.token);
   let failed = $derived(movedAway.failed[moved.token] ?? null);
+  let starting = $derived(movedAway.starting === moved.token);
+  let confirming = $state(false);
+
+  async function startAnyway() {
+    const { key } = session;
+    confirming = false;
+    if (!(await startHereAnyway(moved.token))) return;
+    // A terminal whose run ended for the move starts on its conversation.
+    leftToStart(key);
+    wake(key);
+  }
+
   let intro = $derived(
     conversation.earlier === "read"
       ? "No earlier messages were found for this session."
@@ -65,14 +82,35 @@
           >{taking ? "Taking the newer work…" : "Take the newer work"}</button
         >
       {/if}
-      <button
-        class="btn"
-        onclick={() => void moveHere(moved.token)}
-        disabled={!bringable || moving(moved.token)}
-        title={bringable ? undefined : "The account does not list it on another machine just now."}
-        data-testid="moved-bring-back">Move here</button
-      >
+      {#if moved.deleted}
+        <button
+          class="btn"
+          onclick={() => (confirming = true)}
+          disabled={confirming || starting}
+          data-testid="moved-anyway">{starting ? "Starting here…" : "Start it here anyway"}</button
+        >
+      {:else}
+        <button
+          class="btn"
+          onclick={() => void moveHere(moved.token)}
+          disabled={!bringable || moving(moved.token)}
+          title={bringable ? undefined : "The account does not list it on another machine just now."}
+          data-testid="moved-bring-back">Move here</button
+        >
+      {/if}
     </div>
+    {#if confirming}
+      <div class="confirm">
+        <ConfirmStrip
+          question="Start it here anyway?"
+          detail={anywayDetail(moved)}
+          action="Start it here"
+          onConfirm={() => void startAnyway()}
+          onCancel={() => (confirming = false)}
+          testid="moved-anyway-ask"
+        />
+      </div>
+    {/if}
     {#if failed !== null}
       <p class="failed" role="alert" data-testid="moved-failed">{failed}</p>
     {/if}
@@ -129,7 +167,7 @@
   }
   .strip-ic {
     flex: none;
-    margin-top: 3px;
+    margin-top: 6px;
     color: var(--accent);
   }
   .said {
@@ -168,6 +206,9 @@
   .btn:disabled {
     cursor: default;
     opacity: 0.55;
+  }
+  .confirm {
+    margin-top: 8px;
   }
   .failed {
     margin: 8px 2px 0;

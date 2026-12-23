@@ -5543,7 +5543,7 @@ impl Core {
         }
         if let Some(machine) = self.continues_on(token) {
             return Err(format!(
-                "the session {token} continues on {machine}; bring it back here first"
+                "the session {token} continues on {machine}; move it here first"
             ));
         }
         let conversation = row

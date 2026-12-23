@@ -4461,6 +4461,9 @@ export async function installFakeCore(
         },
         sessionStartHereAnyway: async (token: string) => {
           accountCalls.push(["startHereAnyway", token]);
+          // `__startAnywayFails` is why the core refuses it.
+          const refused = (window as unknown as { __startAnywayFails?: string }).__startAnywayFails;
+          if (refused !== undefined) throw new Error(refused);
           const moving = (heldAccount.overview.moving ?? []) as string[];
           const moved = (heldAccount.overview.movedAway ?? []) as { token: string }[];
           heldAccount.set({

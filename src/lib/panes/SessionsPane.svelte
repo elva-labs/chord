@@ -5096,6 +5096,7 @@
   }
 
   .tag.moved {
+    margin-right: 6px;
     align-self: center;
     border-style: dashed;
     border-color: var(--rule-strong);

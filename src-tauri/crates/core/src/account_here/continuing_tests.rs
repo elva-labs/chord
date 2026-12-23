@@ -3677,6 +3677,7 @@ fn a_session_another_machine_deleted_late_starts_here_on_the_users_word() {
     assert!(!crate::held_moves::file(there, TOKEN)
         .with_extension("queue")
         .exists());
+    assert!(source.moved_away(TOKEN).unwrap().deleted);
     two.server.state().offline = true;
     assert!(source.start_here_anyway(TOKEN).is_err());
     assert!(crate::held_moves::check(there, TOKEN).is_err());
