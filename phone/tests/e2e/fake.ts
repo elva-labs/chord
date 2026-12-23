@@ -358,6 +358,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
             return mailed[ask.message] === "taken" ? "taken" : (mailed[ask.message] = "taken-back");
           }
           case "stands": requireOpen(); return Object.fromEntries(ask.messages.filter((id) => mailed[id]).map((id) => [id, { state: mailed[id], sessionGone: false }]));
+          case "orphans": requireOpen(); return [];
           default: return null;
         }
       } } satisfies Pick<Phone, "mail">),

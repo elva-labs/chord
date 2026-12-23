@@ -298,7 +298,11 @@ export type MailAsk =
   | { ask: "leaves"; machine: string }
   | { ask: "seal"; machine: string; token: string; message: string; text: string; written: number; at: string; after: string | null }
   | { ask: "deposit" | "takeBack"; message: string }
-  | { ask: "stands" | "forget" | "keep"; messages: string[] };
+  | { ask: "stands" | "forget"; messages: string[] }
+  | { ask: "orphans"; messages: string[]; gone: string[] };
+
+/** A message sealed on this phone that the saved words do not hold. */
+export interface MailOrphan { machine: string; token: string; message: string; text: string; from: string; written: number }
 
 export interface Phone {
   /** Absent where messages are only sent directly. */

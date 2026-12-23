@@ -65,7 +65,7 @@ import { untrack } from "svelte";
 import { Attachments, MADE_ROOM } from "./attachments.svelte";
 import { outOfReach, unsure, refused, accountPhone, connected } from "./phone";
 import type { Message } from "$lib/conversation.svelte";
-import type { MailStand, MailState } from "./phone";
+import type { MailOrphan, MailStand, MailState } from "./phone";
 import { writtenBefore } from "$lib/instructions";
 import { onceOpen } from "./gate.svelte";
 import { NO_CONVERSATION, NOT_RUNNING, completed, words, type ConversationMethod, type Phone, type SessionsList } from "./phone";
@@ -331,6 +331,8 @@ export class Outbox {
   /** Messages that ended here, to be taken back in the account. */
   #cancels = $state<string[]>([]);
   #cancelling = false;
+  /** Messages done with whose sealed bytes may still be on the phone. */
+  #gone = $state<string[]>([]);
   #sealing = new Map<string, Promise<void>>();
   #leaving = false;
   #looking = false;
@@ -378,11 +380,6 @@ export class Outbox {
     if (typeof leaves === "boolean") this.leaves = leaves;
   }
 
-  /** The ids of the messages whose sealed bytes are still needed. */
-  get mailed(): string[] {
-    return [...this.#cancels, ...this.#unsent.filter((message) => message.mail !== undefined).map((message) => message.id)];
-  }
-
   /** Ends the pauses between tries, as once there is internet again. */
   nudge() {
     for (const end of [...this.#pauses]) end();
@@ -405,7 +402,10 @@ export class Outbox {
   }
 
   #forget(id: string) {
-    void this.#phone?.mail?.({ ask: "forget", messages: [id] }).catch(() => {});
+    const mail = this.#phone?.mail;
+    if (mail === undefined) return;
+    this.#gone = [...this.#gone.filter((each) => each !== id), id];
+    void mail({ ask: "forget", messages: [id] }).then(() => { this.#gone = this.#gone.filter((each) => each !== id); }).catch(() => {});
   }
 
   /** Seals the message, once, for the account and the computer. */
@@ -421,6 +421,7 @@ export class Outbox {
       const before = this.#unsent.slice(0, this.#unsent.indexOf(message)).findLast((item) => item.state !== "failed" && item.state !== "dropped" && !item.mail?.back);
       const at = message.at ?? Date.now();
       const ask = { ask: "seal", machine: this.machine, token: this.token, message: message.id, text: message.text, written: at, at: localTime(at), after: before?.id ?? null } as const;
+      this.#gone = this.#gone.filter((each) => each !== message.id);
       const seal = async (): Promise<{ from: string; written: number } | null> => {
         try { return await onceOpen(() => phone.mail!(ask)) as { from: string; written: number } | null; } catch (error) {
           // The answer was kept back by a lock. The same bytes are found.
@@ -1398,6 +1399,7 @@ export class Outbox {
       void mail?.from; void mail?.reached; void mail?.tried; void mail?.offline; void mail?.back; void mail?.direct; void mail?.gone;
     }
     void this.#cancels.length;
+    void this.#gone.length;
   }
 
   /** Track attachment edits separately from typing so a new pick, removal
@@ -1416,6 +1418,7 @@ export class Outbox {
     return { machine: this.machine, token: this.token, text: this.text, images: this.images,
       ...(this.#removed.length ? { removed: this.#removed } : {}),
       ...(this.#cancels.length ? { cancels: this.#cancels } : {}),
+      ...(this.#gone.length ? { gone: this.#gone } : {}),
       ...(this.images.length ? { addedAt: this.attachments.addedAt } : {}),
       ...(this.attachments.released ? { released: true } : {}),
       missingImages: this.attachments.needsReattachment, unsent: this.#unsent, doubts };
@@ -1512,6 +1515,7 @@ export class Outbox {
     this.#wake?.();
     this.nudge();
     this.#cancels = [];
+    this.#gone = [];
     this.#late = [];
     this.#unsent = [];
     this.#doubts = [];
@@ -1610,6 +1614,27 @@ export function savedOutboxes() {
   return JSON.stringify({ version: 1, boxes: [...boxes.values()].map((box) => box.saved()) });
 }
 
+type Saved = ReturnType<Outbox["saved"]>;
+
+/** Adds to `saved` the messages sealed on the phone that it does not hold,
+    as when it could not be written after they were. They may have gone
+    anywhere already, always under the id they keep. */
+async function withOrphans(phone: Phone, saved: Saved[]): Promise<Saved[]> {
+  const known = saved.flatMap((box) => [...(box.cancels ?? []), ...box.unsent.map((message) => message.id)]);
+  const gone = saved.flatMap((box) => [...(box.gone ?? []), ...(box.removed ?? [])]);
+  // Left where they are, they are found the next time.
+  const orphans = await phone.mail?.({ ask: "orphans", messages: known, gone }).catch(() => null) as MailOrphan[] | null | undefined;
+  for (const { machine, token, message: id, text, from, written } of orphans ?? []) {
+    let box = saved.find((box) => box.machine === machine && box.token === token);
+    if (box === undefined) saved.push(box = { machine, token, text: "", images: [], missingImages: false, unsent: [], doubts: [] });
+    const at = written * 1000;
+    const next = box.unsent.findIndex((message) => (message.at ?? 0) > at);
+    box.unsent.splice(next < 0 ? box.unsent.length : next, 0,
+      { at, id, text, images: [], state: "waiting", error: null, alike: -1, doubtful: true, asked: false, mail: { reached: "phone", from, written, tried: true, direct: true } });
+  }
+  return saved;
+}
+
 /** How many reads of the saved words may fail before messages go without
     them. Reading goes on, and nothing is saved until it succeeds. */
 const READS_BEFORE_SENDING = 3;
@@ -1696,11 +1721,12 @@ export function followOutgoing(phone: Phone, list?: () => SessionsList | null): 
       if (!loaded && scoped.outgoing) {
         const words = await scoped.outgoing();
         if (stopped) return;
-        if (words !== null) {
-          const saved = JSON.parse(words) as { version: number; boxes: ReturnType<Outbox["saved"]>[] };
-          if (saved.version !== 1 || !Array.isArray(saved.boxes)) throw new Error("Unknown saved words");
-          for (const box of saved.boxes) outboxOf(box.machine, box.token).restore(scoped, box);
-        }
+        const saved = words === null ? { version: 1, boxes: [] } : JSON.parse(words) as { version: number; boxes: Saved[] };
+        if (saved.version !== 1 || !Array.isArray(saved.boxes)) throw new Error("Unknown saved words");
+        // Nothing is sealed until this is answered or fails.
+        const all = await withOrphans(scoped, saved.boxes);
+        if (stopped) return;
+        for (const box of all) outboxOf(box.machine, box.token).restore(scoped, box);
       }
     } catch {
       outgoing.ready = true;
@@ -1710,10 +1736,6 @@ export function followOutgoing(phone: Phone, list?: () => SessionsList | null): 
       if (!stopped) timer = setTimeout(() => void load(), 2000);
       return;
     }
-    if (stopped) return;
-    // Nothing is sealed until this is answered or fails.
-    const needed = [...boxes.values()].flatMap((box) => box.mailed);
-    if (!loaded) await scoped.mail?.({ ask: "keep", messages: needed }).catch(() => {});
     if (stopped) return;
     loaded = true;
     finishLoading?.();

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { CANT_TELL, COMPUTER_GONE, EXPIRED, NOT_ACCEPTED, Outbox, SESSION_GONE, clearOutboxes, followOutgoing, localTime, outboxOf, savedOutboxes } from "../../src/outbox.svelte";
 import { lock } from "../../src/gate.svelte";
 import { Talk } from "../../src/talk.svelte";
-import { AWAY, type MailAsk, type MailStand, type MailState, type SessionsList } from "../../src/phone";
+import { AWAY, type MailAsk, type MailOrphan, type MailStand, type MailState, type SessionsList } from "../../src/phone";
 import { fakePhone } from "./fakePhone";
 
 const HERE: SessionsList = { inAccount: true, relay: { state: "connected" }, sessions: [], machines: [{ device: "m", name: "Studio", platform: "linux", state: "online", lastSeen: 0, follows: "held" }] };
@@ -22,6 +22,8 @@ async function account(list = GONE) {
   /** What the account holds, by id, and its bytes. */
   const held: Record<string, MailState> = {};
   const files = new Set<string>();
+  /** What was sealed, by id. */
+  const sealed = new Map<string, MailOrphan>();
   const asks: MailAsk[] = [];
   const it = {
     fake, held, files, asks,
@@ -42,6 +44,7 @@ async function account(list = GONE) {
       case "seal":
         if (!it.on) return null;
         files.add(ask.message);
+        sealed.set(ask.message, { machine: ask.machine, token: ask.token, message: ask.message, text: ask.text, from: "phone", written: Math.floor(ask.written / 1000) });
         return { from: "phone", written: Math.floor(ask.written / 1000) };
       case "deposit":
         if (it.fails) return it.fails;
@@ -55,7 +58,9 @@ async function account(list = GONE) {
       case "stands":
         return Object.fromEntries(ask.messages.filter((id) => held[id]).map((id): [string, MailStand] => [id, { state: held[id], sessionGone: it.gone }]));
       case "forget": ask.messages.forEach((id) => files.delete(id)); return null;
-      case "keep": for (const id of files) if (!ask.messages.includes(id)) files.delete(id); return null;
+      case "orphans":
+        for (const id of ask.gone) if (!ask.messages.includes(id)) files.delete(id);
+        return [...files].filter((id) => !ask.messages.includes(id)).flatMap((id) => sealed.get(id) ?? []);
     }
   };
   fake.answerCall("integrated_snapshot", () => ({ run: "r", instance: "i", messages: [] }));
@@ -82,7 +87,7 @@ async function account(list = GONE) {
       await follow();
     },
     /** The app ends with what `words` said. */
-    async crash(at: string) {
+    async crash(at: string | null) {
       for (const stop of stops.splice(0)) stop();
       clearOutboxes();
       await vi.advanceTimersByTimeAsync(0);
@@ -311,10 +316,14 @@ test("one that may have been left there as the app closed is taken back in the a
   it.files.add(A);
   it.fails = "offline";
   const saved = { version: 1, boxes: [{ machine: "m", token: "s", text: "", images: [], missingImages: false, doubts: [], unsent: [{ id: A, text: "Message 1", images: [], state: "waiting", error: null, alike: 0, doubtful: false, asked: false, at: NOW, mail: { reached: "phone", from: "phone", written: 1 } }] }] };
-  const mail = it.fake.phone.mail!;
+  const { restore } = Outbox.prototype;
   // The next deposit has not begun.
-  it.fake.phone.mail = async (ask) => ask.ask === "keep" ? (outboxOf("m", "s").takeBackMailed(it.fake.phone, A), mail(ask)) : mail(ask);
+  const restored = vi.spyOn(Outbox.prototype, "restore").mockImplementation(function (this: Outbox, ...given) {
+    restore.apply(this, given);
+    this.takeBackMailed(it.fake.phone, A);
+  });
   await it.crash(JSON.stringify(saved));
+  restored.mockRestore();
   it.fails = null;
   await settle(60_000);
   expect(it.held[A]).toBe("taken-back");
@@ -505,13 +514,52 @@ test("one the account no longer knows is left there again", async () => {
   expect(at(A)).toBe("account");
 });
 
-test("sealed bytes no message needs are deleted when the app starts", async () => {
+test("sealed bytes of a message that is done with are deleted when the app starts, and it is not sent again", async () => {
+  const it = await account();
+  const mail = it.fake.phone.mail!;
+  it.fake.phone.mail = async (ask) => { if (ask.ask === "forget") throw { message: "disk" }; return mail(ask); };
+  send(it, A);
+  send(it, B);
+  await settle();
+  outboxOf("m", "s").takeBackMailed(it.fake.phone, B);
+  await settle();
+  expect([...it.files]).toEqual([A, B]);
+  await it.reopen();
+  expect([...it.files]).toEqual([A]);
+  expect(outboxOf("m", "s").unsent.map(({ id }) => id)).toEqual([A]);
+  expect(outboxOf("m", "s").text).toBe("Message 2");
+});
+
+test("a message whose words could not be saved is found by its sealed bytes and goes on under its id", async () => {
+  const it = await account();
+  send(it, A);
+  await settle(400);
+  it.fails = "offline";
+  const kept = it.words()!;
+  const write = it.fake.phone.outgoing!;
+  it.fake.phone.outgoing = async (words) => { if (words !== undefined) throw Error("disk"); return write(); };
+  await settle(1000);
+  send(it, B);
+  outboxOf("m", "other").send(it.fake.phone, C, "Elsewhere", [], 0);
+  await settle(400);
+  it.fake.phone.outgoing = write;
+  await it.crash(kept);
+  expect([...it.files]).toEqual([A, B, C]);
+  expect(outboxOf("m", "s").unsent.map(({ id, text }) => [id, text])).toEqual([[A, "Message 1"], [B, "Message 2"]]);
+  expect(outboxOf("m", "other").unsent.map(({ text }) => text)).toEqual(["Elsewhere"]);
+  it.fails = null;
+  outboxOf("m", "s").nudge();
+  outboxOf("m", "other").nudge();
+  await settle();
+  expect(it.held).toEqual({ [A]: "waiting", [B]: "waiting", [C]: "waiting" });
+});
+
+test("no saved words at all still leave what was sealed", async () => {
   const it = await account();
   send(it, A);
   await settle();
-  it.files.add(B);
-  await it.reopen();
-  expect([...it.files]).toEqual([A]);
+  await it.crash(null);
+  expect(outboxOf("m", "s").unsent.map(({ id }) => id)).toEqual([A]);
 });
 
 test("a message sent as the phone locks is left in the account while it is locked", async () => {

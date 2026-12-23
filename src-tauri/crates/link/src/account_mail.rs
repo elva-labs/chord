@@ -118,6 +118,26 @@ pub fn ready(client: &Client, written: &Written) -> Result<Ready, Error> {
     Ok(Ready { deposit, take_back })
 }
 
+/// What this phone wrote in `ready`. `None` where the keys it was sealed
+/// under are not held.
+pub fn reopen(client: &Client, ready: &Ready) -> Option<MessageContent> {
+    let held = held(client).ok()?;
+    let DepositMessage {
+        id,
+        from,
+        to,
+        sealed,
+        ..
+    } = &ready.deposit;
+    let place = MessagePlace {
+        account: held.id(),
+        message: id,
+        from,
+        to,
+    };
+    open_content(held.epoch_keys()?, &place, sealed.as_slice()).ok()
+}
+
 /// How a message of this phone's stands in the account, with why the
 /// computer refused it where it did and that can be read.
 #[derive(Debug, Clone, PartialEq, Eq)]

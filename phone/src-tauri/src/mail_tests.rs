@@ -57,9 +57,13 @@ impl Writer {
     }
 
     fn seals(&self, message: &str, text: &str) -> Value {
+        self.seals_at(message, text, NOW - 5_000)
+    }
+
+    fn seals_at(&self, message: &str, text: &str, written: u64) -> Value {
         self.ask(json!({
             "ask": "seal", "machine": id(2).to_string(), "token": "t-1", "message": message,
-            "text": text, "written": NOW - 5_000, "at": "2026-12-23T10:00:00+01:00",
+            "text": text, "written": written, "at": "2026-12-23T10:00:00+01:00",
             "after": null,
         }))
     }
@@ -189,9 +193,10 @@ fn files_go_with_their_messages_and_with_the_account() {
     writer.ask(json!({ "ask": "forget", "messages": [M1] }));
     assert_eq!(writer.files(), 1);
     assert_eq!(writer.sends("deposit", M1), json!("unfit"));
-    writer.ask(json!({ "ask": "keep", "messages": [M2] }));
+    // One the page still knows stays, whatever else it says of it.
+    writer.ask(json!({ "ask": "orphans", "messages": [M2], "gone": [M2] }));
     assert_eq!(writer.files(), 1);
-    writer.ask(json!({ "ask": "keep", "messages": [] }));
+    writer.ask(json!({ "ask": "orphans", "messages": [], "gone": [M2] }));
     assert_eq!(writer.files(), 0);
 
     writer.seals(M1, "words");
@@ -201,6 +206,54 @@ fn files_go_with_their_messages_and_with_the_account() {
     assert_eq!(writer.seals(M1, "words"), Value::Null);
     writer.learns();
     assert!(!writer.phone.home.path().join("mail").exists());
+}
+
+#[test]
+fn a_sealed_message_the_page_does_not_know_is_answered_with_its_words() {
+    let writer = Writer::new();
+    let phone = writer.desk.phone_device().unwrap().to_string();
+    writer.seals_at(M1, "The second", NOW - 5_000);
+    writer.seals_at(M2, "The first", NOW - 9_000);
+    let told = |message: &str, text: &str, written: u64| {
+        json!({
+            "machine": id(2).to_string(), "token": "t-1", "message": message,
+            "text": text, "from": phone, "written": written / 1000,
+        })
+    };
+    let first = told(M2, "The first", NOW - 9_000);
+    let second = told(M1, "The second", NOW - 5_000);
+    let orphans = |messages: &[&str], gone: &[&str]| {
+        writer.ask(json!({ "ask": "orphans", "messages": messages, "gone": gone }))
+    };
+    assert_eq!(orphans(&[], &[]), json!([first, second]));
+    assert_eq!(orphans(&[M2], &[]), json!([second]));
+    assert_eq!(writer.files(), 2);
+    assert_eq!(orphans(&[], &[M2]), json!([second]));
+    assert_eq!(writer.files(), 1);
+    // It is left in the account with the bytes it was sealed in.
+    assert_eq!(writer.sends("deposit", M1), json!("waiting"));
+
+    let ask = json!({ "ask": "orphans", "messages": [], "gone": [] });
+    let ask: Ask = serde_json::from_value(ask).unwrap();
+    assert!(!ask.while_locked());
+}
+
+#[test]
+fn a_sealed_message_no_computer_takes_any_more_is_deleted() {
+    const DAY: u64 = 24 * 60 * 60 * 1000;
+    let writer = Writer::new();
+    writer.seals(M1, "words");
+    let orphans = |now: u64| {
+        let ask = json!({ "ask": "orphans", "messages": [], "gone": [] });
+        let ask = serde_json::from_value(ask).unwrap();
+        let answer = writer
+            .mail
+            .answer(&writer.phone.pairing, writer.account, ask, now);
+        answer.unwrap().as_array().unwrap().len()
+    };
+    assert_eq!(orphans(NOW + 34 * DAY), 1);
+    assert_eq!(orphans(NOW + 36 * DAY), 0);
+    assert_eq!(writer.files(), 0);
 }
 
 #[test]

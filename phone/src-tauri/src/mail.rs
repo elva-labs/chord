@@ -34,6 +34,9 @@ const PARTIAL: &str = "partial";
 /// How long the account's word on its mailbox is good for.
 const ASK_EVERY: Duration = Duration::from_secs(60 * 60);
 
+/// How old a message is that no computer takes any more.
+const TOO_OLD: Duration = Duration::from_secs(35 * 24 * 60 * 60);
+
 /// What the page asks of the mailbox.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "ask", rename_all = "camelCase")]
@@ -68,9 +71,12 @@ pub enum Ask {
     Forget {
         messages: Vec<String>,
     },
-    /// Forgets all but these.
-    Keep {
+    /// Forgets those `gone`, and answers what is sealed here and is not one
+    /// of `messages`, which the page then no longer knows of: its own copy
+    /// could not be written.
+    Orphans {
         messages: Vec<String>,
+        gone: Vec<String>,
     },
 }
 
@@ -78,7 +84,10 @@ impl Ask {
     /// Whether it is answered while the app is locked too: it says no word
     /// of the user's, and a message sent just before a lock is to get there.
     pub fn while_locked(&self) -> bool {
-        !matches!(self, Ask::Seal { .. } | Ask::Stands { .. })
+        !matches!(
+            self,
+            Ask::Seal { .. } | Ask::Stands { .. } | Ask::Orphans { .. }
+        )
     }
 }
 
@@ -231,17 +240,60 @@ impl Mail {
         serde_json::from_slice(&kept).ok()
     }
 
-    /// Forgets each message `goes` names.
-    fn forget(&self, goes: impl Fn(&Id) -> bool) {
-        let folder = self.folder();
-        let files = folder.as_ref().and_then(|folder| fs::read_dir(folder).ok());
-        for file in files.into_iter().flatten().flatten() {
-            let message = page_id(&file.file_name().to_string_lossy());
-            if message.is_some_and(|message| goes(&message)) {
-                // One that stays is forgotten with the next.
-                let _ = fs::remove_file(file.path());
+    /// Forgets the messages `gone`.
+    fn forget<'a>(&self, gone: impl IntoIterator<Item = &'a Id>) {
+        if let Some(folder) = self.folder().as_ref() {
+            for message in gone {
+                // One that stays is forgotten the next time.
+                let _ = fs::remove_file(folder.join(name(message)));
             }
         }
+    }
+
+    /// The messages sealed here.
+    fn sealed(&self) -> Vec<Id> {
+        let folder = self.folder();
+        let files = folder.as_ref().and_then(|folder| fs::read_dir(folder).ok());
+        let files = files.into_iter().flatten().flatten();
+        files
+            .filter_map(|file| page_id(&file.file_name().to_string_lossy()))
+            .collect()
+    }
+
+    /// What is sealed here besides `known`, in the order written. One that
+    /// can't be read now stays until no computer would take it.
+    fn orphans(&self, client: &Client, known: &BTreeMap<Id, &str>, now: u64) -> serde_json::Value {
+        let mut found = vec![];
+        for id in self.sealed() {
+            if known.contains_key(&id) {
+                continue;
+            }
+            let ready = self.ready(&id);
+            let old = ready.as_ref().is_none_or(|ready| {
+                (now / 1000).saturating_sub(ready.deposit.written) > TOO_OLD.as_secs()
+            });
+            if old {
+                self.forget([&id]);
+                continue;
+            }
+            if let Some(ready) = ready {
+                if let Some(content) = account_mail::reopen(client, &ready) {
+                    found.push((ready.deposit, content));
+                }
+            }
+        }
+        found.sort_by_key(|(deposit, _)| deposit.written);
+        let told = found.into_iter().map(|(deposit, content)| {
+            serde_json::json!({
+                "machine": deposit.to,
+                "token": content.session,
+                "message": page_name(&deposit.id),
+                "text": content.text,
+                "from": deposit.from,
+                "written": deposit.written,
+            })
+        });
+        told.collect()
     }
 
     /// Answers the page's `ask`, for the account `generation` of `pairing`.
@@ -330,14 +382,14 @@ impl Mail {
             }
             Ask::Stands { messages } => self.stands(&account, &messages),
             Ask::Forget { messages } => {
-                let gone = page_ids(&messages);
-                self.forget(|message| gone.contains_key(message));
+                self.forget(page_ids(&messages).keys());
                 serde_json::Value::Null
             }
-            Ask::Keep { messages } => {
-                let stay = page_ids(&messages);
-                self.forget(|message| !stay.contains_key(message));
-                serde_json::Value::Null
+            Ask::Orphans { messages, gone } => {
+                let known = page_ids(&messages);
+                let gone = page_ids(&gone);
+                self.forget(gone.keys().filter(|id| !known.contains_key(id)));
+                self.orphans(&account.client, &known, now)
             }
         };
         pairing.in_account(generation, || Ok(answer))
@@ -410,6 +462,13 @@ fn page_id(message: &str) -> Option<Id> {
         *byte = u8::from_str_radix(&digits[at * 2..at * 2 + 2], 16).ok()?;
     }
     Some(Id::from(id))
+}
+
+/// The UUID the page calls the message `message` by.
+fn page_name(message: &Id) -> String {
+    let digits = name(message);
+    let parts = [0..8, 8..12, 12..16, 16..20, 20..32].map(|part| &digits[part]);
+    parts.join("-")
 }
 
 /// The file `message` is kept in.
