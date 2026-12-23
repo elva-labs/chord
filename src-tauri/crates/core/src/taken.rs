@@ -15,6 +15,10 @@
 //! - `unknown`: a crash left no way to tell whether the agent read it. It is
 //!   never handed over again.
 //!
+//! One the agent is not known to have is `held` again where a phone that
+//! does not say when it was written sends it again, which it does under the
+//! same id.
+//!
 //! The words are kept only while the row is `held` or `handing`. Rows go
 //! [`KEEP`] after they were written, and a message older than that is not
 //! taken.
@@ -90,6 +94,9 @@ pub(crate) struct Incoming<'a> {
     /// Absent from a device that does not say. Its words are not kept, so
     /// only the device itself sends the message again after a crash.
     pub written: Option<u64>,
+    /// The device sends one the agent is not known to have again under its
+    /// first id, as one that does not say when it was written does.
+    pub again: bool,
     pub body: Body,
 }
 
@@ -289,10 +296,33 @@ impl Taken {
                 [new.message],
                 |row| Ok(State::read(&row.get::<_, String>(0)?)),
             )?;
-            Ok(if state == State::Held {
+            if state == State::Held {
+                return Ok(Found::Left);
+            }
+            let let_go = matches!(state, State::Passed | State::Refused | State::Unknown);
+            if !(new.again && let_go) {
+                return Ok(Found::Known(state));
+            }
+            // The conversation stays, whose history may have it by now.
+            let taken = conn.execute(
+                "UPDATE taken_messages
+                 SET state = 'held', session = ?2, harness = ?3, written = ?4, body = ?5,
+                     taken = ?6, handed = NULL, agent = NULL
+                 WHERE message = ?1 AND state = ?7",
+                params![
+                    new.message,
+                    new.session,
+                    new.harness,
+                    new.written.map(|at| at as i64),
+                    body,
+                    now as i64,
+                    state.name()
+                ],
+            )?;
+            Ok(if taken == 1 {
                 Found::Left
             } else {
-                Found::Known(state)
+                Found::Known(State::Held)
             })
         })
     }

@@ -394,6 +394,7 @@ fn a_message_whose_agent_still_ends_waits_until_it_did() {
         session: "t-other",
         harness: "keeper",
         written: None,
+        again: false,
         body: Body {
             text: String::new(),
             images: vec![],
@@ -512,6 +513,7 @@ fn messages_left_go_in_the_order_written_and_say_they_are_late() {
             session: "t-1",
             harness: "keeper",
             written: Some(at),
+            again: false,
             body: Body {
                 text: message.into(),
                 images: vec![],
@@ -649,6 +651,44 @@ fn a_message_given_up_on_is_given_once_the_agent_says_so_late() {
         stop(&core, &id);
         assert_eq!(state(&core, M1), Some(State::Given), "{says}");
     }
+}
+
+#[test]
+fn an_older_phone_may_send_again_what_the_agent_is_not_known_to_have() {
+    let place = Place::new("taken-older-again");
+    let (core, id) = given_up(&place, None);
+    stop(&core, &id);
+    assert_eq!(state(&core, M1), Some(State::Unknown));
+    let id = start(&core);
+    sends(&core, &id, M1, None).unwrap();
+    assert_eq!(sends(&core, &id, M1, None), Err(ALREADY.into()));
+    assert_eq!(place.given(2).len(), 2);
+    stop(&core, &id);
+    assert_eq!(state(&core, M1), Some(State::Passed));
+    std::fs::write(place.project.join("takes"), "").unwrap();
+    let id = start(&core);
+    assert_eq!(sends(&core, &id, M1, Some(now())), Err(LET_GO.into()));
+    sends(&core, &id, M1, None).unwrap();
+    assert!(until(|| state(&core, M1) == Some(State::Given)));
+    stop(&core, &id);
+    // Never one the agent has.
+    let id = start(&core);
+    assert_eq!(sends(&core, &id, M1, None), Err(ALREADY.into()));
+    assert_eq!(place.given(3).len(), 3);
+    stop(&core, &id);
+}
+
+#[test]
+fn an_older_phone_s_message_the_history_has_is_not_taken_again() {
+    let place = Place::new("taken-older-has");
+    let (core, id) = given_up(&place, None);
+    stop(&core, &id);
+    place.history(&[(M1, "Open a PR", now())]);
+    let id = start(&core);
+    assert_eq!(sends(&core, &id, M1, None), Err(ALREADY.into()));
+    assert_eq!(state(&core, M1), Some(State::Given));
+    assert_eq!(place.given(1).len(), 1);
+    stop(&core, &id);
 }
 
 #[test]

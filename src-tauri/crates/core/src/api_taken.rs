@@ -59,12 +59,15 @@ impl Core {
         let session =
             crate::integrated::token(&self.integrated, id).unwrap_or_else(|| id.to_string());
         let run = self.run(id).ok();
+        // A run that had it takes no message under that id again.
+        let again = written.is_none() && !crate::integrated::given(&self.integrated, id, message);
         let written = written.filter(|_| sender.is_none());
         let incoming = Incoming {
             message,
             session: &session,
             harness: run.as_ref().map_or("", |run| &run.agent),
             written,
+            again,
             body: Body {
                 text: text.to_string(),
                 images: images.to_vec(),

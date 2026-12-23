@@ -7,6 +7,7 @@ fn new<'a>(message: &'a str, written: Option<u64>) -> Incoming<'a> {
         session: "t-1",
         harness: "claude-code",
         written,
+        again: false,
         body: Body {
             text: "Open a PR".into(),
             images: vec![],
