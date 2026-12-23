@@ -9,8 +9,9 @@ beforeEach(() => {
 
 afterEach(() => stop());
 
-const popTo = (depth: number | undefined) =>
-  window.dispatchEvent(new PopStateEvent("popstate", { state: depth === undefined ? null : { depth } }));
+/** The history lands on the screen at `depth`, under `covers` covers. */
+const popTo = (depth: number | undefined, covers = 0) =>
+  window.dispatchEvent(new PopStateEvent("popstate", { state: depth === undefined ? null : { depth, covers } }));
 
 describe("the back stack", () => {
   it("has the sessions list at its root", () => {
@@ -32,11 +33,15 @@ describe("the back stack", () => {
     expect(current().screen).toBe("sessions");
   });
 
-  it("never pops the list, nor pushes on a forward it does not know", () => {
+  it("never pops the list, and goes back from an entry over the screen on top", () => {
+    const went = vi.spyOn(history, "go").mockImplementation(() => {});
     popTo(undefined);
     expect(route.stack).toHaveLength(1);
+    expect(went).not.toHaveBeenCalled();
     popTo(3);
     expect(route.stack).toHaveLength(1);
+    expect(went).toHaveBeenCalledExactlyOnceWith(-3);
+    went.mockRestore();
   });
 
   it("goes back through the history, and not past the list", () => {
@@ -104,12 +109,20 @@ describe("the back stack", () => {
       const sheet = vi.fn();
       covered(list);
       covered(sheet);
-      popTo(1);
+      popTo(1, 1);
       expect(sheet).toHaveBeenCalledOnce();
       expect(list).not.toHaveBeenCalled();
       popTo(1);
       expect(list).toHaveBeenCalledOnce();
       expect(current().screen).toBe("session");
+    });
+
+    it("goes with its screen where a back was under way as it came", () => {
+      const close = vi.fn();
+      covered(close);
+      popTo(0);
+      expect(close).toHaveBeenCalledOnce();
+      expect(current().screen).toBe("sessions");
     });
 
     it("leaves one entry at a time where two go at once, then goes back where asked", () => {
@@ -152,6 +165,20 @@ describe("the back stack", () => {
     expect(route.stack).toEqual([{ screen: "sessions" }, { screen: "code" }]);
     expect(replaced).toHaveBeenCalledWith({ depth: 1 }, "");
     replaced.mockRestore();
+  });
+
+  it("goes the rest of the way home where a back was under way", () => {
+    const went = vi.spyOn(history, "go").mockImplementation(() => {});
+    push({ screen: "settings" });
+    push({ screen: "notifications" });
+    home();
+    // The back lands first, and the way home then goes past the start.
+    popTo(1);
+    expect(went.mock.calls).toEqual([[-2], [-1]]);
+    popTo(0);
+    expect(went).toHaveBeenCalledTimes(2);
+    expect(current().screen).toBe("sessions");
+    went.mockRestore();
   });
 
   it("goes home once, however often it is asked before the history moves", () => {

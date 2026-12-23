@@ -4,7 +4,8 @@
  * system's back gesture, which goes back in the WebView's history, pops
  * it, as the arrow in a pushed screen's top bar does. What covers a
  * screen for a while, as a sheet does, is an entry too, which goes back to
- * the screen it covers.
+ * the screen it covers. Each entry says how many screens and covers stand
+ * at it, so where the history lands is known however it came there.
  */
 
 export type Route =
@@ -62,11 +63,11 @@ let afterCover = false;
 
 function pushCovers() {
   if (leaving) return;
-  for (const cover of covers) {
-    if (cover.pushed) continue;
+  covers.forEach((cover, i) => {
+    if (cover.pushed) return;
     cover.pushed = true;
-    history.pushState({ depth: route.stack.length - 1 }, "");
-  }
+    history.pushState({ depth: route.stack.length - 1, covers: i + 1 }, "");
+  });
 }
 
 /** Covers the screen on top, so the system's back calls `close` instead
@@ -103,13 +104,14 @@ export function followHistory(): () => void {
       pushCovers();
       return;
     }
-    const cover = covers.pop();
-    if (cover !== undefined) {
-      cover.close();
-      return;
-    }
-    const depth = typeof event.state?.depth === "number" ? event.state.depth : 0;
-    route.stack.length = Math.max(1, Math.min(route.stack.length, depth + 1));
+    const depth: number = event.state?.depth ?? 0;
+    // A back under way as a cover came lands under more than that cover.
+    const gone = covers.splice(event.state?.covers ?? 0);
+    for (const cover of gone.reverse()) cover.close();
+    // One under way as the stack dropped to its root lands over the root.
+    const over = depth + 1 - route.stack.length;
+    if (over > 0) history.go(-over);
+    else route.stack.length = depth + 1;
   };
   window.addEventListener("popstate", popped);
   return () => window.removeEventListener("popstate", popped);
