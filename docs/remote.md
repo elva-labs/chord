@@ -305,8 +305,11 @@ A device can mark a held session unread with `sessions_held_unread`, naming its 
 A desktop advertising `sessionHold` in its hello accepts `session_hold`
 for a [move between machines](reference/sessions.md#holding-a-session-for-a-move).
 Each request names the session token, the destination device and the
-claim. Repeating it checks progress. The destination can ask to interrupt
-the current turn or cancel the claim.
+claim. Repeating it checks progress and renews the hold: `waiting` for the
+turn to end, `uploading` once the session is stopped, and `held` when the
+account has the offer. The destination can ask to interrupt the current
+turn or cancel the claim. A machine that signs in again keeps its sessions
+under its new device id, and settles a hold made under the earlier one.
 
 ### Notification reports
 
