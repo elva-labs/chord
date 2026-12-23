@@ -3583,6 +3583,73 @@ fn a_session_archived_while_signed_out_leaves_no_record() {
     assert!(two.engine().carrying(TOKEN).unwrap().is_none());
 }
 
+#[test]
+fn a_session_another_machine_deleted_late_starts_here_on_the_users_word() {
+    let two = Two::new("start-anyway");
+    two.publish(true);
+    let source = two.source();
+    let there = two._a_home.path();
+    let row = two.moving_row();
+    source.inner().slot().held.rows = vec![crate::account_here::SessionRow::from(&row)];
+    assert!(source.start_here_anyway(TOKEN).is_err(), "nothing held");
+    crate::held_moves::save_queue(there, TOKEN, &[message("first")]).unwrap();
+    two.held(&source, &two.request(id(9)), vec![message("second")]);
+    assert!(source.start_here_anyway(TOKEN).is_err(), "nothing deleted");
+    // An older version deletes the record without being its home. Its own
+    // copy naming it as the home stands for the check it does not make.
+    {
+        let engine = two.engine();
+        engine.pull(T0 + 60_000).unwrap();
+        let device = engine.this_device().unwrap();
+        let mut locked = engine.folder().lock().unwrap();
+        let mirrors = locked.state.records.get_mut("session").unwrap();
+        let mirror = mirrors.values_mut().next().unwrap();
+        mirror.body.fields.get_mut("home").unwrap().value = json!(device.to_string());
+        mirror.deleting = true;
+        locked.save().unwrap();
+        drop(locked);
+        engine.flush(T0 + 60_000, true).unwrap();
+    }
+    assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Moved));
+    assert!(!crate::held_moves::file(there, TOKEN)
+        .with_extension("queue")
+        .exists());
+    two.server.state().offline = true;
+    assert!(source.start_here_anyway(TOKEN).is_err());
+    assert!(crate::held_moves::check(there, TOKEN).is_err());
+    two.server.state().offline = false;
+
+    assert!(matches!(
+        source.start_here_anyway(TOKEN).unwrap(),
+        Status::Released
+    ));
+    assert!(crate::held_moves::check(there, TOKEN).is_ok());
+    assert!(source.moved_away(TOKEN).is_none());
+    assert!(!crate::kept_asks::went(
+        &crate::kept_asks::path(there),
+        "c0ffee"
+    ));
+    assert_eq!(queued_in(there), ["first", "second"]);
+    // The next pass writes its record anew.
+    let (sessions, notes, work) = crate::account_here::elsewhere::gather(
+        &two.a,
+        there,
+        &[crate::account_here::SessionRow::from(&row)],
+        &mut Default::default(),
+        false,
+        T0 + 72_000,
+    );
+    two.a
+        .sessions_here(&sessions, &notes, &work, T0 + 72_000)
+        .unwrap();
+    two.a.flush(T0 + 72_000, true).unwrap();
+    two.engine().pull(T0 + 73_000).unwrap();
+    assert_eq!(
+        two.engine().carrying(TOKEN).unwrap().unwrap().home,
+        two.a.this_device().unwrap()
+    );
+}
+
 /// Holds every request to `path` until the gate opens.
 #[derive(Clone, Default)]
 struct Gate(Arc<(Mutex<(bool, bool)>, std::sync::Condvar)>);

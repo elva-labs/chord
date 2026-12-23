@@ -5103,6 +5103,9 @@ export interface Core {
   sessionHold(project: string, request: { token: string; claim: string; now?: boolean; cancel?: boolean; renew?: boolean }):
     Promise<{ state: "held" | "waiting" | "uploading" | "released" | "moved" | "legacy" }>;
   sessionTakeBack(token: string): Promise<{ state: "released" | "moved" }>;
+  /** Frees the session `token` here, which shows as gone to a machine that
+      deleted its record, once the user confirmed that it is not there. */
+  sessionStartHereAnyway(token: string): Promise<{ state: "released" }>;
   /** Takes the newer work of this machine's session `token`, which went
       on on another machine, into its checkout, keeping what it holds
       first. */

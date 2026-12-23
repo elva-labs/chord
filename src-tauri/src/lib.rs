@@ -4077,6 +4077,16 @@ async fn session_take_back(core: State<'_, Arc<Core>>, token: String) -> Result<
     blocking(move || value(core.account()?.take_back(&token)?)).await
 }
 
+/// The user confirmed that the session is not on the machine that deleted it.
+#[tauri::command]
+async fn session_start_here_anyway(
+    core: State<'_, Arc<Core>>,
+    token: String,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.start_here_anyway(&token)?)).await
+}
+
 /// The host checks that the held session has no run before starting it.
 #[tauri::command]
 async fn sessions_held_resume(
@@ -5649,6 +5659,7 @@ pub fn run() {
             sessions_held_resume,
             session_hold,
             session_take_back,
+            session_start_here_anyway,
             sessions_held_read,
             sessions_held_seen,
             sessions_held_open,

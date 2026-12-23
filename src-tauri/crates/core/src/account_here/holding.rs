@@ -41,6 +41,8 @@ pub enum Status {
 /// How long a hold stands without a word from the machine that asked.
 const RENEWED_FOR_MS: u64 = 90_000;
 
+const UNCONFIRMED: &str = "The account could not confirm the session’s home.";
+
 /// The moves under way from this machine in this run.
 #[derive(Default)]
 pub(super) struct Moves {
@@ -131,6 +133,41 @@ impl Drop for Uploading {
 }
 
 impl AccountHere {
+    /// Starts a session here again that shows as gone to a machine which
+    /// deleted its record, once the user confirmed that it is not there. An
+    /// older version deletes the record of a session that has left it, so
+    /// the account cannot tell the two apart. The messages held for the move
+    /// wait for the next start here, and the next pass writes the record
+    /// anew. A session that the account still has is not taken this way.
+    pub fn start_here_anyway(&self, token: &str) -> Result<Status, String> {
+        let inner = &self.inner;
+        let lock = inner.moves.session(token);
+        let _guard = held(&lock);
+        let mark = held_moves::read(&inner.home, token)?
+            .filter(|mark| mark.deleted)
+            .ok_or("This session is not held for a machine that deleted it.")?;
+        let carried = match inner.home_of(&mark, Change::Inspect)?.1 {
+            Claim::DeletedBy(_) | Claim::Gone => false,
+            Claim::Claimed => inner
+                .engine_now()?
+                .queue_carried(token, &mark.claim)
+                .map_err(|e| e.to_string())?,
+            Claim::Moved(_) => {
+                return Err("The session is in the account again, on another machine. Continue it here from there.".into())
+            }
+            Claim::Changed | Claim::Unread => return Err(UNCONFIRMED.into()),
+        };
+        crate::kept_asks::take_in(
+            &crate::kept_asks::path(&inner.home),
+            &mark.conversation,
+            &[],
+        )?;
+        inner.brought_back(token);
+        inner.release(&mark, carried)?;
+        inner.slot().held.due = Some(inner.time.now());
+        Ok(Status::Released)
+    }
+
     pub fn take_back(&self, token: &str) -> Result<Status, String> {
         let lock = self.inner.moves.session(token);
         let _guard = held(&lock);
@@ -369,15 +406,8 @@ impl Inner {
         Ok(())
     }
 
-    /// Reads or takes back the home of a held session and acts on what the
-    /// account answers. A session the account no longer has cannot be
-    /// claimed by anyone, so it goes on here, unless another machine deleted
-    /// it: that one had claimed it, and the session went there. An answer
-    /// that does not come leaves it held.
-    fn resolve(&self, mark: &Mark, release: bool) -> Result<Status, String> {
-        if mark.left.is_some() {
-            return self.let_go(mark);
-        }
+    /// What the account it moved in answers `change` of a held session.
+    fn home_of(&self, mark: &Mark, change: Change<'_>) -> Result<(Arc<Engine>, Claim), String> {
         let engine = self
             .engine_now()
             .ok()
@@ -389,21 +419,34 @@ impl Inner {
             .source
             .parse::<crate::account_crypto::wire::Id>()
             .map_err(|_| "The record of this move names no machine.")?;
+        let claim = engine
+            .change_home(&mark.token, source, change, self.time.now())
+            .map_err(|e| e.to_string())?;
+        Ok((engine, claim))
+    }
+
+    /// Reads or takes back the home of a held session and acts on what the
+    /// account answers. A session the account no longer has cannot be
+    /// claimed by anyone, so it goes on here, unless another machine deleted
+    /// it: that one had claimed it, and the session went there. An answer
+    /// that does not come leaves it held.
+    fn resolve(&self, mark: &Mark, release: bool) -> Result<Status, String> {
+        if mark.left.is_some() {
+            return self.let_go(mark);
+        }
         let change = if release {
             Change::Release
         } else {
             Change::Inspect
         };
-        let claim = engine
-            .change_home(&mark.token, source, change, self.time.now())
-            .map_err(|e| e.to_string())?;
+        let (engine, claim) = self.home_of(mark, change)?;
         let carried = || {
             engine
                 .queue_carried(&mark.token, &mark.claim)
                 .map_err(|e| e.to_string())
         };
         match claim {
-            Claim::Changed | Claim::Unread => Err("The account could not confirm the session’s home.".into()),
+            Claim::Changed | Claim::Unread => Err(UNCONFIRMED.into()),
             Claim::Claimed if !release => Ok(Status::Waiting),
             Claim::Claimed => {
                 self.release(mark, carried()?)?;
@@ -416,6 +459,8 @@ impl Inner {
                 Ok(Status::Released)
             }
             Claim::DeletedBy(to) => {
+                // The mark alone keeps what waited, unsent.
+                held_moves::settle_queue(&self.home, mark, true)?;
                 let asks = crate::kept_asks::path(&self.home);
                 crate::kept_asks::went_elsewhere(&asks, &mark.conversation)?;
                 if let Some(told) = self.went_elsewhere.get() {

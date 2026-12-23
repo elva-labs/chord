@@ -3528,9 +3528,25 @@ session.
 When the account answers that the session's record was deleted, what the
 source does depends on which machine deleted it. When the source deleted
 it, or no machine had claimed it, the source releases the session with its
-queue. When another machine deleted it, that machine had claimed the
-session first. The source then shows the session as continued on that
-machine and does not start it or send its queue, also after a restart.
+queue. When another machine deleted it, the source shows the session as
+continued on that machine and does not start it or send its queue, also
+after a restart. A machine deletes only sessions it is the home of, and
+reads the home again before each try, so a deletion it had waiting is
+dropped when another machine claimed the session meanwhile. An older
+version deletes such a session all the same, and then no machine has it.
+For that the core has a call, `session_start_here_anyway`, that frees the
+session on the source. It asks the account first and refuses when the
+session is there again on another machine. The queue then waits for the
+next start on the source, and a message the other machine had sent already
+is sent twice. A question or permission the session waited on is not put
+back.
+
+The destination may lose the answer to its claim. It then keeps the
+placed session and its work until it can read the home. While Sessions is
+off there, or the project does not sync and the home is still the source,
+the move goes on waiting. A claim that did reach the account counts, also
+after the destination signed out and in again. The record stays in the
+account until the claim is answered, even when the project stops syncing.
 
 Chord takes back the moves from this machine before it signs out, deletes
 the account or turns Sessions off. Sessions stays on when a move cannot be
