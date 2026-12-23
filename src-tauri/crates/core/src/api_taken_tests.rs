@@ -736,3 +736,61 @@ fn a_held_message_the_history_has_is_not_handed_over() {
         stop(&core, &id);
     }
 }
+
+#[test]
+fn a_held_message_without_its_words_is_left_to_the_phone() {
+    let place = Place::new("taken-wordless");
+    place.history(&[]);
+    for point in [Point::AfterHeld, Point::AfterHanding] {
+        ended_at(&place, point, None);
+        let core = place.core();
+        assert_eq!(state(&core, M1), None, "{point:?}");
+        let id = start(&core);
+        assert_eq!(state(&core, M1), None, "{point:?}");
+        stop(&core, &id);
+        taken(&core).forget(M1);
+    }
+}
+
+#[test]
+fn a_slash_command_on_its_way_the_history_lacks_is_unknown() {
+    for (text, fate) in [
+        ("/commit now", State::Unknown),
+        ("/tmp/project/a.rs is broken", State::Given),
+    ] {
+        let place = Place::new("taken-command");
+        place.history(&[]);
+        ended_saying(&place, Point::AfterHanding, text, Some(now()));
+        let core = place.core();
+        let id = start(&core);
+        assert_eq!(place.given(0).len(), usize::from(fate == State::Given));
+        assert!(until(|| state(&core, M1) == Some(fate)), "{text}");
+        stop(&core, &id);
+    }
+}
+
+#[test]
+fn a_message_is_looked_for_in_the_conversation_the_session_went_on_in_too() {
+    let after = |make: &dyn Fn(PathBuf)| {
+        let place = Place::new("taken-went-on");
+        place.history(&[]);
+        ended_at(&place, Point::AfterHanding, Some(now()));
+        make(place.project.join("history-c-2.json"));
+        let core = place.core_on("c-2");
+        let id = start(&core);
+        let given = place.given(0).len();
+        until(|| state(&core, M1) != Some(State::Handing));
+        let fate = state(&core, M1);
+        stop(&core, &id);
+        (given, fate)
+    };
+    let has = |file: PathBuf| {
+        let said = serde_json::to_vec(&[(M1, "Open a PR", now())]).unwrap();
+        std::fs::write(file, said).unwrap();
+    };
+    assert_eq!(after(&has), (0, Some(State::Given)));
+    let unreadable = |file: PathBuf| std::fs::create_dir(file).unwrap();
+    assert_eq!(after(&unreadable), (0, Some(State::Unknown)));
+    let lacks = |file: PathBuf| std::fs::write(file, "[]").unwrap();
+    assert_eq!(after(&lacks), (1, Some(State::Given)));
+}

@@ -22,6 +22,14 @@ struct Place {
     config_dir: Option<String>,
 }
 
+/// Whether words read as a slash command rather than a path.
+fn commands(text: &str) -> bool {
+    text.trim_start()
+        .strip_prefix('/')
+        .and_then(|name| name.split_whitespace().next())
+        .is_some_and(|name| !name.contains('/'))
+}
+
 fn holds(history: &crate::integrated::History, message: &str) -> bool {
     history
         .items
@@ -142,10 +150,12 @@ impl Core {
                 row.state
             } else {
                 match (self.settle_left(taken, &row).0, &live) {
-                    (State::Held, Some(id)) => {
+                    (State::Held, Some(id)) if row.body.is_some() => {
                         self.hand_over(taken, id, &row);
                         taken.row(message)?.map_or(State::Held, |row| row.state)
                     }
+                    // Only the device has the words, and sends it again.
+                    (State::Held, _) if row.body.is_none() => continue,
                     (state, _) => state,
                 }
             };
@@ -267,30 +277,51 @@ impl Core {
     /// `held` only where the history shows the agent does not have it, and
     /// `handing` while the agent it went to still runs.
     fn fate(&self, row: &Row) -> State {
-        let conversation = row.conversation.as_deref();
-        let read = || {
-            let place = self.place_of(row)?;
-            self.history_of(&place, conversation?)
+        let read = || -> Vec<Option<crate::integrated::History>> {
+            let Some(place) = self.place_of(row) else {
+                return vec![];
+            };
+            self.conversations(row)
+                .iter()
+                .map(|conversation| self.history_of(&place, conversation))
+                .collect()
         };
-        if read().is_some_and(|history| holds(&history, &row.message)) {
+        let found = |histories: &[Option<crate::integrated::History>]| {
+            histories
+                .iter()
+                .flatten()
+                .any(|history| holds(history, &row.message))
+        };
+        if found(&read()) {
             return State::Given;
         }
         if row.agent.as_deref().is_some_and(crate::processes::runs) {
             return State::Handing;
         }
         // The agent may have written it as it ended, after the read above.
-        let Some(history) = read() else {
-            return State::Unknown;
-        };
-        if holds(&history, &row.message) {
+        let histories = read();
+        if found(&histories) {
             return State::Given;
         }
-        let handed = row.handed.unwrap_or(0);
-        let reaches = !history.cut || history.items.first().is_some_and(|said| said.at < handed);
-        if !reaches || self.said_under_another_id(row, &history, handed) {
+        // A harness may write a command as something else, or not at all.
+        let command = row.body.as_ref().is_some_and(|body| commands(&body.text));
+        if command || row.conversation.is_none() || histories.is_empty() {
             return State::Unknown;
         }
-        State::Held
+        let handed = row.handed.unwrap_or(0);
+        let lacks = |history: &crate::integrated::History| {
+            let reaches =
+                !history.cut || history.items.first().is_some_and(|said| said.at < handed);
+            reaches && !self.said_under_another_id(row, history, handed)
+        };
+        if histories
+            .iter()
+            .all(|history| history.as_ref().is_some_and(lacks))
+        {
+            State::Held
+        } else {
+            State::Unknown
+        }
     }
 
     /// Whether the history has the message's words since it was handed
