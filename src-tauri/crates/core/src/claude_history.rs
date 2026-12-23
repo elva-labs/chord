@@ -16,7 +16,7 @@
 //! time it happened, so that a window draws a past conversation the way it
 //! draws a live one, and can tell what it heard live from what it read.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -1073,27 +1073,81 @@ fn flagged(entry: &Value, key: &str) -> bool {
 }
 
 /// The subagents a session started, each with a transcript of its own in a
-/// folder beside the session's, found by the call that started it.
+/// folder beside the session's, found by the call that started it. A fork
+/// copies the session it was forked from, whose subagents stay beside that
+/// one.
 struct Subagents {
-    folder: PathBuf,
+    transcript: PathBuf,
     by_call: Option<HashMap<String, PathBuf>>,
+    inherited: Option<HashMap<String, PathBuf>>,
 }
 
 impl Subagents {
     fn beside(transcript: &Path) -> Self {
         Self {
-            folder: transcript.with_extension("").join("subagents"),
+            transcript: transcript.to_path_buf(),
             by_call: None,
+            inherited: None,
         }
     }
 
     fn of(&mut self, call: &str) -> Option<PathBuf> {
-        let folder = &self.folder;
+        let transcript = &self.transcript;
         self.by_call
-            .get_or_insert_with(|| described(folder))
+            .get_or_insert_with(|| described(&transcript.with_extension("").join("subagents")))
             .get(call)
+            .or_else(|| {
+                self.inherited
+                    .get_or_insert_with(|| {
+                        forked_from(transcript)
+                            .iter()
+                            .flat_map(|folder| described(&folder.join("subagents")))
+                            .collect()
+                    })
+                    .get(call)
+            })
             .cloned()
     }
+}
+
+/// How much of a transcript's start is read for where it came from.
+const ORIGIN_KEEP: u64 = 1024 * 1024;
+
+/// The folders of the sessions a transcript was forked from, which a note
+/// near its start names: in the project's folder, or in another where the
+/// source ran in another checkout.
+fn forked_from(transcript: &Path) -> Vec<PathBuf> {
+    let mut sources = BTreeSet::new();
+    let head = Span {
+        start: 0,
+        end: ORIGIN_KEEP,
+    };
+    lines(transcript, Some(head), |line| {
+        let Ok(note) = serde_json::from_slice::<Value>(line) else {
+            return;
+        };
+        if note["type"] != "derived-from" {
+            return;
+        }
+        for from in note["sessions"].as_array().into_iter().flatten() {
+            let id = from["id"]
+                .as_str()
+                .and_then(|id| uuid::Uuid::parse_str(id).ok());
+            if let (Some("fork"), Some(id)) = (from["via"].as_str(), id) {
+                sources.insert(id.to_string());
+            }
+        }
+    });
+    let Some(project) = transcript.parent().filter(|_| !sources.is_empty()) else {
+        return vec![];
+    };
+    let mut projects = vec![project.to_path_buf()];
+    let others = project.parent().and_then(|all| std::fs::read_dir(all).ok());
+    projects.extend(others.into_iter().flatten().flatten().map(|at| at.path()));
+    sources
+        .iter()
+        .filter_map(|id| projects.iter().map(|at| at.join(id)).find(|at| at.is_dir()))
+        .collect()
 }
 
 /// Each subagent's transcript in the folder, by the call that started it,
@@ -1312,6 +1366,7 @@ impl Reader {
                 images,
                 goal,
                 by: None,
+                written: None,
             });
             return;
         }
@@ -1325,6 +1380,7 @@ impl Reader {
             images,
             goal,
             by: None,
+            written: None,
         });
         self.begin(vec![id]);
     }
@@ -1727,6 +1783,7 @@ impl Reader {
                 images,
                 goal: false,
                 by: None,
+                written: None,
             }),
             None => self.said(id, text, images),
         }

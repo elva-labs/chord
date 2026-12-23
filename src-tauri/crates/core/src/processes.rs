@@ -41,6 +41,39 @@ pub struct Processes {
     system: Mutex<(System, Option<Instant>)>,
 }
 
+/// A process by its id and when it started, which no other process has;
+/// None where none runs under the id.
+pub(crate) fn named(pid: u32) -> Option<String> {
+    let mut system = System::new().ok()?;
+    let pid = Pid::from_u32(pid);
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
+    let started = system.process(pid)?.start_time();
+    Some(format!("{pid}:{started}"))
+}
+
+/// How far apart two readings of when one process started may be, in
+/// seconds. Linux counts it from the boot, whose time moves as the clock is
+/// corrected.
+const SAME_START: u64 = 2;
+
+/// Whether the process [`named`] so still runs.
+pub(crate) fn runs(name: &str) -> bool {
+    let read = |name: &str| -> Option<(u32, u64)> {
+        let (pid, started) = name.split_once(':')?;
+        Some((pid.parse().ok()?, started.parse().ok()?))
+    };
+    let Some((pid, started)) = read(name) else {
+        return false;
+    };
+    named(pid)
+        .and_then(|now| read(&now))
+        .is_some_and(|(_, now)| now.abs_diff(started) <= SAME_START)
+}
+
 impl Default for Processes {
     fn default() -> Self {
         Self {
@@ -141,6 +174,22 @@ impl Processes {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_process_whose_start_reads_a_little_off_is_still_the_same() {
+        let me = std::process::id();
+        let name = named(me).unwrap();
+        let started: u64 = name.split_once(':').unwrap().1.parse().unwrap();
+        for off in [started - 2, started - 1, started, started + 1, started + 2] {
+            assert!(runs(&format!("{me}:{off}")), "{off} for {started}");
+        }
+        for other in [started - 60, started + 60] {
+            assert!(!runs(&format!("{me}:{other}")), "{other} for {started}");
+        }
+        for unread in ["", "1", "a:b", &format!("{me}:")] {
+            assert!(!runs(unread), "{unread}");
+        }
+    }
 
     #[test]
     fn lists_what_runs_under_a_process_and_stops_it() {

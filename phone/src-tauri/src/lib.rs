@@ -437,34 +437,38 @@ async fn conversation_call(
         .await;
     }
     guarded_blocking(&phone, "conversation_call", move || {
-        app.state::<Pairing>().conversation_operation(account, || {
-            let sessions = app.state::<sessions::Sessions>();
-            let of = conversation::Of {
-                device: &machine,
-                token: &token,
-            };
-            if [
-                "integrated_send",
-                "sessions_held_resume",
-                "integrated_snapshot",
-                "integrated_history",
-            ]
-            .contains(&method.as_str())
-            {
-                let list = sessions.list();
-                if list.in_account {
-                    conversation::admit_listed(
-                        sessions.watch(),
-                        of,
-                        list.sessions
-                            .iter()
-                            .map(|row| (row.machine.as_str(), row.token.as_str())),
-                    );
+        app.state::<Pairing>()
+            .conversation_operation(account, |account| {
+                let params =
+                    conversation::by_the_accounts_clock(params, account.client.clock_correction());
+                let sessions = app.state::<sessions::Sessions>();
+                let of = conversation::Of {
+                    device: &machine,
+                    token: &token,
+                };
+                if [
+                    "integrated_send",
+                    "sessions_held_resume",
+                    "integrated_snapshot",
+                    "integrated_history",
+                    "integrated_taken",
+                ]
+                .contains(&method.as_str())
+                {
+                    let list = sessions.list();
+                    if list.in_account {
+                        conversation::admit_listed(
+                            sessions.watch(),
+                            of,
+                            list.sessions
+                                .iter()
+                                .map(|row| (row.machine.as_str(), row.token.as_str())),
+                        );
+                    }
                 }
-            }
-            let open = sessions.machine(&machine);
-            conversation::call(sessions.watch(), open.as_deref(), of, &method, &params)
-        })
+                let open = sessions.machine(&machine);
+                conversation::call(sessions.watch(), open.as_deref(), of, &method, &params)
+            })
     })
     .await
 }
@@ -481,7 +485,7 @@ async fn session_action(
     params: serde_json::Value,
 ) -> Result<serde_json::Value, Failure> {
     guarded_blocking(&phone, "session_action", move || {
-        app.state::<Pairing>().conversation_operation(account, || {
+        app.state::<Pairing>().conversation_operation(account, |_| {
             let sessions = app.state::<sessions::Sessions>();
             let open = sessions.machine(&machine);
             conversation::listed_call(
@@ -1060,6 +1064,15 @@ fn platform(_app: &tauri::AppHandle) -> Arc<dyn Platform> {
     Arc::new(platform::Unprovided)
 }
 
+/// Has the page enter the pairing code the app was launched with, if any.
+#[cfg(debug_assertions)]
+fn enter_probe_code(app: &tauri::AppHandle) {
+    let script = probe::code_script(std::env::var(probe::CODE).ok());
+    if let (Some(script), Some(page)) = (script, app.get_webview_window("main")) {
+        let _ = page.eval(script);
+    }
+}
+
 /// The commands the page may call. A debug build has the probes besides.
 fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     #[cfg(debug_assertions)]
@@ -1139,6 +1152,7 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_plugin_biometric::init())
         .plugin(ios::plugin())
+        .plugin(ios::scanner())
         .on_web_content_process_terminate(|page| {
             let _ = page.reload();
         });
@@ -1159,6 +1173,10 @@ pub fn run() {
                         .presence
                         .unlocked(view.state == gate::State::Open);
                     let _ = handle.emit(GATE_CHANGED, view);
+                    #[cfg(debug_assertions)]
+                    if view.state == gate::State::Open {
+                        enter_probe_code(&handle);
+                    }
                 }),
             );
             let (camera_platform, camera_scans) = (platform.clone(), scans.clone());

@@ -319,9 +319,9 @@ impl Pairing {
     pub(crate) fn conversation_operation<T>(
         &self,
         generation: u64,
-        call: impl FnOnce() -> Result<T, Failure>,
+        call: impl FnOnce(&Account) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
-        self.account_call(generation, |_| call())
+        self.account_call(generation, call)
     }
 
     /// Runs account IO without holding the pairing state. Wiping waits

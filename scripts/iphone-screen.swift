@@ -1,18 +1,46 @@
-// Wait for the text the simulator actually draws, including any line wraps.
-// Fails at once when a screen on the way there shows a text that must not be
-// seen, the arguments after the expected one.
+// Reads the text a simulator draws, including any line wraps.
+//
+//   iphone-screen <device> <picture> <expected> [unwanted...]
+//     Waits for the expected text, keeping the last screen in the picture.
+//     Fails at once when a screen on the way there shows a text that must
+//     not be seen.
+//   iphone-screen --picture <picture> <expected>
+//     Says whether a picture shows the text.
+//
+// A text that begins with "=" is a whole line of the screen, and not a part
+// of a longer one.
 import Foundation
 import Vision
 
+func lines(of picture: URL) throws -> [String] {
+    let request = VNRecognizeTextRequest()
+    // The accurate level cannot run on GitHub's virtual Macs.
+    request.recognitionLevel = .fast
+    try VNImageRequestHandler(url: picture).perform([request])
+    return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+}
+
+func shows(_ lines: [String], _ text: String) -> Bool {
+    if text.hasPrefix("=") { return lines.contains(String(text.dropFirst())) }
+    return lines.joined(separator: " ").contains(text)
+}
+
 let image = URL(fileURLWithPath: CommandLine.arguments[2])
 let expected = CommandLine.arguments[3]
+if CommandLine.arguments[1] == "--picture" {
+    let read = try lines(of: image)
+    // An unread picture shows nothing, which is no answer.
+    guard !read.isEmpty else { fatalError("No text in \(image.path)") }
+    exit(shows(read, expected) ? 0 : 1)
+}
+
 let unwanted = CommandLine.arguments.dropFirst(4)
 // A virtual Mac can take minutes to draw an app on a phone that just started,
 // and minutes more for a prompt over it. Each new screen gets its own wait.
 let wait: TimeInterval = 240
 let deadline = Date().addingTimeInterval(600)
 var changed = Date()
-var text = ""
+var read: [String] = []
 var drawn: String?
 while Date() < min(deadline, changed.addingTimeInterval(wait)) {
     let capture = Process()
@@ -22,13 +50,8 @@ while Date() < min(deadline, changed.addingTimeInterval(wait)) {
     capture.waitUntilExit()
     guard capture.terminationStatus == 0 else { exit(1) }
 
-    let request = VNRecognizeTextRequest()
-    // The accurate level cannot run on GitHub's virtual Macs.
-    request.recognitionLevel = .fast
-    try VNImageRequestHandler(url: image).perform([request])
-    text = (request.results ?? []).compactMap {
-        $0.topCandidates(1).first?.string
-    }.joined(separator: " ")
+    read = try lines(of: image)
+    let text = read.joined(separator: " | ")
     // The clock at the top is no new screen.
     let now = text.filter { !$0.isNumber }
     if now != drawn {
@@ -36,13 +59,13 @@ while Date() < min(deadline, changed.addingTimeInterval(wait)) {
         changed = Date()
         print("The screen says: \(text)")
     }
-    if let seen = unwanted.first(where: text.contains) {
+    if let seen = unwanted.first(where: { shows(read, $0) }) {
         print("Saw \(seen) in \(image.path) while waiting for \(expected)")
         exit(1)
     }
-    if text.contains(expected) {
+    if shows(read, expected) {
         exit(0)
     }
 }
-print("Did not see \(expected). The screen says: \(text)")
+print("Did not see \(expected). The screen says: \(read.joined(separator: " | "))")
 exit(1)

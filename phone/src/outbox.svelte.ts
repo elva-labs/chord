@@ -14,6 +14,11 @@
  * Run says taken/withdrawn       Settled
  * Run says queued/sent           Held
  * Run says dropped              Dropped, words available
+ * History names it by id        Settled, whatever the computer says
+ * Computer says given           Settled
+ * Computer says held            Held, or sent on where no run is up
+ * Computer says let go          Dropped, words available
+ * Computer can't tell           Dropped, sent again only by the user
  * History proves taken          Settled
  * Formerly held, full absence   Dropped, never resent automatically
  * Same run and instance         Retry the same id through its receipt ledger
@@ -50,6 +55,7 @@ import { untrack } from "svelte";
 import { Attachments, MADE_ROOM } from "./attachments.svelte";
 import { outOfReach, unsure, refused, accountPhone, connected } from "./phone";
 import type { Message } from "$lib/conversation.svelte";
+import { writtenBefore } from "$lib/instructions";
 import { onceOpen } from "./gate.svelte";
 import { NO_CONVERSATION, NOT_RUNNING, completed, words, type ConversationMethod, type Phone, type SessionsList } from "./phone";
 import type { IntegratedEventBody, IntegratedHistory, IntegratedImage, IntegratedSnapshot } from "./core";
@@ -94,8 +100,16 @@ export interface Unsent {
   instance?: string | null;
 }
 
+/** What the computer kept of a message it was sent. */
+export type TakenStates = Record<string, "held" | "handing" | "given" | "passed" | "refused" | "unknown">;
+
 /** Where a session's history was read and what waits in its run. */
 export interface Read {
+  /** What the computer kept of the messages, by id; absent from one that
+      keeps nothing. */
+  taken?: TakenStates | null;
+  /** No run is up to hand over what the computer holds. */
+  idle?: boolean;
   partial?: boolean;
   covered?: readonly string[];
   history: IntegratedHistory | null;
@@ -109,6 +123,13 @@ const NOT_TAKEN = "the agent did not take it";
 export const MAY_ARRIVE = "The computer didn’t confirm removal. This message may still arrive.";
 export const NO_IMAGE = "The image wasn’t saved on this phone.";
 
+/** Why a message is marked that the agent may have read, in the computer's
+    words. */
+export const CANT_TELL = "Chord can't tell whether the agent read the message";
+
+/** What the computer answers a message with that it had and let go of. */
+const LET_GO = "the session let go of that message before the agent took it";
+
 /** Why neither the run nor history can establish the delivery. */
 const UNSEEN = "whether the agent took it is not known";
 
@@ -119,9 +140,13 @@ const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 function renumbered(event: IntegratedEventBody, message: Unsent) {
   // A transcript may retain the words but omit any or all attachments.
-  return event.type === "message" && !UUID.test(event.message) &&
-    event.text?.trim() === message.text.trim();
+  if (event.type !== "message" || UUID.test(event.message) || event.text === null) return false;
+  return (writtenBefore(event.text)?.rest ?? event.text).trim() === message.text.trim();
 }
+
+/** Whether the history has `message` under its own id. */
+const named = (history: IntegratedHistory, { id }: Unsent) =>
+  history.items.some(({ event }) => event.type === "turnStarted" ? event.messages.includes(id) : event.type === "message" && event.message === id);
 
 /** Whether the history says the agent took `message`: under its id, or,
     where the harness keeps none of the ids it is given and numbers the
@@ -129,26 +154,33 @@ function renumbered(event: IntegratedEventBody, message: Unsent) {
     written and than the `ahead` messages of the same words sent before it
     account for. */
 function took(history: IntegratedHistory, message: Unsent, ahead = 0): boolean {
-  let alike = 0;
-  for (const { event } of history.items) {
-    if (event.type === "turnStarted" && event.messages.includes(message.id)) return true;
-    if (event.type !== "message") continue;
-    if (event.message === message.id) return true;
-    if (renumbered(event, message)) alike += 1;
-  }
+  if (named(history, message)) return true;
+  const alike = history.items.filter(({ event }) => renumbered(event, message)).length;
   // A local attachment still waiting for its first attempt cannot be
   // another device's picture with the same caption (often no caption).
   if ((message.released || (message.images.length && message.state === "waiting")) && !message.doubtful && !message.heldBefore) return false;
   return message.alike >= 0 && alike > message.alike + ahead;
 }
 
-/** Delivery evidence is read in this order; an absent receipt alone proves nothing. */
-export function deliveryDecision(message: Unsent, { waiting, history, partial, covered }: Read, sameRun = false, ahead = 0): "taken" | "held" | "dropped" | "ask" | "retry" {
+/** Delivery evidence is read in this order; an absent receipt alone proves
+    nothing. Of the `ahead` messages of the same words before this one,
+    `unclear` may never have got there: words that those would account for
+    may then be this one's. */
+export function deliveryDecision(message: Unsent, { waiting, history, partial, covered, taken }: Read, sameRun = false, ahead = 0, unclear = 0): "taken" | "held" | "dropped" | "unknown" | "ask" | "retry" {
   const receipt = waiting.find((receipt) => receipt.message === message.id);
   if (receipt?.state === "taken" || receipt?.state === "withdrawn") return "taken";
   if (receipt?.state === "dropped") return "dropped";
   if (receipt !== undefined) return "held";
+  // The agent has it, whatever became of it before.
+  if (history !== null && named(history, message)) return "taken";
+  switch (taken?.[message.id]) {
+    case "given": return "taken";
+    case "held": case "handing": return "held";
+    case "passed": case "refused": return "dropped";
+    case "unknown": return "unknown";
+  }
   if (history !== null && took(history, message, ahead)) return "taken";
+  if (!sameRun && history !== null && message.doubtful && unclear > 0 && took(history, message, ahead - unclear)) return "ask";
   if (partial && (message.heldBefore || message.state === "held")) return covered?.includes(message.id) ? "dropped" : "ask";
   const ambiguous = message.alike < 0 && history?.items.some(({ event }) => renumbered(event, message));
   if (ambiguous) return "ask";
@@ -273,10 +305,13 @@ export class Outbox {
       await this.#call(scoped, "integrated_withdraw", { message: id });
       if (this.#unsent.includes(message)) this.withdrawn(id);
     } catch (error) {
-      const fate = completed(error) ? "absent"
+      const fate = completed(error) ? "dropped"
         : refused(error) ? await this.#fate(scoped, message).catch(() => "unknown" as const) : "unknown";
       if (!this.#unsent.includes(message) || message.error !== MAY_ARRIVE) return;
-      if (fate === "absent") this.withdrawn(id);
+      if (fate === "dropped") this.withdrawn(id);
+      // The computer let go of nothing, and its history may be behind. Put
+      // back and sent again, it keeps its id, which is taken once.
+      else if (fate === "absent") this.withdrawn(id, true);
       else if (fate === "unknown") this.shown?.uncertain?.(id, MAY_ARRIVE);
       else {
         if (fate === "taken") this.#taken(id);
@@ -290,7 +325,8 @@ export class Outbox {
 
   /** What receipts and history say of a message whose withdrawal the
       computer refused. */
-  async #fate(phone: Phone, message: Unsent): Promise<"taken" | "held" | "absent" | "unknown"> {
+  async #fate(phone: Phone, message: Unsent): Promise<"taken" | "held" | "dropped" | "absent" | "unknown"> {
+    const taken = await this.kept(phone, [message.id]);
     const snapshot = await this.#call<IntegratedSnapshot>(phone, "integrated_snapshot").catch((error) => {
       if (words(error) === NOT_RUNNING) return null;
       throw error;
@@ -300,8 +336,8 @@ export class Outbox {
       throw error;
     });
     const sameRun = snapshot?.run != null && snapshot.instance != null && snapshot.run === message.run && snapshot.instance === message.instance;
-    const next = deliveryDecision(message, { waiting: snapshot?.messages ?? [], history }, sameRun, this.#ahead(message));
-    return next === "ask" ? "unknown" : next === "retry" || next === "dropped" ? "absent" : next;
+    const next = deliveryDecision(message, { waiting: snapshot?.messages ?? [], history, taken }, sameRun, this.#ahead(message), this.#unclear(message));
+    return next === "ask" || next === "unknown" ? "unknown" : next === "retry" ? "absent" : next;
   }
 
   remove(id: string) {
@@ -413,6 +449,13 @@ export class Outbox {
       item.state !== "failed" && (item.state !== "dropped" || item.doubtful)).length;
   }
 
+  /** How many of those ahead may never have got there. */
+  #unclear(message: Unsent) {
+    const at = this.#unsent.findIndex((item) => item.id === message.id);
+    return this.#unsent.slice(0, Math.max(0, at)).filter((item) => item.text.trim() === message.text.trim() &&
+      item.state !== "failed" && item.doubtful).length;
+  }
+
   /** The agent took the message. The history has it from now on, so it
       counts among the words those after it were written behind. */
   #taken(id: string) {
@@ -463,12 +506,12 @@ export class Outbox {
     return true;
   }
 
-  withdrawn(id: string) {
+  withdrawn(id: string, doubtful = false) {
     if (this.#removed.includes(id)) return;
     const message = this.#unsent.find(item => item.id === id);
     if (message && (this.removing(id) || message.error === MAY_ARRIVE)) {
       message.state = "dropped";
-      message.doubtful = false;
+      message.doubtful = doubtful;
       message.error = NOT_TAKEN;
       this.remove(id);
       return;
@@ -486,6 +529,48 @@ export class Outbox {
     message.doubtful = false;
   }
 
+  /** What the computer kept of the messages `ids`, or null where it keeps
+      nothing. Fails only where asking again may answer. */
+  async kept(phone: Phone, ids: string[]): Promise<TakenStates | null> {
+    if (ids.length === 0) return null;
+    try {
+      const answer = await this.#call<{ states: TakenStates } | null>(phone, "integrated_taken", { messages: ids });
+      return answer?.states ?? null;
+    } catch (error) {
+      if (outOfReach(error) || unsure(error)) throw error;
+      if (completed(error)) throw { message: words(error), unsure: true };
+      return null;
+    }
+  }
+
+  /** The messages whose fate the computer may know better than a run's
+      receipts and the history. */
+  get uncertain(): string[] {
+    return this.#unsent.filter((message) => message.state === "held" || message.doubtful).map((message) => message.id);
+  }
+
+  /** The computer can't tell whether the agent read it. Only the user sends
+      it again, as another message. */
+  #cantTell(message: Unsent) {
+    message.state = "dropped";
+    message.error = CANT_TELL;
+    message.doubtful = false;
+    message.asked = false;
+  }
+
+  /** Sends on the messages `ids`, which wait at the computer with no run to
+      take them: the session is started again for them. */
+  sendOn(phone: Phone, ids: readonly string[]) {
+    const scoped = accountPhone(phone);
+    for (const message of this.#unsent.filter((message) => message.state === "held" && ids.includes(message.id))) {
+      message.state = "waiting";
+      message.doubtful = true;
+      message.heldBefore = true;
+      this.#doubts = [...this.#doubts.filter((doubt) => doubt.id !== message.id), message];
+      this.#last = this.#last.then(() => this.#deliver(scoped, message));
+    }
+  }
+
   /** The messages with the machine now. */
   get held(): string[] {
     return this.#unsent.filter((message) => message.state === "held").map((message) => message.id);
@@ -501,19 +586,27 @@ export class Outbox {
   }
 
   /** Lets go of the messages the history has, and marks those of `held`
-      that neither it nor the run has as not taken. */
-  reconcile(held: readonly string[], read: Read) {
+      that neither it nor the run has as not taken. Answers those that wait
+      at the computer with no run to take them. */
+  reconcile(held: readonly string[], read: Read): string[] {
+    const idle: string[] = [];
     for (const message of [...this.#unsent]) {
       const receipt = read.waiting.find((receipt) => receipt.message === message.id);
       const inHistory = read.history !== null && took(read.history, message, this.#ahead(message));
       // A read started before this delivery cannot declare its receipt missing.
-      if (receipt === undefined && !inHistory && !(message.state === "held" && held.includes(message.id))) continue;
-      switch (deliveryDecision(message, read, false, this.#ahead(message))) {
+      if (receipt === undefined && !inHistory && read.taken?.[message.id] === undefined && !(message.state === "held" && held.includes(message.id))) continue;
+      switch (deliveryDecision(message, read, false, this.#ahead(message), this.#unclear(message))) {
         case "taken":
           if (receipt?.state === "withdrawn") this.withdrawn(message.id);
           else this.#taken(message.id);
           break;
-        case "held": this.#held(message); break;
+        case "held":
+          // One on its way is asked about as it goes.
+          if (receipt === undefined && (message.state === "waiting" || message.state === "sending")) break;
+          this.#held(message);
+          if (receipt === undefined && read.idle) idle.push(message.id);
+          break;
+        case "unknown": this.#cantTell(message); break;
         case "dropped":
           message.state = "dropped";
           message.error = receipt?.error ?? NOT_TAKEN;
@@ -527,6 +620,7 @@ export class Outbox {
         case "retry": break;
       }
     }
+    return idle;
   }
 
   /** The id to send a message under: the one it had where it was put back
@@ -585,7 +679,7 @@ export class Outbox {
           this.shown?.uncertain?.(id, NO_IMAGE);
           return;
         }
-        const params = { message: id, text, images };
+        const params = { message: id, text, images, ...(message.at === undefined ? {} : { written: message.at }) };
         if (message.run === undefined) {
           const snapshot = await this.#call<IntegratedSnapshot>(phone, "integrated_snapshot").catch(() => null);
           if (!waits()) return;
@@ -630,11 +724,21 @@ export class Outbox {
         if (why === "that message was sent already" || why === `message ${id} was sent already`) {
           this.#held(message);
           this.shown?.readAgain();
+        } else if (why === CANT_TELL || why === LET_GO) {
+          if (why === CANT_TELL) this.#cantTell(message);
+          else this.#letGo(message);
+          this.shown?.uncertain?.(id, message.error!);
         } else this.#fail(message, why);
         return;
     }
     }
   }
+  #letGo(message: Unsent) {
+    message.state = "dropped";
+    message.error = NOT_TAKEN;
+    message.doubtful = false;
+  }
+
   /** Waits for following to report the machine, spacing failures while up. */
   async #whenBack(phone: Phone, message: Unsent) {
     await new Promise<void>((resolve) => {
@@ -716,6 +820,15 @@ export class Outbox {
       this.#doubts = this.#doubts.filter((doubt) => doubt.id !== message.id);
       return true;
     }
+    const taken = await this.kept(phone, doubts.map((doubt) => doubt.id));
+    const own = taken?.[message.id];
+    // Its run is over and it waits for the next one, which its machine then
+    // hands it to: sent again, it has the session started.
+    if (own === "held" || own === "handing") {
+      if (run === null) return false;
+      this.#doubts = this.#doubts.filter((doubt) => doubt.id !== message.id);
+      return true;
+    }
     let history: IntegratedHistory | null = null;
     try {
       history = await this.#call<IntegratedHistory | null>(phone, "integrated_history");
@@ -731,17 +844,16 @@ export class Outbox {
     }
     if (message.error === MAY_ARRIVE) return true;
     const sameRun = run !== null && instance !== null && run === message.run && instance === message.instance;
-    const decisions = doubts.map((doubt) => ({ doubt, next: deliveryDecision(doubt, { waiting: waits, history }, sameRun && doubt.id === message.id, this.#ahead(doubt)) }));
+    const decisions = doubts.map((doubt) => ({ doubt, next: deliveryDecision(doubt, { waiting: waits, history, taken }, sameRun && doubt.id === message.id, this.#ahead(doubt), this.#unclear(doubt)) }));
     for (const { doubt, next } of decisions) if (next === "taken") this.#taken(doubt.id);
     const got = decisions.filter(({ next }) => next === "taken" || next === "held").map(({ doubt }) => doubt);
     settled();
     if (got.some((doubt) => doubt.id === message.id)) return true;
-    const own = decisions.find(({ doubt }) => doubt.id === message.id);
-    if (own?.next === "dropped") {
-      message.state = "dropped";
-      message.error = NOT_TAKEN;
-      message.doubtful = false;
-      this.shown?.uncertain?.(message.id, NOT_TAKEN);
+    const next = decisions.find(({ doubt }) => doubt.id === message.id)?.next;
+    if (next === "dropped" || next === "unknown") {
+      if (next === "unknown") this.#cantTell(message);
+      else this.#letGo(message);
+      this.shown?.uncertain?.(message.id, message.error!);
       return true;
     }
     if (decisions.some(({ next }) => next === "ask")) {

@@ -74,7 +74,7 @@
   import Dock from "./Dock.svelte";
   import FindBar from "./FindBar.svelte";
   import LimitNotice from "./LimitNotice.svelte";
-  import { Steps, currentSteps, desktopSteps } from "$lib/steps.svelte";
+  import { Steps, currentSteps, shownSteps } from "$lib/steps.svelte";
   import StepList from "./StepList.svelte";
   import StepLine from "./StepLine.svelte";
   import RunStrip from "./RunStrip.svelte";
@@ -531,7 +531,7 @@
     (plan) => !!plan.listKey && conversation.opened.has(plan.listKey),
     toComposer,
   );
-  setContext(desktopSteps, steps);
+  setContext(shownSteps, steps);
   let onGoal = $derived(goals && goal !== null && !goalForms.has(session.key) && strip?.showingRun());
 
   /** The other computer that stopped it, where one did. */

@@ -40,6 +40,17 @@
     color: var(--ink);
   }
 
+  /* On an iPhone it takes presses over 48 pixels each way. */
+  :global(:root[data-platform="iphone"]) .ib {
+    position: relative;
+  }
+
+  :global(:root[data-platform="iphone"]) .ib::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
+  }
+
   .ib :global(svg) {
     transform: rotate(-90deg);
   }

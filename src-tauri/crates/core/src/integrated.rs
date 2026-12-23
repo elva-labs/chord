@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use crate::caller::By;
+use crate::taken::{State, Taken};
 
 use crate::events::{self, Sink};
 use crate::user_command::{self, Decoder, ForAgent, Shell};
@@ -247,6 +248,10 @@ pub enum Event {
         /// took it back, on `withdrawn`, where a client of a daemon did.
         #[serde(skip_serializing_if = "Option::is_none")]
         by: Option<By>,
+        /// When a phone's message was written, in milliseconds, where the
+        /// phone said. The words never hold what the agent is told of it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        written: Option<u64>,
     },
     /// Where a command of the user's stands: a line typed with a leading
     /// `!`, run in the session's folder, whose output the agent takes as
@@ -1259,6 +1264,7 @@ impl Event {
             images: vec![],
             goal: false,
             by: None,
+            written: None,
         }
     }
 
@@ -1914,7 +1920,8 @@ pub struct Settings {
 /// shell or other, in the order they started, each as its start went out;
 /// `commands` every command of the user's queued or running, in the order
 /// sent, each as its last event told it, the running one with its output
-/// so far; `seq` the place of the last event that went out before it, 0
+/// so far; `plan` the agent's list of steps, left out when it made none
+/// since the user last wrote; `seq` the place of the last event that went out before it, 0
 /// when none did, so that a window that heard events around it can tell
 /// which came before it.
 #[derive(Debug, Clone, Serialize)]
@@ -1934,10 +1941,53 @@ pub struct Snapshot {
     pub resumed_at: Option<u64>,
     pub tasks: Vec<Event>,
     pub commands: Vec<Event>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<CurrentPlan>,
     pub seq: u64,
     /// Where the session was started to compact, where the core knows.
     #[serde(flatten)]
     pub compaction: Option<Compaction>,
+}
+
+/// The list of steps the agent of the main conversation works through, told
+/// beside events that do not hold it. `messages` are the user's that the
+/// work on it answers, none for work the agent began; `at` is when the
+/// list last changed, in milliseconds since the epoch.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurrentPlan {
+    pub messages: Vec<String>,
+    pub at: u64,
+    pub steps: Vec<PlanStep>,
+}
+
+impl CurrentPlan {
+    /// A longer list is not told: a part of it would count wrong.
+    pub const STEPS_KEEP: usize = 256;
+    /// The most of the steps' words, shared evenly between them.
+    pub const WORDS_KEEP: usize = 16 * 1024;
+    /// The most of one step's words.
+    pub const STEP_KEEP: usize = 512;
+    /// The latest messages are what a reader knows the work by.
+    pub const MESSAGES_KEEP: usize = 32;
+
+    /// The list as it is told, within its bounds.
+    pub fn told(messages: &[String], at: u64, steps: &[PlanStep]) -> Option<Self> {
+        if steps.is_empty() || steps.len() > Self::STEPS_KEEP {
+            return None;
+        }
+        let keep = Self::STEP_KEEP.min(Self::WORDS_KEEP / steps.len());
+        let mut steps = steps.to_vec();
+        for step in &mut steps {
+            cut(&mut step.text, keep);
+        }
+        let from = messages.len().saturating_sub(Self::MESSAGES_KEEP);
+        Some(Self {
+            messages: messages[from..].to_vec(),
+            at,
+            steps,
+        })
+    }
 }
 
 /// What a conversation said and did before a window took it up, read from
@@ -2176,6 +2226,10 @@ struct Tracker {
     /// its last event went out; the running one holds its output so far.
     commands: Vec<Event>,
     turn: bool,
+    /// The user's messages the agent works on or last worked on, and the
+    /// list of steps it made since it took the first of them.
+    answers: Vec<String>,
+    plan: Option<(u64, Vec<PlanStep>)>,
     /// Permission requests and questions waiting for an answer, in the
     /// order asked, each as it went out.
     asking: Vec<Event>,
@@ -2218,6 +2272,8 @@ struct Tracker {
     /// Where the requests the conversation waits on are kept so that they
     /// outlive the process; None where the core has no home.
     keeping: Option<Keeping>,
+    /// What the session went through, for a message read late.
+    past: crate::late::Past,
 }
 
 /// Where a session keeps the requests its conversation waits on, and
@@ -2421,6 +2477,15 @@ impl Tracker {
             out.extend(self.commanded(event));
             return;
         }
+        if let Event::Plan {
+            parent: None,
+            text: None,
+            steps,
+            ..
+        } = &event
+        {
+            self.plan = Some((now_millis(), steps.clone()));
+        }
         // Also of a call that starts the turn it comes in.
         if let Event::ToolStarted { call, kind, .. } = &event {
             self.kinds.insert(call.clone(), (*kind, false));
@@ -2448,7 +2513,11 @@ impl Tracker {
                     agent: std::mem::take(&mut self.settings.agent),
                 };
                 self.efforts = efforts.clone();
-                if matches!(event, Event::Ready { .. }) {
+                if let Event::Ready { session_id, .. } = &event {
+                    // Another conversation has none of this one's steps.
+                    if self.keeps_for().is_some_and(|known| known != session_id) {
+                        self.plan = None;
+                    }
                     self.ready = Some(event.clone());
                 }
             }
@@ -2485,17 +2554,25 @@ impl Tracker {
                 self.reporting = false;
                 self.pending.retain(|m| !messages.contains(m));
                 self.told.retain(|m, _| !messages.contains(m));
+                if !messages.is_empty() {
+                    self.answers.clone_from(&messages);
+                    self.plan = None;
+                }
                 out.push(Event::TurnStarted { messages });
                 self.push_state(out);
                 return;
             }
             Event::Message {
                 message,
-                state: MessageState::Taken | MessageState::Dropped | MessageState::Withdrawn,
+                state:
+                    state @ (MessageState::Taken | MessageState::Dropped | MessageState::Withdrawn),
                 ..
             } => {
                 if !self.pending.contains(message) {
                     return;
+                }
+                if self.turn && *state == MessageState::Taken {
+                    self.answers.push(message.clone());
                 }
                 self.unsend(message);
             }
@@ -2525,6 +2602,7 @@ impl Tracker {
                     .collect();
                 self.close(out, |parent| !working.contains(parent));
                 self.turn = false;
+                self.past.turn_ended(now_millis());
                 self.reporting = false;
                 self.compacting = false;
                 if let Event::TurnEnded { activity, .. } = &mut event {
@@ -2614,6 +2692,13 @@ impl Tracker {
                     let call = Some(call);
                     self.close(out, |parent| *parent == call);
                 }
+            }
+            // What the list was of left the conversation.
+            Event::Rewound {
+                conversation: true, ..
+            } => {
+                self.plan = None;
+                self.answers.clear();
             }
             Event::Compacting => self.compacting = true,
             Event::Compacted { .. } | Event::CompactFailed { .. } => self.compacting = false,
@@ -2842,6 +2927,10 @@ impl Tracker {
             resumed_at: self.resumed_at,
             tasks: self.started.clone(),
             commands: self.commands.clone(),
+            plan: self
+                .plan
+                .as_ref()
+                .and_then(|(at, steps)| CurrentPlan::told(&self.answers, *at, steps)),
             seq: 0,
             compaction: None,
         }
@@ -3208,9 +3297,82 @@ struct Machine {
     /// Requests asked before the restart whose answer is on its way to the
     /// agent, which a second answer leaves alone.
     answering: Vec<String>,
+    /// The user's messages not taken yet, each with when it was written.
+    wrote: HashMap<String, Wrote>,
+    /// Where the messages from other devices are kept.
+    taken: Option<Arc<Taken>>,
+    /// The conversation it was launched in, where that has its id already.
+    launched: Option<String>,
+}
+
+/// A message of the user's on its way to the agent.
+#[derive(Clone, Copy)]
+struct Wrote {
+    at: u64,
+    /// Given for a message whose device said when it was written, which the
+    /// agent is told where it reads it late: what the session went through
+    /// between then and this run.
+    phone: Option<crate::late::Before>,
 }
 
 impl Machine {
+    /// What goes to the agent for the user's words `text`, written down as
+    /// on its way. Fails where the message may not go.
+    fn handing(&mut self, message: &str, text: &str) -> Result<String, String> {
+        if let Some(taken) = &self.taken {
+            taken.handing(
+                message,
+                self.tracker
+                    .conversation()
+                    .as_deref()
+                    .or(self.launched.as_deref()),
+                self.agent.and_then(crate::processes::named).as_deref(),
+            )?;
+        }
+        let Some(wrote) = self.wrote.get(message).copied() else {
+            return Ok(text.to_string());
+        };
+        let note = wrote
+            .phone
+            .filter(|_| !self.is_command(text))
+            .and_then(|before| {
+                let waiting = self
+                    .held
+                    .iter()
+                    .filter(|held| held.message != message)
+                    .filter_map(|held| self.wrote.get(&held.message))
+                    .map(|wrote| wrote.at);
+                self.tracker
+                    .past
+                    .note(wrote.at, now_millis(), before, waiting)
+            });
+        self.tracker.past.gave(message, wrote.at);
+        Ok(match note {
+            Some(note) => crate::late::noted(&note, text),
+            None => text.to_string(),
+        })
+    }
+
+    /// The harness did not take the words it was handed: they wait here.
+    fn unhand(&mut self, message: &str) {
+        self.tracker.past.took_back(message);
+        if let Some(taken) = self.taken.as_ref().filter(|taken| taken.is_open(message)) {
+            if let Err(error) = taken.unhand(message) {
+                eprintln!("chord: {error}");
+            }
+        }
+    }
+
+    /// Whether the harness reads the words as a command, which a line ahead
+    /// of them would make plain words.
+    fn is_command(&self, text: &str) -> bool {
+        let Some(name) = text.trim_start().strip_prefix('/') else {
+            return self.driver.goal_command(text);
+        };
+        let name = name.split_whitespace().next().unwrap_or_default();
+        self.driver.goal_command(text) || self.tracker.offers(name) != Some(false)
+    }
+
     /// Starts another full interval in which the agent may take a queued message.
     fn wait_for_receipt(&mut self, message: &str, now: Instant) {
         let due = now + Duration::from_secs(120);
@@ -3256,6 +3418,9 @@ impl Machine {
             run: None,
             allowed: Vec::new(),
             answering: Vec::new(),
+            wrote: HashMap::new(),
+            taken: None,
+            launched: None,
         }
     }
 
@@ -3340,6 +3505,8 @@ impl Machine {
 }
 
 struct Live {
+    /// Where the messages from other devices are kept.
+    taken: Option<Arc<Taken>>,
     id: String,
     /// The session itself, for the threads a command of the user's runs
     /// on.
@@ -3376,6 +3543,7 @@ impl Live {
         Arc::new_cyclic(|me| Self {
             id,
             me: me.clone(),
+            taken: machine.taken.clone(),
             deadlines: machine.deadlines,
             machine: Mutex::new(machine),
             outbox,
@@ -3402,7 +3570,41 @@ impl Live {
         true
     }
 
+    /// Tells what happened, and writes down what became of the messages from
+    /// other devices.
     fn emit(&self, events: &[Event]) {
+        for event in events {
+            match event {
+                Event::TurnStarted { messages } => {
+                    for message in messages {
+                        self.settle(message, State::Given);
+                    }
+                }
+                Event::Message { message, state, .. } => match state {
+                    MessageState::Taken => self.settle(message, State::Given),
+                    MessageState::Withdrawn | MessageState::Dropped => {
+                        self.settle(message, State::Passed)
+                    }
+                    MessageState::Sent | MessageState::Queued => {}
+                },
+                _ => {}
+            }
+        }
+        self.tell(events);
+    }
+
+    fn settle(&self, message: &str, state: State) {
+        if let Some(taken) = self
+            .taken
+            .as_ref()
+            .filter(|taken| taken.counts(message, state))
+        {
+            taken.settle(message, state);
+        }
+    }
+
+    /// Tells what happened.
+    fn tell(&self, events: &[Event]) {
         for event in events {
             let silent = settled_together(event, events);
             self.put(if silent {
@@ -3485,6 +3687,20 @@ impl Live {
         let mut out = Vec::new();
         let mut taken = Vec::new();
         for event in reading.events {
+            // Also of a message given up on, which no event tells of.
+            match &event {
+                Event::TurnStarted { messages } => {
+                    for message in messages {
+                        self.settle(message, State::Given);
+                    }
+                }
+                Event::Message {
+                    message,
+                    state: MessageState::Taken,
+                    ..
+                } => self.settle(message, State::Given),
+                _ => {}
+            }
             if let Event::Message {
                 message,
                 state: MessageState::Taken,
@@ -3594,10 +3810,15 @@ impl Live {
             if !machine.tracker.pending.contains(&held.message) {
                 continue;
             }
-            match machine
-                .driver
-                .steer(&held.message, &held.text, &held.images)
-            {
+            let handed = machine.handing(&held.message, &held.text);
+            let line = handed.and_then(|text| {
+                let line = machine.driver.steer(&held.message, &text, &held.images);
+                if line.is_err() {
+                    machine.unhand(&held.message);
+                }
+                line
+            });
+            match line {
                 Ok(line) => {
                     machine.wake_after_interrupt();
                     went = Some(self.enqueue(line)?);
@@ -3644,6 +3865,7 @@ impl Live {
                         Event::message(&held.message, MessageState::Queued, None),
                         out,
                     );
+                    machine.unhand(&held.message);
                     machine.held.push_front(held);
                     if let Some(said) = said {
                         why.get_or_insert(said);
@@ -3728,9 +3950,8 @@ impl Live {
                 return;
             }
             let held = machine.held.pop_front().expect("held");
-            match machine
-                .driver
-                .message(&held.message, &held.text, &held.images)
+            let handed = machine.handing(&held.message, &held.text);
+            match handed.and_then(|text| machine.driver.message(&held.message, &text, &held.images))
             {
                 Ok(line) => {
                     // A failure to write shows as the session ending.
@@ -3740,10 +3961,15 @@ impl Live {
                     }
                     delivered = true;
                 }
-                Err(error) => machine.tracker.observe(
-                    Event::message(&held.message, MessageState::Dropped, Some(error)),
-                    out,
-                ),
+                Err(error) => {
+                    if let Some(taken) = &machine.taken {
+                        taken.settle(&held.message, State::Refused);
+                    }
+                    machine.tracker.observe(
+                        Event::message(&held.message, MessageState::Dropped, Some(error)),
+                        out,
+                    )
+                }
             }
         }
     }
@@ -4193,6 +4419,8 @@ impl Live {
         }
         let mut out = Vec::new();
         if machine.tracker.pending.iter().any(|m| m == message) {
+            // The agent may still take it, so no later run is given it.
+            self.settle(message, State::Unknown);
             machine.tracker.observe(
                 Event::message(
                     message,
@@ -4203,7 +4431,8 @@ impl Live {
             );
         }
         self.release(&mut machine, &mut out);
-        self.emit(&out);
+        // Not let go of: the message given up on may still arrive.
+        self.tell(&out);
     }
 
     /// Says something went wrong, in the stream with everything else.
@@ -4335,6 +4564,7 @@ fn bounded(mut event: Event) -> Event {
 pub struct Sessions {
     pub(crate) projects: Arc<Mutex<Vec<PathBuf>>>,
     pub(crate) notifications: Option<Arc<crate::notifications::Host>>,
+    pub(crate) taken: Option<Arc<Taken>>,
     inner: Mutex<HashMap<String, Arc<Live>>>,
     /// The deadlines each session started here keeps.
     deadlines: Deadlines,
@@ -4353,6 +4583,7 @@ impl Sessions {
             projects: Default::default(),
             inner: Mutex::default(),
             notifications: None,
+            taken: None,
             deadlines,
             last_words: Mutex::default(),
         }
@@ -4384,6 +4615,18 @@ impl Sessions {
             .get(id)
             .cloned()
             .ok_or_else(|| "no such session".to_string())
+    }
+
+    /// Gives up on the message `message` as when its time ran out.
+    #[cfg(all(test, unix))]
+    pub(crate) fn gives_up(&self, id: &str, message: &str) {
+        self.get(id).unwrap().overdue(message);
+    }
+
+    /// Takes in `line` as if the agent wrote it.
+    #[cfg(all(test, unix))]
+    pub(crate) fn hears(&self, id: &str, line: &str) {
+        self.get(id).unwrap().take(line);
     }
 
     /// Whether a session is here and not being stopped.
@@ -4512,6 +4755,11 @@ pub fn start(
         .zip(launch.token)
         .map(|(home, token)| (home.to_path_buf(), token.to_string()));
     machine.agent = Some(child.id());
+    machine.taken = sessions.taken.clone();
+    machine.launched = launch
+        .session
+        .filter(|_| launch.fork.is_none())
+        .map(str::to_string);
     machine.shell = (!machine.driver.runs_commands()).then_some(shell);
     let live = Live::new(id.clone(), machine, Arc::clone(&outbox), lines, kill);
     sessions
@@ -5046,7 +5294,25 @@ fn wait(
 fn finish(live: &Live, name: &str, status: Option<std::process::ExitStatus>, said: String) {
     let mut machine = live.machine.lock().expect("machine lock");
     let mut out = Vec::new();
+    // What the core's own end cuts off is kept for the session's next run,
+    // and its sender is not told that it was let go.
+    let mut kept = Vec::new();
+    if let Some(taken) = live.taken.as_ref().filter(|_| machine.tracker.leaving()) {
+        for message in &machine.tracker.pending {
+            let words = taken.row(message).ok().flatten().and_then(|row| row.body);
+            if taken.is_open(message) && words.is_some() {
+                taken.leave(message);
+                kept.push(message.clone());
+            }
+        }
+    }
     machine.tracker.end(&mut out);
+    out.retain(|event| !matches!(event, Event::Message { message, .. } if kept.contains(message)));
+    for event in &out {
+        if let Event::Message { message, .. } = event {
+            live.settle(message, State::Passed);
+        }
+    }
     for (_, waiting) in machine.replies.drain() {
         live.put(Out::Reply(
             waiting,
@@ -5121,6 +5387,22 @@ pub fn send_as(
     answering: &[String],
     sender: Option<MessageSender>,
 ) -> Result<(), String> {
+    send_written(sessions, id, message, text, images, answering, sender, None)
+}
+
+/// Sends a message as [`send_as`] does, with when a phone wrote it and what
+/// the session went through between then and this run.
+#[allow(clippy::too_many_arguments)]
+pub fn send_written(
+    sessions: &Sessions,
+    id: &str,
+    message: &str,
+    text: &str,
+    images: &[Image],
+    answering: &[String],
+    sender: Option<MessageSender>,
+    written: Option<(u64, crate::late::Before)>,
+) -> Result<(), String> {
     deliver_as(
         sessions,
         id,
@@ -5130,6 +5412,7 @@ pub fn send_as(
         answering,
         None,
         sender.and_then(MessageSender::trusted),
+        written,
     )?;
     moved_on(sessions, id, message);
     Ok(())
@@ -5206,6 +5489,57 @@ pub fn given(sessions: &Sessions, id: &str, message: &str) -> bool {
         let machine = live.machine.lock().expect("machine lock");
         machine.tracker.used.contains(message)
     })
+}
+
+/// The token the session was started under, where it was given one.
+pub fn token(sessions: &Sessions, id: &str) -> Option<String> {
+    let live = sessions.get(id).ok()?;
+    let machine = live.machine.lock().expect("machine lock");
+    machine.run.as_ref().map(|(_, token)| token.clone())
+}
+
+/// When this run of the session began, in milliseconds, where it resumed
+/// its conversation.
+pub(crate) fn resumed_at(sessions: &Sessions, id: &str) -> Option<u64> {
+    let live = sessions.get(id).ok()?;
+    let machine = live.machine.lock().expect("machine lock");
+    machine.tracker.resumed_at
+}
+
+/// Tells the windows of a message an earlier run left behind which is not
+/// handed over again, with `error` saying why.
+pub(crate) fn left_behind(
+    sessions: &Sessions,
+    id: &str,
+    message: &str,
+    text: &str,
+    images: &[Image],
+    written: Option<u64>,
+    error: &str,
+) {
+    let Ok(live) = sessions.get(id) else {
+        return;
+    };
+    let mut machine = live.machine.lock().expect("machine lock");
+    let mut told = Event::message(message, MessageState::Dropped, Some(error.to_string()));
+    if let Event::Message {
+        text: words,
+        images: pictures,
+        by,
+        written: at,
+        ..
+    } = &mut told
+    {
+        *words = Some(text.to_string());
+        *pictures = images.to_vec();
+        *by = crate::caller::current();
+        *at = written;
+    }
+    machine
+        .tracker
+        .late_messages
+        .insert(message.to_string(), told.clone());
+    live.tell(&[told]);
 }
 
 /// The session's activity as it stands: moved on by each message or
@@ -5387,7 +5721,11 @@ fn deliver(
     replying: &[String],
     idle_in: Option<(&str, u64)>,
 ) -> Result<(), String> {
-    deliver_as(sessions, id, message, text, images, replying, idle_in, None)
+    // Chord's own line where it goes only while the session rests.
+    let sender = idle_in.is_some().then_some(MessageSender::Chord);
+    deliver_as(
+        sessions, id, message, text, images, replying, idle_in, sender, None,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5400,6 +5738,7 @@ fn deliver_as(
     replying: &[String],
     idle_in: Option<(&str, u64)>,
     sender: Option<MessageSender>,
+    written: Option<(u64, crate::late::Before)>,
 ) -> Result<(), String> {
     let live = sessions.get(id)?;
     if text.trim().is_empty() && images.is_empty() {
@@ -5446,6 +5785,22 @@ fn deliver_as(
             || (holding
                 && (machine.ready.is_some() || machine.tracker.turn || machine.handed.is_some()));
         let queued = machine.tracker.send(message)? || hold;
+        if sender.is_none() {
+            let now = now_millis();
+            machine.wrote.insert(
+                message.to_string(),
+                match written {
+                    Some((at, before)) => Wrote {
+                        at: at.min(now),
+                        phone: Some(before),
+                    },
+                    None => Wrote {
+                        at: now,
+                        phone: None,
+                    },
+                },
+            );
+        }
         let mut answered = Vec::new();
         let went = if hold {
             machine.hold(message, text, images, false);
@@ -5465,8 +5820,8 @@ fn deliver_as(
             }
         } else {
             let sent = machine
-                .driver
-                .message(message, text, images)
+                .handing(message, text)
+                .and_then(|text| machine.driver.message(message, &text, images))
                 .and_then(|line| live.enqueue(line));
             match sent {
                 Ok(went) => {
@@ -5487,6 +5842,8 @@ fn deliver_as(
                 }
                 Err(error) => {
                     machine.tracker.refused(message);
+                    machine.tracker.past.took_back(message);
+                    machine.wrote.remove(message);
                     return Err(error);
                 }
             }
@@ -5506,6 +5863,7 @@ fn deliver_as(
             images: images.to_vec(),
             goal: images.is_empty() && machine.driver.goal_command(text),
             by: crate::caller::current(),
+            written: written.map(|(at, _)| at.min(now_millis())),
         };
         machine
             .tracker
@@ -8787,6 +9145,114 @@ pub(crate) mod tests {
                 "skill": true, "builtin": false, "source": null,
             }])
         );
+    }
+
+    /// The snapshot of a session sent `messages`, after what its driver said.
+    pub(crate) fn snapshot_after(messages: &[&str], events: Vec<Event>) -> Snapshot {
+        let mut tracker = Tracker {
+            pending: messages.iter().map(|id| id.to_string()).collect(),
+            ..Tracker::default()
+        };
+        for event in events {
+            tracker.observe(event, &mut Vec::new());
+        }
+        tracker.snapshot()
+    }
+
+    /// A list of `n` steps with `done` of them done.
+    pub(crate) fn listed(done: usize, n: usize, parent: Option<&str>) -> Event {
+        Event::Plan {
+            call: None,
+            parent: parent.map(str::to_string),
+            text: None,
+            steps: (0..n)
+                .map(|at| PlanStep {
+                    text: format!("Step {}", at + 1),
+                    status: match at.cmp(&done) {
+                        std::cmp::Ordering::Less => StepStatus::Done,
+                        std::cmp::Ordering::Equal => StepStatus::Active,
+                        std::cmp::Ordering::Greater => StepStatus::Pending,
+                    },
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn the_snapshot_holds_the_main_list_until_the_user_s_next_message() {
+        let done = |plan: &CurrentPlan| {
+            plan.steps
+                .iter()
+                .filter(|step| step.status == StepStatus::Done)
+                .count()
+        };
+        assert!(snapshot_after(&[M1], vec![turn(&[M1])]).plan.is_none());
+        let json = serde_json::to_value(snapshot_after(&[M1], vec![turn(&[M1])])).unwrap();
+        assert!(json.get("plan").is_none(), "nothing where there is none");
+
+        let work = || vec![turn(&[M1]), listed(1, 4, None), listed(2, 4, None)];
+        let plan = snapshot_after(&[M1], work()).plan.unwrap();
+        assert_eq!((done(&plan), plan.steps.len()), (2, 4), "the latest");
+        assert_eq!(plan.messages, [M1]);
+        assert!(plan.at > 0);
+
+        let mut events = work();
+        events.push(listed(3, 9, Some("sub")));
+        events.push(Event::message(M2, MessageState::Taken, None));
+        events.push(ended());
+        events.push(turn(&[]));
+        let plan = snapshot_after(&[M1, M2], events).plan.unwrap();
+        assert_eq!(plan.steps.len(), 4, "never a subagent's");
+        assert_eq!(plan.messages, [M1, M2], "with what the turn took since");
+
+        let mut events = work();
+        events.extend([ended(), turn(&[M2])]);
+        assert!(snapshot_after(&[M1, M2], events).plan.is_none());
+    }
+
+    #[test]
+    fn going_back_leaves_no_list_in_the_snapshot_and_no_message_it_answers() {
+        let back = |conversation: bool| {
+            let rewound = Event::Rewound {
+                message: M1.into(),
+                conversation,
+                files: vec![],
+                by: None,
+            };
+            vec![turn(&[M1]), listed(1, 4, None), ended(), rewound]
+        };
+        let kept = snapshot_after(&[M1], back(false)).plan.unwrap();
+        assert_eq!(kept.messages, [M1], "where only files went back");
+        assert!(snapshot_after(&[M1], back(true)).plan.is_none());
+
+        let mut events = back(true);
+        events.extend([turn(&[]), listed(1, 2, None)]);
+        let plan = snapshot_after(&[M1], events).plan.unwrap();
+        assert!(plan.messages.is_empty(), "a turn of the agent's own");
+    }
+
+    #[test]
+    fn a_list_told_apart_is_bounded() {
+        let step = |words: usize| PlanStep {
+            text: "å".repeat(words),
+            status: StepStatus::Pending,
+        };
+        let messages: Vec<String> = (0..99).map(|id| format!("m{id}")).collect();
+        let few = CurrentPlan::told(&messages, 1, &vec![step(9_000); 3]).unwrap();
+        assert!(few
+            .steps
+            .iter()
+            .all(|step| step.text.len() == CurrentPlan::STEP_KEEP));
+        assert_eq!(few.messages.len(), CurrentPlan::MESSAGES_KEEP);
+        assert_eq!(few.messages.last().unwrap(), "m98");
+        let many = CurrentPlan::told(&[], 1, &vec![step(9_000); CurrentPlan::STEPS_KEEP]).unwrap();
+        let words: usize = many.steps.iter().map(|step| step.text.len()).sum();
+        assert!(words <= CurrentPlan::WORDS_KEEP);
+        assert!(
+            CurrentPlan::told(&[], 1, &vec![step(1); CurrentPlan::STEPS_KEEP + 1]).is_none(),
+            "a part of a list would count wrong"
+        );
+        assert!(CurrentPlan::told(&[], 1, &[]).is_none());
     }
 
     #[test]

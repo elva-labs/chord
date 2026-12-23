@@ -3,7 +3,7 @@ import { flushSync } from "svelte";
 import ConversationPage from "../../src/pages/Conversation.svelte";
 import { following, resetSessions, take } from "../../src/sessions.svelte";
 import { closeTalk } from "../../src/talk.svelte";
-import { clearOutboxes } from "../../src/outbox.svelte";
+import { clearOutboxes, outboxOf } from "../../src/outbox.svelte";
 import { NOT_RUNNING } from "../../src/phone";
 import { lock } from "../../src/gate.svelte";
 import { machine, session, STUDIO, NOW } from "../lists";
@@ -11,6 +11,8 @@ import { fakePhone } from "./fakePhone";
 
 beforeEach(() => { vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} }); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); closeTalk(); clearOutboxes(); resetSessions(); delete window.__CHORD_PHONE__; vi.useRealTimers(); });
+
+const LOST = "11111111-1111-4111-8111-111111111111";
 
 async function open(fake = fakePhone()) {
   vi.useFakeTimers();
@@ -81,6 +83,17 @@ test("remounting the conversation page while its machine is offline keeps the th
   render(ConversationPage, { props: { machine: STUDIO, token: "one" } });
   flushSync();
   expect(screen.getByText("Readable history")).toBeInTheDocument();
+});
+
+test("a message the computer can't tell of says so, and not that the computer stopped", async () => {
+  const fake = fakePhone();
+  fake.answerCall("integrated_taken", () => ({ states: { [LOST]: "unknown" } }));
+  const message = { id: LOST, text: "Open a PR", images: [], state: "held", error: null, alike: 0, doubtful: true, asked: false, at: NOW, run: "old", instance: "boot-1" };
+  outboxOf(STUDIO, "one").restore(fake.phone, { machine: STUDIO, token: "one", text: "", images: [], missingImages: false, unsent: [message], doubts: [] } as never);
+  await open(fake);
+  await vi.advanceTimersByTimeAsync(3000);
+  flushSync();
+  expect(screen.getByTestId("message-failure")).toHaveTextContent(/^Studio can’t tell whether \S.* read it\./);
 });
 
 test("a machine omitted from one list leaves the displayed thread in place", async () => {

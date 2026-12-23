@@ -525,6 +525,24 @@ fn update_kinds_never_seen_are_logged_up_to_a_bound() {
 }
 
 #[test]
+fn the_snapshot_tells_the_list_of_the_running_prompt() {
+    let mut driver = driver();
+    open(&mut driver);
+    driver.message("m1", "hello", &[]).unwrap();
+    let out = update(
+        &mut driver,
+        r#"{"sessionUpdate":"plan","entries":[{"content":"Read","status":"completed"},{"content":"Write","status":"in_progress"}]}"#,
+    )
+    .events;
+    let plan = crate::integrated::tests::snapshot_after(&["m1"], out)
+        .plan
+        .unwrap();
+    assert_eq!(plan.messages, ["m1"]);
+    assert_eq!(plan.steps[0].text, "Read");
+    assert_eq!(plan.steps[1].status, StepStatus::Active);
+}
+
+#[test]
 fn updates_with_no_prompt_running_are_dropped_and_each_kind_logged_once() {
     let mut driver = in_turn();
     driver.read(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#);

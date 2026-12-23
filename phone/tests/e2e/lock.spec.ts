@@ -1,5 +1,5 @@
 import { expect, test, type Locator } from "@playwright/test";
-import { heard, installFakePhone, tellGate } from "./fake";
+import { heard, installFakePhone, onIphone, tellGate } from "./fake";
 
 const box = async (locator: Locator) => (await locator.boundingBox())!;
 
@@ -68,7 +68,7 @@ test("the phone locking locks the app, and unlocking it asks again", async ({ pa
 test("a phone with no screen lock is sent to set one", async ({ page }) => {
   await installFakePhone(page, { gate: "no-screen-lock" });
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Set a screen lock first" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: onIphone(page) ? "Set a passcode first" : "Set a screen lock first" })).toBeVisible();
   await page.getByTestId("open-lock-settings").click();
   await expect.poll(async () => (await heard(page)).settings).toBe(1);
   expect((await heard(page)).unlocks).toBe(0);

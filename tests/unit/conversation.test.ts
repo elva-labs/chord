@@ -3,6 +3,7 @@ import { render, screen } from "@testing-library/svelte";
 import { currentSteps } from "$lib/steps.svelte";
 import Parts from "$lib/components/conversation/Parts.svelte";
 import { Conversation, type Entry, type ToolCall } from "$lib/conversation.svelte";
+import type { IntegratedEventBody } from "$lib/core";
 import { segments } from "$lib/thread";
 import { fakeIntegrated, type FakeIntegratedOptions } from "../fakeIntegrated";
 import { carriedBy, carries, typedWords, unansweredNote } from "$lib/instructions";
@@ -419,6 +420,35 @@ describe("a conversation, from the core's events", () => {
     expect(currentSteps(conversation)).toMatchObject({ label: "New", count: "2 of 3", done: 2 });
   });
 
+  it("returns once the agent adds to a list it left unfinished", () => {
+    const { conversation, fake, id, send } = played();
+    send(M1, "go");
+    fake.startTurn(id);
+    const read = { text: "Read", status: "done" } as const;
+    const later = { text: "Later", status: "pending" } as const;
+    fake.plan(id, [read, later]);
+    fake.endTurn(id);
+    expect(currentSteps(conversation)?.label).toBe("Ended with 1 of 2 steps left");
+    send(M2, "one more");
+    fake.startTurn(id);
+    expect(currentSteps(conversation)).toBeNull();
+    fake.plan(id, [read, later, { text: "Added", status: "pending" }]);
+    expect(currentSteps(conversation)).toMatchObject({ label: "Read", count: "1 of 3", still: false });
+  });
+
+  it("lets a finished list go with the turn that finished it, not one the agent begins after", () => {
+    const { conversation, fake, id, send } = played();
+    send(M1, "go");
+    fake.startTurn(id);
+    const done = { text: "Read", status: "done" } as const;
+    fake.plan(id, [done, done]);
+    expect(currentSteps(conversation)?.until).toBeNull();
+    fake.endTurn(id);
+    expect(currentSteps(conversation)?.until).not.toBeNull();
+    fake.startTurn(id, []);
+    expect(currentSteps(conversation)?.until).not.toBeNull();
+  });
+
   it("keeps the line through a refusal and while a command runs on in the background", () => {
     const { conversation, fake, id, send } = played();
     send(M1, "go");
@@ -430,6 +460,34 @@ describe("a conversation, from the core's events", () => {
     fake.task(id, null, { kind: "shell", background: true, description: "npm run dev" });
     fake.endTurn(id);
     expect(currentSteps(conversation)).toMatchObject({ label: "Try", count: "1 of 2", still: false });
+  });
+
+  describe("read from the middle of a turn", () => {
+    const steps = (done: number) =>
+      ["Read", "Write", "Test"].map((text, at) => ({ text, status: at < done ? "done" : at === done ? "active" : "pending" }) as const);
+    const list = (done: number): IntegratedEventBody => ({ type: "plan", call: null, parent: null, text: null, steps: steps(done) });
+    const text = (block: string): IntegratedEventBody => ({ type: "text", block, parent: null, text: block, done: true });
+    const message = (id: string): IntegratedEventBody => ({ type: "message", message: id, state: "sent", error: null, text: id, images: [] });
+    const running = { state: "working", turn: true, settings: { model: null, mode: null, effort: null }, efforts: [], ready: null, requests: [], messages: [], limits: null } as const;
+    const items = (...events: IntegratedEventBody[]) => events.map((event, at) => ({ at: at + 1, event }));
+
+    it("keeps the list past a message the turn took", () => {
+      const conversation = new Conversation();
+      conversation.lay({ items: items(text("a"), list(1), message(M2), text("b")), cut: true }, null);
+      conversation.restore({ ...running, efforts: [], requests: [], messages: [] });
+      expect(currentSteps(conversation)).toMatchObject({ count: "2 of 3", label: "Write" });
+    });
+
+    it("draws the list once where the start of the turn is read later", () => {
+      const conversation = new Conversation();
+      conversation.lay({ items: items(text("c"), list(2)), cut: true }, null);
+      conversation.restore({ ...running, efforts: [], requests: [], messages: [] });
+      const start = items(message(M1), { type: "turnStarted", messages: [M1] }, text("a"), list(0), text("b"), list(1));
+      conversation.lay({ items: start, cut: false }, null);
+      const lists = conversation.entries.flatMap((entry) => (entry.kind === "agent" ? entry.parts.filter((part) => part.kind === "plan") : []));
+      expect(lists).toHaveLength(1);
+      expect(currentSteps(conversation)).toMatchObject({ count: "3 of 3", label: "Test" });
+    });
   });
 
   it("keeps child lists off the line, including a late child with no call", () => {

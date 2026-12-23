@@ -5,10 +5,11 @@ import type { IntegratedEventBody, RelayMachine, RelayStanding } from "./core";
 /**
  * What only a phone does, beside the core it shares with the desktop.
  *
- * The app's Rust answers the calls that reach the account; the Android
- * activity answers what the page needs of the screen, the system bars'
- * insets and their appearance, through a small bridge it puts on the
- * window as `ChordSystem`. Neither ever hands the page a key or a token.
+ * The app's Rust answers the calls that reach the account; Android's
+ * activity and the iPhone's plugin answer what the page needs of the screen,
+ * the system bars' insets and their appearance, through a small bridge each
+ * puts on the window as `ChordSystem`. Neither ever hands the page a key or a
+ * token.
  *
  * The app's lock is Rust's: until it is open, every call that answers with
  * data is refused, and the page shows the lock's own screens.
@@ -153,6 +154,7 @@ export type ConversationMethod =
   | "integrated_send"
   | "integrated_send_now"
   | "integrated_withdraw"
+  | "integrated_taken"
   | "integrated_compact"
   | "integrated_configure"
   | "integrated_answer"
@@ -366,19 +368,22 @@ export interface Phone {
   systemBars(dark: boolean): void;
 }
 
-/** The bridge the Android activity puts on the window. */
+/** The bridge the app puts on the window: Android's activity, or on an
+    iPhone a script of the app's own, which says so and has nothing of the
+    notifications. */
 interface ChordSystem {
-  noticeState():string;
-  retryNotices(): void;
-  allowNotices():void;
-  noticeSettings(channel:string):void;
-  pendingNotice():string|null;
-  consumedNotice(id:string):void;
+  system?: "iphone";
+  noticeState?():string;
+  retryNotices?(): void;
+  allowNotices?():void;
+  noticeSettings?(channel:string):void;
+  pendingNotice?():string|null;
+  consumedNotice?(id:string):void;
   insets(): string;
   bars(dark: boolean): void;
 }
 
-/** The event the activity sends when the insets change. */
+/** The event the bridge sends when the insets change. */
 export const INSETS_CHANGED = "chord-insets";
 
 export function readInsets(raw: unknown): Insets {
@@ -401,6 +406,20 @@ export function readInsets(raw: unknown): Insets {
 function bridge(): ChordSystem | undefined {
   return window.ChordSystem;
 }
+
+/** What the page needs of the screen, by the bridge. */
+type PhoneScreen = Pick<Phone, "insets" | "onInsets" | "systemBars">;
+const bridgeScreen: PhoneScreen = {
+  insets: () => readInsets(bridge()?.insets()),
+  onInsets(heard) {
+    const listener = () => heard(bridgeScreen.insets());
+    window.addEventListener(INSETS_CHANGED, listener);
+    return () => window.removeEventListener(INSETS_CHANGED, listener);
+  },
+  systemBars(dark) {
+    bridge()?.bars(dark);
+  },
+};
 
 /** The Rust account generation last accepted by the pairing store. */
 let accountGeneration: number | null = null;
@@ -472,15 +491,7 @@ const tauriPhone: Phone = {
   pairCancel: () => invoke<PairingView>("pair_cancel"),
   pairRetry: () => invoke<PairingView>("pair_retry"),
   pairReset: () => invoke<PairingView>("pair_reset"),
-  insets: () => readInsets(bridge()?.insets()),
-  onInsets(heard) {
-    const listener = () => heard(tauriPhone.insets());
-    window.addEventListener(INSETS_CHANGED, listener);
-    return () => window.removeEventListener(INSETS_CHANGED, listener);
-  },
-  systemBars(dark) {
-    bridge()?.bars(dark);
-  },
+  ...bridgeScreen,
 };
 
 /** A page outside the app: open, with no bars and no account service. */
@@ -546,14 +557,16 @@ const detachedPhone: Phone = {
 declare global {
   interface Window {
     ChordSystem?: ChordSystem;
-    /** Set by the browser tests before the app loads. */
-    __CHORD_PHONE__?: Phone;
+    /** Set by the browser tests before the app loads. One that leaves the
+        screen out has it from the bridge, as the app does. */
+    __CHORD_PHONE__?: Omit<Phone, keyof PhoneScreen> & Partial<PhoneScreen>;
   }
 }
 
 export function phone(): Phone {
   if (typeof window === "undefined") return detachedPhone;
-  if (window.__CHORD_PHONE__) return window.__CHORD_PHONE__;
+  const fake = window.__CHORD_PHONE__;
+  if (fake) return "insets" in fake ? (fake as Phone) : Object.assign(fake, bridgeScreen);
   if (window.__TAURI_INTERNALS__) return tauriPhone;
   return detachedPhone;
 }

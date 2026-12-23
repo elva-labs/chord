@@ -12,6 +12,7 @@ import { cameBackOver, carryOver, desktopStarters, startedFor, workOver } from "
 import { handleOf, keptHandle, reattach } from "$lib/integrated.svelte";
 import { turnGoesOn } from "$lib/cutTurn.svelte";
 import { goOnAfterUpdate, stoppedForRestart } from "$lib/reconnect.svelte";
+import { holdWaiting, waitingFor } from "$lib/terminalWork.svelte";
 import { pluginStarted, pluginStartOf, type PluginStart } from "$lib/pluginStarts.svelte";
 import {
   loadWaiting,
@@ -161,6 +162,10 @@ interface Open {
       start forks again. A fork the session store holds has none. One that
       cannot be read is left out, and the row comes back without it. */
   fork?: unknown;
+  /** The words that wait to be typed into its terminal, oldest first. Ones
+      that cannot be read are left out, and the row comes back without
+      them. */
+  waiting?: unknown;
   /** A session here ran: the next start of the app takes it up again by
       itself. A record from before says nothing, which reads as not. */
   ran?: boolean;
@@ -269,6 +274,15 @@ const isFork = (fork: unknown): fork is SessionFork => {
   );
 };
 
+/** The words that wait to be typed into a row's terminal. */
+function waitingOf(session: Session): { waiting?: string[] } {
+  const words = waitingFor(session.key);
+  return words.length === 0 ? {} : { waiting: [...words] };
+}
+
+const isWords = (words: unknown): words is string[] =>
+  Array.isArray(words) && words.length > 0 && words.every((one) => typeof one === "string");
+
 /** When a row was last active, as the record keeps it, when that is
     known. */
 function activeOf(session: Session): { active?: number } {
@@ -277,6 +291,8 @@ function activeOf(session: Session): { active?: number } {
 }
 
 function onRecord(session: Session): boolean {
+  // What waits to be said outlives the run it waited for.
+  if (waitingFor(session.key).length > 0 && (session.id !== null || session.kind === "terminal")) return true;
   return (
     (session.id !== null || unprompted(session)) &&
     (session.unread || session.status === "dormant" ||
@@ -666,7 +682,7 @@ export function reopen(
     const protectedIds = new Set<string>();
     for (const entry of saved) {
       const extra = entry as Open & { unread?: boolean; draft?: unknown; question?: unknown };
-      if (entry.detached === true || entry.ran || entry.cut || entry.handle || entry.pty || extra.unread || extra.draft || extra.question || marks[entry.id!] || Object.keys(drafts).some(key => key.startsWith(`${entry.id}\n`))) {
+      if (entry.detached === true || entry.ran || entry.cut || entry.handle || entry.pty || isWords(entry.waiting) || extra.unread || extra.draft || extra.question || marks[entry.id!] || Object.keys(drafts).some(key => key.startsWith(`${entry.id}\n`))) {
         protectedIds.add(entry.id!); continue;
       }
       if (entry.active !== undefined) {
@@ -725,6 +741,7 @@ export function reopen(
     // A fork nothing was said in comes back as the fork it was.
     if (isFork(entry.fork) && entry.kind === "integrated" && entry.id !== null)
       keepFork(hostOf(entry.project), entry.id, entry.fork);
+    if (isWords(entry.waiting)) holdWaiting(row.key, entry.waiting);
     // A window reloaded while the core still runs the session takes it up
     // where it is; after a restart there is nothing to take up, and the
     // row waits to be resumed like any other.
@@ -841,6 +858,7 @@ export function reopen(
             ...ptyOf(session),
             ...(session.following ? { following: true, token: session.token } : {}),
             ...forkOf(session),
+            ...waitingOf(session),
             ...ranHere(session),
             ...(session.kind === "integrated"
               ? { handle: handleOf(session.key) ?? keptHandle(session.key), spoken: session.engaged, token: session.token }

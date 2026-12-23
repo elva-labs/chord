@@ -1,0 +1,537 @@
+//! The messages other devices sent to this machine's sessions, each taken at
+//! most once, also across a crash or a restart.
+//!
+//! Every message from another device goes in through [`Taken::take`], which
+//! writes its row before anything reaches the agent, whichever way it came.
+//! A row goes forward through these states:
+//!
+//! - `held`: the machine has it and the agent does not. One kept with its
+//!   words is handed over by the session's next run.
+//! - `handing`: written just before the words go to the harness. A row found
+//!   so after a crash is held against the harness's own history.
+//! - `given`: the agent took it.
+//! - `passed`: it was taken back, or its run let go of it.
+//! - `refused`: the harness would not take it.
+//! - `unknown`: a crash left no way to tell whether the agent read it. It is
+//!   never handed over again.
+//!
+//! One the agent is not known to have is `held` again where a phone that
+//! does not say when it was written sends it again, which it does under the
+//! same id.
+//!
+//! The words are kept only while the row is `held` or `handing`. Rows go
+//! [`KEEP`] after they were written, and a message older than that is not
+//! taken.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use rusqlite::{params, Connection, OptionalExtension, Row as SqlRow};
+use serde::{Deserialize, Serialize};
+
+use crate::caller::By;
+use crate::integrated::{now_millis, Image};
+
+/// How long a row is kept, which is longer than a message may wait.
+pub(crate) const KEEP: Duration = Duration::from_secs(60 * 24 * 60 * 60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum State {
+    Held,
+    Handing,
+    Given,
+    Passed,
+    Refused,
+    Unknown,
+}
+
+impl State {
+    fn name(self) -> &'static str {
+        match self {
+            State::Held => "held",
+            State::Handing => "handing",
+            State::Given => "given",
+            State::Passed => "passed",
+            State::Refused => "refused",
+            State::Unknown => "unknown",
+        }
+    }
+
+    /// A state a later Chord added says nothing this one can act on.
+    fn read(name: &str) -> State {
+        match name {
+            "held" => State::Held,
+            "handing" => State::Handing,
+            "given" => State::Given,
+            "passed" => State::Passed,
+            "refused" => State::Refused,
+            _ => State::Unknown,
+        }
+    }
+}
+
+/// What is handed over, kept until the agent has it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Body {
+    pub text: String,
+    #[serde(default)]
+    pub images: Vec<Image>,
+    #[serde(default)]
+    pub answering: Vec<String>,
+    /// The device that sent it, as its events name it.
+    #[serde(default)]
+    pub by: By,
+}
+
+/// A message as it comes in.
+pub(crate) struct Incoming<'a> {
+    pub message: &'a str,
+    pub session: &'a str,
+    pub harness: &'a str,
+    /// Absent from a device that does not say. Its words are not kept, so
+    /// only the device itself sends the message again after a crash.
+    pub written: Option<u64>,
+    /// The device sends one the agent is not known to have again under its
+    /// first id, as one that does not say when it was written does.
+    pub again: bool,
+    pub body: Body,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Row {
+    pub message: String,
+    pub session: String,
+    pub state: State,
+    pub written: Option<u64>,
+    pub handed: Option<u64>,
+    pub harness: String,
+    /// The conversation it was handed over in, where that was known.
+    pub conversation: Option<String>,
+    /// The harness's process it was handed to.
+    pub agent: Option<String>,
+    pub body: Option<Body>,
+}
+
+/// What was known of a message as it came in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Found {
+    /// Nothing: the caller hands it over.
+    Ours,
+    /// It is kept here and no run has it: the caller hands it over, unless
+    /// the history has it.
+    Left,
+    Known(State),
+}
+
+#[derive(Default)]
+pub struct Taken {
+    home: Option<PathBuf>,
+    conn: Mutex<Option<Connection>>,
+    /// The messages a run of this process has or is being handed, each with
+    /// when it was last handed over. Every event of every session waits for
+    /// this lock, so it is never held as the store is read or written.
+    open: Mutex<HashMap<String, Option<u64>>>,
+    /// The messages a run of this process let go of, which its agent may
+    /// still say it took.
+    let_go: Mutex<HashSet<String>>,
+    /// Where a test ends the process.
+    #[cfg(test)]
+    dies: Mutex<Option<(Point, bool)>>,
+}
+
+/// A moment a test may end the process at.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Point {
+    AfterHeld,
+    BeforeHanding,
+    AfterHanding,
+    BeforeGiven,
+    AfterGiven,
+}
+
+const COLUMNS: &str =
+    "message, session, state, written, handed, harness, conversation, agent, body";
+
+fn row(row: &SqlRow) -> rusqlite::Result<Row> {
+    let body: Option<String> = row.get(8)?;
+    let number = |at: usize| -> rusqlite::Result<Option<u64>> {
+        Ok(row.get::<_, Option<i64>>(at)?.map(|n| n.max(0) as u64))
+    };
+    Ok(Row {
+        message: row.get(0)?,
+        session: row.get(1)?,
+        state: State::read(&row.get::<_, String>(2)?),
+        written: number(3)?,
+        handed: number(4)?,
+        harness: row.get(5)?,
+        conversation: row.get(6)?,
+        agent: row.get(7)?,
+        body: body.and_then(|body| serde_json::from_str(&body).ok()),
+    })
+}
+
+impl Taken {
+    pub(crate) fn new(home: Option<PathBuf>) -> Self {
+        Self {
+            home,
+            ..Default::default()
+        }
+    }
+
+    /// Runs `act` on the store. Without a home nothing is kept, and the
+    /// answer is `none`.
+    fn with<T>(
+        &self,
+        none: T,
+        make: bool,
+        act: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    ) -> Result<T, String> {
+        let Some(home) = &self.home else {
+            return Ok(none);
+        };
+        #[cfg(test)]
+        if self.dead() {
+            return Err("the process ended".into());
+        }
+        let mut held = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        if held.is_none() {
+            if !make && !crate::run::store_is_there(home) {
+                return Ok(none);
+            }
+            *held = Some(crate::run::open_store(home)?);
+        }
+        let conn = held.as_ref().expect("opened above");
+        act(conn).map_err(|e| format!("the message could not be kept: {e}"))
+    }
+
+    fn open(&self) -> std::sync::MutexGuard<'_, HashMap<String, Option<u64>>> {
+        self.open.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether a run of this process has the message.
+    pub(crate) fn is_open(&self, message: &str) -> bool {
+        self.open().contains_key(message)
+    }
+
+    /// Whether what a run says became of the message counts here: any word
+    /// while the run has it, and once it let go of it, that its agent took
+    /// it after all.
+    pub(crate) fn counts(&self, message: &str, state: State) -> bool {
+        self.is_open(message)
+            || (state == State::Given
+                && self
+                    .let_go
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(message))
+    }
+
+    /// Makes a message this caller's own. False where another has it.
+    fn reserve(&self, message: &str) -> bool {
+        let mut open = self.open();
+        let free = !open.contains_key(message);
+        if free {
+            open.insert(message.to_string(), None);
+        }
+        free
+    }
+
+    /// Takes a message in. Only one caller is told it is its own to hand
+    /// over, however many ways the message came.
+    pub(crate) fn take(&self, new: &Incoming) -> Result<Found, String> {
+        let now = now_millis();
+        if new
+            .written
+            .is_some_and(|at| now.saturating_sub(at) > KEEP.as_millis() as u64)
+        {
+            return Err("the message is too old to be taken".into());
+        }
+        if !self.reserve(new.message) {
+            let known = self.row(new.message)?;
+            return Ok(Found::Known(known.map_or(State::Held, |row| row.state)));
+        }
+        let found = self.keep(new, now);
+        if !matches!(found, Ok(Found::Ours | Found::Left)) {
+            self.leave(new.message);
+        }
+        #[cfg(test)]
+        self.reaches(Point::AfterHeld);
+        found
+    }
+
+    /// Writes the row of a message this caller reserved, where there is
+    /// none.
+    fn keep(&self, new: &Incoming, now: u64) -> Result<Found, String> {
+        let body = new
+            .written
+            .and_then(|_| serde_json::to_string(&new.body).ok());
+        self.with(Found::Ours, true, |conn| {
+            conn.execute(
+                "DELETE FROM taken_messages WHERE taken < ?1",
+                [now.saturating_sub(KEEP.as_millis() as u64) as i64],
+            )?;
+            let made = conn.execute(
+                "INSERT OR IGNORE INTO taken_messages
+                    (message, phone, session, state, written, taken, harness, body)
+                 VALUES (?1, ?2, ?3, 'held', ?4, ?5, ?6, ?7)",
+                params![
+                    new.message,
+                    new.body.by.client,
+                    new.session,
+                    new.written.map(|at| at as i64),
+                    now as i64,
+                    new.harness,
+                    body
+                ],
+            )?;
+            if made == 1 {
+                return Ok(Found::Ours);
+            }
+            let state = conn.query_row(
+                "SELECT state FROM taken_messages WHERE message = ?1",
+                [new.message],
+                |row| Ok(State::read(&row.get::<_, String>(0)?)),
+            )?;
+            if state == State::Held {
+                return Ok(Found::Left);
+            }
+            let let_go = matches!(state, State::Passed | State::Refused | State::Unknown);
+            if !(new.again && let_go) {
+                return Ok(Found::Known(state));
+            }
+            // The conversation stays, whose history may have it by now.
+            let taken = conn.execute(
+                "UPDATE taken_messages
+                 SET state = 'held', session = ?2, harness = ?3, written = ?4, body = ?5,
+                     taken = ?6, handed = NULL, agent = NULL
+                 WHERE message = ?1 AND state = ?7",
+                params![
+                    new.message,
+                    new.session,
+                    new.harness,
+                    new.written.map(|at| at as i64),
+                    body,
+                    now as i64,
+                    state.name()
+                ],
+            )?;
+            Ok(if taken == 1 {
+                Found::Left
+            } else {
+                Found::Known(State::Held)
+            })
+        })
+    }
+
+    /// Takes a held message an earlier process left for this one to hand
+    /// over. False where another caller has it.
+    pub(crate) fn claim(&self, message: &str) -> bool {
+        if !self.reserve(message) {
+            return false;
+        }
+        let held = self
+            .row(message)
+            .is_ok_and(|row| row.is_some_and(|row| row.state == State::Held));
+        if !held {
+            self.leave(message);
+        }
+        held
+    }
+
+    /// Lets a held message wait for the session's next run.
+    pub(crate) fn leave(&self, message: &str) {
+        self.open().remove(message);
+    }
+
+    /// The message never went to the agent, and its sender was told so: its
+    /// id may be used again.
+    pub(crate) fn forget(&self, message: &str) {
+        self.said(self.with(0, false, |conn| {
+            conn.execute(
+                "DELETE FROM taken_messages
+                 WHERE message = ?1 AND state IN ('held', 'handing')",
+                [message],
+            )
+        }));
+        self.open().remove(message);
+    }
+
+    /// The words are about to go to the harness. Fails where the message is
+    /// not held any more, or that cannot be written down.
+    pub(crate) fn handing(
+        &self,
+        message: &str,
+        conversation: Option<&str>,
+        agent: Option<&str>,
+    ) -> Result<(), String> {
+        if !self.is_open(message) {
+            return Ok(());
+        }
+        #[cfg(test)]
+        self.reaches(Point::BeforeHanding);
+        let handed = now_millis();
+        let went = self.with(1, true, |conn| {
+            conn.execute(
+                "UPDATE taken_messages
+                 SET state = 'handing', handed = ?2, conversation = ?3, agent = ?4
+                 WHERE message = ?1 AND state = 'held'",
+                params![message, handed as i64, conversation, agent],
+            )
+        })?;
+        #[cfg(test)]
+        self.reaches(Point::AfterHanding);
+        if went == 1 {
+            if let Some(at) = self.open().get_mut(message) {
+                *at = Some(handed);
+            }
+            Ok(())
+        } else {
+            Err("that message was sent already".into())
+        }
+    }
+
+    /// The harness did not take the words this process handed it after all.
+    pub(crate) fn unhand(&self, message: &str) -> Result<(), String> {
+        let handed = self.open().get(message).copied().flatten();
+        self.settle_handed(message, handed, State::Held).map(|_| ())
+    }
+
+    /// What became of a message found on its way since `handed`. False where
+    /// it has gone on since: whoever moved it knows more.
+    pub(crate) fn settle_handed(
+        &self,
+        message: &str,
+        handed: Option<u64>,
+        state: State,
+    ) -> Result<bool, String> {
+        let (held, given) = (state == State::Held, state == State::Given);
+        self.with(0, false, |conn| {
+            conn.execute(
+                "UPDATE taken_messages
+                 SET state = ?3,
+                     handed = CASE WHEN ?4 THEN NULL ELSE handed END,
+                     body = CASE WHEN ?4 THEN body END,
+                     given = CASE WHEN ?5 THEN ?6 END
+                 WHERE message = ?1 AND state = 'handing' AND handed IS ?2",
+                params![
+                    message,
+                    handed.map(|at| at as i64),
+                    state.name(),
+                    held,
+                    given,
+                    now_millis() as i64
+                ],
+            )
+        })
+        .map(|changed| changed == 1)
+    }
+
+    /// What became of a message, for good. That the agent took it counts
+    /// over whatever was thought before.
+    pub(crate) fn settle(&self, message: &str, state: State) {
+        #[cfg(test)]
+        if state == State::Given {
+            self.reaches(Point::BeforeGiven);
+        }
+        let given = state == State::Given;
+        self.said(self.with(0, false, |conn| {
+            conn.execute(
+                "UPDATE taken_messages
+                 SET state = ?2, body = NULL, given = CASE WHEN ?3 THEN ?4 END
+                 WHERE message = ?1
+                   AND (state IN ('held', 'handing') OR (?3 AND state <> 'given'))",
+                params![message, state.name(), given, now_millis() as i64],
+            )
+        }));
+        {
+            let mut let_go = self.let_go.lock().unwrap_or_else(|e| e.into_inner());
+            if given {
+                let_go.remove(message);
+            } else {
+                let_go.insert(message.to_string());
+            }
+        }
+        self.open().remove(message);
+        #[cfg(test)]
+        if given {
+            self.reaches(Point::AfterGiven);
+        }
+    }
+
+    /// The row of a message.
+    pub(crate) fn row(&self, message: &str) -> Result<Option<Row>, String> {
+        self.with(None, false, |conn| {
+            conn.query_row(
+                &format!("SELECT {COLUMNS} FROM taken_messages WHERE message = ?1"),
+                [message],
+                row,
+            )
+            .optional()
+        })
+    }
+
+    /// The messages an earlier run of the session left with their words, in
+    /// the order written.
+    pub(crate) fn left(&self, session: &str) -> Result<Vec<Row>, String> {
+        let mut rows = self.with(vec![], false, |conn| {
+            conn.prepare(&format!(
+                "SELECT {COLUMNS} FROM taken_messages
+                 WHERE session = ?1 AND state IN ('held', 'handing') AND body IS NOT NULL
+                 ORDER BY written, rowid"
+            ))?
+            .query_map([session], row)?
+            .collect()
+        })?;
+        let open = self.open();
+        rows.retain(|row: &Row| !open.contains_key(&row.message));
+        Ok(rows)
+    }
+
+    /// When each message kept here was written, for those that say.
+    pub(crate) fn written(&self) -> HashMap<String, u64> {
+        self.with(HashMap::new(), false, |conn| {
+            conn.prepare("SELECT message, written FROM taken_messages WHERE written IS NOT NULL")?
+                .query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)))?
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// A write after the fact: without it the harness's history still says
+    /// what became of the message.
+    fn said<T>(&self, wrote: Result<T, String>) {
+        if let Err(error) = wrote {
+            #[cfg(test)]
+            if self.dead() {
+                return;
+            }
+            eprintln!("chord: {error}");
+        }
+    }
+
+    /// Ends the process, as far as the store can tell, at `point`.
+    #[cfg(test)]
+    pub(crate) fn dies_at(&self, point: Point) {
+        *self.dies.lock().unwrap() = Some((point, false));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reaches(&self, at: Point) {
+        if let Some((point, dead)) = self.dies.lock().unwrap().as_mut() {
+            *dead |= *point == at;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dead(&self) -> bool {
+        self.dies.lock().unwrap().is_some_and(|(_, dead)| dead)
+    }
+}
+
+#[cfg(test)]
+#[path = "taken_tests.rs"]
+mod tests;

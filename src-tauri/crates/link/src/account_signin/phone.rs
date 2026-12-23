@@ -65,11 +65,15 @@ impl Phone {
 
     /// The clock's time, corrected.
     pub fn now(&self) -> u64 {
-        let correction = *self
+        self.clock.now().saturating_add_signed(self.correction())
+    }
+
+    /// What the clock is behind the API's, in seconds.
+    fn correction(&self) -> i64 {
+        *self
             .correction
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        self.clock.now().saturating_add_signed(correction)
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn correct_to(&self, api_time: u64) {
@@ -91,6 +95,13 @@ enum Asked {
 }
 
 impl Client {
+    /// What the phone's clock is behind the API's, in seconds, as far as the
+    /// API said when it refused the time; zero for a client that is no
+    /// phone.
+    pub fn clock_correction(&self) -> i64 {
+        self.phone.as_ref().map_or(0, |phone| phone.correction())
+    }
+
     pub(crate) fn phone_now(&self) -> u64 {
         self.phone
             .as_ref()

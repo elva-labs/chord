@@ -1533,15 +1533,21 @@ mod through_the_broker {
         /// Opens the hosting desktop from the other, with a hello, and
         /// hands back the connection and the events it hears.
         fn open(&self) -> (Arc<Connection>, Heard) {
+            self.open_from(&self.opening, "desk-there")
+        }
+
+        /// Opens the hosting desktop from `opening`, as the desktop app
+        /// that names itself `client`.
+        fn open_from(&self, opening: &RelayClient, client: &str) -> (Arc<Connection>, Heard) {
             let events: Heard = Arc::default();
             let connection = Connection::unopened(Box::new({
                 let events = Arc::clone(&events);
                 move |event, payload| events.lock().unwrap().push((event.to_string(), payload))
             }));
-            connection.reopen_carried(self.opening.open(self.here.id).unwrap());
+            connection.reopen_carried(opening.open(self.here.id).unwrap());
             let answer = connection
                 .hello(
-                    json!({ "client": "desk-there", "label": "there", "protocol": [RANGE.oldest, RANGE.newest], "daemon": true, "conducts": true }),
+                    json!({ "client": client, "label": "there", "protocol": [RANGE.oldest, RANGE.newest], "daemon": true, "conducts": true, "can": ["frameRepair"] }),
                     PATIENCE,
                 )
                 .unwrap();
@@ -1763,6 +1769,56 @@ mod through_the_broker {
             until("the superseded session closes", || !old.is_alive());
         }
         current.call("ping", Value::Null).unwrap();
+    }
+
+    #[test]
+    fn two_desktops_on_one_host_each_repair_a_loss_and_reopen_alone() {
+        let far = machine(0x43, &ask(1));
+        let world = desktops_beside(Some(&far));
+        world.host();
+        let folder = world._scratch.path().join("far");
+        let second = RelayClient::start(
+            Arc::new(fake(
+                &far,
+                "host-token",
+                world._broker.port,
+                RelayState::On,
+                world.devices.clone(),
+            )),
+            vec![Carrier::PlainTcp],
+            map_path(&folder),
+            super::removals_path(&folder),
+            Arc::new(|| {}),
+        );
+        until("the second desktop hears the host", || {
+            second
+                .heard()
+                .get(&world.here.id)
+                .is_some_and(|h| h.openable && h.online)
+        });
+        let (replaced, _) = world.open();
+        let (other, _) = world.open_from(&second, "desk-far");
+        let (current, _) = world.open();
+        until("the first desktop's earlier session closes", || {
+            !replaced.is_alive()
+        });
+        for device in [world.there.id, far.id] {
+            world._broker.fault_frame(device, 4, false);
+        }
+        let reading: Vec<_> = [&current, &other]
+            .map(|connection| {
+                let connection = Arc::clone(connection);
+                std::thread::spawn(move || {
+                    connection.call_within("relay_test_history", Value::Null, PATIENCE * 4)
+                })
+            })
+            .into();
+        for answer in reading {
+            let history = answer.join().unwrap().unwrap();
+            assert_eq!(history["items"].as_array().unwrap().len(), 2975);
+        }
+        assert!(current.is_alive() && other.is_alive());
+        assert_eq!(world.hosting.attached().len(), 2);
     }
 
     #[test]

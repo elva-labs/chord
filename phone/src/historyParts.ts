@@ -4,6 +4,9 @@ import type { IntegratedHistory } from "./core";
 export type ReadHistory = IntegratedHistory & {
   models?: import("$lib/conversation.svelte").Conversation["inheritedModels"];
   live?: IntegratedHistory["items"];
+  /** The list of steps made before what this holds, from a computer that
+      tells it. */
+  plan?: import("./core").CurrentPlan;
   part?: { cursor?: string; anchors?: (string | null)[]; keys?: string[]; edges?: boolean[]; ids: string[]; before: boolean; after: boolean; missing: boolean; shortened: boolean };
 };
 
@@ -16,7 +19,7 @@ export function joinHistory(kept: ReadHistory | null, read: ReadHistory, directi
     const keep = kept.part.ids.map((_, at) => at).filter((at) => !known.has(kept.part!.keys?.[at] ?? kept.part!.ids[at]));
     return {
       models: kept.models ?? read.models,
-      items: [...read.items, ...keep.map((at) => kept.items[at])], cut: read.cut,
+      items: [...read.items, ...keep.map((at) => kept.items[at])], cut: read.cut, plan: read.plan,
       part: { ...kept.part,
         keys: [...(read.part.keys ?? read.part.ids), ...keep.map((at) => kept.part!.keys?.[at] ?? kept.part!.ids[at])],
         edges: read.part.edges && kept.part.edges ? [...read.part.edges, ...keep.map((at) => kept.part!.edges![at])] : undefined,
@@ -40,6 +43,6 @@ export function joinHistory(kept: ReadHistory | null, read: ReadHistory, directi
       edges?.splice(slot, 0, read.part!.edges?.[n] ?? false);
     } else { items[at] = read.items[n]; ids[at] = id; }
   });
-  return { items, models: kept.models ?? read.models, cut: kept.cut, part: { ...read.part, cursor: read.part.cursor ?? kept.part.cursor, ids, keys, edges,
+  return { items, models: kept.models ?? read.models, cut: kept.cut, plan: kept.plan ?? read.plan, part: { ...read.part, cursor: read.part.cursor ?? kept.part.cursor, ids, keys, edges,
     shortened: kept.part.shortened || read.part.shortened, before: kept.part.before } };
 }

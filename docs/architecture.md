@@ -107,9 +107,15 @@ with its own core, which states the desktop's types but holds only the calls
 a phone has, so a shared component that calls anything else fails the
 phone's type check. What only a phone does is a second, small interface
 beside it. The page is drawn edge to edge under the system's bars and pads
-itself by the insets Android reports, which the app's activity hands it
-along with the bars' appearance, since the WebView's safe-area insets are
-always zero.
+itself by the insets the app's bridge reports, which also takes the bars'
+appearance. Android's activity is the bridge there, since the WebView's
+safe-area insets are always zero. An iPhone's is a script that reads the safe
+area on the page and hears the keyboard's height from native code, which
+keeps WebKit from moving the page for the keyboard itself. It also reads the
+size of the system's body text and scales the page's text by it, which
+Android's WebView does by itself. The bridge also says which phone it is on. The page's words that name a part of the system,
+and what it offers of what only some phones do, come from one module that
+reads it.
 
 The git the core runs, for projects and for plugins, always works on the
 repository in the folder it is run in. It clears the variables that name a

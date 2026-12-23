@@ -156,7 +156,7 @@ pub(crate) fn replay(
     images: &[Image],
     sender: Option<MessageSender>,
 ) -> Result<(), String> {
-    deliver_as(sessions, id, message, text, images, &[], None, sender)
+    deliver_as(sessions, id, message, text, images, &[], None, sender, None)
 }
 
 /// Says in the session's conversation what became of its queue.

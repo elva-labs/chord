@@ -9,11 +9,11 @@
   onMount(() => {
     const current = list.querySelector<HTMLElement>(".active, .part");
     if (current && !history && list.scrollHeight > list.clientHeight)
-      list.scrollTop = current.offsetTop - list.offsetTop - 62;
+      list.scrollTop = current.offsetTop - list.offsetTop - Math.max(0, Math.min(62, (list.clientHeight - current.offsetHeight) / 2));
   });
 </script>
 
-<ol data-find={history ? undefined : plan.listKey} bind:this={list} class:history tabindex="-1" data-testid="step-list">
+<ol data-find={history ? undefined : plan.listKey} bind:this={list} class:history tabindex="-1" aria-label="The agent’s steps" data-testid="step-list">
   {#each plan.steps as step}
     {@const part = still && step.status === "active"}
     <li class={part ? "part" : step.status}>

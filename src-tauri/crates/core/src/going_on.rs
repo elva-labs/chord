@@ -92,9 +92,10 @@ pub const UNANSWERED_END: &str = "End of the user's unanswered messages.";
 /// briefing, up to the first line that is exactly its end line, which no
 /// record's line can be, and then the note on the user's unanswered
 /// messages, which each of them reappears on its own as. Either is taken
-/// out only whole.
+/// out only whole, as is the note on a message read late, which goes ahead
+/// of them both.
 pub fn without_briefing(text: &str) -> &str {
-    without_unanswered(after_briefing(text))
+    without_unanswered(after_briefing(crate::late::without_note(text)))
 }
 
 /// Whether `line` is `marker`, or `marker` as an earlier version wrote it, with "the workbench" for Chord.

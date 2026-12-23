@@ -179,6 +179,7 @@ import {
   type Session,
   type Told,
   onWaitingCheck,
+  unsentTo,
 } from "$lib/sessions.svelte";
 import { orchestratorPrompt, startsOnly } from "$lib/workflowInstructions";
 import { workflowNamed } from "$lib/workflows.svelte";
@@ -321,6 +322,9 @@ export class Link {
   /** The run of the session another device or computer started, while
       the row is taking it up. */
   takingUp: string | null = null;
+  /** The run this window started for the row, until it ends: closing the
+      row stops it, whoever else reports it. */
+  startedHere: string | null = null;
   /** The first prompt was sent, for a session started with one. */
   prompted = false;
   /** The message that carried the first prompt. */
@@ -350,7 +354,7 @@ export class Link {
   /** Messages sent while the run behind the row starts again, in the order
       sent: each goes to the new run once it is up, or fails with why there
       is none. */
-  queued: { go: (handle: string) => void; miss: (error: unknown) => void }[] = [];
+  queued: { words: string; images: number; go: (handle: string) => void; miss: (error: unknown) => void }[] = [];
   /** The agent's word that the usage limit refused the running turn, as
       it came just before the turn's end: the window used up and when it
       starts over, in seconds. */
@@ -1025,6 +1029,7 @@ function lastSaid(parts: Part[]): string | null {
 function ended(session: Session, link: Link, code: number | null, clean: boolean) {
   if (link.handle !== null) byHandle.delete(link.handle);
   link.handle = null;
+  link.startedHere = null;
   // A run a reopen stopped goes on the other way, and its row never ends.
   if (runEnded(session.key)) return;
   session.status = clean && !link.conversation.notLoggedIn ? "exited" : "crashed";
@@ -1258,6 +1263,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told, sto
     return;
   }
   row.following = false;
+  link.startedHere = started.id;
   link.handle = started.id;
   link.laid = null;
   // A fork that could not be made again goes on as a fresh conversation,
@@ -1372,13 +1378,31 @@ export function onForks(hooks: ForkHooks) {
     device is starting again at that moment. */
 const STARTED_ELSEWHERE = "being started again on another device";
 
+/** Takes the first prompt not sent yet and the messages waiting for the
+    run off a row, in the order they were to go. A terminal is typed words
+    alone, so images left out are named. */
+function takeUnsent(row: Session, link: Link, error: unknown): string[] {
+  const words = (text: string, images: number) =>
+    images === 0 ? text : `${text} (${images === 1 ? "an image" : `${images} images`} left out)`.trim();
+  const unsent = row.prompt !== null && !link.prompted ? [row.prompt] : [];
+  for (const one of link.owed.splice(0)) unsent.push(words(one.text, one.images.length));
+  for (const one of link.queued.splice(0)) {
+    // What went ahead of the words counts as not told.
+    one.miss(error);
+    unsent.push(words(one.words, one.images));
+  }
+  return unsent.filter((text) => text.trim() !== "");
+}
+
 async function startFailed(key: string, link: Link, error: unknown) {
   link.busy = false;
   // A window can win the start without sending a started event.
   const row = byKey(key);
   if (error instanceof LiveRun && row) {
     if (error.terminal) {
+      const unsent = takeUnsent(row, link, error);
       followTerminal(row, error.handle);
+      if (unsent.length > 0) unsentTo(key, unsent);
       return;
     }
     if (await reattach(key, error.handle, true, { following: true }) === "up") {
@@ -2270,7 +2294,8 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
       const { before, after, marked } = aroundSnapshot(heard, snapshot);
       const at = snapshot.seq;
       link.handle = handle;
-      if (following !== undefined) session.following = following && hostOf(session.project) !== null;
+      if (following !== undefined)
+        session.following = following && link.startedHere !== handle && hostOf(session.project) !== null;
       link.laid = at === undefined ? null : { handle, seq: at };
       link.ranWith = { compactAt: snapshot.compactAt, compactsAsSet: snapshot.compactsAsSet };
       heardRanWith(hostOf(session.project), link.ranWith);
@@ -2758,7 +2783,7 @@ export function send(
   // gone, a message waits its turn behind them.
   if (link.handle !== null && anew === null && !link.restarting && link.queued.length === 0) go(link.handle);
   else {
-    link.queued.push({ go, miss });
+    link.queued.push({ words, images: images.length, go, miss });
     if (anew !== null) void startAnew(key, link, anew);
   }
   return id;

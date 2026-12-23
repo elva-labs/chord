@@ -1,4 +1,14 @@
 {
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Chord",
+        "disableInputAccessoryView": true,
+        "allowLinkPreview": false
+      }
+    ]
+  },
   "bundle": {
     "iOS": {
       "minimumSystemVersion": "18.0"
