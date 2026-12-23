@@ -138,7 +138,9 @@ impl AccountHere {
     /// older version deletes the record of a session that has left it, so
     /// the account cannot tell the two apart. The messages held for the move
     /// wait for the next start here, and the next pass writes the record
-    /// anew. A session that the account still has is not taken this way.
+    /// anew. A record that is there again and names this machine loses any
+    /// offer it carries, so that no other machine takes the session by it.
+    /// A session that another machine is the home of is not taken this way.
     pub fn start_here_anyway(&self, token: &str) -> Result<Status, String> {
         let inner = &self.inner;
         let lock = inner.moves.session(token);
@@ -146,24 +148,14 @@ impl AccountHere {
         let mark = held_moves::read(&inner.home, token)?
             .filter(|mark| mark.deleted)
             .ok_or("This session is not held for a machine that deleted it.")?;
-        let carried = match inner.home_of(&mark, Change::Inspect)?.1 {
-            Claim::DeletedBy(_) | Claim::Gone => false,
-            Claim::Claimed => inner
-                .engine_now()?
-                .queue_carried(token, &mark.claim)
-                .map_err(|e| e.to_string())?,
-            Claim::Moved(_) => {
-                return Err("The session is in the account again, on another machine. Continue it here from there.".into())
-            }
+        match inner.return_here(&mark, true)? {
+            Claim::DeletedBy(_) | Claim::Gone | Claim::Claimed => {}
+            Claim::Moved(_) => return Err(
+                "The session is in the account again, on another machine. Move it here from there."
+                    .into(),
+            ),
             Claim::Changed | Claim::Unread => return Err(UNCONFIRMED.into()),
-        };
-        crate::kept_asks::take_in(
-            &crate::kept_asks::path(&inner.home),
-            &mark.conversation,
-            &[],
-        )?;
-        inner.brought_back(token);
-        inner.release(&mark, carried)?;
+        }
         inner.slot().held.due = Some(inner.time.now());
         Ok(Status::Released)
     }
@@ -487,6 +479,28 @@ impl Inner {
         }
     }
 
+    /// Takes back a session whose record was deleted there, unless the
+    /// account names another machine as its home or cannot say, and answers
+    /// what the account said. One the account still does not have is taken
+    /// back only when the user `confirmed` that it is not there. What it
+    /// held waits for the next start here, and what was offered of it is
+    /// withdrawn.
+    fn return_here(&self, mark: &Mark, confirmed: bool) -> Result<Claim, String> {
+        let (engine, claim) = self.home_of(mark, Change::Release)?;
+        let carried = match claim {
+            Claim::DeletedBy(_) | Claim::Gone if !confirmed => return Ok(claim),
+            Claim::DeletedBy(_) | Claim::Gone => false,
+            Claim::Claimed => engine
+                .queue_carried(&mark.token, &mark.claim)
+                .map_err(|e| e.to_string())?,
+            Claim::Moved(_) | Claim::Changed | Claim::Unread => return Ok(claim),
+        };
+        crate::kept_asks::take_in(&crate::kept_asks::path(&self.home), &mark.conversation, &[])?;
+        self.brought_back(&mark.token);
+        self.release(mark, carried)?;
+        Ok(claim)
+    }
+
     /// Takes away the mark of a session that went elsewhere once the list
     /// of such sessions, which refuses its start too, holds it, or once it
     /// is back here. The mark of one whose record was deleted there stands
@@ -498,6 +512,12 @@ impl Inner {
                 .is_ok_and(|here| here.contains(&mark.token))
         };
         if back() {
+            if mark.deleted {
+                return match self.return_here(mark, false)? {
+                    Claim::Claimed => Ok(Status::Released),
+                    _ => Err(UNCONFIRMED.into()),
+                };
+            }
             self.unmark(&mark.token)?;
         } else if let Some(to) = mark.left.as_ref().filter(|_| mark.deleted) {
             self.list_deleted_there(&mark.token, to);
@@ -512,9 +532,10 @@ impl Inner {
         self.unmark(&mark.token)
     }
 
-    /// Deletes the records that stayed for a held session only: of one
-    /// archived, or of a project that stopped syncing, meanwhile.
-    fn forget_what_waited(&self, engine: &Engine) {
+    /// Deletes the records that stayed only for a held session, or for a
+    /// claim that waited: of one archived, or of a project that stopped
+    /// syncing, meanwhile.
+    pub(super) fn forget_what_waited(&self, engine: &Engine) {
         let now = self.time.now();
         let _ = engine.forget_switched_off(now);
         let mut slot = self.slot();
