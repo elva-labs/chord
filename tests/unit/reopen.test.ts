@@ -73,21 +73,27 @@ const spawned: SpawnOptions[] = [];
 /** The ptys on other machines taken up again, and the ones a machine no
     longer runs. */
 const takenUp = vi.hoisted(() => ({
+  conflict: null as string | null,
   ids: [] as string[],
+  killed: [] as string[],
+  detached: [] as string[],
   gone: new Set<string>(),
   away: new Set<string>(),
   ended: new Map<string, { code: number | null; clean: boolean }>(),
 }));
 
-vi.mock("$lib/core", () => ({
+vi.mock("$lib/core", async (actual) => ({
+  ...(await actual<typeof import("$lib/core")>()),
   core: () => withLoginCore({
     sessionStoreGet: installed.read,
     sessionStoreUpdate: installed.write,
     spawn: async (options: SpawnOptions) => {
       spawned.push(options);
+      if (takenUp.conflict) throw new Error("session already running: " + takenUp.conflict);
       return { ptyId: `pty-${spawned.length + 10}`, sessionId: options.session ?? null };
     },
-    kill: async () => {},
+    ptyDetach: async (id: string) => { takenUp.detached.push(id); },
+    kill: async (id: string) => { takenUp.killed.push(id); },
     resize: async () => {},
     ptyReattach: async (id: string) => {
       if (takenUp.gone.has(id)) throw new Error("no such session");
@@ -135,6 +141,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  takenUp.conflict = null;
   stop();
   resetSwitches();
 });
@@ -183,6 +190,46 @@ describe("settling the start", () => {
 });
 
 describe("keeping the record", () => {
+  it("recovers a manual reopen only for a legacy earlier row without a starter", async () => {
+    const { heldRowOf } = await import("$lib/sessionsHeld.svelte");
+    const { emptySessionStore } = await import("$lib/sessionStore");
+    const ids = ["manual", "explicit", "child"];
+    takeStoredContinuations(null, {
+      ...emptySessionStore(),
+      continuations: Object.fromEntries(ids.map(id => [id + "-fresh", { from: id, back: null, took: id }])),
+    });
+    conductor.started.lead = [{ id: "child", project: A, worktree: null, agent: "claude-code", name: null }];
+    localStorage.setItem(KEY, JSON.stringify({ open: [...ids, "main"].map(id => ({
+      project: A, id, agent: "claude-code", startIn: null, model: null,
+      ...(id === "explicit" ? { detached: false } : {}),
+    })) }));
+    stop = reopen();
+    flushSync();
+    takeStoredContinuations(null, emptySessionStore());
+    const held = (id: string) => heldRowOf(forProject(A).find(row => row.id === id)!);
+    expect(held("manual")).toMatchObject({ detached: true, starter: null });
+    expect(held("child").starter).toBe("lead");
+    expect(held("main").detached).not.toBe(true);
+    expect(held("explicit").detached).not.toBe(true);
+    expect(record().open).toContainEqual(expect.objectContaining({ id: "explicit", detached: false }));
+    expect(record().open).toContainEqual(expect.objectContaining({ id: "manual", detached: true }));
+  });
+
+  it("keeps a detached earlier row across restarts even with its successor in history", async () => {
+    const { heldRowOf } = await import("$lib/sessionsHeld.svelte");
+    const { going } = await import("$lib/goingOn.svelte");
+    going.lineage.fresh = "earlier";
+    sessions.history[A] = [{ id: "fresh", agent: "claude-code", account: null, title: null, modified: 1, size: 1 }];
+    localStorage.setItem(KEY, JSON.stringify({ open: [
+      { project: A, id: "earlier", agent: "claude-code", startIn: null, model: null, detached: true },
+    ] }));
+    stop = reopen();
+    flushSync();
+    delete going.lineage.fresh;
+    expect(record().open).toMatchObject([{ id: "earlier", token: forProject(A)[0].token, detached: true }]);
+    expect(heldRowOf(forProject(A)[0]).detached).toBe(true);
+  });
+
   it("records the live sessions and the one on screen", () => {
     stop = reopen();
     live(A, "one");
@@ -393,11 +440,80 @@ describe("terminals on another machine", () => {
 
   beforeEach(() => {
     takenUp.ids.length = 0;
+    takenUp.detached.length = 0;
     takenUp.gone.clear();
     takenUp.away.clear();
     takenUp.ended.clear();
     localStorage.removeItem("chord.remoteShells");
     workspace.open.push(repo(R));
+  });
+
+  it("waits for the stopped terminal to exit before resuming the same token", async () => {
+    const row = create(R, "conv-7", "claude-code", null, null, null, null, undefined, "terminal");
+    started(row.key, PTY, "conv-7");
+    close(row.key);
+    takenUp.conflict = "pty-7";
+    const next = create(R, "conv-7", "claude-code", null, null, null, null, undefined, "terminal");
+    expect(next.token).toBe(row.token);
+    const resumed = launch(next.key, 80, 24, () => {});
+    await vi.waitFor(() => expect(spawned.some(s => s.token === row.token)).toBe(true));
+    takenUp.conflict = null;
+    ended({ id: PTY, code: null, clean: false });
+    expect(await resumed).toBe(true);
+    expect(next.ptyId).not.toBe(PTY);
+    expect(takenUp.ids).toEqual([]);
+  });
+
+  it("reports a terminal still stopping without attaching to it or showing its id", async () => {
+    vi.useFakeTimers();
+    try {
+      const row = create(R, "conv-7", "claude-code", null, null, null, null, undefined, "terminal");
+      started(row.key, PTY, "conv-7");
+      close(row.key);
+      takenUp.conflict = "pty-7";
+      const next = create(R, "conv-7", "claude-code", null, null, null, null, undefined, "terminal");
+      const resumed = launch(next.key, 80, 24, () => {});
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(await resumed).toBe(false);
+      expect(next.error).toBe("The terminal is still stopping. Try again in a moment.");
+      expect(takenUp.ids).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejoins the named terminal on a resume from Earlier", async () => {
+    takenUp.conflict = "pty-7";
+    const row = create(R, "conv-7", "claude-code", null, null, null, null, undefined, "terminal");
+    expect(await launch(row.key, 80, 24, () => {})).toBe(true);
+    expect(row.ptyId).toBe(PTY);
+    expect(row.following).toBe(true);
+    close(row.key);
+    expect(takenUp.detached).toContain(PTY);
+  });
+
+  it("keeps a run id out of a terminal error when the live run is integrated", async () => {
+    takenUp.conflict = "int-7";
+    const row = create(R, "conv-7", "claude-code", null, null, null, null, undefined, "terminal");
+    expect(await launch(row.key, 80, 24, () => {})).toBe(false);
+    expect(row.error).toContain("conversation");
+    expect(row.error).not.toContain("int-7");
+  });
+
+  it("detaches a followed terminal on close even after the app restarts", async () => {
+    takenUp.killed.length = 0;
+    localStorage.setItem(KEY, JSON.stringify({
+      open: [{ project: R, id: "conv-7", agent: "claude-code", startIn: null, model: null, pty: PTY, following: true, token: "t-7" }],
+      active: null,
+    }));
+    stop = reopen();
+    const [back] = forProject(R);
+    expect(await launch(back.key, 80, 24, () => {})).toBe(true);
+    flushSync();
+    expect(JSON.parse(localStorage.getItem(KEY)!).open[0]).toMatchObject({ following: true, token: "t-7" });
+    close(back.key);
+    expect(takenUp.killed).toEqual([]);
+    expect(takenUp.detached).toEqual([PTY]);
   });
 
   it("keeps the pty of a terminal session there on record, and shows it again rather than resuming", async () => {

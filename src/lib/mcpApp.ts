@@ -1,5 +1,37 @@
+import { SvelteMap } from "svelte/reactivity";
+
+export const appFrames = Symbol("MCP app frames");
+
+/** Rows with a live sandbox stay mounted. Releasing a slot never starts
+    another app, even if the old row comes back into view. */
+export class AppFrames {
+  private running = new Set<() => void>();
+
+  thread() {
+    const rows = new SvelteMap<() => void, string>();
+    return {
+      rows: () => new Set(rows.values()),
+      keep: (row: string, close: () => void, automatic = false) => {
+        if (this.running.size >= 3) {
+          if (automatic) return undefined;
+          this.running.values().next().value?.();
+        }
+        this.running.add(close);
+        rows.set(close, row);
+        return () => {
+          this.running.delete(close);
+          rows.delete(close);
+        };
+      },
+    };
+  }
+}
+
+export const windowFrames = new AppFrames();
+export const appVisible = Symbol("MCP app visibility");
 export const appSession = Symbol("MCP app session");
 export interface View {
+  title?: string | null;
   html: string;
   input: unknown;
   result: unknown;
@@ -152,21 +184,129 @@ export function bridge(view: View, send: (message: object) => void, ready: () =>
 
 /** Only the trusted outer document forwards messages from its own app.
     Both layers enforce the same policy, even for a complete HTML document. */
-export function appDocument(html: string): string {
+export function appDocument(html: string, name = "MCP app"): string {
   const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
     "img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; " +
-    "frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'";
+    "webrtc 'block'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'";
   const attribute = (text: string) => text.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
-  const head = `<meta name="color-scheme" content="light dark"><meta http-equiv="Content-Security-Policy" content="${attribute(policy)}"><meta name="referrer" content="no-referrer">`;
+  const head = `<meta http-equiv="x-dns-prefetch-control" content="off"><meta name="color-scheme" content="light dark"><meta http-equiv="Content-Security-Policy" content="${attribute(policy)}"><meta name="referrer" content="no-referrer">`;
+  const controls = `<script>(()=>{
+    for (const key of ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel",
+      "RTCDataChannelEvent", "RTCDtlsTransport", "RTCIceTransport", "RTCSctpTransport",
+      "RTCRtpTransport", "RTCQuicTransport", "RTCTransport"]) {
+      Object.defineProperty(window, key, {value: undefined, writable: false, configurable: false});
+    }
+    // frame-src does not stop srcdoc. Watch each tree separately,
+    // including closed roots, before handing it to the app.
+    const nested = "iframe,frame,object,embed";
+    const matches = Function.prototype.call.bind(Element.prototype.matches);
+    const find = Function.prototype.call.bind(Element.prototype.querySelectorAll);
+    const remove = Function.prototype.call.bind(Element.prototype.remove);
+    const observer = new MutationObserver(records => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node.nodeType !== 1) continue;
+          if (matches(node, nested)) remove(node);
+          else for (const child of find(node, nested)) remove(child);
+        }
+      }
+    });
+    const observe = observer.observe.bind(observer);
+    const options = {childList: true, subtree: true};
+    observe(document, options);
+    const attach = Function.prototype.call.bind(Element.prototype.attachShadow);
+    Element.prototype.attachShadow = function(init) {
+      const root = attach(this, init);
+      observe(root, options);
+      return root;
+    };
+    // Only this first script holds the sending port. Bind the native methods
+    // before page code can change them. Events never bubble across frames.
+    const {port1, port2} = new MessageChannel();
+    const send = port1.postMessage.bind(port1);
+    const stamp = Object.getOwnPropertyDescriptor(Event.prototype, "timeStamp").get;
+    const time = Function.prototype.call.bind(stamp);
+    const origin = performance.timeOrigin;
+    let pressed = 0;
+    const press = event => {
+      if (event.isTrusted) pressed = origin + time(event);
+    };
+    let check = 0;
+    port1.onmessage = () => send({check: ++check, pressed});
+    addEventListener("pointerdown", press, true);
+    addEventListener("mousedown", press, true);
+    parent.postMessage("app-input", "*", [port2]);
+    // The app communicates with the relay only through postMessage.
+    // Keep source === parent for bridge clients, without giving focus
+    // to the relay even for the duration of a round trip.
+    const relay = parent;
+    const host = Object.freeze({postMessage: relay.postMessage.bind(relay), focus() {}});
+    const define = Object.defineProperty;
+    addEventListener("message", event => {
+      if (event.source === relay) define(event, "source", {value: host});
+    }, true);
+    define(window, "parent", {value: host, configurable: false, writable: false});
+    window.focus = () => {};
+    const focused = document.hasFocus.bind(document);
+    for (const type of [HTMLElement, SVGElement, window.MathMLElement]) {
+      const focus = type?.prototype.focus;
+      if (focus) type.prototype.focus = function(options) {
+        if (focused()) focus.call(this, {...options, preventScroll: true});
+      };
+    }
+    // A native focusing step can receive keys before the window can
+    // restore focus across processes. Show dialogs without that step.
+    for (const method of ["show", "showModal"]) {
+      const show = HTMLDialogElement.prototype[method];
+      HTMLDialogElement.prototype[method] = function() {
+        if (focused() || this.inert) return show.call(this);
+        this.inert = true;
+        try { return show.call(this); }
+        finally { this.inert = false; }
+      };
+    }
+    const cancel = Function.prototype.call.bind(Event.prototype.preventDefault);
+    const closest = Function.prototype.call.bind(Element.prototype.closest);
+    addEventListener("click", event => {
+      if (!event.isTrusted && !focused() && event.target instanceof Element && closest(event.target, "label"))
+        cancel(event);
+    }, true);
+    // Native select() can take focus without calling HTMLElement.focus.
+    for (const prototype of [HTMLInputElement.prototype, HTMLTextAreaElement.prototype]) {
+      const select = prototype.select;
+      prototype.select = function() {
+        if (focused()) select.call(this);
+      };
+    }
+    const scroll = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function(options) {
+      const align = typeof options === "boolean" ? {block: options ? "start" : "end"} : options;
+      scroll.call(this, {...align, container: "nearest"});
+    };
+    if (Element.prototype.scrollIntoViewIfNeeded) {
+      Element.prototype.scrollIntoViewIfNeeded = function(center = true) {
+        const box = this.getBoundingClientRect();
+        const block = center && (box.top < 0 || box.bottom > innerHeight) ? "center" : "nearest";
+        const inline = center && (box.left < 0 || box.right > innerWidth) ? "center" : "nearest";
+        scroll.call(this, {block, inline, container: "nearest"});
+      };
+    }
+  })();</script>`;
   const relay = `const valid = ${appMessage.toString()};
   addEventListener("securitypolicyviolation", e=>{
     if(e.effectiveDirective==="frame-src")parent.postMessage("navigation-blocked","*");
   });
+  let connected = false;
   addEventListener("message",e=>{
     const child=document.querySelector("iframe")?.contentWindow;
     if(!child)return;
     if(e.source===parent)child.postMessage(e.data,"*");
-    else if(e.source===child && e.origin==="null" && valid(e.data))parent.postMessage(e.data,"*");
+    else if(e.source===child && e.origin==="null"){
+      if(!connected && e.data==="app-input" && e.ports.length===1){
+        connected=true;
+        parent.postMessage("app-input","*",[e.ports[0]]);
+      } else if(valid(e.data))parent.postMessage(e.data,"*");
+    }
   });`;
-  return `<!doctype html>${head}<style>body{margin:0}iframe{display:block;width:100%;height:100vh;border:0}</style><script>${relay}</script><iframe sandbox="allow-scripts" title="MCP app" srcdoc="${attribute("<!doctype html>"+head+html)}"></iframe>`;
+  return `<!doctype html>${head}<style>body{margin:0}iframe{display:block;width:100%;height:100vh;border:0}</style><script>${relay}</script><iframe sandbox="allow-scripts" allow="focus-without-user-activation 'none'" title="${attribute(name)}" srcdoc="${attribute("<!doctype html>"+head+controls+html)}"></iframe>`;
 }

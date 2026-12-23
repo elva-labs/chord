@@ -834,13 +834,13 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: The emulator's snapshot
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         id: avd
         with:
           path: |
             ~/.android/avd/*
             ~/.android/adb*
-          key: avd-37.0-google_apis-x86_64-2
+          key: avd-37.0-google_apis-x86_64-3
       # sdkmanager installs a newer copy of the tools beside the one there
       # is, under latest-2, and the emulator's action uses latest.
       - name: The latest command-line tools
@@ -867,6 +867,30 @@ jobs:
             grep -x 'target=android-37.0' ~/.android/avd/test.ini
             adb start-server
           script: echo "The snapshot is made."
+      # The action asks the emulator to quit and does not wait. The emulator
+      # writes its snapshot as it quits, and one saved before that ends holds
+      # a lock that stops every emulator started from it.
+      - name: Wait for the snapshot to be written
+        if: steps.avd.outputs.cache-hit != 'true'
+        run: |
+          for _ in $(seq 180); do
+            pgrep -f qemu-system > /dev/null || break
+            sleep 1
+          done
+          if pgrep -af qemu-system; then
+            echo "The emulator is still writing its snapshot."
+            exit 1
+          fi
+          ls -la ~/.android/avd/test.avd ~/.android/avd/test.avd/snapshots/default_boot
+          test ! -e ~/.android/avd/test.avd/snapshot.lock.lock
+      - name: Keep the emulator's snapshot
+        if: steps.avd.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: ${{ steps.avd.outputs.cache-primary-key }}
       - if: needs.gate.outputs.warm != 'true'
         uses: reactivecircus/android-emulator-runner@v2
         env:

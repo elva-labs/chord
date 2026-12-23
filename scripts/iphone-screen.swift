@@ -35,10 +35,14 @@ if CommandLine.arguments[1] == "--picture" {
 }
 
 let unwanted = CommandLine.arguments.dropFirst(4)
-// A virtual Mac can take minutes to draw an app on a phone that just started.
-let deadline = Date().addingTimeInterval(240)
+// A virtual Mac can take minutes to draw an app on a phone that just started,
+// and minutes more for a prompt over it. Each new screen gets its own wait.
+let wait: TimeInterval = 240
+let deadline = Date().addingTimeInterval(600)
+var changed = Date()
 var read: [String] = []
-while Date() < deadline {
+var drawn: String?
+while Date() < min(deadline, changed.addingTimeInterval(wait)) {
     let capture = Process()
     capture.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
     capture.arguments = ["simctl", "io", CommandLine.arguments[1], "screenshot", image.path]
@@ -47,12 +51,19 @@ while Date() < deadline {
     guard capture.terminationStatus == 0 else { exit(1) }
 
     read = try lines(of: image)
+    let text = read.joined(separator: " | ")
+    // The clock at the top is no new screen.
+    let now = text.filter { !$0.isNumber }
+    if now != drawn {
+        drawn = now
+        changed = Date()
+        print("The screen says: \(text)")
+    }
     if let seen = unwanted.first(where: { shows(read, $0) }) {
         print("Saw \(seen) in \(image.path) while waiting for \(expected)")
         exit(1)
     }
     if shows(read, expected) {
-        print(read.joined(separator: " | "))
         exit(0)
     }
 }

@@ -34,6 +34,7 @@
     kicker,
     machineName,
     newerWorkTip,
+    showElsewhere,
     snapshotLines,
     stillRunningWords,
     workAsOf,
@@ -60,7 +61,7 @@
   import { accounts } from "$lib/accounts.svelte";
   import { installed } from "$lib/harness.svelte";
   import { openAgentAccounts, openSetup } from "$lib/settings.svelte";
-  import { openOn, openOnMachine, openOnOf } from "$lib/openOn.svelte";
+  import { openOn, openOnOf } from "$lib/openOn.svelte";
   import { workspace } from "$lib/workspace.svelte";
 
   let { session, project }: { session: ElsewhereSession; project: string } = $props();
@@ -110,7 +111,6 @@
   let there = $derived(openOnOf(session, elsewhere.now));
   /** Open on leads while it can open the machine now. */
   let opens = $derived(there?.kind === "open");
-  let opening = $derived(openOn.opening === session.token);
   let openFailed = $derived(openOn.failed[session.token] ?? null);
 
   // The ask is about a turn running there; once it is not, it goes, and
@@ -193,10 +193,6 @@
       return;
     }
     void goOn();
-  }
-
-  async function openThere() {
-    if ((await openOnMachine(session)) !== null) focusPane("agent");
   }
 
   async function goOn() {
@@ -445,16 +441,14 @@
         {:else if listed}
           <div class="ways">
             {#if there !== null && there.kind === "open"}
-              <button class="btn pri" class:busy={opening} onclick={() => void openThere()} disabled={opening} data-testid="open-on"
-                >{#if opening}<span class="spin on-accent" aria-hidden="true"></span>Opening {there.name}…{:else}Open on {there.name}{/if}</button
-              >
+              <button class="btn pri" onclick={() => showElsewhere(session.token)} data-testid="open-on">Open on {there.name}</button>
             {/if}
             <button
               class="btn"
               class:pri={!opens}
               bind:this={continueButton}
               onclick={() => void goContinue()}
-              disabled={opening || !ready || checks === null || !checks.canContinue}
+              disabled={!ready || checks === null || !checks.canContinue}
               aria-describedby={checksFailed !== null ? "continue-off" : undefined}
               data-testid="continue-here">{checks?.warned ? "Continue anyway" : "Continue here"}</button
             >
@@ -478,7 +472,7 @@
               class="btn t"
               bind:this={goOnButton}
               onclick={askOrGoOn}
-              disabled={going || opening || off !== null}
+              disabled={going || off !== null}
               aria-describedby={off !== null ? "elsewhere-go-on-off" : undefined}
               data-testid="elsewhere-go-on">Go on from its notes</button
             >
@@ -486,7 +480,7 @@
               <span class="why" id="elsewhere-go-on-off" data-testid="elsewhere-go-on-off">{off}</span>
             {/if}
           </div>
-          {#if there !== null && there.kind !== "open"}
+          {#if there?.kind === "off" || there?.kind === "closed"}
             <p class="why line" id="open-on-line" data-testid="open-on-line">{there.line}</p>
           {/if}
           {#if checksFailed !== null}
@@ -759,13 +753,6 @@
     color: var(--ink-3);
     filter: none;
   }
-  /* Opening, the button keeps its fill while it is off. */
-  .btn.pri.busy:disabled {
-    background: var(--accent);
-    box-shadow: none;
-    color: var(--on-accent, var(--surface));
-    filter: brightness(0.92);
-  }
   .btn:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
@@ -863,12 +850,6 @@
     border: 1.5px solid var(--rule-strong);
     border-top-color: var(--accent);
     animation: turn 0.9s linear infinite;
-  }
-  /* On the accent's fill, the spinner turns in the fill's own ink. */
-  .spin.on-accent {
-    margin: 0;
-    border-color: color-mix(in srgb, var(--on-accent, var(--surface)) 45%, transparent);
-    border-top-color: var(--on-accent, var(--surface));
   }
   @media (prefers-reduced-motion: reduce) {
     .spin {

@@ -36,6 +36,70 @@ async function withTwo(page: Page, settings: Record<string, unknown> = {}) {
   await expect(page.locator(AGENT)).toBeVisible();
 }
 
+for (const source of ["desktop", "usage logs"]) {
+  test(`a relay project keeps finished starts in Earlier with ${source}`, async ({ page }) => {
+    const host = "chord://lab";
+    const project = host + PROJECT;
+    const ids = ["ordinary", "child", "before"];
+    await installFakeCore(page, {
+      open: [project],
+      transcripts: ids.map(id => ({ id, title: id, modified: Math.floor(Date.now() / 1000), size: 100 })),
+    });
+    await page.addInitScript(({ project, file, ids, source }) => {
+      localStorage.setItem(file, JSON.stringify({
+        mine: { [project]: ids },
+        tokens: { ordinary: { project, token: "same" }, child: { project, token: "same" } },
+        ...(source === "desktop"
+          ? { desktop: { rows: { open: [] }, waiting: {}, starters: { child: "gone", fresh: "gone" } } }
+          : { usageStarters: ["child", "fresh"] }),
+        continuations: { fresh: { from: "before", back: null, took: "before" } },
+      }));
+    }, { project, file: SESSION_STORE_FILE + "@" + host, ids, source });
+    await page.goto("/");
+    const past = page.getByTestId("past-session");
+    await expect(past).toHaveCount(1);
+    await expect(past).toContainText("ordinary");
+    await page.getByTestId("earlier-fold").click();
+    const earlier = page.getByTestId("resume-row");
+    await expect(earlier.filter({ hasText: "child" })).toBeVisible();
+    await expect(earlier.filter({ hasText: "before" })).toBeVisible();
+  });
+}
+
+test("a relay project combines starts and keeps an explicitly detached conversation visible", async ({ page }) => {
+  const host = "chord://lab";
+  const project = host + PROJECT;
+  const children = ["fresh", "from another desktop", "local child"];
+  const ids = ["earlier by hand", "by hand", ...children];
+  await installFakeCore(page, {
+    open: [project],
+    transcripts: ids.map(id => ({ id, title: id, modified: Math.floor(Date.now() / 1000), size: 100 })),
+  });
+  await page.addInitScript(({ project, file, ids }) => {
+    localStorage.setItem(file, JSON.stringify({
+      mine: { [project]: ids },
+      tokens: Object.fromEntries(["earlier by hand", "by hand", "fresh"].map(id => [id, { project, token: "kid" }])),
+      desktop: {
+        rows: { open: [] }, waiting: {}, starters: { "local child": "lead" },
+        detached: { "earlier by hand": "kid", "by hand": "kid" },
+      },
+      usageStarters: ["fresh", "from another desktop"],
+      continuations: {
+        "by hand": { from: "earlier by hand", back: null, took: "earlier by hand" },
+        fresh: { from: "by hand", back: null, took: "by hand" },
+      },
+    }));
+  }, { project, file: SESSION_STORE_FILE + "@" + host, ids });
+  await page.goto("/");
+  const past = page.getByTestId("past-session");
+  await expect(past).toHaveCount(1);
+  await expect(past).toContainText("by hand");
+  await expect(past).not.toContainText("earlier by hand");
+  await page.getByTestId("earlier-fold").click();
+  for (const id of children)
+    await expect(page.getByTestId("resume-row").filter({ hasText: id })).toBeVisible();
+});
+
 test("shows the received page when an added harness cannot finish listing", async ({ page }) => {
   await installFakeCore(page, {
     open: [PROJECT], agents: ["opencode"], policies: null,
