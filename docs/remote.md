@@ -819,7 +819,8 @@ the start.
 
 ### Frame repair
 
-When both the greeting and its answer advertise `frameRepair`, each side
+Phones and desktops offer `frameRepair` in their greeting, and a machine
+accepts it in its answer. When both do, each side
 acknowledges the contiguous frames it has read and requests the first
 missing one. The sender retains the original sealed frames until acknowledged,
 up to 256 frames or 4,096,000 bytes per session direction. The oldest leave
@@ -833,7 +834,9 @@ sender still awaiting acknowledgement can report its last counter up to
 three times. This exposes loss even at the end of a reply. A gap exposed
 by later data ends the session after two seconds without advancing the
 next missing counter. The receiver holds at most 256 frames and keeps
-each for at most four seconds. A peer without repair uses only the renewal cache.
+each for at most four seconds. A peer without repair uses only the
+renewal cache, and a loss of about 0.65 to 1.6 seconds near the full
+sending rate can end its session, which then reconnects.
 
 ## When the app opens again
 
@@ -864,9 +867,15 @@ for saying who did what, not for trust, which is in the account's keys.
 The machine reserves a session's token while it starts. A second start
 of a live session gets the id of the run to follow. The window sends
 any pending first prompt and outstanding messages to that run once.
+Where that run is a terminal, they wait to be typed into it, as
+described under [sessions](reference/sessions.md#when-the-session-already-runs-in-a-terminal).
 A window restarting its own run waits for the machine to accept the
 stop before starting again. Other windows follow the new run by the
 same token, even when the conversation changes after /clear.
+
+Closing a row that follows a run started elsewhere leaves the run going.
+A run this window started is its own, also when the machine's report of it
+arrives before the answer to the start, and closing its row stops it.
 
 Every event goes to every computer, and a request from any is taken. A session
 or shell started on one shows on the other, under each project it has open on

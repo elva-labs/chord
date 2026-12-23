@@ -52,6 +52,7 @@
     wake,
   } from "$lib/sessions.svelte";
   import { referenced } from "$lib/show.svelte";
+  import { dropWaiting, reachable, sendWaitingNow, waitingLine } from "$lib/terminalWork.svelte";
   import type { Session } from "$lib/sessions.svelte";
   import {
     goOnIfCold,
@@ -463,6 +464,25 @@
           onclick={() => dismissKept(current!.key)}
           aria-label="Dismiss"
           data-testid="session-kept-dismiss">×</button
+        >
+      </p>
+    {:else if current !== null && waitingLine(current.key) !== null}
+      <!-- Words for the session that its terminal has not been sent yet. -->
+      <p class="refused" data-testid="session-waiting">
+        <span class="refused-lead">Not sent yet</span>
+        <span class="refused-text">{waitingLine(current.key)}</span>
+        {#if reachable(current)}
+          <button
+            class="refused-close"
+            onclick={() => void sendWaitingNow(current!.key)}
+            data-testid="session-waiting-send">Send now</button
+          >
+        {/if}
+        <button
+          class="refused-close"
+          onclick={() => dropWaiting(current!.key)}
+          aria-label="Do not send"
+          data-testid="session-waiting-drop">×</button
         >
       </p>
     {/if}
