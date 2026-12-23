@@ -33,16 +33,14 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::conversations::unpack;
+use super::conversations::{fetch_carried, Unfetched};
 use super::streams::{fetch_stream, FetchError};
 use super::{ElsewhereView, Inner, TurnThere};
 use crate::account_crypto::wire::Id;
 use crate::account_signin::Cancel;
 use crate::account_sync::moving::{Carrying, Change, Claim, Taking, Took, Transfer};
 use crate::account_sync::Engine;
-use crate::carry::{
-    CanPlace, Carried, CarryCtx, Error as CarryError, Origin, Placed, Platform, Target,
-};
+use crate::carry::{CanPlace, CarryCtx, Error as CarryError, Origin, Placed, Platform, Target};
 use crate::continue_work::{self, Destination, Laid, Plan, Reuse};
 use crate::work_snapshot::{LeftOutFile, DEFAULT_MAX_SNAPSHOT_BYTES};
 
@@ -2684,9 +2682,6 @@ fn answered(claim: Claim) -> Result<Claim, String> {
     }
 }
 
-/// The most bytes of a conversation fetched, opened.
-const CONVERSATION_MOST: u64 = 1024 * 1024 * 1024;
-
 /// How long to wait before each try of claiming the home.
 #[cfg(not(test))]
 const CLAIM_WAITS: [std::time::Duration; 3] = [
@@ -2739,6 +2734,33 @@ enum Stop {
     Moved(Id),
     /// The claim's outcome could not be read; nothing is undone.
     Unsure(String, Id, Box<Continued>),
+}
+
+impl From<FetchError> for Stop {
+    fn from(error: FetchError) -> Self {
+        match error {
+            FetchError::Cancelled => Stop::Cancelled,
+            FetchError::Gone => Stop::Failed("It is no longer in the account.".into()),
+            FetchError::Stale => Stop::Failed(
+                "The account holds another copy than the one the session named. Try again shortly."
+                    .into(),
+            ),
+            FetchError::Broken(why) => Stop::Failed(format!("It did not check: {why}.")),
+            FetchError::Api(error) => Stop::Failed(error.to_string()),
+        }
+    }
+}
+
+impl From<Unfetched> for Stop {
+    fn from(error: Unfetched) -> Self {
+        match error {
+            Unfetched::NotThere => {
+                Stop::Failed("Its conversation has not reached the account.".into())
+            }
+            Unfetched::Stream(error) => error.into(),
+            Unfetched::Unread(error) => Stop::Failed(error.to_string()),
+        }
+    }
 }
 
 impl Run<'_> {
@@ -2878,16 +2900,7 @@ impl Run<'_> {
             most,
             &stop,
         );
-        fetched.map_err(|e| match e {
-            FetchError::Cancelled => Stop::Cancelled,
-            FetchError::Gone => Stop::Failed("It is no longer in the account.".into()),
-            FetchError::Stale => Stop::Failed(
-                "The account holds another copy than the one the session named. Try again shortly."
-                    .into(),
-            ),
-            FetchError::Broken(why) => Stop::Failed(format!("It did not check: {why}.")),
-            FetchError::Api(error) => Stop::Failed(error.to_string()),
-        })
+        fetched.map_err(Stop::from)
     }
 
     fn steps(
@@ -2899,36 +2912,18 @@ impl Run<'_> {
         step: &mut Step,
     ) -> Result<Continued, Stop> {
         let harness_id = carrying.harness.clone().unwrap_or_default();
-        let (Some(conversation), Some(version), Some(origin), Some(stream)) = (
-            carrying.conversation.clone(),
-            carrying.version.clone(),
-            carrying.origin.clone(),
-            carrying.stream.clone(),
-        ) else {
-            return Err(Stop::Failed(
-                "Its conversation has not reached the account.".into(),
-            ));
+        let (Some(origin), Some(stream)) = (carrying.origin.clone(), carrying.stream.clone())
+        else {
+            return Err(Unfetched::NotThere.into());
         };
 
         *step = Step::Conversation;
         self.stop_if_cancelled()?;
         self.tell(Step::Conversation, StepState::Started, None, None);
-        let archives = self.fetch(
-            Step::Conversation,
-            &stream.id,
-            &stream.head,
-            CONVERSATION_MOST,
-        )?;
-        let files = unpack(&archives).map_err(Stop::Failed)?;
-        drop(archives);
-        let carried = Carried {
-            conversation,
-            version,
-            files,
-        };
-        carried
-            .check_unique_paths()
-            .map_err(|e| Stop::Failed(e.to_string()))?;
+        let carried = fetch_carried(self.engine, carrying, &|done, total| {
+            self.tell_loaded(Step::Conversation, done, total);
+            self.cancel.is_cancelled()
+        })?;
         let bytes: u64 = carried.files.iter().map(|f| f.bytes.len() as u64).sum();
         let registry = self.inner.settings.registry();
         let carry = registry
@@ -3357,7 +3352,7 @@ fn resolved(path: &Path) -> PathBuf {
 /// The project's folder and the session's folder here, for a session that
 /// ran in `origin` with its checkout at `worktree` from the repository's
 /// root, its work in `checkout`, laid there already or not yet.
-fn folder_here(
+pub(super) fn folder_here(
     origin: &Origin,
     worktree: Option<&str>,
     project: &Path,

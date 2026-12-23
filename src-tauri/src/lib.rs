@@ -4261,6 +4261,31 @@ async fn account_elsewhere_briefing(
     blocking(move || core.account()?.elsewhere_briefing(&token)).await
 }
 
+/// Reads the last copy the account holds of another machine's session
+/// `token` under `id`, its paths mapped to `project` here. The session
+/// stays where it is.
+#[tauri::command]
+async fn account_last_copy(
+    core: State<'_, Arc<Core>>,
+    id: String,
+    token: String,
+    project: Option<PathBuf>,
+) -> Result<chord_core::account_here::LastCopy, String> {
+    let core = Arc::clone(&core);
+    blocking(move || Ok(core.account()?.last_copy(&id, &token, project.as_deref()))).await
+}
+
+/// Lets go of the copy read under `id`.
+#[tauri::command]
+async fn account_last_copy_done(core: State<'_, Arc<Core>>, id: String) -> Result<(), String> {
+    let core = Arc::clone(&core);
+    blocking(move || {
+        core.account()?.last_copy_done(&id);
+        Ok(())
+    })
+    .await
+}
+
 /// The checks of another machine's session `token`, read against the
 /// project `folders` the window has open, with the work going `into` the
 /// place asked for and under the harness `account` named, when given. With
@@ -5772,6 +5797,8 @@ pub fn run() {
             sessions_held_open,
             account_sessions_gone,
             account_elsewhere_briefing,
+            account_last_copy,
+            account_last_copy_done,
             account_continue_checks,
             account_continue,
             account_continue_cancel,

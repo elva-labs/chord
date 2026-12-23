@@ -152,6 +152,17 @@ pub struct ElsewhereView {
     /// taken, in milliseconds.
     pub work_since: Option<u64>,
     pub notes: NotesHere,
+    /// The copy of its conversation the account holds, if any.
+    pub copy: Option<CopyView>,
+}
+
+/// The copy the account holds of a conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CopyView {
+    /// Changes with each newer copy.
+    pub head: String,
+    /// When its machine published it, in milliseconds.
+    pub at: u64,
 }
 
 /// What a listing of the machines said of them.
@@ -703,6 +714,7 @@ fn view(
         snapshot_removed: one.snapshot_removed,
         work_since: one.work_since,
         notes: one.notes,
+        copy: one.copy.map(|(head, at)| CopyView { head, at }),
     };
     (shown, flip)
 }

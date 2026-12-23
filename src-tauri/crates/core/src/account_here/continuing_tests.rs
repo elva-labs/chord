@@ -24,8 +24,8 @@ use crate::account_sync::sessions::{SessionHere, WorkHere};
 use crate::account_sync::Time;
 use crate::adapter::{Description, Harness, LaunchCtx, Surface};
 use crate::carry::{
-    Carry, Content, Conversation, Entry, Error as CarryError, Growth, Receipt, RelativePath,
-    TakenOut, Version,
+    Carried, Carry, Content, Conversation, Entry, Error as CarryError, Growth, Receipt,
+    RelativePath, TakenOut, Version,
 };
 use crate::events::testing::Recorder;
 use crate::project::ProjectIdentity;
@@ -2430,7 +2430,7 @@ fn a_stream_is_fetched_over_the_head_its_record_published_and_no_other() {
         &|_, _| false,
     )
     .unwrap();
-    let files = unpack(&archives).unwrap();
+    let files = crate::account_here::conversations::unpack(&archives).unwrap();
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].bytes, b"{\"turn\":1}\n{\"turn\":2}\n");
 
@@ -4885,3 +4885,6 @@ fn the_machine_that_sent_a_session_hears_how_its_move_is_kept() {
         assert_eq!(kept(asked.claim.as_deref()), None);
     }
 }
+
+#[path = "copies_tests.rs"]
+mod copies;

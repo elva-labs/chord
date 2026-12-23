@@ -843,6 +843,8 @@ struct Slot {
     costs: continuing::Costs,
     /// This machine's sessions that went on elsewhere, as acted on.
     moves: afterwards::Moves,
+    /// The last copies of other machines' sessions the window reads.
+    copies: Vec<copies::Held>,
 }
 
 impl Slot {
@@ -2470,6 +2472,7 @@ mod afterwards;
 #[path = "account_here/continuing.rs"]
 mod continuing;
 mod conversations;
+mod copies;
 #[path = "account_here/elsewhere.rs"]
 mod elsewhere;
 #[path = "account_here/export.rs"]
@@ -2495,7 +2498,8 @@ pub use continuing::{
     Level, MovedBack, MovedHere, NotCarried, PlaceView, Step, StepState, Undone, Waiting,
     WaitingRun,
 };
-pub use elsewhere::{ElsewhereView, SessionRow, TurnThere};
+pub use copies::{LastCopy, NoCopy};
+pub use elsewhere::{CopyView, ElsewhereView, SessionRow, TurnThere};
 pub use export::{ExportProgress, ExportStage, Exported};
 pub use leaving::{Deleted, Everywhere, FRESH_FOR_MS};
 pub use phones::{PhoneStatus, PhoneView, Qr, PHONE_EVERY_MS};
