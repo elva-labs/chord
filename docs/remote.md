@@ -232,7 +232,7 @@ own window started it. Only an integrated session without a run needs
 ### The sessions a machine holds
 
 Another device of the account that follows a machine's sessions asks it for
-`sessions_held`, which answers every session, and hears a `sessions_held`
+`sessions_held`, which answers with the list, and hears a `sessions_held`
 event each time they change, with the sessions that changed and the tokens
 of those that went. Each session comes with its token, project, title,
 harness, conversation, harness account, when it started and last had a
@@ -245,6 +245,14 @@ to do with the command or file it names, worded as the ask card words it. As
 that line may hold a command or a path, it goes only over the encrypted
 connection and is in no record the account's service keeps. A terminal's row
 has no such line.
+
+A finished child keeps its token and conversation details even when
+its starter is gone. Reading it sends the changed row, so other windows
+can clear their unread marks. Only a token the machine no longer holds
+is reported as gone. The [phone](reference/phone.md#sessions-started-by-sessions)
+uses the starter token to decide which rows to show. An empty starter
+identifies a start by an outside agent without sending its folder.
+An absent starter leaves the row visible as a main session.
 
 A desktop answers from what its window holds. The window tells its core of
 every session row it holds whenever one changes, the same report the

@@ -162,6 +162,15 @@ export function outsideFolder(caller: string): string | null {
   return caller.startsWith(OUTSIDE_MARK) ? caller.slice(OUTSIDE_MARK.length) : null;
 }
 
+/** Whether a list is kept under a folder rather than a caller's token: an
+    earlier version's, for a caller whose calls named no session. */
+export const byFolder = (caller: string) => /^(?:\/|ssh:\/\/|chord:\/\/|[A-Za-z]:[\\/])/.test(caller);
+
+/** Outside calls have no starter token. Only this window knows the folder. */
+export function sharedStarter(owner: string): string {
+  return byFolder(owner) || outsideFolder(owner) !== null ? "" : owner;
+}
+
 /** Test seam. */
 export function resetSenders() {
   senders.byMessage = {};

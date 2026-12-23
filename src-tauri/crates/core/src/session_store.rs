@@ -86,17 +86,15 @@ pub fn desktop_starters(home: &Path) -> Option<BTreeMap<String, String>> {
         Found::Whole(data) => data,
         Found::Missing | Found::Unreadable(_) => return None,
     };
-    let mut starts = BTreeMap::new();
-    let desktop = data.extra.get("desktop")?;
-    for (id, value) in desktop.get("starters")?.as_object()? {
-        if data.quarantined.contains(id) || data.detached(id) {
-            continue;
-        }
-        if let (Some(binding), Some(owner)) = (data.tokens.get(id), value.as_str()) {
-            starts.insert(binding.token.clone(), owner.to_owned());
-        }
-    }
-    Some(starts)
+    let starts = data.desktop_starts()?;
+    Some(
+        starts
+            .filter_map(|(id, owner)| {
+                let binding = data.tokens.get(id)?;
+                Some((binding.token.clone(), owner.to_owned()))
+            })
+            .collect(),
+    )
 }
 
 fn default_version() -> u32 {
@@ -581,6 +579,14 @@ impl SessionData {
             .and_then(|desktop| desktop["detached"].as_object())
             .cloned()
             .unwrap_or_default();
+        // The remote host owns its bindings. The viewing window checks
+        // these tokens against that host's store when it loads the project.
+        let mut remote = self
+            .extra
+            .get("desktop")
+            .and_then(|desktop| desktop["remoteDetached"].as_object())
+            .cloned()
+            .unwrap_or_default();
         detached.retain(|id, token| {
             self.tokens
                 .get(id)
@@ -593,6 +599,29 @@ impl SessionData {
             let Some(id) = row["id"].as_str() else {
                 continue;
             };
+            let (Some(project), Some(token)) = (row["project"].as_str(), row["token"].as_str())
+            else {
+                continue;
+            };
+            if matches!(
+                crate::remote_path::route(project),
+                crate::remote_path::Route::Remote { .. }
+            ) {
+                let entries = remote
+                    .entry(project)
+                    .or_insert_with(|| serde_json::json!({}));
+                if let Some(marks) = entries.as_object_mut() {
+                    if manual {
+                        marks.insert(id.to_owned(), Value::String(token.to_owned()));
+                    } else if marks.get(id) == Some(&row["token"]) {
+                        marks.remove(id);
+                    }
+                    if marks.is_empty() {
+                        remote.remove(project);
+                    }
+                }
+                continue;
+            }
             let Some(binding) = self.tokens.get(id) else {
                 continue;
             };
@@ -605,10 +634,23 @@ impl SessionData {
                 detached.remove(id);
             }
         }
+        if !remote.is_empty() {
+            next["remoteDetached"] = Value::Object(remote);
+        }
         if !detached.is_empty() {
             next["detached"] = Value::Object(detached);
         }
         next
+    }
+
+    fn desktop_starts(&self) -> Option<impl Iterator<Item = (&String, &str)>> {
+        let starters = self.extra.get("desktop")?.get("starters")?.as_object()?;
+        Some(starters.iter().filter_map(|(id, value)| {
+            if self.quarantined.contains(id) || self.detached(id) {
+                return None;
+            }
+            Some((id, value.as_str()?))
+        }))
     }
 
     fn detached(&self, id: &str) -> bool {
@@ -2051,6 +2093,43 @@ impl SessionStore {
     /// snapshots with those logged on this machine by any desktop.
     /// Cache by token while a relay is reading the store, including misses.
     pub(crate) fn relay_history(&self, data: &mut SessionData, serving: bool) {
+        let starts = self.logged_starters(data, serving);
+        if !starts.is_empty() {
+            data.extra.insert(
+                "usageStarters".into(),
+                serde_json::json!(starts.keys().collect::<Vec<_>>()),
+            );
+            data.extra
+                .insert("usageOwners".into(), serde_json::json!(starts));
+        }
+    }
+
+    /// The headless list uses the same conversation bindings as relay history.
+    pub(crate) fn held_starters(&self, data: &SessionData) -> BTreeMap<String, String> {
+        let mut starts = self.logged_starters(data, true);
+        if let Some(desktop) = data.desktop_starts() {
+            starts.extend(desktop.map(|(id, owner)| (id.clone(), owner.to_owned())));
+        }
+        // A successor without a transcript leaves the earlier conversation visible.
+        let mut pending: Vec<_> = starts.keys().cloned().collect();
+        while let Some(id) = pending.pop() {
+            let Some(link) = data.continuations.get(&id) else {
+                continue;
+            };
+            for earlier in [&link.from, &link.back].into_iter().flatten() {
+                if !starts.contains_key(earlier)
+                    && !data.quarantined.contains(earlier)
+                    && !data.detached(earlier)
+                {
+                    starts.insert(earlier.clone(), starts[&id].clone());
+                    pending.push(earlier.clone());
+                }
+            }
+        }
+        starts
+    }
+
+    fn logged_starters(&self, data: &SessionData, serving: bool) -> BTreeMap<String, String> {
         let mut cache = self
             .relay_starts
             .lock()
@@ -2058,13 +2137,15 @@ impl SessionStore {
         if serving {
             cache.get_or_insert_default();
         }
-        let Some(cache) = cache.as_mut() else { return };
+        let Some(cache) = cache.as_mut() else {
+            return BTreeMap::new();
+        };
         let mut bindings = BTreeMap::<&str, Vec<&str>>::new();
         for (id, kept) in &data.tokens {
             bindings.entry(&kept.token).or_default().push(id);
         }
         cache.retain(|token, _| bindings.contains_key(token.as_str()));
-        let mut starts = BTreeSet::new();
+        let mut starts = BTreeMap::new();
         for (token, ids) in bindings {
             if !cache.contains_key(token) {
                 let Ok(start) = crate::usage::start(&self.home, token) else {
@@ -2081,7 +2162,13 @@ impl SessionStore {
                 _ => continue,
             };
             if !data.quarantined.contains(child) {
-                starts.insert(child.to_owned());
+                // Outside callers are identified by folder in the log only.
+                let owner = if crate::account_crypto::wire::is_valid_record_id(&start.owner) {
+                    start.owner.clone()
+                } else {
+                    String::new()
+                };
+                starts.insert(child.to_owned(), owner);
             }
         }
         // A start names the first conversation. Follow explicit fresh
@@ -2095,19 +2182,17 @@ impl SessionStore {
                 next.entry(earlier).or_default().push(id);
             }
         }
-        let mut pending: Vec<_> = starts.iter().cloned().collect();
+        let mut pending: Vec<_> = starts.keys().cloned().collect();
         while let Some(id) = pending.pop() {
             for child in next.remove(id.as_str()).unwrap_or_default() {
-                if !data.quarantined.contains(child) && starts.insert(child.to_owned()) {
+                if !data.quarantined.contains(child) && !starts.contains_key(child) {
+                    starts.insert(child.to_owned(), starts[&id].clone());
                     pending.push(child.to_owned());
                 }
             }
         }
-        starts.retain(|id| !data.detached(id));
-        if !starts.is_empty() {
-            data.extra
-                .insert("usageStarters".into(), serde_json::json!(starts));
-        }
+        starts.retain(|id, _| !data.detached(id));
+        starts
     }
 
     pub(crate) fn usage_started(&self, token: &str) {
@@ -2457,6 +2542,28 @@ mod tests {
     }
 
     #[test]
+    fn held_starters_reuse_history_bindings_without_claiming_shared_tokens() {
+        let (_home, _sink, store) = make_store();
+        let data: SessionData = serde_json::from_value(serde_json::json!({
+            "tokens": {
+                "hand": {"token":"same","project":"/work"},
+                "fresh": {"token":"same","project":"/work"},
+                "main": {"token":"same","project":"/work"}
+            },
+            "quarantined":["uncertain"],
+            "desktop":{"starters":{"fresh":"parent", "uncertain":"parent"}, "detached":{"hand":"same"}},
+            "continuations":{"fresh":{"from":"older","back":"hand"}}
+        })).unwrap();
+        assert_eq!(
+            store.held_starters(&data),
+            BTreeMap::from([
+                ("fresh".into(), "parent".into()),
+                ("older".into(), "parent".into())
+            ])
+        );
+    }
+
+    #[test]
     fn desktop_detachments_last_until_the_conversation_binding_changes() {
         let mut data: SessionData = serde_json::from_value(serde_json::json!({
             "tokens": {"first":{"token":"kid","project":"/work"}}
@@ -2477,6 +2584,25 @@ mod tests {
         data.tokens.get_mut("first").unwrap().token = "new".into();
         assert!(data.apply(&closed));
         assert!(data.extra["desktop"].get("detached").is_none());
+    }
+
+    #[test]
+    fn a_remote_manual_reopen_survives_close_without_a_local_token() {
+        let mut data = SessionData::default();
+        let project = "chord://lab/work";
+        let snapshot = |open| Change::Desktop {
+            snapshot: serde_json::json!({"rows":{"open":open}}),
+        };
+        let row = |manual| serde_json::json!([{"project":project,"id":"first","token":"kid","detached":manual}]);
+        data.apply(&snapshot(row(true)));
+        data.apply(&snapshot(serde_json::json!([])));
+        assert_eq!(
+            data.extra["desktop"]["remoteDetached"][project]["first"],
+            "kid"
+        );
+        assert!(!data.detached("first"));
+        data.apply(&snapshot(row(false)));
+        assert!(data.extra["desktop"].get("remoteDetached").is_none());
     }
 
     #[test]

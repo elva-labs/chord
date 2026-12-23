@@ -4510,6 +4510,7 @@ mod tests {
         )
         .unwrap();
         let result = dispatch(&core, "session_store_get", Value::Null, no_output).unwrap();
+        assert_eq!(result["data"]["usageOwners"]["replacement"], "lead");
         assert_eq!(
             result["data"]["usageStarters"],
             json!(["first", "fresh", "replacement"])

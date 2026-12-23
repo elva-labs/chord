@@ -293,6 +293,8 @@ export interface Phone {
   forAccount?(): Phone;
   signOut(): Promise<void>;
   settings(): Promise<AccountSettings>;
+  /** What `settings` last answered for this account, read on the phone. */
+  keptSettings?(): Promise<AccountSettings | null>;
   appearance(): Promise<AccountAppearance>;
   onAppearance(heard: () => void): Promise<() => void>;
   rename(name: string): Promise<void>;
@@ -426,6 +428,7 @@ function scopedPhone(account: number | null): Phone {
     notifications: (save) => ask("phone_notifications",{save:save??null,event:null}),
     destination: (event) => ask("phone_notifications",{event,save:null}),
     settings: () => ask<AccountSettings>("account_settings", {}),
+    keptSettings: () => ask<AccountSettings | null>("account_settings_kept", {}),
     rename: (name) => ask<void>("account_rename", { name }),
     signOut: () => ask<void>("account_sign_out", {}),
     conversationFollow: (machine, token) => ask<number>("conversation_follow", { machine, token }),
@@ -443,6 +446,7 @@ const tauriPhone: Phone = {
   onAppearance: (heard) => scopedPhone(accountGeneration).onAppearance(heard),
   appearance: () => scopedPhone(accountGeneration).appearance(),
   settings: () => scopedPhone(accountGeneration).settings(),
+  keptSettings: () => scopedPhone(accountGeneration).keptSettings!(),
   rename: (name) => scopedPhone(accountGeneration).rename(name),
   signOut: () => scopedPhone(accountGeneration).signOut(),
   gate: () => invoke<GateView>("gate"),

@@ -35,6 +35,7 @@
   import { clearOutboxes, followOutgoing, outgoing } from "./outbox.svelte";
   import { current, followHistory } from "./route.svelte";
   import { followScreen } from "./screen.svelte";
+  import { accountCopy, followSettings, forgetSettings } from "./settings.svelte";
   import { display, followSessions, following } from "./sessions.svelte";
   import { loadStage } from "./stage.svelte";
   import { closeTalk } from "./talk.svelte";
@@ -80,11 +81,17 @@
     if (open && pairing.view.state === "paired") return followAppearance(phone());
   });
 
+  /** Which account Settings are read for, none while there is none to read. */
+  const account = $derived(open && pairing.view.state === "paired" && following.list?.inAccount ? (pairing.view.account ?? 0) : null);
+  $effect(() => {
+    if (account !== null) return untrack(() => followSettings(phone()));
+  });
+
   const paired = $derived(pairing.view);
   /** The app has not said yet where the pairing stands, or a paired phone
       has no sessions list yet. */
   const asking = $derived(
-    (paired.state === "paired" && following.list?.inAccount === true && !outgoing.ready) || paired.state === "starting" || (paired.state === "paired" && following.list === null && !following.failed),
+    (paired.state === "paired" && following.list?.inAccount === true && (!outgoing.ready || !accountCopy.ready)) || paired.state === "starting" || (paired.state === "paired" && following.list === null && !following.failed),
   );
   const follows = $derived(following.list?.inAccount === true);
   $effect(() => {
@@ -109,6 +116,7 @@
     if (lock.state !== "no-screen-lock" && (following.list === null || follows)) return;
     closeTalk();
     clearOutboxes();
+    forgetSettings();
   });
 </script>
 

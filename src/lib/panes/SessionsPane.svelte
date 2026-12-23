@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { splitEarlier } from "$lib/sessionFold";
   import { loginLabel } from "$lib/logins.svelte";
   import { accountHarnesses } from "$lib/accounts.svelte";
   import { othersNamed, waitsThere } from "$lib/computers.svelte";
@@ -54,12 +55,12 @@
     midTurn,
     reopenOtherWay,
     historyFor,
+    rowStarter,
     historyLabel,
     hasName,
     rowName,
     isLive,
     dotAge,
-    recency,
     markRead,
     markUnread,
     shownName,
@@ -98,7 +99,7 @@
   import { runs, stepNow } from "$lib/runs.svelte";
   import { memberWords, rowStep, waitingOnYou } from "$lib/runSteps";
   import { switches } from "$lib/switches.svelte";
-  import { chatLine, chatOf, chatStarted, childrenOf, conducting, isAsking, ownFor, parentOf, stateWord } from "$lib/orchestrator.svelte";
+  import { finishedBy, type FinishedChild, chatLine, chatOf, chatStarted, childrenOf, conducting, isAsking, ownFor, parentOf, stateWord } from "$lib/orchestrator.svelte";
   import { chats, isChat, isChatsFolder } from "$lib/chats.svelte";
   import { bringsBack, heldNow, holdWords, listed, reopenEnds } from "$lib/sessionMoves.svelte";
   import { folderShown, folderToRead, startsIn } from "$lib/orchestratorFolder.svelte";
@@ -524,6 +525,7 @@
     const agent = defaultAgent(path);
     const syncState = accountSyncAvailable() && startsIn(path) ? projectSyncMenuState(path) : null;
     const heldBy = fileable ? holdingWords(path) : null;
+    const searchOnly = !outsideFor(path).length && outsideFor(path, null, true).length > 0;
     return [
       ...(startsIn(path)
         ? [{ id: "project-menu-new", label: "New session", disabled: !isReady(), run: () => startIn(path) }]
@@ -544,6 +546,9 @@
               },
             },
           ]),
+      ...(searchOnly
+        ? [{ id: "project-menu-past", label: "Search past sessions…", disabled: false, run: () => openResume(path) }]
+        : []),
       ...(fileable
         ? [
             {
@@ -1099,24 +1104,23 @@
     return entry.kind === "session" && entry.session.status !== "dormant";
   }
 
-  /** Whether an entry is a session waiting to be read. */
-  function isUnread(entry: Entry): boolean {
-    return entry.kind === "session" && entry.session.unread;
+  /** A read failure stays listed but lets its row and starter fold. */
+  function staysVisible(session: Session): boolean {
+    if (session.unread || session.needs !== null || isAsking(session)) return true;
+    if (session.status === "failed" || session.status === "crashed") return false;
+    return rowStarter(session) !== null && (isLive(session) || session.key === sessions.active);
+  }
+
+  function wantsAttention(entry: Entry): boolean {
+    return entry.kind === "session" && staysVisible(entry.session);
   }
 
   /** Whether an entry is a session with a session it started that is live,
       asking or waiting to be read: its rail stands under it, and goes with
       the row if the row folds. */
   function holdsOne(entry: Entry): boolean {
-    return (
-      entry.kind === "session" &&
-      childrenOf(entry.session).some((kid) => isLive(kid) || kid.needs !== null || kid.unread)
-    );
+    return entry.kind === "session" && childrenOf(entry.session).some(staysVisible);
   }
-
-  /** How many quiet rows a project shows before the rest fold into one
-      row that counts them. */
-  const QUIET_SHOWN = 2;
 
   /** What stands under a project's name: its sessions with something
       running behind them, in the order they were last active, then the quiet
@@ -1137,7 +1141,7 @@
   function bodyOf(path: string): { entries: Entry[]; tail: Entry[] } {
     const own = byActivity(ownFor(path)).flatMap((session): Entry[] => {
       const entry: Entry = { kind: "session", id: `session:${session.key}`, session, at: lastActive(session) };
-      return awaitingTime(session) && !isUnread(entry) && !holdsOne(entry) ? [] : [entry];
+      return awaitingTime(session) && !wantsAttention(entry) && !holdsOne(entry) ? [] : [entry];
     });
     const past = (screenProject === path ? historyFor(path) : [])
       .map((transcript): Entry => ({ kind: "past", id: `past:${transcript.id}`, transcript, at: turnAt(transcript) }))
@@ -1147,25 +1151,12 @@
     const byId = new Map(wanted.map((entry) => [entry.id, entry]));
     const order = held(shownRows.get(path) ?? [], [...byId.keys()]);
     shownRows.set(path, order);
-    const folds = quiet.length > QUIET_SHOWN + 1;
-    const entries: Entry[] = [];
-    const tail: Entry[] = [];
-    // The unread quiet rows stand first and take their places among the
-    // quiet rows that stand, so the read ones fill what they leave.
-    const unread = quiet.filter((entry) => isUnread(entry) || holdsOne(entry)).length;
-    const readShown = Math.max(0, QUIET_SHOWN - unread);
-    let shown = 0;
-    for (const id of order) {
-      const entry = byId.get(id)!;
-      if (movedAway(entry)) tail.push(entry);
-      else if (running(entry) || isUnread(entry) || holdsOne(entry)) entries.push(entry);
-      else if (recency(entry.at, now) === "old") tail.push(entry);
-      else if (!folds || shown < readShown) {
-        entries.push(entry);
-        shown += 1;
-      } else tail.push(entry);
-    }
-    return { entries, tail };
+    return splitEarlier(order.map(id => byId.get(id)!), now, entry => ({
+      at: entry.at,
+      live: running(entry),
+      keep: wantsAttention(entry) || holdsOne(entry),
+      moved: movedAway(entry),
+    }));
   }
 
   /** Whether an entry is a session the user moved into Earlier and that
@@ -1178,8 +1169,7 @@
     if (entry.kind !== "session") return false;
     const { session } = entry;
     if (!inEarlier(session, knownActive(session) ?? 0)) return false;
-    const wants = (one: Session) => one.needs !== null || one.unread;
-    return !wants(session) && !childrenOf(session).some(wants);
+    return !wantsAttention(entry) && !holdsOne(entry);
   }
 
   /** Whether a session row's × moves it into Earlier: a row under its
@@ -1476,6 +1466,15 @@
     }
   }
 
+  function finishedUnder(entry: Entry) {
+    return finishedBy(entry.kind === "session" ? entry.session : entry.transcript);
+  }
+
+  function openFinished(child: FinishedChild) {
+    if ("session" in child) choose(child.session.key);
+    else resume(child.path, child.transcript);
+  }
+
   /** A project's rows in the order drawn: its sessions, each with the
       sessions it started under it, the quiet rows, the fold of the rest
       of them and, while it is open, those rows under it, and under the
@@ -1486,13 +1485,19 @@
     const walkEntry = (entry: Entry) => {
       if (entry.kind === "past") {
         out.push({ id: entry.id, run: () => resume(path, entry.transcript) });
-        return;
+      } else {
+        const session = entry.session;
+        out.push({ id: entry.id, run: () => choose(session.key) });
+        if (!isCollapsed(session)) for (const kid of childrenOf(session)) {
+          out.push({ id: `session:${kid.key}`, run: () => choose(kid.key) });
+        }
       }
-      const session = entry.session;
-      out.push({ id: entry.id, run: () => choose(session.key) });
-      if (isCollapsed(session)) return;
-      for (const kid of childrenOf(session)) {
-        out.push({ id: `session:${kid.key}`, run: () => choose(kid.key) });
+      const done = finishedUnder(entry);
+      if (!done.length) return;
+      const fold = `done:${entry.id}`;
+      out.push({ id: fold, run: () => toggle(fold) });
+      if (opened[fold]) for (const child of done) {
+        out.push({ id: `${fold}:${child.id}`, run: () => openFinished(child) });
       }
     };
     entries.forEach(walkEntry);
@@ -3276,6 +3281,27 @@
   {:else}
     {@render pastRow(path, entry.transcript)}
   {/if}
+  {@const done = finishedUnder(entry)}
+  {#if done.length}
+    {@const fold = `done:${entry.id}`}
+    <div class="finished">
+      <button class="fold tail" tabindex="-1" class:cursor={current === fold} data-row={fold}
+        data-testid="finished-fold" aria-expanded={!!opened[fold]} onclick={() => toggle(fold)}>
+        {@render chevron(!!opened[fold])}
+        <span class="fold-text">Done · {done.length}</span>
+      </button>
+      {#if opened[fold]}
+        {#each done as child}
+          {@const id = `${fold}:${child.id}`}
+          <button class="fold tail" tabindex="-1" class:cursor={current === id} data-row={id}
+            data-testid="finished-session" onclick={() => openFinished(child)}>
+            <span class="dot"></span>
+            <span class="fold-text">{child.label}</span>
+          </button>
+        {/each}
+      {/if}
+    </div>
+  {/if}
 {/snippet}
 
 <!-- On the pane's title row: the order the projects are listed in, and
@@ -4876,6 +4902,8 @@
      its quiet rows and its earlier sessions, in the quieter hand: laid
      out in a session row's columns, the glyph centred under the dots and
      the words where the names start. */
+  .finished { margin-left: calc(var(--dot) + 17px); }
+
   .fold.tail {
     display: grid;
     grid-template-columns: calc(var(--dot) + 10px) minmax(0, 1fr);

@@ -121,7 +121,7 @@ for (const scheme of ["light", "dark"] as const) {
     const time = row.locator("time");
     expect((await box(time)).x + (await box(time)).width).toBeGreaterThan(412 - 40);
     expect(Math.abs((await box(time)).y - (await box(row.locator(".name"))).y)).toBeLessThan(6);
-    expect((await box(row)).height).toBeGreaterThanOrEqual(40);
+    expect((await box(row)).height).toBeGreaterThanOrEqual(48);
 
     // The ground is the window's darkest tone, the desktop's for the
     // scheme: its page background in the dark, a step under it in the light.
@@ -144,6 +144,7 @@ test("Inactive opens to the projects folded under it", async ({ page }) => {
   await page.getByTestId("inactive-fold").click();
   await expect(page.getByTestId("inactive-fold")).toHaveAttribute("aria-expanded", "true");
   await expect(project(page, "atlas")).toBeVisible();
+  await project(page, "atlas").getByTestId("earlier-fold").click();
   await expect(project(page, "atlas").getByTestId("session-row")).toHaveCSS("opacity", "1");
   await shoot(page, "sessions-inactive-open");
 });

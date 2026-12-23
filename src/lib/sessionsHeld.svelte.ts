@@ -14,10 +14,11 @@
 
 import { core, type SessionHereRow, type SessionsHeldChanges } from "$lib/core";
 import { changedWait } from "$lib/presence.svelte";
+import { sharedStarter } from "$lib/senders.svelte";
 import { hostOf } from "$lib/remotePath";
 import { rowOf } from "$lib/elsewhere.svelte";
 import { effortNow, followHeldRun, linkOf, modeNow, readsOnlyNext, runIdOf, waitsFor, waitsOn } from "$lib/integrated.svelte";
-import { checkRestoredWaiting, lastActive, markRead, markUnread, sessions, type Session } from "$lib/sessions.svelte";
+import { checkRestoredWaiting, lastActive, markRead, markUnread, rowStarter, sessions, type Session } from "$lib/sessions.svelte";
 
 /** The tokens of sessions of projects on other machines marked read here
     because their machine said so, which are not sent back to it. */
@@ -34,10 +35,12 @@ function theirKey(host: string, token: string): string {
 
 /** What the core is told of a session this window holds. */
 export function heldRowOf(session: Session): SessionHereRow {
+  const row = rowOf(session);
+  const owner = rowStarter(session);
   return {
-    ...rowOf(session),
+    ...row,
     detached: session.detached,
-    ...(session.detached ? { starter: null } : {}),
+    starter: owner === null ? null : sharedStarter(row.starter ?? owner),
     run: runIdOf(session),
     model: session.runsOn ?? session.model,
     mode: modeNow(session),

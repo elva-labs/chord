@@ -23,6 +23,7 @@
  * The view and the cards put away are kept in the page's storage.
  */
 
+import { splitEarlier } from "$lib/sessionFold";
 import { Display } from "./recovery.svelte";
 import type { FollowedMachine, ListedSession, Phone, SessionsList } from "./phone";
 
@@ -282,6 +283,7 @@ export interface ProjectGroup {
   machine: FollowedMachine | undefined;
   sessions: ListedSession[];
   trees: SessionTree[];
+  earlier: SessionTree[];
   away: Away | null;
   /** Its machine is away: its rows are drawn dimmed. */
   dim: boolean;
@@ -314,8 +316,19 @@ export function drawn(
     query === "" ||
     (session.title ?? session.harness ?? "").toLowerCase().includes(query) ||
     session.projectName.toLowerCase().includes(query);
-  const sessions = list.sessions
-    .filter((session) => shown.machine === null || session.machine === shown.machine)
+  // Establish reachability before search removes a matching child's starter.
+  const available = list.sessions.filter(row => shown.machine === null || row.machine === shown.machine);
+  const tokens = new Set(available.map(row => row.token));
+  const visible = new Set<ListedSession>();
+  function visit(row: SessionTree, attached: boolean) {
+    const show = attached || live(row.session) || needsYou(row.session);
+    if (show) visible.add(row.session);
+    for (const child of row.children) visit(child, show);
+  }
+  for (const root of sessionForest(available))
+    visit(root, root.session.starter == null || tokens.has(root.session.starter));
+  const sessions = available
+    .filter(session => visible.has(session))
     .filter(matches)
     .sort(byActivity(now));
 
@@ -329,7 +342,7 @@ export function drawn(
     return card;
   };
   for (const session of sessions) {
-    const key = `${session.machine}\n${session.project}`;
+    const key = sessionKeyOfProject(session);
     let group = groups.get(key);
     if (group === undefined) {
       const machine = machines.get(session.machine);
@@ -339,6 +352,7 @@ export function drawn(
         machine,
         sessions: [],
         trees: [],
+        earlier: [],
         away: away(machine),
         dim: machine !== undefined && machine.follows !== "held" && !recovery?.pending(machine.device),
         activeAt: 0,
@@ -362,6 +376,7 @@ export function drawn(
         machine: undefined,
         sessions: [],
         trees: [],
+        earlier: [],
         away: card,
         dim: true,
         activeAt: 0,
@@ -379,29 +394,36 @@ export function drawn(
       return true;
     });
   }
-  const roots = detachPinned(sessionForest(sessions));
+  const busy = new Set<string>();
+  for (const root of sessionForest(sessions, list.sessions)) {
+    const group = groups.get(sessionKeyOfProject(root.session))!;
+    group.trees.push(root);
+    if (liveTree(root)) busy.add(group.key);
+  }
+  for (const group of groups.values()) {
+    const rows = group.trees;
+    const { entries, tail } = splitEarlier(rows, now, node => ({
+      at: activeAt(node.session, now),
+      live: live(node.session),
+      keep: query !== "" || liveTree(node),
+    }));
+    group.trees = detachPinned(entries);
+    group.earlier = tail;
+  }
   needsTrees.sort((a, b) => byActivity(now)(a.session, b.session));
-  for (const group of groups.values())
-    group.trees = roots.filter((node) => `${node.session.machine}\n${node.session.project}` === group.key);
   const ordered = [...groups.values()]
-    .filter((group) => group.trees.length > 0 || group.away !== null)
+    .filter((group) => group.trees.length > 0 || group.earlier.length > 0 || group.away !== null)
     .sort((a, b) =>
       shown.order === "name"
         ? a.name.localeCompare(b.name) || machineName(a.machine).localeCompare(machineName(b.machine))
         : b.activeAt - a.activeAt || a.key.localeCompare(b.key),
     );
-  function liveTree(node: SessionTree): boolean {
-    return needsYou(node.session) || node.session.running === true || node.children.some(liveTree);
-  }
+
   const inUse = (group: ProjectGroup) =>
     query !== "" ||
-    group.trees.some(liveTree) ||
+    busy.has(group.key) ||
     group.away !== null ||
-    now - group.activeAt <= INACTIVE_AFTER ||
-    list.sessions.some(
-      (session) =>
-        `${session.machine}\n${session.project}` === group.key && (session.running === true || needsYou(session)),
-    );
+    now - group.activeAt <= INACTIVE_AFTER;
   return {
     needs,
     needsTrees,
@@ -437,14 +459,33 @@ export function resetSessions() {
 /** Folds stay as the person left them for this app run. */
 export const expanded = $state<Record<string, boolean>>({});
 export const sessionKey = (session: ListedSession) => session.machine + "\n" + session.token;
+const sessionKeyOfProject = (session: ListedSession) => session.machine + "\n" + session.project;
+
+function live(session: ListedSession): boolean {
+  return session.live || session.running === true;
+}
+
+export function liveTree(node: SessionTree): boolean {
+  return needsYou(node.session) || live(node.session) || node.children.some(liveTree);
+}
+
 export interface SessionTree {
   session: ListedSession;
   children: SessionTree[];
+  starter?: ListedSession;
+  started: ListedSession[];
 }
 /** Break cyclic edges so every row remains reachable. */
-export function sessionForest(sessions: ListedSession[]): SessionTree[] {
-  const nodes: SessionTree[] = sessions.map((session) => ({ session, children: [] }));
+export function sessionForest(sessions: ListedSession[], all = sessions): SessionTree[] {
+  // Counts include children pinned in Needs you or on another machine.
+  const known = new Map(all.map(session => [session.token, session]));
+  const nodes: SessionTree[] = sessions.map(session => ({
+    session, children: [], started: [], starter: known.get(session.starter ?? ""),
+  }));
   const tokens = new Map(nodes.map((node) => [node.session.token, node]));
+  for (const child of all) {
+    if (child.starter && child.starter !== child.token) tokens.get(child.starter)?.started.push(child);
+  }
   const parent = (node: SessionTree) => tokens.get(node.session.starter ?? "");
   const cyclic = (node: SessionTree) => {
     const seen = new Set<SessionTree>();
@@ -465,7 +506,7 @@ export function sessionForest(sessions: ListedSession[]): SessionTree[] {
 }
 export function startedWords(children: ListedSession[]): string {
   const asking = children.filter(needsYou).length;
-  const running = children.filter((session) => !needsYou(session) && session.running).length;
+  const running = children.filter((session) => !needsYou(session) && live(session)).length;
   const done = children.length - asking - running;
   return [
     running ? `${running} running` : "",

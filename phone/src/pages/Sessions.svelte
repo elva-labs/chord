@@ -16,6 +16,9 @@
   import Chevron from "$lib/components/Chevron.svelte";
   import MachineTag from "$lib/components/MachineTag.svelte";
   import AwayCard from "../components/AwayCard.svelte";
+  import SessionFold from "../components/SessionFold.svelte";
+  import ProfilePicture from "../components/ProfilePicture.svelte";
+  import { accountCopy, profilePicture } from "../settings.svelte";
   import SessionBranch from "../components/SessionBranch.svelte";
   import ViewMenu from "../components/ViewMenu.svelte";
   import { phone, type ListedSession } from "../phone";
@@ -23,6 +26,7 @@
   import {
     display,
     drawn,
+    expanded,
     following,
     machineName,
     putAway,
@@ -61,7 +65,13 @@
 <main class="sessions" data-testid="sessions">
   <header class="top">
     <h1>Projects &amp; sessions</h1>
-    <button class="ib" aria-label="Settings" data-testid="settings-button" onclick={() => push({ screen: "settings" })}><AccountGlyph name="person" size={20} /></button>
+    <button class="ib" aria-label="Settings" data-testid="settings-button" onclick={() => push({ screen: "settings" })}>
+      <span class="me">
+        <ProfilePicture picture={profilePicture(accountCopy.data?.picture)}>
+          {#snippet fallback()}<AccountGlyph name="person" size={20} />{/snippet}
+        </ProfilePicture>
+      </span>
+    </button>
     <button
       class="ib"
       class:open={menuOpen}
@@ -131,7 +141,7 @@
         <section data-testid="needs-you">
           <h2 class="grp"><b>Needs you</b><span class="n">{shown.needs.length}</span></h2>
           {#each shown.needsTrees as node (`${node.session.machine}\n${node.session.token}`)}
-            <SessionBranch {node} all={list?.sessions ?? []} {now} pinned machine={names.get(node.session.machine)} onOpen={open} />
+            <SessionBranch {node} {now} pinned machine={names.get(node.session.machine)} onOpen={open} />
           {/each}
         </section>
         {#if shown.projects.length > 0}<div class="sep"></div>{/if}
@@ -147,8 +157,16 @@
             <AwayCard {away} onTry={tryNow} onClose={() => putAway(away)} />
           {/if}
           {#each group.trees as node (`${node.session.machine}\n${node.session.token}`)}
-            <SessionBranch {node} all={list?.sessions ?? []} {now} dim={group.dim} onOpen={open} />
+            <SessionBranch {node} {now} dim={group.dim} onOpen={open} />
           {/each}
+          {#if group.earlier.length}
+            <SessionFold id={group.key} count={group.earlier.length} />
+            {#if expanded["earlier:" + group.key]}
+              {#each group.earlier as node (node.session.token)}
+                <SessionBranch {node} {now} dim={group.dim} onOpen={open} />
+              {/each}
+            {/if}
+          {/if}
         </section>
       {/snippet}
 
@@ -226,6 +244,14 @@
     border-radius: 50%;
     background: none;
     color: var(--ink-2);
+  }
+
+  .me {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
   }
 
   .ib.open {

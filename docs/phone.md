@@ -10,8 +10,9 @@ the preview's capabilities. [Privacy](reference/phone.md#privacy) explains
 how Android and iPhone keep keys on the device. [Building](building.md#the-phone-app)
 covers running the app from source.
 
-Sessions started by sessions fold beneath their starter. Open a fold to
-follow the children, or use search to find one directly. The
+Older main sessions fold into **Earlier** under each project. Open a
+starter's count to see current children, then **Done** for finished
+ones. Search finds sessions inside both folds. The
 [sessions list reference](reference/phone.md#sessions-started-by-sessions)
 explains attention requests, filters and nested folds.
 

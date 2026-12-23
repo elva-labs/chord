@@ -210,6 +210,21 @@ describe("read marks sent to the machine a session runs on", () => {
     stopReads();
   });
 
+  it("hears the read of a finished child on its host after the starter has gone", async () => {
+    const row = create(B, "child");
+    row.status = "exited";
+    row.unread = true;
+    const stopReads = await followReadMarks();
+    try {
+      const child = theirRow(row.token, { starter: "absent", conversation: "child", lastTurn: 42 });
+      const report = (one: SessionHereRow) => heldChanged({ host: "chord://box", rows: [one], gone: [] });
+      report({ ...child, unread: true });
+      expect(row.unread).toBe(true);
+      report({ ...child, seenTurn: 42 });
+      expect(row.unread).toBe(false);
+    } finally { stopReads(); }
+  });
+
   it("does not mistake the first stored snapshot for a read", async () => {
     loadWaiting({ rows: { waiting: true }, waiting: { old: { unread: true, at: 1, note: null, notice: null } } });
     const row = create(A, "old");

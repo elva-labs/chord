@@ -41,12 +41,20 @@ development service; installing the preview does not update it.
 
 ## Account settings
 
-Settings shows the account's saved display name and login. Its picture is
-an address supplied by the sign-in issuer, as on the desktop. The phone
-loads web pictures only from `https://avatars.githubusercontent.com`.
-Raster data URLs can also supply a picture. Other addresses show an
-initial instead. The page's content policy permits that avatar host and
-local images, data URLs and blobs, with no other web image hosts.
+Settings shows the account's saved display name and login. The main
+screen's Settings button shows the account's picture, or a person in
+outline when there is none. Its picture is an address supplied by the
+sign-in issuer, as on the desktop. The app fetches web pictures only from
+`https://avatars.githubusercontent.com`, at most 256 KiB, and hands the
+page the picture's bytes. Raster data URLs can also supply a picture.
+Other addresses show an initial in Settings instead. The page's content
+policy permits local images, data URLs and blobs, with no web image hosts.
+
+Settings and the main screen open with what the phone last read, without
+waiting for the account service, and refresh it behind what is shown. A
+failed refresh keeps what is shown and says so at the foot of Settings.
+Which computers the account has is part of what is kept. Whether each is
+online, asleep or away is always what the phone sees now.
 
 Machines counts and lists computers, leaving phones out. The account's
 encrypted labels supply their names; the followed machines supply online,
@@ -80,8 +88,8 @@ a desktop. It cannot deliver that removal after deleting its credentials.
 Private settings, rename and appearance calls carry the account generation.
 A slow account call does not hold the pairing state lock. Its reply is
 checked against the generation again before use; a renamed label is kept
-only in the account that requested it. Settings data is discarded when its
-screen closes.
+only in the account that requested it. What Settings last read is discarded
+when the phone leaves the account.
 
 ## Account appearance on the phone
 
@@ -120,9 +128,11 @@ When a phone follows an account, local account data includes device identity,
 tokens and encrypted copies of synced records. Records are opened in memory.
 Drafts and untaken messages, including their attachments, are sealed in
 app-private storage excluded from backup. Read conversations and cached
-pictures have separate envelopes. Each envelope is bound to the account
-and its purpose. All three use the same independent random key in the
-phone's keychain. The app deletes that key before clearing the files on
+pictures have separate envelopes, and so has what Settings shows: the
+account's display name, login and picture, computer and phone names, and
+notification choices. Each envelope is bound to the account and its
+purpose. All use the same independent random key in the phone's
+keychain. The app deletes that key before clearing the files on
 sign-out, device removal or removal of the screen lock.
 
 The account service handles device registration, public keys, tokens and
@@ -380,21 +390,33 @@ the composer. Another session's and Chord's messages cannot be taken back.
 
 ## Sessions started by sessions
 
-Sessions started by another session fold beneath it. The starter's row has
-its own fold button with counts of running sessions, sessions that need you,
-and done sessions, in that order. Each fold starts closed and keeps its
-expanded state while the app runs. Children can have folds of their own.
-An expanded fold connects its starter's dot to each child's dot with a
-rounded rail that ends at the last child. Closed folds show no rail.
+A project's main sessions follow the [desktop's Earlier rule](sessions.md#what-a-row-says).
+Tap **Earlier · 8** to show the eight older rows below the line.
+Search includes folded rows. Clearing it restores the folds as you left
+them. The phone keeps each project's and each starter's folds for the
+life of the app.
+
+Sessions started by another session fold beneath it. The starter's row
+counts running sessions, sessions that need you and done sessions.
+Opening the count shows current children first. **Done** opens the
+finished children below them. Children can have folds of their own.
+A rounded rail joins the starter's dot to each child.
 
 With Needs you first, a child that needs attention appears once at the top,
 with its starter's name when known. Its starter's count still includes it.
-By project keeps a highlighted request beneath a folded starter; tapping
-that request opens the child. Search finds children inside closed folds.
-A machine filter leaves matching children visible even when their starter
-is on another machine. A child whose starter is absent stands on its own,
-with the starter's name when known. Cyclic starter relationships leave all
-sessions reachable.
+By project keeps a highlighted request beneath a folded starter. Tapping
+the request opens the child.
+
+A child whose starter is missing or on a machine excluded by the filter
+stands on its own while it runs, asks or is unread. A finished child
+appears only through a listed starter, including in search. A session
+without a known starter appears as a main session. A cycle in the
+starter records leaves its sessions reachable.
+
+Reading a finished child can hide its row while the conversation stays
+open. Its history and reply box remain available. A notification can
+open it directly. A child started by an agent outside Chord has no
+starter row and follows the same rule as one whose starter is missing.
 
 ## Answers during reconnection
 
@@ -638,7 +660,8 @@ that arrives while the page is still catching up can appear.
 The machine that runs a session keeps track of each question or permission
 waiting for a person and each turn the person started or answered. It does
 so with or without a window. An automatic answer or a turn another session
-answers for needs no notification.
+answers for needs no notification. A session started by an agent outside
+Chord receives notifications in its own conversation.
 
 The host creates an event only when the account service offers notifications,
 the project shares its sessions and a phone wants the event. Computer input
