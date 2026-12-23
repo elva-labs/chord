@@ -13,7 +13,7 @@
   });
 </script>
 
-<ol data-find={history ? undefined : plan.listKey} bind:this={list} class:history tabindex="-1" data-testid="step-list">
+<ol data-find={history ? undefined : plan.listKey} bind:this={list} class:history tabindex="-1" aria-label="The agent’s steps" data-testid="step-list">
   {#each plan.steps as step}
     {@const part = still && step.status === "active"}
     <li class={part ? "part" : step.status}>

@@ -23,9 +23,11 @@
   import Thread from "$lib/components/conversation/Thread.svelte";
   import type { Message } from "$lib/conversation.svelte";
   import type { RequestAnswers } from "$lib/requestAsk";
+  import { Steps, currentSteps, shownSteps } from "$lib/steps.svelte";
   import SessionMenu from "../components/SessionMenu.svelte";
   import Picture from "../components/Picture.svelte";
   import Composer from "../components/Composer.svelte";
+  import StepsBox from "../components/StepsBox.svelte";
   import { CANT_TELL, MAY_ARRIVE, NO_IMAGE, outboxOf, outgoing, type Unsent } from "../outbox.svelte";
   import { MADE_ROOM } from "../attachments.svelte";
   import { phone } from "../phone";
@@ -187,6 +189,23 @@
   const target = $derived(notice?.request && !focused ? notice.request : null);
   const asked = $derived(target ? conversation?.open.find(ask => ask.request === target) ?? null : conversation?.open.find((ask) => ask.request === chosen) ?? conversation?.open.find((ask) => !onlyOnTheMachine(conversation!, ask)) ?? conversation?.open[0] ?? null);
   $effect(() => { chosen = asked?.request ?? null; });
+
+  let card = $state<HTMLElement | null>(null);
+  let stepsBox = $state<StepsBox | null>(null);
+  // The composer is no place to put the focus here: it raises the keyboard.
+  const toCard = () => card?.focus({ preventScroll: true });
+  const steps = new Steps(
+    () => conversation === null || (expired && listed === undefined) ? null : currentSteps(conversation),
+    () => asked !== null,
+    () => false,
+    toCard,
+  );
+  setContext(shownSteps, steps);
+
+  function leave() {
+    stepsBox?.release();
+    back();
+  }
   const onlyThere = $derived(conversation !== null && asked !== null && onlyOnTheMachine(conversation, asked));
   $effect(() => followPresence(phone(), machine, token, () => {
     if (!reachable || failed || !talk?.followed || !conversation || terminal || where?.notifications === false) return null;
@@ -251,7 +270,7 @@
 
 <main class="conversation" data-testid="conversation" data-token={token}>
   <header class="top">
-    <button class="ib" aria-label="Back" data-testid="back" onclick={back}><Icon name="up" size={20} /></button>
+    <button class="ib" aria-label="Back" data-testid="back" onclick={leave}><Icon name="up" size={20} /></button>
     <span class="tt">
       <b dir="auto" data-testid="conversation-title">{session?.title ?? notice?.title ?? harness?.product ?? "Session"}</b>
       <small>{[session?.projectName ?? notice?.project, where ? place : notice?.name ?? place, harness?.product].filter(Boolean).join(" · ")}</small>
@@ -277,7 +296,7 @@
   {:else if talk === null}
     <div class="card plain"><p class="line" data-testid="conversation-away">Opens when {place} is back.</p></div>
   {:else if conversation !== null}
-    <div class="card" class:unread={conversation.entries.length === 0 && conversation.below.length === 0 && (talk.phase === "failed" || away)} data-card data-testid="conversation-card" data-phase={talk.phase}>
+    <div class="card" class:unread={conversation.entries.length === 0 && conversation.below.length === 0 && (talk.phase === "failed" || away)} data-card bind:this={card} tabindex="-1" data-testid="conversation-card" data-phase={talk.phase}>
       {#if expired && listed === undefined}<p class="note" data-testid="conversation-gone">This session is no longer on {place}.</p>{/if}
       {#if talk.phase === "failed"}
         <div class="status">
@@ -313,6 +332,7 @@
           <button onclick={() => talk?.undoRemoval()} data-testid="undo-remove">Undo</button>
         </div>
       {/if}
+      <StepsBox bind:this={stepsBox} {steps} onGone={toCard} />
       {#if asked !== null && onlyThere}
         <div class="dock">
           <div class="ask" data-testid="answer-there">
@@ -353,7 +373,7 @@
   {/if}
 </main>
 
-{#if menu && session}<SessionMenu session={{ ...session, run: talk?.run, instance: talk?.instance, running: conversation?.turn != null }} top onClose={() => (menu = false)} onUnread={back} />{/if}
+{#if menu && session}<SessionMenu session={{ ...session, run: talk?.run, instance: talk?.instance, running: conversation?.turn != null }} top onClose={() => (menu = false)} onUnread={leave} />{/if}
 
 <style>
   .undo {
@@ -411,6 +431,7 @@
 
   .ib,
   .again,
+  .card :global(button.planned),
   .card :global(.state .link) {
     position: relative;
   }
@@ -419,6 +440,7 @@
      drawn. */
   .ib::after,
   .again::after,
+  .card :global(button.planned)::after,
   .card :global(.state .link)::after {
     content: "";
     position: absolute;
@@ -496,6 +518,10 @@
     box-shadow: var(--card-cast), inset 0 2px 0 var(--accent);
   }
 
+  .card:focus {
+    outline: none;
+  }
+
   .card.plain {
     box-shadow: var(--card-cast);
     justify-content: center;
@@ -550,6 +576,9 @@
     display: flex;
     overflow: hidden;
   }
+
+  /* The agent's steps keep their line over what it asks. */
+  :global([data-testid="steps-box"]) + .dock { max-height: calc(85% - 56px); }
 
   .dock :global(.ask-card) { flex: 1; min-height: 0; overflow: hidden; }
   .dock :global(.what), .dock :global(.actions), .dock :global(.means) { flex-shrink: 0; }
