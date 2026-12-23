@@ -170,6 +170,9 @@ export const LOCKED = "Chord is locked.";
 /** What it answers when the session runs no process. */
 export const NOT_RUNNING = "The session is not running.";
 
+/** What it answers when the session is neither listed nor was opened. */
+export const NOT_OPEN = "That conversation is not open.";
+
 /** What it answers when its session's machine is not open. */
 export const AWAY = "The machine is not reachable.";
 

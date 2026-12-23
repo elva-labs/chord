@@ -778,7 +778,10 @@ While the account can't be reached or the phone is locked, they wait. Where
 the session moved again meanwhile they follow it, five times at most. A new
 message written at the new computer goes before an older one that still waits
 for the computer the session left to refuse it, since new messages do not
-wait for a computer that is away.
+wait for a computer that is away. A message sent on to a computer that is
+connected but does not list the session yet waits for it, and can be taken
+back, until that computer has been connected for ten minutes without listing
+it.
 
 The phone saves that the new message takes the place of the old one before it
 seals or sends the new one, and tries until that is saved. The new message

@@ -51,7 +51,7 @@ test("Talk refreshes connection state after an unlock with no sessions event", a
 });
 
 test("sending uses the admitted destination without changing the follow", async () => {
-  const fake = fakePhone(); fake.setSessions(UP);
+  const fake = fakePhone(); fake.setSessions({ ...UP, sessions: [{ machine: "m", token: "s", held: true } as SessionsList["sessions"][number]] });
   fake.phone.conversationFollow = vi.fn(async () => { throw { message: "follow refused" }; });
   const talk = new Talk(fake.phone, "m", "s");
   await talk.send("Keep this despite a refused follow");

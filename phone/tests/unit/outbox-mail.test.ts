@@ -3,6 +3,7 @@ import { CANT_TELL, COMPUTER_GONE, EXPIRED, MAY_ARRIVE, NOT_ACCEPTED, Outbox, SE
 import { followGate, lock } from "../../src/gate.svelte";
 import { Talk } from "../../src/talk.svelte";
 import { AWAY, NOT_RUNNING, type MailAsk, type MailOnward, type MailOrphan, type MailStand, type MailState, type SessionsList } from "../../src/phone";
+import type { Message } from "$lib/conversation.svelte";
 import { fakePhone } from "./fakePhone";
 
 const HERE: SessionsList = { inAccount: true, relay: { state: "connected" }, sessions: [], machines: [{ device: "m", name: "Studio", platform: "linux", state: "online", lastSeen: 0, follows: "held" }] };
@@ -813,7 +814,9 @@ function movesOn(it: Awaited<ReturnType<typeof account>>, to: string | null = "n
 }
 const old = () => outboxOf("m", "s");
 const there = () => outboxOf("n", "s");
-const BOTH: SessionsList = { ...HERE, machines: [...HERE.machines, { ...HERE.machines[0], device: "n", name: "Juniper" }] };
+/** Both computers are connected, and "n" does not list the session yet. */
+const UNLISTED: SessionsList = { ...HERE, machines: [...HERE.machines, { ...HERE.machines[0], device: "n", name: "Juniper" }] };
+const BOTH: SessionsList = { ...UNLISTED, sessions: [{ machine: "n", token: "s", held: true } as SessionsList["sessions"][number]] };
 
 test("a message refused since its session moved goes to the new computer once, as another message", async () => {
   const it = await account();
@@ -901,10 +904,7 @@ function gets(it: Awaited<ReturnType<typeof account>>, machine: string) {
   return [...texts].map(([id, text]) => ({ id, text }));
 }
 
-/** Both computers are connected, and "n" lists the session. */
-const THERE: SessionsList = { ...BOTH, sessions: [{ machine: "n", token: "s", held: true } as SessionsList["sessions"][number]] };
-
-for (const [how, list] of [["away", GONE], ["connected", THERE]] as const) {
+for (const [how, list] of [["away", GONE], ["connected", BOTH], ["connected and not listing the session yet", UNLISTED]] as const) {
   test(`an app that ends at any step of sending on sends the words once, in order, with the new computer ${how}`, async () => {
     const it = await account();
     for (const id of [A, B]) send(it, id);
@@ -1259,4 +1259,92 @@ test("reading the conversation sends on a message whose computer never heard tha
   expect(old().unsent).toEqual([]);
   expect(there().unsent).toMatchObject([{ was: A, text: "Open a PR" }]);
   talk.close();
+});
+
+for (const [how, inAccount] of [["with its copy in the account", true], ["that only goes directly", false]] as const) {
+  /** A message sent on to "n", which is connected and does not list the
+      session yet. */
+  const sentOn = async () => {
+    const it = await account(UNLISTED);
+    it.silent = true;
+    it.fake.answerCall("integrated_send", (params, of) => {
+      if (of.machine === "m") throw { message: "the session let go of that message before the agent took it" };
+      it.sent.push(params);
+    });
+    send(it, A);
+    await settle(400);
+    it.silent = false;
+    it.on = inAccount;
+    it.onward.n = inAccount ? "collects" : "collects-none";
+    movesOn(it);
+    await old().look();
+    await settle(5000);
+    if (!inAccount) old().sendThere(it.fake.phone, A, "n");
+    await settle(60_000);
+    return it;
+  };
+  const copies = (it: Awaited<ReturnType<typeof account>>) => it.texts().filter(([machine]) => machine === "n");
+  const copy = inAccount ? [["n", "Message 1"]] : [];
+
+  test(`a message ${how} waits for the new computer to list its session`, async () => {
+    const it = await sentOn();
+    const [{ id }] = there().unsent;
+    const waits = () => {
+      expect(there().unsent).toMatchObject([{ id, was: A, state: "waiting", error: null, doubtful: false }]);
+      expect(there().standing(id)).toEqual(inAccount ? { at: "account", take: true } : null);
+      expect(copies(it)).toEqual(copy);
+      expect(it.sent).toEqual([]);
+    };
+    waits();
+    const shown: string[] = [];
+    there().shown = { failed: () => shown.push("failed"), uncertain: () => shown.push("uncertain"), sending: () => shown.push("sending"), starting() {}, started() {}, readAgain() {} };
+    // Time the computer is away does not count.
+    it.fake.setSessions({ ...UNLISTED, machines: UNLISTED.machines.map((row) => ({ ...row, state: "asleep", follows: "synced" })) });
+    await settle(60 * 60_000);
+    it.fake.setSessions(UNLISTED);
+    await settle(8 * 60_000);
+    waits();
+    expect(shown).toEqual([]);
+    it.fake.setSessions(BOTH);
+    await settle(5000);
+    expect(it.sent.map(({ message }) => message)).toEqual([id]);
+    expect(there().unsent).toMatchObject([{ id, state: "held" }]);
+  });
+
+  test(`a message ${how} can be taken back while the new computer does not list its session`, async () => {
+    const it = await sentOn();
+    const [message] = there().unsent;
+    if (inAccount) expect(there().takeBackMailed(it.fake.phone, message.id)).toBe(true);
+    else there().putBack({ id: message.id, text: message.text, images: [] } as unknown as Message);
+    await settle(10_000);
+    expect(there().unsent).toEqual([]);
+    expect(there().text).toBe("Message 1");
+    expect(copies(it)).toEqual([]);
+    it.fake.setSessions(BOTH);
+    await settle(60_000);
+    expect(it.sent).toEqual([]);
+  });
+
+  test(`a message ${how} is not sent once the new computer has not listed its session for ten minutes`, async () => {
+    const it = await sentOn();
+    await settle(8 * 60_000);
+    expect(there().unsent).toMatchObject([{ state: "waiting" }]);
+    await settle(2 * 60_000);
+    expect(there().unsent).toMatchObject([{ state: "failed", error: "That conversation is not open." }]);
+    expect(copies(it)).toEqual([]);
+    expect(it.sent).toEqual([]);
+  });
+}
+
+test("messages sent on together wait ten minutes in all for a computer that does not list their session", async () => {
+  const it = await account(GONE);
+  for (const id of [A, B]) send(it, id);
+  await settle(400);
+  it.fake.setSessions(UNLISTED);
+  movesOn(it);
+  await old().look();
+  await settle(9 * 60_000);
+  expect(there().unsent.map(({ state }) => state)).toEqual(["waiting", "waiting"]);
+  await settle(2 * 60_000);
+  expect(there().unsent.map(({ state }) => state)).toEqual(["failed", "failed"]);
 });

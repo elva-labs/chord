@@ -79,7 +79,7 @@ import type { Message } from "$lib/conversation.svelte";
 import type { MailOnward, MailOrphan, MailStand, MailState } from "./phone";
 import { writtenBefore } from "$lib/instructions";
 import { onceOpen } from "./gate.svelte";
-import { NO_CONVERSATION, NOT_RUNNING, completed, words, type ConversationMethod, type Phone, type SessionsList } from "./phone";
+import { NO_CONVERSATION, NOT_OPEN, NOT_RUNNING, completed, words, type ConversationMethod, type Phone, type SessionsList } from "./phone";
 import type { IntegratedEventBody, IntegratedHistory, IntegratedImage, IntegratedSnapshot } from "./core";
 
 /** What is picked and written so far for something the agent asked. */
@@ -227,7 +227,8 @@ const TRIES = [2000, 60_000] as const;
 const LOOK_EVERY = 20_000;
 
 /** How long a computer that is up and answers may not know a message that went
-    to it with its session. It takes in what came along just after the session. */
+    to it with its session, or not list the session of one sent on to it. It
+    takes in what came along just after the session. */
 const COMES_ALONG = 10 * 60_000;
 
 /** How often words are sent on by themselves, so that computers that each
@@ -384,6 +385,9 @@ export class Outbox {
   #carrying = false;
   /** Until the phone kept that a message came here, by its id. */
   #carried = new Map<string, Promise<void>>();
+  /** How long this computer was up without listing the session, for each
+      message sent on here that waits for that. */
+  #unlisted = new Map<string, number>();
   #phone: Phone | null = null;
   /** The pauses under way, each ended early by a nudge. */
   #pauses = new Set<() => void>();
@@ -1481,7 +1485,10 @@ export class Outbox {
         const after = this.#behind(message);
         const params = { message: id, text, images, ...(message.at === undefined ? {} : { written: message.at }), ...(from === undefined ? {} : { signed: { from, written } }), ...(after === undefined ? {} : { after }) };
         if (message.run === undefined) {
-          const snapshot = await this.#call<IntegratedSnapshot>(phone, "integrated_snapshot").catch(() => null);
+          const snapshot = await this.#call<IntegratedSnapshot>(phone, "integrated_snapshot").catch((error) => {
+            if (this.#awaitsListing(message, error)) throw error;
+            return null;
+          });
           if (!waits()) return;
           message.run = snapshot?.run ?? null;
           message.instance = snapshot?.instance ?? null;
@@ -1509,7 +1516,7 @@ export class Outbox {
         message.state = "sending";
         this.shown?.sending?.(id);
         try {
-          await this.#call(phone, "integrated_send", params).catch((error) => { if (outOfReach(error) && !previouslyDoubtful) neverLeft(); throw error; });
+          await this.#call(phone, "integrated_send", params).catch((error) => { if ((outOfReach(error) && !previouslyDoubtful) || words(error) === NOT_OPEN) neverLeft(); throw error; });
         } catch (error) {
           if (words(error) !== NOT_RUNNING) throw error;
           neverLeft();
@@ -1529,6 +1536,19 @@ export class Outbox {
       } catch (error) {
         if (!waits()) return;
         const why = words(error);
+        if (this.#awaitsListing(message, error)) {
+          // Asked again first, so that it is not sent only to be refused.
+          if (!message.doubtful) message.run = message.instance = undefined;
+          message.state = "waiting";
+          this.shown?.waiting?.(id);
+          const since = Date.now();
+          await this.#whenBack(phone, message);
+          // No longer than the computer was up for, and those behind it wait
+          // for the same.
+          const up = Math.min(Date.now() - since, TRIES[0]);
+          for (const item of this.#unsent) if (item.was !== undefined && goes(item)) this.#unlisted.set(item.id, (this.#unlisted.get(item.id) ?? 0) + up);
+          continue;
+        }
         if (outOfReach(error) || unsure(error) || (why === NO_RUN && message.mail !== undefined)) {
           if (unsure(error) && message.doubtful) this.#doubts = [...this.#doubts.filter((doubt) => doubt.id !== id), message];
           message.state = "waiting";
@@ -1559,6 +1579,13 @@ export class Outbox {
     }
     }
   }
+
+  /** Whether the message was sent on here and may still wait for this
+      computer to list its session, which it does soon after the move. */
+  #awaitsListing(message: Unsent, error: unknown): boolean {
+    return message.was !== undefined && words(error) === NOT_OPEN && (this.#unlisted.get(message.id) ?? 0) < COMES_ALONG;
+  }
+
   #letGo(message: Unsent) {
     this.#ended(message);
     message.moved = undefined;
@@ -1587,7 +1614,7 @@ export class Outbox {
       const check = (list: import("./phone").SessionsList) => {
         const up = connected(list, this.machine);
         if (!up && timer !== null) { clearTimeout(timer); timer = null; }
-        if (up && timer === null) timer = setTimeout(finish, 2000);
+        if (up && timer === null) timer = setTimeout(finish, TRIES[0]);
       };
       void phone.onGate((view) => {
         if (view.state === "open" && !done) void phone.sessions().then(check).catch(() => {});
