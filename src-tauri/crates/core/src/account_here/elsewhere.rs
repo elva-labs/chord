@@ -506,11 +506,14 @@ impl Inner {
                         .forget_sessions_here(&pass.forget, now)
                         .unwrap_or(false);
                     // A session held for a move is forgotten once its move
-                    // is taken back.
-                    let held = pass
-                        .forget
-                        .iter()
-                        .filter(|token| crate::held_moves::check(&inner.home, token).is_err());
+                    // is taken back. One that went elsewhere has no record
+                    // of this machine's to forget.
+                    let held = pass.forget.iter().filter(|token| {
+                        match crate::held_moves::read(&inner.home, token) {
+                            Ok(mark) => mark.is_some_and(|mark| mark.left.is_none()),
+                            Err(_) => true,
+                        }
+                    });
                     inner.slot().held.forget.extend(held.cloned());
                 }
                 inner.note_sessions_for_snapshots(&engine, &pass.rows, now);

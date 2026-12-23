@@ -1370,7 +1370,7 @@ impl Inner {
                 reason: CHANGED.into(),
                 left: undo(unsure),
             },
-            Ok(Claim::Gone) => ContinueOutcome::Failed {
+            Ok(Claim::Gone | Claim::DeletedBy(_)) => ContinueOutcome::Failed {
                 step: Step::Home,
                 reason: "The session is no longer in the account.".into(),
                 left: undo(unsure),
@@ -2399,7 +2399,7 @@ impl Run<'_> {
             Ok(Claim::Claimed) => {}
             Ok(Claim::Moved(id)) => return Err(Stop::Moved(id)),
             Ok(Claim::Changed) => return Err(Stop::Failed(CHANGED.into())),
-            Ok(Claim::Gone) => {
+            Ok(Claim::Gone | Claim::DeletedBy(_)) => {
                 return Err(Stop::Failed(
                     "The session is no longer in the account.".into(),
                 ))

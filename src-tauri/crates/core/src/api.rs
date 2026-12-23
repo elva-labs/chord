@@ -2902,24 +2902,27 @@ impl Core {
     /// Refuses a session that is moving: held here for another machine,
     /// brought here with its claim unanswered, or gone on elsewhere.
     fn check_move(&self, token: Option<&str>, session: Option<&str>) -> Result<(), String> {
+        let went = token
+            .and_then(|token| self.continues_on(token.trim()))
+            .map(|machine| format!("The session continues on {machine}."));
+        // A mark can stand for a session that went on elsewhere, and then
+        // the machine is said.
+        let say = |why: String| went.clone().unwrap_or(why);
         if let Some(home) = self.home() {
             if let Some(session) = session {
-                crate::held_moves::check_conversation(home, session)?;
+                crate::held_moves::check_conversation(home, session).map_err(say)?;
                 for row in self.sessions_held() {
                     if row.conversation.as_deref() == Some(session) {
-                        crate::held_moves::check(home, &row.token)?;
+                        crate::held_moves::check(home, &row.token).map_err(say)?;
                     }
                 }
             }
             if let Some(token) = token.map(str::trim) {
-                crate::held_moves::check(home, token)?;
+                crate::held_moves::check(home, token).map_err(say)?;
                 crate::held_moves::check_claimed(home, token)?;
             }
         }
-        if let Some(machine) = token.and_then(|token| self.continues_on(token.trim())) {
-            return Err(format!("The session continues on {machine}."));
-        }
-        Ok(())
+        went.map_or(Ok(()), Err)
     }
 
     fn claim_start(&self, token: Option<&str>) -> Result<Leading<'_>, String> {

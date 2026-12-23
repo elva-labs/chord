@@ -3523,8 +3523,14 @@ the source checks the home and cancels any outstanding claim before it
 allows a new start. The destination renews the hold every 30 seconds, and
 again after 5 seconds when a renewal fails. After 90 seconds without
 renewal the source tries to cancel it. A timeout alone never releases the
-session. When the account answers that the session was deleted from it, the
-source releases the session with its queue.
+session.
+
+When the account answers that the session's record was deleted, what the
+source does depends on which machine deleted it. When the source deleted
+it, or no machine had claimed it, the source releases the session with its
+queue. When another machine deleted it, that machine had claimed the
+session first. The source then shows the session as continued on that
+machine and does not start it or send its queue, also after a restart.
 
 Chord takes back the moves from this machine before it signs out, deletes
 the account or turns Sessions off. Sessions stays on when a move cannot be

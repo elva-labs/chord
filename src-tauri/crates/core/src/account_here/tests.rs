@@ -2411,6 +2411,7 @@ fn a_session_held_for_a_move_shows_signed_out_and_is_released_with_the_account()
         source: id(2).to_string(),
         queue: vec![json!({"message": "next"})],
         left: None,
+        deleted: false,
         extra: Default::default(),
     };
     // The account has no record of the first, and does not answer for the

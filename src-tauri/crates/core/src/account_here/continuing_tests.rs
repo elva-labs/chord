@@ -3160,12 +3160,107 @@ fn a_session_gone_from_the_account_is_released_with_its_queue() {
     assert!(source.take_back(TOKEN).is_err());
     assert!(crate::held_moves::check(there, TOKEN).is_err());
     two.server.state().offline = false;
+    // The record of a held session is not deleted here, so it is with the
+    // mark set aside.
+    let mark = crate::held_moves::read(there, TOKEN).unwrap().unwrap();
+    crate::held_moves::remove(there, TOKEN).unwrap();
     two.a
         .forget_sessions_here(&[TOKEN.to_string()], T0 + 60_000)
         .unwrap();
     two.a.flush(T0 + 60_000, true).unwrap();
+    crate::held_moves::save(there, &mark).unwrap();
+    assert_eq!(
+        two.a
+            .change_home(TOKEN, id(2), Change::Inspect, T0 + 60_000)
+            .unwrap(),
+        Claim::Gone
+    );
     assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Released));
     assert!(crate::held_moves::check(there, TOKEN).is_ok());
+    assert_eq!(queued_in(there), ["kept"]);
+}
+
+#[test]
+fn a_session_claimed_and_deleted_there_stays_held_as_moved_there() {
+    let two = Two::new("deleted-there");
+    two.publish(true);
+    let source = two.source();
+    let there = two._a_home.path();
+    let row = two.moving_row();
+    source.inner().slot().held.rows = vec![crate::account_here::SessionRow::from(&row)];
+    let to = two.engine().this_device().unwrap();
+    let req = two.request(to);
+    two.held(&source, &req, vec![message("sent")]);
+    assert!(matches!(
+        two.take_here(Some(&req.claim)),
+        ContinueOutcome::Continued(_)
+    ));
+    two.engine()
+        .forget_sessions_here(&[TOKEN.to_string()], T0 + 70_000)
+        .unwrap();
+    two.engine().flush(T0 + 70_000, true).unwrap();
+
+    // The feed brings the deletion and a pass over the sessions runs before
+    // the source looks at its mark.
+    two.a.pull(T0 + 71_000).unwrap();
+    let write = || {
+        let (sessions, notes, work) = crate::account_here::elsewhere::gather(
+            &two.a,
+            there,
+            &[crate::account_here::SessionRow::from(&row)],
+            &mut Default::default(),
+            false,
+            T0 + 72_000,
+        );
+        assert_eq!(sessions.len(), 1);
+        two.a
+            .sessions_here(&sessions, &notes, &work, T0 + 72_000)
+            .unwrap();
+        two.a.flush(T0 + 72_000, true).unwrap();
+        assert!(two.a.homed_here().unwrap().is_empty(), "written anew");
+    };
+    write();
+
+    let moved_there = |source: &AccountHere| {
+        assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Moved));
+        assert!(crate::held_moves::check(there, TOKEN).is_err());
+        assert!(queued_in(there).is_empty(), "the queue is not sent here");
+        let view = source.moved_away(TOKEN).expect("listed as moved");
+        assert_eq!(view.machine_id, to.to_string());
+        assert_eq!(view.stage, crate::account_here::afterwards::Stage::Done);
+    };
+    moved_there(&source);
+    write();
+    moved_there(&source);
+
+    // After a restart it is listed before the window says what it holds.
+    drop(source);
+    let source = two.source();
+    source.inner().act_on_moves_if_due();
+    assert!(source.moved_away(TOKEN).is_some());
+    source.inner().recover_moves();
+    moved_there(&source);
+}
+
+#[test]
+fn a_session_deleted_under_an_earlier_device_id_is_released() {
+    let two = Two::new("deleted-here-before");
+    two.publish(true);
+    two.a.know_this_device().unwrap();
+    let source = two.source();
+    let there = two._a_home.path();
+    two.held(&source, &two.request(id(9)), vec![message("kept")]);
+    // The record of a held session is not deleted here, so it is with the
+    // mark set aside.
+    let mark = crate::held_moves::read(there, TOKEN).unwrap().unwrap();
+    crate::held_moves::remove(there, TOKEN).unwrap();
+    two.a
+        .forget_sessions_here(&[TOKEN.to_string()], T0 + 60_000)
+        .unwrap();
+    two.a.flush(T0 + 60_000, true).unwrap();
+    crate::held_moves::save(there, &mark).unwrap();
+    let (source, _engine) = two.source_again(5);
+    assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Released));
     assert_eq!(queued_in(there), ["kept"]);
 }
 

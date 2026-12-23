@@ -129,6 +129,11 @@ pub enum Claim {
     /// The session is not in the account any more. For a claim or an offer
     /// also that it does not sync.
     Gone,
+    /// The session is not in the account any more, and the other machine
+    /// named here deleted it. Only its home deletes a session, so that
+    /// machine had claimed it. Answered to a machine asking for its own
+    /// session.
+    DeletedBy(Id),
 }
 
 /// The work a session was continued with, as `moved` says it was taken:
@@ -324,10 +329,17 @@ impl Engine {
             self.go_on()?;
             match self.api().record(kind.kind, &id) {
                 Ok(record) => {
-                    let deleted = record.deleted;
+                    let deleted = record.deleted.then_some(record.updated_by);
                     self.take_in_current(record, now)?;
-                    if deleted {
-                        return Ok(Claim::Gone);
+                    if let Some(by) = deleted {
+                        let here = by == device
+                            || by == from
+                            || self.folder.peek()?.earlier_devices.contains(&by);
+                        return Ok(if ours && !here {
+                            Claim::DeletedBy(by)
+                        } else {
+                            Claim::Gone
+                        });
                     }
                 }
                 Err(account_api::Error::NotFound) => return Ok(Claim::Gone),

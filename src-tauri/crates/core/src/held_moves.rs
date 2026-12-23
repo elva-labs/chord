@@ -31,6 +31,11 @@ pub(crate) struct Mark {
     /// listed among those that went elsewhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left: Option<String>,
+    /// The machine that claimed the session deleted its record. The account
+    /// says nothing of the move any more, so the mark stands until the
+    /// session is back here, with the queue it held, which is not sent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, Value>,
 }
@@ -249,6 +254,7 @@ pub(crate) fn mark_for_test(home: &Path, token: &str) {
             source: "here".into(),
             queue: vec![],
             left: None,
+            deleted: false,
             extra: Default::default(),
         },
     )
@@ -273,6 +279,7 @@ mod tests {
                 source: "here".into(),
                 queue: vec![],
                 left: None,
+                deleted: false,
                 extra: Default::default(),
             },
         )

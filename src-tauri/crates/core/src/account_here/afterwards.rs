@@ -52,6 +52,9 @@ use crate::work_snapshot::{self, SnapshotLimits, SnapshotOutcome, DEFAULT_MAX_SN
 /// The file in the state folder the moves acted on are written to.
 const MOVED_FILE: &str = "moved-away.json";
 
+/// What is said of a session the machine it went on on deleted.
+const DELETED_THERE: &str = "That machine deleted the session from the account since, so nothing newer can be taken from there.";
+
 /// How often the sessions that moved away are looked for, in
 /// milliseconds.
 pub const MOVES_EVERY_MS: u64 = 2_000;
@@ -263,6 +266,19 @@ impl Inner {
             .is_some_and(|entry| read_moves(&self.moved_path()).get(token) == Some(entry))
     }
 
+    /// Lists the session `token` as gone on on the machine `to`, which
+    /// deleted its record since, where it is not listed yet.
+    pub(super) fn list_deleted_there(&self, token: &str, to: &str) {
+        if !self.moves().moves.entries.contains_key(token) {
+            let entry = Move {
+                stage: Stage::Done,
+                why: Some(DELETED_THERE.into()),
+                ..fresh(to, self.time.now())
+            };
+            self.save_move(token, entry);
+        }
+    }
+
     fn moved_path(&self) -> PathBuf {
         crate::home::dir(&self.home).join(MOVED_FILE)
     }
@@ -391,9 +407,12 @@ impl Inner {
             let entries = &mut slot.moves.entries;
             // A session continued here again, or closed here, is no longer
             // one that went on elsewhere. One the account stops listing
-            // because its syncing was switched off stays as it was.
+            // because its syncing was switched off stays as it was, and so
+            // does one its mark says was deleted there.
             entries.retain(|token, _| {
                 away.iter().any(|one| &one.token == token)
+                    || (!home.contains(token)
+                        && marks.iter().any(|m| m.deleted && &m.token == token))
                     || (!home.contains(token) && rows.iter().any(|row| &row.token == token))
             });
             let mut todo = Vec::new();

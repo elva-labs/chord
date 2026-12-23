@@ -244,6 +244,7 @@ impl AccountHere {
                     account: engine.account_id().to_string(),
                     queue: held_moves::joined(&waiting, &queue),
                     left: None,
+                    deleted: false,
                     extra: Default::default(),
                 },
             )
@@ -370,8 +371,9 @@ impl Inner {
 
     /// Reads or takes back the home of a held session and acts on what the
     /// account answers. A session the account no longer has cannot be
-    /// claimed by anyone, so it goes on here; an answer that does not come
-    /// leaves it held.
+    /// claimed by anyone, so it goes on here, unless another machine deleted
+    /// it: that one had claimed it, and the session went there. An answer
+    /// that does not come leaves it held.
     fn resolve(&self, mark: &Mark, release: bool) -> Result<Status, String> {
         if mark.left.is_some() {
             return self.let_go(mark);
@@ -413,6 +415,20 @@ impl Inner {
                 self.forget_what_waited(&engine);
                 Ok(Status::Released)
             }
+            Claim::DeletedBy(to) => {
+                let asks = crate::kept_asks::path(&self.home);
+                crate::kept_asks::went_elsewhere(&asks, &mark.conversation)?;
+                if let Some(told) = self.went_elsewhere.get() {
+                    told(&mark.conversation);
+                }
+                let left = Mark {
+                    left: Some(to.to_string()),
+                    deleted: true,
+                    ..mark.clone()
+                };
+                held_moves::save(&self.home, &left)?;
+                self.let_go(&left)
+            }
             Claim::Moved(to) => {
                 held_moves::settle_queue(&self.home, mark, carried()?)?;
                 let left = Mark {
@@ -428,14 +444,19 @@ impl Inner {
 
     /// Takes away the mark of a session that went elsewhere once the list
     /// of such sessions, which refuses its start too, holds it, or once it
-    /// is back here.
+    /// is back here. The mark of one whose record was deleted there stands
+    /// until it is back, and lists it.
     fn let_go(&self, mark: &Mark) -> Result<Status, String> {
         let back = || {
             self.engine_now()
                 .and_then(|engine| engine.homed_here().map_err(|e| e.to_string()))
                 .is_ok_and(|here| here.contains(&mark.token))
         };
-        if self.move_saved(&mark.token) || back() {
+        if back() {
+            self.unmark(&mark.token)?;
+        } else if let Some(to) = mark.left.as_ref().filter(|_| mark.deleted) {
+            self.list_deleted_there(&mark.token, to);
+        } else if self.move_saved(&mark.token) {
             self.unmark(&mark.token)?;
         }
         Ok(Status::Moved)
@@ -555,7 +576,8 @@ impl Inner {
         let carried = self
             .engine_now()?
             .queue_carried(token, &mark.claim)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+            || mark.deleted;
         crate::kept_asks::went_elsewhere(&crate::kept_asks::path(&self.home), &mark.conversation)?;
         held_moves::settle_queue(&self.home, &mark, carried)?;
         self.unmark(token)

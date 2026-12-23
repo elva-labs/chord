@@ -493,9 +493,17 @@ impl Engine {
         let home = Value::String(device.to_string());
         // A session another machine became the home of goes on there: this
         // machine writes nothing of it, its notes included, until it is
-        // continued here again.
+        // continued here again. Nor does it write anew the deleted record of
+        // one held for a move, whose claim may have come before.
         let away = |state: &State, token: &str| {
             let id = ids.id(&kinds::SESSION, token);
+            if state
+                .mirror(kinds::SESSION.kind, &id)
+                .is_some_and(|mirror| mirror.gone)
+                && crate::held_moves::check(&self.home, token).is_err()
+            {
+                return true;
+            }
             state
                 .mirror(kinds::SESSION.kind, &id)
                 .filter(|mirror| !mirror.gone && !mirror.deleting)
