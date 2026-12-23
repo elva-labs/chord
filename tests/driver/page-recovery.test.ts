@@ -1,10 +1,24 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
-import { By } from "selenium-webdriver";
 import { expect, it } from "vitest";
 import { DAEMON, launch, openProjects, waitForPaneText } from "./harness";
+
+/** The process that runs the window's page, "" while there is none. */
+function webProcess(app: string): string {
+  const all = execFileSync("ps", ["-eo", "pid=,ppid=,stat=,args="], { encoding: "utf8" }).split("\n");
+  const row = all.map(line => line.trim().split(/\s+/))
+    .find(([, parent, state, command]) => parent === app && !state.startsWith("Z") && command?.endsWith("WebKitWebProcess"));
+  return row?.[0] ?? "";
+}
+
+/** The processor time a process has had, in seconds. */
+function cpuSeconds(process: string): number {
+  // What follows the name in brackets, which may hold spaces itself.
+  const fields = readFileSync(`/proc/${process}/stat`, "utf8").split(") ")[1].split(" ");
+  return (Number(fields[11]) + Number(fields[12])) / 100;
+}
 
 // WebDriver cannot answer while the sandbox blocks the main document.
 // X11 can still see the native GTK question and press its first button.
@@ -53,15 +67,21 @@ it.runIf(process.platform === "linux")("recovers a window blocked by a presented
       }
     }
     expect(question, `the question never came; the windows were ${JSON.stringify(titles)}`).not.toBe("");
+    const stuck = webProcess(pid);
     x("windowactivate", "--sync", question, "key", "space");
-    await driver.wait(async () => {
-      try {
-        return await driver.findElement(By.css("[data-testid='media-page-retry']")).isDisplayed();
-      } catch {
-        return false;
-      }
-    }, 30_000, "the new document never offered Run again");
-    expect(await driver.findElements(By.css("[data-testid='media-page']"))).toHaveLength(0);
+    // The WebDriver session ends with the process that was stuck, so the
+    // rest is read from the processes: the window gets a new one, and it
+    // rests, which the page would not let it do if it ran again unasked.
+    let fresh = "";
+    for (const until = Date.now() + 30_000; fresh === "" && Date.now() < until; await setTimeout(250)) {
+      fresh = [webProcess(pid)].find(found => found !== stuck && found !== "") ?? "";
+    }
+    expect(fresh, "the window never got a new web process").not.toBe("");
+    await setTimeout(10_000);
+    const before = cpuSeconds(fresh);
+    await setTimeout(5_000);
+    expect(cpuSeconds(fresh) - before, "the page runs again though nobody asked").toBeLessThan(2.5);
+    expect(webProcess(pid)).toBe(fresh);
   } finally {
     await app.stop();
   }
