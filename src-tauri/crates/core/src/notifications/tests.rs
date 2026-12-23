@@ -455,6 +455,68 @@ fn shared_seen_uses_host_turns_and_exact_requests_legacy_reads_end_nothing() {
     assert!(core.sessions_held()[0].event_turn.unwrap() > turn);
 }
 
+fn permission(before_restart: bool) -> Event {
+    Event::PermissionAsked {
+        review: None,
+        request: "p".into(),
+        call: None,
+        parent: None,
+        tool: "Read".into(),
+        requested: None,
+        input: json!({}),
+        truncated: false,
+        description: None,
+        path: None,
+        reads_only: false,
+        choices: vec![],
+        page: None,
+        before_restart,
+    }
+}
+
+#[test]
+fn an_outside_start_notifies_the_phone_in_its_own_conversation() {
+    use crate::integrated::{MessageState, Outcome};
+    for event in [
+        Event::QuestionAsked {
+            request: "q".into(),
+            call: None,
+            parent: None,
+            questions: vec![],
+            before_restart: false,
+        },
+        permission(false),
+        Event::TurnEnded {
+            outcome: Outcome::Done,
+            error: None,
+            total_cost_usd: None,
+            duration_ms: None,
+            usage: None,
+            activity: None,
+        },
+    ] {
+        let (_home, host, _) = setup();
+        host.start("agent", "work", "/project", None, None, None, false);
+        host.names(&[serde_json::from_value(json!({
+            "token":"work", "project":"/project", "harness":"test", "starter":""
+        }))
+        .unwrap()]);
+        let emit = |event| host.integrated("agent", &event).unwrap();
+        emit(Event::message("user", MessageState::Sent, None));
+        emit(Event::TurnStarted {
+            messages: vec!["user".into()],
+        });
+        emit(event);
+        assert_eq!(count(&host), 1);
+        drain(&host, |op| {
+            let body = open(&host, &create(op));
+            assert_eq!(body.session, "work");
+            assert_eq!(body.conversation, None);
+            Answer::Ok
+        });
+    }
+}
+
 #[test]
 fn delegated_questions_and_completions_are_silent_permissions_go_to_parent_once() {
     let (_home, host, _) = setup();
@@ -486,22 +548,7 @@ fn delegated_questions_and_completions_are_silent_permissions_go_to_parent_once(
     });
     assert_eq!(count(&host), 0);
     for before_restart in [false, false, true] {
-        emit(Event::PermissionAsked {
-            review: None,
-            request: "p".into(),
-            call: None,
-            parent: None,
-            tool: "Read".into(),
-            requested: None,
-            input: json!({}),
-            truncated: false,
-            description: None,
-            path: None,
-            reads_only: false,
-            choices: vec![],
-            page: None,
-            before_restart,
-        });
+        emit(permission(before_restart));
     }
     assert_eq!(count(&host), 1);
     drain(&host, |op| {

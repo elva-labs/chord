@@ -583,7 +583,8 @@ that arrives while the page is still catching up can appear.
 The machine that runs a session keeps track of each question or permission
 waiting for a person and each turn the person started or answered. It does
 so with or without a window. An automatic answer or a turn another session
-answers for needs no notification.
+answers for needs no notification. A session started by an agent outside
+Chord receives notifications in its own conversation.
 
 The host creates an event only when the account service offers notifications,
 the project shares its sessions and a phone wants the event. Computer input
