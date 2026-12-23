@@ -321,6 +321,8 @@ pub fn save_removals(path: &Path, account: &Id, kept: &KeptRemovals) -> std::io:
         std::fs::create_dir_all(folder)?;
     }
     let partial = path.with_extension("json.partial");
-    std::fs::write(&partial, serde_json::to_vec_pretty(&value)?)?;
+    let mut file = std::fs::File::create(&partial)?;
+    std::io::Write::write_all(&mut file, &serde_json::to_vec_pretty(&value)?)?;
+    file.sync_all()?;
     std::fs::rename(partial, path)
 }

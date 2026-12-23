@@ -5,11 +5,12 @@
 //!
 //! The relay's client and a host on this machine each keep the removals
 //! they took, with the heads other devices said they hold that the log had
-//! not reached. They may run in another process than the one that reads
+//! not reached. The collector of messages keeps those it read. They may run in another process than the one that reads
 //! them here, so what they kept is read from the disk.
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Mutex;
 
 use super::{not_held, Error};
 use crate::account_api::{self as api, Api, ApiClient};
@@ -18,8 +19,8 @@ use crate::account_crypto::rotation::RemovedDevices;
 use crate::account_crypto::wire::{DeviceList, Id, RemovalStatement, SigningPublicKey};
 use crate::account_store::{self as store, AccountStore};
 use crate::relay_client::{
-    carried, chain_between, host_removals_path, load_removals, read_log_with_own, removals_path,
-    KeptRemovals, Peers,
+    carried, chain_between, host_removals_path, load_removals, mail_removals_path,
+    read_log_with_own, removals_path, save_removals, KeptRemovals, Peers,
 };
 
 /// How many removals one request reads.
@@ -94,6 +95,73 @@ pub(crate) fn read(
     reader: &Reader,
     list: &DeviceList,
 ) -> Result<Option<RemovalLog>, api::Error> {
+    Ok(read_under(api, folder, reader, list)?.map(|(log, _)| log))
+}
+
+/// [`read`], with the log kept under `folder` before it is answered, so that
+/// no later answer of the server's takes back a removal seen once.
+pub(crate) fn read_and_keep(
+    api: &ApiClient<'_>,
+    folder: &Path,
+    reader: &Reader,
+    list: &DeviceList,
+) -> Result<Option<RemovalLog>, api::Error> {
+    let Some((log, aspks)) = read_under(api, folder, reader, list)? else {
+        return Ok(None);
+    };
+    keep(folder, reader, &log, aspks)
+        .map_err(|_| api::Error::Invalid("the removals could not be kept"))?;
+    Ok(Some(log))
+}
+
+/// Keeps `log` with what the collector kept before: the longer of the two
+/// where one goes on from the other, and every device either removed.
+fn keep(
+    folder: &Path,
+    reader: &Reader,
+    log: &RemovalLog,
+    aspks: Vec<SigningPublicKey>,
+) -> std::io::Result<()> {
+    // Two visits of this process may have read different answers.
+    static KEEPING: Mutex<()> = Mutex::new(());
+    let _keeping = KEEPING.lock().unwrap_or_else(|e| e.into_inner());
+    let path = mail_removals_path(folder);
+    let before = load_removals(&path, &reader.account);
+    let mut next = KeptRemovals {
+        log: log.clone(),
+        device: reader.device,
+        aspks,
+        wanted: Default::default(),
+    };
+    if let Some(before) = &before {
+        let (longer, other) = match before.log.holds(&log.head()) {
+            true if before.device == reader.device => (&before.log, log),
+            _ => (log, &before.log),
+        };
+        // One this log does not have stands under keys that no longer do.
+        let others = other.removed().filter(|device| !longer.removes(device));
+        let others: Vec<Id> = others.copied().collect();
+        let unverified = longer.unverified().chain(&others).copied();
+        next.log = RemovalLog::from_parts(
+            longer.hashes().to_vec(),
+            longer.removed().chain(&others).copied(),
+        )
+        .with_unverified(unverified);
+    }
+    let nothing = before.is_none() && next.log == RemovalLog::default();
+    if nothing || before.as_ref() == Some(&next) {
+        return Ok(());
+    }
+    save_removals(&path, &reader.account, &next)
+}
+
+/// The log as [`read`] says, and the ASPKs it was read under.
+fn read_under(
+    api: &ApiClient<'_>,
+    folder: &Path,
+    reader: &Reader,
+    list: &DeviceList,
+) -> Result<Option<(RemovalLog, Vec<SigningPublicKey>)>, api::Error> {
     let kept = kept(api, folder, reader)?;
     let mut aspks = vec![reader.aspk.clone()];
     for earlier in kept.iter().flat_map(|kept| &kept.aspks) {
@@ -132,10 +200,10 @@ pub(crate) fn read(
                     .iter()
                     .any(|(from, head)| peers.counted(from).is_some() && !log.holds(head))
         });
-    Ok((!withheld).then(|| log.clone()))
+    Ok((!withheld).then(|| (log.clone(), aspks)))
 }
 
-/// What the relay's client and a host kept under `folder` for this machine
+/// What the relay's client, a host and the collector of messages kept under `folder` for this machine
 /// as the device it is now, where the ASPK they stand under leads to the
 /// one trusted. Removals from before the account was reset or this machine
 /// signed in again are left aside, as [`carried`] says.
@@ -146,7 +214,7 @@ fn kept(
 ) -> Result<Vec<KeptRemovals>, api::Error> {
     let (device, aspk) = (&reader.device, &reader.aspk);
     let mut standing = Vec::new();
-    for path in [removals_path(folder), host_removals_path(folder)] {
+    for path in [removals_path, host_removals_path, mail_removals_path].map(|path| path(folder)) {
         let Some(mut kept) = load_removals(&path, &reader.account) else {
             continue;
         };

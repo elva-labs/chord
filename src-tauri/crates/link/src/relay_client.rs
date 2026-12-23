@@ -541,6 +541,12 @@ pub fn host_removals_path(app: &Path) -> PathBuf {
     app.join("remote").join("removals.json")
 }
 
+/// Where a machine that collects messages keeps the removals it read as it
+/// did, which the relay may not have told it of.
+pub fn mail_removals_path(app: &Path) -> PathBuf {
+    app.join("remote").join("mail-removals.json")
+}
+
 /// One of the account's machines as the picker lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(into = "Value")]

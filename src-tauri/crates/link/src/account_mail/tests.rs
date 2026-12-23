@@ -297,6 +297,53 @@ fn no_message_is_taken_while_a_removal_is_withheld() {
 }
 
 #[test]
+fn a_removal_read_once_stands_though_the_server_leaves_it_out_later() {
+    use crate::account_crypto::removals::sign_removal;
+    use crate::account_crypto::wire::RemovalHead;
+
+    let bench = bench();
+    let ready = write(&bench, 20, "words", None);
+    phone(&bench).deposit_message(&ready.deposit).unwrap();
+    let stands = || {
+        let letters = Letters::open(&bench.desk.world.client).unwrap();
+        letters.phone(&bench.device)
+    };
+    assert!(matches!(stands(), Ok(Phone::Allowed(_))));
+
+    // Another device removed the phone, which only the service told of.
+    let desk = keys::held(&bench.desk.world.client).unwrap();
+    let mut statement = sign_removal(
+        desk.device_keys().unwrap(),
+        &id(1),
+        &RemovalHead::EMPTY,
+        &bench.device,
+        &id(2),
+        1,
+    );
+    {
+        let mut state = bench.desk.server.state();
+        statement.by_certificate = Some(state.devices[&id(2)].certificate.clone());
+        state.removals = vec![statement];
+    }
+    let remote = bench.desk.world.client.store().folder().join("remote");
+    // What was read cannot be kept, so no phone is said to be known.
+    std::fs::remove_dir_all(&remote).ok();
+    std::fs::write(&remote, "").unwrap();
+    assert!(stands().is_err());
+    std::fs::remove_file(&remote).unwrap();
+    assert_eq!(stands(), Ok(Phone::Gone));
+
+    bench.desk.server.state().removals.clear();
+    for _ in 0..2 {
+        assert_eq!(stands(), Ok(Phone::Gone));
+        assert!(read(&bench).is_empty());
+    }
+    // It stands after the account's key changed too.
+    rotate(&bench.desk, &[]);
+    assert_eq!(stands(), Ok(Phone::Gone));
+}
+
+#[test]
 fn a_removal_kept_under_a_key_that_leads_nowhere_still_counts() {
     use crate::account_crypto::removals::RemovalLog;
     use crate::relay_client::{removals_path, save_removals, KeptRemovals};

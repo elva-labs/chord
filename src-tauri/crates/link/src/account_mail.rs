@@ -32,7 +32,9 @@ use crate::account_keys::{
 use crate::account_phone::keys;
 use crate::account_signin::Client;
 use crate::account_store::Account;
-use crate::relay_client::{host_removals_path, load_removals, removals_path, Peers};
+use crate::relay_client::{
+    host_removals_path, load_removals, mail_removals_path, removals_path, Peers,
+};
 
 /// What the account says of its mailbox. A service without one and a state
 /// this Chord does not know are off.
@@ -359,12 +361,12 @@ impl Letters {
         };
         // A removal kept here counts also where the key it was kept under
         // no longer leads to the one trusted.
-        let kept = [removals_path, host_removals_path]
+        let kept = [removals_path, host_removals_path, mail_removals_path]
             .into_iter()
             .filter_map(|path| load_removals(&path(&self.folder), &reader.account));
         let mut gone = reader.removed_here.clone();
         gone.extend(kept.flat_map(|kept| kept.log.removed().copied().collect::<Vec<_>>()));
-        let log = held_removals::read(&self.api, &self.folder, &reader, &devices)?;
+        let log = held_removals::read_and_keep(&self.api, &self.folder, &reader, &devices)?;
         let peers = log.map(|log| Peers::new(&reader.account, &reader.aspk, &devices, log, gone));
         let keys = self.account.epoch_keys();
         let names = devices.devices.iter().filter_map(|device| {
