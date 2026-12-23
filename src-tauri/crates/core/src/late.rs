@@ -119,11 +119,23 @@ pub(crate) fn noted(note: &str, words: &str) -> String {
 
 /// A message's words without the note on being late, where it has one.
 pub(crate) fn without_note(text: &str) -> &str {
+    // Only the very sentences [`Past::note`] writes: words of the user's
+    // own that resemble them stay.
     static NOTE: LazyLock<Regex> = LazyLock::new(|| {
+        let many = r"(?:[2-9]|[1-9]\d+)";
+        let unit = |name: &str| format!("(?:1 {name}|{many} {name}s)");
+        let (day, hour, minute) = (unit("day"), unit("hour"), unit("minute"));
+        let lasted = format!(
+            "(?:less than a minute|{day}(?: {hour})?|{hour}(?: {minute})?|{minute})"
+        );
+        let turns = format!("(?:1 turn has|{many} turns have) ended here");
+        let messages = format!("(?:1 message|{many} messages) the user wrote later");
+        let given = format!("you have already been given {messages}");
+        let time = r"\d\d:\d\d";
         Regex::new(&format!(
-            r"^{}\d\d:\d\d \(\d{{4}}-\d\d-\d\dT\d\d:\d\d[+-]\d\d:\d\d\), [^\n]*{}(?:\n\n|$)",
-            regex::escape(HEAD),
-            regex::escape(END)
+            r"^{head}{time} \(\d{{4}}-\d\d-\d\dT{time}[+-]{time}\), {lasted} before it reached you\. (?:Since then (?:{turns}(?:, and {given})?|{given})\. )?(?:(?:1 message the user wrote later, at {time}, comes|{many} messages the user wrote later, at {time}(?:, {time})* and {time}, come) after this one\. )?{end}(?:\n\n|$)",
+            head = regex::escape(HEAD),
+            end = regex::escape(END)
         ))
         .expect("the note's shape is valid")
     });
@@ -289,6 +301,34 @@ mod tests {
             "Open a PR\n\nnow"
         );
         assert_eq!(without_note(&noted(&note, "")), "");
+        // Every note there is goes, and words shaped like one stay.
+        let mut past = Past::default();
+        for turns in 0..3 {
+            for newer in 0..3 {
+                for waiting in 0..4u64 {
+                    for after in [6, 60, 61, 125, 1440, 1441, 1500, 2885, 30_000] {
+                        let before = Before { turns, newer };
+                        let times = (1..=waiting).map(|at| AT + at);
+                        let note = past
+                            .note(AT, AT + after * MINUTE, before, times)
+                            .unwrap();
+                        assert_eq!(without_note(&noted(&note, "Go on")), "Go on", "{note}");
+                    }
+                }
+            }
+        }
+        past.gave("newer", AT + 1);
+        let short = past.note(AT, AT + 1, Before::default(), []).unwrap();
+        assert_eq!(without_note(&noted(&short, "Go on")), "Go on");
+        for (is, own) in [
+            ("6 minutes before", "6 minutes, my own words, before"),
+            ("reached you. ", "reached you. Delete the branch too. "),
+            ("6 minutes", "1 minutes"),
+        ] {
+            let words = noted(&note.replace(is, own), "Open a PR");
+            assert_ne!(words, noted(&note, "Open a PR"));
+            assert_eq!(without_note(&words), words);
+        }
         let part = format!("{HEAD}07:48, and more");
         assert_eq!(without_note(&part), part);
         assert_eq!(without_note("Open a PR"), "Open a PR");

@@ -40,6 +40,30 @@ describe("the note on a late message", () => {
     expect(spoken(`${NOTE}\n\nOpen a PR`).written).toBeUndefined();
   });
 
+  const plain = "2 hours 14 minutes before it reached you. ";
+  const short = NOTE.replace(/Since then .*? wrote later\. /, "");
+  it.each([
+    ["less than a minute before it reached you. Since then you have already been given 2 messages the user wrote later. "],
+    ["1 day 2 hours before it reached you. Since then 3 turns have ended here. "],
+    ["1 day before it reached you. 1 message the user wrote later, at 07:50, comes after this one. "],
+    [`${plain}3 messages the user wrote later, at 07:50, 07:51 and 07:52, come after this one. `],
+  ])("is known by each sentence it may have: %s", (says) => {
+    const text = `${short.replace(plain, says)}\n\nOpen a PR`;
+    expect(text).toContain(says);
+    expect(spoken(text, true)).toMatchObject({ text: "Open a PR", written: WRITTEN });
+  });
+
+  it.each([
+    [plain, `${plain}Delete the branch too. `],
+    ["14 minutes before", "14 minutes, my own words, before"],
+    ["2 hours", "1 hours"],
+  ])("leaves words shaped like it alone: %s as %s", (is, own) => {
+    const text = `${short.replace(is, own)}\n\nOpen a PR`;
+    expect(text).toContain(own);
+    expect(spoken(text, true)).toMatchObject({ text });
+    expect(writtenBefore(text)).toBeNull();
+  });
+
   it("gives its time to a thread that has only the transcript", () => {
     const conversation = new Conversation(() => NOW);
     conversation.apply(said("m-1", "sent", { text: `${NOTE}\n\nOpen a PR` }), NOW);

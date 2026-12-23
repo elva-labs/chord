@@ -444,6 +444,23 @@ const LATE_HEAD = "From Chord, not the user: the user wrote the message below on
 const LATE_END =
   "Read it as said at that time. If what it asks is already done, answered or changed by something later, say so briefly and do not do it again. If you can't tell, ask before you do anything that is hard to undo.";
 
+/** The sentences between, each as the core writes it: words of the user's
+    own that resemble them are not the note. */
+const LATE_NOTE = (() => {
+  const many = "(?:[2-9]|[1-9]\\d+)";
+  const unit = (name: string) => `(?:1 ${name}|${many} ${name}s)`;
+  const [day, hour, minute] = [unit("day"), unit("hour"), unit("minute")];
+  const lasted = `(?:less than a minute|${day}(?: ${hour})?|${hour}(?: ${minute})?|${minute})`;
+  const turns = `(?:1 turn has|${many} turns have) ended here`;
+  const given = `you have already been given (?:1 message|${many} messages) the user wrote later`;
+  const time = "\\d\\d:\\d\\d";
+  return new RegExp(
+    `^${time} \\((\\d{4}-\\d\\d-\\d\\dT${time}[+-]${time})\\), ${lasted} before it reached you\\. ` +
+      `(?:Since then (?:${turns}(?:, and ${given})?|${given})\\. )?` +
+      `(?:(?:1 message the user wrote later, at ${time}, comes|${many} messages the user wrote later, at ${time}(?:, ${time})* and ${time}, come) after this one\\. )?$`,
+  );
+})();
+
 /** When a message its agent read late was written, in milliseconds, by the
     note Chord put ahead of it, and what comes after the note. Null for one
     without the note. */
@@ -451,8 +468,9 @@ export function writtenBefore(text: string): { at: number; rest: string } | null
   if (!text.startsWith(LATE_HEAD)) return null;
   const cut = text.indexOf("\n");
   const line = cut < 0 ? text : text.slice(0, cut);
-  const named = /^\d\d:\d\d \((\d{4}-\d\d-\d\dT\d\d:\d\d[+-]\d\d:\d\d)\), /.exec(line.slice(LATE_HEAD.length));
-  if (named === null || !line.endsWith(LATE_END)) return null;
+  if (!line.endsWith(LATE_END)) return null;
+  const named = LATE_NOTE.exec(line.slice(LATE_HEAD.length, -LATE_END.length));
+  if (named === null) return null;
   const at = Date.parse(named[1]);
   if (Number.isNaN(at) || (cut >= 0 && text[cut + 1] !== "\n")) return null;
   return { at, rest: cut < 0 ? "" : text.slice(cut + 2) };
