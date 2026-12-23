@@ -6,7 +6,7 @@
 import { formatBytes } from "$lib/accountStorage.svelte";
 import type { AccountOverview, CannotAsk, ContinueCheckLine, Continued, ElsewhereSession, LeftOutFile } from "$lib/core";
 import { carriedAt, clock, keptNotes, lastThere, leftOutTip, machineName } from "$lib/elsewhere.svelte";
-import { harnessName } from "$lib/harness.svelte";
+import { harnessLabel, harnessName } from "$lib/harness.svelte";
 import { CONTINUED_HEAD } from "$lib/instructions";
 import { apart, atStart } from "$lib/relay.svelte";
 
@@ -50,15 +50,16 @@ export function copyLine(one: ElsewhereSession): { text: string; tip: string } {
   };
 }
 
-function filesQuestion(files: LeftOutFile[], more: number, machine: string): { text: string; tip: string } {
+function filesQuestion(files: LeftOutFile[], more: number, machine: string, sent: boolean): { text: string; tip: string } {
   const count = files.length + more;
+  const at = sent ? "here" : `on ${machine}`;
   const names = files.map((file) => `${file.path}: ${leftOutTip(file, machine)}`);
   if (more > 0) names.push(`And ${plural(more, "more file", "more files")}.`);
   const tip = names.join("\n");
-  if (count !== 1 || files.length === 0) return { text: `${plural(count, "file", "files")} cannot move and stay on ${machine}.`, tip };
+  if (count !== 1 || files.length === 0) return { text: `${plural(count, "file", "files")} cannot move and stay ${at}.`, tip };
   const name = files[0].path.split("/").pop()!;
   const why = files[0].reason === "tooLarge" ? "is too large to move" : "cannot move";
-  return { text: `${name} ${why} and stays on ${machine}.`, tip };
+  return { text: `${name} ${why} and stays ${at}.`, tip };
 }
 
 /** Which checks a machine that is reachable settles by itself: it sends
@@ -71,15 +72,20 @@ const QUIET: ContinueCheckLine["kind"][] = ["version", "acrossSystems", "workGoe
 
 /** What to ask before the move of `one` goes on, from the checks as read;
     null when nothing stands in its way. `sends` says the machine is
-    reachable and has yet to send its latest, `held` that it has. */
+    reachable and has yet to send its latest, `held` that it has. `to`
+    names the machine it is sent to from this one, whose checks they are:
+    nothing missing there can be put right from here. */
 export function questionOf(
   lines: ContinueCheckLine[],
   one: ElsewhereSession,
   accepted: ReadonlySet<string>,
   stage: "sends" | "held" | "copy",
   accounts: (harness: string, missing: string) => string | null = () => null,
+  to: string | null = null,
 ): Question | null {
-  const machine = machineName(one);
+  const machine = to === null ? machineName(one) : "this machine";
+  const stays = to === null ? `stays on ${machine}` : "stays here";
+  const there = to ?? "this machine";
   const open = lines.filter(
     (line) =>
       line.level !== "info" &&
@@ -93,16 +99,17 @@ export function questionOf(
   if (line === undefined) return null;
   const question = (text: string, more: Partial<Question> = {}): Question => ({
     text,
-    tip: line.text === text ? null : line.text,
+    // The other machine's own words are about itself.
+    tip: line.text === text || to !== null ? null : line.text,
     ids: [line.id],
-    way: line.level === "refuse" ? null : { kind: "accept", label: "Move here" },
+    way: line.level === "refuse" ? null : { kind: "accept", label: to === null ? "Move here" : `Move to ${to}` },
     missing: null,
     other: null,
     ...more,
   });
   switch (line.kind) {
     case "leftOut":
-      return question("", { ...filesQuestion(line.files, line.more, machine), way: { kind: "accept", label: line.files.length + line.more === 1 ? "Move without it" : "Move without them" } });
+      return question("", { ...filesQuestion(line.files, line.more, machine, to !== null), way: { kind: "accept", label: line.files.length + line.more === 1 ? "Move without it" : "Move without them" } });
     case "workNotCarried": {
       const why = {
         tooLarge: "is too large to move",
@@ -110,7 +117,7 @@ export function questionOf(
         removed: "is no longer in your account",
         none: "has not reached your account",
       }[line.why];
-      return question(`Its work ${why} and stays on ${machine}.`, {
+      return question(`Its work ${why} and ${stays}.`, {
         way: line.level === "refuse" ? null : { kind: "accept", label: "Move without it" },
       });
     }
@@ -122,42 +129,70 @@ export function questionOf(
     }
     case "noHarness": {
       const name = line.harness === null ? "Its agent" : harnessName(line.harness);
-      return question(`${name} is not installed on this machine.`, {
-        way: line.harness === null ? null : { kind: "install", label: `Install ${name}…` },
-        missing: line.harness === null ? null : { harness: line.harness, account: null },
+      return question(`${name} is not installed on ${there}.`, {
+        way: line.harness === null || to !== null ? null : { kind: "install", label: `Install ${name}…` },
+        missing: line.harness === null || to !== null ? null : { harness: line.harness, account: null },
       });
     }
     case "noAccount": {
       const harness = one.harness ?? "";
       const name = harness === "" ? "account" : `${harnessName(harness)} account`;
-      return question(`Its ${name}, ${line.account}, is not on this machine.`, {
-        way: { kind: "account", label: "Sign in…" },
-        missing: { harness, account: line.account },
+      return question(`Its ${name}, ${line.account}, is not on ${there}.`, {
+        way: to === null ? { kind: "account", label: "Sign in…" } : null,
+        missing: to === null ? { harness, account: line.account } : null,
         other: accounts(harness, line.account),
       });
     }
     case "cannotCarry":
       return question(`${harnessName(line.harness)} cannot bring its conversation along.`, {
-        way: keptNotes(one.notes) ? { kind: "notes", label: "Start from its notes" } : null,
+        way: to === null && keptNotes(one.notes) ? { kind: "notes", label: "Start from its notes" } : null,
       });
     case "notReadyHere":
-      return question(`${harnessName(line.harness)} cannot take its conversation on this machine yet.`);
+      return question(`${harnessName(line.harness)} cannot take its conversation on ${there} yet.`);
     case "noConversation":
-      return question(`Its conversation has not reached your account, so it stays on ${machine}.`);
+      return question(`Its conversation has not reached your account, so it ${stays}.`);
     case "noProject":
-      return question("Its project is not open on this machine.");
+      return question(`Its project is not open on ${there}.`);
     case "noCommit":
-      return question("There is no commit here for its work to go on from.");
+      return question(`There is no commit ${to === null ? "here" : `on ${to}`} for its work to go on from.`);
     case "version":
-      return question(`It needs ${one.harness === null ? "its agent" : harnessName(one.harness)} ${line.from}, and this machine has ${line.here}.`);
+      return question(`It needs ${one.harness === null ? "its agent" : harnessName(one.harness)} ${line.from}, and ${there} has ${line.here}.`);
     case "placing":
       return line.level === "warn"
-        ? question(`Moving it replaces the older copy ${harnessName(line.harness)} has here.`)
-        : question(`${harnessName(line.harness)} on this machine cannot take its conversation.`);
+        ? question(`Moving it replaces the older copy ${harnessName(line.harness)} has ${to === null ? "here" : `on ${to}`}.`)
+        : question(`${harnessName(line.harness)} on ${there} cannot take its conversation.`);
     case "recordUnreadable":
-      return question("An earlier move here could not be read back.");
+      return question(`An earlier move ${to === null ? "here" : `to ${to}`} could not be read back.`);
     default:
-      return question(line.text);
+      return to === null
+        ? question(line.text)
+        : question(line.level === "refuse" ? `${atStart(to)} cannot take it.` : `${atStart(to)} takes it with a change.`, {
+            tip: line.text,
+          });
+  }
+}
+
+/** Why the machine the checks are from cannot take the session, in a few
+    words for the menu; null where it can, also once a question is
+    answered. */
+export function cannotTake(lines: ContinueCheckLine[], one: ElsewhereSession): string | null {
+  const line = lines.find((each) => each.level === "refuse" && each.kind !== "noAccount" && !SENT_FIRST.includes(each.kind));
+  if (line === undefined) return null;
+  const agent = one.harness === null ? "Its agent" : harnessLabel(one.harness);
+  switch (line.kind) {
+    case "noHarness":
+      return `${agent} is not installed there`;
+    case "noProject":
+      return "Its project is not open there";
+    case "version":
+      return `${agent} there is ${line.here}, and it needs ${line.from}`;
+    case "cannotCarry":
+      return `${agent} cannot bring its conversation along`;
+    case "notReadyHere":
+    case "placing":
+      return `${agent} there cannot take its conversation`;
+    default:
+      return "It cannot take this session now";
   }
 }
 
@@ -173,7 +208,8 @@ export function partWords(count: number, total: number): string {
 }
 
 /** The tip of the line where a session arrived: where its work is. */
-export function arrivedTip(at: { checkout: string; worktree: boolean; branch: string | null; kept: string | null }): string {
+export function arrivedTip(at: { checkout: string | null; worktree: boolean; branch: string | null; kept: string | null }): string {
+  if (at.checkout === null) return "Its work went with it.";
   const branch = at.branch === null ? "" : `, on ${at.branch}`;
   const kept = at.kept === null ? "" : ` What this checkout had before is on ${at.kept}.`;
   return `Its work is in ${at.worktree ? "a new worktree, " : ""}${at.checkout}${branch}.${kept}`;

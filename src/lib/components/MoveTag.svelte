@@ -1,13 +1,16 @@
 <script lang="ts">
   /**
    * The machine a session is on, beside its name, as a button with Move
-   * here behind it. While the session moves it only names the machine.
+   * here behind it, and taking its newer work where it went from here and
+   * the core did not take that by itself. While the session moves it only
+   * names the machine.
    */
   import Icon from "$lib/components/conversation/Icon.svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import { moveHere, moving } from "$lib/continuing.svelte";
   import { hangMenu } from "$lib/hangMenu";
   import { focusPane } from "$lib/layout.svelte";
+  import { movedAway, movedAwayOf, takeNewerWork } from "$lib/movedAway.svelte";
   import { tick } from "svelte";
 
   let { name, token, testid }: { name: string; token: string; testid: string } = $props();
@@ -33,6 +36,22 @@
     if (event.key === "Escape") event.preventDefault();
     event.stopPropagation();
     shut(true);
+  }
+
+  let offered = $derived(movedAwayOf(token)?.offer === true);
+
+  /** The arrows walk the items there are. */
+  function walk(event: KeyboardEvent & { currentTarget: HTMLElement }) {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    const items = [...event.currentTarget.querySelectorAll<HTMLElement>("[role=menuitem]:not(:disabled)")];
+    const at = items.indexOf(document.activeElement as HTMLElement) + (event.key === "ArrowDown" ? 1 : -1);
+    items[Math.max(0, Math.min(at, items.length - 1))]?.focus();
+  }
+
+  function take() {
+    shut(true);
+    void takeNewerWork(token);
   }
 
   function pick() {
@@ -62,8 +81,11 @@
       data-testid={testid}>{name}<span class="chev" aria-hidden="true"><Icon name="chev" size={10} /></span></button
     >
     {#if open}
-      <div class="menu" data-card use:hangMenu={{ gap: 4, start: true }} use:coversBrowser role="menu" data-testid="machine-menu">
+      <div class="menu" data-card use:hangMenu={{ gap: 4, start: true }} use:coversBrowser role="menu" tabindex="-1" onkeydown={walk} data-testid="machine-menu">
         <button role="menuitem" tabindex="-1" bind:this={item} onclick={pick} data-testid="machine-move-here">Move here</button>
+        {#if offered}
+          <button role="menuitem" tabindex="-1" onclick={take} disabled={movedAway.taking !== null} data-testid="machine-take">Take the newer work</button>
+        {/if}
       </div>
     {/if}
   </span>

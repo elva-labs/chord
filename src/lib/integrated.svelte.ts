@@ -7,6 +7,7 @@ import { dropDraft, keepDraft, keptDraft } from "$lib/askDrafts";
 import type { QuestionDraft } from "$lib/requestAsk";
 import { lineBack, lineDelivered, takeLine } from "$lib/continuedLines";
 import { onResumeRun, stayHere } from "$lib/continuing.svelte";
+import { wentOnThere } from "$lib/sending.svelte";
 import { tick } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
 import { withoutArrowControls } from "$lib/strayKeys";
@@ -2617,6 +2618,7 @@ export function send(
   touched(session);
   // From here on it has gone on here, and is not offered to move back.
   stayHere(session.token);
+  wentOnThere(session.token);
   const note = from === null && !command ? noteFor(key) : null;
   // Files put back while the conversation stayed are told ahead of the
   // user's own next message, and again where it never reaches the agent or

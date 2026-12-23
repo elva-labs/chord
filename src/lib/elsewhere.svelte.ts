@@ -32,6 +32,7 @@ import {
 import { continuing, type Move } from "$lib/continuing.svelte";
 import { installed } from "$lib/harness.svelte";
 import { GOING_ON_WAIT } from "$lib/instructions";
+import { movedAwayOf } from "$lib/movedAway.svelte";
 import { openOnOf } from "$lib/openable";
 import { hostOf } from "$lib/remotePath";
 import { sources } from "$lib/sourceHold.svelte";
@@ -106,8 +107,11 @@ export function isHosted(path: string): boolean {
   return rows.every((row) => projectShowing(row.token) !== null);
 }
 
-/** The open project another machine's session `token` has its row under. */
+/** The open project another machine's session `token` has its row under:
+    one that went from here keeps the row it had. */
 export function projectShowing(token: string): string | null {
+  const kept = sessions.all.find((row) => row.token === token && hostOf(row.project) === null && movedAwayOf(token) !== null);
+  if (kept !== undefined) return kept.project;
   return (
     workspace.open.find((project) => elsewhereFor(project.path).some((one) => one.token === token))?.path ?? null
   );
@@ -352,8 +356,17 @@ export interface RowPart {
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
-/** The row's second line while the session moves here. */
-function movePart(token: string, move: Move): RowPart {
+/** The row's second line while the session moves, here or to another
+    machine. */
+export function movePart(token: string, move: Move): RowPart {
+  const to = continuing.to[token];
+  if (to !== undefined) {
+    if (move.phase === "failed") return { text: `Could not move to ${to.name}`, tone: "warm" };
+    if (move.phase === "moving")
+      return sources[token]?.waiting
+        ? { text: `Moves to ${to.name} when it is done`, tone: null }
+        : { text: `Moving to ${to.name}`, tone: "live" };
+  }
   switch (move.phase) {
     case "moving":
       return sources[token]?.waiting ? { text: "Moves here when it is done", tone: null } : { text: "Moving here", tone: "live" };

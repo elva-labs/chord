@@ -80,6 +80,7 @@
   import { apart } from "$lib/relay.svelte";
   import { actionFor, openOn, openOnMachine } from "$lib/openOn.svelte";
   import { openOnOf } from "$lib/openable";
+  import { opensThere, sendingAway } from "$lib/sending.svelte";
   import {
     closeElsewhere,
     closeElsewhereIfMoved,
@@ -102,15 +103,31 @@
   let away = $derived(openElsewhere());
   /** The session in front went on on another machine: once a turn of it
       that ran here is over, it reads as it was and does not start here. */
-  let moved = $derived(current === null ? null : movedAwayOf(current.token));
+  let moved = $derived(current === null || hostOf(current.project) !== null ? null : movedAwayOf(current.token));
   /** The session in front is another machine's, open live on it, as the
       account lists it. */
   let live = $derived.by(() => {
     if (current === null || hostOf(current.project) === null) return null;
     return (chordAccount.overview.elsewhere ?? []).find((one) => one.token === current.token) ?? null;
   });
+  /** Whether the row `session` takes nothing here while another machine has
+      it. One being sent stays on screen with its line until it is there. */
+  const goneFrom = (session: Session) =>
+    hostOf(session.project) === null && heldAway(session.token) && !sendingAway(session.token);
   /** The read-only view stands in its place. */
-  let covered = $derived(current !== null && heldAway(current.token));
+  let covered = $derived(current !== null && goneFrom(current));
+  /** The session whose opening on its machine the user gave up: it reads
+      as it was here until another comes in front. */
+  let stayedWith = $state<string | null>(null);
+  $effect(() => {
+    if (current?.token !== stayedWith) stayedWith = null;
+  });
+  // One that went on there opens live there, in its row's place.
+  $effect(() => {
+    if (current === null || away !== null || sendingAway(current.token) || stayedWith === current.token) return;
+    const { token } = current;
+    if (continuing.moves[token] === undefined && opensThere(current) !== null) untrack(() => showElsewhere(token));
+  });
   $effect(() => {
     void sessions.active;
     void workspace.active;
@@ -181,6 +198,7 @@
   }
 
   function cancelOpen() {
+    if (current !== null && current.token === elsewhere.open) stayedWith = current.token;
     closeElsewhere();
     focusPane("agent");
   }
@@ -253,7 +271,7 @@
     if (!attention.focused) return null;
     const quick = quickChats.open ? quickChats.key : null;
     const row = quick !== null ? byKey(quick) : current;
-    if (!row || row.status === "dormant" || leaving(row) || heldAway(row.token)) return null;
+    if (!row || row.status === "dormant" || leaving(row) || (hostOf(row.project) === null && heldAway(row.token))) return null;
     if (!quick && (!agentVisible() || away || subThread || blocked)) return null;
     const request = row.kind === "terminal"
       ? row.needs === "permission" ? { token: row.token, id: null } : null
@@ -516,7 +534,7 @@
         <TerminalView
           id={session.key}
           ptyId={session.ptyId}
-          active={away === null && session.key === sessions.active && !leaving(session) && !heldAway(session.token)}
+          active={away === null && session.key === sessions.active && !leaving(session) && !goneFrom(session)}
           shown={agentVisible()}
           focused={layout.focus === "agent"}
           start={(cols, rows, onOutput) => launch(session.key, cols, rows, onOutput)}
@@ -529,7 +547,7 @@
       {:else if session.status !== "dormant" && !(quickChats.open && quickChats.key === session.key)}
         <ConversationView
           {session}
-          active={away === null && session.key === sessions.active && !heldAway(session.token)}
+          active={away === null && session.key === sessions.active && !goneFrom(session)}
           covered={subThread !== null && subThread.key === session.key}
         />
       {/if}
@@ -546,7 +564,7 @@
           {/if}
         </div>
       {/if}
-    {:else if current !== null && moved === null && movingHere(current.token)}
+    {:else if current !== null && moved === null && movingHere(current.token) && !sendingAway(current.token)}
       {@const token = current.token}
       <div class="opening" data-testid="move-held">
         <p class="message" role="status">{movedAway.failed[token] ?? "This session is moving to another machine."}</p>

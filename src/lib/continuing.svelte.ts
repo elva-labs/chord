@@ -61,8 +61,9 @@ import { goTo, openProject, workspace } from "$lib/workspace.svelte";
 /** Where the move of a session stands, as its one line shows it. */
 export type Move =
   /** On its way. `late` once its home is being written, when it is too
-      late to cancel. */
-  | { phase: "moving"; count: number | null; total: number | null; cancelling: boolean; late: boolean }
+      late to cancel, and `reason` why the account has not said yet where a
+      session sent from here is. */
+  | { phase: "moving"; count: number | null; total: number | null; cancelling: boolean; late: boolean; reason?: string }
   | { phase: "asking"; question: Question }
   /** It stopped, and everything is put back but what `tip` names. */
   | { phase: "failed"; text: string; tip: string | null; again: boolean }
@@ -90,6 +91,9 @@ export interface Arrived {
 export const continuing = $state({
   /** The moves under way, stopped or waiting, by token. */
   moves: {} as Record<string, Move>,
+  /** The machine a session of this one is sent to, by token, for as long
+      as its move says anything. A move with none is one here. */
+  to: {} as Record<string, { device: string; name: string }>,
   /** The sessions that moved here, by token. */
   arrived: {} as Record<string, Arrived>,
   /** The moves the core lists as waiting for the account's answer. */
@@ -102,6 +106,7 @@ let resumeRun: (key: string) => void = () => {};
 export function onResumeRun(given: typeof resumeRun) {
   resumeRun = given;
 }
+export const resumeRow = (key: string) => resumeRun(key);
 
 /** Picks up a session open live on its machine again, handed in likewise. */
 let reattach: (one: ElsewhereSession) => Promise<void> = async () => {};
@@ -111,7 +116,7 @@ export function onReattach(given: typeof reattach) {
 
 /** How the user answers a question: go on past it, give the move up, or
     move under another account. */
-type Answer = "go" | "cancel" | { account: string };
+export type Answer = "go" | "cancel" | { account: string };
 const answers = new Map<string, (answer: Answer) => void>();
 
 /** The attempt of each move whose request has gone to the core, by token:
@@ -123,16 +128,16 @@ const invoked = new Map<string, string>();
     count. */
 let listing = 0;
 
-const words = (error: unknown) => String(error).replace(/^Error: /, "");
+export const words = (error: unknown) => String(error).replace(/^Error: /, "");
 
 const folders = () => workspace.open.map((project) => project.path);
 
 const rowOf = (token: string) => (chordAccount.overview.elsewhere ?? []).find((row) => row.token === token) ?? null;
 
-const nameOf = (machine: string | null) => (machine === null ? "another machine" : apart(machine));
+export const nameOf = (machine: string | null) => (machine === null ? "another machine" : apart(machine));
 
 /** Whether the session `token` is the one on screen. */
-function onScreen(token: string): boolean {
+export function onScreen(token: string): boolean {
   if (elsewhere.open !== null) return elsewhere.open === token;
   return sessions.active !== null && byKey(sessions.active)?.token === token;
 }
@@ -176,7 +181,7 @@ function fail(token: string, machine: string, tip: string | null) {
   };
 }
 
-const cancelled = (token: string) => {
+export const cancelled = (token: string) => {
   const move = continuing.moves[token];
   return move?.phase !== "moving" || move.cancelling;
 };
@@ -185,7 +190,7 @@ const cancelled = (token: string) => {
 const givenUp = (token: string) => continuing.moves[token]?.phase === "moving" && cancelled(token);
 
 /** Shows `question` on the line until the user answers it. */
-function ask(token: string, question: Question): Promise<Answer> {
+export function ask(token: string, question: Question): Promise<Answer> {
   continuing.moves[token] = { phase: "asking", question };
   return new Promise((resolve) => answers.set(token, resolve)).then((answer) => {
     answers.delete(token);
@@ -211,6 +216,7 @@ export async function moveHere(token: string, copySeen = false): Promise<Session
   const one = rowOf(token);
   if (one === null || moving(token)) return null;
   const machine = nameOf(one.machine);
+  delete continuing.to[token];
   const accepted = new Set<string>();
   let account: string | null = null;
   let copyTold = copySeen;
@@ -332,7 +338,7 @@ export function dismissMove(token: string) {
   if (continuing.moves[token]?.phase === "failed") delete continuing.moves[token];
 }
 
-const STEP_WORDS: Record<ContinueStep, string> = {
+export const STEP_WORDS: Record<ContinueStep, string> = {
   conversation: "fetching the conversation",
   commits: "taking in the commits",
   files: "placing the files",
@@ -340,7 +346,7 @@ const STEP_WORDS: Record<ContinueStep, string> = {
   home: "moving its home here",
 };
 
-const leftWords = (left: string | null) => (left === null ? "" : ` Not all of it could be undone: ${left}.`);
+export const leftWords = (left: string | null) => (left === null ? "" : ` Not all of it could be undone: ${left}.`);
 
 /** What the line says for how a move ended, and the row it goes on in. */
 function settle(
@@ -401,9 +407,12 @@ function resume(project: string, title: string | null, continued: Continued): Se
   // The row it had here, as one that went on on another machine and comes
   // back or one opened live on its machine, gives its place to the resumed
   // one. The shells of a row opened on its machine are that machine's.
-  const held = sessions.all.find((one) => one.token === token);
-  const at = held === undefined || hostOf(held.project) !== null ? -1 : sessions.all.indexOf(held);
-  if (held !== undefined) close(held.key, hostOf(held.project) === null);
+  // One sent from here and open live there has both.
+  const live = sessions.all.find((one) => one.token === token && hostOf(one.project) !== null);
+  const held = rowHere(token) ?? live;
+  const at = held === undefined || held === live ? -1 : sessions.all.indexOf(held);
+  if (held !== undefined) close(held.key, held !== live);
+  if (live !== undefined && held !== live) close(live.key);
   broughtBack(token);
   keepTokenFor(continued.placed.session, token, project);
   keepLine(token, toldLine(continued, chordAccount.overview.machineName));
@@ -442,7 +451,7 @@ function resume(project: string, title: string | null, continued: Continued): Se
     closeElsewhere();
     goTo(session.key);
   }
-  leaveHosted(held?.project ?? null);
+  leaveHosted(live?.project ?? null);
   if (!shown) sessions.active = front !== null && byKey(front) !== null ? front : null;
   return session;
 }
@@ -483,7 +492,7 @@ export async function refreshArrived(rowsBack = false): Promise<void> {
 }
 
 /** This machine's row of the session `token`. */
-const rowHere = (token: string) =>
+export const rowHere = (token: string) =>
   sessions.all.find((one) => one.token === token && hostOf(one.project) === null);
 
 /** Opens a row for a session that moved here while no window heard it, as
@@ -671,7 +680,7 @@ function askBack(token: string) {
 
 /** How long the account is left between the times it is asked again, in
     seconds; the last for every time after. */
-const ASK_AGAIN = [3, 6, 12, 30, 60];
+export const ASK_AGAIN = [3, 6, 12, 30, 60];
 const asks = new Map<string, ReturnType<typeof setTimeout>>();
 
 /** Asks the account again, in a while, whether the move of `token` took. */
@@ -771,6 +780,7 @@ export function resetContinuing() {
   invoked.clear();
   stayed.clear();
   continuing.moves = {};
+  continuing.to = {};
   continuing.arrived = {};
   continuing.waiting = [];
 }

@@ -3589,6 +3589,26 @@ export type MovedBack =
   | { outcome: "unsure"; reason: string; anyway: CannotAsk | null }
   | { outcome: "gone" };
 
+/** What a machine that is sent a session answers: its checks, with the
+    device id an offer to it names, before it is given a claim; then how
+    far it is, and how it ended. `older` and `server` cannot take one in. */
+export type TakenIn =
+  | { state: "checks"; device: string; checks: ContinueChecks | null }
+  | { state: "working"; progress: ContinueProgress | null; late: boolean }
+  | { state: "ended"; outcome: ContinueOutcome }
+  | { state: "failed"; reason: string }
+  | { state: "older" }
+  | { state: "server" };
+
+export interface TakeInRequest {
+  token: string;
+  /** The claim this machine holds the session under. */
+  claim?: string;
+  account?: string | null;
+  warnings?: string[];
+  cancel?: boolean;
+}
+
 /** A session that moved here and has not gone on yet, or is on its way
     back. */
 export interface MovedHere {
@@ -5176,8 +5196,15 @@ export interface Core {
   accountMovedBackTold(token: string): Promise<void>;
   /** Keeps the move of the session `token` here for good. */
   accountStayHere(token: string): Promise<void>;
-  sessionHold(project: string, request: { token: string; claim: string; now?: boolean; cancel?: boolean; renew?: boolean }):
+  /** Holds a session for a move: one on the host of `project` for this
+      machine, or this machine's own for the device `target`. */
+  sessionHold(project: string, request: { token: string; claim: string; target?: string; now?: boolean; cancel?: boolean; renew?: boolean }):
     Promise<{ state: "held" | "waiting" | "uploading" | "released" | "moved" | "legacy" }>;
+  /** Asks the machine `host` to take in a session of this one, or how far
+      it is. */
+  sessionTakeIn(host: string, request: TakeInRequest): Promise<TakenIn>;
+  /** Has the machine `host` give back the session `token` sent there. */
+  sessionMoveBack(host: string, token: string): Promise<MovedBack>;
   sessionTakeBack(token: string): Promise<{ state: "released" | "moved" }>;
   /** Frees the session `token` here, which shows as gone to a machine that
       deleted its record, or was going back to one when this machine was

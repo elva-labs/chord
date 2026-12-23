@@ -1447,6 +1447,8 @@ export async function installFakeCore(
         answer: Record<string, unknown>,
       ) => (heldAccount.signOut = answer);
       const accountCalls: unknown[][] = [];
+      /** The sessions another machine took in, by token. */
+      const takenThere = new Set<string>();
       (window as unknown as Record<string, unknown>).__accountCalls = accountCalls;
       type AccountLeaving = {
         everywhere: Record<string, unknown> | { fails: string };
@@ -4455,8 +4457,30 @@ export async function installFakeCore(
           const w = window as unknown as { __movedHere?: { token: string }[] };
           w.__movedHere = (w.__movedHere ?? []).filter((one) => one.token !== token);
         },
-        sessionHold: async (project: string, request: { token: string; claim: string; now?: boolean; cancel?: boolean }) => {
+        sessionHold: async (project: string, request: { token: string; claim: string; target?: string; now?: boolean; cancel?: boolean }) => {
           accountCalls.push(["sessionHold", project, request]);
+          const sends = window as unknown as { __goesTo?: { row: object; held: SessionHereRow } | null };
+          const listing = (heldAccount.overview.moving ?? []) as string[];
+          if (request.cancel && request.target !== undefined) {
+            // `__goesTo` is the row of a session taken in there, and how that
+            // machine holds it; without one the session stays.
+            const to = takenThere.delete(request.token) ? sends.__goesTo : null;
+            const moving = listing.filter((one) => one !== request.token);
+            if (!to) {
+              heldAccount.set({ ...heldAccount.overview, moving });
+              return { state: "released" };
+            }
+            const w = window as unknown as { __heldRows?: SessionHereRow[] };
+            w.__heldRows = [...(w.__heldRows ?? []), to.held];
+            const row = to.row as { machineId: string; machine: string };
+            heldAccount.set({
+              ...heldAccount.overview,
+              moving,
+              elsewhere: [...((heldAccount.overview.elsewhere ?? []) as object[]), row],
+              movedAway: [{ token: request.token, machineId: row.machineId, machine: row.machine, at: Date.now(), stage: "done", kept: null, laid: true, laidThere: false, offer: false, why: null }],
+            });
+            return { state: "moved" };
+          }
           if (request.cancel) return { state: "released" };
           // `__holdLegacy` answers as a Chord that knows no hold does.
           if ((window as unknown as { __holdLegacy?: boolean }).__holdLegacy) return { state: "legacy" };
@@ -4464,7 +4488,49 @@ export async function installFakeCore(
             return { state: "waiting" };
           // A held session's run there has ended.
           for (const row of heldRows() ?? []) if (row.token === request.token) row.run = null;
+          if (request.target !== undefined) {
+            for (const call of [...integrated().calls])
+              if (call.method === "start" && call.options.token === request.token && integrated().holds(call.id)) integrated().stop(call.id);
+            heldAccount.set({ ...heldAccount.overview, moving: [...listing, request.token] });
+          }
           return { state: "held" };
+        },
+        // A machine a session is sent to answers its checks with the lines of
+        // `__takeIn`, by its host, or the `state` there; and under a claim with
+        // `__taking` while that is set, then `__takenIn`, or that it took it.
+        sessionTakeIn: async (host: string, request: { token: string; claim?: string; cancel?: boolean }) => {
+          accountCalls.push(["takeIn", host, request]);
+          const w = window as unknown as {
+            __takeIn?: Record<string, { state?: string; lines?: unknown[] }>;
+            __taking?: unknown;
+            __takenIn?: { outcome: { outcome: string } };
+          };
+          const there = w.__takeIn?.[host];
+          if (there?.state !== undefined) return { state: there.state };
+          if (request.claim === undefined)
+            return { state: "checks", device: `id-${host}`, checks: { token: request.token, lines: there?.lines ?? [] } };
+          if (request.cancel) return { state: "ended", outcome: { outcome: "cancelled", step: "files", left: null } };
+          if (w.__taking) return w.__taking;
+          const ended = w.__takenIn ?? {
+            state: "ended",
+            outcome: { outcome: "continued", checkout: "/Users/ada/chord", worktree: false, branch: "main", kept: null },
+          };
+          if (ended.outcome.outcome === "continued") takenThere.add(request.token);
+          return ended;
+        },
+        // It gives the session back unless `__givesBack` says how else that
+        // ends.
+        sessionMoveBack: async (host: string, token: string) => {
+          accountCalls.push(["sentBack", host, token]);
+          const answer = (window as unknown as { __givesBack?: { outcome: string } }).__givesBack ?? {
+            outcome: "back", machine: null, left: null, conversation: false, files: false,
+          };
+          if (answer.outcome === "back") {
+            const others = (key: string) =>
+              ((heldAccount.overview[key] ?? []) as { token: string }[]).filter((one) => one.token !== token);
+            heldAccount.set({ ...heldAccount.overview, elsewhere: others("elsewhere"), movedAway: others("movedAway") });
+          }
+          return answer;
         },
         sessionTakeBack: async (token: string) => {
           accountCalls.push(["takeBack", token]);

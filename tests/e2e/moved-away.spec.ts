@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { installFakeCore, sessionRowOf, startNew } from "./fake";
 
 // A session of this machine that went on on another machine: its row stays
-// with that machine as a dashed tag, and opened it reads as it was under a
+// with that machine as its tag, and opened while that machine is out of reach it reads as it was under a
 // strip that names the kept branch, offers the newer work when it was not
 // taken by itself and brings it back here through its card. It does not
 // start here.
@@ -117,7 +117,7 @@ async function setup(page: Page, fields: Record<string, unknown> = {}): Promise<
 test("its row stays with the machine it went on on, and it reads as it was without starting", async ({ page }) => {
   await setup(page);
   const row = sessionRowOf(page, 1);
-  await expect(row.getByTestId("session-moved")).toHaveText("on Studio MacBook");
+  await expect(row.getByTestId("session-moved")).toHaveText("Studio MacBook");
   await expect(row.getByTestId("session-moved-note")).toHaveText("Later work kept on a branch");
   // It is this machine's row, not one of the other machine's.
   await expect(page.getByTestId("elsewhere-row")).toHaveCount(0);

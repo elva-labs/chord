@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
-   * The one line above the composer that says how a session's move here
-   * stands: on its way, waiting for its turn there, asking, stopped, or
+   * The one line above the composer that says how a session's move stands,
+   * here or from here to another machine: on its way, waiting for its turn there, asking, stopped, or
    * put back. `still` is what it says of a session that cannot be opened
    * on its machine now, with the button that moves it from the account's
    * copy. Nothing is drawn while there is nothing to say.
@@ -26,6 +26,7 @@
   import { cannotAskWords, partWords, unansweredWords, type Question } from "$lib/moveWords";
   import { apart } from "$lib/relay.svelte";
   import { openAgentAccounts, openSetup } from "$lib/settings.svelte";
+  import { moveTo } from "$lib/sending.svelte";
   import { sources } from "$lib/sourceHold.svelte";
   import { midTurn, sessions } from "$lib/sessions.svelte";
   import { workspace } from "$lib/workspace.svelte";
@@ -36,6 +37,8 @@
   }: { token: string; still?: { text: string; tip: string | null; copy: boolean } | null } = $props();
 
   let move = $derived(continuing.moves[token] ?? null);
+  /** The machine it is sent to; none for a move here. */
+  let to = $derived(move === null ? null : (continuing.to[token] ?? null));
   let one = $derived((chordAccount.overview.elsewhere ?? []).find((each) => each.token === token) ?? null);
   let machine = $derived.by(() => {
     if (one !== null) return machineName(one);
@@ -116,7 +119,7 @@
     {:else if waiting}
       <div class="say" role="status">
         <span data-testid="move-text"
-          >{turn ? "Moves here when this turn ends." : "Moves here when the sessions it started are done."}</span
+          >Moves {to === null ? "here" : `to ${to.name}`} when {turn ? "this turn ends" : "the sessions it started are done"}.</span
         >
       </div>
       <div class="acts">
@@ -127,8 +130,8 @@
       <div class="say" role="status">
         <span class="spin" aria-hidden="true"></span>
         <span data-testid="move-text"
-          >{move.cancelling ? "Stopping the move…" : `Moving here from ${machine}…`}{#if move.count !== null && move.total !== null && !move.cancelling}{" "}<span class="q" data-testid="move-bytes">{partWords(move.count, move.total)}</span>{/if}</span
-        >
+          >{move.cancelling ? "Stopping the move…" : to === null ? `Moving here from ${machine}…` : `Moving to ${to.name}…`}{#if move.count !== null && move.total !== null && !move.cancelling}{" "}<span class="q" data-testid="move-bytes">{partWords(move.count, move.total)}</span>{/if}</span
+        >{@render info(move.reason === undefined ? null : unansweredWords(move.reason, chordAccount.overview))}
       </div>
       <div class="acts">
         <button onclick={cancel} disabled={move.cancelling || move.late} data-testid="move-cancel">Cancel</button>
@@ -150,7 +153,7 @@
       <div class="say" role="alert"><span data-testid="move-text">{move.text}</span>{@render info(move.tip)}</div>
       <div class="acts">
         <button onclick={() => dismissMove(token)} data-testid="move-dismiss">Dismiss</button>
-        {#if move.again}<button class="pri" onclick={() => void moveHere(token)} data-testid="move-again">Try again</button>{/if}
+        {#if move.again}<button class="pri" onclick={() => void (to === null ? moveHere(token) : moveTo(token, to.device))} data-testid="move-again">Try again</button>{/if}
       </div>
     {:else if move?.phase === "returning"}
       <div class="say" role="status">

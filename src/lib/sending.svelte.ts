@@ -1,0 +1,489 @@
+/**
+ * Sending a session of this machine to another of the user's machines.
+ * This machine holds the session under a claim, as it does for a machine
+ * that takes one, and asks the other to take it in: that one continues it
+ * with the run a move made from its own window has, and says how far it is
+ * each time it is asked again.
+ *
+ * However that ends, or when nothing is heard any more, ending the hold is
+ * what says where the session is. The account answers it, so the session
+ * goes on here only once it said that it did not go, and until it has
+ * answered the session goes on nowhere here.
+ *
+ * It is one state per session, kept with the moves here and drawn as the
+ * same one line. A session that went keeps its row, which opens it live on
+ * its machine, and can be undone until its first message there.
+ */
+import { OWN_LABEL } from "$lib/accounts.svelte";
+import { chordAccount } from "$lib/chordAccount.svelte";
+import {
+  ASK_AGAIN,
+  ask,
+  cancelled,
+  continuing,
+  leftWords,
+  moving,
+  nameOf,
+  onScreen,
+  resumeRow,
+  rowHere,
+  STEP_WORDS,
+  words,
+  type Arrived,
+} from "$lib/continuing.svelte";
+import { core, type ContinueChecks, type ContinueOutcome, type ElsewhereSession, type MovedBack, type RelayMachine } from "$lib/core";
+import { clock, closeElsewhere, leaveHosted } from "$lib/elsewhere.svelte";
+import { movedAwayOf } from "$lib/movedAway.svelte";
+import { cannotTake, questionOf, type Question } from "$lib/moveWords";
+import { openOnOf } from "$lib/openable";
+import { apart, atStart, readRelay, relay } from "$lib/relay.svelte";
+import { hostOf } from "$lib/remotePath";
+import { byKey, close, isLive, leftToStart, sessions, wake, type Session } from "$lib/sessions.svelte";
+import { endHold, holdOn } from "$lib/sourceHold.svelte";
+import { goTo } from "$lib/workspace.svelte";
+
+/** A session sent from here, as the line says where it went. */
+export interface Sent extends Omit<Arrived, "checkout"> {
+  /** Where its work is there; none when that was not heard. */
+  checkout: string | null;
+  device: string;
+}
+
+const KEY = "chord.sent";
+
+function readSent(): Record<string, Sent> {
+  try {
+    const read: unknown = JSON.parse(localStorage.getItem(KEY) ?? "{}");
+    return read !== null && typeof read === "object" ? (read as Record<string, Sent>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export const sending = $state({
+  /** The sessions that went from here, by token. */
+  sent: readSent(),
+  /** Why a machine cannot take a session, by both, as it last answered;
+      null where it can. */
+  cannot: {} as Record<string, string | null>,
+});
+
+/** How many sent sessions are kept, the latest first. */
+const KEPT = 40;
+
+function save() {
+  const kept = Object.entries(sending.sent).sort(([, a], [, b]) => b.at - a.at).slice(0, KEPT);
+  try {
+    localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(kept)));
+  } catch {
+    // The line lasts while the window does.
+  }
+}
+
+/** The move of the session `token` as this machine sent it, while that is
+    the last one it made. */
+export function sentOf(token: string): Sent | null {
+  const one = sending.sent[token];
+  return one !== undefined && movedAwayOf(token)?.at === one.at ? one : null;
+}
+
+/** The session `token` went on there, so it is not offered to come back. */
+export function wentOnThere(token: string) {
+  const one = sending.sent[token];
+  if (one?.undo !== true) return;
+  one.undo = false;
+  save();
+}
+
+/** Whether the session `token` is on its way from here, waiting for its
+    turn or past it: its conversation stays on screen meanwhile. */
+export function sendingAway(token: string): boolean {
+  return continuing.to[token] !== undefined && continuing.moves[token]?.phase === "moving";
+}
+
+/** Whether the row `session`, which went on on another machine, opens
+    live there: its work here is settled and that machine can be opened. */
+export function opensThere(session: Session): ElsewhereSession | null {
+  const moved = movedAwayOf(session.token);
+  if (moved === null || moved.stage !== "done" || moved.deleted || hostOf(session.project) !== null) return null;
+  const there = thereOf(session.token);
+  return there !== null && openOnOf(there)?.kind === "open" ? there : null;
+}
+
+/** The account's row of the session `token` on another machine. */
+export function thereOf(token: string): ElsewhereSession | null {
+  return (chordAccount.overview.elsewhere ?? []).find((one) => one.token === token) ?? null;
+}
+
+/** A machine the menu offers, with why it cannot take the session. */
+export interface Target {
+  device: string;
+  name: string;
+  why: string | null;
+}
+
+function since(word: string, machine: RelayMachine, now: number): string {
+  const ms = machine.lastSeen * 1000;
+  if (new Date(ms).toDateString() === new Date(now).toDateString()) return `${word} since ${clock(ms)}`;
+  const day = new Date(ms).toLocaleDateString([], { day: "numeric", month: "long" });
+  return `${word} since ${day}`;
+}
+
+function whyNot(machine: RelayMachine, token: string, now: number): string | null {
+  if (machine.looking || machine.state === "looking") return "Looking for this machine…";
+  switch (machine.state) {
+    case "asleep":
+      return since("Asleep", machine, now);
+    case "offline":
+      return since("Offline", machine, now);
+    case "closed":
+      return "Not open to your other machines";
+    case "update":
+      return "Needs a newer Chord";
+    case "app_update":
+      return "Update Chord on this machine first";
+    case "online":
+      return machine.choosable ? (sending.cannot[`${machine.device} ${token}`] ?? null) : "Not open to your other machines";
+  }
+}
+
+/** The machines the session `token` can be sent to, those that can take it
+    first. */
+export function targetsFor(token: string, now = Date.now()): Target[] {
+  return relay.machines
+    .map((machine) => ({
+      device: machine.device,
+      name: machine.name === null ? "Another machine" : atStart(apart(machine.name)),
+      why: whyNot(machine, token, now),
+    }))
+    .sort((a, b) => Number(a.why !== null) - Number(b.why !== null));
+}
+
+/** What a session of this machine reads as where the words are of one the
+    account lists. */
+const asListed = (row: Session) =>
+  ({
+    token: row.token,
+    harness: row.agent,
+    machine: null,
+    turn: "idle",
+    notes: { brief: null, notes: [], items: [] },
+  }) as unknown as ElsewhereSession;
+
+/** Asks each machine that is there whether it can take the session of
+    `row`, for the menu. A machine that does not answer stays offered:
+    sending it there says why it could not. */
+export function askTargets(row: Session) {
+  for (const machine of relay.machines) {
+    if (machine.state !== "online" || !machine.choosable) continue;
+    const key = `${machine.device} ${row.token}`;
+    void (async () => {
+      const { host } = await core().relayOpen(machine.device);
+      const answer = await core().sessionTakeIn(host, { token: row.token });
+      if (answer.state === "older") sending.cannot[key] = "Needs a newer Chord";
+      else if (answer.state === "server") sending.cannot[key] = "A server cannot take sessions yet";
+      else if (answer.state === "checks")
+        sending.cannot[key] = answer.checks === null ? null : cannotTake(answer.checks.lines, asListed(row));
+    })().catch(() => {});
+  }
+}
+
+const POLL = 500;
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** How many polls in a row can go unanswered while the other machine takes
+    the session in: it goes on without the connection. */
+const UNHEARD = 60;
+
+/** Waits until `holds`, for `ms` at most. */
+async function until(holds: () => boolean, ms: number): Promise<boolean> {
+  const by = Date.now() + ms;
+  while (!holds()) {
+    if (Date.now() >= by) return false;
+    await pause(250);
+  }
+  return true;
+}
+
+/** The checks of a machine once the account shows it the session as it was
+    held, which reaches it a moment later. */
+async function checksThere(host: string, name: string, token: string, account: string | null): Promise<ContinueChecks> {
+  for (let tries = 0; tries < 20 && !cancelled(token); tries++) {
+    const answer = await core().sessionTakeIn(host, { token, account });
+    if (answer.state === "checks" && answer.checks !== null) return answer.checks;
+    await pause(POLL);
+  }
+  throw new Error(`Your account does not show the session on ${name} yet. Its project and sessions have to sync there too.`);
+}
+
+/** Has the machine of `host` take the session in under `claim`, and says
+    on the line how far it is, until it ended there. */
+async function takenIn(
+  host: string,
+  request: { token: string; claim: string; account: string | null; warnings: string[] },
+): Promise<ContinueOutcome> {
+  const { token } = request;
+  let unheard = 0;
+  for (;;) {
+    try {
+      const answer = await core().sessionTakeIn(host, { ...request, cancel: cancelled(token) });
+      unheard = 0;
+      if (answer.state === "ended") return answer.outcome;
+      if (answer.state === "failed") throw { ended: answer.reason };
+      if (answer.state !== "working") throw { ended: "It cannot take sessions in." };
+      const move = continuing.moves[token];
+      if (move?.phase === "moving") {
+        const loading = answer.progress?.state === "loading";
+        move.count = loading ? answer.progress!.count : null;
+        move.total = loading ? (answer.progress!.total ?? null) : null;
+        move.late = answer.late;
+      }
+    } catch (error) {
+      const ended = (error as { ended?: string } | null)?.ended;
+      if (ended !== undefined) throw new Error(ended);
+      if (++unheard >= UNHEARD || cancelled(token)) throw error;
+    }
+    await pause(POLL);
+  }
+}
+
+/** Ends the hold and answers where the account says the session is, asked
+    again until it does. Null once the session has no row here or its move
+    was let go of. */
+async function whereItIs(token: string): Promise<"moved" | "released" | null> {
+  const end = endHold(token);
+  if (end === null) return "released";
+  for (let tries = 0; ; tries++) {
+    try {
+      return await end();
+    } catch (error) {
+      const move = continuing.moves[token];
+      if (move?.phase !== "moving" || rowHere(token) === undefined) return null;
+      move.late = true;
+      move.reason = words(error);
+      await pause(ASK_AGAIN[Math.min(tries, ASK_AGAIN.length - 1)] * 1000);
+    }
+  }
+}
+
+/** Starts the session of `row` here again, as the user finds it. */
+function goesOnHere(row: Session) {
+  const { token } = row;
+  const { moving: held } = chordAccount.overview;
+  if (held?.includes(token)) chordAccount.overview.moving = held.filter((one) => one !== token);
+  if (row.kind === "integrated") return resumeRow(row.key);
+  // A terminal starts on its conversation once it is on screen.
+  if (leftToStart(row.key) && onScreen(token)) wake(row.key);
+}
+
+function fail(token: string, tip: string | null, again = true) {
+  const name = continuing.to[token]?.name ?? "the other machine";
+  continuing.moves[token] = {
+    phase: "failed",
+    text: `It could not move to ${name}, so it is still here.`,
+    tip,
+    again,
+  };
+}
+
+/** Why the run there ended without the session, for the tip. */
+function whyStopped(outcome: Exclude<ContinueOutcome, { outcome: "refused" }>, name: string): string | null {
+  switch (outcome.outcome) {
+    case "failed":
+      return `${atStart(name)} stopped while ${outcome.step === "home" ? "moving its home there" : STEP_WORDS[outcome.step]}: ${outcome.reason.replace(/\.?$/, ".")}${leftWords(outcome.left)}`;
+    case "cancelled":
+      return outcome.left === null ? null : leftWords(outcome.left).trim();
+    case "unsure":
+      return outcome.reason;
+    default:
+      return null;
+  }
+}
+
+/** Keeps where the session `token` went, for its line and its Undo. */
+function keepSent(token: string, device: string, name: string, outcome: ContinueOutcome | null) {
+  const at = movedAwayOf(token)?.at;
+  if (at === undefined) return;
+  const there = outcome?.outcome === "continued" ? outcome : null;
+  const queued = (there?.transfer?.queue.length ?? 0) > 0;
+  sending.sent[token] = {
+    device,
+    machine: name,
+    at,
+    checkout: there?.checkout ?? null,
+    worktree: there?.worktree ?? false,
+    branch: there?.branch ?? null,
+    kept: there?.kept ?? null,
+    queued,
+    undo: !queued,
+  };
+  save();
+}
+
+/** Sends the session `token` of this machine to the one of `device`.
+    Answers whether it went. */
+export async function moveTo(token: string, device: string): Promise<boolean> {
+  const row = rowHere(token);
+  const machine = relay.machines.find((one) => one.device === device);
+  if (row === undefined || moving(token)) return false;
+  const name = continuing.to[token]?.device === device ? continuing.to[token].name : nameOf(machine?.name ?? null);
+  continuing.to[token] = { device, name };
+  const accepted = new Set<string>();
+  let account: string | null = null;
+  const other = (_harness: string, missing: string) =>
+    missing.toLowerCase() === OWN_LABEL.toLowerCase() ? null : OWN_LABEL;
+  const ways = (checks: ContinueChecks["lines"], stage: "sends" | "held") =>
+    questionOf(checks, asListed(row), accepted, stage, other, name);
+  // A session at rest here stays at rest when it does not go.
+  const ran = isLive(row);
+  for (let rounds = 1; ; rounds++) {
+    continuing.moves[token] = { phase: "moving", count: null, total: null, cancelling: false, late: false };
+    let question: Question | null = null;
+    let outcome: ContinueOutcome | null = null;
+    let trouble: string | null = null;
+    let held = false;
+    try {
+      const { host } = await core().relayOpen(device);
+      const first = await core().sessionTakeIn(host, { token, account });
+      if (first.state === "older") throw new Error(`${atStart(name)} needs a newer Chord before it can take sessions.`);
+      if (first.state === "server") throw new Error(`${atStart(name)} is a server, which cannot take sessions yet.`);
+      if (first.state !== "checks") throw new Error(`${atStart(name)} did not say whether it can take it.`);
+      question = ways(first.checks?.lines ?? [], "sends");
+      if (question === null && !cancelled(token)) {
+        const claim = await holdOn(token, row.project, first.device, () => cancelled(token));
+        held = claim !== undefined;
+        if (claim !== undefined && !cancelled(token)) {
+          const checks = await checksThere(host, name, token, account);
+          question = ways(checks.lines, "held");
+          if (question === null && !cancelled(token)) {
+            const warnings = checks.lines.filter((line) => line.level === "warn").map((line) => line.id).concat([...accepted]);
+            outcome = await takenIn(host, { token, claim, account, warnings });
+            if (outcome.outcome === "refused") question = ways(outcome.lines, "held");
+          }
+        }
+      }
+    } catch (error) {
+      trouble = words(error);
+    }
+    const stopped = cancelled(token);
+    const where = await whereItIs(token);
+    if (where === null) return false;
+    if (where === "moved") {
+      // Its line stays until the row knows where it went.
+      const move = continuing.moves[token];
+      if (move?.phase === "moving") Object.assign(move, { late: true, count: null, total: null, reason: undefined });
+      await until(() => movedAwayOf(token)?.stage === "done", 20_000);
+      keepSent(token, device, name, outcome);
+      delete continuing.moves[token];
+      delete continuing.to[token];
+      return true;
+    }
+    if (ran && (held || !isLive(row)) && byKey(row.key) !== null) goesOnHere(row);
+    if (stopped) {
+      const left = outcome?.outcome === "cancelled" ? outcome.left : null;
+      if (left !== null) fail(token, leftWords(left).trim(), false);
+      else {
+        delete continuing.moves[token];
+        delete continuing.to[token];
+      }
+      return false;
+    }
+    if (question !== null) {
+      const answer = await ask(token, question);
+      if (answer === "cancel") {
+        delete continuing.moves[token];
+        delete continuing.to[token];
+        return false;
+      }
+      if (typeof answer === "object") account = answer.account;
+      else for (const id of question.ids) accepted.add(id);
+      rounds = 0;
+      continue;
+    }
+    // What changed there is nothing to ask about: the next round reads it.
+    if (outcome?.outcome === "refused" && rounds < 3) continue;
+    fail(
+      token,
+      trouble ??
+        (outcome === null || outcome.outcome === "refused"
+          ? (outcome?.lines.map((line) => line.text).join(" ") ?? null)
+          : whyStopped(outcome, name)),
+    );
+    return false;
+  }
+}
+
+/** What the line says once a session is back but for what stays there. */
+function backWords(name: string, back: Extract<MovedBack, { outcome: "back" }>): string | null {
+  if (back.machine !== null) return `It is on ${apart(back.machine)} now.`;
+  if (back.files && back.conversation) return `Moved back here. Files changed on ${name} and its conversation there stay there too.`;
+  if (back.files) return `Moved back here. Files changed on ${name} stay there.`;
+  if (back.conversation) return `Moved back here. A copy of its conversation stays on ${name}.`;
+  return back.left === null ? null : "Moved back here.";
+}
+
+/** How often a machine that does not answer is asked to give a session
+    back. */
+const GIVE_BACK_TRIES = 3;
+
+/** Has the machine the session `token` was sent to give it back, and goes
+    on with it here. Only that machine knows whether it went on there. */
+export async function undoSent(token: string): Promise<void> {
+  const one = sentOf(token);
+  if (one?.undo !== true || moving(token)) return;
+  const { device, machine: name } = one;
+  delete continuing.to[token];
+  continuing.moves[token] = { phase: "moving", count: null, total: null, cancelling: false, late: true };
+  const failed = (text: string, tip: string | null) => {
+    continuing.moves[token] = { phase: "failed", text, tip, again: false };
+  };
+  let back: MovedBack;
+  for (let tries = 1; ; tries++) {
+    try {
+      const { host } = await core().relayOpen(device);
+      back = await core().sessionMoveBack(host, token);
+    } catch (error) {
+      if (tries < GIVE_BACK_TRIES) {
+        await pause(ASK_AGAIN[0] * 1000);
+        continue;
+      }
+      void readRelay();
+      return failed(`It could not move back, so it is still on ${name}.`, words(error));
+    }
+    if (back.outcome !== "unsure") break;
+    const move = continuing.moves[token];
+    if (move?.phase !== "moving") return;
+    move.reason = back.reason;
+    await pause(ASK_AGAIN[Math.min(tries, ASK_AGAIN.length) - 1] * 1000);
+  }
+  if (back.outcome === "gone") return failed("It is no longer in your account.", null);
+  const said = backWords(name, back);
+  if (back.machine === null) await until(() => movedAwayOf(token) === null, 60_000);
+  if (movedAwayOf(token) === null) {
+    delete sending.sent[token];
+    save();
+    comesBack(token);
+  } else wentOnThere(token);
+  if (said === null) delete continuing.moves[token];
+  else failed(said, back.left === null ? null : `What stays: ${back.left}`);
+}
+
+/** Puts the row the session had here in place of the one open live there. */
+function comesBack(token: string) {
+  const shown = onScreen(token);
+  const live = sessions.all.find((one) => one.token === token && hostOf(one.project) !== null);
+  const row = rowHere(token);
+  if (live !== undefined) close(live.key);
+  if (row !== undefined && shown) {
+    closeElsewhere();
+    goTo(row.key);
+  }
+  leaveHosted(live?.project ?? null);
+  if (row !== undefined) goesOnHere(row);
+}
+
+/** Test seam. */
+export function resetSending() {
+  sending.sent = {};
+  sending.cannot = {};
+}

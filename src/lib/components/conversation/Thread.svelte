@@ -57,7 +57,7 @@
     machine?: string | null;
     /** It moved here from another machine: where from and when, where its
         work is, and the way to send it back while there is one. */
-    arrived?: { machine: string; at: number; queued: boolean; tip: string; onUndo: (() => void) | null } | null;
+    arrived?: { to?: boolean; machine: string; at: number; queued: boolean; tip: string; onUndo: (() => void) | null } | null;
     /** The folder paths in the thread are shown from. */
     root: string | null;
     /** What stands above a thread with nothing in it yet. */
@@ -1719,7 +1719,7 @@
   {#if arrived !== null}
     <div class="divider moved" data-testid="moved-here">
       <span
-        >Moved here from {arrived.machine}{arrived.queued ? " with its queued messages" : ""} ·
+        >{arrived.to ? "Moved to" : "Moved here from"} {arrived.machine}{arrived.queued ? " with its queued messages" : ""} ·
         <time class="num">{clock(arrived.at)}</time></span
       ><InfoTip text={arrived.tip} label="About where its work is" size={13} testid="moved-here-info" />
       {#if arrived.onUndo !== null}

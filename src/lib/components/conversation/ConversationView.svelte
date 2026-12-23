@@ -1,6 +1,7 @@
 <script lang="ts">
   import MoveLine from "$lib/components/MoveLine.svelte";
   import { continuing, onItsWay, undoMove } from "$lib/continuing.svelte";
+  import { sentOf, undoSent, wentOnThere } from "$lib/sending.svelte";
   import { arrivedTip } from "$lib/moveWords";
   import { setContext } from "svelte";
   import { appSession, appVisible } from "$lib/mcpApp";
@@ -483,6 +484,12 @@
 
   /** It moved here in this window, or can still be moved back. */
   let arrived = $derived(hostOf(session.project) === null ? (continuing.arrived[session.token] ?? null) : null);
+  /** It went there from here, and is open live. */
+  let sent = $derived(hostOf(session.project) === null ? null : sentOf(session.token));
+  // A turn there, whoever asked for it, ends the way back.
+  $effect(() => {
+    if (sent?.undo && session.working) untrack(() => wentOnThere(session.token));
+  });
 
   /** The machine a session waits for, kept there while it was out of reach. */
   let waitingOn = $derived(keptHandle(session.key) === null ? null : hostOf(session.project));
@@ -755,7 +762,9 @@
       onGoBack={backable ? goBackHere : null}
       {forkLines}
       machine={remote}
-      arrived={arrived === null
+      arrived={sent !== null
+        ? { ...sent, to: true, tip: arrivedTip(sent), onUndo: sent.undo && !onWay ? () => void undoSent(session.token) : null }
+        : arrived === null
         ? null
         : { ...arrived, tip: arrivedTip(arrived), onUndo: arrived.undo && !onWay ? () => void undoMove(session.token) : null }}
       onForkHere={(message) => canForkAt(session.key, message)}

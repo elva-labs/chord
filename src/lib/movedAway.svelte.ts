@@ -16,6 +16,7 @@ import { apart } from "$lib/relay.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
 import { core, type MovedAway } from "$lib/core";
 import { clock } from "$lib/elsewhere.svelte";
+import { hostOf } from "$lib/remotePath";
 import type { Session } from "$lib/sessions.svelte";
 
 export const movedAway = $state({
@@ -44,9 +45,10 @@ export function heldAway(token: string): boolean {
 
 /** The move that holds the row here: it went on on another machine and
     runs no turn here, either past its turn or at rest, whatever stage was
-    saved. Nothing types into it, sends to it or starts it here. */
-export function heldHere(row: Pick<Session, "token" | "status">): MovedAway | null {
-  const one = movedAwayOf(row.token);
+    saved. Nothing types into it, sends to it or starts it here. A row of
+    the same session open live on that machine is not held. */
+export function heldHere(row: Pick<Session, "token" | "status" | "project">): MovedAway | null {
+  const one = hostOf(row.project) === null ? movedAwayOf(row.token) : null;
   if (one === null) return null;
   return one.stage !== "turn" || row.status === "dormant" ? one : null;
 }

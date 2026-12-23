@@ -228,6 +228,8 @@ export const noopCore = (): Core => {
     accountMovedBackTold: nothing,
     accountStayHere: nothing,
     sessionHold: nothing,
+    sessionTakeIn: nothing,
+    sessionMoveBack: nothing,
     sessionTakeBack: nothing,
     sessionStartHereAnyway: nothing,
     accountTakeNewerWork: nothing,
