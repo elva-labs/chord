@@ -878,13 +878,13 @@ impl Engine {
         ids: &Ids,
         now: u64,
     ) -> Result<bool, Error> {
-        let device = self.this_device()?.to_string();
+        let here = ids_here(state, self.this_device()?);
         let off = |item: &Fields| {
             text(item, "project").is_some_and(|project| projects::off(state, ids, &project))
         };
         let mut marked: Vec<(&Kind, String)> = Vec::new();
         let mut work_held = Vec::new();
-        for (key, item) in ours(state, ids, &kinds::SESSION, "home", &device, off) {
+        for (key, item) in ours(state, ids, &kinds::SESSION, "home", &here, off) {
             if self.holds(&item) {
                 work_held.extend(text(&item, "work"));
                 continue;
@@ -894,7 +894,7 @@ impl Engine {
                 marked.push((&kinds::NOTE, ids.id(&kinds::NOTE, &token)));
             }
         }
-        for (key, _) in ours(state, ids, &kinds::WORK, "device", &device, off) {
+        for (key, _) in ours(state, ids, &kinds::WORK, "device", &here, off) {
             if !work_held.contains(&key) {
                 marked.push((&kinds::WORK, key));
             }
@@ -907,16 +907,17 @@ impl Engine {
     /// only they named, leaving those of a session that is moving. Answers
     /// whether any was marked; the runner writes them.
     pub fn forget_sessions_here(&self, tokens: &[String], now: u64) -> Result<bool, Error> {
-        let device = self.this_device()?.to_string();
+        let device = self.this_device()?;
         let ids = self.ids()?;
         let mut locked = self.folder.lock()?;
         let state = &mut locked.state;
+        let here = ids_here(state, device);
         let wanted: Vec<String> = tokens
             .iter()
             .filter(|token| is_valid_record_id(token))
             .map(|token| ids.id(&kinds::SESSION, token))
             .collect();
-        let sessions = ours(state, &ids, &kinds::SESSION, "home", &device, |_| true);
+        let sessions = ours(state, &ids, &kinds::SESSION, "home", &here, |_| true);
         let (gone, kept): (Vec<_>, Vec<_>) = sessions
             .into_iter()
             .partition(|(key, item)| wanted.contains(key) && !self.holds(item));
@@ -1080,14 +1081,23 @@ impl Elsewhere {
     }
 }
 
+/// The device ids that name this machine in a record: `device`, the one it
+/// syncs under, and those it had before it signed out.
+fn ids_here(state: &State, device: Id) -> Vec<String> {
+    std::iter::once(&device)
+        .chain(&state.earlier_devices)
+        .map(Id::to_string)
+        .collect()
+}
+
 /// This machine's records of `kind` not deleted, with their winning fields,
-/// whose `field` names this machine and that `keep` takes.
+/// whose `field` names one of `here` and that `keep` takes.
 fn ours(
     state: &State,
     ids: &Ids,
     kind: &Kind,
     field: &str,
-    device: &str,
+    here: &[String],
     keep: impl Fn(&Fields) -> bool,
 ) -> Vec<(String, Fields)> {
     state
@@ -1098,7 +1108,7 @@ fn ours(
         .filter(|(_, mirror)| !mirror.gone && !mirror.deleting)
         .filter_map(|(key, mirror)| {
             let item = items::winning(kind, key, &mirror.body, ids)?;
-            let mine = text(&item, field).as_deref() == Some(device) && keep(&item);
+            let mine = text(&item, field).is_some_and(|id| here.contains(&id)) && keep(&item);
             mine.then(|| (key.clone(), item))
         })
         .collect()

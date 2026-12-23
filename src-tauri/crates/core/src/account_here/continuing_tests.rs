@@ -3569,6 +3569,20 @@ fn a_claim_made_before_a_sign_out_is_this_machines_own() {
     two.only_here(&source);
 }
 
+#[test]
+fn a_session_archived_while_signed_out_leaves_no_record() {
+    let two = Two::new("archived-signed-out");
+    two.publish(true);
+    two.a.know_this_device().unwrap();
+    let (_source, engine) = two.source_again(5);
+    engine
+        .forget_sessions_here(&[TOKEN.to_string()], T0 + 60_000)
+        .unwrap();
+    engine.flush(T0 + 60_000, true).unwrap();
+    two.engine().pull(T0 + 61_000).unwrap();
+    assert!(two.engine().carrying(TOKEN).unwrap().is_none());
+}
+
 /// Holds every request to `path` until the gate opens.
 #[derive(Clone, Default)]
 struct Gate(Arc<(Mutex<(bool, bool)>, std::sync::Condvar)>);
