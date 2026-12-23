@@ -215,7 +215,6 @@ impl Core {
             Found::Known(State::Held | State::Handing | State::Given) => return Err(ALREADY.into()),
         }
         if signed.is_some_and(|signed| !self.claims(message, signed)) {
-            taken.settle(message, State::Passed);
             return Err(LET_GO.into());
         }
         let sent = self.send_taken(id, message, &incoming.body, sender, written);
@@ -427,7 +426,6 @@ impl Core {
         }
         let owed = row.claim.as_ref().filter(|claim| claim.owed);
         if owed.is_some_and(|claim| !self.claims(&row.message, &claim.signed)) {
-            taken.settle(&row.message, State::Passed);
             return;
         }
         let sent = crate::caller::acting(Some(body.by.clone()), || {

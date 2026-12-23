@@ -544,6 +544,7 @@ impl<H: Hosts> Running<H> {
         self.discovery = Some(Discovery::new(Instant::now()));
         lock(&self.shared).discovering = true;
         self.stand(Standing::Connected);
+        self.account.mail();
         Ok(())
     }
 
@@ -949,6 +950,10 @@ impl<H: Hosts> Running<H> {
             return;
         };
         let Some(me) = &self.me else { return };
+        if super::says_mail(topic, frame, &me.device) {
+            self.account.mail();
+            return;
+        }
         let from = match topic {
             Topic::All { from, .. } => *from,
             Topic::Device { from, to, .. } if *to == me.device => *from,

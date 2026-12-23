@@ -351,6 +351,14 @@ impl Mailbox {
                 State::Handing => return Ok(Step::Waits(REGULAR)),
                 _ => return Ok(Step::Stays),
             }
+            match opened.phone(&from)? {
+                Phone::Allowed(_) => {}
+                Phone::Gone => {
+                    taken.settle(&row.message, State::Passed);
+                    return Ok(Step::Went);
+                }
+                Phone::Withheld => return Ok(Step::Waits(REGULAR)),
+            }
             let by = row.body.as_ref().map(|body| body.by.clone());
             return Ok(match self.run(core, &row.session, by) {
                 Some(run) => {
@@ -506,13 +514,21 @@ impl Core {
         mailbox
     }
 
+    /// Has the mailbox read soon, where it is.
+    pub fn mail_may_wait(&self) {
+        if let Some(mailbox) = self.mailbox.get() {
+            mailbox.hint();
+        }
+    }
+
     /// Whether messages left in the account are collected here.
     pub fn collects_mail(&self) -> bool {
         self.mailbox.get().is_some_and(|mailbox| (mailbox.open)())
     }
 
     /// Claims a message that came directly and is in the mailbox too. False
-    /// where its phone took it back there. Where the account does not
+    /// where its phone took it back there, and it is settled so. Where the
+    /// account does not
     /// answer in time the message goes on, and the claim stays owed.
     pub(crate) fn claims(&self, message: &str, signed: &Signed) -> bool {
         let (Some(mailbox), Some(taken)) = (self.mailbox.get(), &self.integrated.taken) else {
@@ -521,28 +537,39 @@ impl Core {
         let (Some(id), Some(from)) = (mail_id(message), from(signed)) else {
             return true;
         };
-        let (post, taken) = (Arc::clone(&mailbox.post), Arc::clone(taken));
+        let (mailbox, taken) = (Arc::clone(mailbox), Arc::clone(taken));
         let (message, written) = (message.to_string(), signed.written);
         let (send, answer) = mpsc::channel();
+        let (of, had) = (Arc::clone(&taken), message.clone());
         let asked = std::thread::Builder::new()
             .name("claim".into())
             .spawn(move || {
-                let state = post
+                let state = mailbox
+                    .post
                     .open()
                     .and_then(|opened| opened.claim(&id, &from, written));
-                if state.is_ok() {
-                    if let Err(error) = taken.claimed(&message, "", None) {
+                let back = matches!(state, Ok(Some(MessageState::TakenBack)));
+                if state.is_ok() && !back {
+                    if let Err(error) = of.claimed(&had, "", None) {
                         eprintln!("chord: {error}");
                     }
                 }
-                let _ = send.send(state);
+                // Too late to hold the message up: the claim stays owed, and
+                // the next visit takes the message back where it still can.
+                if send.send(back).is_err() && back {
+                    mailbox.hint();
+                }
             });
         if asked.is_err() {
             return true;
         }
-        !matches!(
-            answer.recv_timeout(CLAIM_WAIT),
-            Ok(Ok(Some(MessageState::TakenBack)))
-        )
+        let back = answer.recv_timeout(CLAIM_WAIT) == Ok(true);
+        if back {
+            taken.settle(&message, State::Passed);
+            if let Err(error) = taken.claimed(&message, "", None) {
+                eprintln!("chord: {error}");
+            }
+        }
+        !back
     }
 }

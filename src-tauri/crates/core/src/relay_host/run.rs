@@ -29,7 +29,8 @@ use crate::relay::mqtt::{Carrier, ConnectError, ConnectOptions, Connection, Endi
 use super::host::{Host, Out};
 use super::link::{update_answer as answer_line, Asked, Link};
 use super::{
-    carried, read_peers, save_removals, HostAccount, KeptRemovals, Status, Token, Unready,
+    carried, read_peers, save_removals, says_mail, HostAccount, KeptRemovals, Status, Token,
+    Unready,
 };
 
 /// How long the host waits before it reads the account again when the
@@ -413,6 +414,7 @@ impl Running {
         self.record(chord_link::relay::journal::Event::Connected);
         self.apply(out);
         self.runner.status.set("connected", None);
+        self.runner.account.mail();
         Ok(())
     }
 
@@ -562,7 +564,13 @@ impl Running {
             // with a connection up or not: it was sent to this device, and
             // the sessions go on across the change and across a drop.
             Event::Heard(_, Heard::Frame { topic, frame }) => {
-                if let Some(host) = &mut self.host {
+                let mail = self
+                    .host
+                    .as_ref()
+                    .is_some_and(|host| says_mail(&topic, &frame, &host.identity().device));
+                if mail {
+                    self.runner.account.mail();
+                } else if let Some(host) = &mut self.host {
                     let out = host.heard(&topic, &frame, now, unix_now());
                     self.apply(out);
                 }

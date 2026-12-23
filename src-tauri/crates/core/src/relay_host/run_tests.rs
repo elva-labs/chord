@@ -49,6 +49,8 @@ struct FakeAccount {
     port: u16,
     devices: DeviceList,
     removals: Vec<RemovalStatement>,
+    /// Sent to when something may wait in the mailbox.
+    mail: mpsc::Sender<()>,
 }
 
 impl HostAccount for FakeAccount {
@@ -114,6 +116,10 @@ impl HostAccount for FakeAccount {
     fn removed_here(&self) -> Vec<Id> {
         Vec::new()
     }
+
+    fn mail(&self) {
+        let _ = self.mail.send(());
+    }
 }
 
 /// A runner hosting a daemon over the broker, and a device of the account
@@ -126,6 +132,7 @@ struct Hosting {
     connection: Connection,
     status: Arc<Status>,
     served: Arc<Served>,
+    mail: mpsc::Receiver<()>,
 }
 
 /// Starts the runner once the client is connected, with the client's
@@ -203,6 +210,7 @@ fn hosting_reading(
     }
 
     let scratch = Scratch::new("relay-host-run");
+    let (tells, mail) = mpsc::channel();
     let fake = FakeAccount {
         device: host.id,
         keys: DeviceKeys::from_secrets(&host.keys.secrets()),
@@ -210,6 +218,7 @@ fn hosting_reading(
         port: broker.port,
         devices: listed(&[&host, &client, &remover]),
         removals,
+        mail: tells,
     };
     let handle = Runner {
         account: Arc::new(fake),
@@ -230,6 +239,7 @@ fn hosting_reading(
         connection,
         status,
         served,
+        mail,
     };
     let (_, header, _) = hosting.next_frame(|topic, header| {
         *topic
@@ -413,6 +423,42 @@ fn a_device_of_the_account_opens_the_host_and_the_daemon_answers_its_hello() {
     );
     assert_eq!(hosting.status.json()["state"], "connected");
 
+    stop(handle);
+    hosting.connection.disconnect();
+}
+
+#[test]
+fn the_mailbox_is_read_once_connected_and_when_the_account_says_so() {
+    let (hosting, handle) = hosting(false);
+    hosting.mail.recv_timeout(PATIENCE).expect("once connected");
+    let mail = FrameHeader {
+        kind: FrameKind::Mail,
+        session: NO_SESSION,
+        counter: 0,
+    }
+    .frame(&[])
+    .unwrap();
+    // Neither another device nor a device's own word counts.
+    hosting
+        .connection
+        .publish(Some(hosting.host.id), mail.clone())
+        .unwrap();
+    let to = |to| Topic::ServerTo {
+        account: account(),
+        to,
+    };
+    assert!(!super::says_mail(
+        &to(hosting.client.id),
+        &mail,
+        &hosting.host.id
+    ));
+    let mut session = hosting.opened(id(0x5e));
+    hosting.hello(&mut session);
+    assert!(hosting.mail.try_recv().is_err());
+
+    let topic = to(hosting.host.id).to_string();
+    hosting._broker.deliver(account(), &topic, mail);
+    hosting.mail.recv_timeout(PATIENCE).expect("told");
     stop(handle);
     hosting.connection.disconnect();
 }
@@ -807,6 +853,7 @@ fn reading(host: &Machine, devices: DeviceList, removals: Vec<RemovalStatement>)
         port: 0,
         devices,
         removals,
+        mail: mpsc::channel().0,
     }
 }
 

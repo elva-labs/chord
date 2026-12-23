@@ -545,3 +545,39 @@ fn a_message_asked_back_after_it_was_taken_is_taken_from_the_queue() {
     assert!(place.given(0).is_empty());
     assert!(!account.now().held[0].asked_back);
 }
+
+#[test]
+fn a_take_back_the_account_answers_too_late_is_still_acted_on() {
+    let place = Place::new("mail-late-back");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    let id = start(&core);
+    let signed = account.deposit(M1, "Open a PR", None);
+    account.take_back(M1);
+    account.now().slow = Duration::from_secs(3);
+    direct(&core, &id, M1, &signed).unwrap();
+    assert!(until(|| account.now().claims == 1));
+    // The claim is owed until a visit has seen to the message.
+    assert!(row(&core, M1).claim.unwrap().owed);
+    account.now().slow = Duration::ZERO;
+    visit(&core);
+    assert!(!row(&core, M1).claim.unwrap().owed);
+    end(core);
+}
+
+#[test]
+fn a_claimed_message_of_a_phone_removed_since_starts_nothing() {
+    let place = Place::new("mail-removed-claimed");
+    let account = Account::new();
+    account.deposit(M1, "Open a PR", None);
+    let core = collecting(&place, &account);
+    taken(&core).dies_at(Point::AfterClaimed);
+    visit(&core);
+    end(core);
+    place.forget_given();
+    let core = collecting(&place, &account);
+    account.now().phone = Phone::Gone;
+    visit(&core);
+    assert_eq!(core.live_run("t-1"), None);
+    assert_eq!(state(&core, M1), Some(State::Passed));
+}

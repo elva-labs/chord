@@ -42,7 +42,7 @@ use crate::protocol::{PROTOCOL, PROTOCOL_OLDEST};
 use crate::relay::mqtt::Carrier;
 
 pub use crate::relay::Carried;
-pub use account::{ClientAccount, HostAccount, Token, Unready};
+pub use account::{says_mail, ClientAccount, HostAccount, Token, Unready};
 pub use answering::{NoRecords, RecordVersions};
 pub use hosts::{Hosted, Hosts, NoHost};
 pub use peers::{

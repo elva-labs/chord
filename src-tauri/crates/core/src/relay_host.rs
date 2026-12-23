@@ -34,8 +34,8 @@ use crate::account_crypto::wire::Id;
 
 pub use chord_link::relay_client::bridge;
 pub use chord_link::relay_client::{
-    carried, chain_between, load_removals, read_peers, save_removals, ClientAccount, HostAccount,
-    Identity, KeptRemovals, Peers, Token, Unready,
+    carried, chain_between, load_removals, read_peers, save_removals, says_mail, ClientAccount,
+    HostAccount, Identity, KeptRemovals, Peers, Token, Unready,
 };
 pub use host::{Host, Out};
 pub use machine::{machine_id, machine_path};
@@ -73,6 +73,8 @@ pub fn start(
     served.host_over_relay(&machine, Arc::clone(&status));
     let mut account =
         crate::remote_signin::NamingAccount::new(client.clone(), crate::home::dir(home));
+    // The daemon runs for the account's other devices alone.
+    account.mailbox = Some(served.core.collect_mail(client.clone(), || true));
     if let Some(host) = &served.core.integrated.notifications {
         served.core.sessions_held();
         account.notifications = Some(Arc::downgrade(host));
