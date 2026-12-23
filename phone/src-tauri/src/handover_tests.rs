@@ -509,6 +509,7 @@ fn the_work_is_asked_for_once_there_is_something_to_hand_over() {
         writer.mail.hand_over_by(Box::new(move || {
             asked.fetch_add(1, Ordering::SeqCst);
             there.store(!folder(&path).sealed().is_empty(), Ordering::SeqCst);
+            true
         }));
     };
     let count = || asked.load(Ordering::SeqCst);
@@ -543,6 +544,43 @@ fn the_work_is_asked_for_once_there_is_something_to_hand_over() {
     assert_eq!(count(), 4);
     writer.sends("takeBack", M2);
     assert_eq!(count(), 4);
+}
+
+#[test]
+fn work_the_system_did_not_store_is_asked_for_again_as_the_page_asks() {
+    let writer = Writer::new();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let stores = Arc::new(AtomicBool::new(false));
+    let (count, answer) = (Arc::clone(&asked), Arc::clone(&stores));
+    writer.mail.hand_over_by(Box::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        answer.load(Ordering::SeqCst)
+    }));
+    let asks = |what: &dyn Fn()| {
+        let before = asked.load(Ordering::SeqCst);
+        what();
+        asked.load(Ordering::SeqCst) - before
+    };
+    let look = |ask: &str| {
+        writer.ask(json!({ "ask": ask, "messages": [M1] }));
+    };
+    writer.desk.server.state().unreachable = ["messages".to_string()].into();
+    assert_eq!(asks(&|| _ = writer.seals(M1, "words")), 1);
+    // Each time until it is stored, before the account is asked.
+    assert_eq!(asks(&|| _ = writer.sends("deposit", M1)), 1);
+    assert_eq!(asks(&|| look("said")), 1);
+    assert_eq!(asks(&|| look("stands")), 1);
+    stores.store(true, Ordering::SeqCst);
+    assert_eq!(asks(&|| look("said")), 1);
+    assert_eq!(asks(&|| look("said")), 0);
+    assert_eq!(asks(&|| _ = writer.sends("deposit", M1)), 0);
+
+    // Not once nothing waits any more.
+    stores.store(false, Ordering::SeqCst);
+    assert_eq!(asks(&|| _ = writer.seals(M2, "more")), 1);
+    writer.desk.server.state().unreachable.clear();
+    assert!(!Work::of(&writer).runs());
+    assert_eq!(asks(&|| look("said")), 0);
 }
 
 #[test]

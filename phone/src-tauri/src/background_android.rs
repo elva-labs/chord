@@ -224,17 +224,22 @@ pub extern "system" fn Java_com_elvalabs_chord_MailWorker_run<'local>(
         .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
 }
 
-/// Asks Android for a run of the mail's worker.
-pub fn mail() {
-    let _ = in_kotlin("com.elvalabs.chord.Mailing", |env, app, class| {
+/// Asks Android for a run of the mail's worker. Answers whether Android
+/// stored that. Kotlin says in the log why it did not.
+pub fn mail() -> bool {
+    let stored = in_kotlin("com.elvalabs.chord.Mailing", |env, app, class| {
         env.call_static_method(
             class,
             jni_str!("schedule"),
-            jni_sig!((android.content.Context)),
+            jni_sig!((android.content.Context) -> boolean),
             &[app.into()],
-        )?;
-        Ok(())
+        )?
+        .z()
     });
+    stored.unwrap_or_else(|error| {
+        eprintln!("chord-phone: the work for sealed messages was not asked for: {error}");
+        false
+    })
 }
 
 /// Foreground sync and account deletion use the same Android notice owner.
@@ -268,10 +273,10 @@ fn schedule(registration: bool, clear: bool) {
 }
 
 /// Runs `call` with the app's context and its Kotlin class `name`.
-fn in_kotlin(
+fn in_kotlin<T>(
     name: &str,
-    call: impl FnOnce(&mut jni::Env, &JObject, jni::objects::JClass) -> Result<(), jni::errors::Error>,
-) -> Result<(), jni::errors::Error> {
+    call: impl FnOnce(&mut jni::Env, &JObject, jni::objects::JClass) -> Result<T, jni::errors::Error>,
+) -> Result<T, jni::errors::Error> {
     let ctx = ndk_context::android_context();
     // SAFETY: only called from the running app with Tauri's live VM and context.
     let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) };

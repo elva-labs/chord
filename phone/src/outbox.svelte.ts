@@ -2269,7 +2269,12 @@ export function followOutgoing(phone: Phone, list?: () => SessionsList | null): 
       if (more) untrack(look);
     });
   });
-  const hidden = () => { if (document.visibilityState === "hidden") void flush().catch(() => {}); };
+  const hidden = () => {
+    if (document.visibilityState !== "hidden") return;
+    void flush().catch(() => {});
+    // The phone asks its system once more to leave them, where that failed.
+    for (const box of boxes.values()) void box.learn();
+  };
   const load = async () => {
     try {
       if (!loaded && scoped.outgoing) {

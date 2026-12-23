@@ -14,13 +14,16 @@
 //!
 //! How the files get to the account, from here or from the system's work
 //! while the app is closed, is the [`handover`](crate::handover)'s. That
-//! work is asked for with each file that is to be sent.
+//! work is asked for with each file that is to be sent, and where the system
+//! did not store it, once more the next time the page asks how messages
+//! stand or for one to be left or taken back.
 //!
 //! What the page asks is an [`Ask`]. How a message stands is for the page
 //! to keep, beside its words.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -131,14 +134,16 @@ struct Known {
 }
 
 /// Has the system run the hand-over once there is a network, also after the
-/// app was closed.
-pub type Later = Box<dyn Fn() + Send + Sync>;
+/// app was closed. Answers whether the system stored that.
+pub type Later = Box<dyn Fn() -> bool + Send + Sync>;
 
 /// The files, while the phone is in an account.
 #[derive(Default)]
 pub struct Mail {
     folder: Mutex<Option<Arc<Folder>>>,
     later: OnceLock<Later>,
+    /// The system did not store the last of what was asked of it.
+    owed: AtomicBool,
 }
 
 /// The folder of the sealed messages in the no-backup folder `folder`.
@@ -165,7 +170,15 @@ impl Mail {
 
     fn later(&self) {
         if let Some(later) = self.later.get() {
-            later();
+            self.owed.store(!later(), Ordering::SeqCst);
+        }
+    }
+
+    /// Asks again for what the system did not store, while something waits.
+    fn later_again(&self, now: u64) {
+        let waits = || self.files().is_some_and(|folder| folder.waits(now));
+        if self.owed.swap(false, Ordering::SeqCst) && waits() {
+            self.later();
         }
     }
 
@@ -313,6 +326,11 @@ impl Mail {
         now: u64,
     ) -> Result<serde_json::Value, Failure> {
         let account = pairing.account_of(generation)?;
+        if let Ask::Deposit { .. } | Ask::TakeBack { .. } | Ask::Said { .. } | Ask::Stands { .. } =
+            ask
+        {
+            self.later_again(now);
+        }
         let answer = match ask {
             Ask::Leaves { machine } => {
                 let known = self.known();

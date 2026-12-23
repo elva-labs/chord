@@ -1446,6 +1446,22 @@ test("a message left there while the app was asleep reads as sent once it is sho
   expect(it.deposits()).toHaveLength(before);
 });
 
+test("a page that is left has the phone look at what still waits, without asking the account", async () => {
+  const it = await account();
+  it.fails = "offline";
+  send(it, A);
+  await settle();
+  it.asks.length = 0;
+  Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+  try {
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle();
+    expect(it.asks).toEqual([{ ask: "said", messages: [A] }]);
+  } finally {
+    Reflect.deleteProperty(document, "visibilityState");
+  }
+});
+
 test("a message taken back before anything left the phone is the user's at once, also without internet", async () => {
   const it = await account();
   const mail = it.fake.phone.mail!;
