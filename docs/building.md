@@ -38,7 +38,7 @@ rustup target add aarch64-apple-ios-sim
 scripts/iphone-simulator.sh /tmp/chord-iphone.png
 ```
 
-The check builds the debug app (`com.elvalabs.chord.dev`), creates an iPhone, opens Chord, switches to Settings and returns. Chord says it cannot open secure storage and stays closed. The check saves the returned screen at the path you give it and deletes the simulator. Omit the path to run without saving a picture.
+The check builds the debug app (`com.elvalabs.chord.dev`), creates an iPhone and gives it a simulated face. It checks that Chord starts locked, stays closed on a face that is not recognised and on a prompt put away, opens on one that matches, and locks when it leaves the screen, showing nothing of its page on the way back. The check saves the opened screen at the path you give it and deletes the simulator. Omit the path to run without saving a picture.
 
 Run `scripts/iphone-storage.sh` from the repository root to test storage
 on a fresh simulator. The tests check the keychain class, service deletion

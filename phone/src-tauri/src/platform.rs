@@ -8,9 +8,11 @@
 //! camera that scans a pairing code. On Android each is the platform's own:
 //! the Keystore, the system's certificate verifier, the keyguard, the
 //! biometric prompt, the window's secure flag, the connectivity manager,
-//! the device name in the settings and the barcode scanner. The app reaches
-//! all of them through [`Platform`], so its logic runs in the tests against
-//! [`StandIn`].
+//! the device name in the settings and the barcode scanner. On an iPhone
+//! they are the keychain, the system's trust evaluation, protected data and
+//! the scene's life, the prompt for Face ID or the passcode, a cover over
+//! the page and the network path monitor. The app reaches all of them
+//! through [`Platform`], so its logic runs in the tests against [`StandIn`].
 //!
 //! Keys pass through here only on their way into or out of the keystore,
 //! and a scanned code only on its way to the pairing, each held in
@@ -146,15 +148,24 @@ pub trait Platform: Send + Sync {
     fn known_secured(&self) -> Option<bool> {
         Some(self.secured())
     }
-    /// Whether the phone is locked and has a screen lock, asked together.
+    /// Whether the phone is locked and has a screen lock, asked together. A
+    /// phone that does not say whether it has one reads as locked.
     fn standing(&self) -> Standing {
+        let secured = self.known_secured();
         Standing {
-            lock: self.lock(),
-            secured: self.secured(),
+            lock: secured.map_or(Lock::Locked, |_| self.lock()),
+            secured: secured.unwrap_or(true),
         }
     }
+    /// Whether the phone was reported locked, or without a screen lock, and
+    /// whoever follows has yet to hear of it. It asks the phone nothing and
+    /// waits on no lock, so it may be called on any thread.
+    fn lock_unheard(&self) -> bool {
+        false
+    }
     /// Hides the app's screen from the recent apps and from screenshots,
-    /// or shows it again.
+    /// or shows it again. An iPhone hides it from the app switcher at all
+    /// times and from screenshots never.
     fn shield(&self, on: bool);
     /// Opens the system's settings where a screen lock is set.
     fn open_lock_settings(&self) -> Result<(), PlatformError>;
@@ -263,6 +274,7 @@ pub use stand_in::StandIn;
 #[cfg(any(test, feature = "test-support"))]
 mod stand_in {
     use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Condvar, Mutex, PoisonError};
 
     use chord_link::account_store::keychain::MemoryKeychain;
@@ -283,6 +295,7 @@ mod stand_in {
         scanned: Condvar,
         keychain: MemoryKeychain,
         folder: chord_link::scratch::Scratch,
+        unheard: AtomicBool,
     }
 
     struct State {
@@ -299,6 +312,8 @@ mod stand_in {
         keys: HashMap<Vec<u8>, Zeroizing<Vec<u8>>>,
         next: u64,
         heard: Vec<Heard>,
+        while_asked: Option<Box<dyn FnOnce() + Send>>,
+        before_unheard: Option<Box<dyn FnOnce() + Send>>,
         camera: Camera,
         scans: Vec<Result<Scanned, PlatformError>>,
         scanning: u32,
@@ -335,6 +350,8 @@ mod stand_in {
                     keys: HashMap::new(),
                     next: 0,
                     heard: Vec::new(),
+                    while_asked: None,
+                    before_unheard: None,
                     camera: Camera::Ready,
                     scans: Vec::new(),
                     scanning: 0,
@@ -353,6 +370,7 @@ mod stand_in {
                 scanned: Condvar::new(),
                 keychain: MemoryKeychain::default(),
                 folder: chord_link::scratch::Scratch::new("phone-no-backup"),
+                unheard: AtomicBool::new(false),
             }
         }
     }
@@ -391,6 +409,30 @@ mod stand_in {
         /// platform's word of it is lost.
         pub fn set_lock_unheard(&self, lock: Lock) {
             self.state().lock = lock;
+        }
+
+        /// The phone was reported locked and whoever follows has yet to hear
+        /// of it, until [`StandIn::hear_lock`].
+        pub fn report_lock(&self) {
+            self.unheard.store(true, Ordering::SeqCst);
+        }
+
+        /// Tells whoever follows of the lock reported before.
+        pub fn hear_lock(&self) {
+            self.set_lock(Lock::Locked);
+            self.unheard.store(false, Ordering::SeqCst);
+        }
+
+        /// Runs `then` once, as soon as the phone has next answered whether
+        /// it is locked, before whoever asked has the answer.
+        pub fn after_next_lock_answer(&self, then: impl FnOnce() + Send + 'static) {
+            self.state().while_asked = Some(Box::new(then));
+        }
+
+        /// Runs `then` once, just before the next answer to whether a lock
+        /// is unheard.
+        pub fn before_next_unheard_answer(&self, then: impl FnOnce() + Send + 'static) {
+            self.state().before_unheard = Some(Box::new(then));
         }
 
         /// Sets or removes the phone's screen lock, and tells whoever
@@ -555,7 +597,22 @@ mod stand_in {
         }
 
         fn lock(&self) -> Lock {
-            self.state().lock
+            let (lock, then) = {
+                let mut state = self.state();
+                (state.lock, state.while_asked.take())
+            };
+            if let Some(then) = then {
+                then();
+            }
+            lock
+        }
+
+        fn lock_unheard(&self) -> bool {
+            let then = self.state().before_unheard.take();
+            if let Some(then) = then {
+                then();
+            }
+            self.unheard.load(Ordering::SeqCst)
         }
 
         fn secured(&self) -> bool {

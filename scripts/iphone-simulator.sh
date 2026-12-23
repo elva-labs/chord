@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build the phone's debug app and check its closed page on a fresh iPhone.
+# Build the phone's debug app and check its lock on a fresh iPhone, with a
+# simulated face answering the prompt.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -13,7 +14,9 @@ apple=phone/src-tauri/gen/apple
   mkdir -p Externals assets
   xcodegen generate
 )
-npm run phone:tauri -- ios build --ci --debug --no-sign --target aarch64-sim \
+# Xcode signs a simulator build ad hoc, with no identity. The keychain refuses
+# an app that is not signed at all.
+npm run phone:tauri -- ios build --ci --debug --target aarch64-sim \
   --config "$PWD/phone/src-tauri/tauri.ios.dev.conf.json"
 
 app="$apple/build/arm64-sim/Chord.app"
@@ -32,33 +35,84 @@ runtime=$(xcrun simctl list runtimes -j | jq -er --arg model "$model" '
     and any(.supportedDeviceTypes[]; .identifier == $model))]
   | max_by(.version | split(".") | map(tonumber)) | .identifier')
 screen=
+answering=
 device=$(xcrun simctl create "Chord $$" "$model" "$runtime")
+stop_answering() {
+  if [ -n "$answering" ]; then
+    kill "$answering" || true
+    wait "$answering" || true
+    answering=
+  fi
+}
 cleanup() {
+  stop_answering
   xcrun simctl shutdown "$device" || true
   xcrun simctl delete "$device"
   if [ -n "${screen:-}" ]; then
-    rm -f "$screen/page.png"
+    rm -f "$screen/page.png" "$screen/read"
     rmdir "$screen"
   fi
 }
 trap cleanup EXIT
 xcrun simctl bootstatus "$device" -b
 xcrun simctl install "$device" "$app"
+
+screen=$(mktemp -d)
+xcrun swiftc scripts/iphone-screen.swift -o "$screen/read"
+# Waits for the first text, failing if any of the others shows meanwhile.
+check_screen() {
+  "$screen/read" "$device" "$screen/page.png" "$@"
+}
+face() {
+  xcrun simctl spawn "$device" notifyutil "$@"
+}
+# Shows the prompt a face until the screen has the text. A face shown as the
+# prompt comes up is lost, so it is shown again.
+answer() {
+  while :; do
+    face -p "com.apple.BiometricKit_Sim.pearl.$1"
+    sleep 5
+  done &
+  answering=$!
+  check_screen "${@:2}"
+  stop_answering
+}
+leave() {
+  xcrun simctl launch "$device" com.apple.Preferences
+  check_screen Settings
+}
+# A different PID means the app restarted instead of returning.
+return_to_app() {
+  test "$(xcrun simctl launch "$device" "$bundle")" = "$launch"
+}
+
+prompt="Face ID"
+open="Your sessions, on your phone"
+locked="Chord is locked"
+
+face -s com.apple.BiometricKit.enrollmentChanged 1
+face -p com.apple.BiometricKit.enrollmentChanged
 launch=$(xcrun simctl launch "$device" "$bundle")
 echo "$launch"
 
-screen=$(mktemp -d)
-page="Chord cannot open secure storage"
-check_screen() {
-  xcrun swift scripts/iphone-screen.swift "$device" "$screen/page.png" "$1"
-}
+echo "It starts locked, and the page is covered while the scene is inactive."
+check_screen "$prompt" "$open"
+check_screen "$prompt" "$open" "$locked"
 
-check_screen "$page"
-xcrun simctl launch "$device" com.apple.Preferences
-check_screen Settings
-# A different PID means the app restarted instead of returning.
-test "$(xcrun simctl launch "$device" "$bundle")" = "$launch"
-check_screen "$page"
+echo "A face that is not recognised, and a prompt put away, leave it closed."
+answer nomatch "Face Not Recognized" "$open"
+leave
+return_to_app
+check_screen "$prompt" "$open"
+
+echo "A face that matches opens it."
+answer match "$open"
+
+echo "Leaving locks it, and it shows nothing on the way back."
+leave
+return_to_app
+check_screen "$prompt" "$open"
+answer match "$open"
 if [ -n "${1:-}" ]; then
   cp "$screen/page.png" "$1"
 fi

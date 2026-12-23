@@ -828,6 +828,7 @@ dependencies = [
  "tauri-plugin-barcode-scanner",
  "tauri-plugin-biometric",
  "tauri-plugin-opener",
+ "tauri-utils",
  "zeroize",
 ]
 

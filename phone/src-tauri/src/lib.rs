@@ -14,8 +14,8 @@
 //! what it keeps of its account: [`pairing::Pairing`] finishes a pairing
 //! left unfinished, or follows the account of a paired phone.
 //!
-//! Every command is async, so none runs on the main thread: on Android a
-//! call into the platform's Kotlin waits on that thread.
+//! Every command is async, so none runs on the main thread: a call into the
+//! platform's Kotlin or Swift waits on that thread.
 
 mod account;
 #[cfg(target_os = "android")]
@@ -26,8 +26,12 @@ pub mod conversation;
 pub mod edge;
 pub mod gate;
 mod history_cache;
+#[cfg(target_os = "ios")]
+mod ios;
 #[cfg(any(target_os = "ios", test))]
 pub mod ios_storage;
+#[cfg(mobile)]
+mod mobile;
 mod outgoing;
 pub mod pairing;
 pub mod platform;
@@ -955,15 +959,17 @@ fn account(app: &tauri::AppHandle, platform: &dyn Platform) -> Option<pairing::A
 }
 
 /// Closes the connections a while after the app goes into the background,
-/// as the Activity pauses, and follows again as it resumes.
+/// as the Activity pauses, and follows again as it resumes. On an iPhone
+/// these events come unpaired, since the prompt suspends the window and
+/// nothing resumes it, so there the platform's own reports are followed.
 fn follow_the_foreground(window: &tauri::Window, event: &tauri::WindowEvent) {
-    #[cfg(mobile)]
+    #[cfg(target_os = "android")]
     match event {
         tauri::WindowEvent::Suspended => window.state::<sessions::Sessions>().background(),
         tauri::WindowEvent::Resumed => window.state::<sessions::Sessions>().foreground(),
         _ => {}
     }
-    #[cfg(not(mobile))]
+    #[cfg(not(target_os = "android"))]
     let _ = (window, event);
 }
 
@@ -1018,6 +1024,10 @@ fn platform(_app: &tauri::AppHandle) -> Arc<dyn Platform> {
     #[cfg(target_os = "android")]
     if let Some(android) = android::Android::new(_app) {
         return Arc::new(android);
+    }
+    #[cfg(target_os = "ios")]
+    if let Some(iphone) = ios::Iphone::new(_app) {
+        return Arc::new(iphone);
     }
     Arc::new(platform::Unprovided)
 }
@@ -1093,6 +1103,15 @@ pub fn run() {
         .plugin(tauri_plugin_biometric::init())
         .plugin(android::plugin())
         .plugin(android::scanner());
+    // iOS ends the page's process to free memory while the app is away, and
+    // leaves the page blank.
+    #[cfg(target_os = "ios")]
+    let builder = builder
+        .plugin(tauri_plugin_biometric::init())
+        .plugin(ios::plugin())
+        .on_web_content_process_terminate(|page| {
+            let _ = page.reload();
+        });
     builder
         .manage(sessions::Sessions::default())
         .on_window_event(follow_the_foreground)
@@ -1115,10 +1134,14 @@ pub fn run() {
             let (camera_platform, camera_scans) = (platform.clone(), scans.clone());
             let handle = app.handle().clone();
             gate.on_foreground(Arc::new(move |foreground| {
-                handle
-                    .state::<sessions::Sessions>()
-                    .presence
-                    .foreground(foreground);
+                let sessions = handle.state::<sessions::Sessions>();
+                sessions.presence.foreground(foreground);
+                #[cfg(target_os = "ios")]
+                if foreground {
+                    sessions.foreground();
+                } else {
+                    sessions.background();
+                }
                 if foreground {
                     let _ = handle.emit("chord-foreground", ());
                 }
@@ -1321,7 +1344,11 @@ mod tests {
         emit(&list);
         assert_eq!(count(), 1);
 
-        platform.set_lock(platform::Lock::Locked);
+        platform.report_lock();
+        emit(&list);
+        assert_eq!(count(), 1, "a lock reported and not yet heard holds it");
+
+        platform.hear_lock();
         emit(&list);
         assert_eq!(count(), 1);
     }
@@ -1359,6 +1386,12 @@ mod tests {
             [from + 1, from + 2],
             "what came while locked is kept"
         );
+
+        platform.report_lock();
+        watch.heard("studio", event("lock not yet heard"));
+        assert_eq!(*sent.lock().unwrap(), [from + 2]);
+        platform.hear_lock();
+        assert_eq!(watch.since(from + 2).unwrap().len(), 1, "it is kept too");
     }
 
     #[test]
