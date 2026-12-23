@@ -404,6 +404,11 @@ appears only through a listed starter, including in search. A session
 without a known starter appears as a main session. A cycle in the
 starter records leaves its sessions reachable.
 
+Reading a finished child can hide its row while the conversation stays
+open. Its history and reply box remain available. A notification can
+open it directly. A child started by an agent outside Chord has no
+starter row and follows the same rule as one whose starter is missing.
+
 ## Answers during reconnection
 
 Permission and question buttons stay usable during the 12 seconds allowed

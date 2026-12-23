@@ -3072,12 +3072,16 @@ A finished session that another session started stays out of the project
 list, the Earlier count and the unfiltered dialog. This holds even when
 the starter is closed, put away or on another machine. A child that still
 runs, asks or is unread stays under its starter or stands in its own
-project while the starter is absent. Closing a row keeps its transcript.
+project while the starter is absent. A failed start or a crash keeps
+the row visible. A child that finishes on screen stays visible until
+you leave it. A start by an agent outside Chord follows the same rule
+as one whose starter is absent. Closing a row keeps its transcript.
 
-Open **Done** under the starter to see the finished conversations. The
-dialog also finds a child by name or id and says who started it when
-known. Where there are children to find and no outside sessions to
-list, **Search past sessions…** in the project menu opens the dialog.
+Open **Done** under the starter to see the finished conversations.
+Both the dialog and <kbd>Cmd</kbd><kbd>P</kbd> find a finished child by
+name or id and say who started it when known. Where there are children
+to find and no outside sessions to list, **Search past sessions…** in
+the project menu opens the dialog.
 Resuming a child while its starter is open puts it under that starter.
 
 Chord uses the starts the desktop remembers and, for projects opened
@@ -3086,7 +3090,9 @@ A conversation with no clear record of a start by another session
 appears as a main session. A shared session token alone does not
 identify a child. A fresh run from notes can leave no transcript.
 Opening the earlier conversation by hand gives it a row of its own
-that stays independent across restarts. Choosing Resume whole
+that stays independent across restarts. For a remote project, the
+desktop remembers that choice for the conversation and its token even
+when the other machine still lists it as a child. Choosing Resume whole
 conversation on the existing row keeps it under its starter.
 
 How long lately is, is a [setting](settings.md#sessions): forever to begin
@@ -3248,9 +3254,11 @@ place of Chord's home.
 A chat has the same tools to start and direct sessions as any session.
 Its own folder is not a project, so a start in a project is asked about as
 a start in another project is, and once allowed there, starts in that
-project are not asked about again. Each session it starts runs in its
-project and is drawn there as a row of its own, with a small chat tag that
-goes to the chat. The conversation lists the sessions it started with Open.
+project are not asked about again. Each active session it starts runs in
+its project and has a row there with a small tag that goes to the chat.
+The conversation lists open rows with Open. In the quick chats window,
+click the title and open **Done** under a chat to reach its finished
+sessions.
 
 ### Finding a chat
 

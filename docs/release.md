@@ -131,7 +131,13 @@ versions ignore these and can replace the snapshot without them. The
 desktop rebuilds the list from its own records. The local sync mirror
 keeps the result of each starter check as an extra field that older
 versions preserve. A recovered starter uses the account record's
-existing starter field.
+existing starter field. An empty starter string marks an outside
+agent and carries no folder name. Older readers accept the string.
+
+The optional `remoteDetached` field in a desktop snapshot records
+manual reopens by remote project, conversation id and token. An older
+desktop ignores the field and can replace the snapshot without it.
+The open row also carries the manual choice in its `detached` flag.
 
 The session store's optional continuation table keeps ancestry and reversible
 replacements independently of row and token versions. Empty entries record

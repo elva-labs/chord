@@ -5,7 +5,7 @@ A session is one agent at work in one project. Open a folder as a project and st
 ## Starting and closing
 
 - Every new session starts in the command palette, <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>P</kbd>. A project's New session and the + open it there with the project chosen. One line says what the session starts on, such as `Claude Code · Work`, and <kbd>Enter</kbd> starts it. Change picks another harness, account or, while agents and teams are off, workflow, and for Codex a [profile](reference/sessions.md#codex-profiles) where the account has any. With agents on, a session in Chord starts as the agent last picked in the project, and As picks another agent or a team for it to lead.
-- <kbd>Cmd</kbd><kbd>P</kbd> goes to any session or project.
+- <kbd>Cmd</kbd><kbd>P</kbd> goes to a session or project. Type a finished child’s name or id to find it.
 - New session in Chord or New session in a terminal, in the project's ⋯ menu and the palette, starts one the other way from the setting.
 - The × on a row moves the session into its project's Earlier fold, where it stays until it is active again or you open it. Nothing is stopped or deleted. Stop in the row's menu keeps the stopped session in the project's past sessions. Closing a project stops local sessions and leaves remote sessions started by another window or device running. To stop one for everyone, use Stop in its row’s menu.
 - Closing asks first when it would lose unsaved edits or stop a shell that is still running something.
@@ -42,7 +42,7 @@ A project you have not used for a week folds under Inactive at the foot of the p
 
 Under the live sessions sit the main sessions you ran in the project lately. Click one to resume it. A quiet row folds into **Earlier** after 14 days. With more than three quiet rows the first two stand. A session that runs, asks or is unread stays visible, as does its starter. Earlier counts older sessions too, including ones run from a plain terminal.
 
-Open **Done** under a starter to see its finished sessions. They stay out of Earlier even when their starter is gone. The past sessions dialog can find them by name or id. See [past sessions](reference/sessions.md#past-sessions).
+Open **Done** under a starter to see its finished sessions. They stay out of Earlier even when their starter is gone. The past sessions dialog also finds them by name or id. See [past sessions](reference/sessions.md#past-sessions).
 
 When the app starts again, the sessions that were open come back as rows with the time they had, and the one on screen resumes. Each session on this machine that was running when the app quit or stopped unexpectedly resumes by itself, with a line in its thread saying it was stopped for the restart. When Chord was quit with a newer version already installed, as after `brew upgrade`, a turn the agent was at work on goes on by itself: Chord sends the agent one message asking it to, and the row says `Went on after the update`. A question or permission a session waited on comes back on its card, with what was picked and typed; its answer then goes to the agent as your message. A session another session started comes back under its starter, and a line sent to it starts it. See [after a restart](reference/sessions.md#after-a-restart).
 
