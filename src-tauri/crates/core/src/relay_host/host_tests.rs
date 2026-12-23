@@ -976,3 +976,105 @@ fn replacing_a_client_discards_its_backlog_and_queued_replay() {
     world.host.connected(3, UNIX, true, now);
     assert_eq!(drain(&mut world.host), expected);
 }
+
+#[test]
+fn thirty_phone_reconnects_leave_one_client_and_one_copy_of_each_event() {
+    let mut world = world();
+    let now = world.t0;
+    let topic = to_host(&world.client, &world.host_machine);
+    let mut attached = 0;
+    let mut last = None;
+    for n in 1..=30 {
+        let mut phone = opened(&mut world, id(n));
+        attached += 1;
+        if n % 3 == 1 {
+            continue;
+        }
+        let hello = phone
+            .send(
+                &outgoing(r#"{"method":"hello","params":{"label":"phone"}}"#),
+                now,
+            )
+            .unwrap();
+        let out = world.host.heard(&topic, &hello[0], now, UNIX);
+        attached -= out
+            .iter()
+            .filter(|o| matches!(o, Out::Detach { .. }))
+            .count();
+        last = Some(phone);
+    }
+    assert_eq!(attached, 11);
+    world.host = world.host.on_shared_connection();
+    let due = now + Duration::from_secs(30);
+    assert_eq!(world.host.deadline(now), Some(due));
+    let out = world.host.poll(due);
+    assert_eq!(
+        out.iter()
+            .filter(|o| matches!(
+                o,
+                Out::Detach {
+                    end: End::Close(CloseReason::Expired),
+                    ..
+                }
+            ))
+            .count(),
+        10
+    );
+    assert_eq!(world.host.attached(), [(world.client.id, 1)]);
+    let mut phone = last.unwrap();
+    let mut expected = Vec::new();
+    for n in 0..5 {
+        let event = format!(r#"{{"event":"test","payload":{n}}}"#);
+        world.host.announce(&event, due);
+        expected.push(Incoming::Line(event));
+    }
+    let mut got = Vec::new();
+    let mut copies = 0;
+    while let Some((_, frame)) = world.host.take_waiting(due) {
+        let (header, body) = FrameHeader::parse(&frame).unwrap();
+        if header.kind == FrameKind::Data {
+            assert_eq!(header.session, id(30));
+            copies += 1;
+            got.extend(phone.receive(&header, body, due).incoming);
+        }
+    }
+    assert_eq!(copies, 5);
+    assert_eq!(got, expected);
+}
+
+#[test]
+fn host_traffic_cannot_keep_an_abandoned_probe_or_update_alive() {
+    let mut world = world();
+    let now = world.t0;
+    let topic = to_host(&world.client, &world.host_machine);
+    for (n, line) in [
+        (1, r#"{"method":"hello","params":{"protocol":[1,1]}}"#),
+        (2, r#"{"method":"hello","params":{"update":true}}"#),
+    ] {
+        let mut client = opened(&mut world, id(n));
+        let hello = client.send(&outgoing(line), now).unwrap();
+        world.host.heard(&topic, &hello[0], now, UNIX);
+    }
+    world.host = world.host.on_shared_connection();
+    for (n, seconds) in [(1, 30), (2, 330)] {
+        let due = now + Duration::from_secs(seconds);
+        assert_eq!(world.host.deadline(now), Some(due));
+        world.host.send(
+            id(n),
+            r#"{"id":1,"result":{}}"#,
+            due - Duration::from_millis(1),
+        );
+        assert_eq!(
+            world.host.poll(due),
+            [Out::Detach {
+                session: id(n),
+                end: End::Close(CloseReason::Expired)
+            }]
+        );
+        let (_, frame) = world.host.take_waiting(due).unwrap();
+        let (header, _) = FrameHeader::parse(&frame).unwrap();
+        assert_eq!((header.kind, header.session), (FrameKind::Close, id(n)));
+        assert!(world.host.waiting().is_none());
+    }
+    assert!(world.host.attached().is_empty());
+}

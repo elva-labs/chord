@@ -396,6 +396,12 @@ previous regular client and discards its queued traffic. Opening a session
 alone leaves the client attached. Updates, identity probes and record
 checks run alongside it. A broker renewal keeps the same session.
 
+A session waiting for a greeting expires after 30 seconds. An identity
+probe has 30 seconds from its greeting. An update has five minutes and
+another 30 seconds for the reply. Traffic from the host does not extend
+these limits. On expiry the host detaches the client and discards its
+queued traffic.
+
 **The connection** is the near end: calls that block for their answer, events
 to a callback, and a pty's bytes to the output attached for it. Bytes that
 arrive before anyone attached are kept until they do. When the session goes
