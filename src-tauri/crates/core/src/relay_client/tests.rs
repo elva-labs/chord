@@ -1592,10 +1592,14 @@ mod through_the_broker {
         // It says that it takes sessions in, and answers for them.
         assert!(connection.session_hold() && connection.session_take_in());
         assert!(connection.about().is_none());
-        for method in ["session_take_in", "session_move_back"] {
-            let refused = connection
-                .call(method, json!({ "token": "t-none", "claim": "c-none" }))
-                .unwrap_err();
+        for (method, params) in [
+            ("session_take_in", json!({ "token": "t-none" })),
+            (
+                "session_move_back",
+                json!({ "token": "t-none", "claim": "c-none" }),
+            ),
+        ] {
+            let refused = connection.call(method, params).unwrap_err();
             assert!(!refused.contains("unknown"), "{refused}");
         }
         // A desktop answers nothing of a daemon's own.
