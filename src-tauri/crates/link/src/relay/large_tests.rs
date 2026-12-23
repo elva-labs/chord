@@ -490,3 +490,132 @@ fn a_missing_tail_is_requested_only_with_a_fresh_authenticated_control() {
         .unwrap()
         .is_empty());
 }
+
+#[test]
+fn paced_takeover_replays_a_full_window_without_opening_a_gap() {
+    let mut t = Transfer::new();
+    let phone = id(0xc1);
+    let mut sent = super::resend::Sent::default();
+    let mut pace = super::pace::Pacer::default();
+    let mut expected = Vec::new();
+    t.broker.keep(phone);
+    // The old connection is unread for just under the three-second window.
+    for n in 0..225 {
+        let at = t.now + Duration::from_millis(n * 13);
+        let line = format!(r#"{{"id":{n},"result":"pong"}}"#);
+        let frames = t.host.send(&Outgoing::Message(line.clone()), at).unwrap();
+        expected.push(Incoming::Line(line));
+        for frame in frames {
+            assert_eq!(pace.ready_at(at, frame.len()), None);
+            pace.sent(at, frame.len());
+            sent.sent(at, phone, &frame);
+            t.sender.publish(Some(phone), frame).unwrap();
+        }
+    }
+    let until = Instant::now() + super::fake_broker::PATIENCE;
+    while t.broker.held(phone).len() != expected.len() {
+        assert!(Instant::now() < until, "all frames reached the broker");
+        std::thread::yield_now();
+    }
+    let mut next = options(
+        &t.broker,
+        super::mqtt::Carrier::PlainTcp,
+        id(0xa0),
+        phone,
+        "client",
+    );
+    next.connection += 1;
+    let old = std::mem::replace(&mut t.receiver, Connection::connect(&next).unwrap());
+    let start = t.now + Duration::from_millis(2950);
+    let mut at = start;
+    let mut incoming = Vec::new();
+    for (peer, frame) in sent.again(start, Some(phone)) {
+        at = pace.due(at, frame.len());
+        assert_eq!(
+            t.client.poll(at),
+            Ok(vec![]),
+            "after {:?} of replay",
+            at - start
+        );
+        pace.sent(at, frame.len());
+        sent.sent(at, peer, &frame);
+        t.sender.publish(Some(peer), frame).unwrap();
+        incoming.extend(t.take(at));
+    }
+    assert!(at - start > HOLD_TIME);
+    assert_eq!(incoming, expected);
+    t.broker.release(phone);
+    t.receiver = old;
+    for _ in expected {
+        assert!(t.take(at).is_empty());
+    }
+}
+
+#[test]
+fn a_list_frame_published_without_a_subscription_needs_replay() {
+    use super::fake_broker::PATIENCE;
+    use super::mqtt::Heard as Got;
+    use super::resend::Sent;
+    use crate::account_crypto::wire::FrameKind;
+
+    for seconds in [1, 4] {
+        let mut t = Transfer::new();
+        let phone = id(0xc1);
+        let rows = phone_rows();
+        let frames = t
+            .host
+            .send(&Outgoing::Message(rows.clone()), t.now)
+            .unwrap();
+        assert!(frames.len() >= 3);
+        t.sender.publish(Some(phone), frames[0].clone()).unwrap();
+        assert!(t.take(t.now).is_empty());
+
+        t.receiver.disconnect();
+        let Heard::Frame { frame, .. } = heard(&t.sender) else {
+            panic!("expected the phone's will");
+        };
+        assert_eq!(FrameHeader::parse(&frame).unwrap().0.kind, FrameKind::Gone);
+        let mut sent = Sent::default();
+        sent.sent(t.now, phone, &frames[1]);
+        t.sender.publish(Some(phone), frames[1].clone()).unwrap();
+        // The broker reads this subscription after processing the publish.
+        t.sender.check();
+        loop {
+            match t.sender.heard().recv_timeout(PATIENCE).unwrap() {
+                Got::CheckSent => continue,
+                Got::Checked => break,
+                other => panic!("expected the broker check, got {other:?}"),
+            }
+        }
+
+        let mut next = options(
+            &t.broker,
+            super::mqtt::Carrier::PlainTcp,
+            id(0xa0),
+            phone,
+            "client",
+        );
+        next.connection += 1;
+        t.receiver = Connection::connect(&next).unwrap();
+        let at = t.now + Duration::from_secs(seconds);
+        assert!(t.client.poll(at).is_ok());
+        let mut incoming = Vec::new();
+        for (peer, frame) in sent.again(at, Some(phone)) {
+            t.sender.publish(Some(peer), frame).unwrap();
+            incoming.extend(t.take(at));
+        }
+        for frame in &frames[2..] {
+            t.sender.publish(Some(phone), frame.clone()).unwrap();
+            incoming.extend(t.take(at));
+        }
+        if seconds == 1 {
+            assert!(incoming == [Incoming::Line(rows)]);
+        } else {
+            assert!(incoming.is_empty());
+            assert_eq!(
+                t.client.poll(at + HOLD_TIME),
+                Err(End::Close(CloseReason::Gap))
+            );
+        }
+    }
+}

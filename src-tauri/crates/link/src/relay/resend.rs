@@ -74,14 +74,13 @@ impl Sent {
     }
 
     /// The frames to publish again at `now`, to `to` or to every device,
-    /// the latest first: the frames a change of connection lost are the
-    /// last ones published before it.
+    /// in publication order. A full window can take longer to replay
+    /// than the receiver can hold a later frame for a missing one.
     pub fn again(&mut self, now: Instant, to: Option<Id>) -> Vec<(Id, Vec<u8>)> {
         self.forget_old(now);
         let again: Vec<(Id, Vec<u8>)> = self
             .frames
             .iter()
-            .rev()
             .filter(|kept| to.is_none_or(|to| to == kept.to))
             .map(|kept| (kept.to, kept.frame.clone()))
             .collect();
@@ -152,7 +151,7 @@ mod tests {
     }
 
     #[test]
-    fn frames_go_again_the_latest_first_to_the_device_asked_for() {
+    fn frames_go_again_in_publication_order_to_the_device_asked_for() {
         let t0 = Instant::now();
         let mut sent = Sent::default();
         let (a, b, c, d) = (
@@ -166,14 +165,14 @@ mod tests {
         sent.sent(t0 + Duration::from_millis(10), id(1), &c);
         assert_eq!(
             publish_again(&mut sent, t0, Some(id(1))),
-            vec![(id(1), c.clone()), (id(1), a.clone())]
+            vec![(id(1), a.clone()), (id(1), c.clone())]
         );
         // Published again, they are not kept twice, and keep the order
         // they were first published in for another change of connection.
         sent.sent(t0, id(2), &d);
         assert_eq!(
             publish_again(&mut sent, t0, None),
-            vec![(id(2), d), (id(1), c), (id(2), b), (id(1), a)]
+            vec![(id(1), a), (id(2), b), (id(1), c), (id(2), d)]
         );
     }
 
@@ -237,7 +236,10 @@ mod tests {
         }
         let again = publish_again(&mut sent, t0, None);
         assert_eq!(again.len(), BEHIND_FRAMES);
-        assert_eq!(again[0].1, frame(1, BEHIND_FRAMES as u64 + 5, 1));
+        assert_eq!(
+            again.last().unwrap().1,
+            frame(1, BEHIND_FRAMES as u64 + 5, 1)
+        );
 
         let mut sent = Sent::default();
         let size = frame(1, 1, 100_000).len();

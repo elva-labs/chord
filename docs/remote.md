@@ -750,14 +750,15 @@ connection before was open throughout. A renewal on waking, or one tried again
 after a renewal failed, asks every device to answer instead, as the connection
 before may have dropped and missed who came online meanwhile.
 
-The relay drops what reaches a machine while its new connection is being
-made, and what its connection before had yet to send. So when a machine is
-heard on a new connection, each device sends it again what it sent it in the
-last three seconds, and a machine on a new connection of its own sends again
-what it sent in that time. That machine says it is here before anything else
-it has to send, so the others hear it and send theirs again before the gap
-they left ends a session. A frame that arrives twice is read once, so a
-session goes on across the change, a large request among it.
+Relay connections start with no subscriptions. A data frame published
+between the broker taking over a connection and the new subscription
+reaching it goes to neither connection. The old connection may also
+have unsent frames. Each device announces its new connection first and
+replays the last three seconds of session traffic. Peers that hear the
+announcement replay what they sent that device in the same window.
+Replay keeps publication order and precedes queued traffic. At the
+connection's pace the replay can take longer than the two seconds the
+receiver would wait for an earlier frame. It reads each frame once.
 
 A daemon its service stops or restarts, or that is stopped with Ctrl+C,
 closes its sessions over the relay first, saying it is quitting, so each

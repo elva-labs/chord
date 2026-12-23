@@ -714,13 +714,12 @@ fn what_went_to_a_device_lately_goes_again_when_either_side_is_on_a_new_connecti
     assert!(frames(&world.host.heard(&all, &here, now, UNIX)).is_empty());
     assert!(frames(&world.host.heard(&all, &here, now, UNIX)).is_empty());
 
-    // On a new connection, the frames sent to it go again, the latest
-    // first, ahead of the accept before them; the client reads them once.
+    // The accept precedes the data on replay. The client reads each line once.
     let out = world.host.heard(&all, &client_here(&world, 10), now, UNIX);
     let again = frames(&out);
-    assert_eq!(again[..2], [lines[1].clone(), lines[0].clone()]);
+    assert_eq!(again[1..], lines);
     assert_eq!(
-        FrameHeader::parse(&again[2].1).unwrap().0.kind,
+        FrameHeader::parse(&again[0].1).unwrap().0.kind,
         FrameKind::Accept
     );
     assert!(deliver(&mut client, &out, now).is_empty());
@@ -734,7 +733,7 @@ fn what_went_to_a_device_lately_goes_again_when_either_side_is_on_a_new_connecti
         FrameHeader::parse(&again[0].1).unwrap().0.kind,
         FrameKind::Here
     );
-    assert_eq!(again[1..3], [lines[1].clone(), lines[0].clone()]);
+    assert_eq!(again[2..], lines);
 }
 
 #[test]
