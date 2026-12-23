@@ -59,9 +59,9 @@ pub enum State {
     Passed,
     Refused,
     Unknown,
-    /// Phones know no such state. To them it is `given`: nothing is left to
-    /// do here, neither for this machine nor for them.
-    #[serde(rename = "given")]
+    /// This machine can't tell what becomes of it, which is what a phone
+    /// that knows no such state is told. Others ask where it went.
+    #[serde(rename = "unknown")]
     Moved,
 }
 
@@ -203,6 +203,8 @@ pub(crate) struct Row {
     /// took it in, so it is given here also while other devices may not
     /// open this one.
     pub along: bool,
+    /// The device of the machine it went to with its session.
+    pub went: Option<String>,
 }
 
 /// A phone the account is asked about for one message in a run.
@@ -309,7 +311,7 @@ pub(crate) enum Point {
 }
 
 const COLUMNS: &str = "message, session, state, written, handed, harness, conversation, agent,
-    body, taken, phone, after, sealed, sender, signed, claimed, along";
+    body, taken, phone, after, sealed, sender, signed, claimed, along, went";
 
 fn row(row: &SqlRow) -> rusqlite::Result<Row> {
     let body: Option<String> = row.get(8)?;
@@ -339,6 +341,7 @@ fn row(row: &SqlRow) -> rusqlite::Result<Row> {
             owed: !claimed,
         }),
         along: row.get::<_, Option<bool>>(16)?.unwrap_or_default(),
+        went: row.get(17)?,
     })
 }
 

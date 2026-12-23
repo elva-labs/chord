@@ -1782,6 +1782,35 @@ fn a_crash_as_a_message_that_moved_here_is_handed_over_neither_loses_nor_doubles
 }
 
 #[test]
+fn a_message_that_moved_here_is_held_before_the_next_run_and_told_of_where_it_went() {
+    let place = Place::new("mail-moved-asked");
+    let account = Account::new();
+    let entry = brought(M1, PHONE);
+    queue(&place, std::slice::from_ref(&entry));
+    let core = collecting(&place, &account);
+    let asked = || {
+        core.integrated_taken("t-1", &[M1.into(), M2.into()])
+            .unwrap()
+    };
+    // It has no row yet, and one that never came is not known.
+    assert_eq!(asked().states, HashMap::from([(M1.into(), State::Held)]));
+    start(&core);
+    assert_eq!(place.given(1).len(), 1);
+    assert!(until(|| state(&core, M1) == Some(State::Given)));
+
+    let gone = brought(M2, PHONE);
+    taken(&core).arrived("t-1", "keeper", &gone).unwrap();
+    taken(&core).moved(&[gone], "juniper").unwrap();
+    let said = serde_json::to_value(asked()).unwrap();
+    assert_eq!(
+        said["states"],
+        serde_json::json!({ M1: "given", M2: "unknown" })
+    );
+    assert_eq!(said["moved"], serde_json::json!({ M2: "juniper" }));
+    end(core);
+}
+
+#[test]
 fn a_message_that_moved_here_goes_only_where_its_phone_was_not_removed() {
     let place = Place::new("mail-moved-removed");
     let account = Account::new();

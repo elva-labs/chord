@@ -494,11 +494,12 @@ impl Inner {
     /// Settles the queue of a held session, and the messages of other
     /// devices in it. They are written down as gone first: until the queue
     /// is settled too, the mark has both done again.
-    fn settle_queue(&self, mark: &Mark, carried: bool) -> Result<(), String> {
-        if let Some(taken) = self.taken.get().filter(|_| carried) {
-            taken.moved(&mark.queue)?;
+    /// `carried` names the machine the queue went to, where it did.
+    fn settle_queue(&self, mark: &Mark, carried: Option<&str>) -> Result<(), String> {
+        if let (Some(taken), Some(to)) = (self.taken.get(), carried) {
+            taken.moved(&mark.queue, to)?;
         }
-        held_moves::settle_queue(&self.home, mark, carried)
+        held_moves::settle_queue(&self.home, mark, carried.is_some())
     }
 
     /// What the account it moved in answers `change` of a held session.
@@ -576,12 +577,13 @@ impl Inner {
                 self.let_go(&left)
             }
             Claim::Moved(to) => {
-                self.settle_queue(mark, carried()?)?;
+                let to = to.to_string();
+                self.settle_queue(mark, carried()?.then_some(&to))?;
                 if let Some(taken) = self.taken.get() {
                     taken.stays_behind(&mark.token)?;
                 }
                 let left = Mark {
-                    left: Some(to.to_string()),
+                    left: Some(to),
                     queue: Vec::new(),
                     ..mark.clone()
                 };
@@ -643,7 +645,7 @@ impl Inner {
     }
 
     fn release(&self, mark: &Mark, carried: bool) -> Result<(), String> {
-        self.settle_queue(mark, carried)?;
+        self.settle_queue(mark, carried.then_some(&mark.target))?;
         self.unmark(&mark.token)?;
         if let Some(taken) = self.taken.get() {
             taken.waits_outside();
@@ -766,7 +768,8 @@ impl Inner {
             .map_err(|e| e.to_string())?
             || mark.deleted;
         crate::kept_asks::went_elsewhere(&crate::kept_asks::path(&self.home), &mark.conversation)?;
-        self.settle_queue(&mark, carried)?;
+        let to = mark.left.as_ref().unwrap_or(&mark.target);
+        self.settle_queue(&mark, carried.then_some(to))?;
         self.unmark(token)
     }
 

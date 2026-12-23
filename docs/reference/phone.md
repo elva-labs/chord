@@ -620,6 +620,12 @@ it, the phone says so and offers **Send again**, which sends the words as a
 new message. Nothing sends them by itself. A computer that
 does not keep this is read by its receipts and history alone.
 
+Where a session goes on on another computer, a message that no agent had
+yet goes along. The phone then keeps it with the session on that computer
+and asks there what became of it, however long that computer is away. A
+computer that is connected and has not known the message for ten minutes
+can't tell either.
+
 A message removed while the computer refuses to withdraw it, and which
 neither its receipts nor its history name, keeps its id. After **Undo**,
 **Try again** sends it under that id, so a computer that had it after all

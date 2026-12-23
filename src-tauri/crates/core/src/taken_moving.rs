@@ -187,16 +187,17 @@ impl Taken {
         Ok(())
     }
 
-    /// The messages of `queue` went to another machine with their session,
-    /// which says from now on what becomes of them.
-    pub(crate) fn moved(&self, queue: &[Value]) -> Result<(), String> {
+    /// The messages of `queue` went with their session to the machine of the
+    /// device `to`, which says from now on what becomes of them.
+    pub(crate) fn moved(&self, queue: &[Value], to: &str) -> Result<(), String> {
         self.with((), false, |conn| {
             let mut moved = conn.prepare(
-                "UPDATE taken_messages SET state = 'moved', body = NULL, sealed = NULL
+                "UPDATE taken_messages SET state = 'moved', went = ?2, body = NULL,
+                     sealed = NULL
                  WHERE message = ?1 AND state IN ('held', 'handing')",
             )?;
             for message in queue.iter().filter_map(id_of) {
-                moved.execute([message])?;
+                moved.execute([message, to])?;
             }
             Ok(())
         })?;
@@ -256,7 +257,8 @@ impl Taken {
                  VALUES (?1, ?2, ?3, 'held', ?4, ?5, ?6, ?7, ?8, ?9, 1)
                  ON CONFLICT(message) DO UPDATE
                  SET state = 'held', session = ?3, taken = ?5, harness = ?6, body = ?7,
-                     sender = ?8, after = ?9, handed = NULL, agent = NULL, along = 1
+                     sender = ?8, after = ?9, handed = NULL, agent = NULL, along = 1,
+                     went = NULL
                  WHERE state = 'moved'",
                 params![
                     message,

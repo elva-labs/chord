@@ -4979,7 +4979,8 @@ fn messages_no_agent_has_go_along_in_the_order_written() {
     // It ended before it looked, and once more between its two writes.
     drop((source, taken));
     let (source, taken) = two.source_with();
-    taken.moved(&[entry]).unwrap();
+    let there = two.engine().this_device().unwrap().to_string();
+    taken.moved(&[entry], &there).unwrap();
     drop((source, taken));
     let (source, taken) = two.source_with();
     assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Moved));
@@ -4987,8 +4988,9 @@ fn messages_no_agent_has_go_along_in_the_order_written() {
         let row = taken.row(message).unwrap().unwrap();
         assert_eq!(row.state, State::Moved);
         assert!(row.body.is_none());
-        // A phone, which knows no such state, asks no more.
-        assert_eq!(json!(row.state), "given");
+        assert_eq!(row.went.as_deref(), Some(there.as_str()));
+        // A phone that knows no such state is told that nothing here tells.
+        assert_eq!(json!(row.state), "unknown");
         let again = taken.take(&incoming(message, 0)).unwrap();
         assert_eq!(again, Found::Known(State::Moved));
     }
@@ -5002,7 +5004,7 @@ fn a_message_that_comes_back_with_its_session_is_taken_in_again() {
     let taken = messages_of(two._a_home.path());
     waits_in(&taken, ONE, 1_000);
     let queue = taken.joins(TOKEN, vec![]).unwrap().unwrap();
-    taken.moved(&queue).unwrap();
+    taken.moved(&queue, &id(9).to_string()).unwrap();
     // It goes on to a third machine as it came where no run had it.
     let there = messages_of(two._home._home.path());
     assert_eq!(there.joins(TOKEN, queue.clone()).unwrap().unwrap(), queue);

@@ -994,7 +994,7 @@ A message sent in the window of the machine itself does not go this way.
 | `passed` | It was taken back, or its run ended without taking it. |
 | `refused` | The harness would not take it. |
 | `unknown` | Chord ended as the message was handed over, or the agent never confirmed it or hangs with it, and nothing tells whether the agent read it. |
-| `moved` | It went to another machine along with its session. The answer to a phone calls this `given`, since nothing more happens to it here. |
+| `moved` | It went to another machine along with its session. The answer to a phone calls this `unknown`, since nothing here tells what becomes of it, and names the machine it went to. |
 
 The words are kept with the id only while the message is `held` or
 `handing`, and only for a message that says when it was written. A sender
@@ -1081,6 +1081,15 @@ devices may not open it, and drops the message of one that was. Where the
 account does not answer, the message waits there and is asked about again.
 That holds until the agent is given it, also where it first stands behind a
 turn or its run ends.
+
+A phone that asks the source about a message that is `moved` is told the
+machine it went to, and from then on asks that one, also before the phone
+lists the session there. The destination answers `held` for a message that
+stands in the queue it took in and has no record of its own yet. It takes
+in the queue just after the session, so the phone keeps the message until
+the destination knows it. An earlier version of the phone app does not ask
+on. It says that the computer can't tell whether the agent read the message,
+and sends it again only where the user does.
 
 A destination says that it takes in such entries when it asks for the hold,
 or in its answer to the checks where the source sends the session. An

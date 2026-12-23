@@ -143,6 +143,9 @@ pub struct TakenStates {
     /// Why each of those that are held goes to no agent yet, where it is
     /// for more than its session.
     pub waits: HashMap<String, Waits>,
+    /// The device of the machine each of those that left with their session
+    /// went to, which is asked what became of it.
+    pub moved: HashMap<String, String>,
 }
 
 impl Core {
@@ -636,10 +639,25 @@ impl Core {
             return Ok(said);
         };
         let live = self.live_run(token);
+        let mut came = None;
         for message in messages {
-            let Some(row) = taken.row(message)?.filter(|row| row.session == token) else {
+            let row = taken.row(message)?.filter(|row| row.session == token);
+            // One that came along with the session has its row here only
+            // once the next run is started.
+            if row.as_ref().is_none_or(|row| row.state == State::Moved)
+                && came
+                    .get_or_insert_with(|| self.came_along(token))
+                    .contains(message)
+            {
+                said.states.insert(message.clone(), State::Held);
+                continue;
+            }
+            let Some(row) = row else {
                 continue;
             };
+            if let (State::Moved, Some(to)) = (row.state, &row.went) {
+                said.moved.insert(message.clone(), to.clone());
+            }
             let state = if taken.is_open(message) {
                 row.state
             } else {
@@ -661,6 +679,22 @@ impl Core {
             said.states.insert(message.clone(), state);
         }
         Ok(said)
+    }
+
+    /// The messages of other devices that came along with the session
+    /// `token` and wait for its next run.
+    fn came_along(&self, token: &str) -> HashSet<String> {
+        let queue = self
+            .home
+            .as_ref()
+            .map(|home| crate::held_moves::queued(home, token));
+        queue
+            .and_then(Result::ok)
+            .unwrap_or_default()
+            .iter()
+            .filter(|entry| crate::taken::moving::device_of(entry).is_some())
+            .filter_map(|entry| Some(entry["message"].as_str()?.to_string()))
+            .collect()
     }
 
     /// Hands the run `id` the messages an earlier run of its session left,
