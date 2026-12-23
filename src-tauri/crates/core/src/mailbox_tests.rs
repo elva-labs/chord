@@ -8,7 +8,7 @@ use chord_link::account_crypto::wire::{
     Bytes, Id, MessageContent, MessageKind, MessageState as Stands, MessagesState, RefusalReason,
     MESSAGE_CONTENT_VERSION,
 };
-use chord_link::account_mail::{Letter, Mail, Phone};
+use chord_link::account_mail::{Claimed, Letter, Mail, Phone};
 
 const PHONE: Id = chord_link::account_crypto::wire::Fixed([7; 16]);
 const OTHER: Id = chord_link::account_crypto::wire::Fixed([8; 16]);
@@ -185,23 +185,36 @@ impl Opened for Account {
         self.now().opens.then_some(content)
     }
 
-    fn claim(&self, message: &Id, _: &Id, written: u64) -> Result<Option<Stands>, String> {
+    fn claim(&self, message: &Id, from: &Id, written: u64) -> Result<Claimed, String> {
         let slow = self.now().slow;
         std::thread::sleep(slow);
         let mut state = self.now();
         state.claims += 1;
+        if state.removed.contains(from) {
+            return Ok(Claimed::Ended);
+        }
+        let on = state.mailbox == MessagesState::On;
         let mut held = state.held.iter_mut();
         let Some(held) = held.find(|held| held.letter.id == *message) else {
-            return Ok(None);
+            // It is written down as taken, so a deposit finds it so.
+            return Ok(if on {
+                Claimed::Taken
+            } else {
+                Claimed::NoMailbox
+            });
         };
         if held.letter.written != written {
-            return Ok(None);
+            return Ok(Claimed::Ended);
         }
         if held.stands == Stands::Waiting {
             held.stands = Stands::Taken;
         }
         held.asked_back = false;
-        Ok(Some(held.stands))
+        Ok(if held.stands == Stands::Taken {
+            Claimed::Taken
+        } else {
+            Claimed::Ended
+        })
     }
 
     fn refuse(&self, message: &Id, reason: RefusalReason) -> Result<(), String> {
@@ -1058,5 +1071,66 @@ fn a_message_of_a_phone_that_left_as_it_was_read_is_still_that_phones() {
     visit(&core);
     assert_eq!(state(&core, M1), Some(State::Passed));
     assert!(place.given(0).is_empty());
+    end(core);
+}
+
+#[test]
+fn a_direct_message_that_came_to_its_end_in_the_account_goes_to_no_agent() {
+    let place = Place::new("mail-ended");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    let id = start(&core);
+    for (message, stands) in [(M1, Stands::Expired), (M2, Stands::Refused)] {
+        let month = 31 * 24 * 60 * 60;
+        let signed = account.deposit_at(message, "Open a PR", None, now() / 1_000 - month, "t-1");
+        account.now().held.last_mut().unwrap().stands = stands;
+        assert_eq!(
+            direct(&core, &id, message, &signed),
+            Err(LET_GO.into()),
+            "{stands:?}"
+        );
+        assert_eq!(state(&core, message), Some(State::Passed));
+    }
+    // The account has another message by that id.
+    let mut signed = account.deposit(M3, "Open a PR", None);
+    signed.written -= 1;
+    assert_eq!(direct(&core, &id, M3, &signed), Err(LET_GO.into()));
+    assert!(place.given(0).is_empty());
+    end(core);
+}
+
+#[test]
+fn a_direct_message_goes_on_while_the_mailbox_is_off() {
+    let place = Place::new("mail-off-direct");
+    let account = Account::new();
+    account.now().mailbox = MessagesState::Off;
+    let core = collecting(&place, &account);
+    let id = start(&core);
+    direct(&core, &id, M1, &signed(now() / 1_000)).unwrap();
+    assert_eq!(place.given(1).len(), 1);
+    end(core);
+}
+
+#[test]
+fn a_message_written_down_waits_while_the_mailbox_is_off() {
+    let place = Place::new("mail-off-waits");
+    let account = Account::new();
+    account.deposit(M1, "Open a PR", None);
+    let core = collecting(&place, &account);
+    taken(&core).dies_at(Point::AfterMailed);
+    visit(&core);
+    end(core);
+    let core = collecting(&place, &account);
+    let held = std::mem::take(&mut account.now().held);
+    account.now().mailbox = MessagesState::Off;
+    visit(&core);
+    assert_eq!(state(&core, M1), Some(State::Held));
+    assert!(place.given(0).is_empty());
+    account.now().held = held;
+    account.now().mailbox = MessagesState::On;
+    end(core);
+    let core = collecting(&place, &account);
+    visit(&core);
+    assert_eq!(place.given(1).len(), 1);
     end(core);
 }

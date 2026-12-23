@@ -19,10 +19,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-use chord_link::account_crypto::wire::{
-    Id, MessageContent, MessageState, MessagesState, RefusalReason,
-};
-use chord_link::account_mail::{Letters, Mail, Phone};
+use chord_link::account_crypto::wire::{Id, MessageContent, MessagesState, RefusalReason};
+use chord_link::account_mail::{Claimed, Letters, Mail, Phone};
 use chord_link::account_signin::Client;
 
 use crate::caller::{acting, By};
@@ -87,9 +85,8 @@ pub(crate) trait Opened {
     fn read(&self, take: &mut dyn FnMut(Mail)) -> Result<(), String>;
     fn phone(&self, from: &Id) -> Result<Phone, String>;
     fn content(&self, message: &Id, from: &Id, sealed: &[u8]) -> Option<MessageContent>;
-    /// How the message stands once claimed. `None` where the account has no
-    /// such message for this machine.
-    fn claim(&self, message: &Id, from: &Id, written: u64) -> Result<Option<MessageState>, String>;
+    /// Claims the message. An error is no answer.
+    fn claim(&self, message: &Id, from: &Id, written: u64) -> Result<Claimed, String>;
     fn refuse(&self, message: &Id, reason: RefusalReason) -> Result<(), String>;
 }
 
@@ -141,13 +138,8 @@ impl Opened for Letters {
         Letters::content(self, message, from, sealed)
     }
 
-    fn claim(&self, message: &Id, from: &Id, written: u64) -> Result<Option<MessageState>, String> {
-        use chord_link::account_api::Error;
-        match Letters::claim(self, message, from, written) {
-            Ok(state) => Ok(Some(state)),
-            Err(Error::NotFound | Error::RecipientGone | Error::BadRequest) => Ok(None),
-            Err(error) => Err(error.to_string()),
-        }
+    fn claim(&self, message: &Id, from: &Id, written: u64) -> Result<Claimed, String> {
+        Letters::claim(self, message, from, written).map_err(|error| error.to_string())
     }
 
     fn refuse(&self, message: &Id, reason: RefusalReason) -> Result<(), String> {
@@ -432,8 +424,7 @@ impl Mailbox {
         let ask = || opened.claim(&id, &from, claim.signed.written);
         if !row.unclaimed() {
             if claim.owed {
-                let state = ask()?;
-                if state == Some(MessageState::TakenBack) {
+                if ask()? == Claimed::Ended {
                     core.take_back_mailed(taken, &row.message);
                 }
                 taken.claimed(&row.message, "", None)?;
@@ -482,8 +473,10 @@ impl Mailbox {
         let Some(run) = self.run(core, &row.session, Some(by.clone())) else {
             return Ok(Step::Waits(NOT_STARTED));
         };
-        if ask()? != Some(MessageState::Taken) {
-            return gone(&row.message);
+        match ask()? {
+            Claimed::Taken => {}
+            Claimed::Ended => return gone(&row.message),
+            Claimed::NoMailbox => return Ok(Step::Waits(REGULAR)),
         }
         let body = Body {
             text: content.text,
@@ -692,9 +685,9 @@ impl Core {
     }
 
     /// Claims a message that came directly and is in the mailbox too. False
-    /// where its phone took it back there, and it is settled so. Where the
-    /// account does not
-    /// answer in time the message goes on, and the claim stays owed.
+    /// where it came to its end there, and it is settled so. Where the
+    /// account does not answer in time the message goes on, and the claim
+    /// stays owed.
     pub(crate) fn claims(&self, message: &str, signed: &Signed) -> bool {
         let (Some(mailbox), Some(taken)) = (self.mailbox.get(), &self.integrated.taken) else {
             return true;
@@ -709,32 +702,32 @@ impl Core {
         let asked = std::thread::Builder::new()
             .name("claim".into())
             .spawn(move || {
-                let state = mailbox
+                let answer = mailbox
                     .post
                     .open()
                     .and_then(|opened| opened.claim(&id, &from, written));
-                let back = matches!(state, Ok(Some(MessageState::TakenBack)));
-                if state.is_ok() && !back {
+                let ended = answer == Ok(Claimed::Ended);
+                if answer.is_ok() && !ended {
                     if let Err(error) = of.claimed(&had, "", None) {
                         eprintln!("chord: {error}");
                     }
                 }
                 // Too late to hold the message up: the claim stays owed, and
                 // the next visit takes the message back where it still can.
-                if send.send(back).is_err() && back {
+                if send.send(ended).is_err() && ended {
                     mailbox.hint();
                 }
             });
         if asked.is_err() {
             return true;
         }
-        let back = answer.recv_timeout(CLAIM_WAIT) == Ok(true);
-        if back {
+        let ended = answer.recv_timeout(CLAIM_WAIT) == Ok(true);
+        if ended {
             taken.settle(&message, State::Passed);
             if let Err(error) = taken.claimed(&message, "", None) {
                 eprintln!("chord: {error}");
             }
         }
-        !back
+        !ended
     }
 }

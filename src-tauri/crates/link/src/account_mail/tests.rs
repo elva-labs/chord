@@ -75,7 +75,7 @@ fn a_deposited_message_is_read_claimed_once_and_gone() {
     for _ in 0..2 {
         assert_eq!(
             letters.claim(&letter.id, &letter.from, letter.written),
-            Ok(MessageState::Taken)
+            Ok(Claimed::Taken)
         );
     }
     assert!(read(&bench).is_empty());
@@ -97,14 +97,14 @@ fn of_a_claim_and_a_take_back_one_wins() {
     let letters = Letters::open(&bench.desk.world.client).unwrap();
     assert_eq!(
         letters.claim(&id(9), &bench.device, first.deposit.written),
-        Ok(MessageState::TakenBack)
+        Ok(Claimed::Ended)
     );
 
     let second = write(&bench, 10, "two", None);
     // The computer had it directly, before the deposit came.
     assert_eq!(
         letters.claim(&id(10), &bench.device, second.deposit.written),
-        Ok(MessageState::Taken)
+        Ok(Claimed::Taken)
     );
     let late = api.deposit_message(&second.deposit).unwrap();
     assert_eq!(late.state, MessageState::Taken);
@@ -340,4 +340,40 @@ fn the_mark_of_a_computer_that_collects_stays_as_its_version_is_told_again() {
 
     letters.mark_collects(false).unwrap();
     assert_eq!(marked(), (false, false));
+}
+
+#[test]
+fn a_claim_says_whether_the_message_ended_or_there_is_no_mailbox() {
+    let bench = bench();
+    let api = phone(&bench);
+    let letters = Letters::open(&bench.desk.world.client).unwrap();
+    let claim = |n: u8, written| letters.claim(&id(n), &bench.device, written);
+    let written = |n: u8, state| {
+        let ready = write(&bench, n, "one", None);
+        api.deposit_message(&ready.deposit).unwrap();
+        let mut server = bench.desk.server.state();
+        server.mailbox.held.get_mut(&id(n)).unwrap().state = state;
+        ready.deposit.written
+    };
+    for (n, state) in [
+        (9, MessageState::Expired),
+        (10, MessageState::Refused),
+        (11, MessageState::TakenBack),
+    ] {
+        let at = written(n, state);
+        assert_eq!(claim(n, at), Ok(Claimed::Ended), "{state:?}");
+    }
+    let at = written(12, MessageState::Waiting);
+    assert_eq!(claim(12, at + 1), Ok(Claimed::Ended));
+    assert_eq!(
+        letters.claim(&id(13), &id(77), at),
+        Ok(Claimed::Ended),
+        "of a phone the account does not know"
+    );
+
+    bench.desk.server.state().mailbox.state = Some(MessagesState::Paused);
+    assert_eq!(claim(12, at), Ok(Claimed::Taken));
+    assert_eq!(claim(14, at), Ok(Claimed::NoMailbox));
+    bench.desk.server.state().mailbox.state = None;
+    assert_eq!(claim(14, at), Ok(Claimed::NoMailbox));
 }

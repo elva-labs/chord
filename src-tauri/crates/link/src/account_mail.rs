@@ -171,6 +171,18 @@ pub enum Mail {
     },
 }
 
+/// What the account answered a claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Claimed {
+    /// The message is this computer's.
+    Taken,
+    /// It came to its end there, taken back, expired or refused, or can be
+    /// no message to this computer. No agent is given it, however it came.
+    Ended,
+    /// The mailbox takes no messages now and has none by that id.
+    NoMailbox,
+}
+
 /// How a phone stands with this computer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Phone {
@@ -360,15 +372,23 @@ impl Letters {
         .ok()
     }
 
-    /// Takes a message for this computer, before it is given to anyone. The
-    /// answer says how the message stands: it is this computer's only where
-    /// that is [`MessageState::Taken`].
-    pub fn claim(&self, id: &Id, from: &Id, written: u64) -> Result<MessageState, Error> {
+    /// Takes a message for this computer, before it is given to anyone. An
+    /// error is no answer.
+    pub fn claim(&self, id: &Id, from: &Id, written: u64) -> Result<Claimed, Error> {
         let claim = ClaimMessage {
             from: *from,
             written,
         };
-        Ok(self.api.claim_message(id, &claim)?.state)
+        match self.api.claim_message(id, &claim) {
+            Ok(message) if message.state == MessageState::Taken => Ok(Claimed::Taken),
+            Ok(_) | Err(Error::RecipientGone | Error::BadRequest) => Ok(Claimed::Ended),
+            // One that takes messages has none only of a phone it removed.
+            Err(Error::NotFound) => Ok(match self.state()? {
+                MessagesState::On => Claimed::Ended,
+                _ => Claimed::NoMailbox,
+            }),
+            Err(error) => Err(error),
+        }
     }
 
     /// Ends a message this computer can give to no one.
