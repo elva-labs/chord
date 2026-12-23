@@ -11,6 +11,7 @@ import {
   byKey,
   close,
   create,
+  openPast,
   everyPast,
   select,
   sessions,
@@ -375,7 +376,7 @@ function goToConversation(project: string, conversation: string, go: (key: strin
   }
   const past = pastOf(project, conversation);
   if (past === null) return;
-  const opened = create(project, past.id, past.agent, past.cwd ?? null, null, null, past.account);
+  const opened = openPast(project, past);
   go(opened.key);
 }
 

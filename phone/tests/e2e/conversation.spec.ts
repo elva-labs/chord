@@ -1,6 +1,7 @@
+import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import type { SessionsList } from "../../src/phone";
-import { ASKS_TO_RUN, relayDone, relayHistory, relaySnapshot } from "../conversations";
+import { ASKS_TO_RUN, relayDone, relayHistory, relaySnapshot, said } from "../conversations";
 import { NOW, STUDIO, machine, session } from "../lists";
 import { endStarts, heard, installFakePhone, setConversation, moveInsets, setSessions, setPairing, tellAgain, tellEvent, tellGate, type FakeConversation } from "./fake";
 
@@ -59,6 +60,20 @@ for (const scheme of ["light", "dark"] as const) {
 }
 
 const box = async (page: Page, testid: string) => (await page.getByTestId(testid).boundingBox())!;
+
+const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+const photo = { name: "photo.png", mimeType: "image/png", buffer: Buffer.from(PIXEL, "base64") };
+
+async function openPicker(page: Page) {
+  const choosing = page.waitForEvent("filechooser");
+  await page.getByTestId("attach").click();
+  return choosing;
+}
+
+async function pick(page: Page, file: typeof photo) {
+  const chooser = await openPicker(page);
+  await chooser.setFiles(file);
+}
 
 const sent = async (page: Page) => (await heard(page)).calls.filter((call) => call.method === "integrated_send");
 
@@ -126,7 +141,7 @@ test("an image picked with the paperclip is scaled down before it is sent", asyn
     drawing.fillRect(0, 0, 3200, 2400);
     return canvas.toDataURL("image/png").replace(/^data:[^,]*,/, "");
   });
-  await page.getByTestId("attach-input").setInputFiles({ name: "shot.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
+  await pick(page, { name: "shot.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
   await expect(page.getByTestId("composer-images").locator("img")).toHaveCount(1);
   await page.getByTestId("send").click();
   const [call] = await sent(page);
@@ -256,6 +271,9 @@ test("a message that could not be sent is there, marked, after reading again, le
   await page.getByTestId("send").click();
   const failed = page.locator('[data-testid="user-message"][data-state="failed"]');
   await expect(failed).toContainText("A long text I typed");
+  await expect(failed.getByTestId("written-at")).toHaveCount(0);
+  await page.clock.fastForward(300_000);
+  await expect(failed.getByTestId("written-at")).toBeVisible();
   await tellAgain(page);
   await expect.poll(async () => (await heard(page)).calls.filter((call) => call.method === "integrated_history").length).toBe(2);
   await expect(failed).toContainText("A long text I typed");
@@ -270,8 +288,15 @@ test("a message that could not be sent is there, marked, after reading again, le
   await expect(page.getByTestId("conversation")).toHaveCount(0);
   await tellGate(page, { state: "open", ask: false });
   await expect(page.getByTestId("composer-field")).toHaveValue("And half a thought");
-  await failed.getByTestId("put-back").click();
-  await expect(page.getByTestId("composer-field")).toHaveValue("A long text I typed\nAnd half a thought");
+  await expect(failed.getByRole("button", { name: "Try again" })).toBeVisible();
+  await failed.getByTestId("remove-message").click();
+  await expect(page.getByTestId("composer-field")).toHaveValue("And half a thought");
+  await expect(failed).toHaveCount(0);
+  await page.getByTestId("undo-remove").click();
+  await expect(failed).toContainText("A long text I typed");
+  await failed.getByTestId("remove-message").click();
+  await page.clock.runFor(5000);
+  await expect(page.getByTestId("undo-remove")).toHaveCount(0);
   await expect(failed).toHaveCount(0);
 });
 
@@ -406,8 +431,7 @@ test("every control takes presses over 48 pixels", async ({ page }) => {
   for (const control of ["back", "attach", "composer-controls", "stop", "send-now", "take-back"])
     expect(await takesPresses(page, control), control).toEqual([]);
 
-  const pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
-  await page.getByTestId("attach-input").setInputFiles({ name: "a.png", mimeType: "image/png", buffer: Buffer.from(pixel, "base64") });
+  await pick(page, photo);
   const drop = await page.getByTestId("remove-image").evaluate((element) => {
     const area = getComputedStyle(element, "::after");
     return { width: parseFloat(area.width), height: parseFloat(area.height) };
@@ -550,12 +574,17 @@ test("a long command scrolls with the permission heading and choices in reach", 
 test("pairing leaving an account clears its draft despite an old sessions list", async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() });
   await page.getByTestId("composer-field").fill("Private draft from the first account");
+  const chooser = await openPicker(page);
+  await page.clock.runFor(300);
+  await expect.poll(async () => (await heard(page)).outgoing).toContain("Private draft");
   await setPairing(page, { state: "unpaired", ended: "removed" });
   await expect(page.getByTestId("welcome")).toBeVisible();
   await setPairing(page, { state: "paired", login: "second-account", account: 2 });
   await expect(page.getByTestId("sessions")).toBeVisible();
   await page.locator(`[data-testid="session-row"][data-token="${RELAY}"]`).click();
   await expect(page.getByTestId("composer-field")).toHaveValue("");
+  await chooser.setFiles(photo);
+  await expect(page.getByTestId("composer-images")).toHaveCount(0);
   await expect(page.getByTestId("send")).toHaveCount(0);
   await expect(page.getByTestId("stop")).toBeVisible();
 });
@@ -652,6 +681,20 @@ test("secret answers clear on lock and leaving the page", async ({ page }) => {
   await expect(page.getByTestId("question-secret")).toHaveValue("");
 });
 
+test("live MCP apps name the view and point to the computer", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() });
+  for (const [server, tool, title] of [["chord", "present_app", "Delivery estimate"], ["demo", "plot", "Sales"]]) {
+    const call = server;
+    await tellEvent(page, { type: "toolStarted", parent: null, call, kind: "mcp", name: `mcp__${server}__${tool}` });
+    await tellEvent(page, { type: "toolFinished", parent: null, call, output: "Ready", error: false, changes: [], truncated: false });
+    await tellEvent(page, { type: "mcpApp", call, token: call, server, tool, title, autoOpen: server === "chord" });
+  }
+  await expect(page.getByTestId("app-text")).toHaveText([
+    "Delivery estimate · Open it on your computer", "Sales · demo · Open it on your computer",
+  ]);
+  await shoot(page, "phone-inline");
+});
+
 test("an MCP app step keeps its text without desktop controls", async ({ page }) => {
   const history = relayDone();
   history.items.push(
@@ -660,6 +703,8 @@ test("an MCP app step keeps its text without desktop controls", async ({ page })
     { at: NOW + 2, event: { type: "mcpApp", call: "app", token: "view", server: "demo" } },
   );
   await openConversation(page, { snapshot: null, history }, { sessions: list({ running: false, live: false }) });
+  await expect(page.getByTestId("app-text")).toHaveText("This app is no longer running.");
+  await expect(page.getByTestId("app-open")).toHaveCount(0);
   const step = page.getByTestId("step-row").filter({ hasText: /view/ });
   // Work and tool steps are folded independently.
   for (const fold of await page.getByTestId("work-line").all()) await fold.click();
@@ -838,11 +883,311 @@ for (const takeBack of [true, false]) {
   });
 }
 
+const icon = { ...photo, buffer: readFileSync("../docs/app-icon.png") };
+const board = { ...photo, buffer: readFileSync("../docs/orchestrator-board.png") };
+
+async function sendPhoto(page: Page, file: typeof photo, text = "") {
+  await pick(page, file);
+  await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
+  await page.getByTestId("composer-field").fill(text);
+  await page.getByTestId("send").click();
+}
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`two image messages survive a lost reply, process death and lock, ${scheme}`, async ({ page, context }) => {
+    const conversation = { snapshot: { ...relaySnapshot(false), instance: "boot" }, history: relayDone() };
+    const away = list({ held: false, live: false }, { state: "asleep", follows: "synced" });
+    await openConversation(page, { ...conversation, loseReply: true }, { scheme });
+    await sendPhoto(page, icon, "Here’s the app icon.");
+    await expect(page.getByTestId("message-waiting")).toBeVisible();
+    await setSessions(page, away);
+    await sendPhoto(page, board);
+    await expect(page.getByTestId("message-waiting")).toHaveCount(2);
+    const saved = async () => JSON.parse((await heard(page)).outgoing ?? "{}").boxes?.[0]?.unsent ?? [];
+    await expect.poll(async () => (await saved()).map((item: { state: string }) => item.state)).toEqual(["waiting", "waiting"]);
+    const outgoing = (await heard(page)).outgoing!;
+    const ids = (await saved()).map((item: { id: string }) => item.id);
+    expect(ids[0]).toBe((await sent(page))[0].params.message);
+    await page.close();
+
+    const next = await context.newPage();
+    await next.clock.install({ time: NOW });
+    await next.emulateMedia({ colorScheme: scheme });
+    await installFakePhone(next, { sessions: away, outgoing, conversations: { [RELAY]: conversation } });
+    await next.goto("/");
+    await row(next, RELAY).click();
+    const waiting = next.locator('[data-testid="user-message"][data-state="queued"]');
+    const assertPhotos = async () => {
+      await expect(waiting).toHaveCount(2);
+      await expect(waiting.first()).toContainText("Here’s the app icon.");
+      for (const [index, file] of [icon, board].entries()) {
+        const image = waiting.nth(index).getByTestId("sent-image").locator("img");
+        await expect(image).toBeVisible();
+        await expect.poll(async () => (await image.boundingBox())!.width).toBeGreaterThan(80);
+        await expect(image).toHaveAttribute("src", `data:image/png;base64,${file.buffer.toString("base64")}`);
+      }
+      await expect(next.getByText(/Attach the images again|Not answered/)).toHaveCount(0);
+    };
+    await assertPhotos();
+    await shoot(next, `waiting-${scheme}`);
+    await tellGate(next, { state: "locked", ask: false });
+    await expect(next.getByTestId("locked")).toBeVisible();
+    await setSessions(next, list());
+    await next.clock.runFor(3000);
+    expect(await sent(next)).toHaveLength(0);
+    await tellGate(next, { state: "open", ask: false });
+    await assertPhotos();
+    await next.clock.runFor(2000);
+    await expect.poll(async () => (await sent(next)).map(call => call.params.message)).toEqual(ids);
+    const calls = await sent(next);
+    expect(calls.map(call => call.params.text)).toEqual(["Here’s the app icon.", ""]);
+    expect(calls.map(call => call.params.images)).toEqual([icon, board].map(file => [
+      { mediaType: "image/png", data: file.buffer.toString("base64") },
+    ]));
+    await next.close();
+  });
+}
+
+// The version 1 payload from v1.0.0-beta.35's savedOutboxes after two offline sends.
+const beta35 = readFileSync("tests/fixtures/outgoing-beta35.json", "utf8");
+const written = JSON.parse(beta35).boxes[0].unsent[0].at as number;
+const legacyConversation = () => ({
+  snapshot: relaySnapshot(false),
+  history: { cut: false, items: [
+    { at: written - 60_000, event: said("older", "Before the photo") },
+    { at: written + 600_000, event: said("later", "After the photo") },
+  ] },
+});
+
+async function openSaved(page: Page, outgoing: string, conversation: FakeConversation = legacyConversation()) {
+  await page.clock.install({ time: written + 900_000 });
+  await installFakePhone(page, { sessions: list(), outgoing, conversations: { [RELAY]: conversation } });
+  await page.goto("/");
+  await row(page, RELAY).click();
+  await expect(page.getByText("After the photo", { exact: true })).toBeVisible();
+}
+
+test("a new photo takes the room of a vanished session's, which says so when that session is back", async ({ page }) => {
+  await installFakePhone(page, {
+    sessions: { ...list(), sessions: list().sessions.filter((item) => item.token === RELAY) },
+    outgoing: JSON.stringify({ version: 1, boxes: [
+      { machine: STUDIO, token: "gone", text: "", images: Array(11).fill({ mediaType: "image/png", data: PIXEL }), addedAt: 2, missingImages: false, unsent: [
+        { id: "11111111-1111-4111-8111-111111111111", at: 1, text: "", images: [{ mediaType: "image/png", data: PIXEL }], state: "failed", error: "refused", alike: 0, doubtful: false, asked: false },
+      ], doubts: [] },
+    ] }),
+    conversations: { [RELAY]: { snapshot: relaySnapshot(false), history: relayDone() }, gone: { snapshot: relaySnapshot(false), history: relayDone() } },
+  });
+  await page.goto("/");
+  await row(page, RELAY).click();
+  await pick(page, photo);
+  await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
+  await expect(page.getByTestId("attach-error")).toHaveCount(0);
+  await pick(page, photo);
+  await expect(page.getByTestId("composer-images").locator("img")).toHaveCount(2);
+
+  const back = { ...list().sessions.find((item) => item.token === RELAY)!, token: "gone", title: "Back again" };
+  await setSessions(page, { ...list(), sessions: [...list().sessions, back] });
+  await page.getByTestId("back").click();
+  await row(page, "gone").click();
+  await expect(page.getByTestId("message-failure")).toContainText("removed from this phone to make room");
+  await expect(page.getByTestId("attach-error")).toContainText("removed from this phone to make room");
+  await shoot(page, "images-made-room-light");
+});
+
+test("beta.35 moves the surviving words to the composer and leaves no empty or placed failure", async ({ page }) => {
+  await openSaved(page, beta35);
+  const failed = page.locator('[data-testid="user-message"][data-state="dropped"]');
+  await expect(failed).toHaveCount(1);
+  await expect(failed).toContainText("Check the spacing in this image.");
+  await expect(failed.getByTestId("message-failure")).toContainText("wasn’t saved");
+  expect(await sent(page)).toHaveLength(0);
+  const picker = page.waitForEvent("filechooser");
+  await failed.getByRole("button", { name: "Try again" }).click();
+  await (await picker).setFiles(icon);
+  await expect(page.getByTestId("composer-field")).toHaveValue("Check the spacing in this image.");
+  await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
+  await expect(failed).toHaveCount(0);
+  await expect(page.getByTestId("send")).toBeEnabled();
+  expect(await sent(page)).toHaveLength(0);
+});
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`beta.35 failures stay at writing time and removal survives a new page and reconnect, ${scheme}`, async ({ page, context }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.setViewportSize({ width: 360, height: 780 });
+    await openSaved(page, beta35);
+    const failed = page.getByTestId("message-failure");
+    const ordered = async () => {
+      await expect(failed).toHaveCount(1);
+      const before = await page.getByText("Before the photo", { exact: true }).boundingBox();
+      const after = await page.getByText("After the photo", { exact: true }).boundingBox();
+      const inBetween = await failed.boundingBox();
+      expect(inBetween!.y).toBeGreaterThan(before!.y);
+      expect(inBetween!.y + inBetween!.height).toBeLessThan(after!.y);
+    };
+    await ordered();
+    await expect(page.getByTestId("written-at")).toContainText("Written");
+    const conversation = legacyConversation();
+    conversation.history.items.push({ at: written + 800_000, event: said("newer", "A later message") });
+    await setConversation(page, RELAY, conversation);
+    await tellAgain(page);
+    await expect(page.getByText("A later message", { exact: true })).toBeVisible();
+    await ordered();
+    const remove = failed.getByTestId("remove-message");
+    const retry = failed.getByTestId("retry-message");
+    await expect(remove).toBeInViewport();
+    expect((await remove.boundingBox())!.y).toBe((await retry.boundingBox())!.y);
+    await shoot(page, `remove-${scheme}`);
+    await remove.tap();
+    await expect(failed).toHaveCount(0);
+    await expect(page.getByTestId("undo-remove")).toBeVisible();
+    await shoot(page, `undo-${scheme}`);
+    await page.getByTestId("undo-remove").tap();
+    await ordered();
+    await remove.tap();
+    await page.getByTestId("back").click();
+    await row(page, RELAY).click();
+    await expect(page.getByText("A later message", { exact: true })).toBeVisible();
+    await expect(failed).toHaveCount(0);
+    await expect.poll(async () => JSON.parse((await heard(page)).outgoing!).boxes[0].unsent).toEqual([]);
+    const saved = (await heard(page)).outgoing!;
+    expect(saved).not.toContain("Check the spacing");
+    await page.close();
+    const reopened = await context.newPage();
+    await openSaved(reopened, saved);
+    await setSessions(reopened, interrupted());
+    await setSessions(reopened, list());
+    await tellAgain(reopened);
+    await expect.poll(async () => (await heard(reopened)).calls.filter(call => call.method === "integrated_history").length).toBeGreaterThan(1);
+    await expect(reopened.getByTestId("message-failure")).toHaveCount(0);
+    await expect(reopened.getByTestId("user-message")).toHaveCount(2);
+    expect(await sent(reopened)).toHaveLength(0);
+    await reopened.close();
+  });
+}
+
+test("a refused image message retries in place without touching another draft", async ({ page }) => {
+  const conversation = { snapshot: relaySnapshot(false), history: relayDone() };
+  await openConversation(page, { ...conversation, sendError: "image rejected" });
+  await sendPhoto(page, icon, "Please review.");
+  const failed = page.locator('[data-testid="user-message"][data-state="failed"]');
+  await expect(failed.getByTestId("sent-image").locator("img")).toBeVisible();
+  await expect(failed).toContainText("Please review.");
+  await expect(failed.getByTestId("message-failure")).toContainText("couldn’t accept");
+  await expect(failed.getByTestId("put-back")).toHaveCount(0);
+  await page.getByTestId("composer-field").fill("Separate draft");
+  await setConversation(page, RELAY, conversation);
+  await failed.getByRole("button", { name: "Try again" }).click();
+  await expect.poll(async () => (await sent(page)).length).toBe(2);
+  const [before, after] = await sent(page);
+  expect(after.params).toEqual(before.params);
+  await expect(failed).toHaveCount(0);
+  await expect(page.getByTestId("composer-field")).toHaveValue("Separate draft");
+});
+
+test("removing a waiting photo after a lost reply withdraws it before Undo", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone(), loseReply: true });
+  await sendPhoto(page, icon);
+  await page.getByTestId("message-waiting").getByTestId("remove-message").tap();
+  await expect(page.getByTestId("undo-remove")).toBeVisible();
+  const withdrawn = (await heard(page)).calls.filter(call => call.method === "integrated_withdraw");
+  expect(withdrawn.map(call => call.params.message)).toEqual([(await sent(page))[0].params.message]);
+  await expect(page.getByTestId("message-waiting")).toHaveCount(0);
+});
+
+test("a waiting photo the computer never got can be removed after it refuses to withdraw it", async ({ page }) => {
+  const conversation = { snapshot: relaySnapshot(false), history: relayDone(), loseReply: true, withdrawError: "the agent has taken the message already" };
+  await openConversation(page, conversation);
+  await sendPhoto(page, icon);
+  await page.getByTestId("message-waiting").getByTestId("remove-message").tap();
+  await expect(page.getByTestId("undo-remove")).toBeVisible();
+  await expect(page.locator('[data-testid="user-message"] img')).toHaveCount(0);
+});
+
+test("a second Remove clears a photo that may still arrive", async ({ page }) => {
+  const conversation = { snapshot: relaySnapshot(false), history: relayDone(), loseReply: true, withdrawError: "the agent has taken the message already" };
+  await openConversation(page, conversation);
+  await sendPhoto(page, icon);
+  await expect(page.getByTestId("message-waiting")).toBeVisible();
+  await setConversation(page, RELAY, { ...conversation, historyError: "Reading the history timed out." });
+  await page.getByTestId("message-waiting").getByTestId("remove-message").tap();
+  const doubtful = page.locator('[data-testid="user-message"][data-state="dropped"]');
+  await expect(doubtful.getByTestId("message-failure")).toContainText("may still arrive");
+  await doubtful.getByTestId("remove-message").tap();
+  await expect(doubtful).toHaveCount(0);
+  await expect(page.getByTestId("undo-remove")).toBeVisible();
+});
+
+test("removing an image-only refusal survives a replayed event and snapshot after restart", async ({ page, context }) => {
+  const conversation = legacyConversation();
+  await openConversation(page, conversation);
+  await sendPhoto(page, icon);
+  await expect.poll(async () => (await sent(page)).length).toBe(1);
+  const id = (await sent(page))[0].params.message as string;
+  const rejected = { type: "message" as const, message: id, state: "dropped" as const, text: "", images: [], error: "rejected" };
+  await tellEvent(page, rejected);
+  const photo = page.locator('[data-testid="user-message"][data-state="dropped"]');
+  await expect(photo.locator("img")).toBeVisible();
+  await photo.getByTestId("remove-message").tap();
+  await expect(photo).toHaveCount(0);
+  await page.getByTestId("undo-remove").tap();
+  await expect(photo.locator("img")).toBeVisible();
+  await photo.getByTestId("remove-message").tap();
+  await tellEvent(page, rejected);
+  await expect(photo).toHaveCount(0);
+  await expect.poll(async () => JSON.parse((await heard(page)).outgoing!).boxes[0].unsent).toEqual([]);
+  const saved = (await heard(page)).outgoing!;
+  expect(saved).not.toContain(icon.buffer.toString("base64"));
+  await page.close();
+  const next = await context.newPage();
+  conversation.snapshot.messages.push(rejected);
+  await openSaved(next, saved, conversation);
+  await expect(next.getByTestId("user-message")).toHaveCount(2);
+  await expect(next.getByTestId("undo-remove")).toHaveCount(0);
+  await expect(next.getByTestId("put-back")).toHaveCount(0);
+  expect(await sent(next)).toHaveLength(0);
+  await next.close();
+});
+
+test("a dropped image can be sent again after a receipt without its bytes", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() });
+  await sendPhoto(page, icon);
+  await expect.poll(async () => (await sent(page)).length).toBe(1);
+  const id = (await sent(page))[0].params.message as string;
+  await tellEvent(page, { type: "message", message: id, state: "dropped", text: "", images: [], error: "rejected" });
+  const failed = page.locator('[data-testid="user-message"][data-state="dropped"]');
+  await expect(failed.getByTestId("sent-image").locator("img")).toBeVisible();
+  await failed.getByRole("button", { name: "Try again" }).click();
+  await expect.poll(async () => (await sent(page)).length).toBe(2);
+  const [before, after] = await sent(page);
+  expect(after.params.message).not.toBe(id);
+  expect(after.params.images).toEqual(before.params.images);
+  await expect(failed).toHaveCount(0);
+  await expect(page.getByTestId("sent-image")).toHaveCount(1);
+});
+
+test("a queued receipt without images keeps the captioned thumbnail after a fresh read", async ({ page }) => {
+  const conversation = { snapshot: relaySnapshot(), history: relayHistory() };
+  await openConversation(page, conversation);
+  await sendPhoto(page, icon, "Here’s the app icon.");
+  await expect.poll(async () => (await sent(page)).length).toBe(1);
+  const { message, text } = (await sent(page))[0].params;
+  conversation.snapshot.messages.push({ type: "message", message: message as string, text: text as string, images: [], state: "queued", error: null });
+  await setConversation(page, RELAY, conversation);
+  await tellAgain(page);
+  await expect.poll(async () => (await heard(page)).calls.filter(call => call.method === "integrated_history").length).toBeGreaterThan(1);
+  const waiting = page.locator('[data-testid="user-message"][data-state="queued"]');
+  await expect(waiting).toContainText("Here’s the app icon.");
+  await expect(waiting.getByTestId("sent-image").locator("img")).toBeVisible();
+});
+
 for (const queued of [false, true]) {
   test(`sealed ${queued ? "waiting messages" : "drafts"} restore in a fresh page`, async ({ page, context }) => {
     const away = list({ held: false, live: false }, { state: "asleep", follows: "synced" });
     const conversation = { snapshot: relaySnapshot(false), history: relayDone() };
     await openConversation(page, conversation, { sessions: away });
+    await pick(page, photo);
+    await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
     await page.getByTestId("composer-field").fill("Words that survive closing");
     if (queued) {
       await page.getByTestId("send").click();
@@ -857,12 +1202,18 @@ for (const queued of [false, true]) {
     await installFakePhone(reopened, { sessions: away, outgoing: sealed, conversations: { [RELAY]: conversation } });
     await reopened.goto("/");
     await reopened.locator(`[data-testid="session-row"][data-token="${RELAY}"]`).click();
-    if (!queued) await expect(reopened.getByTestId("composer-field")).toHaveValue("Words that survive closing");
+    if (!queued) {
+      await expect(reopened.getByTestId("composer-field")).toHaveValue("Words that survive closing");
+      await expect(reopened.getByTestId("composer-images").locator("img")).toBeVisible();
+      await reopened.getByTestId("remove-image").click();
+      await expect.poll(async () => (await heard(reopened)).outgoing).not.toContain(PIXEL);
+    }
     else {
       await expect(reopened.getByTestId("message-waiting")).toBeVisible();
       await setSessions(reopened, list());
       await reopened.clock.runFor(2000);
       await expect.poll(async () => (await heard(reopened)).calls.filter((call) => call.method === "integrated_send").length).toBe(1);
+      expect((await sent(reopened))[0].params.images).toEqual([{ mediaType: "image/png", data: PIXEL }]);
     }
     await reopened.close();
   });
@@ -942,7 +1293,6 @@ test("compact during a turn says it waits and preserves the draft", async ({ pag
   await expect(page.getByTestId("composer-field")).toHaveValue("Keep this draft");
 });
 
-const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 function imageConversation(): FakeConversation {
   const history = relayDone();
   history.items.push({ at: NOW, event: { type: "message", message: "photo", state: "sent", error: null, text: "See this photo", images: [{ mediaType: "image/png", data: "", ref: "photo/0" }] } });
@@ -979,11 +1329,11 @@ test("an image read interrupted by the computer going away recovers on its retur
 test("a failed first image pick explains the failure and keeps the words until retry", async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
   await page.getByTestId("composer-field").fill("Keep these words");
-  await page.getByTestId("attach-input").setInputFiles({ name: "broken.png", mimeType: "image/png", buffer: Buffer.from("not an image") });
+  await pick(page, { name: "broken.png", mimeType: "image/png", buffer: Buffer.from("not an image") });
   await expect(page.getByTestId("attach-error")).toBeVisible();
   await expect(page.getByTestId("send")).toBeDisabled();
   await expect(page.getByTestId("composer-field")).toHaveValue("Keep these words");
-  await page.getByTestId("attach-input").setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: Buffer.from(PIXEL, "base64") });
+  await pick(page, photo);
   await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
   await expect(page.getByTestId("attach-error")).toHaveCount(0);
   await page.getByTestId("send").click();
@@ -993,7 +1343,7 @@ test("a failed first image pick explains the failure and keeps the words until r
 test("the first picked image decodes even without a MIME type or the bitmap decoder", async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
   await page.evaluate(() => { window.createImageBitmap = async () => { throw new Error("Decoder unavailable"); }; });
-  await page.getByTestId("attach-input").setInputFiles({ name: "photo", mimeType: "", buffer: Buffer.from(PIXEL, "base64") });
+  await pick(page, { name: "photo", mimeType: "", buffer: Buffer.from(PIXEL, "base64") });
   await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
   await page.getByTestId("send").click();
   expect((await sent(page))[0].params.images).toHaveLength(1);
@@ -1007,6 +1357,80 @@ test("a transient image read failure retries while the computer remains connecte
   await expect(page.getByRole("log").locator("img")).toBeVisible();
 });
 
+test("the first photo chosen across a composer remount reaches the message", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
+  await page.getByTestId("composer-field").fill("Keep the photo");
+  const chooser = await openPicker(page);
+  await tellGate(page, { state: "locked", ask: false });
+  await expect(page.getByTestId("composer")).toHaveCount(0);
+  await tellGate(page, { state: "open", ask: false });
+  await expect(page.getByTestId("composer-field")).toHaveValue("Keep the photo");
+  await chooser.setFiles(photo);
+  await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
+  await page.getByTestId("send").click();
+  expect((await sent(page))[0].params.images).toHaveLength(1);
+});
+
+test("a photo goes to the draft that opened the picker while another session is shown", async ({ page }) => {
+  const sessions = list();
+  sessions.sessions.push(session("other", "Another session", { projectName: "chord" }));
+  await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() }, {
+    sessions,
+    others: { other: { snapshot: relaySnapshot(false), history: { items: [], cut: false } } },
+  });
+  const chooser = await openPicker(page);
+  await page.getByTestId("back").click();
+  await row(page, "other").click();
+  await expect(page.getByTestId("composer")).toBeVisible();
+  await chooser.setFiles(photo);
+  await expect(page.getByTestId("composer-images")).toHaveCount(0);
+  await page.getByTestId("back").click();
+  await row(page, RELAY).click();
+  await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
+  await page.getByTestId("send").click();
+  expect((await sent(page))[0]).toMatchObject({ token: RELAY, params: { images: [expect.anything()] } });
+});
+
+test("a missing picker result holds Send until the late photo arrives", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
+  await page.getByTestId("composer-field").fill("Wait for the photo");
+  const chooser = await openPicker(page);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.getByTestId("send")).toBeDisabled();
+  await page.clock.fastForward(1000);
+  await expect(page.getByTestId("attach-error")).toBeVisible();
+  await expect(page.getByTestId("send")).toBeDisabled();
+  await chooser.setFiles(photo);
+  await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
+  await expect(page.getByTestId("attach-error")).toHaveCount(0);
+  await expect(page.getByTestId("send")).toBeEnabled();
+});
+
+test("a fresh page asks for an interrupted pick before sending restored words", async ({ page, context }) => {
+  const conversation = { snapshot: relaySnapshot(false), history: relayDone() };
+  await openConversation(page, conversation);
+  await pick(page, photo);
+  await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
+  await page.getByTestId("composer-field").fill("Include the photo");
+  await openPicker(page);
+  await page.clock.runFor(300);
+  await expect.poll(async () => (await heard(page)).outgoing).toContain('"missingImages":true');
+  const outgoing = (await heard(page)).outgoing!;
+  await page.close();
+
+  const reopened = await context.newPage();
+  await installFakePhone(reopened, { sessions: list(), outgoing, conversations: { [RELAY]: conversation } });
+  await reopened.goto("/");
+  await row(reopened, RELAY).click();
+  await expect(reopened.getByTestId("composer-field")).toHaveValue("Include the photo");
+  await expect(reopened.getByTestId("composer-images").locator("img")).toBeVisible();
+  await expect(reopened.getByTestId("attach-error")).toBeVisible();
+  await expect(reopened.getByTestId("send")).toBeDisabled();
+  await reopened.getByRole("button", { name: "continue without it" }).click();
+  await expect(reopened.getByTestId("send")).toBeEnabled();
+  await reopened.close();
+});
+
 test("a pending attachment survives locking and remounting the conversation", async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
   await page.getByTestId("composer-field").fill("Keep the photo");
@@ -1016,7 +1440,7 @@ test("a pending attachment survives locking and remounting the conversation", as
       (window as unknown as { __FINISH_PHOTO__: () => void }).__FINISH_PHOTO__ = () => { void decode(blob).then(resolve, reject); };
     });
   });
-  await page.getByTestId("attach-input").setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: Buffer.from(PIXEL, "base64") });
+  await pick(page, photo);
   await expect(page.getByTestId("send")).toBeDisabled();
   await tellGate(page, { state: "locked", ask: false });
   await expect(page.getByTestId("composer")).toHaveCount(0);
@@ -1134,4 +1558,113 @@ test("a replacement request clears the reconnecting notice", async ({ page }) =>
   await tellEvent(page, { ...ASKS_TO_RUN, input: { command: "different" } });
   await expect(page.getByTestId("permission-object")).toContainText("different");
   await expect(page.getByTestId("dock-error")).toHaveCount(0);
+});
+
+function pagedPictures(): FakeConversation {
+  const conversation = imageConversation();
+  const event = conversation.history!.items.at(-1)!.event;
+  if (event.type !== "message") throw new Error("Missing photo fixture");
+  event.text = "Here’s the board on my computer.";
+  event.images[0].picture = { id: "board", width: 1280, height: 800 };
+  conversation.images = { board: { mediaType: "image/png", data: readFileSync("../docs/orchestrator-board.png").toString("base64") } };
+  conversation.thumbnails = { board: { mediaType: "image/png", data: PIXEL } };
+  return conversation;
+}
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`a picture reserves its frame, opens in parts and closes with Back, ${scheme}`, async ({ page, browserName }) => {
+    const conversation = pagedPictures();
+    const data = conversation.images!.board.data;
+    const small = await page.evaluate(async data => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${data}`;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = 320;
+      canvas.height = 200;
+      canvas.getContext("2d")!.drawImage(image, 0, 0, 320, 200);
+      return canvas.toDataURL("image/jpeg", .75).split(",")[1];
+    }, data);
+    conversation.thumbnails!.board = { mediaType: "image/jpeg", data: small };
+    await openConversation(page, conversation, { scheme });
+    const tile = page.getByTestId("sent-image");
+    await expect(tile).toBeEnabled();
+    await expect.poll(() => tile.locator("img").evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(320);
+    const frame = await tile.boundingBox();
+    expect(frame!.width / frame!.height).toBeCloseTo(1.6);
+    const requests = async () => (await heard(page)).calls.filter(c => c.method === "history_images").map(c => c.params);
+    expect(await requests()).toEqual([{ picture: "board", full: false, offset: 0 }]);
+    await pick(page, { name: "chord.png", mimeType: "image/png", buffer: readFileSync("../docs/app-icon.png") });
+    await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
+    await shoot(page, `pictures-${scheme}`);
+    await tile.tap();
+    const viewer = page.getByTestId("picture-viewer");
+    await expect(viewer).toBeVisible();
+    const picture = viewer.locator("img");
+    await expect.poll(() => picture.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1280);
+    expect((await requests()).slice(1).map(p => p.offset)).toEqual(Array.from({ length: Math.ceil(data.length / 32768) }, (_, n) => n * 32768));
+    expect((await picture.boundingBox())!.width).toBe(page.viewportSize()!.width);
+    await shoot(page, `viewer-${scheme}`);
+    if (browserName === "chromium") {
+      const cdp = await page.context().newCDPSession(page);
+      for (const [type, gap] of [["touchStart", 30], ["touchMove", 80], ["touchEnd", 0]] as const) {
+        await cdp.send("Input.dispatchTouchEvent", { type, touchPoints: gap ? [{ x: 200-gap, y: 450 }, { x: 200+gap, y: 450 }] : [] });
+      }
+      await expect.poll(async () => (await picture.boundingBox())!.width).toBeGreaterThan(600);
+    }
+    await page.goBack();
+    await expect(viewer).toHaveCount(0);
+    await expect(tile).toBeVisible();
+    const count = (await requests()).length;
+    await tile.tap();
+    await expect.poll(() => picture.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1280);
+    expect((await requests()).length).toBe(count);
+    await page.getByTestId("close-image").click();
+    await expect(viewer).toHaveCount(0);
+  });
+}
+
+test("a temporary picture read failure retries while visible", async ({ page }) => {
+  const conversation = pagedPictures();
+  await openConversation(page, { ...conversation, imageError: "Reading the history timed out." });
+  await expect(page.getByTestId("image-unread")).toHaveText("Trying again…");
+  await setConversation(page, RELAY, conversation);
+  await page.clock.runFor(1000);
+  await expect(page.getByTestId("sent-image").locator("img")).toBeVisible();
+});
+
+test("a picture that cannot be shown says so and is not asked for again", async ({ page }) => {
+  await openConversation(page, { ...pagedPictures(), imageError: "This image can't be shown." });
+  const notice = page.getByTestId("image-unread");
+  await expect(notice).toHaveText("This image can’t be shown.");
+  expect(await notice.evaluate((node) => node.scrollHeight <= node.parentElement!.clientHeight && node.scrollWidth <= node.parentElement!.clientWidth)).toBe(true);
+  await expect(page.getByTestId("sent-image")).toBeDisabled();
+  await page.clock.runFor(180_000);
+  await expect(notice).toHaveText("This image can’t be shown.");
+  expect((await heard(page)).calls.filter(c => c.method === "history_images")).toHaveLength(1);
+});
+
+test("a missing picture explains the loss without shifting the thread", async ({ page }) => {
+  await openConversation(page, { ...pagedPictures(), thumbnails: {} });
+  await expect(page.getByTestId("image-unread")).toHaveText("Gone from computer.");
+  await expect(page.getByTestId("sent-image")).toBeDisabled();
+  await page.clock.fastForward(60000);
+  expect((await heard(page)).calls.filter(c => c.method === "history_images")).toHaveLength(1);
+});
+
+test("offscreen pictures wait for the user to scroll to them", async ({ page }) => {
+  const conversation = pagedPictures();
+  const items = conversation.history!.items;
+  const last = items.pop()!;
+  items.unshift(last);
+  for (let i=0; i<35; i++) items.push({ at: NOW, event: { type: "message", message: `later-${i}`, text: "A later message", state: "sent", error: null, images: [] } });
+  await openConversation(page, conversation);
+  const tile = page.getByTestId("sent-image");
+  await expect(tile).toBeAttached();
+  await expect(tile).not.toBeInViewport();
+  expect((await heard(page)).calls.filter(c => c.method === "history_images")).toHaveLength(0);
+  const before = await tile.boundingBox();
+  await tile.scrollIntoViewIfNeeded();
+  await expect(tile.locator("img")).toBeVisible();
+  expect((await tile.boundingBox())!.height).toBe(before!.height);
 });

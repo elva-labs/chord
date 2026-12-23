@@ -1,4 +1,4 @@
-//! Bounded connection diagnostics. Entries contain a time and fixed words only.
+//! Bounded connection diagnostics. Entries contain fixed words, durations and counts.
 
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -15,12 +15,14 @@ pub struct Journal(PathBuf);
 pub enum Event {
     Connected,
     Dropped,
-    Renewed,
+    Renewed(usize),
     RenewalFailed,
     CheckQueued,
     CheckSent,
     CheckAnswered,
     CheckExpired,
+    UploadReplay,
+    UploadStalled,
     NetworkChanged,
     NetworkRenewal,
     NetworkProperties,
@@ -33,7 +35,10 @@ pub enum Event {
     ProbeExpired,
     ProbeQueued,
     ProbeAnswered,
-    GapExpired,
+    LocalGap,
+    PeerGap,
+    PeerReconnected,
+    PeerGone,
     PeerClosed,
     AuthorizationChanged,
     Stopped,
@@ -44,6 +49,12 @@ pub enum Event {
     HandshakeFailed,
     Unreadable,
     AcceptExpired,
+    FollowOpen,
+    FollowHello,
+    FollowList,
+    FollowRetry,
+    FollowLive,
+    FollowReplay,
 }
 
 impl Event {
@@ -51,7 +62,8 @@ impl Event {
         use super::session::End;
         use crate::account_crypto::wire::CloseReason;
         match end {
-            End::Closed(CloseReason::Gap) | End::Close(CloseReason::Gap) => Self::GapExpired,
+            End::Closed(CloseReason::Gap) => Self::PeerGap,
+            End::Close(CloseReason::Gap) => Self::LocalGap,
             End::Closed(CloseReason::Removed | CloseReason::NotAllowed)
             | End::Close(CloseReason::Removed | CloseReason::NotAllowed) => {
                 Self::AuthorizationChanged
@@ -79,11 +91,13 @@ impl Event {
         match self {
             Self::Connected => "connected",
             Self::Dropped => "dropped",
-            Self::Renewed => "renewed",
+            Self::Renewed(_) => "renewed",
             Self::RenewalFailed => "renewal-failed",
             Self::CheckQueued => "check-queued",
             Self::CheckSent => "check-sent",
             Self::CheckAnswered => "check-answered",
+            Self::UploadStalled => "upload-stalled",
+            Self::UploadReplay => "upload-replay",
             Self::CheckExpired => "check-expired",
             Self::NetworkChanged => "network-changed",
             Self::NetworkRenewal => "network-renewal",
@@ -97,7 +111,10 @@ impl Event {
             Self::ProbeExpired => "session-ended probe-expired",
             Self::ProbeQueued => "probe-queued",
             Self::ProbeAnswered => "probe-answered",
-            Self::GapExpired => "session-ended gap",
+            Self::LocalGap => "session-ended local-gap",
+            Self::PeerGap => "session-ended peer-gap",
+            Self::PeerReconnected => "peer-reconnected",
+            Self::PeerGone => "peer-gone",
             Self::PeerClosed => "session-ended peer-close",
             Self::AuthorizationChanged => "session-ended authorization-changed",
             Self::Stopped => "stopped",
@@ -107,6 +124,12 @@ impl Event {
             Self::SessionQuitting => "session-ended quitting",
             Self::HandshakeFailed => "session-ended handshake-failed",
             Self::Unreadable => "session-ended unreadable",
+            Self::FollowOpen => "follow-open",
+            Self::FollowHello => "follow-hello",
+            Self::FollowList => "follow-list",
+            Self::FollowRetry => "follow-retry",
+            Self::FollowLive => "follow-live",
+            Self::FollowReplay => "follow-replay",
             Self::AcceptExpired => "session-ended accept-deadline",
         }
     }
@@ -131,7 +154,16 @@ impl Journal {
         let _ = self.write(event);
     }
 
+    /// Stage duration contains no account or device identifiers.
+    pub fn elapsed(&self, event: Event, elapsed: std::time::Duration) {
+        let _ = self.append(event, Some(elapsed));
+    }
+
     fn write(&self, event: Event) -> io::Result<()> {
+        self.append(event, None)
+    }
+
+    fn append(&self, event: Event, elapsed: Option<std::time::Duration>) -> io::Result<()> {
         let _writing = WRITING
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -139,7 +171,13 @@ impl Journal {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
-        let line = format!("{time} {}\n", event.words());
+        let detail = match event {
+            Event::Renewed(count) => format!(" {count}"),
+            _ => elapsed
+                .map(|d| format!(" {}ms", d.as_millis()))
+                .unwrap_or_default(),
+        };
+        let line = format!("{time} {}{detail}\n", event.words());
         let parent = self.0.parent().expect("journal folder");
         std::fs::create_dir_all(parent)?;
         let mut options = std::fs::OpenOptions::new();
@@ -189,6 +227,9 @@ mod tests {
             .write(Event::ended(End::Closed(CloseReason::Gap)))
             .unwrap();
         journal
+            .write(Event::ended(End::Close(CloseReason::Gap)))
+            .unwrap();
+        journal
             .write(Event::ended(End::Closed(CloseReason::Removed)))
             .unwrap();
         let log = std::fs::read_to_string(&journal.0).unwrap();
@@ -198,7 +239,11 @@ mod tests {
             .collect();
         assert_eq!(
             words,
-            ["session-ended gap", "session-ended authorization-changed"]
+            [
+                "session-ended peer-gap",
+                "session-ended local-gap",
+                "session-ended authorization-changed"
+            ]
         );
     }
 

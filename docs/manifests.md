@@ -334,29 +334,50 @@ A harness with a conversation mints its own ids, as an ACP agent does, so
 
 The conversation uses what the agent advertises as it starts: it resumes
 or loads a conversation by id where the agent offers either, and lists its
-slash commands as the agent gives them. Its modes are the agent's, matched
-to the manifest's by id. A session that is to run in a mode the agent
-cannot be put in ends as it opens, naming both, unless the agent is in a
-mode that allows less, where it goes on with a notice.
+slash commands as the agent gives them.
+
+[Chord permission modes](integrated.md#chord-permission-modes) control
+how Chord answers requests. The agent stays in the manifest's
+`asks_first` mode, except that Plan uses `reads_only_mode` when supplied.
+Chord checks the native mode before sending work, including on resume.
+An older host without these controls uses the agent's native modes.
+
+#### What OpenCode sends to Chord
+
+The name of a mode does not set the agent's permissions. With OpenCode
+1.19.6, setting only `edit` and `bash` to `ask` lets the agent read project
+files without asking Chord, even in Ask first. Reading outside the
+project can first trigger a separate directory request. OpenCode can also
+delegate a task without asking. A native mode that denies edits and shell
+commands can still read files and delegate tasks. The `general` subagent
+can run shell commands and write files without asking Chord, even when
+the parent asks before each command. A delegated agent can also wait for
+directory access without sending the request to Chord, leaving the
+conversation waiting without an approval card.
+
+OpenCode can write an approved change itself. Chord declines requests
+to write files on the agent's behalf. That reply does not revoke the
+permission already given for the edit.
+
+Set `read`, `external_directory`, `edit` and `bash` to `ask` in the
+OpenCode agent that the manifest marks as `asks_first`. Check the
+permissions of the read-only agent too. Deny delegation through `task`
+unless the agents it can start have suitable restrictions. Check other
+tools, plugins, remembered grants and project overrides. Chord can only
+answer requests the agent sends. Use filesystem and network restrictions
+where the agent must stay within a boundary.
 
 #### An agent that offers no modes
 
 Some agents offer no modes over ACP at all. For such an agent, set
 `modes = false` and hold the agent in the mode that asks first through its
 own arguments, as Grok Build's manifest does with
-`["--permission-mode", "default", "agent", "stdio"]`. Chord then takes
-every conversation of the harness to be in the mode marked `asks_first`:
+`["--permission-mode", "default", "agent", "stdio"]`. The composer still offers all five
+choices. Chord changes its replies without sending a mode change to the agent.
 
-- Every conversation starts in that mode, and reports it as its mode.
-- A conversation asked to start in a wider mode, such as Auto from a
-  starting session, starts in the asks-first mode with a notice that it
-  allows less.
-- One asked to start in a narrower mode, such as a mode that only plans,
-  ends as it opens.
-- The native mode cannot change. The composer disables its chip unless
-  the host offers [Chord permission modes](integrated.md#chord-permission-modes),
-  which control replies to permission requests while the agent stays in
-  the same mode.
+On a host with native controls only, the chip is disabled. Wider choices
+fall back to the fixed mode with a notice. A narrower choice prevents
+the conversation from starting.
 
 `modes = false` cannot go with `reads_only_mode`, since the agent could not
 be put in that mode. Without `modes = false`, an agent that offers no modes

@@ -70,7 +70,10 @@ export async function readRelay() {
       if (machine.machine !== null && machine.name !== null) relay.names[machine.machine] = machine.name;
     }
   } catch {
-    // An app without the relay lists nothing, as when it is off.
+    // A failed first read ends the wait for discovery. A later change
+    // can still supply the list.
+    if (relay.standing.state === "starting" || relay.standing.state === "connecting")
+      relay.standing = { state: "unavailable" };
   }
 }
 

@@ -671,7 +671,7 @@ dependencies = [
 
 [[package]]
 name = "chord"
-version = "1.0.0-beta.34"
+version = "1.0.0-beta.36"
 dependencies = [
  "block2",
  "chord-core",
@@ -714,7 +714,7 @@ dependencies = [
 
 [[package]]
 name = "chord-core"
-version = "1.0.0-beta.34"
+version = "1.0.0-beta.36"
 dependencies = [
  "base64 0.23.1",
  "chord-account-wire",
@@ -727,8 +727,10 @@ dependencies = [
  "hex",
  "hkdf 0.13.0",
  "hmac 0.13.0",
+ "html5ever",
  "if-addrs",
  "ignore",
+ "image",
  "jsonschema",
  "libc",
  "notify",
@@ -737,6 +739,7 @@ dependencies = [
  "rand_core 0.10.1",
  "regex",
  "rusqlite",
+ "same-file",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -756,7 +759,7 @@ dependencies = [
 
 [[package]]
 name = "chord-link"
-version = "1.0.0-beta.34"
+version = "1.0.0-beta.36"
 dependencies = [
  "android-native-keyring-store",
  "apple-native-keyring-store",
@@ -776,6 +779,8 @@ dependencies = [
  "libc",
  "ml-dsa",
  "ml-kem",
+ "objc2-core-foundation",
+ "objc2-security",
  "qrcode",
  "rand_core 0.10.1",
  "rand_core 0.6.4",
@@ -804,15 +809,17 @@ dependencies = [
 
 [[package]]
 name = "chord-phone"
-version = "1.0.0-beta.34"
+version = "1.0.0-beta.36"
 dependencies = [
  "android-native-keyring-store",
+ "base64 0.22.1",
  "chord-link",
  "getrandom 0.4.3",
  "jni 0.21.1",
  "jni 0.22.4",
  "keyring-core",
  "ndk-context",
+ "objc2-foundation",
  "parking_lot",
  "rustls",
  "rustls-platform-verifier",
@@ -823,6 +830,7 @@ dependencies = [
  "tauri-plugin-barcode-scanner",
  "tauri-plugin-biometric",
  "tauri-plugin-opener",
+ "tauri-utils",
  "zeroize",
 ]
 
@@ -851,6 +859,12 @@ name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
+
+[[package]]
+name = "color_quant"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
 
 [[package]]
 name = "combine"
@@ -1912,6 +1926,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gif"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
+dependencies = [
+ "color_quant",
+ "weezl",
+]
+
+[[package]]
 name = "gio"
 version = "0.22.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2458,10 +2482,25 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "color_quant",
+ "gif",
+ "image-webp",
  "moxcms",
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
+]
+
+[[package]]
+name = "image-webp"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c8d2831f3eb9706eeac62164959a288f12c047a3c53b353c6c00d5d60eb5c7f"
+dependencies = [
+ "byteorder-lite",
+ "quick-error",
 ]
 
 [[package]]

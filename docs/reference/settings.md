@@ -444,6 +444,17 @@ compaction. The notes already kept stay where they are, and Show notes
 still shows them. A session connected before the change keeps the tools
 it was told of, and they answer as the switch now stands.
 
+### Let Claude Code list its steps
+
+On to begin with. Chord asks Claude Code to give newer models the tools
+to keep [a list of steps](sessions.md#the-agents-steps). Using them takes
+time and tokens. Off leaves the choice to Claude Code. Lists it sends
+either way still show. The choice applies when a conversation in Chord
+starts or resumes, on this machine or a remote one. A start or resume
+from the phone uses the preference saved on the computer running the
+agent. Only the user can change it. A settings file without `stepTools`
+reads as on. Versions that do not know the field keep it when saving.
+
 ### Agents and teams
 
 Whether [agents](#agents), [teams](#teams) and their gates are offered,
@@ -1131,7 +1142,7 @@ shortcut two actions would share or one the agent's terminal needs, and the
 agent is told why without the user being troubled. The agent hooks, the
 plugins, the accounts, which workflow a project follows, how long past
 sessions stay listed, how long a project stays active, whether every
-start of a session is asked about, whether notes are kept, whether agents
+start of a session is asked about, whether notes are kept, whether list tools are offered, whether agents
 and teams are offered, the notifications and the chime are refused
 outright, as the user's to change. Compact mode is a matter of how the
 window looks, as the look is, and the agent may ask for it.
@@ -1233,7 +1244,7 @@ on, whichever machine the agent runs on.
 The appearance, the look, compact mode, word wrap, the palette, the fonts, the shortcuts, the answer
 on hooks, the accounts, your own agents, the workflows and the projects' choices among them, the teams,
 how long past sessions stay listed, how long a project stays active, what
-new sessions start on, the notes and agents switches, the notifications, your own themes, the backgrounds and the cards' shares are kept for the machine, in `settings.json` under `~/.chord`, and every
+new sessions start on, the notes, list tools and agents switches, the notifications, your own themes, the backgrounds and the cards' shares are kept for the machine, in `settings.json` under `~/.chord`, and every
 window on the machine follows the same file.
 The window reads it at start and hears of every change to it, whether made
 in the settings, by another window, or by an edit to the file itself, which
@@ -1340,7 +1351,7 @@ without the file, that copy is what the file is first written from.
 The plugins keep their own record, described in [plugins](../plugins.md). A
 window on a remote machine's project still follows the settings, look and
 Chord account of the machine the window runs on, and the remote machine takes the
-[notes](#keep-notes) and [agents](#agents-and-teams) switches from it.
+[notes](#keep-notes), [list tools](#let-claude-code-list-its-steps) and [agents](#agents-and-teams) switches from it.
 
 ## An install from before Chord
 

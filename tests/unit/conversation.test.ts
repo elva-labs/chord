@@ -1,13 +1,29 @@
 import { describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/svelte";
+import { currentSteps } from "$lib/steps.svelte";
 import Parts from "$lib/components/conversation/Parts.svelte";
 import { Conversation, type Entry, type ToolCall } from "$lib/conversation.svelte";
+import { segments } from "$lib/thread";
 import { fakeIntegrated, type FakeIntegratedOptions } from "../fakeIntegrated";
 import { carriedBy, carries, typedWords, unansweredNote } from "$lib/instructions";
 
 const M1 = "11111111-1111-4111-8111-111111111111";
 const M2 = "22222222-2222-4222-8222-222222222222";
 const M3 = "33333333-3333-4333-8333-333333333333";
+
+it("retrying a dropped picture removes its old entry without removing a taken message", () => {
+  const conversation = new Conversation();
+  for (const [message, state] of [[M1, "taken"], [M2, "dropped"]] as const) {
+    conversation.apply({ type: "message", message, text: "", images: [{ mediaType: "image/png", data: "AAAA" }], state, error: null });
+  }
+  conversation.forget(M2);
+  expect(conversation.messages[M2]).toBeDefined();
+  conversation.forget(M2, true);
+  conversation.forget(M1, true);
+  expect(conversation.order).toEqual([M1]);
+  expect(Object.keys(conversation.messages)).toEqual([M1]);
+  expect(outline(conversation.entries)).toEqual([`you:${M1}`]);
+});
 
 /** A scripted session whose every event goes to a conversation, as the
     window plays them, with a clock the test moves. */
@@ -353,6 +369,79 @@ describe("a conversation, from the core's events", () => {
     const parts = agentParts(conversation);
     expect(parts.map((part) => part.kind)).toEqual(["plan"]);
     expect(parts[0]).toMatchObject({ steps: [{ status: "done" }, { status: "active" }] });
+  });
+
+  it("counts completed steps, holds between calls and keeps approval text separate", () => {
+    const { conversation, fake, id, send } = played();
+    send(M1, "go");
+    fake.startTurn(id);
+    const pending = { text: "Later", status: "pending" } as const;
+    const active = { text: "Now", status: "active" } as const;
+    const done = { text: "Read", status: "done" } as const;
+    fake.plan(id, [pending, pending]);
+    expect(currentSteps(conversation)).toBeNull();
+    fake.plan(id, [pending, active, active, done, done]);
+    expect(currentSteps(conversation)).toMatchObject({ count: "3 of 5", label: "Now" });
+    fake.plan(id, [pending, done, pending, done, done]);
+    expect(currentSteps(conversation)).toMatchObject({ count: "3 of 5", label: "Now" });
+    fake.plan(id, [], "Approve this");
+    expect(agentParts(conversation)).toHaveLength(2);
+    fake.plan(id, [active, done, done]);
+    const task = fake.task(id, null, { background: true });
+    fake.endTurn(id);
+    expect(currentSteps(conversation)).toMatchObject({ still: false, label: "Now" });
+    fake.finishTask(id, task);
+    expect(currentSteps(conversation)?.label).toBe("Ended with 1 of 3 steps left");
+    send(M2, "continue");
+    expect(currentSteps(conversation)).toBeNull();
+    fake.startTurn(id);
+    fake.plan(id, [done, active]);
+    expect(currentSteps(conversation)?.count).toBe("2 of 2");
+    fake.plan(id, []);
+    expect(currentSteps(conversation)).toBeNull();
+  });
+
+  it("starts a fresh count and shows steps completed without an active update", () => {
+    const { conversation, fake, id } = played();
+    fake.startTurn(id);
+    const pending = { text: "Next", status: "pending" } as const;
+    const done = { text: "Old", status: "done" } as const;
+    fake.plan(id, [done, { text: "Before", status: "active" }]);
+    fake.plan(id, [done, { text: "Before", status: "done" }]);
+    expect(currentSteps(conversation)?.label).toBe("All 2 steps done");
+    fake.plan(id, [pending]);
+    fake.plan(id, [pending, pending]);
+    expect(currentSteps(conversation)).toBeNull();
+    fake.plan(id, [pending, { text: "New", status: "done" }]);
+    expect(currentSteps(conversation)).toMatchObject({ label: "New", count: "1 of 2", done: 1 });
+    fake.plan(id, [pending, { text: "New", status: "active" }, pending]);
+    fake.plan(id, [pending, { text: "New", status: "done" }, done]);
+    expect(currentSteps(conversation)).toMatchObject({ label: "New", count: "2 of 3", done: 2 });
+  });
+
+  it("keeps the line through a refusal and while a command runs on in the background", () => {
+    const { conversation, fake, id, send } = played();
+    send(M1, "go");
+    fake.startTurn(id);
+    fake.plan(id, [{ text: "Try", status: "active" }, { text: "Test", status: "pending" }]);
+    send(M2, "more");
+    fake.drop(id, M2, "refused");
+    expect(currentSteps(conversation)?.label).toBe("Try");
+    fake.task(id, null, { kind: "shell", background: true, description: "npm run dev" });
+    fake.endTurn(id);
+    expect(currentSteps(conversation)).toMatchObject({ label: "Try", count: "1 of 2", still: false });
+  });
+
+  it("keeps child lists off the line, including a late child with no call", () => {
+    const { conversation, fake, id } = played();
+    fake.startTurn(id);
+    const child = fake.startTool(id, "helper", {}, { kind: "agent" });
+    for (const parent of [child, "unknown"]) {
+      fake.emit(id, { type: "plan", parent, call: null, text: null,
+        steps: [{ text: "First", status: "active" }, { text: "Next", status: "pending" }] });
+    }
+    expect(conversation.call(child)?.parts[0]?.kind).toBe("plan");
+    expect(currentSteps(conversation)).toBeNull();
   });
 
   it("keeps a turn's diff", () => {
@@ -1627,7 +1716,67 @@ it("attaches a live MCP view to its completed step and keeps the text result", (
   fake.finishTool(id, call, "echoed");
   fake.endTurn(id);
   conversation.apply(app);
-  expect(conversation.call(call)).toMatchObject({ result: "echoed", app: { token: "view", server: "demo" } });
+  const step = conversation.call(call)!;
+  expect(step).toMatchObject({ result: "echoed", app: { token: "view", server: "demo", tool: "echo" } });
+  expect(step.app?.takeAutomaticStart()).toBe(false);
+  expect(segments([step, { ...step, call: "another", app: undefined }]).map(s => s.kind)).toEqual(["work", "app", "work"]);
+});
+
+it("consumes only the core's automatic start once and retires the handle on resume", () => {
+  const { fake, conversation, id, send } = played({}, "codex");
+  send(M1, "show");
+  fake.startTurn(id);
+  const call = fake.startTool(id, "mcp__chord__present_app", {}, { kind: "mcp" });
+  fake.finishTool(id, call, "Ready");
+  const event = { type: "mcpApp", call, token: "view", server: "chord", tool: "present_app", autoOpen: true } as const;
+  conversation.apply(event);
+  expect(conversation.call(call)?.app?.takeAutomaticStart()).toBe(true);
+  conversation.apply(event);
+  expect(conversation.call(call)?.app?.takeAutomaticStart()).toBe(false);
+  conversation.resumed();
+  expect(conversation.call(call)?.app?.token).toBeNull();
+});
+
+it.each([
+  ["The user denied this tool.", true],
+  ["MCP app ready. Open the tool step to use it.", false],
+  ["MCP app ready in the conversation.", false],
+] as const)("shows only successful past presentations for %s", (output, error) => {
+  const c = new Conversation();
+  c.lay({ cut: false, items: [
+    { at: 1, event: { type: "toolStarted", parent: null, call: "p", kind: "mcp", name: "mcp__chord__present_app" } },
+    { at: 2, event: { type: "toolFinished", parent: null, call: "p", output, error, changes: [], truncated: false } },
+  ] }, null);
+  render(Parts, { parts: [c.call("p")!], root: null });
+  if (error) expect(screen.queryByTestId("mcp-app")).toBeNull();
+  else expect(screen.getByTestId("mcp-app").textContent?.trim()).toBe("This app is no longer running.");
+});
+
+it("retires presentations heard before the reload snapshot", () => {
+  const { fake, conversation, id, send } = played({}, "codex");
+  send(M1, "show");
+  fake.startTurn(id);
+  const call = fake.startTool(id, "mcp__chord__present_app", {}, { kind: "mcp" });
+  fake.finishTool(id, call, "Ready");
+  conversation.apply({ type: "mcpApp", call, token: "view", server: "chord", autoOpen: true });
+  conversation.restore(fake.snapshot(id));
+  expect(conversation.call(call)?.app?.takeAutomaticStart()).toBe(false);
+});
+
+it("draws old presentations as text even when the transcript includes a handle", () => {
+  const conversation = new Conversation();
+  const call = "past";
+  conversation.lay({ cut: false, items: [
+    { at: 1, event: { type: "toolStarted", parent: null, call, kind: "mcp", name: "mcp__chord__present_app" } },
+    { at: 2, event: { type: "toolFinished", parent: null, call, output: "Ready", error: false, changes: [], truncated: false } },
+    { at: 3, event: { type: "mcpApp", call, token: "view", server: "chord", autoOpen: true } },
+  ] }, null);
+  const step = conversation.call(call)!;
+  expect(step.app?.token).toBeNull();
+  expect(step.app?.takeAutomaticStart()).toBe(false);
+  render(Parts, { parts: [step], root: null });
+  expect(screen.getByTestId("mcp-app")).toHaveTextContent("This app is no longer running.");
+  expect(screen.queryByTestId("app-open")).toBeNull();
 });
 
 

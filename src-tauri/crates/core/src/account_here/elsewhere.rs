@@ -85,6 +85,10 @@ pub struct SessionRow {
     /// started.
     #[serde(default)]
     pub starter: Option<String>,
+    /// True for a manual reopen, false when the child resumes whole.
+    /// A row without a decision leaves the stored link alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detached: Option<bool>,
 }
 
 impl From<&crate::sessions_held::HeldRow> for SessionRow {
@@ -102,6 +106,7 @@ impl From<&crate::sessions_held::HeldRow> for SessionRow {
             running: row.running.unwrap_or(false),
             cwd: row.cwd.clone(),
             starter: row.starter.clone(),
+            detached: row.detached,
         }
     }
 }
@@ -187,6 +192,8 @@ pub(super) struct Held {
     /// The sessions archived or pruned off the list since the last pass,
     /// whose records go.
     pub forget: Vec<String>,
+    /// Recent explicit removals for devices reconnecting to this host.
+    pub removed: Vec<String>,
     /// When the last pass ended.
     pub written_at: Option<u64>,
     /// A pass is under way.
@@ -217,6 +224,8 @@ pub(super) struct Pass {
 impl Held {
     /// Takes the rows the window holds. Answers whether they changed.
     pub fn report(&mut self, rows: Vec<SessionRow>, now: u64) -> bool {
+        self.removed
+            .retain(|token| !rows.iter().any(|row| row.token == *token));
         if self.rows == rows {
             return false;
         }
@@ -258,6 +267,12 @@ impl Held {
         self.rows.retain(|row| !tokens.contains(&row.token));
         self.ended.retain(|token| !tokens.contains(token));
         for token in tokens {
+            if !self.removed.contains(&token) {
+                self.removed.push(token.clone());
+                if self.removed.len() > 256 {
+                    self.removed.remove(0);
+                }
+            }
             if !self.forget.contains(&token) {
                 self.forget.push(token);
             }
@@ -364,10 +379,18 @@ impl super::AccountHere {
             let mut slot = self.inner.slot();
             slot.conversation_ending
                 .retain(|row| !tokens.contains(&row.token));
-            slot.held.forget(tokens, now);
+            slot.held.forget(tokens.clone(), now);
         }
+        self.inner.sink.emit(
+            crate::sessions_held::SESSIONS_HELD,
+            serde_json::json!({"rows":[],"gone":[],"removed":tokens}),
+        );
         self.inner.poke();
         Ok(())
+    }
+
+    pub(crate) fn removed_sessions(&self) -> Vec<String> {
+        self.inner.slot().held.removed.clone()
     }
 
     /// The window closed: it holds no sessions, and a turn it showed
@@ -697,6 +720,7 @@ fn gather(
             running: row.running,
             work,
             starter: row.starter.clone(),
+            detached: row.detached,
         });
         if let Some(listed) = store
             .as_ref()

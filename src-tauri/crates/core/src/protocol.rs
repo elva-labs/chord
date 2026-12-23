@@ -48,6 +48,8 @@ pub const RELEASES: &[(&str, u32)] = &[
     ("1.0.0-beta.32", 1),
     ("1.0.0-beta.33", 1),
     ("1.0.0-beta.34", 1),
+    ("1.0.0-beta.35", 1),
+    ("1.0.0-beta.36", 1),
 ];
 
 /// The last release from before protocol numbers, which knows no `hello`.
@@ -75,7 +77,7 @@ fn hello(core: &Core, params: Value) -> Result<Value, String> {
             "protocol": protocol,
             "version": version,
             "resumed": false,
-            "can": [HISTORY_BY_ACCOUNT, HISTORY_PARTS, chord_link::protocol::PHONE_COMPOSER, chord_link::protocol::NOTIFICATIONS, chord_link::protocol::NOTIFICATION_REFRESH],
+            "can": [chord_link::protocol::FRAME_REPAIR, HISTORY_BY_ACCOUNT, HISTORY_PARTS, chord_link::protocol::PHONE_COMPOSER, chord_link::protocol::NOTIFICATIONS, chord_link::protocol::NOTIFICATION_REFRESH],
             "composerHarnesses": core.harnesses().iter().map(|h| json!({
                 "id": h.id, "modes": h.modes, "readsOnly": h.reads_only,
                 "compact": h.caps.compacts_when_asked,
@@ -419,6 +421,7 @@ struct SignInParams {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct IntegratedTrustParams {
+    expected: Option<PathBuf>,
     agent: String,
     project: PathBuf,
     #[serde(default)]
@@ -1030,6 +1033,53 @@ struct DirsParams {
     path: String,
 }
 
+/// Fields the phone needs to draw the list and address a run.
+fn phone_row(row: &crate::sessions_held::HeldRow) -> Value {
+    let mut summary = json!({
+        "token": row.token,
+        "project": row.project,
+        "title": row.title,
+        "harness": row.harness,
+        "starter": row.starter,
+        "started": row.started,
+        "lastTurn": row.last_turn,
+        "running": row.running,
+        "run": row.run,
+        "terminal": row.terminal,
+        "unread": row.unread,
+        "waits": row.waits,
+        "waitsFor": row.waits_for,
+        "historyByToken": row.conversation.is_some()
+    });
+    summary
+        .as_object_mut()
+        .unwrap()
+        .retain(|_, value| !value.is_null());
+    summary
+}
+
+/// The phone resolves transcript locations only when reading a conversation.
+/// The token belongs to a row this machine currently holds.
+fn history_params(core: &Core, mut params: Value) -> Result<Value, String> {
+    let Some(token) = params.get("heldToken").and_then(Value::as_str) else {
+        return Ok(params);
+    };
+    let row = core
+        .sessions_held()
+        .into_iter()
+        .find(|row| row.token == token)
+        .ok_or("That session is no longer listed.")?;
+    params["agent"] = json!(row.harness);
+    params["project"] = json!(row.project);
+    params["cwd"] = json!(row.cwd);
+    params["account"] = json!(row.harness_account);
+    params["configDir"] = Value::Null;
+    params["session"] = json!(row
+        .conversation
+        .ok_or("The session has no conversation to read.")?);
+    Ok(params)
+}
+
 /// The directory a history is read from: the one given, else the named
 /// account's for the harness.
 fn history_dir(
@@ -1267,9 +1317,9 @@ fn run(
             let p: IntegratedTrustParams = parse(params)?;
             core.integrated_trust(
                 &p.agent,
-                &p.project,
-                p.cwd.as_deref(),
+                p.cwd.as_deref().unwrap_or(&p.project),
                 p.config_dir.as_deref(),
+                p.expected.as_deref(),
             )?;
             Ok(Value::Null)
         }
@@ -1379,7 +1429,7 @@ fn run(
             )?)
         }
         "integrated_history" => {
-            let p: IntegratedHistoryParams = parse(params)?;
+            let p: IntegratedHistoryParams = parse(history_params(core, params)?)?;
             let config_dir = history_dir(core, &p.agent, p.config_dir, p.account.as_deref())?;
             let read = if p.images_apart || p.part.is_some() {
                 Core::integrated_history_apart
@@ -1400,7 +1450,10 @@ fn run(
             }
         }
         "history_images" => {
-            let p: HistoryImagesParams = parse(params)?;
+            if params.get("picture").is_some() {
+                return core.pictures.read(core, parse(params)?);
+            }
+            let p: HistoryImagesParams = parse(history_params(core, params)?)?;
             let config_dir = history_dir(core, &p.agent, p.config_dir, p.account.as_deref())?;
             value(core.history_images(
                 &p.agent,
@@ -1504,7 +1557,25 @@ fn run(
             Ok(Value::Null)
         }
         "running" => Ok(json!(core.running())),
-        "sessions_held" => Ok(json!({ "rows": core.sessions_held() })),
+        "sessions_held" => {
+            let rows = core.sessions_held();
+            let rows = if params["phoneList"] == true {
+                json!(rows.iter().map(phone_row).collect::<Vec<_>>())
+            } else {
+                json!(rows)
+            };
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows", target_os = "linux"),
+                not(target_env = "musl")
+            ))]
+            if let Ok(account) = core.account() {
+                let removed = account.removed_sessions();
+                if !removed.is_empty() {
+                    return Ok(json!({ "rows": rows, "removed": removed }));
+                }
+            }
+            Ok(json!({ "rows": rows }))
+        }
         "sessions_held_resume" => {
             let p: TokenParams = parse(params)?;
             value(core.sessions_held_resume(&p.token)?)
@@ -1798,14 +1869,24 @@ fn run(
             core.capture_session_logins(&accounts)?;
             Ok(Value::Null)
         }
-        "session_store_get" => value(core.session_store_get()?),
+        "session_store_get" => {
+            let mut stored = core.session_store_get()?;
+            core.session_store()?.relay_history(&mut stored.data, true);
+            value(stored)
+        }
         "session_store_hand_over" => {
             let p: SessionStoreHandOverParams = parse(params)?;
-            value(core.session_store_hand_over(p.held)?)
+            let mut stored = core.session_store_hand_over(p.held)?;
+            core.session_store()?.relay_history(&mut stored.data, true);
+            value(stored)
         }
         "session_store_update" => {
             let p: SessionStoreUpdateParams = parse(params)?;
-            value(core.session_store_update(&p.change, p.base_version)?)
+            let mut outcome = core.session_store_update(&p.change, p.base_version)?;
+            if let Some(data) = &mut outcome.data {
+                core.session_store()?.relay_history(data, true);
+            }
+            value(outcome)
         }
         "goal_set" => {
             let p: GoalParams = parse(params)?;
@@ -2540,6 +2621,145 @@ mod tests {
         )
         .unwrap();
         assert_eq!(images, json!([]));
+    }
+
+    #[test]
+    fn phone_pictures_are_scoped_to_held_history_and_read_in_parts() {
+        crate::scratch::isolate();
+        let home = Scratch::new("protocol-picture");
+        let project = std::path::Path::new("/projects/demo");
+        let work = home.join("work");
+        let folder = crate::claude_records::directory_for(&work, project);
+        std::fs::create_dir_all(&folder).unwrap();
+        use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+        use image::ImageEncoder;
+        // Two parts, under the test reader's 64 KiB line limit.
+        let mut bytes = Vec::new();
+        PngEncoder::new_with_quality(
+            &mut bytes,
+            CompressionType::Uncompressed,
+            FilterType::NoFilter,
+        )
+        .write_image(
+            &vec![72; 120 * 90 * 3],
+            120,
+            90,
+            image::ExtendedColorType::Rgb8,
+        )
+        .unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let entry = json!({"type":"user","uuid":"u-1","parentUuid":null,"message":{"role":"user","content":[
+            {"type":"image","source":{"type":"base64","media_type":"image/png","data":data}}
+        ]}});
+        let path = folder.join("s1.jsonl");
+        std::fs::write(&path, format!("{entry}\n")).unwrap();
+        let core = Core::at_home_with_registry(
+            Arc::new(Recorder::default()),
+            Some(home.to_path_buf()),
+            crate::adapter::Registry::default(),
+        );
+        core.settings_set(
+            &json!({"accounts":{"list":{"Work":{"directories":{"claude-code":work}}}}}),
+        )
+        .unwrap();
+        let history = dispatch(
+            &core,
+            "integrated_history",
+            json!({
+                "project":project,"agent":"claude-code","session":"s1","account":"Work","part":{}
+            }),
+            no_output,
+        )
+        .unwrap();
+        let image = &history["items"][0]["event"]["images"][0];
+        assert_eq!(image["data"], "");
+        let picture = &image["picture"];
+        assert_eq!(picture["width"], 120);
+        assert_eq!(picture["height"], 90);
+        let ask = |params| dispatch(&core, "history_images", params, no_output);
+        let mut params = json!({"token":"t","picture":picture["id"],"full":false,"offset":0});
+        assert!(ask(params.clone()).is_err());
+        core.sessions_held_here(vec![serde_json::from_value(json!({
+            "token":"t","project":project,"harness":"claude-code","conversation":"s1","harnessAccount":"Work"
+        })).unwrap()]);
+        let mut forged = params.clone();
+        forged["project"] = json!("/elsewhere");
+        assert!(ask(forged).is_err());
+        let mut unknown = params.clone();
+        unknown["picture"] = json!("x".repeat(43));
+        assert_eq!(ask(unknown).unwrap(), Value::Null);
+        let small = ask(params.clone()).unwrap();
+        assert_eq!(small["mediaType"], "image/jpeg");
+        assert!(small["total"].as_u64().unwrap() <= 32768);
+        params["full"] = json!(true);
+        let mut got = String::new();
+        assert!(data.len() > 32768);
+        while got.len() < data.len() {
+            params["offset"] = json!(got.len());
+            if !got.is_empty() {
+                assert!(dispatch_by(
+                    &core,
+                    "history_images",
+                    params.clone(),
+                    Some(crate::caller::By::default()),
+                    no_output
+                )
+                .is_err());
+            }
+            let chunk = ask(params.clone()).unwrap();
+            let part = chunk["data"].as_str().unwrap();
+            assert!(part.len() <= 32768);
+            got.push_str(part);
+        }
+        assert_eq!(got, data);
+        std::fs::remove_file(&path).unwrap();
+        params["offset"] = json!(0);
+        assert!(ask(params.clone()).is_err());
+        std::fs::write(&path, format!("{entry}\n")).unwrap();
+        assert_eq!(ask(params).unwrap()["total"], data.len());
+
+        // Neither a picture over the limit nor one that does not decode is
+        // worth asking for again.
+        let mut large = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut large)
+            .write_image(&[72; 3], 1, 1, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        // The frame header holds its length, the depth, then both sides.
+        let frame = large
+            .windows(2)
+            .position(|two| two == [0xff, 0xc0])
+            .unwrap()
+            + 5;
+        large[frame..frame + 2].copy_from_slice(&5000u16.to_be_bytes());
+        large[frame + 2..frame + 4].copy_from_slice(&6000u16.to_be_bytes());
+        let content: Vec<Value> = [&large[..], b"not a picture"]
+            .map(|bytes| {
+                let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+                json!({"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":data}})
+            })
+            .into();
+        let entry = json!({"type":"user","uuid":"u-2","parentUuid":null,"message":{"role":"user","content":content}});
+        std::fs::write(folder.join("s2.jsonl"), format!("{entry}\n")).unwrap();
+        core.sessions_held_here(vec![serde_json::from_value(json!({
+            "token":"t","project":project,"harness":"claude-code","conversation":"s2","harnessAccount":"Work"
+        })).unwrap()]);
+        let history = dispatch(
+            &core,
+            "integrated_history",
+            json!({
+                "project":project,"agent":"claude-code","session":"s2","account":"Work","part":{}
+            }),
+            no_output,
+        )
+        .unwrap();
+        let images = &history["items"][0]["event"]["images"];
+        assert_eq!(images[0]["picture"]["width"], 6000);
+        assert_eq!(images[1]["picture"]["width"], 0);
+        for image in images.as_array().unwrap() {
+            let params =
+                json!({"token":"t","picture":image["picture"]["id"],"full":false,"offset":0});
+            assert_eq!(ask(params).unwrap_err(), crate::history_picture::UNSHOWABLE);
+        }
     }
 
     // A history asked for with its images apart carries none of their
@@ -3304,6 +3524,327 @@ mod tests {
     }
 
     #[test]
+    fn worktree_trust_records_only_the_folder_confirmed_over_the_wire() {
+        let home = crate::scratch::Scratch::new("trust-target");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.to_path_buf());
+        let root = home.join("repo");
+        let repo = crate::hook::tests::repository(&root);
+        let root = dunce::canonicalize(root).unwrap();
+        let tree = home.join("first");
+        repo.worktree("first", &tree, None).unwrap();
+        let tree = dunce::canonicalize(tree).unwrap();
+        let other = home.join("second");
+        repo.worktree("second", &other, None).unwrap();
+        let status = |args: &Value| {
+            dispatch(&core, "integrated_trust_status", args.clone(), no_output).unwrap()
+        };
+        let trust = |args| dispatch(&core, "integrated_trust", args, no_output);
+        for agent in ["codex", "antigravity", "claude-code"] {
+            let mut args = json!({"agent": agent, "project": home.path(), "cwd": tree, "configDir": home.join(agent)});
+            let shown = status(&args);
+            assert_eq!(shown["resolved"], json!(tree));
+            assert_eq!(shown["target"], json!(root), "{agent}");
+            let scope = match agent {
+                "codex" => "covers the whole repository and all its worktrees, including later ones. Folders and worktrees with their own records keep them.",
+                "antigravity" => "covers the project and all its worktrees, including later ones.",
+                _ => "covers the repository, its current and future worktrees, and the folders inside them.",
+            };
+            assert_eq!(shown["worktree"], json!({"inside": false, "scope": scope}));
+            args["expected"] = json!(other);
+            assert!(trust(args.clone()).is_err());
+            assert_eq!(status(&args)["trusted"], false);
+            args["expected"] = shown["target"].clone();
+            trust(args.clone()).unwrap();
+            assert_eq!(status(&args)["trusted"], true);
+            args["cwd"] = json!(other);
+            assert_eq!(status(&args)["trusted"], true);
+        }
+
+        // A window that did not send a target only showed the worktree.
+        let mut old = json!({"agent": "codex", "project": tree, "configDir": home.join("old")});
+        trust(old.clone()).unwrap();
+        assert_eq!(status(&old)["trusted"], true);
+        old["project"] = json!(other);
+        assert_eq!(status(&old)["trusted"], false);
+    }
+
+    #[test]
+    fn worktree_trust_requires_the_checkout_and_repository_to_name_each_other() {
+        let home = crate::scratch::Scratch::new("trust-ownership");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.to_path_buf());
+        let root = home.join("repo");
+        let repo = crate::hook::tests::repository(&root);
+        let tree = home.join("tree");
+        repo.worktree("tree", &tree, None).unwrap();
+        let copied = home.join("copied");
+        std::fs::create_dir(&copied).unwrap();
+        std::fs::copy(tree.join(".git"), copied.join(".git")).unwrap();
+        let forged = home.join("forged");
+        let git = forged.join("g");
+        std::fs::create_dir_all(&git).unwrap();
+        std::fs::write(forged.join(".git"), "gitdir: ./g\n").unwrap();
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/x\n").unwrap();
+        std::fs::write(
+            git.join("commondir"),
+            format!("{}\n", root.join(".git").display()),
+        )
+        .unwrap();
+        std::fs::write(
+            git.join("gitdir"),
+            format!("{}\n", forged.join(".git").display()),
+        )
+        .unwrap();
+        let elsewhere = home.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        repo.config()
+            .unwrap()
+            .set_str("core.worktree", elsewhere.to_str().unwrap())
+            .unwrap();
+
+        for agent in ["antigravity", "claude-code", "codex"] {
+            let args = |path: &std::path::Path| json!({"agent":agent,"project":path,"configDir":home.join(agent)});
+            let status =
+                |path| dispatch(&core, "integrated_trust_status", args(path), no_output).unwrap();
+            dispatch(&core, "integrated_trust", args(&elsewhere), no_output).unwrap();
+            assert_eq!(
+                status(&tree)["target"],
+                json!(dunce::canonicalize(&root).unwrap()),
+                "{agent}"
+            );
+            assert_eq!(status(&tree)["trusted"], false);
+            let mut answer = args(&tree);
+            answer["expected"] = status(&tree)["target"].clone();
+            let dot = tree.join(".git");
+            let contents = std::fs::read(&dot).unwrap();
+            std::fs::write(&dot, "gitdir: ./missing").unwrap();
+            assert!(dispatch(&core, "integrated_trust", answer, no_output).is_err());
+            std::fs::write(&dot, contents).unwrap();
+            assert_eq!(status(&root)["trusted"], false);
+            dispatch(&core, "integrated_trust", args(&root), no_output).unwrap();
+            assert_eq!(status(&tree)["trusted"], true);
+            for fake in [&copied, &forged] {
+                assert_eq!(
+                    status(fake)["target"],
+                    json!(dunce::canonicalize(fake).unwrap()),
+                    "{agent}"
+                );
+                assert_eq!(status(fake)["trusted"], false, "{agent}: {fake:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn worktree_trust_never_promotes_chords_folder_its_contents_or_its_ancestors() {
+        for which in ["home", "parent", "chord", "chats", "inside", "project"] {
+            let scratch = crate::scratch::Scratch::new("trust-boundary");
+            let home = scratch.join("home");
+            std::fs::create_dir(&home).unwrap();
+            let core = Core::in_home(Arc::new(Recorder::default()), home.clone());
+            let root = match which {
+                "home" => home.clone(),
+                "parent" => scratch.to_path_buf(),
+                "chord" => crate::home::dir(&home),
+                "chats" => crate::chats::path(&home),
+                "inside" => crate::home::dir(&home).join("nested/repo"),
+                _ => home.join("repo"),
+            };
+            let repo = crate::hook::tests::repository(&root);
+            let tree = if which == "inside" {
+                crate::home::dir(&home).join("tree")
+            } else {
+                scratch.join("tree")
+            };
+            repo.worktree("tree", &tree, None).unwrap();
+            let sub = tree.join("pkg");
+            std::fs::create_dir(&sub).unwrap();
+            for agent in ["codex", "antigravity", "claude-code"] {
+                for folder in [&sub, &tree] {
+                    let mut args =
+                        json!({"agent":agent,"project":folder,"configDir":home.join(agent)});
+                    let status =
+                        dispatch(&core, "integrated_trust_status", args.clone(), no_output)
+                            .unwrap();
+                    let expected = if which == "project" { &root } else { folder };
+                    assert_eq!(
+                        status["target"],
+                        json!(dunce::canonicalize(expected).unwrap()),
+                        "{which} {agent}"
+                    );
+                    if which == "project" {
+                        assert_eq!(status["worktree"]["inside"], folder == &sub);
+                    } else {
+                        assert!(status["worktree"].is_null());
+                        args["expected"] = json!(dunce::canonicalize(&root).unwrap());
+                        assert!(
+                            dispatch(&core, "integrated_trust", args.clone(), no_output).is_err()
+                        );
+                        args["expected"] = status["target"].clone();
+                        dispatch(&core, "integrated_trust", args.clone(), no_output).unwrap();
+                        let after =
+                            dispatch(&core, "integrated_trust_status", args, no_output).unwrap();
+                        assert_eq!(after["trusted"], true);
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worktree_trust_protects_the_resolved_chord_folder_and_its_parents() {
+        let scratch = crate::scratch::Scratch::new("trust-chord-link");
+        let home = scratch.join("home");
+        std::fs::create_dir(&home).unwrap();
+        let root = scratch.join("repo");
+        let repo = crate::hook::tests::repository(&root);
+        let tree = scratch.join("tree");
+        repo.worktree("tree", &tree, None).unwrap();
+        assert!(crate::trust::offer(&home, &tree).is_some());
+        let chord = root.join("data");
+        std::fs::create_dir(&chord).unwrap();
+        std::os::unix::fs::symlink(&chord, crate::home::dir(&home)).unwrap();
+        assert!(crate::trust::offer(&home, &tree).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worktree_trust_never_records_a_link_to_chats() {
+        let home = crate::scratch::Scratch::new("trust-chats-link");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.to_path_buf());
+        let chats = crate::chats::path(&home);
+        std::fs::create_dir_all(&chats).unwrap();
+        let alias = home.join("alias");
+        std::os::unix::fs::symlink(&chats, &alias).unwrap();
+        for agent in ["codex", "antigravity", "claude-code"] {
+            let args = json!({"agent":agent,"project":alias,"configDir":home.join(agent)});
+            assert!(dispatch(&core, "integrated_trust", args.clone(), no_output).is_err());
+            let status = dispatch(&core, "integrated_trust_status", args, no_output).unwrap();
+            assert_eq!(status["trusted"], false);
+        }
+    }
+
+    #[test]
+    fn claude_worktree_trust_ignores_default_false_on_the_root_and_worktrees() {
+        let home = crate::scratch::Scratch::new("trust-claude");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.to_path_buf());
+        let root = home.join("repo");
+        let repo = crate::hook::tests::repository(&root);
+        let tree = home.join("tree");
+        let other = home.join("other");
+        repo.worktree("tree", &tree, None).unwrap();
+        repo.worktree("other", &other, None).unwrap();
+        let root = dunce::canonicalize(root).unwrap();
+        let tree = dunce::canonicalize(tree).unwrap();
+        let other = dunce::canonicalize(other).unwrap();
+        let key = |p: &std::path::Path| p.to_str().unwrap().replace('\\', "/");
+        let file = home.join(".claude.json");
+        let status = |args: &Value| {
+            dispatch(&core, "integrated_trust_status", args.clone(), no_output).unwrap()
+        };
+        for entry in [&root, &tree] {
+            let state = json!({"projects":{
+                key(entry):{"hasTrustDialogAccepted":false},
+                key(&other):{"hasTrustDialogAccepted":false}
+            }});
+            std::fs::write(&file, state.to_string()).unwrap();
+            let mut args = json!({"agent":"claude-code","project":tree,"configDir":home.path()});
+            let shown = status(&args);
+            assert_eq!(shown["trusted"], false);
+            assert_eq!(shown["target"], json!(root));
+            args["expected"] = shown["target"].clone();
+            dispatch(&core, "integrated_trust", args.clone(), no_output).unwrap();
+            assert_eq!(status(&args)["trusted"], true);
+            args["project"] = json!(other);
+            assert_eq!(status(&args)["trusted"], true);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_trust_through_a_link_counts_either_spelling_with_old_and_new_windows() {
+        let home = crate::scratch::Scratch::new("trust-claude-link");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.to_path_buf());
+        let real = home.join("real");
+        std::fs::create_dir(&real).unwrap();
+        let real = dunce::canonicalize(real).unwrap();
+        let alias = home.join("alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let file = home.join(".claude.json");
+        let status = |args: &Value| {
+            dispatch(&core, "integrated_trust_status", args.clone(), no_output).unwrap()
+        };
+        let values = [None, Some(false), Some(true)];
+        for given in values {
+            for resolved in values {
+                let mut projects = serde_json::Map::new();
+                for (path, value) in [(&alias, given), (&real, resolved)] {
+                    if let Some(value) = value {
+                        projects.insert(
+                            path.to_str().unwrap().to_owned(),
+                            json!({"hasTrustDialogAccepted":value}),
+                        );
+                    }
+                }
+                let state = json!({"projects": projects}).to_string();
+                for old in [false, true] {
+                    std::fs::write(&file, &state).unwrap();
+                    let mut args =
+                        json!({"agent":"claude-code","project":alias,"configDir":home.path()});
+                    let shown = status(&args);
+                    let case = format!("given={given:?}, resolved={resolved:?}, old={old}");
+                    assert_eq!(
+                        shown["trusted"],
+                        given == Some(true) || resolved == Some(true),
+                        "{case}"
+                    );
+                    if !old {
+                        args["expected"] = shown["target"].clone();
+                    }
+                    dispatch(&core, "integrated_trust", args.clone(), no_output).unwrap();
+                    assert_eq!(status(&args)["trusted"], true, "{case}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn codex_worktree_trust_rechecks_both_records_before_writing() {
+        let home = crate::scratch::Scratch::new("trust-records");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.to_path_buf());
+        let root = home.join("repo");
+        let repo = crate::hook::tests::repository(&root);
+        let tree = home.join("tree");
+        repo.worktree("tree", &tree, None).unwrap();
+        let root = dunce::canonicalize(root).unwrap();
+        let tree = dunce::canonicalize(tree).unwrap();
+        let config = home.join("config.toml");
+        let mut args = json!({"agent":"codex","project":tree,"configDir":home.path()});
+        let status = |args: &Value| {
+            dispatch(&core, "integrated_trust_status", args.clone(), no_output).unwrap()
+        };
+        for path in [&root, &tree] {
+            for record in ["note = 1", "trust_level = 'untrusted'"] {
+                std::fs::write(&config, "").unwrap();
+                args["expected"] = status(&args)["target"].clone();
+                assert_eq!(args["expected"], json!(root));
+                let changed = format!("[projects.'{}']\n{record}\n", path.display());
+                std::fs::write(&config, &changed).unwrap();
+                assert!(dispatch(&core, "integrated_trust", args.clone(), no_output).is_err());
+                assert_eq!(std::fs::read_to_string(&config).unwrap(), changed);
+                args["expected"] = status(&args)["target"].clone();
+                assert_eq!(args["expected"], json!(tree));
+                std::fs::write(&config, "").unwrap();
+                assert!(dispatch(&core, "integrated_trust", args.clone(), no_output).is_err());
+                assert_eq!(std::fs::read_to_string(&config).unwrap(), "");
+                std::fs::write(&config, &changed).unwrap();
+                dispatch(&core, "integrated_trust", args.clone(), no_output).unwrap();
+                assert_eq!(status(&args)["trusted"], true);
+                assert!(!crate::codex_install::codex_trusts(&config, &root));
+            }
+        }
+    }
+
+    #[test]
     fn a_secret_is_given_listed_swapped_and_forgotten_over_the_wire() {
         let home = crate::scratch::Scratch::new("protocol-secrets");
         let core = Core::in_home(Arc::new(Recorder::default()), home.to_path_buf());
@@ -3865,6 +4406,22 @@ mod tests {
             row("t-1", "/work/chord"),
             row("t-2", "chord://m-2/srv"),
         ]);
+        let summary =
+            dispatch(&core, "sessions_held", json!({"phoneList":true}), no_output).unwrap();
+        let phone = &summary["rows"][0];
+        assert_eq!(phone["historyByToken"], true);
+        assert_eq!(phone["waits"], "question");
+        assert!(phone.get("conversation").is_none() && phone.get("model").is_none());
+        let history = history_params(
+            &core,
+            json!({"heldToken":"t-1","configDir":"ignored","session":"wrong"}),
+        )
+        .unwrap();
+        assert_eq!(history["session"], "c-1");
+        assert_eq!(history["project"], "/work/chord");
+        assert!(history["configDir"].is_null());
+        assert!(history_params(&core, json!({"heldToken":"gone"})).is_err());
+
         let held = dispatch(&core, "sessions_held", Value::Null, no_output).unwrap();
         let rows = held["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 1, "{held}");
@@ -3970,6 +4527,10 @@ mod tests {
         core.sessions_held_here(vec![
             row("t-runs", Some("int-1"), Some("c-1")),
             row("t-fresh", None, None),
+            crate::sessions_held::HeldRow {
+                terminal: true,
+                ..row("t-terminal", None, Some("c-terminal"))
+            },
         ]);
         let resume = |token: &str| {
             dispatch(
@@ -3982,7 +4543,89 @@ mod tests {
         };
         assert!(resume("t-runs").contains("runs already"));
         assert!(resume("t-fresh").contains("no conversation"));
+        assert!(resume("t-terminal").contains("terminal session"));
         assert!(resume("t-gone").contains("no session held"));
+    }
+
+    #[test]
+    fn relay_history_follows_logged_starts_forward_across_continuations() {
+        let home = crate::scratch::Scratch::new("relay-continuations");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.path().to_path_buf());
+        core.usage_log(
+            "kid",
+            json!({"kind":"start","id":"first","starter":"lead"})
+                .as_object()
+                .unwrap()
+                .clone(),
+            None,
+        )
+        .unwrap();
+        let data = json!({
+            "tokens":{
+                "first":{"token":"kid","project":"/work"},
+                "fresh":{"token":"kid","project":"/work"},
+                "replacement":{"token":"new","project":"/work"},
+                "unrelated":{"token":"kid","project":"/work"}
+            },
+            "continuations":{
+                "fresh":{"from":"first"},
+                "replacement":{"back":"fresh"},
+                "first":{"back":"replacement"}
+            }
+        });
+        std::fs::write(
+            crate::session_store::store_path(home.path()),
+            data.to_string(),
+        )
+        .unwrap();
+        let result = dispatch(&core, "session_store_get", Value::Null, no_output).unwrap();
+        assert_eq!(result["data"]["usageOwners"]["replacement"], "lead");
+        assert_eq!(
+            result["data"]["usageStarters"],
+            json!(["first", "fresh", "replacement"])
+        );
+    }
+
+    #[test]
+    fn relay_history_supplements_the_desktop_and_respects_explicit_detachments() {
+        let home = crate::scratch::Scratch::new("relay-starters");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.path().to_path_buf());
+        let path = crate::session_store::store_path(home.path());
+        let mut data = json!({"tokens":{
+            "first":{"token":"kid","project":"/work"},
+            "main":{"token":"kid","project":"/work"},
+            "second":{"token":"other","project":"/work"},
+            "unknown":{"token":"uncertain","project":"/work"}
+        }, "quarantined":["unknown"]});
+        for (token, id) in [("kid", Some("first")), ("other", None), ("uncertain", None)] {
+            core.usage_log(
+                token,
+                json!({"kind":"start","id":id,"starter":"lead"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                None,
+            )
+            .unwrap();
+        }
+        let get = || {
+            dispatch(&core, "session_store_get", Value::Null, no_output).unwrap()["data"].clone()
+        };
+        for desktop in [None, Some(json!({"rows":{}, "waiting":{}}))] {
+            if let Some(desktop) = desktop {
+                data["desktop"] = desktop;
+            }
+            std::fs::write(&path, data.to_string()).unwrap();
+            assert_eq!(get()["usageStarters"], json!(["first", "second"]));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), data.to_string());
+        }
+        data["desktop"]["starters"] = json!({"local":"parent"});
+        data["desktop"]["detached"] = json!({"first":"kid"});
+        std::fs::write(&path, data.to_string()).unwrap();
+        assert_eq!(get()["usageStarters"], json!(["second"]));
+        data["desktop"]["detached"] = json!({"first":"old-binding"});
+        std::fs::write(&path, data.to_string()).unwrap();
+        assert_eq!(get()["usageStarters"], json!(["first", "second"]));
     }
 
     #[test]

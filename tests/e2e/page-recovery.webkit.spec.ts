@@ -52,8 +52,6 @@ test("a stopped app returns to its conversation with the draft and no running fr
     f.endTurn("int-1");
     f.emit("int-1",{type:"mcpApp",call,token:"view",server:"demo"});
   })()`);
-  await page.getByTestId("work-line").click();
-  await page.getByTestId("step-row").click();
   await page.getByTestId("app-open").click();
   await expect(page.getByTestId("app-frame")).toHaveCount(1);
   const draft = page.getByTestId("composer-input");
@@ -63,4 +61,9 @@ test("a stopped app returns to its conversation with the draft and no running fr
   await expect(page.getByTestId("app-stopped")).toBeVisible();
   await expect(page.getByTestId("app-open")).toBeVisible();
   await expect(page.getByTestId("app-frame")).toHaveCount(0);
+  await page.evaluate(() => {
+    window.__CHORD_CORE__!.integratedMcpApp = async () => ({ html: "<p>Retry</p>", input: {}, result: { content: [] }, tools: [] });
+  });
+  await page.getByTestId("app-open").click();
+  await expect(page.getByTestId("app-frame")).toHaveCount(1);
 });

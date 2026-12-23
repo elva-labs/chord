@@ -82,10 +82,13 @@ pub struct HeldRow {
     pub running: Option<bool>,
     /// The folder it works in, when it is not the project's.
     pub cwd: Option<String>,
-    /// The token of the session that started it, for one another session
-    /// started.
-    #[serde(default)]
+    /// The starter token, empty for an outside caller with no Chord row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starter: Option<String>,
+    /// True for a manual reopen, false when the child resumes whole.
+    /// A row without a decision leaves the stored link alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detached: Option<bool>,
     /// The id of its run, while one is up: the pty's, or the integrated
     /// session's.
     #[serde(default)]
@@ -93,7 +96,7 @@ pub struct HeldRow {
     #[serde(default)]
     pub model: Option<String>,
     /// The permission mode it runs in, where it is known.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
     #[serde(default)]
     pub unread: bool,
@@ -112,14 +115,14 @@ pub struct HeldRow {
     )]
     pub waits_for: Option<WaitLine>,
     /// The effort it runs at, where it is known.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     /// The Codex profile it runs under.
     #[serde(default)]
     pub profile: Option<String>,
     /// Whether it starts reading only; null leaves it to the core, which
     /// keeps a member of a team's run that reads only reading only.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reads_only: Option<bool>,
 }
 
@@ -151,6 +154,7 @@ pub struct RunHere {
 /// milliseconds, and the folder it ran in when that is not the project's.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StoredConversation {
+    pub starter: Option<String>,
     pub harness: String,
     pub account: Option<String>,
     pub last_turn: Option<u64>,
@@ -218,6 +222,7 @@ pub fn headless(
                 running: (!run.terminal).then_some(run.working),
                 cwd: run.cwd,
                 starter: None,
+                detached: None,
                 run: Some(run.id),
                 model: run.model,
                 mode: run.mode,
@@ -262,6 +267,7 @@ pub fn headless(
                 running: Some(false),
                 cwd: conversation.cwd.clone(),
                 starter: None,
+                detached: None,
                 run: None,
                 model: None,
                 mode: None,
@@ -273,6 +279,11 @@ pub fn headless(
                 profile: None,
                 reads_only: Some(store.reads_only.get(id).copied().unwrap_or(true)),
             });
+        }
+    }
+    for row in &mut rows {
+        if let Some(conversation) = row.conversation.as_ref().and_then(|id| found.get(id)) {
+            row.starter.clone_from(&conversation.starter);
         }
     }
     rows.sort_by(|a, b| {
@@ -569,6 +580,7 @@ mod tests {
             running: Some(false),
             cwd: None,
             starter: None,
+            detached: None,
             run: None,
             model: None,
             mode: None,
@@ -580,6 +592,27 @@ mod tests {
             profile: None,
             reads_only: None,
         }
+    }
+
+    #[test]
+    fn large_project_snapshot_keeps_every_token_and_omits_absent_options() {
+        let rows: Vec<_> = (0..1165)
+            .map(|i| {
+                let mut item = row(&format!("session-{i:04}"), "/work/store");
+                item.conversation = Some(format!("conversation-{i:04}"));
+                item.title = Some(format!("Review checkout change {i}"));
+                item.last_turn = Some(1_800_000_000_000 - i * 60_000);
+                item.starter = (i >= 1000).then(|| "former-starter".to_owned());
+                item
+            })
+            .collect();
+        let wire = serde_json::json!({"rows":rows});
+        assert_eq!(wire["rows"].as_array().unwrap().len(), 1165);
+        assert!(wire["rows"][0].get("effort").is_none());
+        let bytes = serde_json::to_vec(&wire).unwrap().len();
+        let restored: Vec<HeldRow> = serde_json::from_value(wire["rows"].clone()).unwrap();
+        assert_eq!(restored, rows);
+        eprintln!("sessions_held JSON bytes: {bytes}");
     }
 
     fn store() -> SessionData {
@@ -691,6 +724,7 @@ mod tests {
             .into_iter()
             .map(|id| {
                 let conversation = StoredConversation {
+                    starter: None,
                     harness: "claude".into(),
                     account: (id == "conv-2").then(|| "Work".into()),
                     last_turn: Some(9_000),

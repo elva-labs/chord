@@ -542,6 +542,20 @@ fn a_gap_that_does_not_fill_in_two_seconds_ends_the_session() {
 }
 
 #[test]
+fn closing_part_of_a_gap_buys_time_only_while_the_stream_advances() {
+    let now = Instant::now();
+    let mut order = Reorder::default();
+    order.receive(6, (), now).unwrap();
+    order.receive(1, (), now + 1500 * MS).unwrap();
+    assert_eq!(order.deadline(), Some(now + 3500 * MS));
+    order.receive(1, (), now + 2400 * MS).unwrap();
+    order.receive(5, (), now + 2600 * MS).unwrap();
+    assert_eq!(order.deadline(), Some(now + 3500 * MS));
+    order.receive(2, (), now + 3000 * MS).unwrap();
+    assert_eq!(order.check(now + 4000 * MS), Err(Gap));
+}
+
+#[test]
 fn more_than_256_frames_behind_a_gap_end_the_session() {
     let t0 = Instant::now();
     let mut reorder = Reorder::default();
@@ -631,6 +645,110 @@ fn deliver(to: &mut Session, frames: &[Vec<u8>], now: Instant) -> Result<Vec<Inc
         }
     }
     Ok(incoming)
+}
+
+#[test]
+fn full_rate_replay_survives_short_and_long_subscription_losses() {
+    for repair in [false, true] {
+        for large in [false, true] {
+            for loss_ms in [60, 150, 400, 2500] {
+                busy_takeover(repair, large, loss_ms);
+            }
+        }
+    }
+}
+
+fn busy_takeover(repair: bool, large: bool, loss_ms: u32) {
+    use super::resend::Sent;
+    use std::collections::VecDeque;
+    let Pair {
+        mut client,
+        mut host,
+        t0,
+    } = pair();
+    let offer = if repair {
+        r#"{"method":"hello","params":{"can":["frameRepair"]}}"#
+    } else {
+        r#"{"method":"hello"}"#
+    };
+    deliver(&mut host, &client.send(&line(offer), t0).unwrap(), t0).unwrap();
+    let answer = line(r#"{"result":{"protocol":4,"can":["frameRepair"]}}"#);
+    deliver(&mut client, &host.send(&answer, t0).unwrap(), t0).unwrap();
+    let mut pace = Pacer::default();
+    let mut sent = Sent::default();
+    let mut expected = Vec::new();
+    let mut got = Vec::new();
+    let phone = id(1);
+    let tick = Duration::from_micros(12500);
+    let start = t0 + MS * 4000;
+    let back = start - MS * 50;
+    let payload: String = noise(if large { 24500 } else { 0 })
+        .into_iter()
+        .map(|b| char::from(32 + b % 95))
+        .collect();
+    // The subscription returns before the announcement reaches the sender.
+    // A later frame opens a gap while the sender still has a full window.
+    for n in 0..320 {
+        if large && n % 4 != 0 {
+            continue;
+        }
+        let at = t0 + tick * n;
+        let record = line(&format!("{n}{payload}"));
+        let frames = host.send(&record, at).unwrap();
+        assert_eq!(frames.len(), 1);
+        let frame = &frames[0];
+        if large {
+            assert!((19500..=20480).contains(&frame.len()), "{}", frame.len());
+        }
+        assert_eq!(pace.ready_at(at, frame.len()), None);
+        pace.sent(at, frame.len());
+        sent.sent(at, phone, frame);
+        host.published(&FrameHeader::parse(frame).unwrap().0, frame, at);
+        expected.push(incoming(&record));
+        if at < back - MS * loss_ms || at >= back {
+            got.extend(deliver(&mut client, &frames, at).unwrap());
+        }
+    }
+    let mut queue: VecDeque<_> = sent
+        .again(start, Some(phone))
+        .into_iter()
+        .map(|(_, f)| f)
+        .collect();
+    let mut requests = 0;
+    for n in 0..480 {
+        let at = start + tick * n;
+        let controls = client.poll(at).unwrap_or_else(|e| {
+            panic!("loss {loss_ms}ms repair {repair} large {large} tick {n}: {e:?}")
+        });
+        for control in controls {
+            let (header, body) = FrameHeader::parse(&control).unwrap();
+            if let Some(frame) = host.receive(&header, body, at).retry {
+                requests += 1;
+                queue.push_front(frame);
+            }
+        }
+        while queue
+            .front()
+            .is_some_and(|frame| pace.ready_at(at, frame.len()).is_none())
+        {
+            let frame = queue.pop_front().unwrap();
+            pace.sent(at, frame.len());
+            got.extend(deliver(&mut client, &[frame], at).unwrap());
+            if loss_ms <= 400 && got.len() < expected.len() {
+                assert!(
+                    at < back + HOLD_TIME,
+                    "short gaps must fit the legacy deadline"
+                );
+            }
+        }
+        if queue.is_empty() {
+            break;
+        }
+    }
+    assert!(queue.is_empty());
+    assert_eq!(got.len(), expected.len());
+    assert_eq!(got, expected);
+    assert_eq!(requests > 0, repair);
 }
 
 #[test]
@@ -829,6 +947,7 @@ fn a_close_ends_the_session_after_what_came_before_it() {
         p.host.receive(&header, body, p.t0),
         Received {
             opened: true,
+            retry: None,
             incoming: vec![Incoming::Line("last".into())],
             end: Some(End::Closed(CloseReason::Done)),
         }

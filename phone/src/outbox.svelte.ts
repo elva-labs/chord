@@ -47,11 +47,11 @@
  */
 
 import { untrack } from "svelte";
-import { Attachments } from "./attachments.svelte";
-import { outOfReach, unsure, accountPhone, connected } from "./phone";
+import { Attachments, MADE_ROOM } from "./attachments.svelte";
+import { outOfReach, unsure, refused, accountPhone, connected } from "./phone";
 import type { Message } from "$lib/conversation.svelte";
 import { onceOpen } from "./gate.svelte";
-import { NO_CONVERSATION, NOT_RUNNING, completed, words, type ConversationMethod, type Phone } from "./phone";
+import { NO_CONVERSATION, NOT_RUNNING, completed, words, type ConversationMethod, type Phone, type SessionsList } from "./phone";
 import type { IntegratedEventBody, IntegratedHistory, IntegratedImage, IntegratedSnapshot } from "./core";
 
 /** What is picked and written so far for something the agent asked. */
@@ -78,7 +78,8 @@ export interface Unsent {
   /** Why it was not sent or not taken. */
   error: string | null;
   /** How many messages of the same words stood in the thread when it was
-      written; -1 where history had not been read. */
+      written, or were taken since from those before it; -1 where history
+      had not been read. */
   alike: number;
   /** It may have got there without the phone having heard so. */
   doubtful: boolean;
@@ -87,6 +88,8 @@ export interface Unsent {
   asked: boolean;
   heldBefore?: boolean;
   missingImages?: boolean;
+  /** Its images went to make room for newer ones. */
+  released?: boolean;
   run?: string | null;
   instance?: string | null;
 }
@@ -103,6 +106,8 @@ export interface Read {
 
 /** Why a message is marked that neither the history nor the run has. */
 const NOT_TAKEN = "the agent did not take it";
+export const MAY_ARRIVE = "The computer didn’t confirm removal. This message may still arrive.";
+export const NO_IMAGE = "The image wasn’t saved on this phone.";
 
 /** Why neither the run nor history can establish the delivery. */
 const UNSEEN = "whether the agent took it is not known";
@@ -112,30 +117,40 @@ const ASK_AGAIN =
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
+function renumbered(event: IntegratedEventBody, message: Unsent) {
+  // A transcript may retain the words but omit any or all attachments.
+  return event.type === "message" && !UUID.test(event.message) &&
+    event.text?.trim() === message.text.trim();
+}
+
 /** Whether the history says the agent took `message`: under its id, or,
     where the harness keeps none of the ids it is given and numbers the
     messages itself, by its words, said once more than when it was
-    written. */
-function took(history: IntegratedHistory, message: Unsent): boolean {
+    written and than the `ahead` messages of the same words sent before it
+    account for. */
+function took(history: IntegratedHistory, message: Unsent, ahead = 0): boolean {
   let alike = 0;
   for (const { event } of history.items) {
     if (event.type === "turnStarted" && event.messages.includes(message.id)) return true;
     if (event.type !== "message") continue;
     if (event.message === message.id) return true;
-    if (!UUID.test(event.message) && event.text?.trim() === message.text.trim()) alike += 1;
+    if (renumbered(event, message)) alike += 1;
   }
-  return message.alike >= 0 && alike > message.alike;
+  // A local attachment still waiting for its first attempt cannot be
+  // another device's picture with the same caption (often no caption).
+  if ((message.released || (message.images.length && message.state === "waiting")) && !message.doubtful && !message.heldBefore) return false;
+  return message.alike >= 0 && alike > message.alike + ahead;
 }
 
 /** Delivery evidence is read in this order; an absent receipt alone proves nothing. */
-export function deliveryDecision(message: Unsent, { waiting, history, partial, covered }: Read, sameRun = false): "taken" | "held" | "dropped" | "ask" | "retry" {
+export function deliveryDecision(message: Unsent, { waiting, history, partial, covered }: Read, sameRun = false, ahead = 0): "taken" | "held" | "dropped" | "ask" | "retry" {
   const receipt = waiting.find((receipt) => receipt.message === message.id);
   if (receipt?.state === "taken" || receipt?.state === "withdrawn") return "taken";
   if (receipt?.state === "dropped") return "dropped";
   if (receipt !== undefined) return "held";
-  if (history !== null && took(history, message)) return "taken";
+  if (history !== null && took(history, message, ahead)) return "taken";
   if (partial && (message.heldBefore || message.state === "held")) return covered?.includes(message.id) ? "dropped" : "ask";
-  const ambiguous = message.alike < 0 && history?.items.some(({ event }) => event.type === "message" && !UUID.test(event.message) && event.text?.trim() === message.text.trim());
+  const ambiguous = message.alike < 0 && history?.items.some(({ event }) => renumbered(event, message));
   if (ambiguous) return "ask";
   if (message.heldBefore || message.state === "held") return history !== null && !history.cut ? "dropped" : "ask";
   if (sameRun) return "retry";
@@ -149,6 +164,7 @@ const same = (message: Unsent, text: string, images: readonly IntegratedImage[])
     the start they share. */
 export interface Shown {
   failed(id: string, error: string): void;
+  removed?(id: string): void;
   waiting?(id: string): void;
   sending?(id: string): void;
   uncertain?(id: string, error: string): void;
@@ -169,7 +185,7 @@ export class Outbox {
   readonly token: string;
   /** What is written in the composer. */
   text = $state("");
-  readonly attachments = new Attachments();
+  readonly attachments = new Attachments((image) => fits(this, [image]));
   get images() { return this.attachments.images; }
   set images(value: IntegratedImage[]) { this.attachments.images = value; }
   /** The session is being started again. */
@@ -183,11 +199,18 @@ export class Outbox {
   #asks = new Map<string, AskDraft>();
   /** Messages put back into the composer that may have got there. */
   #doubts: Unsent[] = [];
+  /** A snapshot or cached receipt can repeat a refusal after dismissal.
+      Only its id survives. The last removal can be undone in memory. */
+  #removed = $state<string[]>([]);
+  #undo = $state.raw<{ message: Unsent; index: number; timer: ReturnType<typeof setTimeout> | null } | null>(null);
   /** The delivery of the last message written. */
   #last: Promise<void> = Promise.resolve();
   #cleared = false;
   notice = $state<string | null>(null);
-  #draftImagesMissing = false;
+
+  get pending() {
+    return this.unsent.length > 0 || this.text !== "" || this.images.length > 0 || this.attachments.needsReattachment;
+  }
 
   constructor(machine: string, token: string) {
     this.machine = machine;
@@ -197,6 +220,121 @@ export class Outbox {
   /** The messages not taken, in the order written. */
   get unsent(): readonly Unsent[] {
     return this.#unsent;
+  }
+
+  get removed() { return this.#removed; }
+  get undoable() { return this.#undo?.timer != null ? this.#undo.message : undefined; }
+  get undoImages() { return this.#undo?.message.images ?? []; }
+
+  /** A save can finish after a second removal or a change of account. */
+  get pendingRemoval() {
+    const undo = this.#undo;
+    if (!undo || undo.timer !== null) return null;
+    return () => {
+      if (this.#undo !== undo) return;
+      this.#undo = { ...undo, timer: setTimeout(() => this.#expireUndo(), 5000) };
+    };
+  }
+
+  #expireUndo() {
+    if (this.#undo?.timer != null) clearTimeout(this.#undo.timer);
+    this.#undo = null;
+  }
+
+  #removing = new Set<string>();
+
+  removing(id: string) { return this.#removing.has(id); }
+
+  /** A lost send reply leaves the computer free to deliver the message.
+      Local retries stop even when the withdrawal itself loses its reply.
+      A computer that refuses the withdrawal is asked what it has. A message
+      already marked as one that may arrive leaves the phone at once. */
+  async requestRemoval(phone: Phone, id: string) {
+    const message = this.#unsent.find(item => item.id === id);
+    if (!message) return;
+    const scoped = accountPhone(phone);
+    if (message.error === MAY_ARRIVE) {
+      const asking = this.#removing.delete(id);
+      this.remove(id);
+      // The computer may be back since it was last asked.
+      if (!asking) await this.#call(scoped, "integrated_withdraw", { message: id }).catch(() => {});
+      return;
+    }
+    if (!(message.state === "waiting" && message.doubtful)) {
+      this.remove(id);
+      return;
+    }
+    this.#removing.add(id);
+    message.state = "dropped";
+    message.error = MAY_ARRIVE;
+    this.#wake?.(id);
+    void persistNow?.().catch(() => {});
+    try {
+      await this.#call(scoped, "integrated_withdraw", { message: id });
+      if (this.#unsent.includes(message)) this.withdrawn(id);
+    } catch (error) {
+      const fate = completed(error) ? "absent"
+        : refused(error) ? await this.#fate(scoped, message).catch(() => "unknown" as const) : "unknown";
+      if (!this.#unsent.includes(message) || message.error !== MAY_ARRIVE) return;
+      if (fate === "absent") this.withdrawn(id);
+      else if (fate === "unknown") this.shown?.uncertain?.(id, MAY_ARRIVE);
+      else {
+        if (fate === "taken") this.#taken(id);
+        else this.#held(message);
+        this.shown?.readAgain();
+      }
+    } finally {
+      this.#removing.delete(id);
+    }
+  }
+
+  /** What receipts and history say of a message whose withdrawal the
+      computer refused. */
+  async #fate(phone: Phone, message: Unsent): Promise<"taken" | "held" | "absent" | "unknown"> {
+    const snapshot = await this.#call<IntegratedSnapshot>(phone, "integrated_snapshot").catch((error) => {
+      if (words(error) === NOT_RUNNING) return null;
+      throw error;
+    });
+    const history = await this.#call<IntegratedHistory | null>(phone, "integrated_history").catch((error): IntegratedHistory => {
+      if (words(error) === NO_CONVERSATION) return { items: [], cut: false };
+      throw error;
+    });
+    const sameRun = snapshot?.run != null && snapshot.instance != null && snapshot.run === message.run && snapshot.instance === message.instance;
+    const next = deliveryDecision(message, { waiting: snapshot?.messages ?? [], history }, sameRun, this.#ahead(message));
+    return next === "ask" ? "unknown" : next === "retry" || next === "dropped" ? "absent" : next;
+  }
+
+  remove(id: string) {
+    const index = this.#unsent.findIndex(message => message.id === id);
+    const message = this.#unsent[index];
+    if (!message || !(message.state === "dropped" || message.state === "failed" ||
+        (message.state === "waiting" && !message.doubtful && !message.heldBefore))) return false;
+    this.#expireUndo();
+    this.#removed.push(id);
+    this.#withdrawals.delete(id);
+    this.settle(id);
+    this.shown?.removed?.(id);
+    this.#undo = { message, index, timer: null };
+    if (persistNow) void persistNow().catch(() => {});
+    else if (!loadingWords) this.pendingRemoval?.();
+    return true;
+  }
+
+  undoRemoval(phone: Phone) {
+    if (!this.#undo) return;
+    const { message, index } = this.#undo;
+    this.#expireUndo();
+    this.#removed = this.#removed.filter(id => id !== message.id);
+    // Give the restored item a new identity. A delivery awaiting the
+    // connection for the removed item must not resume alongside this one.
+    this.#unsent.splice(index, 0, { ...message });
+    const restored = this.#unsent.find(item => item.id === message.id)!;
+    if (restored.state === "waiting") {
+      if (restored.doubtful) this.#doubts.push(restored);
+      const scoped = accountPhone(phone);
+      this.#last = this.#last.then(() => this.#deliver(scoped, restored));
+    }
+    void persistNow?.().catch(() => {});
   }
 
   /** The answer begun to `request`, or none. */
@@ -241,21 +379,55 @@ export class Outbox {
   draft(text: string, images: readonly IntegratedImage[]) {
     if (this.#cleared) return;
     this.text = this.text === "" ? text : `${text}\n${this.text}`;
-    this.images = [...images, ...this.images];
+    if (!images.length) return;
+    // A pick or another withdrawal may have used space while the computer
+    // was answering. Keep the saved outbox within both limits.
+    const kept: IntegratedImage[] = [];
+    const missed: number[] = [];
+    for (const [index, image] of images.entries()) {
+      if (fits(this, [...kept, image])) kept.push(image);
+      else missed.push(index + 1);
+    }
+    this.images = [...kept, ...this.images];
+    if (kept.length) this.attachments.addedAt = Date.now();
+    if (missed.length) {
+      this.attachments.failed = true;
+      this.attachments.problem = `Couldn’t keep ${missed.length === 1 ? "image" : "images"} ${missed.join(", ")}. The phone’s saved image limit was reached.`;
+    }
   }
 
   /** Puts a message that was not sent, or not taken, back into the
       composer. */
   putBack(message: Message) {
-    this.draft(message.text, message.images);
     const here = this.#unsent.find((unsent) => unsent.id === message.id);
     this.settle(message.id);
+    this.draft(message.text, message.images);
     if (here?.doubtful || here?.asked) this.#doubts = [...this.#doubts.filter((doubt) => doubt.id !== here.id), here];
   }
 
-  /** The agent took the message, or the user took it back. */
+  /** How many messages of the same words stand before this one that the
+      agent may have taken: each would account for one in the history. */
+  #ahead(message: Unsent) {
+    const at = this.#unsent.findIndex((item) => item.id === message.id);
+    return this.#unsent.slice(0, Math.max(0, at)).filter((item) => item.text.trim() === message.text.trim() &&
+      item.state !== "failed" && (item.state !== "dropped" || item.doubtful)).length;
+  }
+
+  /** The agent took the message. The history has it from now on, so it
+      counts among the words those after it were written behind. */
+  #taken(id: string) {
+    const at = this.#unsent.findIndex((message) => message.id === id);
+    if (at >= 0) for (const later of this.#unsent.slice(at + 1)) {
+      if (later.alike >= 0 && later.text.trim() === this.#unsent[at].text.trim()) later.alike += 1;
+    }
+    this.settle(id);
+  }
+
+  /** The message is no longer kept here. */
   settle(id: string) {
+    if (this.#undo?.message.id === id) this.#expireUndo();
     this.#unsent = this.#unsent.filter((message) => message.id !== id);
+    this.#doubts = this.#doubts.filter((message) => message.id !== id);
     this.#wake?.(id);
   }
 
@@ -263,7 +435,7 @@ export class Outbox {
       shows that one marked as not sent got there after all. */
   heard(event: IntegratedEventBody): boolean {
     if (event.type === "turnStarted") {
-      for (const id of event.messages) this.settle(id);
+      for (const id of event.messages) this.#taken(id);
       return false;
     }
     if (event.type !== "message") return false;
@@ -271,7 +443,7 @@ export class Outbox {
     const message = this.#unsent.find((unsent) => unsent.id === id);
     const failed = message?.state === "failed";
     if (state === "withdrawn") this.withdrawn(id);
-    else if (state === "taken") this.settle(id);
+    else if (state === "taken") this.#taken(id);
     else if (message !== undefined && state === "dropped") {
       message.state = "dropped";
       message.error = event.error ?? NOT_TAKEN;
@@ -284,11 +456,23 @@ export class Outbox {
 
   #withdrawals = new Map<string, { text: string; images: IntegratedImage[] }>();
 
-  withdrawing(message: Message) {
-    if (message.sender == null && !this.#withdrawals.has(message.id)) this.#withdrawals.set(message.id, { text: message.text, images: message.images });
+  withdrawing(message: Pick<Message, "id" | "sender" | "text" | "images">) {
+    if (message.sender != null) return true;
+    if (!fits(this, message.images, message.id)) return false;
+    this.#withdrawals.set(message.id, { text: message.text, images: message.images });
+    return true;
   }
 
   withdrawn(id: string) {
+    if (this.#removed.includes(id)) return;
+    const message = this.#unsent.find(item => item.id === id);
+    if (message && (this.removing(id) || message.error === MAY_ARRIVE)) {
+      message.state = "dropped";
+      message.doubtful = false;
+      message.error = NOT_TAKEN;
+      this.remove(id);
+      return;
+    }
     const draft = this.#withdrawals.get(id);
     this.#withdrawals.delete(id);
     this.#doubts = this.#doubts.filter((doubt) => doubt.id !== id);
@@ -312,7 +496,7 @@ export class Outbox {
     return this.#unsent
       .filter((message) => message.state === "held" && held.includes(message.id))
       .filter((message) => !waiting.some((told) => told.message === message.id))
-      .filter((message) => history === null || !took(history, message))
+      .filter((message) => history === null || !took(history, message, this.#ahead(message)))
       .map((message) => message.id);
   }
 
@@ -321,13 +505,13 @@ export class Outbox {
   reconcile(held: readonly string[], read: Read) {
     for (const message of [...this.#unsent]) {
       const receipt = read.waiting.find((receipt) => receipt.message === message.id);
-      const inHistory = read.history !== null && took(read.history, message);
+      const inHistory = read.history !== null && took(read.history, message, this.#ahead(message));
       // A read started before this delivery cannot declare its receipt missing.
       if (receipt === undefined && !inHistory && !(message.state === "held" && held.includes(message.id))) continue;
-      switch (deliveryDecision(message, read)) {
+      switch (deliveryDecision(message, read, false, this.#ahead(message))) {
         case "taken":
           if (receipt?.state === "withdrawn") this.withdrawn(message.id);
-          else this.settle(message.id);
+          else this.#taken(message.id);
           break;
         case "held": this.#held(message); break;
         case "dropped":
@@ -355,8 +539,6 @@ export class Outbox {
       again first where it runs no process. Resolves once it is sent or
       marked as not sent. */
   send(phone: Phone, id: string, text: string, images: IntegratedImage[], alike: number, prepare?: () => Promise<unknown>): Promise<void> {
-    this.#draftImagesMissing = false;
-    this.notice = null;
     const behind = this.#unsent.some((message) => message.state === "sending" || message.state === "waiting");
     let message: Unsent = { at: Date.now(), id, text, images, state: behind ? "waiting" : "sending", error: null, alike, doubtful: false, asked: false };
     this.#unsent.push(message);
@@ -380,6 +562,7 @@ export class Outbox {
     if (!waits()) return;
     const { id, text, images } = message;
     const list = await phone.sessions().catch(() => null);
+    if (!waits()) return;
     if (list?.inAccount && !connected(list, this.machine)) {
       message.state = "waiting";
       this.shown?.waiting?.(id);
@@ -396,10 +579,16 @@ export class Outbox {
           return;
         }
         if (!waits()) return;
-        if (message.missingImages) { message.state = "dropped"; message.error = "Attach the images again. Their words were kept."; return; }
+        if (message.missingImages) {
+          message.state = "dropped";
+          message.error = NO_IMAGE;
+          this.shown?.uncertain?.(id, NO_IMAGE);
+          return;
+        }
         const params = { message: id, text, images };
         if (message.run === undefined) {
           const snapshot = await this.#call<IntegratedSnapshot>(phone, "integrated_snapshot").catch(() => null);
+          if (!waits()) return;
           message.run = snapshot?.run ?? null;
           message.instance = snapshot?.instance ?? null;
         }
@@ -418,6 +607,7 @@ export class Outbox {
           await this.#startAgain(phone);
           if (!waits()) return;
           const snapshot = await this.#call<IntegratedSnapshot>(phone, "integrated_snapshot").catch(() => null);
+          if (!waits()) return;
           message.run = snapshot?.run ?? null;
           message.instance = snapshot?.instance ?? null;
           message.doubtful = true;
@@ -518,7 +708,7 @@ export class Outbox {
     const waits = await waiting();
     if (waits.some((receipt) => receipt.message === message.id && (receipt.state === "taken" || receipt.state === "withdrawn"))) {
       if (waits.some((receipt) => receipt.message === message.id && receipt.state === "withdrawn")) this.withdrawn(message.id);
-      else this.settle(message.id);
+      else this.#taken(message.id);
       this.#doubts = this.#doubts.filter((doubt) => doubt.id !== message.id);
       return true;
     }
@@ -539,9 +729,10 @@ export class Outbox {
         throw { message: ASK_AGAIN };
       }
     }
+    if (message.error === MAY_ARRIVE) return true;
     const sameRun = run !== null && instance !== null && run === message.run && instance === message.instance;
-    const decisions = doubts.map((doubt) => ({ doubt, next: deliveryDecision(doubt, { waiting: waits, history }, sameRun && doubt.id === message.id) }));
-    for (const { doubt, next } of decisions) if (next === "taken") this.settle(doubt.id);
+    const decisions = doubts.map((doubt) => ({ doubt, next: deliveryDecision(doubt, { waiting: waits, history }, sameRun && doubt.id === message.id, this.#ahead(doubt)) }));
+    for (const { doubt, next } of decisions) if (next === "taken") this.#taken(doubt.id);
     const got = decisions.filter(({ next }) => next === "taken" || next === "held").map(({ doubt }) => doubt);
     settled();
     if (got.some((doubt) => doubt.id === message.id)) return true;
@@ -600,53 +791,111 @@ export class Outbox {
   /** Tracks edits without encoding large attachments on each keystroke. */
   edited() {
     void this.text;
-    void this.images.length;
+    void this.attachments.needsReattachment;
     for (const message of this.#unsent) {
       void message.state; void message.error; void message.doubtful; void message.asked;
     }
   }
 
-  /** The durable words exclude all answers to requests. */
+  /** Track attachment edits separately from typing so a new pick, removal
+      or change of ownership goes to disk immediately. */
+  imageState() {
+    return [...(this.attachments.needsReattachment ? [this] : []), ...this.images,
+      ...this.#unsent.flatMap((message) => message.images.length ? [message.id, ...message.images] : [])];
+  }
+
+  /** A retry record carries evidence only. Its pictures belong to the
+      draft or the pending message and disappear when that owner goes. */
   saved() {
-    const keep = (message: Unsent) => {
-      const kept: IntegratedImage[] = [];
-      return { ...message, images: kept, missingImages: message.missingImages === true || kept.length !== message.images.length };
-    };
-    const kept: IntegratedImage[] = [];
-    if (this.images.length > 0) this.#draftImagesMissing = false;
-    if (kept.length !== this.images.length) this.notice = "Images are kept while Chord is open. Attach them again after reopening.";
-    return { machine: this.machine, token: this.token, text: this.text, images: kept,
-      missingImages: this.#draftImagesMissing || kept.length !== this.images.length, unsent: this.#unsent.map(keep), doubts: this.#doubts.map(keep) };
+    const doubts = this.#doubts.map((message) => ({
+      ...message, images: [] as IntegratedImage[], missingImages: message.missingImages || message.images.length > 0,
+    }));
+    return { machine: this.machine, token: this.token, text: this.text, images: this.images,
+      ...(this.#removed.length ? { removed: this.#removed } : {}),
+      ...(this.images.length ? { addedAt: this.attachments.addedAt } : {}),
+      ...(this.attachments.released ? { released: true } : {}),
+      missingImages: this.attachments.needsReattachment, unsent: this.#unsent, doubts };
+  }
+
+  /** Who holds images here, without the message `moving`. What the user can
+      still undo has no way to let go of them. */
+  holders(moving?: string): Holder[] {
+    const draft = { at: this.attachments.addedAt, images: this.images, release: () => this.attachments.release() };
+    const messages = this.#unsent.filter((message) => message.id !== moving)
+      .map((message) => ({ at: message.at ?? 0, images: message.images, release: () => this.#release(message) }));
+    return [draft, ...messages, { at: 0, images: this.undoImages, release: null }].filter(({ images }) => images.length > 0);
+  }
+
+  /** Lets go of a message's images. It cannot go without them. */
+  #release(message: Unsent) {
+    message.heldBefore ||= message.state === "held";
+    message.doubtful ||= message.state === "held" || message.state === "sending";
+    message.images = [];
+    message.missingImages = true;
+    message.released = true;
+    message.state = "dropped";
+    message.error = MADE_ROOM;
+    this.#wake?.(message.id);
+    this.shown?.uncertain?.(message.id, MADE_ROOM);
+  }
+
+  forgetImages() {
+    this.#expireUndo();
+    this.attachments.clear();
+    this.notice = null;
+    this.#withdrawals.clear();
+    for (const message of [...this.#unsent, ...this.#doubts]) {
+      if (!message.images.length) continue;
+      message.images = [];
+      message.missingImages = true;
+      message.state = "dropped";
+      message.error = "Session gone. Its images were removed.";
+    }
+    this.#wake?.();
   }
 
   /** Restores words and checks uncertain deliveries before any retry. */
   restore(phone: Phone, saved: ReturnType<Outbox["saved"]>) {
     this.text = [saved.text, this.text].filter((text) => text !== "").join("\n");
     const pending = [...this.#unsent];
-    this.#draftImagesMissing ||= saved.missingImages || saved.images.length > 0;
-    this.notice = this.#draftImagesMissing ? "Attach the images again. Their words were kept." : null;
-    this.#doubts = [...saved.doubts.filter((saved) => !this.#doubts.some((live) => live.id === saved.id)), ...this.#doubts];
-    const restored = saved.unsent.filter((saved) => !pending.some((live) => live.id === saved.id)).map((message) => {
-      if ((message.missingImages || message.images.length > 0) && message.state !== "held") return { ...message, images: [], missingImages: true, state: "dropped" as const, error: "Attach the images again. Their words were kept.", doubtful: true };
+    this.images = [...saved.images, ...this.images];
+    for (const image of this.images.slice(0, saved.images.length)) confirmed.add(image);
+    this.attachments.addedAt ||= saved.addedAt ?? 0;
+    if (saved.released) this.attachments.released = true;
+    if (saved.missingImages) this.attachments.failed = true;
+    this.#removed = [...new Set([...(saved.removed ?? []), ...this.#removed])];
+    const omitted = new Set(this.#removed);
+    for (const message of saved.unsent) {
+      if (!message.released && !message.text.trim() && !message.images.some(image => image.data)) omitted.add(message.id);
+    }
+    this.#doubts = [...saved.doubts.filter(item => !omitted.has(item.id) && !this.#doubts.some(live => live.id === item.id)), ...this.#doubts];
+    const remaining = saved.unsent.filter(item => !omitted.has(item.id));
+    const restored = remaining.filter((saved) => !pending.some((live) => live.id === saved.id)).map((message) => {
+      if (message.released && message.state === "dropped") return message;
+      if (message.missingImages && message.state !== "held") return { ...message, state: "dropped" as const, error: NO_IMAGE, doubtful: true };
       if (message.state === "sending" || message.state === "waiting" || message.state === "held") {
         return { ...message, state: "waiting" as const, doubtful: message.doubtful || message.state === "held", heldBefore: message.state === "held" || message.heldBefore };
       }
       return message;
     });
     const merged = new Map([...restored, ...pending].map((message) => [message.id, message]));
-    const order = new Set([...saved.unsent, ...pending].map((message) => message.id));
+    const order = new Set([...remaining, ...pending].map((message) => message.id));
     this.#unsent = [...order].map((id) => merged.get(id)!);
     this.#wake?.();
     const scoped = accountPhone(phone);
     for (const message of this.#unsent.filter((message) => restored.some((saved) => saved.id === message.id))) {
       if (message.state !== "waiting") continue;
-      if (message.doubtful) this.#doubts.push(message);
+      if (message.doubtful) {
+        this.#doubts = [...this.#doubts.filter(doubt => doubt.id !== message.id), message];
+      }
       this.#last = this.#last.then(() => this.#deliver(scoped, message));
     }
   }
 
   /** Forgets all of it. A message on its way is sent no more. */
   clear() {
+    this.#expireUndo();
+    this.#removed = [];
     this.#cleared = true;
     this.#wake?.();
     this.#unsent = [];
@@ -659,7 +908,55 @@ export class Outbox {
   }
 }
 
+/** The budget counts the base64 strings as they appear in the sealed file. */
+const MAX_IMAGES = 12;
+const MAX_DATA = 8 * 1024 * 1024;
+interface Holder { at: number; images: readonly IntegratedImage[]; release: (() => void) | null }
+
+/** Whether `extra` fits beside every image kept. Where it does not, the
+    oldest images of sessions their computers no longer list make room,
+    and only where that is enough. */
+function fits(owner: Outbox, extra: readonly IntegratedImage[], moving?: string) {
+  let count = 0;
+  let bytes = 0;
+  const add = (images: readonly IntegratedImage[], sign = 1) => {
+    count += sign * images.length;
+    for (const image of images) bytes += sign * image.data.length;
+  };
+  const within = () => count <= MAX_IMAGES && bytes <= MAX_DATA;
+  add(extra);
+  const spare: Holder[] = [];
+  for (const box of new Set([...boxes.values(), owner])) {
+    const holders = box.holders(box === owner ? moving : undefined);
+    for (const { images } of holders) add(images);
+    if (box !== owner && unlisted(box)) spare.push(...holders.filter(({ release }) => release !== null));
+  }
+  const going: Holder[] = [];
+  for (const holder of spare.sort((a, b) => a.at - b.at)) {
+    if (within()) break;
+    add(holder.images, -1);
+    going.push(holder);
+  }
+  if (!within()) return false;
+  for (const { release } of going) release?.();
+  return true;
+}
+
+/** The sessions as last told, for whether one is still there. */
+let listed: (() => SessionsList | null) | null = null;
+
+/** A connected computer does not list the session. One that is away says
+    nothing of its sessions. */
+function unlisted({ machine, token }: Outbox) {
+  const list = listed?.();
+  return !!list?.inAccount && connected(list, machine) &&
+    !list.sessions.some((row) => row.machine === machine && row.token === token);
+}
+
 const boxes = new Map<string, Outbox>();
+const confirmed = new WeakSet<IntegratedImage>();
+// A last save across locking must finish before the next unlock writes.
+let writes = Promise.resolve();
 let revision = $state(0);
 
 /** What was written to the session `token` of `machine`. */
@@ -703,16 +1000,19 @@ export function savedOutboxes() {
 const READS_BEFORE_SENDING = 3;
 
 /** Loads sealed words before editing, then writes after a pause and on background. */
-export function followOutgoing(phone: Phone): () => void {
+export function followOutgoing(phone: Phone, list?: () => SessionsList | null): () => void {
   const scoped = accountPhone(phone);
+  const sessions = list ?? null;
+  listed = sessions;
   let stopped = false;
   if (!loaded && loadingWords === null) loadingWords = new Promise<void>((resolve) => { finishLoading = resolve; });
   let dispose = () => {};
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let writes = Promise.resolve();
   let tracked = false;
+  let previous: unknown[] = [];
   let failedReads = 0;
   let checkpoint: ReturnType<typeof setTimeout> | null = null;
+  let retryRemoval: ReturnType<typeof setTimeout> | null = null;
 
   const flush = () => {
     if (!loaded || stopped) return Promise.resolve();
@@ -720,9 +1020,40 @@ export function followOutgoing(phone: Phone): () => void {
     timer = null;
     if (checkpoint !== null) clearTimeout(checkpoint);
     checkpoint = null;
+    if (retryRemoval !== null) clearTimeout(retryRemoval);
+    retryRemoval = null;
     const words = untrack(savedOutboxes);
-    const write = writes.then(async () => { await scoped.outgoing?.(words); if (!stopped) outgoing.error = null; });
-    writes = write.catch(() => { if (!stopped) outgoing.error = "What is written could not be kept on this phone. Keep Chord open and try again."; });
+    const drafts = untrack(() => [...boxes.values()].map(box => ({ box, images: box.images, removed: box.pendingRemoval })));
+    const write = writes.then(async () => {
+      try {
+        await scoped.outgoing?.(words);
+        if (!stopped) {
+          outgoing.error = null;
+          for (const { box, images, removed } of drafts) {
+            removed?.();
+            for (const image of images) confirmed.add(image);
+            box.notice = null;
+          }
+        }
+      } catch (error) {
+        for (const { box, images } of drafts) {
+          if (stopped || images !== box.images) continue;
+          const missing = images.flatMap((image, index) => confirmed.has(image) ? [] : [index + 1]);
+          box.notice = missing.length === 0 ? null
+            : `${missing.length === 1 ? "Image" : "Images"} ${missing.join(", ")} could not be saved. Keep Chord open to send.`;
+        }
+        throw error;
+      }
+    });
+    writes = write.catch(() => {
+      if (stopped) return;
+      if (drafts.some(({ box }) => box.pendingRemoval)) {
+        outgoing.error = "Couldn’t save the removal. Keep Chord open while it tries again.";
+        retryRemoval ??= setTimeout(() => void flush().catch(() => {}), 2000);
+      } else {
+        outgoing.error = "What is written could not be kept on this phone. Keep Chord open and try again.";
+      }
+    });
     return write;
   };
   const hidden = () => { if (document.visibilityState === "hidden") void flush().catch(() => {}); };
@@ -755,8 +1086,26 @@ export function followOutgoing(phone: Phone): () => void {
     dispose = $effect.root(() => {
       $effect(() => {
         void revision;
+        const live = list?.();
+        for (const box of boxes.values()) {
+          if (live?.inAccount && connected(live, box.machine) &&
+              live.machines.some(row => row.device === box.machine && row.removed?.includes(box.token)) &&
+              !live.sessions.some(row => row.machine === box.machine && row.token === box.token)) {
+            untrack(() => box.forgetImages());
+          }
+        }
+      });
+      $effect(() => {
+        void revision;
         for (const box of boxes.values()) box.edited();
         tracked = true;
+        const images = [...boxes.values()].flatMap(box => box.imageState());
+        const changed = images.length !== previous.length || images.some((item, index) => previous[index] !== item);
+        previous = images;
+        if (changed) {
+          void flush().catch(() => {});
+          return;
+        }
         if (timer !== null) clearTimeout(timer);
         timer = setTimeout(() => void flush().catch(() => {}), 300);
         checkpoint ??= setTimeout(() => void flush().catch(() => {}), 3000);
@@ -765,11 +1114,20 @@ export function followOutgoing(phone: Phone): () => void {
     document.addEventListener("visibilitychange", hidden);
   };
   void load();
-  return () => { if (loaded && tracked) void flush().catch(() => {}); persistNow = null; stopped = true; dispose(); document.removeEventListener("visibilitychange", hidden); if (timer !== null) clearTimeout(timer); if (checkpoint !== null) clearTimeout(checkpoint); };
+  return () => {
+    if (loaded && tracked) void flush().catch(() => {});
+    persistNow = null;
+    if (listed === sessions) listed = null;
+    stopped = true;
+    dispose();
+    document.removeEventListener("visibilitychange", hidden);
+    if (timer !== null) clearTimeout(timer);
+    if (checkpoint !== null) clearTimeout(checkpoint);
+  };
 }
 
 /** Sessions whose words still need the person, even when absent from the list. */
 export function pendingOutboxes() {
   void revision;
-  return [...boxes.values()].filter((box) => box.unsent.length > 0 || box.text !== "");
+  return [...boxes.values()].filter((box) => box.pending);
 }

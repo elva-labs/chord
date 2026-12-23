@@ -18,7 +18,7 @@ import type {
   ReviewTarget,
 } from "$lib/core";
 import { SvelteSet } from "svelte/reactivity";
-import { asks, phraseText } from "$lib/thread";
+import { asks, mcpName, phraseText } from "$lib/thread";
 
 /**
  * One integrated session's conversation, built from the core's events and
@@ -179,13 +179,38 @@ export interface Task extends Timed {
   thread: string | null;
 }
 
+/** An automatic start is consumed once, even if the row is drawn again. */
+export class AppView {
+  token = $state<string | null>(null);
+  failed = $state(false);
+
+  title = $state<string | null>(null);
+  private automatic: boolean;
+
+  constructor(readonly server: string, readonly tool: string, token: string | null, readonly presented = false, title?: string | null) {
+    this.token = token;
+    this.automatic = presented;
+    this.title = title ?? null;
+  }
+
+  get name() {
+    return this.title || (this.presented ? "App" : this.tool);
+  }
+
+  takeAutomaticStart() {
+    const start = this.automatic && this.token !== null;
+    this.automatic = false;
+    return start;
+  }
+}
+
 type Decision = PermissionDecision & { modeLabel: string };
 export interface ToolCall extends Timed {
   decisions?: Decision[];
   kind: "tool";
   call: string;
   parent: string | null;
-  app?: { token: string; server: string };
+  app?: AppView;
   /** The agent's own name for the tool. */
   name: string;
   tool: IntegratedToolKind;
@@ -225,6 +250,10 @@ export interface PlanPart extends Timed {
   call: string | null;
   text: string | null;
   steps: IntegratedPlanStep[];
+  /** Words held between finishing one step and starting another. */
+  progress?: string;
+  /** Distinguishes a list from a written plan recorded at the same time. */
+  listKey?: string;
 }
 
 export interface QuestionPart extends Timed {
@@ -770,11 +799,14 @@ export class Conversation {
 
   /** A failed message or command is taken back, its words to be sent
       again, or one that waits was withdrawn. */
-  forget(id: string) {
+  forget(id: string, retryDropped = false) {
     this.#changed();
     const message = this.messages[id];
     const command = this.commands[id];
-    if (message !== undefined && !message.placed) delete this.messages[id];
+    if (retryDropped && message?.state === "dropped" && message.placed) {
+      this.entries = this.entries.filter(entry => entry.kind !== "user" || entry.message !== id);
+      delete this.messages[id];
+    } else if (message !== undefined && !message.placed) delete this.messages[id];
     else if (command !== undefined && !command.placed) delete this.commands[id];
     else return;
     this.order = this.order.filter((known) => known !== id);
@@ -944,7 +976,14 @@ export class Conversation {
       this.settings = copy(from.settings);
       this.agentSettings = copy(from.agentSettings);
     }
-    this.entries = [...copy(taken), ...this.entries];
+    const inherited = copy(taken);
+    for (const entry of inherited) {
+      if (entry.kind !== "agent") continue;
+      for (const part of entry.parts) {
+        if (part.kind === "tool" && part.app) part.app = new AppView(part.app.server, part.app.tool, null);
+      }
+    }
+    this.entries = [...inherited, ...this.entries];
     for (const id of said) {
       const message = from.messages[id];
       if (message !== undefined) this.messages[id] = { ...copy(message), conversationId: message.conversationId ?? from.sessionId };
@@ -959,6 +998,7 @@ export class Conversation {
     }
     this.order = [...from.order.filter((id) => said.has(id) || ran.has(id)), ...this.order];
     this.#inherited = from.sessionId;
+    this.#stepCount = Math.max(this.#stepCount, from.#stepCount);
     this.#turnCount = Math.max(this.#turnCount, ...ended);
     for (const entry of this.entries) {
       const n = Number(entry.key.slice(1));
@@ -1024,9 +1064,15 @@ export class Conversation {
     return left;
   }
 
+  /** A handle belongs only to the live run that issued it. */
+  retireApps() {
+    for (const call of this.#calls.values()) if (call.app) call.app.token = null;
+  }
+
   /** The session starts again after it ended: what ended it is over, and
       the thread goes on under it. */
   resumed() {
+    this.retireApps();
     this.#changed();
     this.ended = null;
     this.notLoggedIn = false;
@@ -1319,8 +1365,10 @@ export class Conversation {
       }
       case "mcpApp": {
         const call = this.#calls.get(event.call);
-        if (call?.tool === "mcp" && call.done && !call.error && !call.parent)
-          call.app = { token: event.token, server: event.server };
+        if (call?.tool === "mcp" && call.done && !call.error && !call.parent && !call.app) {
+          const tool = event.tool ?? mcpName(call.name)?.tool ?? call.name;
+          call.app = new AppView(event.server, tool, this.#laying ? null : event.token, event.autoOpen === true, event.title);
+        }
         break;
       }
       case "toolFinished": {
@@ -1344,6 +1392,9 @@ export class Conversation {
         call.changes = event.changes;
         call.gap = false;
         call.until = now;
+        // A transcript holds the presentation's text, never a live handle.
+        if (this.#laying && !call.error && !call.parent && call.tool === "mcp" && call.name === "mcp__chord__present_app")
+          call.app = new AppView("chord", "present_app", null);
         // A call that never said its input whole has what streamed of it,
         // and a subagent's blocks end with the call that started it.
         if (!call.inputDone) call.inputDone = true;
@@ -1355,22 +1406,32 @@ export class Conversation {
           const call = this.#calls.get(event.call);
           if (call !== undefined) call.plan = true;
         }
-        const parts = this.#container(event.parent, now);
-        const plan = this.#planIn(parts);
-        if (plan !== null) {
-          plan.text = event.text;
-          plan.steps = event.steps;
-          plan.call = event.call;
-          plan.until = now;
-        } else
-          parts.push({
+        if (event.parent !== null && !this.#calls.has(event.parent)) break;
+        const list = event.text === null;
+        // A message taken mid-turn or a compaction can split the run.
+        const top = list && event.parent === null && this.current !== null;
+        const parts = top ? this.#listRun() ?? this.#container(null, now) : this.#container(event.parent, now);
+        let plan = this.#planIn(parts, list);
+        if (plan === null) {
+          plan = {
             kind: "plan",
             call: event.call,
             text: event.text,
             steps: event.steps,
             at: now,
             until: now,
-          });
+            ...(list ? { listKey: `steps-${++this.#stepCount}` } : {}),
+          };
+          parts.push(plan);
+        } else {
+          plan.text = event.text;
+          plan.steps = event.steps;
+          plan.call = event.call;
+          plan.until = now;
+        }
+        const active = event.steps.find((step) => step.status === "active");
+        if (active) plan.progress = active.text;
+        else if (event.steps.every((step) => step.status === "done")) delete plan.progress;
         break;
       }
       case "turnDiff": {
@@ -1574,6 +1635,7 @@ export class Conversation {
    * with it, and one from after it is newer.
    */
   restore(snapshot: IntegratedSnapshot, heard: readonly IntegratedEventBody[] = []) {
+    this.retireApps();
     this.#changed();
     const now = this.#clock();
     this.late = true;
@@ -2089,11 +2151,23 @@ export class Conversation {
     return id;
   }
 
-  /** The plan already drawn in these parts in the running turn. */
-  #planIn(parts: Part[]): PlanPart | null {
+  #stepCount = 0;
+
+  #listRun(): Part[] | null {
+    for (let i = this.entries.length - 1; i >= 0; i--) {
+      const entry = this.entries[i];
+      if (entry.kind !== "agent") continue;
+      if (entry.turn !== this.current) break;
+      if (this.#planIn(entry.parts, true)) return entry.parts;
+    }
+    return null;
+  }
+
+  /** The list or written plan in a run. */
+  #planIn(parts: Part[], list: boolean): PlanPart | null {
     for (let at = parts.length - 1; at >= 0; at--) {
       const part = parts[at];
-      if (part.kind === "plan") return part;
+      if (part.kind === "plan" && (part.text === null) === list) return part;
     }
     return null;
   }

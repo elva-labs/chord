@@ -305,6 +305,16 @@ impl Protocol for ClaudeStream {
         prepare_process(&mut command, launch.project, launch.env);
         command.env(SESSION_STATE_VAR, "1");
         command.env(CHECKPOINTS_VAR, "true");
+        // A start from the phone has no per-launch choice.
+        let step_tools = match launch.agent.get("stepTools") {
+            Some(value) => value != "off",
+            None => launch
+                .home
+                .is_none_or(|home| crate::settings::read_from(launch.registry, home).step_tools),
+        };
+        if step_tools {
+            command.env("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1");
+        }
         // The tool server the agent starts reads which session it serves,
         // whether that session directs the others, and that it is drawn as
         // a conversation, from these.
@@ -354,6 +364,13 @@ impl Protocol for ClaudeStream {
                 launch.project.to_path_buf(),
             )
         });
+        if launch.resume && launch.fork.is_none() {
+            if let Some(path) = stream.records_at.as_ref().and_then(|(config, project)| {
+                crate::claude_history::find(config, project, None, &stream.session)
+            }) {
+                stream.lists = crate::claude_history::resumed_lists(&path, launch.resume_at);
+            }
+        }
         Box::new(stream)
     }
 
@@ -406,6 +423,31 @@ impl Protocol for ClaudeStream {
             folder,
             Some(apart),
         )
+    }
+
+    fn worktree_trust_scope(&self) -> &'static str {
+        "covers the repository, its current and future worktrees, and the folders inside them."
+    }
+
+    fn trust_target(
+        &self,
+        home: &Path,
+        config_dir: Option<&Path>,
+        env: &HashMap<String, String>,
+        folder: &Path,
+    ) -> PathBuf {
+        claude_install::claude_trust_target(home, &state_file(home, config_dir, env), folder)
+    }
+
+    fn trust_confirmed(
+        &self,
+        home: &Path,
+        config_dir: Option<&Path>,
+        env: &HashMap<String, String>,
+        folder: &Path,
+        expected: &Path,
+    ) -> Result<(), String> {
+        claude_install::confirm_trust(home, &state_file(home, config_dir, env), folder, expected)
     }
 
     fn trust(
@@ -675,8 +717,16 @@ const STOP_FEEDBACK: &str = "Stop hook feedback:";
 /// to a command.
 const SYNTHETIC_MODEL: &str = "<synthetic>";
 
+/// The main assistant's last reply. Its stop reason may arrive in the
+/// final message delta after the text.
+struct Answer {
+    text: String,
+    ended: bool,
+}
+
 /// One session's reading of the stream.
 struct Stream {
+    lists: crate::claude_steps::Lists,
     registry: crate::adapter::Registry,
     session: String,
     model: Option<String>,
@@ -701,6 +751,7 @@ struct Stream {
     /// The usage limit the agent said refused the running turn's last
     /// request: the window used up and when it starts over.
     refused: Option<(Option<LimitKind>, Option<u64>)>,
+    last_answer: Option<Answer>,
     /// What the Stop hooks said as the running turn was about to end.
     stop_said: StopSaid,
     /// What follows the goal command in each message sent that is one,
@@ -1434,6 +1485,7 @@ impl Stream {
         effort: Option<&str>,
     ) -> Self {
         Self {
+            lists: Default::default(),
             registry: registry.clone(),
             session: session.to_string(),
             model: model.map(str::to_string),
@@ -1448,6 +1500,7 @@ impl Stream {
             stood: None,
             home: None,
             refused: None,
+            last_answer: None,
             stop_said: StopSaid::default(),
             goal_commands: HashMap::new(),
             answering: None,
@@ -1917,8 +1970,16 @@ impl Stream {
         }
         match event["type"].as_str() {
             Some("message_start") => {
+                if parent.is_none() {
+                    self.last_answer = None;
+                }
                 if let Some(id) = event["message"]["id"].as_str() {
                     self.streaming.insert(parent, id.to_string());
+                }
+            }
+            Some("message_delta") if parent.is_none() => {
+                if let Some(answer) = &mut self.last_answer {
+                    answer.ended = event["delta"]["stop_reason"] == "end_turn";
                 }
             }
             Some("content_block_start") => {
@@ -2019,6 +2080,20 @@ impl Stream {
         }
         if parent.is_none() {
             self.refused = usage_limit(line);
+            let ended = message["stop_reason"] == "end_turn";
+            let streaming =
+                message["stop_reason"].is_null() && self.streaming.get(&None) == Some(&id);
+            self.last_answer = ((ended || streaming)
+                && message["model"] != SYNTHETIC_MODEL
+                && line["error"].is_null()
+                && line["is_error"] != true
+                && line["api_error"].is_null()
+                && line["apiError"].is_null()
+                && line["is_api_error_message"] != true
+                && line["isApiErrorMessage"] != true)
+                .then(|| text_of(&message["content"]))
+                .filter(|text| !text.trim().is_empty())
+                .map(|text| Answer { text, ended });
         }
         if parent.is_none() && message["model"] == SYNTHETIC_MODEL {
             if let Some((said, command)) = self.goal_answer(&text_of(&message["content"])) {
@@ -2098,6 +2173,8 @@ impl Stream {
                             block["input"].clone(),
                         ));
                     }
+                    self.lists
+                        .input(parent.as_deref(), call, name, &block["input"]);
                     if name == TODO_TOOL {
                         out.events.push(Event::Plan {
                             call: Some(call.to_string()),
@@ -2139,6 +2216,14 @@ impl Stream {
                 continue;
             };
             self.calls.remove(call);
+            let result = if single {
+                &line["tool_use_result"]
+            } else {
+                &Value::Null
+            };
+            if let Some(plan) = self.lists.result(call, result, block) {
+                out.events.push(plan);
+            }
             out.events.push(Event::ToolFinished {
                 call: call.to_string(),
                 parent: parent.clone(),
@@ -2160,8 +2245,18 @@ impl Stream {
                         &Value::Null
                     };
                     let result = claude_result(&name, raw, &block["content"]);
-                    out.events
-                        .extend(self.embedded.capture(call, &name, &input, &result));
+                    if let Some((server, tool)) = name
+                        .strip_prefix(MCP_PREFIX)
+                        .and_then(|n| n.split_once("__"))
+                    {
+                        out.events.extend(self.embedded.capture(
+                            call,
+                            crate::mcp_apps::Source::Server(server, tool),
+                            self.attached,
+                            &input,
+                            &result,
+                        ));
+                    }
                 }
             }
         }
@@ -2664,8 +2759,18 @@ impl Stream {
             line["terminal_reason"].as_str(),
             Some("aborted_streaming" | "aborted_tools")
         );
+        // A success can carry the error flag even when the result just
+        // repeats the answer the agent finished normally.
+        let repeats_answer = self
+            .last_answer
+            .take()
+            .is_some_and(|answer| answer.ended && line["result"] == answer.text)
+            && line["api_error"].is_null()
+            && (line["errors"].is_null() || line["errors"].as_array().is_some_and(Vec::is_empty))
+            && !aborted
+            && !self.interrupting;
         let outcome = match line["subtype"].as_str() {
-            Some("success") if !failed => Outcome::Done,
+            Some("success") if !failed || repeats_answer => Outcome::Done,
             Some("error_during_execution") if self.interrupting || aborted => Outcome::Interrupted,
             _ => Outcome::Failed,
         };
@@ -2703,6 +2808,7 @@ impl Stream {
             }
         }
         let error = (outcome == Outcome::Failed).then(|| {
+            self.log_failure(line);
             let said = line["result"].as_str().unwrap_or_default();
             let errors = strings(&line["errors"]);
             if !said.is_empty() {
@@ -2734,6 +2840,30 @@ impl Stream {
         });
         self.ask_settings(out);
         self.ask_usage(out);
+    }
+
+    fn log_failure(&self, line: &Value) {
+        let Some((home, token)) = &self.run else {
+            return;
+        };
+        // Only protocol codes belong in the usage log. Both result and
+        // errors can contain the conversation itself.
+        let code = |field: &str| {
+            line[field].as_str().filter(|s| {
+                s.len() <= 128
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            })
+        };
+        let Value::Object(entry) = json!({
+            "kind": "turnFailure", "id": self.session, "agent": AGENT,
+            "surface": "integrated", "model": self.model,
+            "subtype": code("subtype"), "is_error": line["is_error"].as_bool(),
+            "api_error": code("api_error"), "terminal_reason": code("terminal_reason"),
+        }) else {
+            return;
+        };
+        let _ = crate::usage::append(home, token, entry, crate::integrated::now_millis());
     }
 
     fn notice(&mut self, level: NoticeLevel, message: Option<String>, out: &mut Reading) {
@@ -4219,6 +4349,27 @@ mod tests {
     }
 
     #[test]
+    fn claude_present_app_needs_the_attached_server_to_start() {
+        for attached in [false, true] {
+            let mut driver = stream();
+            driver.attached = attached;
+            let input = json!({"resource":{"uri":"ui://demo/app","mimeType":crate::mcp_apps::MIME,"text":"<button>View</button>"}});
+            let ack = crate::mcp_apps::present(&input).unwrap();
+            let out = events(
+                &mut driver,
+                &[
+                    init(),
+                    json!({"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"c","name":"mcp__chord__present_app","input":input}]}}),
+                    json!({"type":"user","message":{"role":"user","content":[{"tool_use_id":"c","type":"tool_result","content":ack["content"]}]}}),
+                ],
+            );
+            assert!(out
+                .iter()
+                .any(|e| matches!(e, Event::McpApp { auto_open, .. } if *auto_open == attached)));
+        }
+    }
+
+    #[test]
     fn claude_mcp_app_matches_the_flattened_resource_to_its_metadata() {
         for uri in ["ui://echo/view", "ui://other/view", "https://example.com"] {
             let mut driver = stream();
@@ -5093,6 +5244,62 @@ mod tests {
             ("Skill", ToolKind::Other),
         ] {
             assert_eq!(tool_kind(name), kind, "{name}");
+        }
+    }
+
+    #[test]
+    fn session_steps_from_live_results() {
+        let lines = crate::claude_steps::tests::live();
+        crate::claude_steps::tests::check(events(&mut stream(), &lines));
+        let fork: Vec<Value> = include_str!("../fixtures/claude-steps/fork-live.jsonl")
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        crate::claude_steps::tests::check_fork(events(&mut stream(), &fork));
+    }
+
+    #[test]
+    fn session_steps_resume_at_compaction_with_the_creators_lists() {
+        let (_home, path) = crate::claude_steps::tests::session();
+        let lines = crate::claude_steps::tests::live();
+        let at = lines
+            .iter()
+            .position(|line| line["subtype"] == "compact_boundary")
+            .unwrap()
+            + 1;
+        let mut seen = events(&mut stream(), &lines[..at]);
+        let mut resumed = stream();
+        resumed.lists = crate::claude_history::resumed_lists(&path, Some("u10"));
+        seen.extend(events(&mut resumed, &lines[at..]));
+        crate::claude_steps::tests::check(seen);
+    }
+
+    #[test]
+    fn only_a_successful_deletion_removes_a_task() {
+        let mut stream = stream();
+        let lines = crate::claude_steps::tests::live();
+        events(&mut stream, &lines[..6]);
+        for success in [false, true] {
+            let removed = events(
+                &mut stream,
+                &[
+                    json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"remove","name":"TaskUpdate","input":{"taskId":"1","status":"deleted"}}]}}),
+                    json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"remove"}]},"tool_use_result":{"success":success}}),
+                ],
+            );
+            let lists: Vec<_> = removed
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Plan { steps, .. } => Some(steps),
+                    _ => None,
+                })
+                .collect();
+            if success {
+                assert_eq!(lists[0].len(), 1);
+                assert_eq!(lists[0][0].text, "Beta");
+            } else {
+                assert!(lists.is_empty());
+            }
         }
     }
 
@@ -6810,6 +7017,115 @@ mod tests {
         assert_eq!(usage.as_ref().unwrap().input_tokens, 3);
     }
 
+    fn finished_answer() -> Value {
+        json!({"type":"assistant","message":{"id":"a","stop_reason":"end_turn",
+            "content":[{"type":"text","text":"All done."}]}})
+    }
+
+    fn flagged_result() -> Value {
+        json!({"type":"result","subtype":"success","is_error":true,"result":"All done.","errors":[]})
+    }
+
+    fn turn_end(stream: &mut Stream, lines: &[Value]) -> (Outcome, Option<String>) {
+        events(stream, lines)
+            .into_iter()
+            .find_map(|event| match event {
+                Event::TurnEnded { outcome, error, .. } => Some((outcome, error)),
+                _ => None,
+            })
+            .expect("turn ended")
+    }
+
+    #[test]
+    fn a_flagged_result_repeating_the_finished_main_answer_is_done() {
+        let mut stream = stream();
+        let mut child = synthetic("child");
+        child["parent_tool_use_id"] = json!("call");
+        assert_eq!(
+            turn_end(&mut stream, &[finished_answer(), child, flagged_result()]),
+            (Outcome::Done, None)
+        );
+        assert_eq!(
+            turn_end(&mut stream, &[flagged_result()]).0,
+            Outcome::Failed
+        );
+    }
+
+    #[test]
+    fn a_flagged_result_can_follow_the_main_messages_final_delta() {
+        let mut answer = finished_answer();
+        answer["message"]["stop_reason"] = Value::Null;
+        let start =
+            json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"a"}}});
+        for (parent, expected) in [(None, Outcome::Done), (Some("child"), Outcome::Failed)] {
+            let delta = json!({"type":"stream_event","parent_tool_use_id":parent,
+                "event":{"type":"message_delta","delta":{"stop_reason":"end_turn"}}});
+            let lines = [start.clone(), answer.clone(), delta, flagged_result()];
+            assert_eq!(turn_end(&mut stream(), &lines).0, expected);
+        }
+    }
+
+    #[test]
+    fn a_flagged_result_needs_a_normal_last_answer_and_no_other_error() {
+        let mut child = finished_answer();
+        child["parent_tool_use_id"] = json!("child");
+        assert_eq!(
+            turn_end(&mut stream(), &[child, flagged_result()]).0,
+            Outcome::Failed
+        );
+
+        let mut tool = finished_answer();
+        tool["message"]["stop_reason"] = json!("tool_use");
+        let mut notice = synthetic("All done.");
+        notice["message"]["stop_reason"] = json!("end_turn");
+        let mut api = finished_answer();
+        api["error"] = json!("authentication_failed");
+        let mut marked = finished_answer();
+        marked["isApiErrorMessage"] = json!(true);
+        for last in [tool, notice, api, marked] {
+            let end = turn_end(&mut stream(), &[finished_answer(), last, flagged_result()]);
+            assert_eq!(end, (Outcome::Failed, Some("All done.".into())));
+        }
+        for (key, value) in [
+            ("result", json!("Not logged in")),
+            ("api_error", json!(USAGE_LIMIT)),
+            ("errors", json!(["the API failed"])),
+            ("terminal_reason", json!("aborted_tools")),
+            ("subtype", json!("error_during_execution")),
+        ] {
+            let mut end = flagged_result();
+            end[key] = value;
+            assert_eq!(
+                turn_end(&mut stream(), &[finished_answer(), end]).0,
+                Outcome::Failed,
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_result_logs_only_its_codes_and_flag() {
+        let home = crate::scratch::Scratch::new("claude-failed-result");
+        let mut stream = stream();
+        stream.run = Some((home.to_path_buf(), "session".into()));
+        events(
+            &mut stream,
+            &[json!({
+                "type":"result","subtype":"success","is_error":true,
+                "api_error":"rate_limit","terminal_reason":"api_error",
+                "result":"private answer","errors":["private detail"]
+            })],
+        );
+        let log =
+            std::fs::read_to_string(crate::usage::folder(&home).join("session.jsonl")).unwrap();
+        assert!(!log.contains("private"));
+        let entry: Value = serde_json::from_str(&log).unwrap();
+        assert_eq!(entry["subtype"], "success");
+        assert_eq!(entry["is_error"], true);
+        assert_eq!(entry["api_error"], "rate_limit");
+        assert_eq!(entry["terminal_reason"], "api_error");
+    }
+
     /// The assistant line the agent writes for a request its API refused.
     fn refusal(api_error: Option<&str>, info: Value) -> Value {
         let mut line = json!({"type":"assistant","error":"rate_limit","parent_tool_use_id":null,
@@ -8206,6 +8522,7 @@ mod tests {
                         media_type: "image/png".into(),
                         data: "AAAA".into(),
                         at: None,
+                        picture: None,
                     }],
                 )
                 .unwrap(),
@@ -8224,6 +8541,7 @@ mod tests {
                     media_type: "text/html".into(),
                     data: "AAAA".into(),
                     at: None,
+                    picture: None,
                 }]
             )
             .is_err());

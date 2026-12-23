@@ -18,22 +18,20 @@
 //! It shows the camera behind the page, which it makes transparent, and
 //! needs Google services for its reader.
 
-use std::sync::{mpsc, Arc, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
 
 use crate::stores_android::Stores as SystemKeychain;
-use chord_link::account_store::{Keychain, KeychainError};
+use chord_link::account_store::Keychain;
 use serde::{Deserialize, Serialize};
-use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::plugin::{Builder, PluginHandle, TauriPlugin};
 use tauri::{Manager, Wry};
-use tauri_plugin_biometric::{AuthOptions, Biometric, BiometricExt};
 use zeroize::Zeroizing;
 
+use crate::mobile::{self, refused};
 use crate::platform::{
     Camera, Heard, Lock, Network, Platform, PlatformError, Prompted, Scanned, Standing, Wrapped,
 };
-use crate::reports::{kept_name, lock, network, prompted, Report, Reported, Told};
+use crate::reports::{lock, network, Told, Unheard};
 
 /// The app's Kotlin plugin, once it is registered.
 struct System(PluginHandle<Wry>);
@@ -70,6 +68,8 @@ pub struct Android {
     scanner: Option<PluginHandle<Wry>>,
     app: tauri::AppHandle<Wry>,
     keychain: OnceLock<Arc<SystemKeychain>>,
+    /// The locks reported that the app's lock has yet to hear of.
+    unheard: Arc<Unheard>,
 }
 
 impl Android {
@@ -83,6 +83,7 @@ impl Android {
             scanner,
             app: app.clone(),
             keychain: OnceLock::new(),
+            unheard: Arc::default(),
         })
     }
 
@@ -100,11 +101,6 @@ impl Android {
     fn state(&self) -> Option<Told> {
         self.system.run_mobile_plugin("state", ()).ok()
     }
-}
-
-#[derive(Serialize)]
-struct Follow {
-    channel: Channel<serde_json::Value>,
 }
 
 /// What the Kotlin plugin says of the phone itself.
@@ -136,39 +132,6 @@ struct Read {
 #[derive(Serialize)]
 struct Shield {
     on: bool,
-}
-
-#[derive(Serialize)]
-struct Uncover {
-    cover: i32,
-}
-
-/// How long the page has to hear what it was told before its cover goes
-/// all the same: the lock has closed by then, and a page that does not
-/// answer, as one being loaded, must not stay covered.
-const HEARD_WITHIN: Duration = Duration::from_secs(2);
-
-/// Has the plugin lift the app's cover with this number, once the page has
-/// heard the events sent to it before. The script runs behind theirs,
-/// since all of them reach the page in the order they are sent.
-fn uncover(app: &tauri::AppHandle<Wry>, system: &PluginHandle<Wry>, cover: i32) {
-    if let Some(page) = app.get_webview_window("main") {
-        let (answer, answered) = mpsc::channel();
-        let asked = page.eval_with_callback("null", move |_| {
-            let _ = answer.send(());
-        });
-        if asked.is_ok() {
-            let _ = answered.recv_timeout(HEARD_WITHIN);
-        }
-    }
-    if let Err(error) = system.run_mobile_plugin::<()>("uncover", Uncover { cover }) {
-        eprintln!("chord-phone: the cover did not lift: {error}");
-    }
-}
-
-/// The store's refusal in its own words, which never hold an item's bytes.
-fn refused(error: KeychainError) -> PlatformError {
-    PlatformError::Refused(error.to_string())
 }
 
 /// Gives the platform verifier the app's context, and checks its Kotlin
@@ -253,20 +216,11 @@ impl Platform for Android {
     }
 
     fn wrap(&self, key: &Zeroizing<Vec<u8>>) -> Result<Wrapped, PlatformError> {
-        let mut name = [0u8; 16];
-        getrandom::fill(&mut name).map_err(|_| PlatformError::Refused("no random bytes".into()))?;
-        let wrapped = Wrapped(name.to_vec());
-        self.opened()?
-            .set(&kept_name(&wrapped), key)
-            .map_err(refused)?;
-        Ok(wrapped)
+        mobile::wrap(self.opened()?, key)
     }
 
     fn unwrap(&self, wrapped: &Wrapped) -> Result<Zeroizing<Vec<u8>>, PlatformError> {
-        self.opened()?
-            .get(&kept_name(wrapped))
-            .map_err(refused)?
-            .ok_or(PlatformError::KeyGone)
+        mobile::unwrap(self.opened()?, wrapped)
     }
 
     fn lock(&self) -> Lock {
@@ -307,20 +261,11 @@ impl Platform for Android {
     }
 
     fn prompt(&self, reason: &str) -> Result<Prompted, PlatformError> {
-        let biometric: &Biometric<Wry> = self.app.biometric();
-        let options = AuthOptions {
-            allow_device_credential: true,
-            title: Some(reason.to_string()),
-            confirmation_required: Some(false),
-            ..AuthOptions::default()
-        };
-        match biometric.authenticate(reason.to_string(), options) {
-            Ok(()) => Ok(Prompted::Passed),
-            Err(tauri_plugin_biometric::Error::PluginInvoke(
-                tauri::plugin::mobile::PluginInvokeError::InvokeRejected(rejected),
-            )) => Ok(prompted(rejected.code.as_deref())),
-            Err(error) => Err(PlatformError::Refused(error.to_string())),
-        }
+        // The unlock that follows asks again.
+        mobile::prompt(&self.app, reason).map(|answer| match answer {
+            Prompted::Interrupted => Prompted::Cancelled,
+            answer => answer,
+        })
     }
 
     fn network(&self) -> Network {
@@ -329,39 +274,12 @@ impl Platform for Android {
         })
     }
 
-    /// The plugin reports on Android's main thread, which every call into
-    /// the plugin waits on, so the reports are handed to a thread of their
-    /// own and `heard` is never called on the main thread. A cover is
-    /// lifted from another thread, so waiting on the page holds no change
-    /// back.
     fn follow(&self, heard: Heard) -> Result<(), PlatformError> {
-        let (send, reports) = mpsc::channel::<Report>();
-        let (app, system) = (self.app.clone(), self.system.clone());
-        std::thread::spawn(move || {
-            for report in reports {
-                match report {
-                    Report::Change(change) => heard(change),
-                    Report::Settled(cover) => {
-                        let (app, system) = (app.clone(), system.clone());
-                        std::thread::spawn(move || uncover(&app, &system, cover));
-                    }
-                }
-            }
-        });
-        let channel = Channel::new(move |body| {
-            if let InvokeResponseBody::Json(json) = body {
-                match serde_json::from_str::<Reported>(&json) {
-                    Ok(reported) => {
-                        let _ = send.send(reported.into());
-                    }
-                    Err(error) => eprintln!("chord-phone: an unknown change: {error}"),
-                }
-            }
-            Ok(())
-        });
-        self.system
-            .run_mobile_plugin::<()>("follow", Follow { channel })
-            .map_err(|error| PlatformError::Refused(error.to_string()))
+        mobile::follow(&self.app, &self.system, &self.unheard, heard)
+    }
+
+    fn lock_unheard(&self) -> bool {
+        self.unheard.any()
     }
 
     fn keychain(&self) -> Result<Arc<dyn Keychain>, PlatformError> {

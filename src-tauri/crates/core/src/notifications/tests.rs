@@ -187,6 +187,79 @@ fn quiet_decision_is_once_and_open_reports_expire_or_close_independently() {
 }
 
 #[test]
+fn a_child_request_can_be_seen_in_its_own_page_or_the_starters_dock() {
+    let (_home, host, clock) = setup();
+    let mut permission = ask("grant");
+    permission.kind = NotificationKind::Permission;
+    permission.session.starter = Some("lead".into());
+    let mut rows = ["token", "lead"].map(|token| {
+        serde_json::from_value(json!({"token":token,"project":"/project","harness":"test"}))
+            .unwrap()
+    });
+    for token in ["token", "lead"] {
+        host.report_open(token, "viewer".into(), true).unwrap();
+        host.wait(permission.clone()).unwrap();
+        assert_eq!(count(&host), 0);
+        host.annotate(&mut rows).unwrap();
+        for row in &rows {
+            assert_eq!(row.requests, ["grant"]);
+            assert_eq!(
+                host.unseen(&row.token).unwrap()["requests"],
+                json!([["token", "grant"]])
+            );
+        }
+        host.seen(token, None, &["grant".into()]).unwrap();
+        clock.fetch_add(5000, Ordering::SeqCst);
+        host.flush().unwrap();
+        assert_eq!(count(&host), 0);
+        host.annotate(&mut rows).unwrap();
+        for row in &rows {
+            assert_eq!(row.seen_requests, ["grant"]);
+            assert_eq!(host.unseen(&row.token).unwrap()["requests"], json!([]));
+        }
+        host.report_open(token, "viewer".into(), false).unwrap();
+        host.resolve("token", Some("grant")).unwrap();
+    }
+}
+
+#[test]
+fn closing_the_dock_leaves_the_child_time_to_show_the_request() {
+    let (_home, host, clock) = setup();
+    let mut permission = ask("grant");
+    permission.kind = NotificationKind::Permission;
+    permission.session.starter = Some("lead".into());
+    host.report_open("lead", "desktop".into(), true).unwrap();
+    host.report_open("token", "phone".into(), true).unwrap();
+    host.wait(permission).unwrap();
+    host.disconnect("desktop");
+    host.seen("token", None, &["different".into()]).unwrap();
+    assert_eq!(count(&host), 0);
+    clock.fetch_add(5000, Ordering::SeqCst);
+    host.flush().unwrap();
+    assert_eq!(count(&host), 1);
+}
+
+#[test]
+fn an_ambiguous_seen_report_leaves_both_requests_waiting() {
+    let (_home, host, _) = setup();
+    host.report_open("token", "phone".into(), true).unwrap();
+    host.wait(ask("one")).unwrap();
+    let mut child = ask("one");
+    child.kind = NotificationKind::Permission;
+    child.session.token = "child".into();
+    child.session.starter = Some("token".into());
+    host.wait(child).unwrap();
+    host.seen("token", None, &["one".into()]).unwrap();
+    host.report_open("token", "phone".into(), false).unwrap();
+    assert_eq!(count(&host), 2);
+    host.seen("child", None, &["one".into()]).unwrap();
+    assert_eq!(
+        host.unseen("token").unwrap()["requests"],
+        json!([["token", "one"]])
+    );
+}
+
+#[test]
 fn no_create_after_answer_or_retry_deadline_and_no_updates_after_expiry() {
     let (_home, host, clock) = setup();
     host.wait(ask("gone")).unwrap();
@@ -382,6 +455,68 @@ fn shared_seen_uses_host_turns_and_exact_requests_legacy_reads_end_nothing() {
     assert!(core.sessions_held()[0].event_turn.unwrap() > turn);
 }
 
+fn permission(before_restart: bool) -> Event {
+    Event::PermissionAsked {
+        review: None,
+        request: "p".into(),
+        call: None,
+        parent: None,
+        tool: "Read".into(),
+        requested: None,
+        input: json!({}),
+        truncated: false,
+        description: None,
+        path: None,
+        reads_only: false,
+        choices: vec![],
+        page: None,
+        before_restart,
+    }
+}
+
+#[test]
+fn an_outside_start_notifies_the_phone_in_its_own_conversation() {
+    use crate::integrated::{MessageState, Outcome};
+    for event in [
+        Event::QuestionAsked {
+            request: "q".into(),
+            call: None,
+            parent: None,
+            questions: vec![],
+            before_restart: false,
+        },
+        permission(false),
+        Event::TurnEnded {
+            outcome: Outcome::Done,
+            error: None,
+            total_cost_usd: None,
+            duration_ms: None,
+            usage: None,
+            activity: None,
+        },
+    ] {
+        let (_home, host, _) = setup();
+        host.start("agent", "work", "/project", None, None, None, false);
+        host.names(&[serde_json::from_value(json!({
+            "token":"work", "project":"/project", "harness":"test", "starter":""
+        }))
+        .unwrap()]);
+        let emit = |event| host.integrated("agent", &event).unwrap();
+        emit(Event::message("user", MessageState::Sent, None));
+        emit(Event::TurnStarted {
+            messages: vec!["user".into()],
+        });
+        emit(event);
+        assert_eq!(count(&host), 1);
+        drain(&host, |op| {
+            let body = open(&host, &create(op));
+            assert_eq!(body.session, "work");
+            assert_eq!(body.conversation, None);
+            Answer::Ok
+        });
+    }
+}
+
 #[test]
 fn delegated_questions_and_completions_are_silent_permissions_go_to_parent_once() {
     let (_home, host, _) = setup();
@@ -413,22 +548,7 @@ fn delegated_questions_and_completions_are_silent_permissions_go_to_parent_once(
     });
     assert_eq!(count(&host), 0);
     for before_restart in [false, false, true] {
-        emit(Event::PermissionAsked {
-            review: None,
-            request: "p".into(),
-            call: None,
-            parent: None,
-            tool: "Read".into(),
-            requested: None,
-            input: json!({}),
-            truncated: false,
-            description: None,
-            path: None,
-            reads_only: false,
-            choices: vec![],
-            page: None,
-            before_restart,
-        });
+        emit(permission(before_restart));
     }
     assert_eq!(count(&host), 1);
     drain(&host, |op| {

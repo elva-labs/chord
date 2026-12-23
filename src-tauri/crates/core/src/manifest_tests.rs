@@ -1286,7 +1286,7 @@ fn conversation_policy_is_negotiated_per_harness_with_native_modes_intact() {
     let describe =
         |enabled| serde_json::to_value(manifest.describe_with_policies(enabled)).unwrap();
     let native = describe(false);
-    let enabled = describe(true);
+    let enabled = serde_json::to_value(manifest.describe()).unwrap();
     assert_eq!(native["modes"], enabled["modes"]);
     assert!(native.get("conversationPolicies").is_none());
     assert!(!crate::conversation_policy::offered(

@@ -38,6 +38,7 @@ fn session(project: &str, work: &str, running: bool) -> SessionHere {
         running,
         work: Some(work.into()),
         starter: None,
+        detached: None,
     }
 }
 
@@ -161,6 +162,27 @@ fn a_session_its_notes_and_its_work_reach_the_other_machine_and_not_its_own() {
 }
 
 #[test]
+fn an_outside_start_is_listed_elsewhere_only_while_running() {
+    let world = World::new();
+    let (a, b, project, work) = written(&world);
+    for (running, now) in [(true, T0 + 7000), (false, T0 + 14000)] {
+        let mut row = session(&project, &work, running);
+        row.starter = Some(String::new());
+        a.engine.sessions_here(&[row], &[], &[], now).unwrap();
+        a.engine.flush(now + 4000, false).unwrap();
+        let id = a.engine.ids().unwrap().id(&kinds::SESSION, TOKEN);
+        let held = world.held_named("session", &id).unwrap();
+        assert_eq!(value_of(&held, "starter"), json!(""));
+        b.engine.pull(now + 5000).unwrap();
+        if running {
+            assert_eq!(listed(&b), [TOKEN]);
+        } else {
+            assert!(listed(&b).is_empty());
+        }
+    }
+}
+
+#[test]
 fn a_session_another_started_is_listed_through_its_starter() {
     let world = World::new();
     let (a, b) = two(&world);
@@ -188,25 +210,26 @@ fn a_session_another_started_is_listed_through_its_starter() {
     assert_eq!(value_of(&held, "starter"), json!(TOKEN));
 
     b.engine.pull(T0 + 6_000).unwrap();
-    let listed: Vec<String> = b
-        .engine
-        .elsewhere()
-        .unwrap()
-        .into_iter()
-        .map(|one| one.token)
-        .collect();
-    assert_eq!(listed, vec![TOKEN.to_string()]);
+    assert_eq!(listed(&b), [TOKEN]);
 
-    // With its starter's record gone, it is listed on its own.
+    // The starter can disappear or return with a different token.
     a.engine
         .forget_sessions_here(&[TOKEN.to_string()], T0 + 7_000)
         .unwrap();
     a.engine.flush(T0 + 12_000, false).unwrap();
     b.engine.pull(T0 + 13_000).unwrap();
-    let found = b.engine.elsewhere().unwrap();
-    assert_eq!(found.len(), 1);
-    assert_eq!(found[0].token, STARTED);
-    assert_eq!(found[0].starter.as_deref(), Some(TOKEN));
+    assert!(listed(&b).is_empty());
+    let resumed = SessionHere {
+        token: "resumed".into(),
+        conversation: Some("fresh".into()),
+        ..session(&project, "", false)
+    };
+    a.engine
+        .sessions_here(&[resumed], &[], &[], T0 + 14_000)
+        .unwrap();
+    a.engine.flush(T0 + 18_000, false).unwrap();
+    b.engine.pull(T0 + 19_000).unwrap();
+    assert_eq!(listed(&b), ["resumed"]);
 }
 
 const STARTED: &str = "9a7b3c1d-2e4f-4a5b-8c6d-7e8f9a0b1c2d";
@@ -253,40 +276,33 @@ fn listed(machine: &Machine) -> Vec<String> {
     tokens
 }
 
-fn both() -> Vec<String> {
-    let mut tokens = vec![TOKEN.to_string(), STARTED.to_string()];
-    tokens.sort();
-    tokens
-}
-
 #[test]
-fn a_session_whose_starter_was_continued_here_is_listed_on_its_own() {
+fn a_session_whose_starter_was_continued_here_stays_out_of_the_list() {
     let world = World::new();
     let (a, b, c) = a_starter_and_its_session(&world, &chord(), &chord());
     let from = a.engine.this_device().unwrap();
     b.engine.claim_home(TOKEN, from, T0 + 10_000).unwrap();
-    assert_eq!(listed(&b), vec![STARTED.to_string()]);
-    // A third machine sees the two on different machines and lists both.
+    assert!(listed(&b).is_empty());
     c.engine.pull(T0 + 11_000).unwrap();
-    assert_eq!(listed(&c), both());
+    assert_eq!(listed(&c), [TOKEN]);
 }
 
 #[test]
-fn a_session_whose_starter_moved_to_a_third_machine_is_listed_on_its_own() {
+fn a_session_whose_starter_moved_to_a_third_machine_stays_out_of_the_list() {
     let world = World::new();
     let (a, b, c) = a_starter_and_its_session(&world, &chord(), &chord());
     let from = a.engine.this_device().unwrap();
     c.engine.claim_home(TOKEN, from, T0 + 10_000).unwrap();
     b.engine.pull(T0 + 11_000).unwrap();
-    assert_eq!(listed(&b), both());
+    assert_eq!(listed(&b), [TOKEN]);
 }
 
 #[test]
-fn a_session_whose_starter_is_in_another_project_is_listed_on_its_own() {
+fn a_session_whose_starter_is_in_another_project_stays_out_of_the_list() {
     let world = World::new();
     let other = ProjectIdentity::new("github.com/elva-labs/chord-site", None).unwrap();
     let (_, b, _) = a_starter_and_its_session(&world, &chord(), &other);
-    assert_eq!(listed(&b), both());
+    assert_eq!(listed(&b), [TOKEN]);
 }
 
 #[test]
@@ -1040,4 +1056,367 @@ fn each_stream_look_notices_changed_refused_and_removed_credentials() {
         a.engine.stream_tasks(T0 + 4, None),
         Err(crate::account_sync::engine::Error::KeysNotHeld)
     ));
+}
+
+fn logged(machine: &Machine, token: &str) {
+    crate::usage::append(
+        &machine.home,
+        token,
+        json!({"kind":"start", "starter": STARTED, "id":null})
+            .as_object()
+            .unwrap()
+            .clone(),
+        T0,
+    )
+    .unwrap();
+}
+
+#[test]
+fn only_the_home_repairs_a_put_away_start_and_only_the_missing_field() {
+    let world = World::new();
+    let (a, b, project, work) = written(&world);
+    let id = a.engine.ids().unwrap().id(&kinds::SESSION, TOKEN);
+    let before = world.held_named("session", &id).unwrap();
+    assert!(!before.fields.contains_key("starter"));
+    logged(&b, TOKEN);
+    b.engine.repair_starters(T0 + 7000).unwrap();
+    assert!(b.engine.flush(T0 + 10000, false).unwrap().is_empty());
+    assert_eq!(listed(&b), [TOKEN]);
+
+    logged(&a, TOKEN);
+    let path = crate::usage::folder(&a.home).join(format!("{TOKEN}.jsonl"));
+    std::fs::rename(&path, path.with_extension("1.jsonl")).unwrap();
+    std::fs::write(path, b"partial\n").unwrap();
+    a.engine.repair_starters(T0 + 11000).unwrap();
+    assert_eq!(a.engine.flush(T0 + 14000, false).unwrap(), ["session"]);
+    let mut after = world.held_named("session", &id).unwrap();
+    assert_eq!(
+        after.fields.remove("starter").unwrap().value,
+        json!(STARTED)
+    );
+    assert_eq!(before.fields, after.fields);
+    b.engine.pull(T0 + 15000).unwrap();
+    assert!(listed(&b).is_empty());
+    let a = a.restarted(&world);
+    a.engine.repair_starters(T0 + 16000).unwrap();
+    assert!(!a
+        .engine
+        .sessions_here(&[session(&project, &work, true)], &[], &[], T0 + 17000)
+        .unwrap());
+    assert!(a.engine.flush(T0 + 20000, false).unwrap().is_empty());
+}
+
+#[test]
+fn a_bound_desktop_start_survives_expired_logs_and_a_changed_conversation_id() {
+    let world = World::new();
+    let (a, b, _, _) = written(&world);
+    let path = crate::session_store::store_path(&a.home);
+    std::fs::write(&path, r#"{"desktop":{"rows":{"open":[]}}}"#).unwrap();
+    a.engine.repair_starters(T0 + 6100).unwrap();
+    assert!(a.engine.flush(T0 + 6200, true).unwrap().is_empty());
+    std::fs::write(
+        path,
+        json!({
+            "tokens": {"fresh":{"token":TOKEN,"project":"/work"}},
+            "desktop": {"starters":{"fresh":STARTED,"unknown":42}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    a.engine.repair_starters(T0 + 7000).unwrap();
+    assert_eq!(a.engine.flush(T0 + 10000, false).unwrap(), ["session"]);
+    b.engine.pull(T0 + 11000).unwrap();
+    assert!(listed(&b).is_empty());
+}
+
+#[test]
+fn checking_unknown_starts_is_bounded_and_survives_a_restart_without_writes_to_the_account() {
+    let world = World::new();
+    let (a, _, project, _) = written(&world);
+    let rows = (0..40)
+        .map(|i| SessionHere {
+            token: format!("extra-{i}"),
+            ..session(&project, "", false)
+        })
+        .collect::<Vec<_>>();
+    a.engine.sessions_here(&rows, &[], &[], T0 + 7000).unwrap();
+    a.engine.flush(T0 + 10000, false).unwrap();
+    let puts = world.puts();
+    assert!(a.engine.repair_starters(T0 + 11000).unwrap());
+    assert!(!a.engine.repair_starters(T0 + 12000).unwrap());
+    let a = a.restarted(&world);
+    logged(&a, TOKEN);
+    assert!(!a.engine.repair_starters(T0 + 13000).unwrap());
+    assert!(a.engine.flush(T0 + 16000, false).unwrap().is_empty());
+    assert_eq!(world.puts(), puts);
+}
+
+#[test]
+fn a_repair_never_revives_a_deleted_record_even_if_the_deletion_arrives_late() {
+    use crate::account_sync::engine::{At, Incoming};
+    let world = World::new();
+    let (a, _, _, _) = written(&world);
+    logged(&a, TOKEN);
+    let id = a.engine.ids().unwrap().id(&kinds::SESSION, TOKEN);
+    a.engine.repair_starters(T0 + 7000).unwrap();
+    assert!(a
+        .state()
+        .mirror("session", &id)
+        .unwrap()
+        .pending
+        .contains("starter"));
+    a.engine
+        .apply(
+            &kinds::SESSION,
+            &id,
+            At::Read(2),
+            Incoming::Gone,
+            false,
+            T0 + 8000,
+        )
+        .unwrap();
+    a.engine.repair_starters(T0 + 9000).unwrap();
+    assert!(a.engine.flush(T0 + 12000, false).unwrap().is_empty());
+    assert!(a.state().mirror("session", &id).unwrap().gone);
+}
+
+#[test]
+fn a_claim_beats_a_pending_repair_and_local_evidence_at_the_new_home() {
+    let world = World::new();
+    let (a, b, project, work) = written(&world);
+    logged(&a, TOKEN);
+    logged(&b, TOKEN);
+    a.engine.repair_starters(T0 + 7000).unwrap();
+    b.engine
+        .claim_home(TOKEN, a.engine.this_device().unwrap(), T0 + 8000)
+        .unwrap();
+    a.engine.pull(T0 + 9000).unwrap();
+    let id = a.engine.ids().unwrap().id(&kinds::SESSION, TOKEN);
+    assert!(!a
+        .state()
+        .mirror("session", &id)
+        .unwrap()
+        .rest
+        .contains_key("starterChecked"));
+    b.engine.repair_starters(T0 + 10000).unwrap();
+    assert!(a.engine.flush(T0 + 14000, false).unwrap().is_empty());
+    assert!(b.engine.flush(T0 + 14000, false).unwrap().is_empty());
+    assert_eq!(listed(&a), [TOKEN]);
+    let stale = SessionHere {
+        starter: Some(STARTED.into()),
+        ..session(&project, &work, false)
+    };
+    b.engine
+        .sessions_here(&[stale], &[], &[], T0 + 15000)
+        .unwrap();
+    b.engine.flush(T0 + 18000, false).unwrap();
+    a.engine.pull(T0 + 19000).unwrap();
+    assert_eq!(listed(&a), [TOKEN]);
+}
+
+#[test]
+fn a_window_that_cleared_a_link_without_a_move_can_recover_it_from_the_start() {
+    use crate::account_sync::sessions::stamp;
+    let world = World::new();
+    let (a, b, _, _) = written(&world);
+    let id = a.engine.ids().unwrap().id(&kinds::SESSION, TOKEN);
+    let device = a.engine.this_device().unwrap();
+    {
+        let mut locked = a.engine.folder().lock().unwrap();
+        for (now, value) in [(T0 + 6100, json!(STARTED)), (T0 + 6200, json!(null))] {
+            let fields = [("starter".to_string(), value)].into_iter().collect();
+            assert!(stamp(
+                &mut locked.state,
+                &kinds::SESSION,
+                &id,
+                fields,
+                device,
+                now
+            ));
+        }
+        locked.save().unwrap();
+    }
+    a.engine.flush(T0 + 9000, false).unwrap();
+    logged(&a, TOKEN);
+    a.engine.repair_starters(T0 + 10000).unwrap();
+    a.engine.flush(T0 + 13000, false).unwrap();
+    b.engine.pull(T0 + 14000).unwrap();
+    assert!(listed(&b).is_empty());
+}
+
+#[test]
+fn a_remote_tombstone_outweighs_a_later_unpublished_starter_repair() {
+    let world = World::new();
+    let (a, b, _, _) = written(&world);
+    let id = a.engine.ids().unwrap().id(&kinds::SESSION, TOKEN);
+    b.engine
+        .claim_home(TOKEN, a.engine.this_device().unwrap(), T0 + 7_000)
+        .unwrap();
+    b.engine
+        .forget_sessions_here(&[TOKEN.to_owned()], T0 + 8_000)
+        .unwrap();
+    b.engine.flush(T0 + 11_000, false).unwrap();
+    assert!(world.named("session", &id).unwrap().deleted);
+
+    logged(&a, TOKEN);
+    a.engine.repair_starters(T0 + 15_000).unwrap();
+    let pulled = a.engine.pull(T0 + 16_000).unwrap();
+    assert!(pulled.skipped.is_empty(), "{:?}", pulled.skipped);
+    let state = a.state();
+    let mirror = state.mirror("session", &id).unwrap();
+    assert!(mirror.gone && !mirror.kept);
+    assert!(mirror.pending.is_empty());
+    assert!(!mirror.rest.contains_key("starterChecked"));
+    assert!(a.engine.flush(T0 + 19_000, false).unwrap().is_empty());
+    assert!(world.named("session", &id).unwrap().deleted);
+}
+
+#[test]
+fn missing_and_headless_stores_leave_the_desktop_check_open() {
+    let world = World::new();
+    let (a, b, _, _) = written(&world);
+    let path = crate::session_store::store_path(&a.home);
+    assert!(!path.exists());
+    for store in [None, Some("{}")] {
+        if let Some(data) = store {
+            std::fs::write(&path, data).unwrap();
+        }
+        assert!(crate::session_store::desktop_starters(&a.home).is_none());
+        assert!(!a.engine.repair_starters(T0 + 6100).unwrap());
+    }
+    std::fs::write(
+        path,
+        json!({
+            "tokens": {"child":{"token":TOKEN,"project":"/work"}},
+            "desktop": {"starters":{"child":STARTED}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    a.engine.repair_starters(T0 + 7000).unwrap();
+    assert_eq!(a.engine.flush(T0 + 10000, false).unwrap(), ["session"]);
+    b.engine.pull(T0 + 11000).unwrap();
+    assert!(listed(&b).is_empty());
+}
+
+#[test]
+fn a_repaired_start_cleared_by_an_older_window_is_retried_once_per_run() {
+    use crate::account_sync::sessions::stamp;
+    let world = World::new();
+    let (a, _, _, _) = written(&world);
+    let id = a.engine.ids().unwrap().id(&kinds::SESSION, TOKEN);
+    logged(&a, TOKEN);
+    a.engine.repair_starters(T0 + 7000).unwrap();
+    let clear = |now| {
+        let mut locked = a.engine.folder().lock().unwrap();
+        assert!(stamp(
+            &mut locked.state,
+            &kinds::SESSION,
+            &id,
+            [("starter".to_string(), json!(null))].into_iter().collect(),
+            a.engine.this_device().unwrap(),
+            now
+        ));
+        locked.save().unwrap();
+    };
+    clear(T0 + 8000);
+    a.engine.repair_starters(T0 + 9000).unwrap();
+    assert_eq!(
+        a.state().mirror("session", &id).unwrap().body.fields["starter"].value,
+        json!(STARTED)
+    );
+    clear(T0 + 10000);
+    a.engine.repair_starters(T0 + 11000).unwrap();
+    assert!(
+        a.state().mirror("session", &id).unwrap().body.fields["starter"]
+            .value
+            .is_null()
+    );
+    let a = a.restarted(&world);
+    a.engine.repair_starters(T0 + 12000).unwrap();
+    assert_eq!(
+        a.state().mirror("session", &id).unwrap().body.fields["starter"].value,
+        json!(STARTED)
+    );
+}
+
+#[test]
+fn an_unreadable_batch_does_not_starve_later_records() {
+    let world = World::new();
+    let (a, _, project, _) = written(&world);
+    let rows = (0..32)
+        .map(|i| SessionHere {
+            token: format!("extra-{i}"),
+            ..session(&project, "", false)
+        })
+        .collect::<Vec<_>>();
+    a.engine.sessions_here(&rows, &[], &[], T0 + 7000).unwrap();
+    let folder = crate::usage::folder(&a.home);
+    std::fs::write(&folder, "").unwrap();
+    assert!(a.engine.repair_starters(T0 + 8000).unwrap());
+    std::fs::remove_file(folder).unwrap();
+    for row in &rows {
+        logged(&a, &row.token);
+    }
+    logged(&a, TOKEN);
+    assert!(!a.engine.repair_starters(T0 + 9000).unwrap());
+    let state = a.state();
+    let records = &state.records["session"];
+    assert_eq!(
+        records
+            .values()
+            .filter(|m| m.body.fields.contains_key("starter"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn manually_reopening_an_earlier_conversation_clears_and_blocks_the_starter() {
+    let world = World::new();
+    let (a, b, project, _) = written(&world);
+    let mut row = session(&project, "", false);
+    row.starter = Some(STARTED.into());
+    a.engine
+        .sessions_here(&[row.clone()], &[], &[], T0 + 7000)
+        .unwrap();
+    a.engine.flush(T0 + 10000, false).unwrap();
+    b.engine.pull(T0 + 11000).unwrap();
+    assert!(listed(&b).is_empty());
+    logged(&a, TOKEN);
+    let mut earlier = serde_json::to_value(&row).unwrap();
+    earlier["conversation"] = json!("earlier");
+    earlier["starter"] = json!(null);
+    earlier["detached"] = json!(true);
+    a.engine
+        .sessions_here(
+            &[serde_json::from_value(earlier).unwrap()],
+            &[],
+            &[],
+            T0 + 12000,
+        )
+        .unwrap();
+    let a = a.restarted(&world);
+    a.engine.repair_starters(T0 + 13000).unwrap();
+    a.engine
+        .sessions_here(std::slice::from_ref(&row), &[], &[], T0 + 14000)
+        .unwrap();
+    a.engine.flush(T0 + 17000, false).unwrap();
+    b.engine.pull(T0 + 18000).unwrap();
+    assert_eq!(listed(&b), [TOKEN]);
+
+    let mut resumed = serde_json::to_value(&row).unwrap();
+    resumed["conversation"] = json!("earlier");
+    resumed["detached"] = json!(false);
+    a.engine
+        .sessions_here(
+            &[serde_json::from_value(resumed).unwrap()],
+            &[],
+            &[],
+            T0 + 19000,
+        )
+        .unwrap();
+    a.engine.flush(T0 + 22000, false).unwrap();
+    b.engine.pull(T0 + 23000).unwrap();
+    assert!(listed(&b).is_empty());
 }

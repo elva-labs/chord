@@ -18,6 +18,7 @@ use super::batch::Batcher;
 use super::order::Reorder;
 use super::pace::{BEHIND_BYTES, BEHIND_FRAMES};
 use super::records::{data_plaintext, Incoming, Outgoing, Unpacker};
+use super::repair::{Repair, CONTROL};
 
 /// How long a session lasts before the client must open another.
 pub const SESSION_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
@@ -48,6 +49,8 @@ pub enum End {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Received {
     pub opened: bool,
+    /// A sealed frame the peer requested again.
+    pub retry: Option<Vec<u8>>,
     pub incoming: Vec<Incoming>,
     pub end: Option<End>,
 }
@@ -58,6 +61,7 @@ pub struct Session {
     started: Instant,
     /// The counter of the last frame sent.
     sent: u64,
+    repair: Repair,
     batcher: Batcher,
     reorder: Reorder<(FrameKind, Zeroizing<Vec<u8>>)>,
     unpacker: Unpacker,
@@ -85,6 +89,7 @@ impl Session {
             keys,
             started: now,
             sent: 0,
+            repair: Repair::default(),
             batcher: Batcher::default(),
             reorder: Reorder::default(),
             unpacker: Unpacker::default(),
@@ -123,6 +128,9 @@ impl Session {
 
     /// Takes a record and returns the frames to publish now.
     pub fn send(&mut self, record: &Outgoing, now: Instant) -> Result<Vec<Vec<u8>>, End> {
+        if let Outgoing::Message(line) = record {
+            self.repair.greeting(self.keys.role() == Role::Client, line);
+        }
         let encoded = record.encode();
         if encoded.len() > MAX_RECORD_BYTES {
             return Err(End::Close(CloseReason::TooLarge));
@@ -140,12 +148,19 @@ impl Session {
             .check(now)
             .map_err(|_| End::Close(CloseReason::Gap))?;
         let records = self.batcher.poll(now);
-        self.frames(records)
+        let mut frames = self.frames(records)?;
+        if let Some((counter, body)) = self.repair.poll(self.reorder.next(), now) {
+            frames.push(self.seal_at(FrameKind::Data, counter, &body));
+        }
+        Ok(frames)
     }
 
     /// When [`Session::poll`] next has something to do.
     pub fn deadline(&self) -> Option<Instant> {
         let mut deadline = self.started + SESSION_LIFETIME;
+        if let Some(at) = self.repair.deadline() {
+            deadline = deadline.min(at);
+        }
         if let Some(gap) = self.reorder.deadline() {
             deadline = deadline.min(gap);
         }
@@ -175,6 +190,13 @@ impl Session {
         let Ok(plaintext) = self.keys.open(header, body) else {
             return received;
         };
+        if header.counter & CONTROL != 0 {
+            if header.kind == FrameKind::Data {
+                received.retry = self.repair.receive(header.counter, &plaintext, now);
+            }
+            // Controls never count as a reply to a peer liveness probe.
+            return received;
+        }
         received.opened = true;
         let due = match self
             .reorder
@@ -204,7 +226,21 @@ impl Session {
                 }
             }
         }
+        if let Some(Incoming::Line(line)) = received.incoming.first() {
+            self.repair.greeting(self.keys.role() == Role::Host, line);
+        }
+        if header.kind == FrameKind::Data {
+            self.repair.data(header.counter, now);
+        }
         received
+    }
+
+    /// Retain ciphertext from actual publication, after pacing. Retries and
+    /// renewal duplicates do not occupy additional space.
+    pub fn published(&mut self, header: &FrameHeader, frame: &[u8], now: Instant) {
+        if header.session == self.id() && header.kind == FrameKind::Data {
+            self.repair.published(header.counter, frame, now);
+        }
     }
 
     /// The sealed `close` this side sends to end the session.
@@ -253,10 +289,14 @@ impl Session {
     }
 
     fn seal(&self, kind: FrameKind, plaintext: &[u8]) -> Vec<u8> {
+        self.seal_at(kind, self.sent, plaintext)
+    }
+
+    fn seal_at(&self, kind: FrameKind, counter: u64, plaintext: &[u8]) -> Vec<u8> {
         let header = FrameHeader {
             kind,
             session: self.id(),
-            counter: self.sent,
+            counter,
         };
         header
             .frame(&self.keys.seal(&header, plaintext))

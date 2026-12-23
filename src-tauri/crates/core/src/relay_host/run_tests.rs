@@ -538,28 +538,65 @@ fn a_hello_asking_for_a_restart_restarts_nothing_where_no_newer_build_waits() {
 }
 
 #[test]
+fn an_update_and_identity_probe_beside_a_live_client_survive_its_reconnect() {
+    let (started, running) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let released = std::sync::Mutex::new(released);
+    let update: super::UpdateHere = Arc::new(move || {
+        started.send(()).unwrap();
+        released.lock().unwrap().recv_timeout(PATIENCE).unwrap();
+        Ok(None)
+    });
+    let (hosting, handle) = hosting_with(false, Some(Arc::new(|| {})), Some(update));
+    let mut live = hosting.opened(id(11));
+    let greeting = json!({"label":"desktop", "protocol":[PROTOCOL_OLDEST, PROTOCOL]});
+    hosting.hello_with(&mut live, greeting.clone());
+    let mut update = hosting.opened(id(12));
+    hosting.request(
+        &mut update,
+        &json!({"id":1,"method":"hello","params":{"update":true}}),
+    );
+    running.recv_timeout(PATIENCE).unwrap();
+    let mut probe = hosting.opened(id(13));
+    assert_eq!(hosting.hello(&mut probe)["result"]["machine"], MACHINE);
+    let ping = json!({"id":2,"method":"ping"});
+    assert!(hosting
+        .call(&mut live, ping.clone())
+        .get("result")
+        .is_some());
+    let mut next = hosting.opened(id(14));
+    hosting.hello_with(&mut next, greeting);
+    release.send(()).unwrap();
+    assert!(hosting.answer(&mut update, &json!(1))["result"]["current"].is_string());
+    assert!(hosting.call(&mut next, ping).get("result").is_some());
+    stop(handle);
+    hosting.connection.disconnect();
+}
+
+#[test]
 fn a_second_update_asked_while_one_runs_is_refused_and_the_first_goes_on() {
     let (restarted, restarts) = mpsc::channel();
     let restart: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
         let _ = restarted.send(());
     });
+    let (started, running) = mpsc::channel();
     let (release, released) = mpsc::channel::<()>();
     let released = std::sync::Mutex::new(released);
     let update: super::UpdateHere = Arc::new(move || {
-        let _ = released.lock().unwrap().recv_timeout(PATIENCE);
+        started.send(()).unwrap();
+        released.lock().unwrap().recv_timeout(PATIENCE).unwrap();
         Ok(Some("9.9.9".to_string()))
     });
     let (hosting, handle) = hosting_with(false, Some(restart), Some(update));
     let mut first = hosting.opened(id(0x5e));
+    hosting.request(
+        &mut first,
+        &json!({ "id": 1, "method": "hello", "params": { "update": true } }),
+    );
+    running
+        .recv_timeout(PATIENCE)
+        .expect("first update started");
     let mut second = hosting.opened(id(0x5f));
-
-    let hello = json!({ "id": 1, "method": "hello", "params": { "update": true } }).to_string();
-    for frame in first.send(&outgoing(&hello), Instant::now()).unwrap() {
-        hosting
-            .connection
-            .publish(Some(hosting.host.id), frame)
-            .unwrap();
-    }
     let refused = hosting.hello_with(&mut second, json!({ "update": true }));
     assert_eq!(
         refused["error"], "Chord on this machine is updating already",

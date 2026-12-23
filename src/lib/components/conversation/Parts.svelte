@@ -1,7 +1,12 @@
 <script lang="ts">
+  import { getContext } from "svelte";
+  import { desktopSteps, type Steps } from "$lib/steps.svelte";
+  import { openFolds, toggle } from "$lib/folds";
+  import StepList from "./StepList.svelte";
   import Plain from "./Plain.svelte";
   import type { Part } from "$lib/conversation.svelte";
-  import { segments } from "$lib/thread";
+  import McpApp from "$lib/components/conversation/McpApp.svelte";
+  import { segments, stepOutput } from "$lib/thread";
   import { elsewhere } from "$lib/computers.svelte";
   import Icon from "./Icon.svelte";
   import Markdown from "./Markdown.svelte";
@@ -17,6 +22,7 @@
    */
   interface Props {
     parts: Part[];
+    row?: string;
     root: string | null;
     nested?: boolean;
     /** Runs a command the agent wrote in its text for the user to run.
@@ -28,15 +34,17 @@
     over?: boolean;
   }
 
-  let { parts, root, nested = false, onrun, review = false, over = false }: Props = $props();
+  let { parts, row = "", root, nested = false, onrun, review = false, over = false }: Props = $props();
 
   let drawn = $derived(segments(parts, over));
 
+  const steps = getContext<Steps | undefined>(desktopSteps);
+  const folds = openFolds();
   const STEP = { done: "check", active: "chev", pending: "" } as const;
 </script>
 
 <div class="parts" class:nested>
-  {#each drawn as segment (segment.kind === "work" ? segment.key : segment.kind === "text" || segment.kind === "thought" ? segment.part.block : segment.kind === "question" ? segment.part.key : `plan-${segment.part.at}`)}
+  {#each drawn as segment (segment.kind === "work" ? segment.key : segment.kind === "text" || segment.kind === "thought" ? segment.part.block : segment.kind === "question" ? segment.part.key : segment.kind === "app" ? segment.app : segment.part.listKey ?? `plan-${segment.part.at}`)}
     {#if segment.kind === "text"}
       <div class="text" data-testid="agent-text" data-find={segment.part.block}>
         <Markdown text={segment.part.text} streaming={!segment.part.done} onrun={nested ? undefined : onrun} />
@@ -51,23 +59,47 @@
       </div>
     {:else if segment.kind === "work"}
       <WorkFold parts={segment.parts} fold={segment.key} {root} {review} />
+    {:else if segment.kind === "app"}
+      <McpApp app={segment.app} {row} result={stepOutput(segment.part)} />
     {:else if segment.kind === "plan"}
-      <div class="plan" data-testid="plan" data-find="plan-{segment.part.at}">
-        <div class="plan-head" data-find-skip><Icon name="plan" size={13} />Plan</div>
-        {#if segment.part.steps.length > 0}
-          <ol class="plan-steps">
-            {#each segment.part.steps as step, at (at)}
-              <li class={step.status}>
-                <span class="mark" data-find-skip>{#if STEP[step.status]}<Icon name={STEP[step.status]} size={12} />{/if}</span>
-                <span><Plain text={step.text} /></span>
-              </li>
-            {/each}
-          </ol>
+      {@const plan = segment.part}
+      {#if steps && plan.listKey}
+        {@const key = plan.listKey}
+        {@const n = plan.steps.length}
+        {@const all = plan.steps.every((step) => step.status === "done")}
+        {#if n > 1}
+          <div data-testid="planned">
+            {#if steps.line?.plan === plan}
+              <span class="planned still">Planned {n} steps</span>
+            {:else}
+              {@const open = folds().has(key)}
+              <button class="planned" tabindex="-1" data-thread-item onclick={() => toggle(folds(), key)} aria-expanded={open} data-testid="planned-toggle">
+                <Icon name="chev" size={12} />Planned {n} steps{all ? ", all done" : ""}
+              </button>
+              {#if open}
+                <div class="kept" data-find={key}><StepList {plan} still={over} history /></div>
+              {/if}
+            {/if}
+          </div>
         {/if}
-        {#if segment.part.text}
-          <div class="plan-text"><Markdown text={segment.part.text} flat /></div>
-        {/if}
-      </div>
+      {:else}
+        <div class="plan" data-testid="plan" data-find={plan.listKey ?? `plan-${plan.at}`}>
+          <div class="plan-head" data-find-skip><Icon name="plan" size={13} />Plan</div>
+          {#if plan.steps.length > 0}
+            <ol class="plan-steps">
+              {#each plan.steps as step, at (at)}
+                <li class={step.status}>
+                  <span class="mark" data-find-skip>{#if STEP[step.status]}<Icon name={STEP[step.status]} size={12} />{/if}</span>
+                  <span><Plain text={step.text} /></span>
+                </li>
+              {/each}
+            </ol>
+          {/if}
+          {#if plan.text}
+            <div class="plan-text"><Markdown text={plan.text} flat /></div>
+          {/if}
+        </div>
+      {/if}
     {:else if segment.kind === "question"}
       {@const part = segment.part}
       {@const place = elsewhere(part.by)}
@@ -156,6 +188,27 @@
     font-size: var(--conv-fine);
     color: var(--ink-2);
   }
+
+  .planned {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 6px 2px 2px;
+    margin-left: -2px;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--conv-small);
+    line-height: 1.5;
+    cursor: pointer;
+  }
+  .planned.still { padding-left: 20px; cursor: default; }
+  button.planned:hover { background: var(--surface-2); color: var(--ink); }
+  .planned :global(svg) { color: var(--ink-3); }
+  .planned[aria-expanded=true] :global(svg) { transform: rotate(90deg); }
+  .kept { margin: 0 0 2px 8px; padding-left: 10px; border-left: 1px solid var(--rule); }
 
   .plan {
     max-width: var(--conv-measure);

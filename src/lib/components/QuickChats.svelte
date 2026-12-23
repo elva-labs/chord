@@ -7,7 +7,9 @@
   import { chats, chatRows, pastChats } from "$lib/chats.svelte";
   import { drops, quickDropId } from "$lib/drops.svelte";
   import { quickChats, clickChat, toggleQuickChats, windowKey } from "$lib/quickChats.svelte";
-  import { byKey, create, historyLabel, sessions, shownName, markRead, loadHistory, activeShown, since, turnAt, type Session, type HistoryEntry } from "$lib/sessions.svelte";
+  import { byKey, create, openPast, historyLabel, sessions, shownName, markRead, loadHistory, activeShown, since, turnAt, type Session, type HistoryEntry } from "$lib/sessions.svelte";
+  import { finishedBy, type FinishedChild } from "$lib/orchestrator.svelte";
+  import { resumePast, readPastForGoTo } from "$lib/palette.svelte";
   import { focusPane } from "$lib/layout.svelte";
   import { goTo, restoreChatBehind } from "$lib/workspace.svelte";
   import { compact } from "$lib/compact.svelte";
@@ -115,7 +117,7 @@
   $effect(() => {
     if (list && chats.dir !== null) {
       const dir = chats.dir;
-      untrack(() => void loadHistory(dir));
+      untrack(() => { void loadHistory(dir); readPastForGoTo(); });
     }
   });
   function showList() {
@@ -196,6 +198,12 @@
     if (handleOf(session.key) === null) void launch(session.key);
     await focus();
   }
+  function openChild(child: FinishedChild) {
+    close();
+    if ("session" in child) goTo(child.session.key);
+    else resumePast(child.path, child.transcript);
+    focusPane("agent");
+  }
   function fresh() {
     if (!chats.dir) return;
     const active = sessions.active;
@@ -206,7 +214,7 @@
   function resume(entry: HistoryEntry) {
     if (!chats.dir) return;
     const active = sessions.active;
-    const session = create(chats.dir, entry.id, entry.agent, null, null, null, entry.account);
+    const session = openPast(chats.dir, entry, null);
     sessions.active = active;
     void choose(session);
     return session;
@@ -246,6 +254,7 @@
   });
   let listShift = $derived(Object.values(keySettings.bindings).some(c => c.key === "k" && !c.shift && !c.alt));
   function keys(e: KeyboardEvent) {
+    if (list && e.key === "Enter" && (e.target as Element).closest("details")) return;
     if (list && ["ArrowDown", "ArrowUp", "Enter"].includes(e.key)) {
       e.preventDefault(); e.stopPropagation();
       const entries = [...rows, ...past];
@@ -273,6 +282,21 @@
     }
   }
 </script>
+
+{#snippet finishedChats(starter: Session | HistoryEntry)}
+  {@const done = finishedBy(starter)}
+  {#if done.length}
+    <details data-testid="quick-chat-done">
+      <summary>Done · {done.length}</summary>
+      {#each done as child}
+        <button class="chat-row" data-testid="quick-chat-child" onclick={() => openChild(child)}>
+          <span class="chat-name">{child.label}</span>
+          <span class="when">{since(child.at, now)}</span>
+        </button>
+      {/each}
+    </details>
+  {/if}
+{/snippet}
 
 {#snippet chatCards(turn: number)}
   {#if current}
@@ -324,6 +348,7 @@
               {#if row.needs === "permission"}<span class="asking-word">asks</span>{/if}
               <span class="when">{row.key === current?.key ? "on screen" : since(activeShown(row, now), now)}</span>
             </button>
+            {@render finishedChats(row)}
           {/each}
           {#if past.length > 0}<p class="group-heading">Earlier</p>{/if}
           {#each past as entry, at}
@@ -332,6 +357,7 @@
               {#if chats.dir && (entry.account ?? null) !== accountOf(chats.dir)}<span class="account-tag">{accountLabel(entry.account ?? null)}</span>{/if}
               <span class="when">{since(turnAt(entry), now)}</span>
             </button>
+            {@render finishedChats(entry)}
           {/each}
           {#if older > 0}<p class="older" data-testid="quick-chats-older">{older} older. Type to search them all.</p>{/if}
         </div>
@@ -351,6 +377,9 @@
 {/if}
 
 <style>
+  details { margin-left: 24px; }
+  summary { padding: 5px 8px; color: var(--ink-3); font-size: 12px; cursor: pointer; }
+  summary:hover { color: var(--ink); }
   .resize { position: absolute; z-index: 3; }
   .n, .s { left: 8px; right: 8px; height: 5px; cursor: ns-resize; }
   .n { top: 0; } .s { bottom: 0; }

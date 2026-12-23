@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 /// The most frames held while a gap is open.
 pub const HOLD_FRAMES: usize = 256;
 
-/// How long a gap may stay open.
+/// How long the next missing counter may stay missing.
 pub const HOLD_TIME: Duration = Duration::from_secs(2);
 
 /// A gap did not fill: too many frames came after it, or it stayed open
@@ -23,6 +23,7 @@ pub struct Gap;
 #[derive(Debug)]
 pub struct Reorder<T> {
     next: u64,
+    advanced: Option<Instant>,
     /// Frames that arrived early, each with when it arrived.
     held: BTreeMap<u64, (Instant, T)>,
 }
@@ -31,6 +32,7 @@ impl<T> Default for Reorder<T> {
     fn default() -> Self {
         Reorder {
             next: 1,
+            advanced: None,
             held: BTreeMap::new(),
         }
     }
@@ -57,25 +59,24 @@ impl<T> Reorder<T> {
             due.push(frame);
             self.next += 1;
         }
+        self.advanced = (!self.held.is_empty()).then_some(now);
         Ok(due)
     }
 
-    /// Fails when a gap has been open for [`HOLD_TIME`].
+    /// Only delivery of the missing counter buys time. A held frame
+    /// cannot keep a session waiting for more than two hold intervals.
     pub fn check(&self, now: Instant) -> Result<(), Gap> {
-        match self.gap_since() {
-            Some(since) if now.duration_since(since) >= HOLD_TIME => Err(Gap),
-            _ => Ok(()),
+        if self.deadline().is_some_and(|due| now >= due) {
+            Err(Gap)
+        } else {
+            Ok(())
         }
     }
 
-    /// When the open gap must have filled, if one is open.
     pub fn deadline(&self) -> Option<Instant> {
-        self.gap_since().map(|since| since + HOLD_TIME)
-    }
-
-    /// When the oldest frame held arrived: a gap has been open since then.
-    fn gap_since(&self) -> Option<Instant> {
-        self.held.values().map(|(at, _)| *at).min()
+        let oldest = self.held.values().map(|(at, _)| *at).min()?;
+        let progress = self.advanced.unwrap_or(oldest).max(oldest);
+        Some((progress + HOLD_TIME).min(oldest + 2 * HOLD_TIME))
     }
 
     /// The counter of the next frame to deliver.

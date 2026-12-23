@@ -48,7 +48,8 @@ tag when that is not the harnesses' own, and a button that starts a session in
 it. Beside that button, while the pointer is on the header, a ⋯ opens the
 project's own menu, New session and, set apart below a separator and in the
 colour of a removal, Close project; a right click on the header opens it
-too. Closing a project stops everything running in it. The header stays in
+too. Closing a project stops its local sessions and the remote sessions
+this window started. The header stays in
 view while the project's rows scroll under it, until the next project's
 pushes it out, and the list's scroll bar is drawn over the headers as it is
 over the rows. A hairline separates one project from the next. A new
@@ -72,6 +73,13 @@ Delete does the same for the row under the cursor. Stop, or Close on a row
 with nothing running, in the row's menu stops the session and leaves it
 under the project's own past.
 
+When another window or device starts a run on a remote machine, Close
+here in the row's menu and closing the project both leave the run going.
+Stop on the named machine stops it for everyone. This also applies to a
+terminal and after this app restarts. On the machine running the session,
+closing its row or project stops it even when a phone resumed it. An
+agent stopping a session it started always ends the run.
+
 Closing the session on screen leaves none selected, and the agent pane shows
 its empty state with the New session button. No other row takes its place,
 since a row left from the last quit would start as soon as it was on screen.
@@ -86,12 +94,18 @@ first, at the top of the pane; see
 [the editor](../editor.md#nothing-unsaved-goes-unasked). So does closing one
 while a shell that goes with it has something running, naming what runs.
 
-The kill lives in one place: closing a session stops its pty and clears the
-id, and the terminal's own teardown does not, so a second signal never lands
-on an id that may since have been reused. On shutdown the pty master closes
-with the process and the harness sees SIGHUP. Picking a session that belongs
-to another project brings that project forward. A session that hangs under
-the session that started it, in another project, is drawn there: picking it
+Stopping a terminal ends its process and clears the id. Close here
+disconnects this window from its output. Picking that session from
+Earlier opens the same terminal, even when new sessions use the
+conversation view. Resuming just after Stop gives the old process up
+to two seconds to exit before Chord tries again.
+
+The terminal view itself sends no signal on teardown. On shutdown the
+pty master closes with the process and the harness sees SIGHUP.
+
+Picking a session in another project brings that project forward. A
+session that hangs under the session that started it, in another project,
+is drawn there. Picking it
 uses the starter's project, and while it is on screen the starter's project
 is the one on screen, for the pane and the [palette](../focus-model.md#the-palettes)
 alike. The project it runs in stays where it was in the list, and the
@@ -425,7 +439,7 @@ or is opened from the fold. It keeps its place there when the session takes
 another id, as when it goes on as a fresh conversation, goes back to an
 earlier message or resumes the whole conversation; a fork is a new row and
 starts in its own place. While the session asks, is unread, or a session it
-started asks or is unread, the row stands out of Earlier like any other
+started runs, asks or is unread, the row stands out of Earlier like any other
 that needs the user, and goes back once that is over unless the session
 was active since the move. Every window of the app sees the same moves. A row that is unread never folds away, however old it is: it stands
 and counts as one of the two until it is read, and with more than two
@@ -1056,11 +1070,30 @@ its HTML is open across blocks, everything it holds counts as the last.
 <a id="mcp-apps"></a>
 
 **MCP Apps.** In a live Claude Code, Antigravity CLI or Codex conversation,
-expand the work and open a tool step. Open app loads the view inside
-the step and gives it the call's input and result. Open only views you trust.
-The usual text stays available when a view fails, expires or takes more
-than 15 seconds to start. Older calls in a resumed conversation and
-subagent calls have text alone.
+an app appears just below the folded work that produced it. Chord's
+`present_app` starts the view automatically when Chord can verify its
+server. Antigravity CLI calls that give only a combined tool name or
+could use a project's own server wait for Open. Chord labels its own
+views with the page title or “App”. Other views show the page title or
+tool name followed by the server name and wait for you to choose Open. Open only views you trust.
+The tool step keeps the original text.
+
+A view starts automatically only once its conversation is on screen.
+Up to three views can run in a window. A fourth waits for Open, which
+closes the oldest running view. Scrolling past a view keeps its state.
+Close stops it and leaves an Open button. Tall views scroll inside the
+conversation.
+
+When a view fails, expires or takes more than 15 seconds to start, its
+line shows that it is unavailable and gives the start of the text result.
+After a reload or restart a past app stays stopped. Its line says it
+is no longer running. The same happens when a remote machine reconnects
+and Chord has to read the conversation again because the machine cannot
+replay missed events.
+
+Failed or denied presentations have only the step. Subagent calls have
+text alone. The [phone](phone.md#reading-parts-of-a-conversation) shows
+a text line.
 
 All three harnesses can show a self-contained view returned with a tool
 result or supplied through Chord's `present_app` tool. These views support
@@ -1081,10 +1114,24 @@ and gives the view its answer. Deny refuses it. Closing the view discards
 its state. A call already sent can still take effect.
 
 Views must work inline with the scripts and styles they carry. They run
-in two sandboxed frames with the restrictions of a
-[presented page](../hooks.md), including the limits on blocking network
-hints and WebRTC. Chord grants no file access, external links, forms,
-storage, popups or access to the conversation. A view cannot ask Chord
+in two sandboxed frames. Chord asks the browser to disable DNS prefetching
+and block WebRTC. Browsers can ignore these directives, so network hints
+may still reach a host. Chord also removes the WebRTC connection and
+transport constructors before app scripts run.
+
+Chord removes embedded documents from the page and from shadow roots
+created with `attachShadow`. In Chromium and WebKit, an iframe inside a
+declarative shadow root (`<template shadowrootmode="…">`) can still run
+scripts and create an `RTCPeerConnection` without a click.
+
+Apps can use inline scripts and add script elements at runtime. Event
+attributes such as `onclick` work in the supplied HTML and in markup
+added with `innerHTML`. Use `parent.postMessage` for the handshake and
+protocol messages. Calling `parent.focus()` does nothing. Click, tap or
+Tab into the view to type there.
+
+Chord grants no file access, external links, forms, storage, popups or
+access to the conversation. A view cannot ask Chord
 to send a message or switch to full screen.
 
 What the agent did between two things it said folds into one line, such as
@@ -1131,6 +1178,10 @@ answer, a secret one without it, and a compaction, a notice or an error
 where it happened. The sessions an agent started with Chord's start
 tool show under its run as rows, each with its state, name and model and a
 way to open it.
+
+The error under a failed turn keeps its line breaks. When the error
+repeats the agent's last message, the thread says only that the harness
+reported a failure.
 
 Five things in the thread can be copied whole, each with a quiet Copy that
 shows while the pointer is over it or the keyboard is on the Copy: the
@@ -1811,9 +1862,13 @@ message that is not a slash command, as [names](#names) describes.
 
 Before a session can run it may need the user. In a folder the harness has
 not been told to trust, and in the [chats folder](#the-chats-folder) while
-it holds files Chord did not write, the pane asks whether to trust it, and on a yes the
-trust is recorded where the harness's own question records it and the session
-starts. Under an account that is not signed in, the pane says so, naming
+it holds files Chord did not write, the pane asks whether to trust it.
+The card names the folder the harness will record. When that is the
+repository root, it also names the worktree or folder inside it where
+the session runs and says how far trust reaches. A yes in the chats folder lets
+only that start through. See [trust](../integrated.md#trust).
+
+Under an account that is not signed in, the pane says so, naming
 the account where it is one of the user's own, and offers Sign in, which
 runs the agent's own sign-in command for that account: `claude auth login`
 or `codex login`, with the account's directory, which opens the browser.
@@ -1908,8 +1963,44 @@ changes made inside a page or app are lost.
 
 The window cannot tell which script kept it busy. All the pages and apps
 that were running in it stay stopped. Run again opens a stopped page.
-A stopped app appears at the end of its conversation with Open app.
+A stopped app appears at the end of its conversation with Open.
 Trying one again can bring back the same question.
+
+### The agent's steps
+
+When the agent starts work on a list of two or more steps, the desktop
+shows one line above the message box. It gives the first step under way
+in the agent’s words. “3 of 6” counts the two finished steps and one
+under way, wherever they come in the list. A step the agent marks done
+without announcing its start counts too. The words stay between steps.
+When Claude Code adds a task after finishing every step, a new list starts.
+
+Press the line to open the list upward at the current step. Long names
+wrap there and the list scrolls. A question closes the list until you
+answer and sits between the line and the message box.
+
+The steps share a box with a team’s run or a goal, on the second line.
+With both present, press the count on the goal line to see the list.
+Messages waiting to go and work in the background stay in the thread.
+A subagent’s list stays in its own run.
+
+Stopping leaves the line grey with “Stopped at 3 of 6” and marks work
+under way “Not finished”. A turn that ends with work left says how many
+steps remain. The line stays until your next message and returns when
+the agent takes up the list again. A refused message leaves it in place.
+While a subagent or a command still runs in the background, the line
+stays as it was.
+
+“All 6 steps done” stays through the answer and for about a second and
+a half after the turn ends. The line waits for you to close the list and
+move the pointer away. Closing the finished list with the keyboard puts
+focus back in the message box. With reduced motion the words change and
+the line leaves without a fade.
+
+“Planned 6 steps” stands where the agent made the list. Once the line
+leaves, press those words to see the final list. A plan the agent writes
+out for approval stays in full. [Claude Code’s list tools](settings.md#let-claude-code-list-its-steps)
+are a choice in Sessions.
 
 ### When the setting is switched
 
@@ -2983,10 +3074,9 @@ older file, which it replaces. A file not written for thirty days is
 removed when the next session's log begins.
 
 Each line has its time, the kind of event, the conversation's id, the
-harness, whether the session runs in a terminal or as a conversation, its
-model where known, and the account's five-hour figure as last reported,
-with when it last moved, so the figure before and after any event can be
-read off the lines around it. The events are:
+harness, whether the session runs in a terminal or as a conversation and
+its model where known. Each line except `turnFailure` also gives the
+account's last reported five-hour figure and when it last moved.
 
 - **turn**: a turn ended, by the agent or by an error. For a
   conversation, the tokens the agent reported for it, how it ended and the
@@ -2994,6 +3084,9 @@ read off the lines around it. The events are:
   the turn from the conversation's transcript or rollout: the fresh input,
   the cache reads, the cache writes by their lifetime, the output, the
   number of requests, and the context the last one left. A compaction within the turn counts as part of it.
+- **turnFailure** records the result subtype, error flag, API error code
+  and terminal reason when Claude Code reports a failed turn in a
+  conversation. The log omits the answer and error messages.
 - **resume**: a conversation was taken up again, whole or from its notes,
   with its context and how long it had rested where its transcript says,
   the id that held nothing where it went on with an earlier one or fresh
@@ -3031,12 +3124,33 @@ session's name, its id and the worktree it ran in, and Enter or a click on
 one to resume it. With more than one harness installed, the dialog says
 whose each one is. Resuming one adopts it.
 
-A session started by another stays in Earlier once its row is gone,
-regardless of its login or whether a restart left its end unrecorded.
-Resuming the session while its starter is open puts it under that starter.
-When a fresh run from notes left no transcript, the earlier conversation
-stays in Earlier too. Opening that earlier conversation by hand gives it
-a row of its own under the project.
+A finished session that another session started stays out of the project
+list, the Earlier count and the unfiltered dialog. This holds even when
+the starter is closed, put away or on another machine. A child that still
+runs, asks or is unread stays under its starter or stands in its own
+project while the starter is absent. A failed start or a crash keeps
+the row listed. Once read, it lets its starter fold and you can move
+either row into Earlier with ×. A child that finishes on screen stays visible until
+you leave it. A start by an agent outside Chord follows the same rule
+as one whose starter is absent. Closing a row keeps its transcript.
+
+Open **Done** under the starter to see the finished conversations.
+Both the dialog and <kbd>Cmd</kbd><kbd>P</kbd> find a finished child by
+name or id and say who started it when known. Where there are children
+to find and no outside sessions to list, **Search past sessions…** in
+the project menu opens the dialog.
+Resuming a child while its starter is open puts it under that starter.
+
+Chord uses the starts the desktop remembers and, for projects opened
+through the relay, the [usage log](#usage-log) on the other machine.
+A conversation with no clear record of a start by another session
+appears as a main session. A shared session token alone does not
+identify a child. A fresh run from notes can leave no transcript.
+Opening the earlier conversation by hand gives it a row of its own
+that stays independent across restarts. For a remote project, the
+desktop remembers that choice for the conversation and its token even
+when the other machine still lists it as a child. Choosing Resume whole
+conversation on the existing row keeps it under its starter.
 
 How long lately is, is a [setting](settings.md#sessions): forever to begin
 with, or a span after which a session of the app's own that has not changed
@@ -3197,9 +3311,11 @@ place of Chord's home.
 A chat has the same tools to start and direct sessions as any session.
 Its own folder is not a project, so a start in a project is asked about as
 a start in another project is, and once allowed there, starts in that
-project are not asked about again. Each session it starts runs in its
-project and is drawn there as a row of its own, with a small chat tag that
-goes to the chat. The conversation lists the sessions it started with Open.
+project are not asked about again. Each active session it starts runs in
+its project and has a row there with a small tag that goes to the chat.
+The conversation lists open rows with Open. In the quick chats window,
+click the title and open **Done** under a chat to reach its finished
+sessions.
 
 ### Finding a chat
 
@@ -3299,21 +3415,29 @@ bound.
 
 ### Continuing a session here
 
-A session that ran on another machine, in a project switched on for
-sync, shows in its project under On other machines. A session another
-session started there is not listed while its starter is listed from the
-same machine and in the same project: the starter's row stands for the
-sessions it started, as it holds them on its own machine. Otherwise it
-is listed on its own: when its starter was continued here or on a third
-machine, is no longer in the account, or is in another project. The
-list is this machine's own: a window with another machine's project
-open through the relay does not take that machine's list. The fold
+On other machines lists the main sessions of a project switched on for
+sync. A session another started stays off the list even when its starter
+is in another project, has continued on another machine or is gone.
+A session started by an agent outside Chord appears while it runs.
+
+For older account records without a starter, the machine that ran the
+session checks its [usage log](#usage-log) and the starts its desktop
+remembers. It adds a known starter to the record. A session with no
+record of a start by another session still appears as a main session.
+
+The list belongs to the machine running the window. Opening a project
+through the relay leaves that list in place. The fold
 stands open by itself while one of those sessions runs on its machine or
 has work not pushed, or while its card shows the run of continuing it
 here. Once you open or close it, that project's fold stays as you left
-it, after a restart too. Selecting a session shows its card: the
-machine, the agent and its account, when it last ran, its notes and how
-its work stands there. Sessions of Claude Code, Codex and Antigravity
+it, after a restart too.
+
+Selecting a session [opens it on its machine](#opening-a-session-on-its-machine).
+To continue it here, choose Take over here… in the row's menu.
+This opens its card, which shows the machine, the agent and its account,
+when it last ran, its notes and how its work stands there. Selecting a
+session already being continued here or waiting on an answer opens that
+card directly. Sessions of Claude Code, Codex and Antigravity
 CLI can be continued. For any other the card says it cannot carry the
 conversation and offers to go on from its notes instead. It stays
 listed while that machine's project is open here through the relay,
@@ -3427,7 +3551,7 @@ fold is pinned at the foot of the sessions pane, below the projects and
 Inactive and above the chat bubble, and is there whether or not any project
 is open. It stands open until you close it, opens again once it has
 emptied, and is not there while no run waits in it. Selecting a row in it
-shows the run's card in the conversation's place, as from any other row.
+shows the run's card in the conversation's place.
 A run that is let go or undone loses its row at once, and the fold goes
 with its last row; its card says how it ended until you leave it. A run
 whose project is opened moves to that project. Claiming a run of a
@@ -3437,12 +3561,22 @@ and the card says why.
 
 ### Opening a session on its machine
 
-The card of a session on another machine offers Open on that machine when
-the account's relay lists the machine as letting other machines open it,
-as [letting other machines open the
-desktop](../remote.md#letting-other-machines-open-the-desktop) describes.
-The relay's list says, by the machine's id, whether it may be opened and
-whether it is there now:
+A click or Enter on a session under On other machines opens its live
+conversation on the machine that holds it. After 300 milliseconds the
+conversation's place shows a line such as “Opening on Studio…” with
+Cancel. Chord runs no checks for continuing here. Finding the machine,
+connecting and opening the conversation share a 20-second limit. When
+time runs out, the card says so.
+
+Cancel, Escape, choosing another session or switching panes stops the
+switch. A project can finish opening in the background. Once Chord has
+asked the other machine to resume a session, that session still starts
+there even if you cancel here.
+
+When the machine cannot be opened, the session's card appears. What it offers
+depends on whether the machine [lets other machines open
+it](../remote.md#letting-other-machines-open-the-desktop) and whether
+the relay can reach it.
 
 - open to others and there: Open on leads the card's ways, filled,
   Continue here comes second, and Tell me when it stops is left out;
@@ -3453,19 +3587,27 @@ whether it is there now:
 - not open to others: there is no Open on, only a line saying how to turn
   it on there.
 
-Open on opens the machine through the relay, as Open a project on another
-machine does, and reads its session store, which keeps each session's
-token with the project it is listed under there. That project opens here
-as any project on another machine does, and its session is selected with
-the focus in its composer: the row another computer runs there, or else
-the conversation taken up from the machine's history, as picking it under
-Earlier would. Of the conversations the store keeps for the
-session's token, one each after a /clear or a resume, the newest in that
-history is taken up. A session that machine's own window holds open, idle
-or running, is not taken up, so as not to run it twice: its running list
-names it without a start from another computer. The card says so and the
-project stays open. While it opens the button says Opening and the other ways are
-off; a failure keeps the card and says why under the buttons.
+Selecting the row and choosing Open on from the card both connect through
+the relay. Chord finds the session by its token among [the sessions the
+machine holds](../remote.md#the-sessions-a-machine-holds) and opens the
+project it names. An integrated session opens with focus in its composer.
+A session running in a terminal opens that same terminal here.
+
+Even in the middle of a turn, both windows follow the same run. Chord
+reads the conversation and the run's current state, then follows its
+events. You can send a message, answer a question or interrupt from either
+window. Both show the result and see the run end. A message sent during
+a turn waits for its turn. A pending question or permission can be
+answered here even after this app restarts. Sessions the other window
+started under this session do not appear under its row here.
+
+When an integrated session has no run, its machine resumes the
+conversation. Only one start can claim the session. When another window
+is already starting it, Chord waits briefly for the run and joins it.
+A stopped terminal session must be started on its machine first.
+When opening fails, the card says why under the buttons. A machine too
+old to list the sessions it holds needs an update before Chord can open
+one here.
 
 Once open, the session leaves the fold while its row is live, as
 [continuing a session here](#continuing-a-session-here) says.

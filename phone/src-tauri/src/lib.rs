@@ -14,10 +14,11 @@
 //! what it keeps of its account: [`pairing::Pairing`] finishes a pairing
 //! left unfinished, or follows the account of a paired phone.
 //!
-//! Every command is async, so none runs on the main thread: on Android a
-//! call into the platform's Kotlin waits on that thread.
+//! Every command is async, so none runs on the main thread: a call into the
+//! platform's Kotlin or Swift waits on that thread.
 
 mod account;
+mod account_copy;
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "android")]
@@ -26,6 +27,12 @@ pub mod conversation;
 pub mod edge;
 pub mod gate;
 mod history_cache;
+#[cfg(target_os = "ios")]
+mod ios;
+#[cfg(any(target_os = "ios", test))]
+pub mod ios_storage;
+#[cfg(mobile)]
+mod mobile;
 mod outgoing;
 pub mod pairing;
 pub mod platform;
@@ -286,8 +293,15 @@ async fn history_cache(
     machine: String,
     token: String,
     history: Option<serde_json::Value>,
+    picture: Option<history_cache::Picture>,
 ) -> Result<Option<serde_json::Value>, Failure> {
     let cache = phone.gate.history(account)?;
+    if let Some(picture) = picture {
+        return guarded_blocking(&phone, "history_cache", move || {
+            Ok(cache.picture(machine, token, picture))
+        })
+        .await;
+    }
     if let Some(history) = history {
         cache.save(machine, token, history);
         return Ok(None);
@@ -837,8 +851,28 @@ async fn account_settings(
     phone: State<'_, Phone>,
     account: u64,
 ) -> Result<serde_json::Value, Failure> {
+    let gate = Arc::clone(&phone.gate);
     guarded_blocking(&phone, "account_settings", move || {
-        app.state::<Pairing>().settings(account)
+        let fresh = app.state::<Pairing>().settings(account)?;
+        let kept = gate.kept_settings(account).ok().flatten();
+        let http = chord_link::account_signin::http::Ureq::new();
+        let settings = account_copy::merged(&http, fresh, kept);
+        // A copy that cannot be kept still shows now.
+        let _ = gate.keep_settings(account, &settings);
+        Ok(settings)
+    })
+    .await
+}
+
+/// What Settings showed last, read without the account service.
+#[tauri::command]
+async fn account_settings_kept(
+    phone: State<'_, Phone>,
+    account: u64,
+) -> Result<Option<serde_json::Value>, Failure> {
+    let gate = Arc::clone(&phone.gate);
+    guarded_blocking(&phone, "account_settings_kept", move || {
+        gate.kept_settings(account)
     })
     .await
 }
@@ -931,27 +965,39 @@ fn pairing_while_open(gate: Arc<Gate>, told: pairing::Told) -> pairing::Told {
     })
 }
 
+#[cfg(target_os = "ios")]
+fn data_folder(_app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+    ios_storage::no_backup_folder().ok()
+}
+
+#[cfg(not(target_os = "ios"))]
+fn data_folder(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+    app.path().app_data_dir().ok()
+}
+
 /// How the phone reaches the account service this build talks to, keeping
 /// what it keeps in the app's folder: none when the build talks to none,
 /// or the stores did not open.
 fn account(app: &tauri::AppHandle, platform: &dyn Platform) -> Option<pairing::Account> {
     account::open(
-        &app.path().app_data_dir().ok()?,
+        &data_folder(app)?,
         platform.keychain().ok()?,
         Arc::new(chord_link::account_signin::http::Ureq::new()),
     )
 }
 
 /// Closes the connections a while after the app goes into the background,
-/// as the Activity pauses, and follows again as it resumes.
+/// as the Activity pauses, and follows again as it resumes. On an iPhone
+/// these events come unpaired, since the prompt suspends the window and
+/// nothing resumes it, so there the platform's own reports are followed.
 fn follow_the_foreground(window: &tauri::Window, event: &tauri::WindowEvent) {
-    #[cfg(mobile)]
+    #[cfg(target_os = "android")]
     match event {
         tauri::WindowEvent::Suspended => window.state::<sessions::Sessions>().background(),
         tauri::WindowEvent::Resumed => window.state::<sessions::Sessions>().foreground(),
         _ => {}
     }
-    #[cfg(not(mobile))]
+    #[cfg(not(target_os = "android"))]
     let _ = (window, event);
 }
 
@@ -963,10 +1009,7 @@ async fn probe_key(
     phone: State<'_, Phone>,
 ) -> Result<probe::KeyProbe, Failure> {
     guarded(&phone, "probe_key", || {
-        let folder = app
-            .path()
-            .app_data_dir()
-            .map_err(|_| Failure::new("No app folder."))?;
+        let folder = data_folder(&app).ok_or_else(|| Failure::new("No app folder."))?;
         probe::key(phone.platform.as_ref(), &folder.join("probe"))
             .map_err(|error| Failure::new(format!("{error:?}")))
     })
@@ -1010,6 +1053,10 @@ fn platform(_app: &tauri::AppHandle) -> Arc<dyn Platform> {
     if let Some(android) = android::Android::new(_app) {
         return Arc::new(android);
     }
+    #[cfg(target_os = "ios")]
+    if let Some(iphone) = ios::Iphone::new(_app) {
+        return Arc::new(iphone);
+    }
     Arc::new(platform::Unprovided)
 }
 
@@ -1039,6 +1086,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         pair_reset,
         account_appearance,
         account_settings,
+        account_settings_kept,
         phone_notifications,
         account_rename,
         account_sign_out,
@@ -1069,6 +1117,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         pair_reset,
         account_appearance,
         account_settings,
+        account_settings_kept,
         phone_notifications,
         account_rename,
         account_sign_out
@@ -1084,6 +1133,15 @@ pub fn run() {
         .plugin(tauri_plugin_biometric::init())
         .plugin(android::plugin())
         .plugin(android::scanner());
+    // iOS ends the page's process to free memory while the app is away, and
+    // leaves the page blank.
+    #[cfg(target_os = "ios")]
+    let builder = builder
+        .plugin(tauri_plugin_biometric::init())
+        .plugin(ios::plugin())
+        .on_web_content_process_terminate(|page| {
+            let _ = page.reload();
+        });
     builder
         .manage(sessions::Sessions::default())
         .on_window_event(follow_the_foreground)
@@ -1106,10 +1164,14 @@ pub fn run() {
             let (camera_platform, camera_scans) = (platform.clone(), scans.clone());
             let handle = app.handle().clone();
             gate.on_foreground(Arc::new(move |foreground| {
-                handle
-                    .state::<sessions::Sessions>()
-                    .presence
-                    .foreground(foreground);
+                let sessions = handle.state::<sessions::Sessions>();
+                sessions.presence.foreground(foreground);
+                #[cfg(target_os = "ios")]
+                if foreground {
+                    sessions.foreground();
+                } else {
+                    sessions.background();
+                }
                 if foreground {
                     let _ = handle.emit("chord-foreground", ());
                 }
@@ -1312,7 +1374,11 @@ mod tests {
         emit(&list);
         assert_eq!(count(), 1);
 
-        platform.set_lock(platform::Lock::Locked);
+        platform.report_lock();
+        emit(&list);
+        assert_eq!(count(), 1, "a lock reported and not yet heard holds it");
+
+        platform.hear_lock();
         emit(&list);
         assert_eq!(count(), 1);
     }
@@ -1350,6 +1416,12 @@ mod tests {
             [from + 1, from + 2],
             "what came while locked is kept"
         );
+
+        platform.report_lock();
+        watch.heard("studio", event("lock not yet heard"));
+        assert_eq!(*sent.lock().unwrap(), [from + 2]);
+        platform.hear_lock();
+        assert_eq!(watch.since(from + 2).unwrap().len(), 1, "it is kept too");
     }
 
     #[test]

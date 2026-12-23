@@ -3,7 +3,7 @@ import { files, showMedia } from "$lib/files.svelte";
 import { viewerSettled } from "$lib/viewers.svelte";
 import { desktopWriter, installedWindow, type Snapshot } from "$lib/desktopSnapshot";
 import { modelRecords, restoreModels } from "$lib/sessionModels";
-import { hiddenConversations } from "$lib/goingOn.svelte";
+import { hiddenConversations, wentOnFromConversation } from "$lib/goingOn.svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { core, type HarnessId, type SessionFork } from "$lib/core";
 import { keepFork, startedForks, storedForks } from "$lib/forkStore.svelte";
@@ -11,7 +11,7 @@ import type { SessionKind } from "$lib/sessionKind.svelte";
 import { isProfileName } from "$lib/codexProfiles.svelte";
 import { isStoredHarness } from "$lib/harness.svelte";
 import { pendingMove, recordMove } from "$lib/sessionMoves.svelte";
-import { cameBackOver, carryOver, workOver } from "$lib/conductor.svelte";
+import { cameBackOver, carryOver, desktopStarters, startedFor, workOver } from "$lib/conductor.svelte";
 import { linkFor, handleOf, keptHandle, reattach, type Link } from "$lib/integrated.svelte";
 import { turnGoesOn } from "$lib/cutTurn.svelte";
 import { goOnAfterUpdate, stoppedForRestart } from "$lib/reconnect.svelte";
@@ -125,11 +125,14 @@ interface Open {
   /** The core's id for an integrated session while it ran, which a window
       reloaded while the core still runs it takes it up by. */
   handle?: string | null;
+  /** A run started elsewhere stays there when the row closes. */
+  following?: boolean;
   /** The token that run was started with, which its tools name it by
       until it stops. A record from before has none: that run's token is
       the one kept for the session, or for a session from before there
       were tokens its id. */
   token?: string;
+  detached?: boolean;
   /** Whether the session had been spoken to, so a session taken up again
       says it has earlier messages only when it has. A record from before
       says nothing, which reads as spoken to. */
@@ -288,6 +291,8 @@ function record(session: Session): Open {
     ...(session.profile !== null ? { profile: session.profile } : {}),
     ...(session.accountNamed ? { named: true } : {}),
     kind: session.kind,
+    ...(session.detached === undefined ? {} : { detached: session.detached, token: session.token }),
+    ...(session.following ? { following: true, token: session.token } : {}),
     ...(session.ownWay ? { own: true } : {}),
     ...(session.madeTree ? { made: true } : {}),
     ...(workOver(session) ? { over: true } : {}),
@@ -383,6 +388,7 @@ function isOpenEntry(entry: unknown): entry is Open {
     named,
     kind,
     handle,
+    following,
     spoken,
     token,
     own,
@@ -408,6 +414,7 @@ function isOpenEntry(entry: unknown): entry is Open {
     (named === undefined || typeof named === "boolean") &&
     (kind === undefined || kind === "terminal" || kind === "integrated") &&
     (handle === undefined || handle === null || typeof handle === "string") &&
+    (following === undefined || typeof following === "boolean") &&
     (spoken === undefined || typeof spoken === "boolean") &&
     (token === undefined || (typeof token === "string" && token !== "")) &&
     (own === undefined || typeof own === "boolean") &&
@@ -526,7 +533,7 @@ function write(open: Open[], active: string | null, { version, run }: Writer) {
     ...(version === null ? {} : { version }),
     ...(run === null ? {} : { run }),
   };
-  if (saveDesktop) return saveDesktop({ rows, waiting: waitingRecord(), models: modelRecords() });
+  if (saveDesktop) return saveDesktop({ rows, waiting: waitingRecord(), models: modelRecords(), starters: desktopStarters() });
   try {
     localStorage.setItem(KEY, JSON.stringify(rows));
   } catch {
@@ -757,7 +764,7 @@ export function reopen(
     const protectedIds = new Set<string>();
     for (const entry of saved) {
       const extra = entry as Open & { unread?: boolean; draft?: unknown; question?: unknown };
-      if (entry.ran || entry.cut || entry.handle || entry.pty || extra.unread || extra.draft || extra.question || marks[entry.id!] || Object.keys(drafts).some(key => key.startsWith(`${entry.id}\n`))) {
+      if (entry.detached === true || entry.ran || entry.cut || entry.handle || entry.pty || extra.unread || extra.draft || extra.question || marks[entry.id!] || Object.keys(drafts).some(key => key.startsWith(`${entry.id}\n`))) {
         protectedIds.add(entry.id!); continue;
       }
       if (entry.active !== undefined) {
@@ -774,7 +781,7 @@ export function reopen(
     // A run the core may still be running is taken up under the token it
     // was started with; anything else starts afresh, under a token the
     // row is given now.
-    const running = recovery
+    const running = recovery || (entry.following && entry.token)
       ? entry.token ?? null
       : entry.kind === "integrated" && entry.handle && entry.id !== null
         ? (entry.token ?? sessions.tokens[entry.id]?.token ?? entry.id)
@@ -797,6 +804,19 @@ export function reopen(
       Object.assign(linkFor(row.key), compose);
       unsent.delete(row.token);
     }
+    // An older window can leave an independently opened earlier
+    // conversation on record without saying how it was opened.
+    if (typeof entry.detached === "boolean") {
+      row.detached = entry.detached;
+    } else if (
+      entry.detached === undefined &&
+      entry.id !== null &&
+      startedFor(row.key) === null &&
+      wentOnFromConversation(entry.project, entry.id)
+    ) {
+      row.detached = true;
+    }
+    row.following = entry.following === true && hostOf(row.project) !== null;
     row.madeTree = entry.made === true;
     row.runsOn = entry.runsOn ?? null;
     row.activeAt = entry.active ?? null;

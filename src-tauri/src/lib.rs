@@ -547,6 +547,14 @@ async fn integrated_start(
     .await
 }
 
+fn name_trust_paths(host: &str, status: &mut Value) {
+    for key in ["resolved", "target"] {
+        if let Some(path) = status[key].as_str() {
+            status[key] = json!(with_host(host, path));
+        }
+    }
+}
+
 /// Reads the folder trust record on the machine that would start the session.
 #[tauri::command]
 async fn integrated_trust_status(
@@ -574,17 +582,14 @@ async fn integrated_trust_status(
                 "integrated_trust_status",
                 json!({ "agent": agent, "project": rest, "cwd": cwd, "configDir": config_dir }),
             )?;
-            if let Some(path) = status["resolved"].as_str() {
-                status["resolved"] = json!(with_host(&host, path));
-            }
+            name_trust_paths(&host, &mut status);
             Ok(status)
         }
     })
     .await
 }
 
-/// Records that the user trusts the folder an integrated session would
-/// run in, on the machine the project is on.
+/// Confirms the folder shown on the card on the project's machine.
 #[tauri::command]
 async fn integrated_trust(
     core: State<'_, Arc<Core>>,
@@ -593,6 +598,7 @@ async fn integrated_trust(
     project: String,
     cwd: Option<String>,
     config_dir: Option<String>,
+    expected: Option<String>,
 ) -> Result<Value, String> {
     let core = Arc::clone(&core);
     let remotes = Arc::clone(&remotes);
@@ -604,16 +610,23 @@ async fn integrated_trust(
         Route::Local(project) => {
             core.integrated_trust(
                 &agent,
-                Path::new(&project),
-                cwd.as_deref().map(Path::new),
+                Path::new(cwd.as_deref().unwrap_or(&project)),
                 config_dir.as_deref(),
+                expected.as_deref().map(Path::new),
             )?;
             Ok(Value::Null)
         }
-        Route::Remote { host, rest } => remotes.connection(&host)?.call(
-            "integrated_trust",
-            json!({ "agent": agent, "project": rest, "cwd": cwd, "configDir": config_dir }),
-        ),
+        Route::Remote { host, rest } => {
+            let expected = match expected.as_deref().map(route) {
+                None => None,
+                Some(Route::Remote { host: shown, rest }) if shown == host => Some(rest),
+                _ => return Err("The folder to trust is on a different machine.".into()),
+            };
+            remotes.connection(&host)?.call(
+                "integrated_trust",
+                json!({ "agent": agent, "project": rest, "cwd": cwd, "configDir": config_dir, "expected": expected }),
+            )
+        }
     })
     .await
 }
@@ -4010,6 +4023,46 @@ async fn account_storage_evict(
     blocking(move || value(core.account()?.evict_storage(older_than)?)).await
 }
 
+/// The same rows, paths and run ids as subsequent sessions_held events.
+#[tauri::command]
+async fn sessions_held(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    host: String,
+) -> Result<Value, String> {
+    routed_homeward(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&host),
+        "sessions_held",
+        |_| Value::Null,
+        |host, rows| remote::homeward(host, chord_core::sessions_held::SESSIONS_HELD, rows),
+        |core, _| Ok(json!({ "rows": core.sessions_held() })),
+    )
+    .await
+}
+
+/// The host checks that the held session has no run before starting it.
+#[tauri::command]
+async fn sessions_held_resume(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    token: String,
+) -> Result<Value, String> {
+    let params = json!({ "token": token });
+    routed_homeward(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "sessions_held_resume",
+        move |_| params,
+        remote::held_start_homeward,
+        move |core, _| core.sessions_held_resume(&token),
+    )
+    .await
+}
+
 /// Marks the session `token` of `project` read as of its turn at `turn`
 /// on the machine that holds it, this one or another.
 #[tauri::command]
@@ -5109,6 +5162,15 @@ async fn pty_reattach(
     .await
 }
 
+/// Drops this window's output channel without killing the terminal.
+#[tauri::command]
+fn pty_detach(remotes: State<'_, Arc<Remotes>>, hub: State<'_, Arc<Hub>>, id: String) {
+    match route(&id) {
+        Route::Local(id) => hub.detach_here(&id),
+        Route::Remote { host, rest } => remotes.detach_terminal(&host, &rest),
+    }
+}
+
 /// Stops every session and terminal on a host.
 #[tauri::command]
 async fn remote_stop_sessions(
@@ -5565,6 +5627,8 @@ pub fn run() {
             account_storage_retention,
             account_storage_evict,
             account_sessions_here,
+            sessions_held,
+            sessions_held_resume,
             sessions_held_read,
             sessions_held_seen,
             sessions_held_open,
@@ -5645,6 +5709,7 @@ pub fn run() {
             remote_running,
             remote_client,
             pty_reattach,
+            pty_detach,
             remote_stop_sessions,
             remote_dirs,
             relay_machines,
@@ -5830,6 +5895,17 @@ mod tests {
         ] {
             assert!(one_machine(&text(&mixed)).is_err(), "{mixed:?}");
         }
+    }
+
+    #[test]
+    fn remote_trust_names_both_folders_and_accepts_an_older_host() {
+        let mut status = json!({"resolved": "/tree", "target": "/repo"});
+        name_trust_paths("chord://h", &mut status);
+        assert_eq!(status["resolved"], "chord://h/tree");
+        assert_eq!(status["target"], "chord://h/repo");
+        let mut old = json!({"resolved": "/tree"});
+        name_trust_paths("chord://h", &mut old);
+        assert_eq!(old, json!({"resolved": "chord://h/tree"}));
     }
 
     #[test]

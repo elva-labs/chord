@@ -436,6 +436,35 @@ impl Protocol for CodexAppServer {
         crate::codex_install::codex_trusts(&config_file(home, config_dir, env), folder)
     }
 
+    fn worktree_trust_scope(&self) -> &'static str {
+        "covers the whole repository and all its worktrees, including later ones. Folders and worktrees with their own records keep them."
+    }
+
+    fn trust_target(
+        &self,
+        home: &Path,
+        config_dir: Option<&Path>,
+        env: &HashMap<String, String>,
+        folder: &Path,
+    ) -> PathBuf {
+        crate::codex_install::codex_trust_target(home, &config_file(home, config_dir, env), folder)
+    }
+
+    fn trust_confirmed(
+        &self,
+        home: &Path,
+        config_dir: Option<&Path>,
+        env: &HashMap<String, String>,
+        folder: &Path,
+        expected: &Path,
+    ) -> Result<(), String> {
+        crate::codex_install::record_trust(
+            &config_file(home, config_dir, env),
+            folder,
+            Some((home, expected)),
+        )
+    }
+
     fn trust(
         &self,
         home: &Path,
@@ -3620,10 +3649,17 @@ impl AppServer {
                     changes,
                 });
                 if !error && item["type"] == "mcpToolCall" {
-                    if let Some(view) =
-                        self.embedded
-                            .capture(id, &call.name, &item["arguments"], &item["result"])
-                    {
+                    let identity = crate::mcp_apps::Source::Server(
+                        item["server"].as_str().unwrap_or_default(),
+                        item["tool"].as_str().unwrap_or_default(),
+                    );
+                    if let Some(view) = self.embedded.capture(
+                        id,
+                        identity,
+                        self.tool_server.is_some(),
+                        &item["arguments"],
+                        &item["result"],
+                    ) {
                         out.events.push(view);
                     } else {
                         self.discover(item, out);

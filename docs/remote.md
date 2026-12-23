@@ -84,6 +84,9 @@ The account's phones are in neither this list nor the one in Settings, since a
 phone runs no sessions. They are listed in Settings › Chord account, where one
 is [added](reference/settings.md#adding-a-phone). The
 [Android preview](reference/phone.md) has installation and privacy details.
+[Phone image reads](reference/phone.md#images-in-earlier-messages) use
+session tokens and picture ids. The host gives conversation traffic
+priority over queued picture parts.
 
 Settings › Remote machines says at its head whether the relay is on for the
 account and, when it is not, why. Under it are the account's machines with
@@ -219,15 +222,17 @@ macOS, the thread's execution state on Windows, and an idle inhibitor lock
 through `systemd-inhibit` on Linux where there is one. It is let go when the
 last machine leaves, and never stops a sleep the person asks for.
 
-A session of such a desktop that another machine lists under On other
-machines opens live from its card there, with Open on the desktop's name,
-as [opening a session on its
-machine](reference/sessions.md#opening-a-session-on-its-machine) says.
+Selecting a session under On other machines [opens its live
+conversation](reference/sessions.md#opening-a-session-on-its-machine).
+Like the phone, the desktop looks up the session by token in
+`sessions_held`. It follows the run by its id even when the machine's
+own window started it. Only an integrated session without a run needs
+`sessions_held_resume`.
 
 ### The sessions a machine holds
 
 Another device of the account that follows a machine's sessions asks it for
-`sessions_held`, which answers every session, and hears a `sessions_held`
+`sessions_held`, which answers with the list, and hears a `sessions_held`
 event each time they change, with the sessions that changed and the tokens
 of those that went. Each session comes with its token, project, title,
 harness, conversation, harness account, when it started and last had a
@@ -240,6 +245,22 @@ to do with the command or file it names, worded as the ask card words it. As
 that line may hold a command or a path, it goes only over the encrypted
 connection and is in no record the account's service keeps. A terminal's row
 has no such line.
+
+A phone asks for `phoneList` in its greeting and list request. The greeting
+can omit the separate inventory of runs and terminals. The list includes
+the fields for display, grouping and actions. For rows with `historyByToken`,
+the computer looks up the current conversation, folder and harness account
+when the phone reads history or images by `heldToken`. Older computers send
+the complete rows. The [phone](reference/phone.md#connection-recovery)
+uses a complete event replay to resume a list it still holds.
+
+A finished child keeps its token and conversation details even when
+its starter is gone. Reading it sends the changed row, so other windows
+can clear their unread marks. Only a token the machine no longer holds
+is reported as gone. The [phone](reference/phone.md#sessions-started-by-sessions)
+uses the starter token to decide which rows to show. An empty starter
+identifies a start by an outside agent without sending its folder.
+An absent starter leaves the row visible as a main session.
 
 A desktop answers from what its window holds. The window tells its core of
 every session row it holds whenever one changes, the same report the
@@ -258,7 +279,7 @@ connected it looks every two seconds whether what it holds changed, as long
 as something runs, ran at the last look, or its session store or settings
 were written since.
 
-A session that no longer runs is started again from its conversation with
+An integrated session that ended can start again from its conversation with
 `sessions_held_resume` and its token, as its row says it: the same harness,
 account, folder, model, mode, effort and Codex profile, reading only if it
 did. A session that ended on a machine with no window keeps no effort or
@@ -328,8 +349,10 @@ A phone can report only the conversation it follows on that machine.
   answer null.
 * `sessions_held_seen` carries `token`, optionally `turn` and a list of
   `requests`. The turn is the host's `eventTurn` in milliseconds. It covers
-  that turn and earlier ones. Each request id covers only that request in
-  the conversation where the person answers it.
+  that turn and earlier ones. The host accepts a request id from the
+  asking session or its starter. When the same id belongs to more than
+  one request in the reported conversation, the host marks none of them
+  seen.
 
 A held row can include `requests`, the ids waiting there, `seenRequests`,
 those of them the person has seen, and `seenEventTurn`, the latest event turn
@@ -377,7 +400,18 @@ MB behind on events is cut off, so a client that stops reading never holds up
 an agent. Answers do not count towards that, since a client may ask for the
 histories of many long conversations at once: past 16 MB of them waiting, the
 next waits for room, and the client is cut off only when it has taken nothing
-for two minutes. Each session opened through the relay is one client.
+for two minutes.
+
+A regular `hello` on a new authenticated session detaches that device's
+previous regular client and discards its queued traffic. Opening a session
+alone leaves the client attached. Updates, identity probes and record
+checks run alongside it. A broker renewal keeps the same session.
+
+A session waiting for a greeting expires after 30 seconds. An identity
+probe has 30 seconds from its greeting. An update has five minutes and
+another 30 seconds for the reply. Traffic from the host does not extend
+these limits. On expiry the host detaches the client and discards its
+queued traffic.
 
 **The connection** is the near end: calls that block for their answer, events
 to a callback, and a pty's bytes to the output attached for it. Bytes that
@@ -742,14 +776,38 @@ connection before was open throughout. A renewal on waking, or one tried again
 after a renewal failed, asks every device to answer instead, as the connection
 before may have dropped and missed who came online meanwhile.
 
-The relay drops what reaches a machine while its new connection is being
-made, and what its connection before had yet to send. So when a machine is
-heard on a new connection, each device sends it again what it sent it in the
-last three seconds, and a machine on a new connection of its own sends again
-what it sent in that time. That machine says it is here before anything else
-it has to send, so the others hear it and send theirs again before the gap
-they left ends a session. A frame that arrives twice is read once, so a
-session goes on across the change, a large request among it.
+Relay connections start with no subscriptions. A data frame published
+between the broker taking over a connection and the new subscription
+reaching it goes to neither connection. The old connection may also
+have unsent frames. Each device announces its new connection first and
+replays the last three seconds of session traffic. Peers that hear the
+announcement replay what they sent that device in the same window.
+Replay precedes queued traffic. A sender changing its own connection
+replays in order. When the receiver reconnects, the sender starts in
+order until 1.9 seconds remain, then sends the latest 650 milliseconds
+before the middle. This covers short subscription gaps before the
+receiver times out and keeps each part in order. The receiver delivers
+each frame once in counter order.
+
+Replays and requests for missing frames share a queue of at most 800
+frames and 4,096,000 bytes per sender. Repeated reconnects skip copies
+already waiting. A request for a queued frame moves it to the front.
+
+The client ends an upload batch as soon as its frames total at least
+64 KiB. It checks the broker once the batch leaves the socket writer. It subscribes again
+to its own topic and waits for the broker's reply before draining more of
+the queue. This confirms progress on that connection. Only the receiving
+device can confirm delivery of the frames. The batch stays available for
+replay during this wait and for three seconds after the reply. Its bytes
+and publishes count against the next second's pace from the reply.
+
+After six seconds without progress writing the upload, the client tries
+a fresh connection once. When the check has also left the writer, the
+socket can still have the whole batch buffered. The client then allows
+at least the time to send the batch at 10 KiB/s plus one second for the
+reply. A takeover replays the unconfirmed batch ahead of later traffic.
+Another automatic attempt needs a broker reply first. Thirty seconds
+without upload progress ends the connection.
 
 A daemon its service stops or restarts, or that is stopped with Ctrl+C,
 closes its sessions over the relay first, saying it is quitting, so each
@@ -758,6 +816,24 @@ desktop attached shows the machine's Chord quit at once.
 A window that opens or loads while a machine is out of reach asks the desktop
 where it stands, so it shows the machine as Reconnecting or Disconnected from
 the start.
+
+### Frame repair
+
+When both the greeting and its answer advertise `frameRepair`, each side
+acknowledges the contiguous frames it has read and requests the first
+missing one. The sender retains the original sealed frames until acknowledged,
+up to 256 frames or 4,096,000 bytes per session direction. The oldest leave
+first. A requested frame goes ahead of new traffic at the usual pace.
+
+Controls use the session’s authenticated data frames with the high bit of
+the counter set and their own increasing sequence. A repeated or older
+control has no effect. Controls travel outside the ordered stream and need
+no acknowledgement. After 500 milliseconds without another publish, a
+sender still awaiting acknowledgement can report its last counter up to
+three times. This exposes loss even at the end of a reply. A gap exposed
+by later data ends the session after two seconds without advancing the
+next missing counter. The receiver holds at most 256 frames and keeps
+each for at most four seconds. A peer without repair uses only the renewal cache.
 
 ## When the app opens again
 
@@ -784,6 +860,13 @@ Two desktops, say a laptop and a desktop at home, can be connected to one
 machine at once, and both act on the same sessions. Each says who it is in its
 hello: an id it keeps across its runs, and the computer's name. The name is
 for saying who did what, not for trust, which is in the account's keys.
+
+The machine reserves a session's token while it starts. A second start
+of a live session gets the id of the run to follow. The window sends
+any pending first prompt and outstanding messages to that run once.
+A window restarting its own run waits for the machine to accept the
+stop before starting again. Other windows follow the new run by the
+same token, even when the conversation changes after /clear.
 
 Every event goes to every computer, and a request from any is taken. A session
 or shell started on one shows on the other, under each project it has open on
@@ -817,8 +900,11 @@ it, so the other shows the run's sessions but not its board. Only a desktop
 whose hello says it conducts is chosen; a call made while none such is
 connected goes to every computer there.
 
-**Stopping and quitting.** A session is the machine's, so stopping it stops it
-for both. The project's menu says which other computers are connected, and the
+**Stopping and quitting.** Closing a row or project stops its local runs.
+For a run another device started on a remote machine, the row's menu
+offers Close here and a separate Stop action that names the machine.
+Stopping a run stops it for everyone. The project's menu says which
+other computers are connected, and the
 Stop sessions and quit questions say that they are following the sessions too.
 
 ## Secrets

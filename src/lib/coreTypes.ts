@@ -83,6 +83,7 @@ export interface HarnessCaps {
   /** A run compacts at the context figure Chord gives it, and keeps its
       cache for as long as Chord says. */
   compactsAtFigure: boolean;
+  offersStepTools: boolean;
   /** A message the user sends while a conversation waits on a question of
       its own settles the question, and is read in that turn. One that
       steers messages into a running turn takes it so only while the turn
@@ -747,6 +748,15 @@ export type IntegratedTrustOptions = Pick<
   "agent" | "project" | "cwd" | "configDir"
 >;
 
+export interface IntegratedTrustStatus {
+  trusted: boolean;
+  resolved: string;
+  foreign: string[] | null;
+  target?: string;
+  /** Present for a repository grant, null for a folder, absent on older hosts. */
+  worktree?: { inside: boolean; scope: string } | null;
+}
+
 /** What `signIn` runs: the agent's own sign-in for the account whose
     directory is given, the agent's own with none, under an id the window
     chose, which `signInCancel` names. */
@@ -794,6 +804,7 @@ export function isHeld(error: unknown): boolean {
     it by from the history it came in; `from` is that history, which the
     window sets on it. */
 export interface IntegratedImage {
+  picture?: { id: string; width: number; height: number };
   mediaType: string;
   data: string;
   ref?: string;
@@ -1139,7 +1150,7 @@ export type IntegratedEventBody =
       input: unknown;
       truncated: boolean;
     }
-  | { type: "mcpApp"; call: string; token: string; server: string }
+  | { type: "mcpApp"; call: string; token: string; server: string; tool?: string; title?: string | null; autoOpen?: boolean }
   | { type: "toolOutput"; call: string; parent: string | null; delta: string }
   /** A call the turn ended without finishing finishes as an error with no
       output. */
@@ -3105,6 +3116,7 @@ export interface Settings {
   /** Whether agents, teams and their gates are offered at all. A file
       from before has none, which reads as on. */
   agentsOn: boolean;
+  stepTools?: boolean;
   /** Whether the sessions pane leaves the layout and slides in over the
       panes from the window's left edge. A file from before has none,
       which reads as off. */
@@ -3635,21 +3647,21 @@ export interface SessionSyncRow {
   lastTurn: number | null;
   running: boolean;
   cwd: string | null;
-  /** The token of the session that started it, for one another session
-      started. */
-  starter: string | null;
+  /** Empty for an outside starter, absent or null for a main session. */
+  starter?: string | null;
 }
 
 /** A session the window holds, as it tells the core: what the account's
     sync writes, and what another device that follows it is told. */
 export interface SessionHereRow extends SessionSyncRow {
+  detached?: boolean;
   seenTurn?: number;
   /** The id of its run while one is up: the pty's, or the integrated
       session's. */
   run: string | null;
   model: string | null;
   /** The permission mode it runs in, where it is known. */
-  mode: string | null;
+  mode?: string | null;
   unread: boolean;
   /** It runs in a terminal, not integrated. */
   terminal: boolean;
@@ -3660,11 +3672,11 @@ export interface SessionHereRow extends SessionSyncRow {
       this core's answer where nothing is said. */
   waitsFor?: string | null;
   /** The effort it runs at, where it is known. */
-  effort: string | null;
+  effort?: string | null;
   /** The Codex profile it runs under. */
   profile: string | null;
   /** Whether it starts reading only; null leaves it to the core. */
-  readsOnly: boolean | null;
+  readsOnly?: boolean | null;
 }
 
 /** Another device marked the session `token` read as of its turn at
@@ -4081,7 +4093,10 @@ export interface SessionContinuation {
 }
 
 export interface SessionStoreData {
-  desktop?: { rows: unknown; waiting: unknown; models?: unknown };
+  /** Conversations identified by the serving core's usage logs. */
+  usageStarters?: string[];
+  usageOwners?: Record<string, string>;
+  desktop?: { rows: unknown; waiting: unknown; models?: unknown; starters?: Record<string, string>; detached?: Record<string, string>; remoteDetached?: Record<string, Record<string, string>> };
   continuations?: Record<string, SessionContinuation>;
   sessionLogins?: Record<string, SessionLogin>;
   version?: number;
@@ -4420,9 +4435,9 @@ export interface Core {
       not trust. */
   integratedStart(options: IntegratedStartOptions): Promise<IntegratedStarted>;
   /** Reads trust and resolves the folder on the project machine. */
-  integratedTrustStatus(options: IntegratedTrustOptions): Promise<{ trusted: boolean; resolved: string; foreign: string[] | null }>;
-  /** Records that the user trusts the folder a session would run in. */
-  integratedTrust(options: IntegratedTrustOptions): Promise<void>;
+  integratedTrustStatus(options: IntegratedTrustOptions): Promise<IntegratedTrustStatus>;
+  /** Confirms the target shown on the card. Older hosts only know the working folder. */
+  integratedTrust(options: IntegratedTrustOptions & { expected?: string }): Promise<void>;
   /** Runs the agent's own sign-in for an account on this machine, which
       opens the browser, and resolves once it has ended and the agent has
       said whether the account is signed in. */
@@ -4593,6 +4608,8 @@ export interface Core {
       Answers how it ended where it ended while nothing here heard it, and
       null while it runs. Fails where the machine runs no such terminal. */
   ptyReattach(id: string, onOutput: (bytes: Uint8Array) => void): Promise<PtyEnd | null>;
+  /** Release this window's output channel without stopping the agent. */
+  ptyDetach(id: string): Promise<void>;
   write(id: string, data: string): Promise<void>;
   /** Tells a pty the size its terminal is drawn at. `active` says it was
       typed in or clicked here, which on a machine other computers reach
@@ -5045,6 +5062,10 @@ export interface Core {
   /** Tells the core the sessions `tokens` were archived or pruned off the
       list; their records leave the account. */
   accountSessionsGone(tokens: string[]): Promise<void>;
+  /** The rows held by the machine, including the run each window follows. */
+  sessionsHeld(host: string): Promise<{ rows: SessionHereRow[] }>;
+  /** Asks the machine to start a held conversation only if it has no run. */
+  sessionsHeldResume(project: string, token: string): Promise<IntegratedStarted>;
   /** Marks the session `token` of `project` read as of its turn at
       `turn` on the machine that holds it. */
   sessionsHeldRead(project: string, token: string, turn: number | null): Promise<void>;

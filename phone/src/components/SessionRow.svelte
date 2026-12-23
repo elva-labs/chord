@@ -99,6 +99,7 @@
     align-items: flex-start;
     gap: 12px;
     width: 100%;
+    min-height: 48px;
     padding: 9px 10px;
     border: 0;
     border-radius: var(--radius);

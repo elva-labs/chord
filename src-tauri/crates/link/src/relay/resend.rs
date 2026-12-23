@@ -6,10 +6,10 @@
 //! receiver drops a frame it has delivered or holds, as it does a publish
 //! the broker delivers twice.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-use crate::account_crypto::wire::{FrameHeader, Id, NO_SESSION};
+use crate::account_crypto::wire::{FrameHeader, Id, FRAME_HEADER_BYTES, NO_SESSION};
 
 use super::pace::{BEHIND_BYTES, BEHIND_FRAMES};
 
@@ -28,9 +28,32 @@ pub const RESEND_WINDOW: Duration = Duration::from_secs(3);
 pub struct Sent {
     frames: VecDeque<Kept>,
     bytes: usize,
-    /// How many of the frames published next go again, and are kept
-    /// already.
-    again: usize,
+    queued: Queued,
+}
+
+/// Replay and repair share a bounded prefix of the runner's outbox.
+/// A peer and the sealed header identify a frame even after it ages
+/// out of the replay cache.
+#[derive(Debug, Default)]
+struct Queued {
+    keys: HashSet<(Id, [u8; FRAME_HEADER_BYTES])>,
+    bytes: usize,
+}
+
+impl Queued {
+    fn insert(&mut self, peer: Id, frame: &[u8]) -> bool {
+        if self.keys.len() >= BEHIND_FRAMES || self.bytes + frame.len() > BEHIND_BYTES {
+            return false;
+        }
+        let Some(header) = frame.first_chunk() else {
+            return false;
+        };
+        if !self.keys.insert((peer, *header)) {
+            return false;
+        }
+        self.bytes += frame.len();
+        true
+    }
 }
 
 #[derive(Debug)]
@@ -42,10 +65,26 @@ struct Kept {
 }
 
 impl Sent {
-    /// Notes `frame`, published to `to` at `now`, unless it goes again.
+    /// Reserve room for a requested frame, unless already queued or full.
+    pub fn retry(&mut self, to: Id, frame: &[u8]) -> bool {
+        self.queued.insert(to, frame)
+    }
+
+    /// Releases the reservation on publication or when a client leaves.
+    pub fn discard_queued(&mut self, to: Id, frame: &[u8]) -> bool {
+        if frame
+            .first_chunk()
+            .is_some_and(|header| self.queued.keys.remove(&(to, *header)))
+        {
+            self.queued.bytes -= frame.len();
+            return true;
+        }
+        false
+    }
+
+    /// Notes a publication, keeping each original just once.
     pub fn sent(&mut self, now: Instant, to: Id, frame: &[u8]) {
-        if self.again > 0 {
-            self.again -= 1;
+        if self.discard_queued(to, frame) {
             return;
         }
         self.forget_old(now);
@@ -68,20 +107,53 @@ impl Sent {
         }
     }
 
-    /// The frames to publish again at `now`, to `to` or to every device,
-    /// the latest first: the frames a change of connection lost are the
-    /// last ones published before it.
+    /// On local takeover the socket can have a whole window of unsent
+    /// frames, so drain in order. When a peer resubscribes, a short hole
+    /// near the end can already be timed by a newer frame. Move the tail
+    /// ahead of the middle, keeping each range in order. Start with enough
+    /// of the prefix that the remaining replay fits the older receiver's
+    /// two-second hold even when the entire window was lost.
     pub fn again(&mut self, now: Instant, to: Option<Id>) -> Vec<(Id, Vec<u8>)> {
         self.forget_old(now);
-        let again: Vec<(Id, Vec<u8>)> = self
+        let mut frames: Vec<_> = self
             .frames
             .iter()
-            .rev()
-            .filter(|kept| to.is_none_or(|to| to == kept.to))
-            .map(|kept| (kept.to, kept.frame.clone()))
+            .filter(|k| to.is_none_or(|to| k.to == to))
             .collect();
-        self.again += again.len();
-        again
+        if to.is_some() {
+            let prefix = frames.partition_point(|k| {
+                now.saturating_duration_since(k.at) > Duration::from_millis(1900)
+            });
+            let tail = frames.partition_point(|k| {
+                now.saturating_duration_since(k.at) > Duration::from_millis(650)
+            });
+            frames[prefix..].rotate_left(tail - prefix);
+        }
+        frames
+            .into_iter()
+            .filter(|k| self.queued.insert(k.to, &k.frame))
+            .map(|k| (k.to, k.frame.clone()))
+            .collect()
+    }
+
+    /// A client can change connections again while replay is in flight.
+    /// Keep a replayed frame and the suffix following it in their original
+    /// order, without appending another copy.
+    pub fn submitted(&mut self, now: Instant, to: Id, frame: &[u8]) {
+        if !self.queued.keys.is_empty() {
+            if let Some(kept) = self.frames.iter().find(|f| f.to == to && f.frame == frame) {
+                self.retain_from(kept.at, now);
+            }
+        }
+        self.sent(now, to, frame);
+    }
+
+    /// A batch still in transit starts its replay window when the broker
+    /// answers the check behind it, or when the connection is replaced.
+    pub fn retain_from(&mut self, since: Instant, now: Instant) {
+        for kept in self.frames.iter_mut().rev().take_while(|k| k.at >= since) {
+            kept.at = now;
+        }
     }
 
     /// Forgets the frames older than [`RESEND_WINDOW`] at `now`.
@@ -147,7 +219,7 @@ mod tests {
     }
 
     #[test]
-    fn frames_go_again_the_latest_first_to_the_device_asked_for() {
+    fn frames_go_again_in_publication_order_to_the_device_asked_for() {
         let t0 = Instant::now();
         let mut sent = Sent::default();
         let (a, b, c, d) = (
@@ -161,15 +233,35 @@ mod tests {
         sent.sent(t0 + Duration::from_millis(10), id(1), &c);
         assert_eq!(
             publish_again(&mut sent, t0, Some(id(1))),
-            vec![(id(1), c.clone()), (id(1), a.clone())]
+            vec![(id(1), a.clone()), (id(1), c.clone())]
         );
         // Published again, they are not kept twice, and keep the order
         // they were first published in for another change of connection.
         sent.sent(t0, id(2), &d);
         assert_eq!(
             publish_again(&mut sent, t0, None),
-            vec![(id(2), d), (id(1), c), (id(2), b), (id(1), a)]
+            vec![(id(1), a), (id(2), b), (id(1), c), (id(2), d)]
         );
+    }
+
+    #[test]
+    fn an_upload_can_outlive_the_replay_window_on_two_connections() {
+        let start = Instant::now();
+        let mut sent = Sent::default();
+        let before = frame(1, 1, 1);
+        let upload = frame(1, 2, 100_000);
+        sent.submitted(start, id(1), &before);
+        let mut now = start + Duration::from_secs(1);
+        sent.submitted(now, id(1), &upload);
+        for _ in 0..2 {
+            let replaced = now + RESEND_WINDOW * 2;
+            sent.retain_from(now, replaced);
+            let replay = sent.again(replaced, None);
+            assert_eq!(replay, [(id(1), upload.clone())]);
+            now = replaced + Duration::from_millis(100);
+            sent.submitted(now, id(1), &replay[0].1);
+        }
+        assert!(sent.again(now + RESEND_WINDOW, None).is_empty());
     }
 
     #[test]
@@ -224,6 +316,48 @@ mod tests {
     }
 
     #[test]
+    fn reconnects_during_replay_only_requeue_frames_that_left() {
+        let now = Instant::now();
+        let mut sent = Sent::default();
+        for n in 1..=80 {
+            sent.sent(now, id(1), &frame(1, n, 1000));
+        }
+        let mut queue: VecDeque<_> = sent.again(now, None).into();
+        for _ in 0..100 {
+            let (to, first) = queue.pop_front().unwrap();
+            sent.submitted(now, to, &first);
+            let replay = sent.again(now, Some(to));
+            assert_eq!(replay, [(to, first)]);
+            queue.push_front(replay.into_iter().next().unwrap());
+            assert!(sent.again(now, None).is_empty());
+            assert_eq!(queue.len(), 80);
+        }
+        for (to, frame) in queue {
+            assert!(!sent.retry(to, &frame));
+            sent.sent(now, to, &frame);
+        }
+        assert_eq!(sent.queued.bytes, 0);
+        assert_eq!(sent.frames.len(), 80);
+    }
+
+    #[test]
+    fn queued_retries_remain_bounded_even_as_the_cache_turns_over() {
+        for size in [1, 100_000] {
+            let mut sent = Sent::default();
+            let start = Instant::now();
+            let limit = BEHIND_FRAMES.min(BEHIND_BYTES / frame(1, 1, size).len());
+            for n in 1..=limit + 1 {
+                let now = start + RESEND_WINDOW * n as u32;
+                sent.sent(now, id(1), &frame(1, n as u64, size));
+                assert_eq!(sent.again(now, None).len(), usize::from(n <= limit));
+            }
+            assert!(!sent.retry(id(2), &frame(2, 1, size)));
+            assert!(sent.discard_queued(id(1), &frame(1, 1, size)));
+            assert!(sent.retry(id(2), &frame(2, 1, size)));
+        }
+    }
+
+    #[test]
     fn what_is_kept_is_bounded_by_frames_and_by_bytes() {
         let t0 = Instant::now();
         let mut sent = Sent::default();
@@ -232,7 +366,10 @@ mod tests {
         }
         let again = publish_again(&mut sent, t0, None);
         assert_eq!(again.len(), BEHIND_FRAMES);
-        assert_eq!(again[0].1, frame(1, BEHIND_FRAMES as u64 + 5, 1));
+        assert_eq!(
+            again.last().unwrap().1,
+            frame(1, BEHIND_FRAMES as u64 + 5, 1)
+        );
 
         let mut sent = Sent::default();
         let size = frame(1, 1, 100_000).len();

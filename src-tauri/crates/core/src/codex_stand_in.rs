@@ -3921,6 +3921,7 @@ fn real_codex_reads_back_what_a_session_heard_under_the_same_ids() {
         media_type: "image/png".into(),
         data: png.into(),
         at: None,
+        picture: None,
     };
     let looked = uuid::Uuid::new_v4().to_string();
     send(&sessions, &h.id, &looked, "LOOK", &[image]).unwrap();

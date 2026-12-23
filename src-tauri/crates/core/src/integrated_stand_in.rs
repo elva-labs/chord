@@ -598,6 +598,7 @@ fn the_command_line_and_environment_are_the_stream_session_s() {
         "{env}"
     );
     assert!(has("KEEP_ME=yes"), "{env}");
+    assert!(has("CLAUDE_CODE_ENABLE_TODO_TOOLS=1"));
     assert!(has("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1"), "{env}");
     // The files are kept as they were before each message, as the
     // terminal keeps them, so that they can go back.
@@ -697,6 +698,39 @@ fn a_session_under_a_workflow_is_told_it_and_delegates_only_through_start() {
 /// Claude Code's own part of a launch, held for the rest of the test run.
 fn claude_start(own: ClaudeCodeStart) -> &'static Start {
     Box::leak(Box::new(Start::new(own)))
+}
+
+#[test]
+fn starts_and_resumes_without_agent_settings_use_the_saved_list_preference() {
+    for resume in [false, true] {
+        let h = start_with("saved-list-tools", &format!("{READY}\ndrain"), |launch| {
+            launch.home = Some(launch.project);
+            launch.resume = resume;
+            let file = crate::settings::settings_path(launch.project);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, r#"{"stepTools":false}"#).unwrap();
+        });
+        h.until_type("ready");
+        let env = std::fs::read_to_string(h.dir.join("env")).unwrap();
+        assert!(!env.contains("CLAUDE_CODE_ENABLE_TODO_TOOLS="));
+        h.stop();
+    }
+}
+
+#[test]
+fn the_list_tools_can_be_left_to_the_harness() {
+    let h = start_with("list-tools", &format!("{READY}\ndrain"), |launch| {
+        launch.agent = Box::leak(Box::new(AgentValues::from([(
+            "stepTools".into(),
+            "off".into(),
+        )])));
+    });
+    h.until_type("ready");
+    let env = std::fs::read_to_string(h.dir.join("env")).unwrap();
+    assert!(!env
+        .lines()
+        .any(|line| line.starts_with("CLAUDE_CODE_ENABLE_TODO_TOOLS=")));
+    h.stop();
 }
 
 #[test]

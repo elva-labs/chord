@@ -62,6 +62,7 @@ export type Follows = "held" | "connecting" | "update" | "synced";
 
 /** One of the account's machines that hold sessions. */
 export interface FollowedMachine {
+  removed?: string[];
   notifications?: boolean|null;
   device: string;
   /** Its name in the account, none when its label does not open. */
@@ -180,6 +181,12 @@ export function unsure(error: unknown): boolean {
   return error !== null && typeof error === "object" && (error as { unsure?: unknown }).unsure === true;
 }
 
+/** Whether the call was answered with a refusal, so that nothing was done. */
+export function refused(error: unknown): boolean {
+  if (error !== null && typeof error === "object" && "refused" in error && error.refused === true) return true;
+  return words(error) === NOT_RUNNING;
+}
+
 /** Whether a call failed because the machine is out of reach, so that
     nothing was sent. */
 export function outOfReach(error: unknown): boolean {
@@ -279,12 +286,15 @@ export interface AccountSettings {
 export interface Phone {
   notifications?(save?:import("./notifications.svelte").Choices):Promise<import("./notifications.svelte").Preferences|null>;
   destination?(event:string):Promise<import("./notifications.svelte").Resolution>;
+  pictureCache?(machine: string, token: string, id: string, full: boolean, image?: import("./core").IntegratedImage): Promise<import("./core").IntegratedImage | null>;
   historyCache?(machine: string, token: string, history?: import("./historyParts").ReadHistory): Promise<import("./historyParts").ReadHistory | null>;
   /** Sealed outgoing words, scoped to the current account. */
   outgoing?(words?: string): Promise<string | null>;
   forAccount?(): Phone;
   signOut(): Promise<void>;
   settings(): Promise<AccountSettings>;
+  /** What `settings` last answered for this account, read on the phone. */
+  keptSettings?(): Promise<AccountSettings | null>;
   appearance(): Promise<AccountAppearance>;
   onAppearance(heard: () => void): Promise<() => void>;
   rename(name: string): Promise<void>;
@@ -407,6 +417,7 @@ function scopedPhone(account: number | null): Phone {
   };
   return {
     ...tauriPhone,
+    pictureCache: (machine, token, id, full, image) => ask("history_cache", { machine, token, history: null, picture: { id, full, image } }),
     historyCache: (machine, token, history) => ask("history_cache", { machine, token, history: history ?? null }),
     outgoing: (words) => ask<string | null>("outgoing", { words: words ?? null }),
     forAccount: () => scopedPhone(account),
@@ -417,6 +428,7 @@ function scopedPhone(account: number | null): Phone {
     notifications: (save) => ask("phone_notifications",{save:save??null,event:null}),
     destination: (event) => ask("phone_notifications",{event,save:null}),
     settings: () => ask<AccountSettings>("account_settings", {}),
+    keptSettings: () => ask<AccountSettings | null>("account_settings_kept", {}),
     rename: (name) => ask<void>("account_rename", { name }),
     signOut: () => ask<void>("account_sign_out", {}),
     conversationFollow: (machine, token) => ask<number>("conversation_follow", { machine, token }),
@@ -434,6 +446,7 @@ const tauriPhone: Phone = {
   onAppearance: (heard) => scopedPhone(accountGeneration).onAppearance(heard),
   appearance: () => scopedPhone(accountGeneration).appearance(),
   settings: () => scopedPhone(accountGeneration).settings(),
+  keptSettings: () => scopedPhone(accountGeneration).keptSettings!(),
   rename: (name) => scopedPhone(accountGeneration).rename(name),
   signOut: () => scopedPhone(accountGeneration).signOut(),
   gate: () => invoke<GateView>("gate"),

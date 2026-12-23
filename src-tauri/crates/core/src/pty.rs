@@ -47,6 +47,7 @@ struct Session {
     /// Whether the child is the user's shell, as in the terminal panel,
     /// rather than an agent or a command started on its own.
     shell: bool,
+    token: Option<String>,
     /// The last moment the child wrote output or was written to, or its
     /// start where neither has happened.
     active: Arc<Mutex<Instant>>,
@@ -81,6 +82,22 @@ impl Sessions {
     /// killed.
     pub fn holds(&self, id: &str) -> bool {
         self.inner.lock().expect("sessions lock").contains_key(id)
+    }
+
+    /// A terminal agent keeps its token until its process ends.
+    pub(crate) fn bind_token(&self, id: &str, token: &str) {
+        if let Some(session) = self.inner.lock().expect("sessions lock").get_mut(id) {
+            session.token = Some(token.to_string());
+        }
+    }
+
+    pub(crate) fn holding(&self, token: &str) -> Option<String> {
+        self.inner
+            .lock()
+            .expect("sessions lock")
+            .iter()
+            .find(|(_, session)| !session.ended && session.token.as_deref() == Some(token))
+            .map(|(id, _)| id.clone())
     }
 
     /// Marks a pty as the user's shell.
@@ -192,6 +209,7 @@ pub fn spawn(
             ended: false,
             active: Arc::clone(&active),
             shell: false,
+            token: None,
         },
     );
 

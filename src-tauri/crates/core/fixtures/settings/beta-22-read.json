@@ -194,6 +194,7 @@
   "askEveryStart": true,
   "notesOn": false,
   "agentsOn": true,
+  "stepTools": true,
   "compact": true,
   "autoResume": true,
   "wordWrap": true,

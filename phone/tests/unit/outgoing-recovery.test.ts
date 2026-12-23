@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { flushSync } from "svelte";
+import { fromStore, writable } from "svelte/store";
 import { render, waitFor } from "@testing-library/svelte";
 import App from "../../src/App.svelte";
 import { Outbox, clearOutboxes, followOutgoing, outboxOf, savedOutboxes } from "../../src/outbox.svelte";
@@ -50,4 +51,126 @@ test("15 one image pending retry is counted once", async () => {
   await vi.advanceTimersByTimeAsync(0);
   savedOutboxes();
   expect(b.notice).toBeNull();
+});
+
+test("a withdrawal shares the image budget with drafts edited while it waits", () => {
+  const b = outboxOf("m", "s");
+  const image = { mediaType: "image/png", data: "AAAA" };
+  const message = { id: ID, text: "notes", images: [image, image] };
+  expect(b.withdrawing(message)).toBe(true);
+  outboxOf("m", "another").images = Array(11).fill(image);
+  b.withdrawn(ID);
+  expect(b.images).toHaveLength(1);
+  expect(b.text).toBe("notes");
+  expect(b.attachments.problem).toContain("image 2");
+  expect(b.attachments.needsChoice).toBe(true);
+});
+
+test("a missing row keeps pictures until the computer confirms removal", async () => {
+  const fake = fakePhone();
+  fake.setSessions(DOWN);
+  const live = writable(UP);
+  const list = fromStore(live);
+  const stop = followOutgoing(fake.phone, () => list.current);
+  await vi.advanceTimersByTimeAsync(0);
+  const b = outboxOf("m", "s");
+  b.text = "a draft";
+  b.images = [{ mediaType: "image/png", data: "private" }];
+  void b.send(fake.phone, ID, "queued", b.images, 0);
+  flushSync();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(savedOutboxes()).toContain("private");
+  live.set({ ...UP, machines: [{ ...UP.machines[0], removed: ["s"] }] });
+  flushSync();
+  expect(savedOutboxes()).not.toContain("private");
+  expect(b.text).toBe("a draft");
+  expect(b.unsent[0]).toMatchObject({ text: "queued", state: "dropped", missingImages: true });
+  stop();
+});
+
+test("a save failure names only the new attachment and clears on success", async () => {
+  const fake = fakePhone();
+  let refuse = false;
+  fake.phone.outgoing = async () => {
+    if (refuse) throw new Error("storage full");
+    return null;
+  };
+  const stop = followOutgoing(fake.phone);
+  await vi.advanceTimersByTimeAsync(0);
+  const draft = outboxOf("m", "s");
+  const photo = { data: "AAAA", mediaType: "image/png" };
+  draft.images = [photo];
+  flushSync();
+  await vi.advanceTimersByTimeAsync(0);
+  refuse = true;
+  draft.images = [...draft.images, { ...photo, data: "BBBB" }];
+  flushSync();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(draft.notice).toMatch(/^Image 2 /);
+  refuse = false;
+  draft.images = draft.images.slice(0, 1);
+  flushSync();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(draft.notice).toBeNull();
+  stop();
+});
+
+test("a new image takes the room of the oldest images of sessions a connected computer no longer lists", async () => {
+  const fake = fakePhone();
+  let sealed: string | null = null;
+  fake.phone.outgoing = async (words?: string) => {
+    if (words === undefined) return sealed;
+    sealed = words;
+    return null;
+  };
+  const row = { machine: "m", token: "listed", held: true } as SessionsList["sessions"][number];
+  const away = { ...DOWN.machines[0], device: "away" };
+  let live: SessionsList = { ...UP, sessions: [row], machines: [...UP.machines, away] };
+  let stop = followOutgoing(fake.phone, () => live);
+  await vi.advanceTimersByTimeAsync(0);
+  const image = (name: string) => ({ mediaType: "image/png", data: name });
+  const pictures = (name: string, count: number) => Array.from({ length: count }, (_, n) => image(`${name}-${n}`));
+  const waiting = (id: string, at: number, name: string) => ({
+    id, at, text: "", images: [image(name)], state: "failed" as const, error: "refused", alike: 0, doubtful: false, asked: false,
+  });
+  const saved = { text: "", images: [], missingImages: false, unsent: [], doubts: [] };
+  const newer = "22222222-2222-4222-8222-222222222222";
+  outboxOf("m", "gone").restore(fake.phone, { ...saved, machine: "m", token: "gone", images: pictures("draft", 3), addedAt: 20,
+    unsent: [waiting(ID, 10, "oldest"), waiting(newer, 30, "newest")] });
+  outboxOf("m", "listed").restore(fake.phone, { ...saved, machine: "m", token: "listed", images: pictures("listed", 3), addedAt: 1 });
+  outboxOf("away", "s").restore(fake.phone, { ...saved, machine: "away", token: "s", images: pictures("away", 4), addedAt: 1 });
+  const writing = outboxOf("m", "listed");
+  const gone = outboxOf("m", "gone");
+
+  const fits = (count: number) => writing.withdrawing({ id: "taken back", text: "", images: pictures("new", count), sender: null });
+  // Everything that can go would still be too little, so nothing goes.
+  expect(fits(6)).toBe(false);
+  expect(gone.unsent.map(item => item.images.length)).toEqual([1, 1]);
+  expect(gone.images).toHaveLength(3);
+
+  expect(fits(1)).toBe(true);
+  expect(gone.unsent.map(item => item.images.length)).toEqual([0, 1]);
+  expect(gone.images).toHaveLength(3);
+  expect(fits(2)).toBe(true);
+  expect(gone.unsent.map(item => item.images.length)).toEqual([0, 1]);
+  expect(gone.images).toEqual([]);
+  expect(writing.images).toHaveLength(3);
+  expect(outboxOf("away", "s").images).toHaveLength(4);
+
+  // The loss is kept through a restart, for when the session comes back.
+  flushSync();
+  await vi.advanceTimersByTimeAsync(1000);
+  stop();
+  clearOutboxes();
+  live = { ...live, sessions: [row, { ...row, token: "gone" }] };
+  stop = followOutgoing(fake.phone, () => live);
+  await vi.advanceTimersByTimeAsync(0);
+  const back = outboxOf("m", "gone");
+  expect(back.unsent[0]).toMatchObject({ id: ID, state: "dropped", released: true, missingImages: true });
+  expect(back.unsent[1]).toMatchObject({ id: newer, images: [image("newest")] });
+  expect(back.attachments).toMatchObject({ released: true, needsChoice: true });
+  // Someone else's captionless picture is not this one.
+  back.reconcile([], { waiting: [], history: { cut: false, items: [{ at: 1, event: { type: "message", message: "item-1", text: "", images: [], state: "sent", error: null } }] } as never });
+  expect(back.unsent.map(item => item.id)).toContain(ID);
+  stop();
 });

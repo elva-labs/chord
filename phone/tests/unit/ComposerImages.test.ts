@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/sv
 import { readyImage } from "../../src/images";
 import { Conversation } from "$lib/conversation.svelte";
 import { Attachments } from "../../src/attachments.svelte";
+import { Outbox } from "../../src/outbox.svelte";
 import Composer from "../../src/components/Composer.svelte";
 
 vi.mock("../../src/images", () => ({ readyImage: vi.fn() }));
@@ -12,7 +13,22 @@ function open() {
   return onSend;
 }
 const image = { mediaType: "image/png", data: "cGhvdG8=" };
+
+test.each([
+  { limit: "count", images: Array.from({ length: 12 }, () => image) },
+  { limit: "size", images: [{ ...image, data: "x".repeat(8 * 1024 * 1024) }] },
+])("the $limit limit keeps earlier picks and names each excess file", async ({ images }) => {
+  const draft = new Outbox("m", "s");
+  draft.images = images;
+  vi.mocked(readyImage).mockResolvedValue(image);
+  await draft.attachments.pick(["one.png", "two.png"].map(name => new File(["photo"], name)));
+  expect(draft.images).toEqual(images);
+  expect(draft.attachments.problem).toMatch(/one.png.*limit.*two.png.*limit/);
+  expect(draft.attachments.needsChoice).toBe(true);
+});
+
 async function pick() {
+  await fireEvent.click(screen.getByTestId("attach"));
   await fireEvent.change(screen.getByTestId("attach-input"), { target: { files: [new File(["photo"], "photo.png", { type: "image/png" })] } });
 }
 
@@ -101,6 +117,7 @@ test("an empty picker result is visible and logged", async () => {
   const log = vi.spyOn(console, "warn").mockImplementation(() => {});
   try {
     open();
+    await fireEvent.click(screen.getByTestId("attach"));
     await fireEvent.change(screen.getByTestId("attach-input"), { target: { files: [] } });
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not attach");
     expect(log).toHaveBeenCalledWith("chord-phone: picker-empty-result");
@@ -111,6 +128,7 @@ test("a zero byte picker file is visible and logged", async () => {
   const log = vi.spyOn(console, "warn").mockImplementation(() => {});
   try {
     open();
+    await fireEvent.click(screen.getByTestId("attach"));
     await fireEvent.change(screen.getByTestId("attach-input"), { target: { files: [new File([], "empty.png", { type: "image/png" })] } });
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not attach");
     expect(log).toHaveBeenCalledWith("chord-phone: picker-zero-byte-file");
@@ -118,54 +136,80 @@ test("a zero byte picker file is visible and logged", async () => {
   } finally { log.mockRestore(); }
 });
 
-test("returning from a picker without change only logs a diagnostic", async () => {
+test("continuing after a missing result releases Send and discards a late event", async () => {
+  vi.useFakeTimers();
+  const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const send = open();
+    await fireEvent.click(screen.getByTestId("attach"));
+    const input = screen.getByTestId("attach-input");
+    await fireEvent.blur(window);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(screen.queryByRole("alert")).toBeNull();
+    await fireEvent.focus(window);
+    expect(screen.getByTestId("send")).toBeDisabled();
+    expect(screen.queryByRole("alert")).toBeNull();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not attach");
+    expect(screen.getByTestId("send")).toBeDisabled();
+    expect(log).toHaveBeenCalledWith("chord-phone: picker-no-result-on-return");
+    await fireEvent.click(screen.getByRole("button", { name: "continue without it" }));
+    await fireEvent.change(input, { target: { files: [new File(["photo"], "photo.png")] } });
+    expect(readyImage).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByTestId("send"));
+    expect(send).toHaveBeenCalledWith("My draft", []);
+  } finally { log.mockRestore(); vi.useRealTimers(); }
+});
+
+test.each([0, 1000])("cancelling the picker releases Send without leaving an error after %i ms", async (delay) => {
   vi.useFakeTimers();
   const log = vi.spyOn(console, "warn").mockImplementation(() => {});
   try {
     open();
     await fireEvent.click(screen.getByTestId("attach"));
     await fireEvent.focus(window);
+    await vi.advanceTimersByTimeAsync(delay);
+    await fireEvent(screen.getByTestId("attach-input"), new Event("cancel"));
     await vi.advanceTimersByTimeAsync(1000);
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByTestId("send")).toBeEnabled();
-    expect(log).toHaveBeenCalledWith("chord-phone: picker-no-result-on-return");
-  } finally { cleanup(); log.mockRestore(); vi.useRealTimers(); }
+    expect(screen.queryByTestId("attach-input")).toBeNull();
+  } finally { log.mockRestore(); vi.useRealTimers(); }
 });
 
-
-test("cancelling the picker clears its pending flag without blocking sending", async () => {
-  const attachments = new Attachments();
-  render(Composer, { conversation: new Conversation(), agent: "Claude", running: true, attachments, text: "My draft", onConfigure() {}, onSend() {} });
-  await fireEvent.click(screen.getByTestId("attach"));
-  expect(attachments.awaitingPicker).toBe(true);
-  await fireEvent(screen.getByTestId("attach-input"), new Event("cancel"));
-  expect(attachments.awaitingPicker).toBe(false);
-  expect(screen.queryByRole("alert")).toBeNull();
-  expect(screen.getByTestId("send")).toBeEnabled();
-});
-
-test("a late change after the foreground diagnostic attaches without an error flash", async () => {
+test("a tap after a silent return offers a retry and only that retry can attach", async () => {
   vi.useFakeTimers();
   const log = vi.spyOn(console, "warn").mockImplementation(() => {});
   try {
     open();
-    const alerts: Node[] = [];
-    const observer = new MutationObserver(records => {
-      for (const record of records) for (const node of record.addedNodes)
-        if (node instanceof Element && (node.matches('[role="alert"]') || node.querySelector('[role="alert"]'))) alerts.push(node);
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
-    try {
-      await fireEvent.click(screen.getByTestId("attach"));
-      await fireEvent.focus(window);
-      await vi.advanceTimersByTimeAsync(1000);
-      expect(screen.queryByRole("alert")).toBeNull();
-      vi.mocked(readyImage).mockResolvedValueOnce(image);
-      await pick();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(screen.getByAltText("Attached image 1")).toBeInTheDocument();
-      expect(screen.getByTestId("send")).toBeEnabled();
-      expect(alerts).toEqual([]);
-    } finally { observer.disconnect(); }
-  } finally { cleanup(); log.mockRestore(); vi.useRealTimers(); }
+    await fireEvent.click(screen.getByTestId("attach"));
+    const first = screen.getByTestId("attach-input");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(screen.queryByRole("alert")).toBeNull();
+    await fireEvent.pointerDown(screen.getByTestId("composer-field"));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(screen.getByRole("alert")).toBeVisible();
+    await fireEvent.click(screen.getByTestId("attach"));
+    await fireEvent.change(first, { target: { files: [new File(["late"], "late.png")] } });
+    expect(readyImage).not.toHaveBeenCalled();
+    await fireEvent(screen.getByTestId("attach-input"), new Event("cancel"));
+    expect(screen.getByTestId("send")).toBeDisabled();
+    vi.mocked(readyImage).mockResolvedValueOnce(image);
+    await pick();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByAltText("Attached image 1")).toBeVisible();
+    expect(screen.getByTestId("send")).toBeEnabled();
+  } finally { log.mockRestore(); vi.useRealTimers(); }
+});
+
+test("clearing the account while choosing discards the result before reading", async () => {
+  const attachments = new Attachments();
+  attachments.openPicker();
+  const input = screen.getByTestId("attach-input");
+  attachments.clear();
+  expect(input).not.toBeInTheDocument();
+  await fireEvent.change(input, { target: { files: [new File(["photo"], "photo.png")] } });
+  expect(readyImage).not.toHaveBeenCalled();
+  expect(attachments.awaitingPicker).toBe(false);
+  expect(attachments.failed).toBe(false);
 });

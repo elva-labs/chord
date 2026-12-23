@@ -1,5 +1,7 @@
 <script lang="ts">
   import type { IntegratedImage } from "$lib/core";
+  import { getContext } from "svelte";
+  import { HISTORY_IMAGE_POLICY, type HistoryImagePolicy } from "$lib/historyImages";
   import ImageOf from "./ImageOf.svelte";
 
   interface Props {
@@ -10,17 +12,20 @@
     onOpen?: (picture: { src: string; caption: string }) => void;
   }
 
+  const Tile = getContext<HistoryImagePolicy | undefined>(HISTORY_IMAGE_POLICY)?.tile;
   let { images, onOpen }: Props = $props();
 
   /** The source of each image drawn, by its place, once it can be. */
   let sources = $state<(string | null)[]>([]);
 </script>
 
-<div class="images">
+<div class="images" class:desktop={!Tile}>
   {#each images as image, at (at)}
     {@const name = `Open image ${at + 1} of ${images.length}`}
     {#if image.data === "" && image.ref === undefined}
       <span class="gone" data-testid="sent-image-gone">Image {at + 1} is no longer available</span>
+    {:else if Tile}
+      {#key image.picture?.id ?? image}<Tile {image} {name} />{/key}
     {:else if onOpen === undefined}
       <ImageOf {image} alt="Attached image {at + 1}" bind:src={sources[at]} />
     {:else}
@@ -50,7 +55,7 @@
     margin-bottom: 6px;
   }
 
-  .images :global(img) {
+  .desktop :global(img) {
     display: block;
     max-width: 160px;
     max-height: 120px;

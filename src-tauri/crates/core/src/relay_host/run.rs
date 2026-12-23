@@ -621,6 +621,7 @@ impl Running {
             return;
         };
         let (account, device) = (host.identity().account, host.identity().device);
+        let sessions = host.attached().iter().map(|(_, n)| n).sum();
         // Without a failed renewal before it, the connection is still open
         // and nothing was missed; after one, every device is asked.
         let renewing = !old.renewal_failed;
@@ -638,7 +639,7 @@ impl Running {
         };
         match self.connect(account, device, &config, token) {
             Ok(up) => {
-                self.record(chord_link::relay::journal::Event::Renewed);
+                self.record(chord_link::relay::journal::Event::Renewed(sessions));
                 let number = up.number;
                 if let Some(old) = self.up.replace(up) {
                     self.replaced.push((old.seq, old.connection));

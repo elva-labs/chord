@@ -5,17 +5,25 @@ needs Android 11 or later on an arm64 phone. Pair it with a desktop by
 scanning its code or typing it, then list and follow sessions, send
 messages and answer what an agent asks.
 
-[Chord on Android](reference/phone.md) covers installation, updates, the
-preview's capabilities and privacy. [Building](building.md#the-phone-app)
-covers running it from source.
+[The phone reference](reference/phone.md) covers installation, updates and
+the preview's capabilities. [Privacy](reference/phone.md#privacy) explains
+how Android and iPhone keep keys on the device. [Building](building.md#the-phone-app)
+covers running the app from source.
 
-Sessions started by sessions fold beneath their starter. Open a fold to
-follow the children, or use search to find one directly. The
+Older main sessions fold into **Earlier** under each project. Open a
+starter's count to see current children, then **Done** for finished
+ones. Search finds sessions inside both folds. The
 [sessions list reference](reference/phone.md#sessions-started-by-sessions)
 explains attention requests, filters and nested folds.
 
 A conversation opens on its last turns and reads earlier messages as you
-scroll up. The phone keeps previously read text sealed and available offline.
+scroll up. The phone keeps read text and recently viewed pictures sealed
+and available offline. Tap a thumbnail to open an image and pinch to zoom.
+Drafts and waiting messages keep their attachments across restarts.
+A failed message stays at its writing time. You can try it again or
+[remove it with a short Undo](reference/phone.md#outgoing-messages).
+The [image reference](reference/phone.md#images-in-earlier-messages)
+covers availability and storage limits.
 The list and conversation stay quiet through short interruptions. The
 [connection reference](reference/phone.md#connection-recovery) describes
 the 12 seconds allowed for reconnection. The [conversation reference](reference/phone.md#catching-up-an-open-conversation)
@@ -35,7 +43,8 @@ The [account settings reference](reference/phone.md#account-settings)
 explains device names, appearance and signing out.
 
 When the account service offers notifications, open Settings › This phone
-› Notifications to choose which sessions can reach this phone. The
+› Notifications to choose which sessions can reach this phone. A request
+alert opens the session that asked, even inside a closed fold. The
 [phone notification settings](reference/phone.md#phone-notifications)
 cover Android permissions, delivery and privacy.
 

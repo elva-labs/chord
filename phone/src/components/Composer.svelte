@@ -1,6 +1,5 @@
 <script lang="ts">
   /** The phone's draft, attachments and session controls inside its card. */
-  import { onMount } from "svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
   import type { Conversation } from "$lib/conversation.svelte";
   import { effortChoices, effortName, modelChoices, type Choice } from "$lib/runChoices";
@@ -9,7 +8,7 @@
   import ControlSheet from "./ControlSheet.svelte";
   import ChoiceSheet from "./ChoiceSheet.svelte";
   import type { IntegratedImage, IntegratedSettings, HarnessMode } from "../core";
-  import { Attachments } from "../attachments.svelte";
+  import { Attachments, MADE_ROOM } from "../attachments.svelte";
   import { screen } from "../screen.svelte";
 
   interface Props {
@@ -35,7 +34,6 @@
   let { conversation, agent, running, off = null, onCompact, compactAvailable = false, controlsAvailable = false, harnessModes = [], onStop, onSend, onConfigure, text = $bindable(""), attachments = new Attachments() }: Props = $props();
 
   let field = $state<HTMLTextAreaElement | null>(null);
-  let picker = $state<HTMLInputElement | null>(null);
   let sheet = $state<"model" | "effort" | "mode" | "controls" | "commands" | "compact" | "context" | "confirm" | null>(null);
   let opener = $state<HTMLButtonElement | null>(null);
   function closeSheet() { sheet = null; queueMicrotask(() => opener?.focus({ preventScroll: true })); }
@@ -49,7 +47,7 @@
   const commands = $derived((conversation.ready?.commands ?? []).filter((command) => `${command.name} ${command.description ?? ""}`.toLowerCase().includes(search.toLowerCase())));
   const images = $derived(attachments.images);
   const reading = $derived(attachments.reading);
-  const attachError = $derived(attachments.failed);
+  const attachError = $derived(attachments.needsChoice);
 
   const models = $derived(modelChoices(conversation));
   const efforts = $derived(effortChoices(conversation));
@@ -63,7 +61,7 @@
     models.find((choice) => choice.on)?.name ?? nameOfModel(conversation, conversation.settings.model ?? lastModel),
   );
   const effort = $derived(conversation.settings.effort);
-  const canSend = $derived(off === null && reading === 0 && !attachError && (text.trim() !== "" || images.length > 0));
+  const canSend = $derived(off === null && reading === 0 && !attachments.awaitingPicker && !attachError && (text.trim() !== "" || images.length > 0));
 
   const context = $derived.by(() => {
     const used = conversation.context?.used ?? null;
@@ -121,32 +119,6 @@
     field?.focus();
   }
 
-  onMount(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const returned = () => {
-      clearTimeout(timer);
-      if (document.visibilityState !== "hidden" && attachments.awaitingPicker)
-        timer = setTimeout(() => attachments.returnedWithoutResult(), 1000);
-    };
-    window.addEventListener("focus", returned);
-    document.addEventListener("visibilitychange", returned);
-    returned();
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener("focus", returned);
-      document.removeEventListener("visibilitychange", returned);
-    };
-  });
-
-  async function picked(event: Event) {
-    const input = event.currentTarget as HTMLInputElement;
-    const files = [...(input.files ?? [])];
-    input.value = "";
-    if (files.length === 0) console.warn("chord-phone: picker-empty-result");
-    if (files.some(file => file.size === 0)) console.warn("chord-phone: picker-zero-byte-file");
-    await attachments.pick(files);
-  }
-
   function choose(kind: "model" | "effort" | "mode", choices: Choice[]) {
     if (!running || choices.length === 0) return;
     sheet = kind;
@@ -171,7 +143,7 @@
     </div>
   {/if}
   {#if attachError}
-    <p class="attach-error" role="alert" data-testid="attach-error">Could not attach an image. Pick it again, or <button onclick={() => (attachments.failed = false)}>continue without it</button>.</p>
+    <p class="attach-error" role="alert" data-testid="attach-error">{attachments.problem ?? (attachments.released ? MADE_ROOM : "Could not attach an image.")} Pick it again, or <button onclick={() => attachments.continueWithout()}>continue without it</button>.</p>
   {/if}
   <textarea
     bind:this={field}
@@ -185,8 +157,7 @@
   ></textarea>
   <div class="ctl">
     <div class="picks">
-      <button class="clip tap" aria-label="Attach images" data-testid="attach" disabled={reading > 0} onclick={() => { attachments.opened(); picker?.click(); }}><Icon name="clip" size={18} /></button>
-      <input bind:this={picker} type="file" accept="image/*" multiple hidden data-testid="attach-input" onchange={picked} oncancel={() => (attachments.awaitingPicker = false)} />
+      <button class="clip tap" aria-label="Attach images" data-testid="attach" disabled={reading > 0} onclick={() => attachments.openPicker()}><Icon name="clip" size={18} /></button>
       {#if mode !== null}
         <button class="pill mode" aria-label="Permission mode: {modeName(conversation, mode)}" data-testid="mode-pill" onclick={() => (sheet = "mode")}><Icon name={conversation.readsOnly ? "lock" : (modes.find(choice => choice.value === mode)?.icon ?? "shield")} size={14} /><span class="name">{conversation.readsOnly ? "Reads only" : modeWord(conversation, mode)}</span><Icon name="down" size={12} /></button>
       {/if}

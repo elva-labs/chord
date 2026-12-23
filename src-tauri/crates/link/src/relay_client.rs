@@ -272,12 +272,17 @@ impl<H: Hosts> RelayClient<H> {
 
     /// Opens a session to `device`, ready for a hello.
     pub fn open(&self, device: Id) -> Result<Carried, String> {
+        self.open_within(device, OPEN_TIMEOUT)
+    }
+
+    /// A late accept closes its session when the caller has stopped waiting.
+    pub fn open_within(&self, device: Id, within: Duration) -> Result<Carried, String> {
         let (reply, answer) = mpsc::channel();
         self.events
             .send(Event::Open(device, reply))
             .map_err(|_| "the relay client has stopped".to_string())?;
         answer
-            .recv_timeout(OPEN_TIMEOUT)
+            .recv_timeout(within)
             .map_err(|_| "the machine did not answer through the relay".to_string())?
     }
 

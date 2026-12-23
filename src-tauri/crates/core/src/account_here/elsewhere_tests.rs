@@ -194,6 +194,7 @@ fn row(token: &str, running: bool) -> SessionRow {
         running,
         cwd: None,
         starter: None,
+        detached: None,
     }
 }
 
@@ -216,6 +217,18 @@ fn what_a_session_waits_for_stays_out_of_the_synced_record_and_of_any_log() {
         gone: vec![],
     };
     assert!(!format!("{changes:?}").contains("hunter2"));
+}
+
+#[test]
+fn only_explicit_session_removals_reach_reconnecting_phones() {
+    let mut held = Held::default();
+    held.report(vec![row("a", false)], NOW);
+    held.report(vec![], NOW);
+    assert!(held.removed.is_empty());
+    held.forget(vec!["a".into()], NOW);
+    assert_eq!(held.removed, ["a"]);
+    held.report(vec![row("a", false)], NOW);
+    assert!(held.removed.is_empty());
 }
 
 #[test]

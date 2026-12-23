@@ -18,14 +18,12 @@
 //! newest commit the branch shares with that branch as the remote is known
 //! to have it, unless that leaves nothing changed and the branch contains
 //! the start. See [`crate::default_branch`] and [`git::moved_base`].
-//! A folder in a repository that shares no history with the run's goes
-//! by the default branch of its own remote. It counts from the newest
-//! commit it shares with that branch. A rebase moves that base, and the
-//! branch can merge the work. Where there is no such branch it counts from
-//! the commit it was at when the first member joined there, and with no
-//! commit then, from none, every file being new. So does one whose member
-//! was recorded with no commit to count from, until that branch is known
-//! for sure; see [`Runs::landed_apart`]. The change
+//! A folder in another repository counts from the newest commit it
+//! shares with its own remote's confirmed default branch. Without a
+//! base every file counts as new. See [`Runs::landed_apart`].
+//! An unchanged checkout recorded before the lead started contributes
+//! nothing. A starting commit still on its branch can narrow the
+//! change before checking for merged work. See [`Place::read`]. The change
 //! is the paths changed since the base and a hash of the lines taken out
 //! and put in there, with no lines around them, each run placed in the
 //! file as the base has it; see [`git::change_hash`]. Paths, in the change
@@ -272,6 +270,11 @@ pub fn agent_version(own: &[Agent], title: &str) -> Option<String> {
 #[serde(rename_all = "camelCase")]
 pub struct Run {
     pub lead: String,
+    /// By canonical checkout root, never refreshed on a join or resume.
+    #[serde(skip)]
+    pub(crate) checkouts: git::Checkouts,
+    #[serde(skip)]
+    pub(crate) branch_tips: git::BranchTips,
     pub team: Team,
     pub folder: PathBuf,
     /// The commit the folder was at when the run began; none before its
@@ -293,6 +296,10 @@ pub struct Run {
     pub pushed: Option<String>,
 }
 
+fn checkout_root(folder: &Path) -> Option<PathBuf> {
+    dunce::canonicalize(git::workdir(folder).ok()?).ok()
+}
+
 /// A session the lead started in the run.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -312,10 +319,9 @@ pub struct Member {
     /// there before it joined count in its change. In another repository
     /// than the lead's, one that shares no history with the run, the newest
     /// commit shared with the default branch of that repository's own
-    /// remote once that remote confirmed it, or with no remote at all the
-    /// commit the folder was at when the first member joined there. None,
-    /// counting every path of the folder, where there is no such commit or
-    /// it is not known.
+    /// remote once that remote confirmed it. Older runs can have a base
+    /// recorded at joining in repositories with no remote. None where
+    /// there is no known base.
     pub base: Option<String>,
     /// A digest of where its repository's history was cut off when it
     /// joined; see [`default_branch::cut_off`]. None for a folder in no
@@ -341,6 +347,16 @@ pub struct RunGate {
     pub touches: Option<Vec<String>>,
     pub rounds: u32,
     pub added: bool,
+}
+
+impl RunGate {
+    /// The paths the change must touch for this gate to apply. An
+    /// unrestricted gate or one the plan already triggers always applies.
+    fn paths_to_check(&self, plan: Option<&Plan>) -> Option<&[String]> {
+        self.touches
+            .as_deref()
+            .filter(|globs| !plan.is_some_and(|plan| team::plan_touches(globs, &plan.paths)))
+    }
 }
 
 /// One version of the plan.
@@ -394,6 +410,9 @@ pub struct Verdict {
     /// such base was recorded.
     #[serde(skip)]
     pub tree_base: Option<String>,
+    /// The repository of the reviewed tree, even after its worktree goes.
+    #[serde(skip)]
+    pub(crate) repository: Option<PathBuf>,
     pub at: i64,
 }
 
@@ -409,6 +428,19 @@ pub struct Waiver {
     /// nothing.
     #[serde(skip)]
     pub covers: Vec<Covered>,
+}
+
+impl Waiver {
+    fn covers_commit(&self, repo: &git2::Repository, common: &Path, id: git2::Oid) -> bool {
+        self.covers
+            .first()
+            .and_then(|covered| covered.tips.get(common))
+            .is_some_and(|tips| {
+                tips.iter().any(|tip| {
+                    git2::Oid::from_str(tip).is_ok_and(|tip| git::from_start(repo, tip, id))
+                })
+            })
+    }
 }
 
 /// The user's allowance of another round of a gate that waited for them,
@@ -474,6 +506,11 @@ pub struct Covered {
     pub on: Option<String>,
     #[serde(default)]
     pub base: Option<String>,
+    /// A change waiver stores its repository tips once, with its first
+    /// folder. Replacing the waiver also replaces the tips, even when
+    /// the writer knows only the folder fields.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    tips: git::BranchTips,
 }
 
 /// The lead's keep of an approval that went out of date in one place,
@@ -658,21 +695,21 @@ pub struct Place {
     /// is not known.
     #[serde(skip)]
     pub unsure: Option<String>,
-    /// In another repository than the lead's, what says which commit the
-    /// change counts from.
+    /// How the checkout's base was determined.
     #[serde(skip)]
     pub by: Option<CountedBy>,
 }
 
-/// What says which commit the change in another repository than the lead's
-/// counts from.
+/// The evidence for a checkout's base.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CountedBy {
+    /// The branch, commit, index and working tree still match the run start.
+    Unchanged,
+    /// New work on the branch checked out when the run began.
+    Recorded,
     /// The branch its remote confirmed, named with the remote's address.
     Branch(String),
-    /// The commit that was there when the first member joined, the
-    /// repository having no remote that says which commits were there before
-    /// the run.
+    /// A joining commit kept by an older run in a repository with no remote.
     Joining,
 }
 
@@ -705,13 +742,48 @@ impl Place {
         start: Option<&str>,
         tip: Option<&str>,
         recorded: Option<&str>,
+        initial: Option<&git::Checkout>,
     ) -> Place {
-        let mut place = Place::of_tree(folder, from, start, tip, git::tree_hash(folder));
+        let tree = git::tree_hash(folder);
+        let current = initial.and_then(|_| git::Checkout::read(folder, Some(tree.as_ref().ok()?)));
+        if let Some((before, now)) = initial.zip(current.as_ref()) {
+            if before.index.is_some() && before == now {
+                let base = Some(before.head.as_str());
+                let counted = Ok(before.committed.clone());
+                let mut place =
+                    Place::measured(folder, from, base, Some(before.head.clone()), tree, counted);
+                place.by = Some(CountedBy::Unchanged);
+                place.tip = tip.map(str::to_string);
+                return place;
+            }
+        }
+        let mut place = Place::of_tree(folder, from, start, tip, tree);
+        // A removal can be invisible from the common ancestor. Measure
+        // from the recorded commit before deciding what has landed, with
+        // the original base as the lower bound on default-branch history.
+        if let Some((before, now)) = initial.zip(current.as_ref()) {
+            if now.continues(folder, before, place.base.as_deref()) {
+                place = Place::from_base(
+                    folder,
+                    from,
+                    place.base.as_deref(),
+                    tip,
+                    Some(before.head.clone()),
+                    place.tree.clone(),
+                );
+                place.by = Some(CountedBy::Recorded);
+            }
+        }
+        let floor = if place.by == Some(CountedBy::Recorded) {
+            place.start.as_deref()
+        } else {
+            recorded
+        };
         // A squash can leave the start off the branch. The moved base
         // is on it even when the change from there is empty.
         if !place.merged && (place.changed_any() || place.base.as_deref() != start) {
             if let Ok(tree) = &place.tree {
-                match git::landing(folder, tree, place.base.as_deref(), tip, recorded) {
+                match git::landing(folder, tree, place.base.as_deref(), tip, floor) {
                     git::Landing::Merged => place.merged = true,
                     git::Landing::Open => (),
                     git::Landing::Limited => {
@@ -720,6 +792,32 @@ impl Place {
                             folder.display()
                         ));
                     }
+                }
+            }
+        }
+        if let Some(now) = current.as_ref().filter(|_| !place.merged) {
+            // An unstaged edit can hide a staged change or a new commit.
+            if !place.changed_any() {
+                let hidden = std::iter::once(&now.committed)
+                    .chain(&now.index)
+                    .find(|id| place.tree.as_ref() != Ok(*id))
+                    .map(|id| Ok(id.clone()))
+                    .or_else(|| {
+                        now.index
+                            .is_none()
+                            .then(|| Err("the index could not be read".into()))
+                    });
+                if let Some(hidden) = hidden {
+                    let mut measured = Place::measured(
+                        folder,
+                        from,
+                        place.start.as_deref(),
+                        place.base.clone(),
+                        place.tree.clone(),
+                        hidden,
+                    );
+                    measured.by = place.by;
+                    place = measured;
                 }
             }
         }
@@ -900,6 +998,9 @@ impl Place {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct State {
+    /// Earlier trees in a stack can still be sent after a later review.
+    #[serde(skip)]
+    verdicts: Vec<Verdict>,
     pub attempts: Vec<attempts::Attempt>,
     pub run: Run,
     pub plan: Option<Plan>,
@@ -1067,15 +1168,14 @@ impl State {
     /// branch is held too, and what clears the gate; see
     /// [`State::landed_held`] and [`State::commits_held`].
     pub fn handing_over_held(&self) -> Option<String> {
-        self.first_open(None).map(|gate| {
-            let mut held = vec![format!("Handing over is held: {}.", gate.reason)];
-            if gate.gate.when == When::Change {
-                held.extend(self.landed_held());
-                held.extend(self.commits_held());
-                held.extend(self.merged_folders());
-            }
-            held.join(" ")
-        })
+        let gate = self.first_open(None)?;
+        let mut held = vec![format!("Handing over is held: {}.", gate.reason)];
+        if gate.gate.when == When::Change {
+            held.extend(self.landed_held());
+            held.extend(self.commits_held());
+            held.extend(self.merged_folders());
+        }
+        Some(held.join(" "))
     }
 
     /// Why what is new on the remote's default branch is not left out of
@@ -1100,36 +1200,41 @@ impl State {
         (!held.is_empty()).then(|| held.join(" "))
     }
 
-    /// What clears a gate on the change open in a folder holding commits
-    /// since its base dated before the run began, where its agent still
-    /// takes verdicts. Every commit not on the followed remote's default
-    /// branch counts as the run's, whoever made it, so the gate holds on
-    /// such a commit, such as the user's own branch checked out there, and
-    /// the gate's agent approving clears it with no waiver from the user.
-    /// None where no gate on the change is open in such a folder.
+    /// Dates can prompt a warning but never exempt work. A checkout
+    /// absent from the starting record has no evidence even of old edits.
     pub fn commits_held(&self) -> Option<String> {
-        let place = self
-            .gates
-            .iter()
-            .filter(|gate| gate.gate.when == When::Change && gate.standing.open())
-            .flat_map(|gate| &gate.folders)
-            .filter(|folder| folder.standing.open() && !folder.at_limit)
-            .find_map(|folder| {
-                self.places.iter().find(|place| {
-                    same(&place.folder, &folder.folder)
-                        && git::committed_before(
-                            &place.folder,
-                            place.base.as_deref(),
-                            place.tip.as_deref(),
-                            self.run.at,
-                        )
-                })
-            })?;
-        Some(format!(
-            "Commits in {} since {} that predate the run count as its own until on the remote's default branch; the gate's agent approving them clears the gate, no waiver needed.",
-            place.folder.display(),
-            place.base.as_deref().map_or("its first commit", |base| base.get(..7).unwrap_or(base)),
-        ))
+        let mut messages = Vec::new();
+        for place in &self.places {
+            let open =
+                self.gates.iter().flat_map(|gate| &gate.folders).any(|one| {
+                    one.standing == Standing::Waiting && same(&one.folder, &place.folder)
+                });
+            if !open || !place.changed_any() {
+                continue;
+            }
+            let existing =
+                checkout_root(&place.folder).and_then(|root| self.run.checkouts.get(&root));
+            let pending = existing.is_some_and(|start| {
+                let start = start.as_ref();
+                start.is_some_and(git::Checkout::had_edits)
+                    || (start.and_then(|s| s.tree.as_ref()).is_none()
+                        && place.tree.as_ref().ok() != place.head.as_ref())
+            });
+            if pending
+                || git::committed_before(
+                    &place.folder,
+                    place.base.as_deref(),
+                    place.tip.as_deref(),
+                    self.run.at,
+                )
+            {
+                messages.push(format!(
+                    "Chord cannot tell which work in {} predates the run. Approval by the gate's agent clears the gate. For unrelated work the user can waive the gate in the window.",
+                    place.folder.display()
+                ));
+            }
+        }
+        (!messages.is_empty()).then(|| messages.join(" "))
     }
 
     /// Whether a hand-over stands: no gate is open, and the plan and the
@@ -1181,10 +1286,11 @@ impl State {
                 .any(|folder| folder.standing.approved() && same(&folder.folder, &place.folder))
         };
         let place = places.iter().find(|place| {
-            place
-                .tree
-                .as_ref()
-                .is_ok_and(|tree| place.head.as_ref() != Some(tree))
+            place.by != Some(CountedBy::Unchanged)
+                && place
+                    .tree
+                    .as_ref()
+                    .is_ok_and(|tree| place.head.as_ref() != Some(tree))
                 && (!approved || approved_in(place))
         })?;
         let what = if approved_in(place) {
@@ -1236,6 +1342,20 @@ impl State {
                         .map(|(place, _)| place)
                         .collect()
                 }
+                Sent::Commit { dir, id } => {
+                    let repository = git::common_dir(dir)?;
+                    let commit = id.to_string();
+                    self.places
+                        .iter()
+                        .zip(&repositories)
+                        .filter(|(place, of)| {
+                            of.as_ref() == Some(&repository)
+                                && git::head(&place.folder).as_ref() == Some(&commit)
+                        })
+                        .map(|(place, _)| place)
+                        .collect()
+                }
+                Sent::Other | Sent::Repository(_) => return None,
                 Sent::Head(dir) => self
                     .places
                     .iter()
@@ -1250,24 +1370,190 @@ impl State {
         Some(from)
     }
 
+    fn outside_run(&self, dir: &Path) -> bool {
+        let Some(common) = git::common_dir(dir) else {
+            return false;
+        };
+        !self
+            .places
+            .iter()
+            .any(|p| git::common_dir(&p.folder).as_ref() == Some(&common))
+            && !self.members.iter().any(|m| {
+                !m.reads_only
+                    && m.apart
+                        .as_ref()
+                        .is_some_and(|a| Path::new(&a.repository) == common)
+            })
+    }
+
+    /// The last verdict on this exact tree wins. Reviewing the next tree
+    /// in a stack does not revoke the previous one's approval.
+    fn approved_tree(&self, gate: &RunGate, repository: &Path, tree: &str) -> bool {
+        self.verdicts
+            .iter()
+            .rev()
+            .find(|v| {
+                v.gate == gate.id
+                    && v.repository.as_deref() == Some(repository)
+                    && v.tree.as_deref() == Some(tree)
+            })
+            .is_some_and(|v| v.approved && v.agent.eq_ignore_ascii_case(&gate.who))
+    }
+
+    /// A branch left behind by a switch can carry work no current
+    /// folder shows. Each change gate needs evidence for the tip.
+    fn unchecked_branch(&self, sent: &[Sent]) -> Option<String> {
+        let gates: Vec<_> = self
+            .gates
+            .iter()
+            .filter(|g| g.gate.when == When::Change)
+            .collect();
+        if gates.is_empty() {
+            return None;
+        }
+        for source in sent {
+            let (name, dir) = match source {
+                Sent::Branch { name, dir } => (name.clone(), dir.as_ref()),
+                Sent::Commit { dir, id } => (id.to_string(), Some(dir)),
+                Sent::Head(dir) => ("HEAD".to_string(), Some(dir)),
+                Sent::Other | Sent::Repository(_) => continue,
+            };
+            let folders = self
+                .places
+                .iter()
+                .map(|p| &p.folder)
+                .filter(|_| dir.is_none())
+                .chain(dir);
+            for folder in folders {
+                if dir.is_some() && self.outside_run(folder) {
+                    continue;
+                }
+                let Ok(repo) = git::open(folder) else {
+                    continue;
+                };
+                let commit = match source {
+                    Sent::Commit { id, .. } => repo.find_commit(*id),
+                    Sent::Branch { .. } => repo
+                        .find_branch(&name, git2::BranchType::Local)
+                        .and_then(|branch| branch.get().peel_to_commit())
+                        .or_else(|_| repo.revparse_single(&name)?.peel_to_commit()),
+                    _ => repo.head().and_then(|head| head.peel_to_commit()),
+                };
+                let Ok(commit) = commit else { continue };
+                let Some(common) = git::common_dir(folder) else {
+                    continue;
+                };
+                let id = commit.id();
+                let tip = id.to_string();
+                let tree = commit.tree_id().to_string();
+                let local = self.run.branch_tips.get(&common);
+                if local.is_some_and(|tips| tips.contains(&tip)) {
+                    continue;
+                }
+                let here = self
+                    .places
+                    .iter()
+                    .filter(|p| git::common_dir(&p.folder).as_ref() == Some(&common));
+                if here
+                    .clone()
+                    .any(|p| git::head(&p.folder).as_ref() == Some(&tip))
+                {
+                    continue;
+                }
+                let pending: Vec<_> = gates
+                    .iter()
+                    .filter(|gate| {
+                        let waived = gate.standing == Standing::Waived
+                            && gate
+                                .waiver
+                                .as_ref()
+                                .is_some_and(|w| w.covers_commit(&repo, &common, id));
+                        !waived && !self.approved_tree(&gate.gate, &common, &tree)
+                    })
+                    .collect();
+                if pending.is_empty() {
+                    continue;
+                }
+                let confirmed: BTreeSet<_> = here
+                    .filter_map(|p| git2::Oid::from_str(p.tip.as_deref()?).ok())
+                    .collect();
+                let starts = self
+                    .run
+                    .base
+                    .iter()
+                    .filter(|_| git::common_dir(&self.run.folder).as_ref() == Some(&common))
+                    .chain(local.into_iter().flatten())
+                    .chain(self.run.checkouts.iter().filter_map(|(root, start)| {
+                        let head = &start.as_ref()?.head;
+                        (git::common_dir(root).as_ref() == Some(&common)).then_some(head)
+                    }))
+                    .filter_map(|tip| git2::Oid::from_str(tip).ok());
+                let mut known: Vec<_> = confirmed.iter().copied().chain(starts).collect();
+                if known.iter().any(|tip| git::from_start(&repo, *tip, id)) {
+                    continue;
+                }
+                let paths = std::cell::LazyCell::new(|| {
+                    // The default branch may have advanced since the merge.
+                    // Only its confirmed history can supply a shared base.
+                    known.extend(
+                        confirmed
+                            .into_iter()
+                            .filter_map(|tip| git::newest_shared(&repo, id, tip)),
+                    );
+                    let base = git::outgoing_base(&repo, id, &known)?;
+                    let from = git::prefix(&self.run.folder).ok()?;
+                    git::changed_paths(&common, &from, Some(&base.to_string()), &tree).ok()
+                });
+                if pending.iter().any(|gate| {
+                    gate.gate
+                        .paths_to_check(self.plan.as_ref())
+                        .is_none_or(|globs| {
+                            paths
+                                .as_ref()
+                                .is_none_or(|paths| team::touches(globs, paths))
+                        })
+                }) {
+                    return Some(format!(
+                        "Sending is held. Chord cannot account for {name} in {}. Check out the commit in a folder of the run for review.",
+                        folder.display()
+                    ));
+                }
+            }
+        }
+        None
+    }
+
     /// Why a push or a pull request that sends `sent` is held: a gate on
     /// the plan that is open, a gate on the change open in a place it
     /// sends from, or work there not committed, approved or not. Where
     /// what it sends is not known, or is in no place, every place is
     /// judged, as handing over is.
     fn sending_held(&self, sent: Option<&[Sent]>) -> Option<String> {
+        if sent.is_some_and(|sources| {
+            !sources.is_empty()
+                && sources.iter().all(|source| match source {
+                    Sent::Branch { dir: Some(dir), .. }
+                    | Sent::Head(dir)
+                    | Sent::Repository(dir)
+                    | Sent::Commit { dir, .. } => self.outside_run(dir),
+                    _ => false,
+                })
+        }) {
+            return None;
+        }
         let Some(from) = self.sent_from(sent) else {
             return self
                 .handing_over_held()
                 .map(|held| format!("{held} Pushing and opening or merging a pull request wait until every gate passes or the user waives it."))
-                .or_else(|| self.uncommitted_in(&self.places.iter().collect::<Vec<_>>(), false));
+                .or_else(|| self.uncommitted_in(&self.places.iter().collect::<Vec<_>>(), false))
+                .or_else(|| self.unchecked_branch(sent?));
         };
         let open = self.gates.iter().find_map(|gate| {
             if !gate.standing.open() {
                 return None;
             }
             if gate.gate.when == When::Plan || gate.folders.is_empty() {
-                return Some(&gate.reason);
+                return Some((&gate.reason, None));
             }
             gate.folders
                 .iter()
@@ -1275,11 +1561,19 @@ impl State {
                     folder.standing.open()
                         && from.iter().any(|place| same(&place.folder, &folder.folder))
                 })
-                .map(|folder| &folder.reason)
+                .map(|folder| {
+                    (
+                        &folder.reason,
+                        (gate.folders.len() == 1).then_some(&folder.folder),
+                    )
+                })
         });
         match open {
-            Some(reason) => {
+            Some((reason, folder)) => {
                 let mut held = vec![format!("Handing over is held: {reason}. A push or a pull request waits until every gate passes in the folders on what it sends, or the user waives the gate.")];
+                if let Some(folder) = folder {
+                    held.push(format!("The gate holds in {}.", folder.display()));
+                }
                 held.extend(self.merged_folders());
                 Some(held.join(" "))
             }
@@ -1468,7 +1762,7 @@ impl Runs {
         let row = self
             .conn
             .query_row(
-                "SELECT team, folder, base, at, followed, landed, pushed FROM runs
+                "SELECT team, folder, base, at, followed, landed, pushed, checkouts, branch_tips FROM runs
                  WHERE lead = ?1 AND lead NOT IN (SELECT lead FROM ended)",
                 params![lead],
                 |row| {
@@ -1480,12 +1774,15 @@ impl Runs {
                         row.get::<_, Option<String>>(4)?,
                         row.get::<_, Option<String>>(5)?,
                         row.get::<_, Option<String>>(6)?,
+                        row.get::<_, Option<String>>(7)?,
+                        row.get::<_, Option<String>>(8)?,
                     ))
                 },
             )
             .optional()
             .map_err(failed)?;
-        let Some((team, folder, base, at, followed, landed, pushed)) = row else {
+        let Some((team, folder, base, at, followed, landed, pushed, checkouts, branch_tips)) = row
+        else {
             return Ok(None);
         };
         let team = team::read_stored(&team, || {
@@ -1500,6 +1797,12 @@ impl Runs {
         })?;
         Ok(Some(Run {
             lead: lead.to_string(),
+            branch_tips: branch_tips
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_default(),
+            checkouts: checkouts
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_default(),
             team,
             folder: PathBuf::from(folder),
             base,
@@ -1613,7 +1916,7 @@ impl Runs {
         let mut unknown = None;
         if known.no_remote {
             unknown = Some(format!(
-                "Its repository follows no remote, and the folder shares no commit with what was there when the first member joined. {}",
+                "Its repository follows no remote. {}",
                 default_branch::FOR_GOOD
             ));
         } else if known.repository.is_empty() {
@@ -1767,18 +2070,7 @@ impl Runs {
                 unfollowed(repository, alone)
             })
         });
-        let base = head.and_then(|head| {
-            if known.no_remote && before.is_empty() {
-                return Some(head);
-            }
-            let first = || before.iter().find_map(|member| member.base.as_ref());
-            let from = if known.no_remote {
-                first()
-            } else {
-                known.tip()
-            };
-            git::merge_base(folder, from?, &head)
-        });
+        let base = head.and_then(|head| git::merge_base(folder, known.tip()?, &head));
         Ok((base, Some(known)))
     }
 
@@ -1954,7 +2246,7 @@ impl Runs {
             .conn
             .prepare(
                 "SELECT id, gate, token, agent, agent_version, seen, plan, brief, approved,
-                        findings, at, folder, base, follow_ups, tree, tree_base
+                        findings, at, folder, base, follow_ups, tree, tree_base, repository
                  FROM verdicts WHERE lead = ?1 ORDER BY id",
             )
             .map_err(failed)?;
@@ -1977,6 +2269,7 @@ impl Runs {
                     follow_ups: row.get::<_, Option<String>>(13)?.unwrap_or_default(),
                     tree: row.get(14)?,
                     tree_base: row.get(15)?,
+                    repository: row.get::<_, Option<String>>(16)?.map(PathBuf::from),
                 })
             })
             .map_err(failed)?;
@@ -2320,12 +2613,43 @@ pub fn begin(
     folder: &Path,
     from_here: bool,
 ) -> Result<Run, String> {
+    begin_with_projects(registry, home, lead, team, folder, from_here, &[])
+}
+
+pub(crate) fn begin_with_projects(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    lead: &str,
+    team: &Team,
+    folder: &Path,
+    from_here: bool,
+    projects: &[PathBuf],
+) -> Result<Run, String> {
     let lead = lead.trim();
     if lead.is_empty() {
         return Err("A run needs its lead's token.".into());
     }
     team::check_team(registry, team)?;
     let runs = Runs::open(home)?;
+    // A session can write in another open project before anyone joins
+    // there. Read each checkout once, outside the database write lock.
+    // A conversation taking up a team may already have written in any
+    // of these checkouts, including worktrees of its previous members.
+    let existing: bool = runs
+        .conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM runs WHERE lead = ?1)",
+            [lead],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let (checkouts, branch_tips) = if from_here || existing {
+        Default::default()
+    } else {
+        git::starting_checkouts(
+            std::iter::once(folder).chain(projects.iter().map(PathBuf::as_path)),
+        )
+    };
     runs.at_once(|runs| {
         runs.prune()?;
         if from_here {
@@ -2340,6 +2664,8 @@ pub fn begin(
         }
         let run = Run {
             lead: lead.to_string(),
+            checkouts,
+            branch_tips,
             team: team.clone(),
             folder: folder.to_path_buf(),
             base: git::head(folder),
@@ -2357,15 +2683,17 @@ pub fn begin(
         let team_json = serde_json::to_string(&team::for_file(team)).map_err(|e| e.to_string())?;
         runs.conn
             .execute(
-                "INSERT INTO runs (lead, team, folder, base, at, followed)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO runs (lead, team, folder, base, at, followed, checkouts, branch_tips)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     lead,
                     team_json,
                     folder.to_string_lossy(),
                     run.base,
                     run.at,
-                    followed
+                    followed,
+                    serde_json::to_string(&run.checkouts).map_err(|e| e.to_string())?,
+                    serde_json::to_string(&run.branch_tips).map_err(|e| e.to_string())?
                 ],
             )
             .map_err(failed)?;
@@ -3019,6 +3347,7 @@ pub fn waive(
                 folder: None,
                 on: plan,
                 base: None,
+                tips: git::BranchTips::new(),
             }]
         }
         When::Change => {
@@ -3044,7 +3373,20 @@ pub fn waive(
                     folder: Some(place.folder.clone()),
                     on: Some(change),
                     base: place.base.clone(),
+                    tips: git::BranchTips::new(),
                 });
+            }
+            if let Some(first) = covers.first_mut() {
+                first.tips = git::waiver_tips(
+                    now_state.places.iter().map(|p| p.folder.as_path()),
+                    now_state
+                        .members
+                        .iter()
+                        .filter(|m| !m.reads_only)
+                        .filter_map(|m| m.apart.as_ref())
+                        .filter(|apart| !apart.repository.is_empty())
+                        .map(|apart| Path::new(&apart.repository)),
+                );
             }
             covers
         }
@@ -3193,6 +3535,7 @@ fn to_allow(now_state: &State, gate: i64, seen: &Seen) -> Result<Vec<Covered>, S
                 folder: None,
                 on: plan,
                 base: None,
+                tips: git::BranchTips::new(),
             }])
         }
         When::Change => {
@@ -3224,6 +3567,7 @@ fn to_allow(now_state: &State, gate: i64, seen: &Seen) -> Result<Vec<Covered>, S
                         folder: Some(place.folder.clone()),
                         on: place.change.clone().ok(),
                         base: place.base.clone(),
+                        tips: git::BranchTips::new(),
                     })
                 })
                 .collect();
@@ -3508,6 +3852,7 @@ pub fn hand_over(
             folder: None,
             on: now_state.plan.as_ref().map(|plan| plan.hash.clone()),
             base: None,
+            tips: git::BranchTips::new(),
         }];
         for place in now_state.judged() {
             let change = place.change.clone().map_err(|_| {
@@ -3520,6 +3865,7 @@ pub fn hand_over(
                 folder: Some(place.folder.clone()),
                 on: Some(change),
                 base: place.base.clone(),
+                tips: git::BranchTips::new(),
             });
         }
         let handed = HandOver {
@@ -3761,14 +4107,15 @@ fn state_in(runs: &Runs, lead: &str, known: Known) -> Result<Option<State>, Stri
     let places: Vec<Place> = folders
         .iter()
         .map(|(folder, member)| {
+            let initial = checkout_root(folder).and_then(|root| run.checkouts.get(&root)?.as_ref());
             let Some(member) = member else {
                 let tip = known.lead.tip.as_deref();
-                return Place::read(folder, &from, run.base.as_deref(), tip, None);
+                return Place::read(folder, &from, run.base.as_deref(), tip, None, initial);
             };
             let mut place = match known.apart.get(&member.token) {
                 Some((base, landed)) => {
                     let tip = landed.tip.as_deref();
-                    let mut place = Place::read(folder, &from, base.as_deref(), tip, None);
+                    let mut place = Place::read(folder, &from, base.as_deref(), tip, None, initial);
                     place.unsure = landed.unsure.clone().or(place.unsure);
                     place
                 }
@@ -3784,8 +4131,14 @@ fn state_in(runs: &Runs, lead: &str, known: Known) -> Result<Option<State>, Stri
                         .as_ref()
                         .filter(|_| member.base == run.base)
                         .map(|branch| branch.tip.as_str());
-                    let mut place =
-                        Place::read(folder, &from, member.base.as_deref(), tip, recorded);
+                    let mut place = Place::read(
+                        folder,
+                        &from,
+                        member.base.as_deref(),
+                        tip,
+                        recorded,
+                        initial,
+                    );
                     if with_lead && place.changed_any() {
                         let base = place.base.as_deref();
                         place.unsure =
@@ -3795,6 +4148,10 @@ fn state_in(runs: &Runs, lead: &str, known: Known) -> Result<Option<State>, Stri
                     place
                 }
             };
+            if place.by.is_some() {
+                place.unsure = None;
+                return place;
+            }
             if let Some(apart) = member.apart.as_ref().filter(|_| place.base.is_some()) {
                 place.by = if apart.no_remote {
                     Some(CountedBy::Joining)
@@ -3848,6 +4205,7 @@ fn state_in(runs: &Runs, lead: &str, known: Known) -> Result<Option<State>, Stri
         })
         .collect();
     let mut state = State {
+        verdicts,
         attempts: attempts::list_in(runs, &run.lead)?,
         run,
         plan,
@@ -4371,14 +4729,8 @@ fn by_verdicts(
     state: impl Fn(Standing, u32, (u32, Option<i64>), bool, String, Vec<FolderStanding>) -> GateState,
 ) -> GateState {
     let who = gate.who.clone();
-    let planned: &[String] = plan.map_or(&[], |plan| &plan.paths);
-    // A gate on some paths holds for a place when the plan or the change
-    // there touches one of them.
-    let touched = |changed: &[String]| {
-        gate.touches
-            .as_ref()
-            .is_none_or(|globs| team::plan_touches(globs, planned) || team::touches(globs, changed))
-    };
+    let paths = gate.paths_to_check(plan);
+    let touched = |changed: &[String]| paths.is_none_or(|globs| team::touches(globs, changed));
     if gate.when == When::Plan {
         let from = since(
             passes,
@@ -4821,6 +5173,7 @@ pub fn verdict(
             )
         });
     }
+    let repository = read_folder.as_deref().and_then(git::common_dir);
     let at = now();
     runs.at_once(|runs| {
         attempts::accept(
@@ -4836,9 +5189,9 @@ pub fn verdict(
                 .execute(
                     "INSERT INTO verdicts (lead, gate, token, agent, agent_version, seen, plan,
                                            brief, approved, findings, at, folder, base,
-                                           follow_ups, tree, tree_base)
+                                           follow_ups, tree, tree_base, repository)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                             ?15, ?16)",
+                             ?15, ?16, ?17)",
                     params![
                         member.lead,
                         gate.gate.id,
@@ -4855,7 +5208,8 @@ pub fn verdict(
                         base,
                         follow_ups,
                         tree,
-                        tree_base
+                        tree_base,
+                        repository.as_deref().and_then(Path::to_str)
                     ],
                 )
                 .map_err(failed)?;
@@ -5241,12 +5595,12 @@ fn stop_hold(registry: &crate::adapter::Registry, home: &Path, state: &State) ->
         return None;
     }
     let held = state.handing_over_held()?;
-    let keep = if state.keepable() {
-        " keep an approval that is out of date where the change since needs no second look,"
+    let next = if state.keepable() {
+        "Ask for the verdicts it names and wait for them, keep an approval that is out of date where the change since needs no second look, or stop to ask the user."
     } else {
-        ""
+        "Ask for the verdicts it names and wait for them, or stop to ask the user."
     };
-    let told = format!("{held} The gates tool says what each gate waits on. Ask for the verdicts it names and wait for them,{keep} or stop to ask the user.");
+    let told = format!("{held} The gates tool says what each gate waits on. {next}");
     Some(StopHold { held, told })
 }
 
@@ -5308,8 +5662,40 @@ fn push_state(home: &Path, token: &str) -> Result<Option<State>, String> {
     state_in(&runs, &lead, known)
 }
 
-/// Check the local refs Git gives pre-push. Unknown sources, deletions and
-/// an empty list need every place checked.
+/// Git supplies the actual object id even for a tag, a revision
+/// expression, or a branch that has moved since Git resolved it.
+fn pushed(dir: &Path, refs: &[u8]) -> Result<Vec<Sent>, String> {
+    let repo = git::open(dir)?;
+    refs.split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let id = line
+                .split(|byte| *byte == b' ')
+                .nth(1)
+                .and_then(|id| std::str::from_utf8(id).ok())
+                .filter(|id| id.len() == 40)
+                .and_then(|id| git2::Oid::from_str(id).ok())
+                .ok_or("Git did not name the object being pushed.")?;
+            if id.is_zero() {
+                return Ok(Sent::Other);
+            }
+            let commit = repo
+                .find_object(id, None)
+                .and_then(|object| object.peel_to_commit())
+                .map_err(|_| {
+                    format!(
+                        "Chord cannot read the commit being pushed in {}.",
+                        dir.display()
+                    )
+                })?;
+            Ok(Sent::Commit {
+                dir: dir.to_path_buf(),
+                id: commit.id(),
+            })
+        })
+        .collect()
+}
+
 pub fn check_push(
     registry: &crate::adapter::Registry,
     home: &Path,
@@ -5319,28 +5705,31 @@ pub fn check_push(
     if token.is_empty() || !home.is_absolute() {
         return Err("Missing Chord run context".into());
     }
-    let dir = std::env::current_dir().ok();
-    let sent = std::str::from_utf8(refs)
-        .ok()
-        .filter(|s| !s.is_empty())
-        .and_then(|refs| {
-            refs.lines()
-                .map(|line| {
-                    let source = line.split_once(' ')?.0;
-                    if source == "HEAD" {
-                        return Some(Sent::Head(dir.clone()?));
-                    }
-                    Some(Sent::Branch {
-                        name: source.strip_prefix("refs/heads/")?.into(),
-                        dir: Some(dir.clone()?),
-                    })
-                })
-                .collect::<Option<Vec<_>>>()
-        });
     if paused(registry, home) {
         return Ok(());
     }
-    if let Some(reason) = held_for_state(push_state(home, token), sent.as_deref()) {
+    let held = match push_state(home, token) {
+        Ok(None) => return Ok(()),
+        Ok(Some(state)) => {
+            let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+            // Git can run the hook in a different working tree. Open its
+            // Git directory directly, including a linked worktree's gitfile.
+            let dir = match std::env::var_os("GIT_DIR") {
+                Some(path) => git2::Repository::open(cwd.join(path))
+                    .map_err(|e| e.to_string())?
+                    .path()
+                    .to_path_buf(),
+                None => cwd,
+            };
+            if state.outside_run(&dir) {
+                return Ok(());
+            }
+            let sent = pushed(&dir, refs)?;
+            state.sending_held((!sent.is_empty()).then_some(sent.as_slice()))
+        }
+        Err(e) => held_for_state(Err(e), None),
+    };
+    if let Some(reason) = held {
         refused(home, token);
         return Err(reason);
     }

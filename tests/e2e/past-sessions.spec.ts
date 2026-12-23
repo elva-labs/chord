@@ -36,6 +36,80 @@ async function withTwo(page: Page, settings: Record<string, unknown> = {}) {
   await expect(page.locator(AGENT)).toBeVisible();
 }
 
+for (const source of ["desktop", "usage logs"]) {
+  test(`a relay project excludes finished starts from Earlier with ${source}`, async ({ page }) => {
+    const host = "chord://lab";
+    const project = host + PROJECT;
+    const ids = ["ordinary", "child", "before"];
+    await installFakeCore(page, {
+      open: [project],
+      transcripts: [...ids, "outside"].map(id => ({ id, title: id, modified: Math.floor(Date.now() / 1000), size: 100 })),
+    });
+    await page.addInitScript(({ project, file, ids, source }) => {
+      localStorage.setItem(file, JSON.stringify({
+        mine: { [project]: ids },
+        tokens: { ordinary: { project, token: "same" }, child: { project, token: "same" } },
+        ...(source === "desktop"
+          ? { desktop: { rows: { open: [] }, waiting: {}, starters: { child: "gone", fresh: "gone" } } }
+          : { usageStarters: ["child", "fresh"] }),
+        continuations: { fresh: { from: "before", back: null, took: "before" } },
+      }));
+    }, { project, file: SESSION_STORE_FILE + "@" + host, ids, source });
+    await page.goto("/");
+    const past = page.getByTestId("past-session");
+    await expect(past).toHaveCount(1);
+    await expect(past).toContainText("ordinary");
+    await expect(page.getByTestId("earlier-fold")).toHaveText("Earlier · 1");
+    await page.getByTestId("earlier-fold").click();
+    const earlier = page.getByTestId("resume-row");
+    await expect(earlier).toHaveCount(1);
+    await expect(earlier).toContainText("outside");
+    for (const id of ["child", "before"]) {
+      await page.getByTestId("resume-filter").fill(id);
+      await expect(earlier).toContainText(id);
+      await expect(earlier.getByTestId("resume-starter")).toBeVisible();
+    }
+  });
+}
+
+test("a relay project combines starts and keeps an explicitly detached conversation visible", async ({ page }) => {
+  const host = "chord://lab";
+  const project = host + PROJECT;
+  const children = ["fresh", "from another desktop", "local child"];
+  const ids = ["earlier by hand", "by hand", ...children];
+  await installFakeCore(page, {
+    open: [project],
+    transcripts: ids.map(id => ({ id, title: id, modified: Math.floor(Date.now() / 1000), size: 100 })),
+  });
+  await page.addInitScript(({ project, file, ids }) => {
+    localStorage.setItem(file, JSON.stringify({
+      mine: { [project]: ids },
+      tokens: Object.fromEntries(["earlier by hand", "by hand", "fresh"].map(id => [id, { project, token: "kid" }])),
+      desktop: {
+        rows: { open: [] }, waiting: {}, starters: { "local child": "lead" },
+        detached: { "earlier by hand": "kid", "by hand": "kid" },
+      },
+      usageStarters: ["fresh", "from another desktop"],
+      continuations: {
+        "by hand": { from: "earlier by hand", back: null, took: "earlier by hand" },
+        fresh: { from: "by hand", back: null, took: "by hand" },
+      },
+    }));
+  }, { project, file: SESSION_STORE_FILE + "@" + host, ids });
+  await page.goto("/");
+  const past = page.getByTestId("past-session");
+  await expect(past).toHaveCount(1);
+  await expect(past).toContainText("by hand");
+  await expect(past).not.toContainText("earlier by hand");
+  await expect(page.getByTestId("earlier-fold")).toHaveCount(0);
+  await page.getByTestId("project-more").click();
+  await page.getByTestId("project-menu-past").click();
+  await expect(page.getByTestId("resume-row")).toHaveCount(0);
+  await page.getByTestId("resume-filter").fill("from another");
+  await expect(page.getByTestId("resume-row")).toHaveCount(1);
+  await expect(page.getByTestId("resume-starter")).toBeVisible();
+});
+
 test("shows the received page when an added harness cannot finish listing", async ({ page }) => {
   await installFakeCore(page, {
     open: [PROJECT], agents: ["opencode"], policies: null,
@@ -563,4 +637,97 @@ test("keeps names learned during an answer burst visible across reload", async (
   await page.reload();
   await expect(page.getByTestId("past-session")).toHaveCount(2);
   await expect(page.getByTestId("past-session").filter({ hasText: "Learned title 29" })).toBeVisible();
+});
+
+for (const scheme of ["light", "dark"] as const) {
+  test("a starter keeps its finished sessions separate from Earlier in " + scheme, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    const main = ["Polish the checkout flow", "Update shipping labels", "Review the catalogue", "Check tax rates", "Add express delivery", "Import gift cards"];
+    const children = ["Check receipt links", "Review translations"];
+    const now = Math.floor(Date.now() / 1000);
+    await installFakeCore(page, {
+      open: [PROJECT],
+      transcripts: [...main, ...children].map((title, index) => ({
+        id: "session-" + index, title, size: 100, modified: now - index * DAY,
+      })),
+    });
+    await page.addInitScript(({ project, main, children }) => {
+      localStorage.setItem("chord.mine", JSON.stringify({ [project]: [...main, ...children].map((_, i) => "session-" + i) }));
+      localStorage.setItem("chord.tokens", JSON.stringify({ "session-0": { project, token: "lead" } }));
+      localStorage.setItem("chord.started", JSON.stringify({
+        lead: children.map((name, i) => ({
+          id: "session-" + (main.length + i), project, left: "done", name, agent: "claude-code", account: null, worktree: null,
+        })),
+      }));
+    }, { project: PROJECT, main, children });
+    await page.goto("/");
+    const fold = page.getByTestId("earlier-fold");
+    const done = page.getByTestId("finished-fold");
+    const shoot = async (state: string) => {
+      if (process.env.CHORD_EARLIER_SHOTS)
+        await page.screenshot({ animations: "disabled", path: `${process.env.CHORD_EARLIER_SHOTS}/desktop-${scheme}-${state}.png` });
+    };
+    await expect(fold).toHaveText("Earlier · 4");
+    await expect(done).toHaveText("Done · 2");
+    await expect(page.getByTestId("past-session")).toHaveCount(2);
+    await page.evaluate(() => document.fonts.ready);
+    await shoot("folded");
+    await fold.click();
+    await expect(page.getByTestId("past-session")).toHaveCount(6);
+    await expect(page.getByTestId("finished-session")).toHaveCount(0);
+    await done.click();
+    await expect(page.getByTestId("finished-session")).toHaveText(children);
+    await shoot("open");
+  });
+}
+
+test("Go to finds a finished child by name and shows who started it", async ({ page }) => {
+  await installFakeCore(page, {
+    open: [PROJECT],
+    transcripts: [
+      { id: "lead", title: "Billing", modified: Math.floor(Date.now() / 1000), size: 12 },
+      { id: "kid", title: "Verify invoices", modified: Math.floor(Date.now() / 1000), size: 12 },
+    ],
+  });
+  await page.addInitScript(project => {
+    localStorage.setItem("chord.mine", JSON.stringify({ [project]: ["lead", "kid"] }));
+    localStorage.setItem("chord.tokens", JSON.stringify({ lead: { token: "lead-token", project } }));
+    localStorage.setItem("chord.names", JSON.stringify({ lead: "Billing" }));
+    localStorage.setItem("chord.started", JSON.stringify({
+      "lead-token": [{ project, id: "kid", left: "done", agent: "claude-code", worktree: null, name: null }],
+    }));
+  }, PROJECT);
+  await page.goto("/");
+  await expect(page.locator(AGENT)).toBeVisible();
+  await page.keyboard.press(`${MOD}+P`);
+  const result = page.getByTestId("palette-row").filter({ hasText: "Verify invoices" });
+  await expect(page.getByTestId("palette-field")).toBeVisible();
+  await expect(result).toHaveCount(0);
+  await page.getByTestId("palette-field").fill("invoices");
+  await expect(result).toContainText("Started by Billing");
+  await result.click();
+  await expect(page.getByTestId("palette")).toBeHidden();
+});
+
+test("a local manual reopen stays visible in remote history alongside the child record", async ({ page }) => {
+  const host = "chord://lab";
+  const project = host + PROJECT;
+  await installFakeCore(page, {
+    open: [project],
+    transcripts: ["first", "fresh"].map(id => ({ id, title: id, modified: Math.floor(Date.now() / 1000), size: 12 })),
+  });
+  await page.addInitScript(({ file, host, project }) => {
+    localStorage.setItem(file, JSON.stringify({
+      desktop: { rows: { open: [] }, waiting: {}, remoteDetached: { [project]: { first: "kid" } } },
+    }));
+    localStorage.setItem(file + "@" + host, JSON.stringify({
+      mine: { [project]: ["first", "fresh"] },
+      tokens: { first: { project, token: "kid" }, fresh: { project, token: "kid" } },
+      continuations: { fresh: { from: "first", back: null, took: "first" } },
+      usageStarters: ["fresh"],
+    }));
+  }, { file: SESSION_STORE_FILE, host, project });
+  await page.goto("/");
+  await expect(page.getByTestId("past-session")).toHaveCount(1);
+  await expect(page.getByTestId("past-session")).toContainText("first");
 });

@@ -83,6 +83,8 @@ async function everyKind(page: Page) {
 
 /** Opens every fold and step there is, those inside others too. */
 async function openEverything(page: Page) {
+  const line = page.getByTestId("step-line");
+  if (await line.isVisible()) await line.click();
   for (;;) {
     const closed = page.locator("[data-testid='work-line'][aria-expanded='false'], [data-testid='step-row'][aria-expanded='false']");
     if ((await closed.count()) === 0) return;
@@ -336,6 +338,27 @@ test.describe("find in the conversation", () => {
     await expect(page.getByTestId("conversation-find-bar")).toHaveCount(0);
     // Nor did it go to the files' filter.
     await expect(page.locator("section[data-pane='agent'] .xterm textarea")).toBeFocused();
+  });
+
+  test("find opens the steps where they stand and gives them back", async ({ page }) => {
+    await openIntegrated(page);
+    await everyKind(page);
+    const line = page.getByTestId("step-line");
+    await expect(line).toBeVisible();
+    await page.getByTestId("composer-input").focus();
+    await findChord(page);
+    const input = page.getByTestId("conversation-find-input");
+    await input.fill("Ran the tests");
+    await expect(line).toHaveAttribute("aria-expanded", "true");
+    await expect.poll(async () => (await painted(page)).current).toEqual(["Ran the tests"]);
+    await input.press("Escape");
+    await expect(line).toHaveAttribute("aria-expanded", "false");
+    await agent(page, `f.send("${H}", crypto.randomUUID(), "Go on");`);
+    await expect(line).toHaveCount(0);
+    await findChord(page);
+    await input.fill("Read the scan");
+    await expect(page.getByTestId("planned-toggle")).toHaveAttribute("aria-expanded", "true");
+    await expect.poll(async () => (await painted(page)).current).toEqual(["Read the scan"]);
   });
 
   test("paints as many matches as it counts, with every fold open, a subagent's run and a refusal included", async ({ page }) => {

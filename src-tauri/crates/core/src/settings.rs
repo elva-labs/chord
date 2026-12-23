@@ -758,6 +758,9 @@ pub struct Settings {
     /// has none, which reads as on.
     #[serde(default = "on")]
     pub agents_on: bool,
+    /// Give models the tools to keep a list of steps where optional.
+    #[serde(default = "on")]
+    pub step_tools: bool,
     /// Whether the sessions pane leaves the layout and slides in over the
     /// panes from the window's left edge. A file from before has none,
     /// which reads as off.
@@ -885,6 +888,7 @@ impl Default for Settings {
             ask_every_start: false,
             notes_on: true,
             agents_on: true,
+            step_tools: true,
             compact: false,
             auto_resume: false,
             word_wrap: false,
@@ -1903,6 +1907,7 @@ fn set_field(
             settings.ask_every_start = value.as_bool().ok_or("askEveryStart is true or false")?;
         }
         "notesOn" => settings.notes_on = value.as_bool().ok_or("notesOn is true or false")?,
+        "stepTools" => settings.step_tools = value.as_bool().ok_or("stepTools is true or false")?,
         "agentsOn" => settings.agents_on = value.as_bool().ok_or("agentsOn is true or false")?,
         "compact" => settings.compact = value.as_bool().ok_or("compact is true or false")?,
         "autoResume" => {
@@ -2350,6 +2355,12 @@ fn render_over(
     });
     if let Some((file, read)) = earlier {
         newer_keys::keep(NEWER, &file, &read, &mut value);
+        // A file without the opt-in already gives the tools to the model.
+        if settings.step_tools && file.get("stepTools").is_none() {
+            if let Some(fields) = value.as_object_mut() {
+                fields.remove("stepTools");
+            }
+        }
     }
     if let Some(fields) = value.as_object_mut() {
         with_earlier_keys(fields, settings);
@@ -4974,7 +4985,13 @@ mod tests {
     fn notes_and_agents_are_on_until_switched_off() {
         let defaults = Settings::default();
         assert!(defaults.notes_on && defaults.agents_on);
-        let off = test_apply(&defaults, &json!({ "notesOn": false, "agentsOn": false })).unwrap();
+        assert!(defaults.step_tools);
+        let off = test_apply(
+            &defaults,
+            &json!({ "notesOn": false, "agentsOn": false, "stepTools": false }),
+        )
+        .unwrap();
+        assert!(!test_parse(&render(&off)).unwrap().step_tools);
         assert!(!off.notes_on && !off.agents_on);
         assert!(test_apply(&off, &json!({ "notesOn": "no" })).is_err());
         assert!(test_apply(&off, &json!({ "agentsOn": 0 })).is_err());

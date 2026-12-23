@@ -134,6 +134,20 @@ test("the row of a session a phone started again follows the new run", async ({ 
   await expect(row).toHaveCount(1);
 });
 
+test("a session the phone resumed here still has a local Stop action", async ({ page }) => {
+  const { token, conversation } = await endedHere(page);
+  const run = await phoneResumes(page, token, conversation);
+  await expect.poll(async () => (await lastTold(page)).find(row => row.token === token)?.run).toBe(run);
+  const row = page.getByTestId("session-row");
+  await row.click({ button: "right" });
+  await expect(page.getByTestId("session-menu-close-here")).toHaveCount(0);
+  const stop = page.getByTestId("session-menu-stop");
+  await expect(stop).toHaveText("Stop");
+  await stop.click();
+  await expect(row).toHaveCount(0);
+  await expect.poll(() => runsOf(page, conversation)).toEqual([]);
+});
+
 test("what the new run waits on, and that it is unread, go back to the phone", async ({ page }) => {
   const { token, conversation } = await endedHere(page);
   // Another row in front, so the session's turn leaves it unread.

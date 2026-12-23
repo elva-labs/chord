@@ -163,6 +163,9 @@ const OUTBOX_FULL: usize = 64;
 )]
 pub enum Event {
     McpApp {
+        title: Option<String>,
+        tool: String,
+        auto_open: bool,
         call: String,
         token: String,
         server: String,
@@ -1118,6 +1121,8 @@ pub struct Image {
     pub data: String,
     #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
     pub at: Option<String>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<crate::history_picture::Picture>,
 }
 
 /// What starting a session hands back: the id the window addresses it by,
@@ -1377,6 +1382,13 @@ pub struct RunHook {
     pub supported: CheckRunSupport,
 }
 
+pub(crate) fn check_trust_target(target: &Path, expected: &Path) -> Result<(), String> {
+    if target.as_os_str() != expected.as_os_str() {
+        return Err("The folder to trust changed. Start again to review it.".into());
+    }
+    Ok(())
+}
+
 /// How one agent is started and spoken to as an integrated session.
 pub trait Protocol: Send + Sync {
     /// The agent's name in what the window is told, "claude" for a missing
@@ -1431,6 +1443,37 @@ pub trait Protocol: Send + Sync {
     ) -> bool {
         let _ = apart;
         self.trusted(home, config_dir, env, folder)
+    }
+
+    /// Completes "Trusting [repository] ..." on a worktree's trust card.
+    fn worktree_trust_scope(&self) -> &'static str {
+        "covers the whole repository and all its worktrees, including later ones."
+    }
+
+    /// The folder a yes on the card would record.
+    fn trust_target(
+        &self,
+        _home: &Path,
+        _config_dir: Option<&Path>,
+        _env: &HashMap<String, String>,
+        folder: &Path,
+    ) -> PathBuf {
+        dunce::canonicalize(folder).unwrap_or_else(|_| folder.to_owned())
+    }
+
+    /// Check the card again before recording. A choice that depends on
+    /// the file being edited must be checked against that file in the edit.
+    fn trust_confirmed(
+        &self,
+        home: &Path,
+        config_dir: Option<&Path>,
+        env: &HashMap<String, String>,
+        folder: &Path,
+        expected: &Path,
+    ) -> Result<(), String> {
+        let target = self.trust_target(home, config_dir, env, folder);
+        check_trust_target(&target, expected)?;
+        self.trust(home, config_dir, env, &target)
     }
 
     /// Records that the user trusts a folder, where the agent's own
@@ -1699,9 +1742,16 @@ pub trait Driver: Send {
         None
     }
 
-    /// A hold that requires a refusal in place of a pending approval.
-    fn approval_held(&self, _request: &str) -> Option<String> {
-        None
+    /// Settle a permission in one check. A driver that has to deny an
+    /// approval returns the denial line and its explanation together.
+    fn answer_or_refuse(
+        &mut self,
+        request: &str,
+        choice: Choice,
+        message: Option<&str>,
+    ) -> Result<(String, Option<String>), String> {
+        self.answer(request, choice, message)
+            .map(|line| (line, None))
     }
 
     /// The line that answers a permission request.
@@ -1988,8 +2038,7 @@ impl History {
             {
                 for (at, image) in images.iter_mut().enumerate() {
                     if image.at.is_none() && !image.data.is_empty() {
-                        image.data = String::new();
-                        image.at = Some(format!("{message}/{at}"));
+                        image.separate(format!("{message}/{at}"));
                     }
                 }
             }
@@ -5636,7 +5685,7 @@ pub fn answer(
     settle(
         &live,
         |_| Ok(answered),
-        |driver| driver.answer(request, choice, message),
+        |driver| driver.answer_or_refuse(request, choice, message),
     )
 }
 
@@ -5696,7 +5745,9 @@ pub fn reply(
             by: crate::caller::current(),
         })
     };
-    settle(&live, answered, |driver| driver.reply(request, answers))
+    settle(&live, answered, |driver| {
+        driver.reply(request, answers).map(|line| (line, None))
+    })
 }
 
 /// What the user gave a request: a choice for a permission, answers for a
@@ -5941,37 +5992,20 @@ fn call_named(input: &Value, description: Option<&str>) -> String {
 fn settle(
     live: &Live,
     answered: impl FnOnce(&Tracker) -> Result<Event, String>,
-    line: impl FnOnce(&mut dyn Driver) -> Result<String, String>,
+    line: impl FnOnce(&mut dyn Driver) -> Result<(String, Option<String>), String>,
 ) -> Result<(), String> {
     let went = {
         let mut machine = live.machine.lock().expect("machine lock");
         let mut answered = answered(&machine.tracker)?;
         let mut out = Vec::new();
-        let held = match &answered {
-            Event::Answered {
-                request,
-                choice: Choice::Allow,
-                answers: None,
-                ..
-            } => machine.driver.approval_held(request),
-            _ => None,
-        };
-        let line = match (&mut answered, held) {
-            (
-                Event::Answered {
-                    request, choice, ..
-                },
-                Some(message),
-            ) => {
-                *choice = Choice::Deny;
-                out.push(Event::Notice {
-                    level: NoticeLevel::Warning,
-                    message,
-                });
-                machine.driver.answer(request, Choice::Deny, None)?
-            }
-            _ => line(machine.driver.as_mut())?,
-        };
+        let (line, held) = line(machine.driver.as_mut())?;
+        if let (Event::Answered { choice, .. }, Some(message)) = (&mut answered, held) {
+            *choice = Choice::Deny;
+            out.push(Event::Notice {
+                level: NoticeLevel::Warning,
+                message,
+            });
+        }
         machine.wake_after_interrupt();
         let went = live.enqueue(line)?;
         machine.tracker.observe(answered, &mut out);

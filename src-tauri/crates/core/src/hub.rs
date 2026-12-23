@@ -1057,6 +1057,7 @@ impl Hub {
     /// its caller, and answers it to that client alone. A pty the request
     /// starts has the asker attached to it from its first byte.
     pub fn serve(&self, core: &Core, client: ClientId, request: Request) {
+        let picture = request.method == "history_images" && request.params.get("picture").is_some();
         let answering = CONDUCT_ANSWERS.contains(&request.method.as_str());
         let refusal = if answering {
             self.not_conductor(client, &request.params)
@@ -1098,7 +1099,7 @@ impl Hub {
             };
             // Open reports belong to this connection. A hello may omit
             // the client name or supply the same one as another device.
-            let who = if request.method == "sessions_held_open" {
+            let who = if picture || request.method == "sessions_held_open" {
                 By {
                     client: format!("connection-{client}"),
                     ..By::default()
@@ -1138,7 +1139,7 @@ impl Hub {
             Ok(result) => Message::ok(request.id, result),
             Err(error) => Message::err(request.id, error),
         };
-        self.answer(client, &answer);
+        self.queue_answer(client, &answer, picture);
     }
 
     // Dispatch runs outside the hub lock. A connection can leave while
@@ -1167,6 +1168,10 @@ impl Hub {
     /// the limit wait for it already, so it is called on a thread nothing
     /// else waits for, and never under a lock.
     pub fn answer(&self, client: ClientId, message: &Message) {
+        self.queue_answer(client, message, false);
+    }
+
+    fn queue_answer(&self, client: ClientId, message: &Message, picture: bool) {
         let Ok(line) = serde_json::to_string(message) else {
             return;
         };
@@ -1179,7 +1184,12 @@ impl Hub {
             return;
         };
         let limits = &self.limits;
-        if !queue.put_answer(line.into(), limits.queue_bytes, limits.answer_patience) {
+        if !queue.put_answer(
+            line.into(),
+            limits.queue_bytes,
+            limits.answer_patience,
+            picture,
+        ) {
             let closers = self.cut(&mut self.lock(), &[client]);
             run(closers);
         }
@@ -1342,6 +1352,13 @@ impl Hub {
         }
         ring.here = shown.then_some(output);
         Ok(None)
+    }
+
+    /// Leaves the terminal running, with its ring ready for the next view.
+    pub fn detach_here(&self, pty: &str) {
+        if let Some(ring) = self.lock().rings.get_mut(pty) {
+            ring.here = None;
+        }
     }
 
     /// Whether any client, or the window here, is attached to a pty's
@@ -1770,6 +1787,9 @@ struct Queue {
 #[derive(Default)]
 struct Waiting {
     lines: VecDeque<Line>,
+    /// Picture parts are independent replies. Events and ordinary answers
+    /// retain their order ahead of them until the writer takes a line.
+    pictures: VecDeque<Line>,
     /// How much waits, answers included.
     bytes: usize,
     /// How much of that is answers.
@@ -1791,12 +1811,21 @@ struct Line {
 }
 
 impl Waiting {
-    fn push(&mut self, text: Arc<str>, answer: bool) {
+    fn push(&mut self, text: Arc<str>, answer: bool, picture: bool) {
         self.bytes += text.len();
         if answer {
             self.answers += text.len();
         }
-        self.lines.push_back(Line { text, answer });
+        let queue = if picture {
+            &mut self.pictures
+        } else {
+            &mut self.lines
+        };
+        queue.push_back(Line { text, answer });
+    }
+
+    fn empty(&self) -> bool {
+        self.lines.is_empty() && self.pictures.is_empty()
     }
 }
 
@@ -1813,14 +1842,14 @@ impl Queue {
         if waiting.bytes - waiting.answers >= limit {
             return false;
         }
-        waiting.push(line, false);
+        waiting.push(line, false, false);
         self.changed.notify_all();
         true
     }
 
     /// Queues an answer, however long, once less than `limit` of answers
     /// waits: false where the client took no line for all of `patience`.
-    fn put_answer(&self, line: Arc<str>, limit: usize, patience: Duration) -> bool {
+    fn put_answer(&self, line: Arc<str>, limit: usize, patience: Duration, picture: bool) -> bool {
         let mut waiting = self.inner.lock().expect("queue lock");
         while !waiting.closed && waiting.answers >= limit {
             let taken = waiting.taken;
@@ -1836,7 +1865,7 @@ impl Queue {
             waiting = now;
         }
         if !waiting.closed {
-            waiting.push(line, true);
+            waiting.push(line, true, picture);
             self.changed.notify_all();
         }
         true
@@ -1867,6 +1896,7 @@ impl Queue {
         let mut waiting = self.inner.lock().expect("queue lock");
         waiting.closed = true;
         waiting.lines.clear();
+        waiting.pictures.clear();
         waiting.bytes = 0;
         waiting.answers = 0;
         self.changed.notify_all();
@@ -1881,7 +1911,11 @@ impl Queue {
             if waiting.closed {
                 return None;
             }
-            if let Some(line) = waiting.lines.pop_front() {
+            if let Some(line) = waiting
+                .lines
+                .pop_front()
+                .or_else(|| waiting.pictures.pop_front())
+            {
                 waiting.bytes -= line.text.len();
                 if line.answer {
                     waiting.answers -= line.text.len();
@@ -1899,7 +1933,7 @@ impl Queue {
     /// Whether nothing waits behind the line being written: the moment to
     /// flush.
     fn is_empty(&self) -> bool {
-        self.inner.lock().expect("queue lock").lines.is_empty()
+        self.inner.lock().expect("queue lock").empty()
     }
 
     fn drained(&self, patience: Duration) -> bool {
@@ -1907,10 +1941,10 @@ impl Queue {
         let (waiting, _) = self
             .changed
             .wait_timeout_while(waiting, patience, |w| {
-                !w.closed && (!w.lines.is_empty() || w.writing)
+                !w.closed && (!w.empty() || w.writing)
             })
             .expect("queue lock");
-        waiting.lines.is_empty() && !waiting.writing
+        waiting.empty() && !waiting.writing
     }
 }
 
@@ -3192,6 +3226,18 @@ mod tests {
     }
 
     #[test]
+    fn picture_parts_wait_behind_conversation_lines() {
+        let q = Queue::default();
+        assert!(q.put_answer("picture".into(), 1024, Duration::ZERO, true));
+        assert!(q.put("event".into(), 1024));
+        assert!(q.put_answer("reply".into(), 1024, Duration::ZERO, false));
+        for expected in ["event", "reply", "picture"] {
+            assert_eq!(q.next().as_deref(), Some(expected));
+        }
+        assert_eq!(q.bytes(), 0);
+    }
+
+    #[test]
     fn an_answer_larger_than_the_queue_limit_goes_to_an_idle_client() {
         let hub = Hub::new(Limits {
             queue_bytes: 1024,
@@ -3674,6 +3720,21 @@ mod tests {
             hub.attach_here("nowhere", shown_here().1).unwrap_err(),
             "no such session"
         );
+    }
+
+    #[test]
+    fn detaching_the_window_leaves_the_terminal_for_the_next_view() {
+        let (hub, _core, _window) = desktop();
+        hub.ring_here("local-4");
+        let (first, output) = shown_here();
+        hub.attach_here("local-4", output).unwrap();
+        hub.detach_here("local-4");
+        assert!(!hub.followed("local-4"));
+        hub.output("local-4", b"still running");
+        assert!(first.lock().unwrap().is_empty());
+        let (next, output) = shown_here();
+        hub.attach_here("local-4", output).unwrap();
+        assert_eq!(next.lock().unwrap().as_slice(), b"still running");
     }
 
     #[test]

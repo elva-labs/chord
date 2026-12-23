@@ -66,6 +66,7 @@ pub mod claude_install;
 mod claude_judge;
 mod claude_place;
 pub mod claude_records;
+mod claude_steps;
 pub mod claude_stream;
 pub mod client;
 pub mod cmd_shim;
@@ -108,6 +109,7 @@ mod harness_conformance;
 #[cfg(test)]
 mod harness_literals;
 pub mod history_part;
+mod history_picture;
 pub mod home;
 pub mod hook;
 pub mod hub;
@@ -148,6 +150,7 @@ pub mod protocol;
 pub mod pty;
 pub mod records;
 pub mod reviewer;
+mod trust;
 pub use chord_link::relay;
 pub mod push_hook;
 #[cfg(all(

@@ -487,14 +487,7 @@ impl Host {
                 if quiet.discovering {
                     return Duration::from_millis(p.expires.saturating_sub(now));
                 }
-                let token = p.wait.conversation();
-                let close = quiet
-                    .open
-                    .iter()
-                    .filter(|((t, _), _)| t == token)
-                    .map(|(_, until)| *until)
-                    .max()
-                    .unwrap_or(now);
+                let close = quiet.open_until(&p.wait);
                 Duration::from_millis(p.due.min(close).saturating_sub(now))
             })
             .min()

@@ -2,7 +2,7 @@ import { untrack } from "svelte";
 import { core } from "$lib/core";
 import { serveFrame } from "$lib/pageFrame";
 
-type App = { owner: string; token: string; server: string };
+type App = { owner: string; token: string; server: string; name?: string };
 type Frame = { page: string } | App;
 
 /** Registration order is the order in which the window lets frames run.

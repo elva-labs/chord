@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { tick, type Snippet } from "svelte";
   import type { Conversation } from "$lib/conversation.svelte";
   import type { GoalTarget, HarnessId, SessionGoal } from "$lib/core";
   import { GOAL_TRIES } from "$lib/threadLines";
@@ -52,10 +52,11 @@
     goal: SessionGoal | null;
     conversation: Conversation;
     /** The keyboard back to the composer, where the form was opened. */
+    count?: Snippet;
     onBack?: () => void;
   }
 
-  let { sessionKey, project, id, harness, handle, goal, conversation, onBack = () => {} }: Props = $props();
+  let { sessionKey, project, id, harness, handle, goal, conversation, count, onBack = () => {} }: Props = $props();
 
   let open = $state(false);
   let refused = $state<string | null>(null);
@@ -385,6 +386,7 @@
           <button type="button" class="btn t" disabled={busy} onclick={() => void clear()} data-testid="goal-line-clear">Clear</button>
         {/if}
       {/if}
+      {@render count?.()}
       <button type="button" class="tg" tabindex="-1" aria-hidden="true" onclick={() => (open = !open)}>
         <Icon name={open ? "down" : "upc"} size={12} />
       </button>

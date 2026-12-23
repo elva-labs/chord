@@ -203,8 +203,8 @@ rest back as it found it, comments, headers, dotted keys, inline tables,
 line breaks and a byte order mark included, and one it cannot parse or
 whose servers are not a table it leaves alone rather than replaces.
 
-A session drawn as a conversation can also call `present_app` to offer a
-[self-contained MCP app](integrated.md#self-contained-views) in a tool step.
+A session drawn as a conversation can also call `present_app` to show a
+[self-contained MCP app](integrated.md#self-contained-views) directly in the conversation.
 The harness decides when to ask permission for this call.
 
 The entry lets some of the server's own tools run without asking, each by

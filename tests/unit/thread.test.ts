@@ -1196,6 +1196,18 @@ describe("an address", () => {
 });
 
 describe("what a read says of the messages a session was sent", () => {
+  it("reports a failure without repeating the last answer and keeps a distinct error", () => {
+    const read = (error: string) => {
+      const c = new Conversation(() => 0);
+      c.apply({ type: "turnStarted", messages: [] });
+      c.apply({ type: "text", block: "a", parent: null, text: "All done.", done: true });
+      c.apply({ type: "turnEnded", outcome: "failed", error, totalCostUsd: null, durationMs: null, usage: null });
+      return lastRun(c, 10);
+    };
+    expect(read("All done.")).toBe("All done.\nThe harness reported a failure.");
+    expect(read("Connection lost")).toBe("All done.\nThe turn failed: Connection lost");
+  });
+
   it("gives the user's own words without Chord's note, and another session's words as sent", () => {
     const c = new Conversation(() => 0);
     const note = `${REPORTS_HEAD}\nSession sid-1 stopped working. It has left no line.`;

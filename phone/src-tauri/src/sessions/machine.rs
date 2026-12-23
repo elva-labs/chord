@@ -32,6 +32,7 @@ use chord_link::connection::{Carried, Connection, Peer, CLOSED};
 use chord_link::protocol::{
     can, pick, unknown_method, HISTORY_BY_ACCOUNT, PHONE_METHODS, PROTOCOL, PROTOCOL_OLDEST,
 };
+use chord_link::relay::journal::{Event as Recorded, Journal};
 use serde_json::{json, Value};
 
 use super::held::{answered, Changes, HeldRow, SESSIONS_HELD};
@@ -40,8 +41,8 @@ use super::held::{answered, Changes, HeldRow, SESSIONS_HELD};
 pub const INTEGRATED_EVENT: &str = "integrated_event";
 use super::Link;
 
-/// How long the hello may take over a stream that is already up.
-pub const HELLO_WAIT: Duration = Duration::from_secs(20);
+/// Budget for opening a stream, greeting it, or reading its list.
+pub const STAGE_WAIT: Duration = Duration::from_secs(5);
 
 /// How long a call waits for a connection that opened to be announced,
 /// which comes as soon as its rows are told.
@@ -85,6 +86,7 @@ pub fn unheard() -> OnSaid {
 /// said on.
 struct Standing {
     told: Told,
+    removed: Vec<String>,
     announced: bool,
 }
 
@@ -97,6 +99,7 @@ enum Told {
 
 /// An open connection to a machine, and what it told.
 pub struct Machine {
+    journal: Option<Journal>,
     connection: Arc<Connection>,
     told: Arc<Mutex<Standing>>,
     /// The connection was announced.
@@ -126,7 +129,19 @@ impl Machine {
         heard: OnHeard,
         said: OnSaid,
     ) -> Result<Arc<Machine>, String> {
+        Self::open_recording(carried, label, heard, said, None, STAGE_WAIT)
+    }
+
+    pub(super) fn open_recording(
+        carried: Carried,
+        label: &str,
+        heard: OnHeard,
+        said: OnSaid,
+        journal: Option<Journal>,
+        wait: Duration,
+    ) -> Result<Arc<Machine>, String> {
         let told = Arc::new(Mutex::new(Standing {
+            removed: Vec::new(),
             told: Told::Asking(0),
             announced: false,
         }));
@@ -135,6 +150,16 @@ impl Machine {
         let connection = Connection::unopened(Box::new(move |event, payload| match event {
             SESSIONS_HELD => {
                 let mut standing = lock(&events);
+                if let Some(removed) = payload["removed"].as_array() {
+                    standing
+                        .removed
+                        .extend(removed.iter().filter_map(Value::as_str).map(str::to_owned));
+                }
+                if let Some(rows) = payload["rows"].as_array() {
+                    standing
+                        .removed
+                        .retain(|token| !rows.iter().any(|row| row["token"] == *token));
+                }
                 let announced = standing.announced;
                 match &mut standing.told {
                     Told::Held(rows) => {
@@ -156,6 +181,7 @@ impl Machine {
             _ => {}
         }));
         let machine = Arc::new(Machine {
+            journal,
             connection,
             told,
             announced: Condvar::new(),
@@ -165,7 +191,7 @@ impl Machine {
             composer: AtomicBool::new(false),
             composer_harnesses: Mutex::new(Value::Null),
         });
-        machine.start(carried, label)?;
+        machine.start(carried, label, wait)?;
         Ok(machine)
     }
 
@@ -173,12 +199,20 @@ impl Machine {
     /// dropped, naming where it was in the machine's events. It blocks as
     /// [`Machine::open`] does.
     pub fn reopen(&self, carried: Carried, label: &str) -> Result<(), String> {
+        self.reopen_within(carried, label, STAGE_WAIT)
+    }
+
+    pub(super) fn reopen_within(
+        &self,
+        carried: Carried,
+        label: &str,
+        wait: Duration,
+    ) -> Result<(), String> {
         {
             let mut standing = lock(&self.told);
-            standing.told = Told::Asking(0);
             standing.announced = false;
         }
-        self.start(carried, label)
+        self.start(carried, label, wait)
     }
 
     /// Says that the machine can be asked, with its rows as they stand and
@@ -277,14 +311,20 @@ impl Machine {
     }
 
     /// Says hello over `carried` and asks the sessions.
-    fn start(&self, carried: Carried, label: &str) -> Result<(), String> {
+    fn start(&self, carried: Carried, label: &str, wait: Duration) -> Result<(), String> {
+        let previous = self.instance();
         self.connection.reopen_carried(carried);
         let hello = self.connection.hello(
-            json!({ "label": label, "protocol": [PROTOCOL_OLDEST, PROTOCOL] }),
-            HELLO_WAIT,
+            json!({ "label": label, "phoneList": true, "can": [chord_link::protocol::FRAME_REPAIR], "protocol": [PROTOCOL_OLDEST, PROTOCOL] }),
+            wait,
         );
+        let replay = hello.as_ref().is_ok_and(|answer| {
+            answer["resumed"] == true
+                && previous.is_some()
+                && previous.as_deref() == answer["instance"].as_str()
+        });
         if let Ok(answer) = &hello {
-            if answer["resumed"] != true {
+            if !replay {
                 self.resumed.store(false, Ordering::SeqCst);
             }
             *lock(&self.composer_harnesses) = answer["composerHarnesses"].clone();
@@ -302,17 +342,42 @@ impl Machine {
                 return Ok(());
             }
             Greeting::Failed(why) => {
+                // A late greeting can move the cursor without a usable snapshot.
+                lock(&self.told).told = Told::Asking(0);
+                self.resumed.store(false, Ordering::SeqCst);
                 self.connection.close();
                 return Err(why);
             }
         }
+        if replay && matches!(lock(&self.told).told, Told::Held(_)) {
+            // The hub queues the tail after hello and ahead of all later
+            // replies. Only announce the runs once the reader is past it.
+            if let Some(log) = &self.journal {
+                log.record(Recorded::FollowReplay);
+            }
+            return self
+                .connection
+                .call_within("ping", Value::Null, wait)
+                .map(|_| ())
+                .inspect_err(|_| self.connection.close());
+        }
+        let since = std::time::Instant::now();
         for ask in 1..=ASKS {
+            if let Some(log) = &self.journal {
+                log.record(Recorded::FollowList);
+            }
             lock(&self.told).told = Told::Asking(0);
-            match self.call("sessions_held", Value::Null) {
+            match self.connection.call_within(
+                SESSIONS_HELD,
+                json!({"phoneList":true}),
+                wait.saturating_sub(since.elapsed()),
+            ) {
                 Ok(answer) => {
                     let mut standing = lock(&self.told);
                     if matches!(standing.told, Told::Asking(0)) || ask == ASKS {
                         standing.told = Told::Held(answered(&answer));
+                        standing.removed =
+                            serde_json::from_value(answer["removed"].clone()).unwrap_or_default();
                         break;
                     }
                 }
@@ -339,7 +404,11 @@ impl Machine {
         self.connection.close();
     }
 
-    /// The rows the machine told, none before it told them.
+    /// Tokens the host explicitly archived or pruned.
+    pub fn removed(&self) -> Vec<String> {
+        lock(&self.told).removed.clone()
+    }
+
     pub fn rows(&self) -> Option<Vec<HeldRow>> {
         match &lock(&self.told).told {
             Told::Held(rows) => Some(rows.clone()),
@@ -649,6 +718,10 @@ pub(crate) mod tests {
         };
         let serve = move |method: &str, far: &FarEnd| match method {
             "hello" => hello(far),
+            "ping" => {
+                far.event(json!({"rows":[row("replayed")],"gone":["a"]}));
+                Ok(Value::Null)
+            }
             "sessions_held" => Ok(json!({ "rows": [row("a")] })),
             _ => Err("no".into()),
         };
@@ -680,6 +753,8 @@ pub(crate) mod tests {
             lock(&again.params)[0]["resume"],
             json!({ "instance": "run-1", "seq": 5 })
         );
+        assert_eq!(*lock(&again.calls), ["hello", "ping"]);
+        assert_eq!(tokens(&machine), ["replayed"]);
         far_rows_then_announce(&machine, &again);
         assert!(
             matches!(next(), Said::Opened { resumed: true, rows } if rows.len() == 2),
@@ -688,7 +763,7 @@ pub(crate) mod tests {
         again.event(json!({ "rows": [], "gone": ["b"] }));
         assert!(matches!(next(), Said::Rows(rows) if rows.len() == 1));
         assert!(machine.standing());
-        assert_eq!(tokens(&machine), ["a"]);
+        assert_eq!(tokens(&machine), ["replayed"]);
     }
 
     #[test]
@@ -724,6 +799,7 @@ pub(crate) mod tests {
             Box::new(move |method, _| match method {
                 "hello" => Ok(json!({ "protocol": PROTOCOL, "version": "1.0.0",
                     "instance": "run-1", "seq": 0, "resumed": resumed })),
+                "ping" if holds => Ok(Value::Null),
                 "sessions_held" if holds => Ok(json!({ "rows": [row("a")] })),
                 _ => Err("no".into()),
             })
@@ -763,7 +839,7 @@ pub(crate) mod tests {
         assert_eq!(machine.link(), Link::Held(vec![]));
         assert_eq!(
             lock(&far.params)[0],
-            json!({ "label": "Pixel 9", "protocol": [PROTOCOL_OLDEST, PROTOCOL] })
+            json!({ "label": "Pixel 9", "phoneList": true, "can": [chord_link::protocol::FRAME_REPAIR], "protocol": [PROTOCOL_OLDEST, PROTOCOL] })
         );
     }
 

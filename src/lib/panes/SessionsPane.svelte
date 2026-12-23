@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { splitEarlier } from "$lib/sessionFold";
   import { loginLabel } from "$lib/logins.svelte";
   import { accountHarnesses } from "$lib/accounts.svelte";
   import { othersNamed, waitsThere } from "$lib/computers.svelte";
@@ -45,6 +46,7 @@
     byActivity,
     byKey,
     close as closeSession,
+    stopAndClose,
     defaultAgent,
     drafting,
     forProject,
@@ -53,12 +55,12 @@
     midTurn,
     reopenOtherWay,
     historyFor,
+    rowStarter,
     historyLabel,
     hasName,
     rowName,
     isLive,
     dotAge,
-    recency,
     markRead,
     markUnread,
     shownName,
@@ -97,7 +99,7 @@
   import { runs, stepNow } from "$lib/runs.svelte";
   import { memberWords, rowStep, waitingOnYou } from "$lib/runSteps";
   import { switches } from "$lib/switches.svelte";
-  import { chatLine, chatOf, chatStarted, childrenOf, conducting, isAsking, ownFor, parentOf, stateWord } from "$lib/orchestrator.svelte";
+  import { finishedBy, type FinishedChild, chatLine, chatOf, chatStarted, childrenOf, conducting, isAsking, ownFor, parentOf, stateWord } from "$lib/orchestrator.svelte";
   import { chats, isChat, isChatsFolder } from "$lib/chats.svelte";
   import { bringsBack, heldNow, holdWords, listed, reopenEnds } from "$lib/sessionMoves.svelte";
   import { folderShown, folderToRead, startsIn } from "$lib/orchestratorFolder.svelte";
@@ -523,6 +525,7 @@
     const agent = defaultAgent(path);
     const syncState = accountSyncAvailable() && startsIn(path) ? projectSyncMenuState(path) : null;
     const heldBy = fileable ? holdingWords(path) : null;
+    const searchOnly = !outsideFor(path).length && outsideFor(path, null, true).length > 0;
     return [
       ...(startsIn(path)
         ? [{ id: "project-menu-new", label: "New session", disabled: !isReady(), run: () => startIn(path) }]
@@ -543,6 +546,9 @@
               },
             },
           ]),
+      ...(searchOnly
+        ? [{ id: "project-menu-past", label: "Search past sessions…", disabled: false, run: () => openResume(path) }]
+        : []),
       ...(fileable
         ? [
             {
@@ -700,7 +706,7 @@
       started it, and stopping it. It opens upwards near the
       pane's foot, and its keyboard cursor walks the items while it is
       open. */
-  let sessionMenu = $state<{ key: string; up: boolean } | null>(null);
+  let sessionMenu = $state<{ id: string; up: boolean } | null>(null);
   let sessionMenuAt = $state(0);
   /** The submenu of the item the cursor is on is open, and the item its
       keyboard cursor is on: -1 while the keyboard is still in the menu. */
@@ -712,10 +718,17 @@
 
   let sessionItems = $derived.by((): MenuItem[] => {
     if (sessionMenu === null) return [];
-    const session = byKey(sessionMenu.key);
+    const { id } = sessionMenu;
+    if (id.startsWith("away:")) {
+      const run = rows.find((row) => row.id === id)?.moveHere;
+      return run ? [{ id: "session-menu-move-here", label: "Take over here…", disabled: false, run }] : [];
+    }
+    const session = byKey(id.slice("session:".length));
     if (session === null) return [];
     const other = otherWayFor(session);
     const live = isLive(session);
+    const following = live && session.following;
+    const host = hostOf(session.project);
     const wentOnNow = wholeOf(session);
     const byChat = chatOf(session);
     const held = heldBy(session.token);
@@ -824,18 +837,25 @@
             },
           ]),
       {
-        id: "session-menu-stop",
-        label: live ? "Stop" : "Close",
-        destructive: true,
+        id: following ? "session-menu-close-here" : "session-menu-stop",
+        label: following ? "Close here" : live ? "Stop" : "Close",
+        destructive: !following,
         disabled: false,
         run: () => void closeSessionAsking(session),
       },
+      ...(following ? [{
+        id: "session-menu-stop",
+        label: host ? `Stop on ${machineName(host)}` : "Stop for everyone",
+        destructive: true,
+        disabled: false,
+        run: () => void closeSessionAsking(session, true),
+      }] : []),
     ];
   });
 
-  function openSessionMenu(key: string, e: MouseEvent | null) {
+  function openSessionMenu(id: string, e: MouseEvent | null) {
     e?.preventDefault();
-    const row = nav?.querySelector<HTMLElement>(`[data-row="${CSS.escape(`session:${key}`)}"]`) ?? null;
+    const row = nav?.querySelector<HTMLElement>(`[data-row="${CSS.escape(id)}"]`) ?? null;
     const tree = nav?.querySelector<HTMLElement>(".tree");
     // Upwards at the foot of the tree. A chat's foot row, outside the tree,
     // goes up only where the window leaves no room under it.
@@ -846,17 +866,17 @@
     menuOpen = false;
     sortOpen = false;
     projectMenu = null;
-    sessionMenu = { key, up };
+    sessionMenu = { id, up };
     sessionMenuAt = 0;
     sessionSubOpen = false;
     sessionSubAt = -1;
     sessionMenuNotes = null;
-    const session = byKey(key);
+    const session = id.startsWith("session:") ? byKey(id.slice("session:".length)) : null;
     if (session !== null)
       void hasNotes(session).then((kept) => {
-        if (kept && sessionMenu?.key === key) sessionMenuNotes = key;
+        if (kept && sessionMenu?.id === id) sessionMenuNotes = session.key;
       });
-    cursor = `session:${key}`;
+    cursor = id;
     nav?.focus();
   }
 
@@ -1084,24 +1104,23 @@
     return entry.kind === "session" && entry.session.status !== "dormant";
   }
 
-  /** Whether an entry is a session waiting to be read. */
-  function isUnread(entry: Entry): boolean {
-    return entry.kind === "session" && entry.session.unread;
+  /** A read failure stays listed but lets its row and starter fold. */
+  function staysVisible(session: Session): boolean {
+    if (session.unread || session.needs !== null || isAsking(session)) return true;
+    if (session.status === "failed" || session.status === "crashed") return false;
+    return rowStarter(session) !== null && (isLive(session) || session.key === sessions.active);
+  }
+
+  function wantsAttention(entry: Entry): boolean {
+    return entry.kind === "session" && staysVisible(entry.session);
   }
 
   /** Whether an entry is a session with a session it started that is live,
       asking or waiting to be read: its rail stands under it, and goes with
       the row if the row folds. */
   function holdsOne(entry: Entry): boolean {
-    return (
-      entry.kind === "session" &&
-      childrenOf(entry.session).some((kid) => isLive(kid) || kid.needs !== null || kid.unread)
-    );
+    return entry.kind === "session" && childrenOf(entry.session).some(staysVisible);
   }
-
-  /** How many quiet rows a project shows before the rest fold into one
-      row that counts them. */
-  const QUIET_SHOWN = 2;
 
   /** What stands under a project's name: its sessions with something
       running behind them, in the order they were last active, then the quiet
@@ -1122,7 +1141,7 @@
   function bodyOf(path: string): { entries: Entry[]; tail: Entry[] } {
     const own = byActivity(ownFor(path)).flatMap((session): Entry[] => {
       const entry: Entry = { kind: "session", id: `session:${session.key}`, session, at: lastActive(session) };
-      return awaitingTime(session) && !isUnread(entry) && !holdsOne(entry) ? [] : [entry];
+      return awaitingTime(session) && !wantsAttention(entry) && !holdsOne(entry) ? [] : [entry];
     });
     const past = (screenProject === path ? historyFor(path) : [])
       .map((transcript): Entry => ({ kind: "past", id: `past:${transcript.id}`, transcript, at: turnAt(transcript) }))
@@ -1132,25 +1151,12 @@
     const byId = new Map(wanted.map((entry) => [entry.id, entry]));
     const order = held(shownRows.get(path) ?? [], [...byId.keys()]);
     shownRows.set(path, order);
-    const folds = quiet.length > QUIET_SHOWN + 1;
-    const entries: Entry[] = [];
-    const tail: Entry[] = [];
-    // The unread quiet rows stand first and take their places among the
-    // quiet rows that stand, so the read ones fill what they leave.
-    const unread = quiet.filter((entry) => isUnread(entry) || holdsOne(entry)).length;
-    const readShown = Math.max(0, QUIET_SHOWN - unread);
-    let shown = 0;
-    for (const id of order) {
-      const entry = byId.get(id)!;
-      if (movedAway(entry)) tail.push(entry);
-      else if (running(entry) || isUnread(entry) || holdsOne(entry)) entries.push(entry);
-      else if (recency(entry.at, now) === "old") tail.push(entry);
-      else if (!folds || shown < readShown) {
-        entries.push(entry);
-        shown += 1;
-      } else tail.push(entry);
-    }
-    return { entries, tail };
+    return splitEarlier(order.map(id => byId.get(id)!), now, entry => ({
+      at: entry.at,
+      live: running(entry),
+      keep: wantsAttention(entry) || holdsOne(entry),
+      moved: movedAway(entry),
+    }));
   }
 
   /** Whether an entry is a session the user moved into Earlier and that
@@ -1163,8 +1169,7 @@
     if (entry.kind !== "session") return false;
     const { session } = entry;
     if (!inEarlier(session, knownActive(session) ?? 0)) return false;
-    const wants = (one: Session) => one.needs !== null || one.unread;
-    return !wants(session) && !childrenOf(session).some(wants);
+    return !wantsAttention(entry) && !holdsOne(entry);
   }
 
   /** Whether a session row's × moves it into Earlier: a row under its
@@ -1236,6 +1241,7 @@
   interface Row {
     id: string;
     run: () => void;
+    moveHere?: () => void;
   }
 
   /** Every row but the subagents', in the order the pane shows them. */
@@ -1388,7 +1394,6 @@
   function openSubagent(key: string, one: Subagent) {
     const session = byKey(key);
     const thread = session !== null && capsOf(session.agent).subagentThreads ? one.thread : null;
-    closeElsewhere();
     if (!goTo(key)) return;
     if (thread !== null) openSubagentThread({ key, call: one.call, thread });
     else {
@@ -1461,6 +1466,15 @@
     }
   }
 
+  function finishedUnder(entry: Entry) {
+    return finishedBy(entry.kind === "session" ? entry.session : entry.transcript);
+  }
+
+  function openFinished(child: FinishedChild) {
+    if ("session" in child) choose(child.session.key);
+    else resume(child.path, child.transcript);
+  }
+
   /** A project's rows in the order drawn: its sessions, each with the
       sessions it started under it, the quiet rows, the fold of the rest
       of them and, while it is open, those rows under it, and under the
@@ -1471,13 +1485,19 @@
     const walkEntry = (entry: Entry) => {
       if (entry.kind === "past") {
         out.push({ id: entry.id, run: () => resume(path, entry.transcript) });
-        return;
+      } else {
+        const session = entry.session;
+        out.push({ id: entry.id, run: () => choose(session.key) });
+        if (!isCollapsed(session)) for (const kid of childrenOf(session)) {
+          out.push({ id: `session:${kid.key}`, run: () => choose(kid.key) });
+        }
       }
-      const session = entry.session;
-      out.push({ id: entry.id, run: () => choose(session.key) });
-      if (isCollapsed(session)) return;
-      for (const kid of childrenOf(session)) {
-        out.push({ id: `session:${kid.key}`, run: () => choose(kid.key) });
+      const done = finishedUnder(entry);
+      if (!done.length) return;
+      const fold = `done:${entry.id}`;
+      out.push({ id: fold, run: () => toggle(fold) });
+      if (opened[fold]) for (const child of done) {
+        out.push({ id: `${fold}:${child.id}`, run: () => openFinished(child) });
       }
     };
     entries.forEach(walkEntry);
@@ -1495,7 +1515,11 @@
       const fold = `elsewhere:${path}`;
       out.push({ id: fold, run: () => toggleElsewhere(path, there) });
       if (elsewhereOpen(path, there))
-        for (const one of there) out.push({ id: `away:${one.token}`, run: () => pickAway(path, one) });
+        for (const one of there) out.push({
+          id: `away:${one.token}`,
+          run: () => pickAway(path, one),
+          moveHere: () => pickAway(path, one, "card"),
+        });
     }
     return out;
   }
@@ -1511,11 +1535,10 @@
     setElsewhereFold(path, !elsewhereOpen(path, there));
   }
 
-  /** Shows another machine's session as a card in the conversation's
-      place, bringing forward the project it is shown under, if any. */
-  function pickAway(path: string | null, one: ElsewhereSession) {
+  /** A pick opens the session on its machine. Moving it here opens its card. */
+  function pickAway(path: string | null, one: ElsewhereSession, mode: "pick" | "card" = "pick") {
     if (path !== null && workspace.active !== path) bringForward(path);
-    showElsewhere(one.token);
+    showElsewhere(one.token, mode);
     focusPane("agent");
   }
 
@@ -1610,7 +1633,7 @@
   /** Closes a session, asking first when tabs beside it hold the only
       copy of unsaved edits or one of its shells is busy. Once the user has
       said to, its shells close with it, whatever runs in them. */
-  async function closeSessionAsking(session: Session) {
+  async function closeSessionAsking(session: Session, stop = false) {
     const { key, project } = session;
     const read = readBusy(`session:${key}`, { session: key });
     if (read === null) return;
@@ -1620,7 +1643,8 @@
       [key],
       () => {
         closeShells({ project, session: key });
-        closeSession(key);
+        if (stop) stopAndClose(key);
+        else closeSession(key);
       },
       "session",
       busy,
@@ -1676,7 +1700,6 @@
   function choose(key: string) {
     const session = byKey(key);
     if (session !== null) takeFromEarlier(session);
-    closeElsewhere();
     closeSubagentThread();
     if (!goTo(key)) return;
     focusPane("agent");
@@ -1778,7 +1801,7 @@
     // The menu key, or Shift+F10 where there is none, opens the menu of
     // the session or project under the cursor, as a right click on it does.
     if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
-      if (current?.startsWith("session:")) openSessionMenu(current.slice("session:".length), null);
+      if (current && (current.startsWith("session:") || rows[at]?.moveHere)) openSessionMenu(current, null);
       else if (current?.startsWith("project:")) openProjectMenu(current.slice("project:".length), null);
       e.preventDefault();
       return;
@@ -2329,7 +2352,7 @@
       tabindex="-1"
       onclick={(e) =>
         choose(byChat !== null && (e.target as Element).closest(".chat-tag") !== null ? byChat.key : session.key)}
-      oncontextmenu={(e) => openSessionMenu(session.key, e)}
+      oncontextmenu={(e) => openSessionMenu(`session:${session.key}`, e)}
       title={shownName(session)}
       data-testid="session-row"
     >
@@ -2517,13 +2540,13 @@
         >
       </span>
     {/if}
-    {@render sessionMenuFor(session.key)}
+    {@render sessionMenuFor(`session:${session.key}`)}
   </div>
 {/snippet}
 
 <!-- A session's own menu, under its row, or over it near the pane's foot. -->
-{#snippet sessionMenuFor(key: string)}
-  {#if sessionMenu?.key === key}
+{#snippet sessionMenuFor(id: string)}
+  {#if sessionMenu?.id === id}
     <div
       class="menu session-menu"
       data-card
@@ -2720,7 +2743,7 @@
             class="row kid-row"
             tabindex="-1"
             onclick={() => choose(kid.key)}
-            oncontextmenu={(e) => openSessionMenu(kid.key, e)}
+            oncontextmenu={(e) => openSessionMenu(`session:${kid.key}`, e)}
             data-testid="started-session"
           >
             <span
@@ -2789,7 +2812,7 @@
               data-testid="close-session">×</button
             >
           </span>
-          {@render sessionMenuFor(kid.key)}
+          {@render sessionMenuFor(`session:${kid.key}`)}
         </div>
         {@render subagents(kid, true, index < kids.length - 1, false)}
       {/each}
@@ -3220,6 +3243,7 @@
       class="row line two"
       tabindex="-1"
       onclick={() => pickAway(path, one)}
+      oncontextmenu={path === null ? undefined : (e) => openSessionMenu(`away:${one.token}`, e)}
       title={elsewhereName(one)}
       data-testid="elsewhere-row"
     >
@@ -3243,6 +3267,7 @@
         >
       </span>
     </button>
+    {@render sessionMenuFor(`away:${one.token}`)}
   </div>
 {/snippet}
 
@@ -3255,6 +3280,27 @@
     {@render rail(entry.session)}
   {:else}
     {@render pastRow(path, entry.transcript)}
+  {/if}
+  {@const done = finishedUnder(entry)}
+  {#if done.length}
+    {@const fold = `done:${entry.id}`}
+    <div class="finished">
+      <button class="fold tail" tabindex="-1" class:cursor={current === fold} data-row={fold}
+        data-testid="finished-fold" aria-expanded={!!opened[fold]} onclick={() => toggle(fold)}>
+        {@render chevron(!!opened[fold])}
+        <span class="fold-text">Done · {done.length}</span>
+      </button>
+      {#if opened[fold]}
+        {#each done as child}
+          {@const id = `${fold}:${child.id}`}
+          <button class="fold tail" tabindex="-1" class:cursor={current === id} data-row={id}
+            data-testid="finished-session" onclick={() => openFinished(child)}>
+            <span class="dot"></span>
+            <span class="fold-text">{child.label}</span>
+          </button>
+        {/each}
+      {/if}
+    </div>
   {/if}
 {/snippet}
 
@@ -4856,6 +4902,8 @@
      its quiet rows and its earlier sessions, in the quieter hand: laid
      out in a session row's columns, the glyph centred under the dots and
      the words where the names start. */
+  .finished { margin-left: calc(var(--dot) + 17px); }
+
   .fold.tail {
     display: grid;
     grid-template-columns: calc(var(--dot) + 10px) minmax(0, 1fr);

@@ -1,7 +1,7 @@
 import { flushSync } from "svelte";
 import type { IntegratedEventBody, IntegratedHistory, IntegratedSnapshot } from "../../src/core";
 import { followGate, lock } from "../../src/gate.svelte";
-import { clearOutboxes, outboxOf } from "../../src/outbox.svelte";
+import { clearOutboxes, outboxOf, savedOutboxes } from "../../src/outbox.svelte";
 import { LOCKED, NOT_RUNNING } from "../../src/phone";
 import { closeTalk, onlyOnTheMachine, Talk, talkFor } from "../../src/talk.svelte";
 import { fakePhone } from "./fakePhone";
@@ -1235,6 +1235,41 @@ test("sending and answering survive a failed reading followed by a good one", as
     await Promise.all([sending, answering]);
     expect(fake.calls.filter((call) => call.method === "integrated_send")).toHaveLength(1);
     expect(fake.calls.filter((call) => call.method === "integrated_reply")).toHaveLength(1);
+  } finally { talk.close(); }
+});
+
+test("a photo still in the outbox is not also counted from the thread", async () => {
+  const fake = machine(snapshot({}));
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  try {
+    await talk.open();
+    fake.answerCall("integrated_send", () => null);
+    const image = (data: string) => [{ mediaType: "image/png", data }];
+    await talk.send("", image("AAAA"));
+    const outbox = outboxOf(MACHINE, TOKEN);
+    talk.conversation.messages[outbox.unsent[0].id].placed = true;
+    await talk.send("", image("BBBB"));
+    expect(outbox.unsent.map(message => message.alike)).toEqual([0, 0]);
+    outbox.heard({ type: "turnStarted", messages: [outbox.unsent[0].id] } as never);
+    expect(outbox.unsent.map(message => message.alike)).toEqual([1]);
+  } finally { talk.close(); }
+});
+
+test("take back leaves oversized images on the computer so other drafts can save", async () => {
+  const image = { mediaType: "image/png", data: "A".repeat(3 * 1024 * 1024) };
+  const receipt = { ...said("large", "See these", "queued"), images: [image, image, image] };
+  const fake = machine(snapshot({ messages: [receipt] }));
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  try {
+    await talk.open();
+    await talk.takeBack(talk.conversation.messages.large);
+    expect(fake.calls.some(call => call.method === "integrated_withdraw")).toBe(false);
+    expect(talk.answerNotice).toContain("image limit");
+    expect(talk.conversation.messages.large.images).toHaveLength(3);
+    outboxOf(MACHINE, "another").text = "still saved";
+    const saved = savedOutboxes();
+    expect(saved).toContain("still saved");
+    expect(saved.length).toBeLessThan(8 * 1024 * 1024);
   } finally { talk.close(); }
 });
 

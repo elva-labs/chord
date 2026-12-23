@@ -151,6 +151,7 @@ impl Drop for HarnessReservation {
 }
 
 pub struct Core {
+    pub(crate) pictures: crate::history_picture::Transfers,
     registry: adapter::SharedRegistry,
     desired_harnesses: adapter::SharedRegistry,
     saved_harnesses: Mutex<HashMap<String, (String, Arc<adapter::Registry>)>>,
@@ -546,16 +547,15 @@ struct Leading<'a> {
 impl<'a> Leading<'a> {
     #[cfg(test)]
     fn new(leading: &'a std::sync::Mutex<Vec<String>>, token: Option<&str>) -> Self {
-        Self::claim(leading, token, |_| false).unwrap_or_else(|_| unreachable!())
+        Self::claim(leading, token, |_| Ok(())).unwrap_or_else(|_| unreachable!())
     }
 
-    /// Holds `token` as being started, or refuses with the token where
-    /// `held_elsewhere` says another start holds it, both under the lock
-    /// that a device's start again of a session checks this one under.
+    /// Check the live run and reserve its token under the same lock
+    /// as every other window and device that can start it.
     fn claim(
         leading: &'a std::sync::Mutex<Vec<String>>,
         token: Option<&str>,
-        held_elsewhere: impl FnOnce(&str) -> bool,
+        available: impl FnOnce(&str) -> Result<(), String>,
     ) -> Result<Self, String> {
         let token = token
             .map(str::trim)
@@ -565,9 +565,12 @@ impl<'a> Leading<'a> {
             let mut leading = leading
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if held_elsewhere(token) {
-                return Err(token.clone());
+            if leading.contains(token) {
+                return Err(format!(
+                    "the session {token} is being started again on another device"
+                ));
             }
+            available(token)?;
             leading.push(token.clone());
         }
         Ok(Self { leading, token })
@@ -746,6 +749,7 @@ impl Core {
             running: Arc::default(),
             passes: Arc::default(),
             leading: Arc::default(),
+            pictures: Default::default(),
             sessions_held: Arc::default(),
             home,
         }
@@ -2363,6 +2367,7 @@ impl Core {
         rows: u16,
         output: impl FnOnce(&str) -> Output,
     ) -> Result<Spawned, String> {
+        let _leading = self.claim_start(token)?;
         let _ = self.reload_harnesses();
         let (_reservation, registry) = self.reserve_harness(agent);
         let login = if token.is_some() && self.home().is_some() {
@@ -2499,6 +2504,9 @@ impl Core {
             output,
             files,
         )?;
+        if let Some(token) = token {
+            self.sessions.bind_token(&pty_id, token.trim());
+        }
         if let (Some(secrets), Some(token)) = (&self.secrets, token) {
             secrets.bind(&pty_id, token);
         }
@@ -2841,10 +2849,7 @@ impl Core {
         };
         // Never alongside another device's start of the same session: that
         // start is the session's run, which the window then follows.
-        let _leading = Leading::claim(&self.leading, run.token.as_deref(), |token| {
-            self.sessions_held.resumed_elsewhere(token)
-        })
-        .map_err(|token| format!("the session {token} is being started again on another device"))?;
+        let _leading = self.claim_start(run.token.as_deref())?;
         match fork {
             Some(Forking::From(from)) => return self.start_fork(run, &from),
             Some(Forking::Again(unsaid)) => return self.start_fork_again(run, unsaid),
@@ -2887,9 +2892,27 @@ impl Core {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .iter()
             .any(|lead| lead == token);
-        if starting {
-            return true;
-        }
+        starting || self.live_run(token).is_some()
+    }
+
+    fn claim_start(&self, token: Option<&str>) -> Result<Leading<'_>, String> {
+        Leading::claim(&self.leading, token, |token| {
+            if let Some(id) = self
+                .live_run(token)
+                .or_else(|| self.sessions.holding(token))
+            {
+                return Err(format!("session already running: {id}"));
+            }
+            if self.sessions_held.resumed_elsewhere(token) {
+                return Err(format!(
+                    "the session {token} is being started again on another device"
+                ));
+            }
+            Ok(())
+        })
+    }
+
+    fn live_run(&self, token: &str) -> Option<String> {
         let ids: Vec<String> = self
             .runs
             .lock()
@@ -2898,7 +2921,7 @@ impl Core {
             .filter(|(_, run)| run.token.as_deref().map(str::trim) == Some(token))
             .map(|(id, _)| id.clone())
             .collect();
-        ids.iter().any(|id| self.integrated.running(id))
+        ids.into_iter().find(|id| self.integrated.running(id))
     }
 
     /// The machine the session `token` went on on, where it went on on
@@ -2921,12 +2944,7 @@ impl Core {
     /// this core knows it: an integrated session, running or on its way up,
     /// or a terminal its start named the token of.
     fn token_live(&self, token: &str) -> bool {
-        self.lead_live(token)
-            || self.pty_standings().iter().any(|pty| {
-                self.running.get(&pty.id).is_some_and(|entry| {
-                    entry.about.get("token").and_then(serde_json::Value::as_str) == Some(token)
-                })
-            })
+        self.lead_live(token) || self.sessions.holding(token).is_some()
     }
 
     /// The name the harness takes for its own agent `name`, for a session
@@ -3890,7 +3908,20 @@ impl Core {
         if let Some(name) = &run.team {
             let lead = token.ok_or("A lead started with a team needs its token.")?;
             let team = self.team_named(name)?;
-            crate::run::begin(&registry, home, lead, &team, folder, run.from_here)?;
+            let projects = self
+                .plugins
+                .as_ref()
+                .map(|plugins| plugins.open_projects())
+                .unwrap_or_default();
+            crate::run::begin_with_projects(
+                &registry,
+                home,
+                lead,
+                &team,
+                folder,
+                run.from_here,
+                &projects,
+            )?;
             self.run_changed(lead);
         }
         let Some(joining) = &run.joining else {
@@ -4079,18 +4110,40 @@ impl Core {
                 .is_ok(),
         };
         let resolved = dunce::canonicalize(folder).unwrap_or_else(|_| folder.to_owned());
-        Ok(serde_json::json!({ "trusted": trusted, "resolved": resolved, "foreign": foreign }))
+        let target = if foreign.is_some() {
+            resolved.clone()
+        } else {
+            protocol.trust_target(home, expanded.as_deref(), vars, folder)
+        };
+        // A different spelling of the same folder is not a wider grant.
+        let worktree = if target == folder
+            || target == resolved
+            || crate::trust::resolved(&target) == resolved
+        {
+            None
+        } else {
+            Some(serde_json::json!({
+                "inside": !folder.join(".git").is_file(),
+                "scope": protocol.worktree_trust_scope(),
+            }))
+        };
+        Ok(serde_json::json!({
+            "trusted": trusted,
+            "resolved": resolved,
+            "worktree": worktree,
+            "target": target,
+            "foreign": foreign,
+        }))
     }
 
-    /// Records that the user trusts the folder an integrated session of the
-    /// agent would run in, under the account whose configuration directory
-    /// is given, where the agent's own trust question would.
+    /// Confirms trust under the session's account. A window that showed
+    /// a target sends it back for the protocol to check before recording.
     pub fn integrated_trust(
         &self,
         agent: &str,
-        project: &Path,
-        cwd: Option<&Path>,
+        folder: &Path,
         config_dir: Option<&str>,
+        expected: Option<&Path>,
     ) -> Result<(), String> {
         let registry = self.registry.snapshot();
         let adapter = registry
@@ -4100,10 +4153,10 @@ impl Core {
             .integrated()
             .ok_or_else(|| format!("{agent} cannot run as an integrated session"))?;
         let home = self.home.as_deref().ok_or("no home directory")?;
-        let expanded = config_dir
-            .filter(|dir| !dir.trim().is_empty())
+        let expanded = adapter
+            .describe()
+            .account_dir(config_dir)
             .map(|dir| account::expand(home, dir));
-        let folder = cwd.unwrap_or(project);
         let vars = &env::environment().vars;
         // The chats folder's trust is never recorded from the card: the
         // next start there is let go, while the folder holds no more than
@@ -4124,7 +4177,14 @@ impl Core {
                 return Ok(());
             }
         }
-        protocol.trust(home, expanded.as_deref(), vars, folder)
+        if crate::trust::chats(home, folder) {
+            return Err("The chats folder cannot be trusted permanently.".into());
+        }
+        match expected {
+            Some(path) => protocol.trust_confirmed(home, expanded.as_deref(), vars, folder, path),
+            // Older windows only showed the working folder.
+            None => protocol.trust(home, expanded.as_deref(), vars, folder),
+        }
     }
 
     /// Signs the account whose configuration directory is given, the
@@ -5439,6 +5499,9 @@ impl Core {
         if row.run.is_some() || self.token_live(token) {
             return Err(runs_already());
         }
+        if row.terminal {
+            return Err("this terminal session must be started on its machine".into());
+        }
         if let Some(machine) = self.continues_on(token) {
             return Err(format!(
                 "the session {token} continues on {machine}; bring it back here first"
@@ -5637,7 +5700,14 @@ impl Core {
                 .session_store_get()
                 .map(|stored| stored.data)
                 .unwrap_or_default();
-            let found = self.stored_conversations(&store);
+            let mut found = self.stored_conversations(&store);
+            if let Ok(storage) = self.session_store() {
+                for (id, owner) in storage.held_starters(&store) {
+                    if let Some(conversation) = found.get_mut(&id) {
+                        conversation.starter = Some(owner);
+                    }
+                }
+            }
             (store, found)
         });
         for (id, on) in crate::sessions_held::reads_only_unkept(&runs, &store) {
@@ -5698,6 +5768,7 @@ impl Core {
                     for transcript in transcripts.into_iter().filter(|t| ids.contains(&t.id)) {
                         found.entry(transcript.id).or_insert_with(|| {
                             crate::sessions_held::StoredConversation {
+                                starter: None,
                                 harness: agent.to_string(),
                                 account: account.clone(),
                                 last_turn: Some(
@@ -6095,7 +6166,12 @@ impl Core {
                 entry.extend(read);
             }
         }
-        crate::usage::append(home, token, entry, crate::notes::now() as u64 * 1000)
+        let start = entry.get("kind").and_then(serde_json::Value::as_str) == Some("start");
+        crate::usage::append(home, token, entry, crate::notes::now() as u64 * 1000)?;
+        if start {
+            self.session_store()?.usage_started(token);
+        }
+        Ok(())
     }
 
     /// Copies a file to a path the user chose.
@@ -7558,6 +7634,7 @@ pub(crate) mod tests {
             judging: Arc::clone(&judging),
         }));
         Core {
+            pictures: Default::default(),
             desired_harnesses: adapter::SharedRegistry::new((*registry.snapshot()).clone()),
             authors: crate::message_authors::Authors::new(Some(home)),
             registry,
@@ -8238,9 +8315,9 @@ pub(crate) mod tests {
             assert!(!protocol.trusted(&home, account.as_deref(), &vars, &folder));
             core.integrated_trust(
                 agent,
-                &other,
-                Some(&folder),
+                &folder,
                 account.as_deref().and_then(Path::to_str),
+                None,
             )
             .unwrap();
             check(&folder).unwrap();
@@ -8350,7 +8427,7 @@ pub(crate) mod tests {
             let dir = account
                 .as_ref()
                 .map(|dir| dir.to_string_lossy().to_string());
-            core.integrated_trust(agent, &chats, None, dir.as_deref())
+            core.integrated_trust(agent, &chats, dir.as_deref(), None)
                 .unwrap();
             assert!(
                 !protocol.trusted(&home, account.as_deref(), &vars, &chats),
@@ -8371,7 +8448,7 @@ pub(crate) mod tests {
         // not let go.
         let account = home.join("codex-account");
         let named = account.to_string_lossy().to_string();
-        core.integrated_trust("codex", &chats, None, Some(&named))
+        core.integrated_trust("codex", &chats, Some(&named), None)
             .unwrap();
         let other = home.join("other-account");
         assert!(core
@@ -8411,7 +8488,7 @@ pub(crate) mod tests {
             .unwrap();
         let account = home.join("claude-account");
         let named = account.to_string_lossy().to_string();
-        core.integrated_trust("claude-code", &project, None, Some(&named))
+        core.integrated_trust("claude-code", &project, Some(&named), None)
             .unwrap();
         assert!(claude.trusted(&home, Some(&account), &vars, &project));
     }
@@ -8863,7 +8940,7 @@ pub(crate) mod tests {
                 .starts_with(crate::integrated::UNTRUSTED));
         }
         assert_eq!(launch(false).err().as_deref(), Some(NO_TOOLS));
-        core.integrated_trust("claude-code", &home, None, account.to_str())
+        core.integrated_trust("claude-code", &home, account.to_str(), None)
             .unwrap();
         assert_eq!(launch(true).err().as_deref(), Some(NO_TOOLS));
     }
@@ -9834,13 +9911,22 @@ pub(crate) mod tests {
     fn a_lead_started_with_a_team_begins_its_run_and_its_starts_join_it() {
         let home = Scratch::new("api-team-start");
         let folder = Scratch::new("api-team-start-folder");
+        let other = crate::run::tests::repo("api-team-other");
+        crate::run::tests::write(&other, "file", "before");
+        crate::run::tests::commit(&other);
         let core = Core {
+            plugins: Some(crate::plugins::Plugins::new(
+                &home,
+                Arc::new(Recorder::default()),
+            )),
             settings: Some(Arc::new(crate::settings::Store::new(
                 &home,
                 Arc::new(Recorder::default()),
             ))),
             ..core_at(&home)
         };
+        core.plugin_projects(vec![other.to_string_lossy().into_owned()])
+            .unwrap();
         let run = |token: &str, team: Option<&str>, joining: Option<crate::run::Joining>| Run {
             harness_agent: None,
             agent: "claude-code".into(),
@@ -9905,6 +9991,10 @@ pub(crate) mod tests {
             .is_none());
         let state = crate::run::state(&home, "lead").unwrap().unwrap();
         assert_eq!(state.run.team.name, crate::team::QUICK_FIX);
+        assert!(state
+            .run
+            .checkouts
+            .contains_key(&dunce::canonicalize(&other).unwrap()));
         // The lead is told its team, and reads and delegates only.
         let mut lead = run("lead", Some("quick fix"), None);
         core.tell_lead(&mut lead).unwrap();
@@ -11909,6 +11999,50 @@ pub(crate) mod tests {
             client: "c-phone".into(),
             label: "Pixel".into(),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_second_window_finds_the_live_run_and_a_stopped_run_can_restart() {
+        let (core, _recorder, _home, project) = held_by_a_window("api-held-second-window");
+        {
+            let _starting = Leading::new(&core.leading, Some("t-held"));
+            assert!(window_starts_it(&core, &project).is_err());
+        }
+        let first = window_starts_it(&core, &project).unwrap();
+        let refused = window_starts_it(&core, &project).unwrap_err();
+        assert_eq!(refused, format!("session already running: {}", first.id));
+        assert_eq!(runs_of_held(&core), std::slice::from_ref(&first.id));
+        core.integrated_stop(&first.id).unwrap();
+        let next = window_starts_it(&core, &project).unwrap();
+        assert_ne!(first.id, next.id);
+        assert_eq!(runs_of_held(&core), std::slice::from_ref(&next.id));
+        core.integrated_stop(&next.id).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_holds_its_token_against_an_integrated_start() {
+        let (core, _recorder, _home, project) = held_by_a_window("api-held-terminal");
+        let mut command = portable_pty::CommandBuilder::new("/bin/sh");
+        command.args(["-c", "read answer"]);
+        command.cwd(&project);
+        let id = pty::spawn(
+            Arc::clone(&core.sink),
+            Arc::clone(&core.sessions),
+            command,
+            size(80, 24),
+            |_| Box::new(|_| true),
+            (),
+        )
+        .unwrap();
+        core.sessions.bind_token(&id, "t-held");
+        let attempt = window_starts_it(&core, &project);
+        core.pty_kill(&id).unwrap();
+        assert_eq!(
+            attempt.unwrap_err(),
+            format!("session already running: {id}")
+        );
     }
 
     /// A phone starts a session the window holds again: every client is

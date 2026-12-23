@@ -1,18 +1,23 @@
 <script lang="ts">
   import SessionBranch from "./SessionBranch.svelte";
+  import SessionFold from "./SessionFold.svelte";
   import SessionRow from "./SessionRow.svelte";
   import Chevron from "$lib/components/Chevron.svelte";
   import type { ListedSession } from "../phone";
-  import { display, view, expanded, needsYou, sessionKey, startedWords, type SessionTree } from "../sessions.svelte";
-  let { node, all, now, pinned = false, dim = false, nested = false, machine, onOpen }: {
-    node: SessionTree; all: ListedSession[]; now: number; pinned?: boolean;
+  import { display, view, expanded, liveTree, needsYou, sessionKey, startedWords, type SessionTree } from "../sessions.svelte";
+  let { node, now, pinned = false, dim = false, nested = false, machine, onOpen }: {
+    node: SessionTree; now: number; pinned?: boolean;
     dim?: boolean; nested?: boolean; machine?: string; onOpen: (session: ListedSession) => void;
   } = $props();
   const session = $derived(node.session);
   const key = $derived(sessionKey(session));
-  const kids = $derived(all.filter(s => s.starter === session.token && s.token !== session.token));
-  const starter = $derived(all.find(s => s.token === session.starter));
-  const open = $derived(view.query.trim() !== "" || Boolean(expanded[key]));
+  const kids = $derived(node.started);
+  const starter = $derived(node.starter);
+  const searching = $derived(view.query.trim() !== "");
+  const open = $derived(searching || Boolean(expanded[key]));
+  const current = $derived(searching ? node.children : node.children.filter(liveTree));
+  const done = $derived(searching ? [] : node.children.filter(child => !liveTree(child)));
+  const showDone = $derived(Boolean(expanded["done:" + key]));
   function requests(nodes: SessionTree[]): SessionTree[] {
     return nodes.flatMap(n => [...(needsYou(n.session) ? [n] : []), ...requests(n.children)]);
   }
@@ -42,13 +47,28 @@
   {/if}
   {#if open && node.children.length}
     <div class="children" data-testid="sub-sessions">
-      {#each node.children as child, index (sessionKey(child.session))}
+      {#snippet branch(child: SessionTree, more: boolean)}
         <div class="child">
           <span class="rail-in" data-testid="session-rail-in" aria-hidden="true"></span>
-          {#if index < node.children.length - 1}<span class="rail-on" data-testid="session-rail-on" aria-hidden="true"></span>{/if}
-          <SessionBranch nested node={child} {all} {now} dim={!child.session.held && !display.pending(child.session.machine)} {onOpen} />
+          {#if more}<span class="rail-on" data-testid="session-rail-on" aria-hidden="true"></span>{/if}
+          <SessionBranch nested node={child} {now} dim={!child.session.held && !display.pending(child.session.machine)} {onOpen} />
         </div>
+      {/snippet}
+      {#each current as child, index (sessionKey(child.session))}
+        {@render branch(child, index < current.length - 1 || done.length > 0)}
       {/each}
+      {#if done.length}
+        <div class="child">
+          <span class="rail-in fold-rail" aria-hidden="true"></span>
+          {#if showDone}<span class="rail-on" aria-hidden="true"></span>{/if}
+          <SessionFold id={key} count={done.length} done />
+        </div>
+        {#if showDone}
+          {#each done as child, index (sessionKey(child.session))}
+            {@render branch(child, index < done.length - 1)}
+          {/each}
+        {/if}
+      {/if}
     </div>
   {/if}
 </div>
@@ -66,9 +86,7 @@
     min-height: 48px;
     width: calc(100% - 20px);
     margin-left: 20px;
-    /* The tap keeps its 48 pixels and reaches a little into the space below. */
-    margin-bottom: -10px;
-    padding: 4px 10px 20px;
+    padding: 8px 10px;
     border: 0;
     border-radius: var(--radius);
     background: none;
@@ -119,6 +137,8 @@
     border-bottom: 1px solid var(--rule-strong);
     border-bottom-left-radius: var(--radius-sm);
   }
+
+  .fold-rail { height: 24.5px; width: 21px; }
 
   .rail-on {
     top: 20px;

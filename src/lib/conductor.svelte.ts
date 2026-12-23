@@ -70,6 +70,7 @@ import { modelTier, offeredHarnesses } from "$lib/models";
 import { lastSegment } from "$lib/paths";
 import { untrack } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
+import { trustPlace, type TrustPlace } from "$lib/trust";
 import { delegated } from "$lib/delegatedStart";
 import { keepMode } from "$lib/sessionModes";
 
@@ -91,6 +92,7 @@ import {
   byKey,
   byToken,
   close,
+  stopAndClose,
   accountSettled,
   create,
   disown,
@@ -110,6 +112,8 @@ import {
   onGiven,
   onDirected,
   onStartedHistory,
+  localStarts,
+  rememberStart,
   onForgotten,
   onMoved,
   onTurn,
@@ -168,7 +172,7 @@ import { agentNote, atWorkLine, holdsAgentNote, holdsUnansweredNote, OUTCOME_ASK
 import { agentByKey, agentByTitle, agentEfforts, agentOn, allAgents, loadInstalled, type Agent } from "$lib/agents.svelte";
 import { askCatalog, catalogsOf } from "$lib/modelCatalog.svelte";
 import { startAs, startAtOwnEffort } from "$lib/sessionAgents.svelte";
-import { nameKeptBy, outsideCaller, outsideFolder, senderOf, startersFrom } from "$lib/senders.svelte";
+import { byFolder, nameKeptBy, outsideCaller, outsideFolder, sharedStarter, senderOf, startersFrom } from "$lib/senders.svelte";
 import { pluginMark, pluginStarted, pluginStartOf } from "$lib/pluginStarts.svelte";
 import { mixesScripts, readsAsWorkbench, readsAsYou, reservedName, shown } from "$lib/unseen";
 import { within } from "$lib/show.svelte";
@@ -343,7 +347,7 @@ export function stopStarted(key: string): void {
   const owner = startedFor(key);
   // What the caller's reports said of it keeps its name.
   keepName(session);
-  close(key);
+  stopAndClose(key);
   // Stopped for good, it does not go on from its notes.
   forgetNotes([{ project, token: session.token }]);
   if (id === null) return;
@@ -379,7 +383,7 @@ export const PUT_AWAY_AFTER = 5 * 60_000;
 /** The rows on their way to being put away, by key. */
 const puttingAway = new Map<string, ReturnType<typeof setTimeout>>();
 
-/** Closes a started session's row and files it with the earlier sessions,
+/** Closes a started session's row,
     keeping it on its starter's list: the starter did not say it was done
     with it. The list says the workbench put it away. */
 function putAway(key: string) {
@@ -552,7 +556,7 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** The question on screen: which call it holds, who asked, and what for. */
 export interface Ask {
-  trust?: { key: string; folder: string; agent: HarnessId; account: string | null; resolved: string; foreign: string[] | null };
+  trust?: TrustPlace & { key: string; agent: HarnessId; account: string | null; foreign: string[] | null };
   request: Placed;
   /** What the calling session is called, for the title. */
   caller: string;
@@ -1166,6 +1170,7 @@ function placed(caller: string, id: string): Place | null {
     caller's own id, whose kept token two rows of it running at once leave
     to neither. */
 function forget(caller: string, project: string, id: string) {
+  rememberStart(project, id, caller);
   // Remove the stopped session from the project's list before its
   // starter forgets it. A separately reopened row is its own.
   for (const earlier of wholeLineageOf(id, project)) {
@@ -1206,10 +1211,6 @@ function idsOf(token: string): string[] {
     .filter(([id, kept]) => kept.token === token && id !== token)
     .map(([id]) => id);
 }
-
-/** Whether a list is kept under a folder rather than a caller's token: an
-    earlier version's, for a caller whose calls named no session. */
-const byFolder = (caller: string) => /^(?:\/|ssh:\/\/|chord:\/\/|[A-Za-z]:[\\/])/.test(caller);
 
 /** The caller of each remembered session, by the session's id: the first
     caller listed where two remember one, a caller's own list before one
@@ -5182,19 +5183,42 @@ function quotedLine(note: string | null): string | null {
   return `"${chars.length > LINE_CAP ? `${chars.slice(0, LINE_CAP - 1).join("")}…` : line}"`;
 }
 
-/** The id of the session that started this one, when one did: the row's
-    own link, else the one remembered by the row's session id. */
+/** The row's own link, else the caller remembered for this conversation
+    on the machine that runs it. The caller itself may be elsewhere. */
 export function startedFor(key: string | null): string | null {
   if (key === null) return null;
-  return conductor.startedBy[key] ?? ownerOf(byKey(key)?.id ?? null);
+  const direct = conductor.startedBy[key];
+  if (direct !== undefined) return direct;
+  const row = byKey(key);
+  if (!row?.id) return null;
+  const known = owners.get(row.id);
+  return known && hostOf(known.entry.project) === hostOf(row.project) ? known.owner : null;
 }
 
 // A session a caller started answers to the caller: the rows do not call
 // for the user over it unless it needs a permission.
 onDirected((session) => startedFor(session.key) !== null);
 
+/** The local desktop's starts, including those put away. A folder
+    identifies an outside caller only in this window. */
+export function desktopStarters(): Record<string, string> {
+  const history = new Set<string>();
+  for (const [project, rows] of Object.entries(sessions.history))
+    if (hostOf(project) === null)
+      for (const row of rows) history.add(row.id);
+  const starts = new Map<string, string>();
+  const known = new Map(localStarts());
+  for (const [id, owner] of historyOwners.get(null) ?? []) known.set(id, owner);
+  for (const [id, owner] of known) {
+    const kept = sessions.tokens[id];
+    if ((kept !== undefined && hostOf(kept.project) === null) || history.has(id))
+      starts.set(id, sharedStarter(owner));
+  }
+  return Object.fromEntries(starts);
+}
+
 /** A fresh run may have left no transcript. Its earlier conversations
-    stay in Earlier, but resuming one by hand gives it a row of its own. */
+    belong to it until opened by hand as independent rows. */
 const historyOwners = $derived.by(() => {
   const machines = new Map<string | null, Map<string, string>>();
   for (const { owner, entry } of owners.values()) {
@@ -5211,7 +5235,7 @@ function historyStarter(project: string, id: string): string | null {
   return historyOwners.get(hostOf(project))?.get(id) ?? null;
 }
 
-onStartedHistory((project, id) => historyStarter(project, id) !== null);
+onStartedHistory(historyStarter);
 
 /** What a person knows a session by, by its id: its row's name, and once
     the row has gone the name its caller gave it, or the one it was known
@@ -5980,14 +6004,14 @@ function settles<T>(
           const folder = target.cwd ?? target.project;
           const row = byKey(key)!;
           const trust: NonNullable<Ask["trust"]> = {
-            key, folder, agent: target.agent, resolved: folder, foreign: null,
+            key, ...trustPlace(folder), agent: target.agent, foreign: null,
             account: loginCount(row.project, row.agent) > 1 ? loginLabel(row) : null,
           };
           let trusted = false;
           const answer = await askUser(request, target.project, "", false, null, null, null, true, trust, async () => {
             try {
               const status = await core().integratedTrustStatus(target);
-              trust.resolved = status.resolved;
+              Object.assign(trust, trustPlace(folder, status));
               trust.foreign = status.foreign;
               trusted = status.trusted;
               return !trusted;
@@ -5999,8 +6023,8 @@ function settles<T>(
           waitingForTrust.delete(id);
           check();
           if (trusted) return;
-          if (answer !== "once") throw new Error(`The user chose Don't trust for ${folder}.`);
-          await core().integratedTrust(target);
+          if (answer !== "once") throw new Error(`The user chose Don't trust for ${trust.folder}.`);
+          await core().integratedTrust({ ...target, expected: trust.target });
           check();
         } finally {
           waitingForTrust.delete(id);
