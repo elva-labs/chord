@@ -24,6 +24,35 @@ it("renews only the original hold until the claim finishes", async () => {
   expect(hold).toHaveBeenCalledTimes(2);
 });
 
+it("renews again after a renewal is lost", async () => {
+  install();
+  vi.useFakeTimers();
+  hold.mockResolvedValueOnce({ state: "held" });
+  await holdSource(one, () => false);
+  hold.mockRejectedValueOnce(new Error("lost"));
+  hold.mockResolvedValue({ state: "held" });
+  await vi.advanceTimersByTimeAsync(30_000);
+  await vi.advanceTimersByTimeAsync(5_000);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(hold).toHaveBeenCalledTimes(4);
+});
+
+it("polls while the source uploads, over a lost answer", async () => {
+  install();
+  hold.mockResolvedValueOnce({ state: "uploading" });
+  hold.mockRejectedValueOnce(new Error("lost"));
+  hold.mockResolvedValue({ state: "held" });
+  expect(await holdSource(one, () => false)).toBe(hold.mock.calls[0][1].claim);
+  expect(hold).toHaveBeenCalledTimes(3);
+});
+
+it("says why the source did not hold the session", async () => {
+  install();
+  hold.mockRejectedValue(new Error("A queued command needs to finish."));
+  await expect(holdSource(one, () => false)).rejects.toThrow("A queued command");
+  expect(hold).toHaveBeenCalledTimes(1);
+});
+
 function install() {
   vi.stubGlobal("__CHORD_CORE__", {
     relayOpen: async () => ({ host: "chord://source" }),

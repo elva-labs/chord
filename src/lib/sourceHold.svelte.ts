@@ -13,12 +13,18 @@ export const sources = $state<Record<string, Source>>({});
 const wake = new Map<string, () => void>();
 const renewals = new Map<string, ReturnType<typeof setTimeout>>();
 
-function renew(token: string, source: Source): void {
+/** The source gives up a hold it hears nothing about for 90 seconds, so
+    one renewal that fails is made again well before that. */
+const RENEW_EVERY = 30_000;
+const RENEW_AGAIN = 5_000;
+
+function renew(token: string, source: Source, wait = RENEW_EVERY): void {
   if (sources[token] !== source || source.cancelled) return;
   renewals.set(token, setTimeout(async () => {
     const reply = await core().sessionHold(source.host, { token, claim: source.claim, renew: true }).catch(() => null);
-    if (reply?.state === "held") renew(token, source);
-  }, 30_000));
+    if (!reply) renew(token, source, RENEW_AGAIN);
+    else if (reply.state === "held") renew(token, source);
+  }, wait));
 }
 
 export function moveNow(token: string): void {
@@ -30,6 +36,9 @@ export function cancelHold(token: string): void {
   if (sources[token]) sources[token].cancelled = true;
   wake.get(token)?.();
 }
+
+/** How many polls in a row can fail while the source uploads. */
+const UPLOAD_ERRORS = 5;
 
 function nextPoll(token: string): Promise<void> {
   return new Promise((resolve) => {
@@ -54,8 +63,21 @@ export async function holdSource(one: ElsewhereSession, cancelled: () => boolean
   const { host } = await core().relayOpen(offered.device);
   sources[token] = { host, claim: crypto.randomUUID(), waiting: false, now: false, cancelled: false };
   const source = sources[token];
+  let uploading = false;
+  let failed = 0;
   while (!cancelled() && !source.cancelled) {
-    const result = await core().sessionHold(host, { token, claim: source.claim, now: source.now });
+    let result;
+    try {
+      result = await core().sessionHold(host, { token, claim: source.claim, now: source.now });
+      failed = 0;
+    } catch (error) {
+      // The upload goes on without the connection, so a few lost answers
+      // do not end the move.
+      failed += 1;
+      if (!uploading || failed >= UPLOAD_ERRORS) throw error;
+      await nextPoll(token);
+      continue;
+    }
     if (result.state === "legacy") {
       delete sources[token];
       return undefined;
@@ -65,8 +87,9 @@ export async function holdSource(one: ElsewhereSession, cancelled: () => boolean
       renew(token, source);
       return source.claim;
     }
-    if (result.state !== "waiting") throw new Error("The session is no longer on this machine.");
-    source.waiting = true;
+    uploading = result.state === "uploading";
+    if (!uploading && result.state !== "waiting") throw new Error("The session is no longer on this machine.");
+    source.waiting = !uploading;
     if (!source.cancelled) await nextPoll(token);
   }
   return undefined;

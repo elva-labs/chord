@@ -699,8 +699,7 @@ struct Inner {
     /// Told of each conversation seen to go on on another machine, so that
     /// what its sessions here wait on the user for is withdrawn.
     went_elsewhere: OnceLock<WentElsewhere>,
-    moves_lock: Mutex<()>,
-    offers: Mutex<HashMap<String, (sync::moving::Transfer, u64)>>,
+    moves: holding::Moves,
     last_recovery: Mutex<Option<u64>>,
     /// The homes of sessions under an earlier device id of this machine are
     /// being written as this one's.
@@ -904,8 +903,7 @@ impl AccountHere {
                 life: Mutex::new(()),
                 seq: Mutex::new(0),
                 went_elsewhere: OnceLock::new(),
-                moves_lock: Default::default(),
-                offers: Default::default(),
+                moves: Default::default(),
                 last_recovery: Default::default(),
                 taking_up: Default::default(),
             }),

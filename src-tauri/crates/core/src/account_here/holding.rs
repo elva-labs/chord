@@ -7,8 +7,9 @@ use crate::held_moves::{self, Mark};
 use crate::sessions_held::HeldRow;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockWriteGuard};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,15 +29,111 @@ pub struct Request {
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum Status {
     Waiting,
+    /// The session is stopped and its last copy is on its way to the
+    /// account.
+    Uploading,
     /// The account holds the offer for the claim that asked.
     Held,
     Released,
     Moved,
 }
 
+/// How long a hold stands without a word from the machine that asked.
+const RENEWED_FOR_MS: u64 = 90_000;
+
+/// The moves under way from this machine in this run.
+#[derive(Default)]
+pub(super) struct Moves {
+    /// Read by each move as it starts, written while every move is settled.
+    starting: RwLock<()>,
+    /// One lock for each session, so that no move waits for another's.
+    sessions: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    active: Mutex<HashMap<String, Active>>,
+    /// The sessions whose copy is being uploaded, also after the move it
+    /// was for was taken back.
+    pub(super) uploads: Mutex<HashSet<String>>,
+}
+
+struct Active {
+    claim: String,
+    until: u64,
+    stage: Stage,
+}
+
+#[derive(Clone)]
+enum Stage {
+    Uploading,
+    Offered,
+    Failed(String),
+}
+
+pub(super) fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl Moves {
+    fn session(&self, token: &str) -> Arc<Mutex<()>> {
+        held(&self.sessions)
+            .entry(token.to_string())
+            .or_default()
+            .clone()
+    }
+
+    /// Hears from the machine that asked for the hold `claim`, and answers
+    /// how far it is.
+    fn renew(&self, token: &str, claim: &str, now: u64) -> Option<Stage> {
+        let mut active = held(&self.active);
+        let one = active.get_mut(token).filter(|one| one.claim == claim)?;
+        one.until = now.saturating_add(RENEWED_FOR_MS);
+        Some(one.stage.clone())
+    }
+
+    /// Whether the machine that asked for the hold still wants it.
+    fn wanted(&self, token: &str, now: u64) -> bool {
+        held(&self.active)
+            .get(token)
+            .is_some_and(|one| one.until > now && !matches!(one.stage, Stage::Failed(_)))
+    }
+
+    fn reach(&self, token: &str, claim: &str, stage: Stage) {
+        let mut active = held(&self.active);
+        if let Some(one) = active.get_mut(token).filter(|one| one.claim == claim) {
+            one.stage = stage;
+        }
+    }
+}
+
+/// An upload under way. However it ends, its move is not left waiting for
+/// it.
+struct Uploading {
+    inner: Arc<Inner>,
+    mark: Mark,
+    ended: Result<(), String>,
+}
+
+impl Uploading {
+    fn run(&mut self, engine: &Engine, row: &HeldRow) {
+        self.ended = self.inner.publish(engine, &self.mark, row);
+    }
+}
+
+impl Drop for Uploading {
+    fn drop(&mut self) {
+        let stage = match std::mem::replace(&mut self.ended, Ok(())) {
+            Ok(()) => Stage::Offered,
+            Err(why) => Stage::Failed(why),
+        };
+        let moves = &self.inner.moves;
+        moves.reach(&self.mark.token, &self.mark.claim, stage);
+        held(&moves.uploads).remove(&self.mark.token);
+        self.inner.poke();
+    }
+}
+
 impl AccountHere {
     pub fn take_back(&self, token: &str) -> Result<Status, String> {
-        let _guard = self.inner.moves_lock.lock().map_err(|e| e.to_string())?;
+        let lock = self.inner.moves.session(token);
+        let _guard = held(&lock);
         let Some(mark) = held_moves::read(&self.inner.home, token)? else {
             return Ok(Status::Released);
         };
@@ -52,7 +149,9 @@ impl AccountHere {
         ) -> Result<bool, String>,
     ) -> Result<Status, String> {
         let inner = &self.inner;
-        let _guard = inner.moves_lock.lock().map_err(|e| e.to_string())?;
+        let _starting = inner.moves.starting.read().map_err(|e| e.to_string())?;
+        let lock = inner.moves.session(&req.token);
+        let _guard = held(&lock);
         let engine = inner.engine_now()?;
         let source = engine.this_device().map_err(|e| e.to_string())?;
         if let Some(mark) = held_moves::read(&inner.home, &req.token)? {
@@ -65,10 +164,16 @@ impl AccountHere {
             if req.cancel {
                 return inner.resolve(&mark, true);
             }
-            let mut active = inner.offers.lock().expect("offers");
-            if let Some((_, until)) = active.get_mut(&req.token) {
-                *until = inner.time.now().saturating_add(90_000);
-                return Ok(Status::Held);
+            match inner.moves.renew(&req.token, &req.claim, inner.time.now()) {
+                Some(Stage::Uploading) => return Ok(Status::Uploading),
+                Some(Stage::Offered) => return Ok(Status::Held),
+                Some(Stage::Failed(why)) => {
+                    // Released now where the account answers, and else
+                    // once it does.
+                    let _ = inner.resolve(&mark, true);
+                    return Err(why);
+                }
+                None => {}
             }
             return Err("The move was interrupted. Take it back on its machine.".into());
         }
@@ -97,6 +202,9 @@ impl AccountHere {
             .contains(&req.token)
         {
             return Err("The session is no longer on this machine.".into());
+        }
+        if held(&inner.moves.uploads).contains(&req.token) {
+            return Ok(Status::Waiting);
         }
         // Nothing is stopped for a session whose copy cannot be uploaded.
         engine
@@ -145,18 +253,35 @@ impl AccountHere {
         }
         let mark =
             held_moves::read(&inner.home, &req.token)?.ok_or("The hold could not be saved.")?;
-        let ticket = inner.publish(&engine, &mark, row)?;
-        inner.offers.lock().expect("offers").insert(
+        held(&inner.moves.active).insert(
             req.token.clone(),
-            (ticket, inner.time.now().saturating_add(90_000)),
+            Active {
+                claim: req.claim.clone(),
+                until: inner.time.now().saturating_add(RENEWED_FOR_MS),
+                stage: Stage::Uploading,
+            },
         );
-        Ok(Status::Held)
+        held(&inner.moves.uploads).insert(req.token.clone());
+        let mut upload = Uploading {
+            inner: inner.clone(),
+            mark,
+            ended: Err("The upload of the session was cut off.".into()),
+        };
+        let row = row.clone();
+        // A thread that does not start drops the upload, which says so.
+        std::thread::Builder::new()
+            .name("account-move".into())
+            .spawn(move || upload.run(&engine, &row))
+            .map_err(|e| e.to_string())?;
+        Ok(Status::Uploading)
     }
 }
 
 impl Inner {
-    fn publish(&self, engine: &Engine, mark: &Mark, held: &HeldRow) -> Result<Transfer, String> {
-        let mut row = SessionRow::from(held);
+    /// Uploads the last copy of a held session and offers it. Only the
+    /// offer is made under the session's lock, on a move that still stands.
+    fn publish(&self, engine: &Engine, mark: &Mark, listed: &HeldRow) -> Result<(), String> {
+        let mut row = SessionRow::from(listed);
         row.running = false;
         let now = self.time.now();
         let (sessions, notes, work) = elsewhere::gather(
@@ -226,6 +351,13 @@ impl Inner {
             asks,
         };
         let from = engine.this_device().map_err(|e| e.to_string())?;
+        let lock = self.moves.session(&mark.token);
+        let _guard = held(&lock);
+        let stands = held_moves::read(&self.home, &mark.token)?
+            .is_some_and(|now| now.claim == mark.claim && now.left.is_none());
+        if !stands {
+            return Err("The move was taken back.".into());
+        }
         if engine
             .change_home(&mark.token, from, Change::Offer(&ticket), self.time.now())
             .map_err(|e| e.to_string())?
@@ -233,7 +365,7 @@ impl Inner {
         {
             return Err("The session changed during the move.".into());
         }
-        Ok(ticket)
+        Ok(())
     }
 
     /// Reads or takes back the home of a held session and acts on what the
@@ -325,32 +457,50 @@ impl Inner {
         }
     }
 
+    /// Runs `act` on each mark under its session's lock, as it stands then.
+    /// Those of sessions something else is acting on are waited for when
+    /// `wait`, and passed over otherwise.
+    fn each_mark(&self, wait: bool, mut act: impl FnMut(&Mark)) {
+        for mark in held_moves::marks(&self.home) {
+            let lock = self.moves.session(&mark.token);
+            let _guard = if wait {
+                held(&lock)
+            } else {
+                let Ok(guard) = lock.try_lock() else {
+                    continue;
+                };
+                guard
+            };
+            if let Ok(Some(mark)) = held_moves::read(&self.home, &mark.token) {
+                act(&mark);
+            }
+        }
+    }
+
     /// Takes back every move from this machine while the account can still
     /// be asked. No move starts while what is answered first is held.
     pub(super) fn settle_moves(
         &self,
-    ) -> Result<(std::sync::MutexGuard<'_, ()>, Result<(), String>), String> {
-        let guard = self.moves_lock.lock().map_err(|e| e.to_string())?;
+    ) -> Result<(RwLockWriteGuard<'_, ()>, Result<(), String>), String> {
+        let guard = self.moves.starting.write().map_err(|e| e.to_string())?;
         let mut settled = Ok(());
-        for mark in held_moves::marks(&self.home) {
+        self.each_mark(true, |mark| {
             if mark.left.is_none() {
-                settled = settled.and(self.resolve(&mark, true).map(|_| ()));
+                let one = self.resolve(mark, true).map(|_| ());
+                settled = std::mem::replace(&mut settled, Ok(())).and(one);
             }
-        }
+        });
         Ok((guard, settled))
     }
 
     /// Releases the sessions held for a move in `account`, which is deleted
     /// and has none of them any more.
     pub(super) fn release_moves_of(&self, account: &crate::account_crypto::wire::Id) {
-        let Ok(_guard) = self.moves_lock.lock() else {
-            return;
-        };
-        for mark in held_moves::marks(&self.home) {
+        self.each_mark(true, |mark| {
             if mark.left.is_none() && mark.account == account.to_string() {
-                let _ = self.release(&mark, false);
+                let _ = self.release(mark, false);
             }
-        }
+        });
     }
 
     /// Makes this machine the home of its sessions whose home is an earlier
@@ -367,9 +517,8 @@ impl Inner {
             .name("account-homes".into())
             .spawn(move || {
                 for (token, from) in before {
-                    let Ok(_guard) = inner.moves_lock.lock() else {
-                        break;
-                    };
+                    let lock = inner.moves.session(&token);
+                    let _guard = held(&lock);
                     // A held one is settled as its move is.
                     if held_moves::check(&inner.home, &token).is_ok()
                         && engine
@@ -389,7 +538,7 @@ impl Inner {
 
     fn unmark(&self, token: &str) -> Result<(), String> {
         held_moves::remove(&self.home, token)?;
-        self.offers.lock().expect("offers").remove(token);
+        held(&self.moves.active).remove(token);
         self.poke();
         Ok(())
     }
@@ -398,6 +547,8 @@ impl Inner {
     /// claimed the session again: what it held went with that move, unless
     /// the account does not name its claim as having carried it.
     pub(super) fn came_back(&self, token: &str) -> Result<(), String> {
+        let lock = self.moves.session(token);
+        let _guard = held(&lock);
         let Some(mark) = held_moves::read(&self.home, token)? else {
             return Ok(());
         };
@@ -411,27 +562,17 @@ impl Inner {
     }
 
     pub(super) fn recover_moves(self: &Arc<Self>) {
-        let Ok(_guard) = self.moves_lock.try_lock() else {
-            return;
-        };
         let now = self.time.now();
-        let Ok(mut last) = self.last_recovery.lock() else {
-            return;
-        };
-        if last.is_some_and(|at| now.saturating_sub(at) < 3_000) {
-            return;
+        {
+            let mut last = held(&self.last_recovery);
+            if last.is_some_and(|at| now.saturating_sub(at) < 3_000) {
+                return;
+            }
+            *last = Some(now);
         }
-        *last = Some(now);
-        drop(last);
-        for mark in held_moves::marks(&self.home) {
-            let active = self
-                .offers
-                .lock()
-                .expect("offers")
-                .get(&mark.token)
-                .is_some_and(|(_, until)| *until > now);
-            let _ = self.resolve(&mark, !active);
-        }
+        self.each_mark(false, |mark| {
+            let _ = self.resolve(mark, !self.moves.wanted(&mark.token, now));
+        });
     }
 }
 

@@ -2777,6 +2777,25 @@ fn made(offer: &Transfer) -> Taking<'_> {
     }
 }
 
+use crate::account_here::holding::{Request, Status};
+
+/// Polls the hold `req` as its mover does, until the copy is uploaded.
+fn offered(
+    source: &AccountHere,
+    req: &Request,
+    row: &crate::sessions_held::HeldRow,
+) -> Result<Status, String> {
+    let by = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let answer = source.hold(req, row, |_| panic!("stopped twice"))?;
+        if !matches!(answer, Status::Uploading) {
+            return Ok(answer);
+        }
+        assert!(std::time::Instant::now() < by, "the upload did not end");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 impl Two {
     fn source(&self) -> AccountHere {
         let home = self._a_home.path();
@@ -2798,7 +2817,6 @@ impl Two {
 
 #[test]
 fn moving_recovers_on_the_source_after_a_crash_at_each_boundary() {
-    use crate::account_here::holding::{Request, Status};
     use crate::held_moves;
     for phase in ["mark", "upload", "claim", "lost reply"] {
         let two = Two::new(phase);
@@ -2827,6 +2845,7 @@ fn moving_recovers_on_the_source_after_a_crash_at_each_boundary() {
             }
             Ok(true)
         });
+        let answer = answer.and_then(|_| offered(&source, &req, &row));
         let home = two._a_home.path();
         assert!(held_moves::check(home, TOKEN).is_err());
         let transfer = if phase == "mark" {
@@ -2950,8 +2969,8 @@ impl Two {
     }
 
     /// A move of the session to the machine `target`.
-    fn request(&self, target: Id) -> crate::account_here::holding::Request {
-        crate::account_here::holding::Request {
+    fn request(&self, target: Id) -> Request {
+        Request {
             token: TOKEN.into(),
             claim: uuid::Uuid::new_v4().to_string(),
             target: target.to_string(),
@@ -2962,19 +2981,16 @@ impl Two {
     }
 
     /// Holds the session on `source` with `queue` waiting, for `req`.
-    fn held(
-        &self,
-        source: &AccountHere,
-        req: &crate::account_here::holding::Request,
-        queue: Vec<serde_json::Value>,
-    ) {
+    fn held(&self, source: &AccountHere, req: &Request, queue: Vec<serde_json::Value>) {
+        let row = self.moving_row();
         let answer = source
-            .hold(req, &self.moving_row(), |save| {
+            .hold(req, &row, |save| {
                 save(queue, &[])?;
                 Ok(true)
             })
             .unwrap();
-        assert!(matches!(answer, crate::account_here::holding::Status::Held));
+        assert!(matches!(answer, Status::Uploading));
+        assert!(matches!(offered(source, req, &row).unwrap(), Status::Held));
     }
 
     /// Moves the session here, under `claim` when its machine offered one.
@@ -3039,7 +3055,6 @@ fn a_queue_taken_back_goes_along_with_the_next_move() {
 
 #[test]
 fn a_mark_left_behind_does_not_bring_its_queue_back() {
-    use crate::account_here::holding::Status;
     let two = Two::new("old-mark");
     two.publish(true);
     let source = two.source();
@@ -3066,7 +3081,6 @@ fn a_mark_left_behind_does_not_bring_its_queue_back() {
 
 #[test]
 fn a_mark_whose_session_went_blocks_its_start_with_its_queue_settled() {
-    use crate::account_here::holding::Status;
     let two = Two::new("left-mark");
     two.publish(true);
     let source = two.source();
@@ -3136,7 +3150,6 @@ fn a_claim_whose_record_stayed_is_not_taken_in_twice() {
 
 #[test]
 fn a_session_gone_from_the_account_is_released_with_its_queue() {
-    use crate::account_here::holding::Status;
     let two = Two::new("record-gone");
     two.publish(true);
     let source = two.source();
@@ -3178,7 +3191,6 @@ impl Two {
 
 #[test]
 fn a_hold_is_taken_back_under_the_device_id_of_a_later_sign_in() {
-    use crate::account_here::holding::Status;
     let two = Two::new("signed-in-again");
     two.publish(true);
     two.a.know_this_device().unwrap();
@@ -3289,4 +3301,119 @@ fn a_session_that_does_not_sync_is_not_stopped_for_a_move() {
             "stopped"
         ))
         .is_err());
+}
+
+/// Holds every request to `path` until the gate opens.
+#[derive(Clone, Default)]
+struct Gate(Arc<(Mutex<(bool, bool)>, std::sync::Condvar)>);
+
+impl Gate {
+    fn on(two: &Two, path: &'static str) -> Self {
+        let gate = Gate::default();
+        let held = gate.clone();
+        two.server.hook(move |sent| {
+            if sent.path().contains(path) {
+                let (state, moved) = &*held.0;
+                let mut state = state.lock().unwrap();
+                state.0 = true;
+                moved.notify_all();
+                drop(moved.wait_while(state, |state| !state.1).unwrap());
+            }
+        });
+        gate
+    }
+
+    fn reached(&self) {
+        let (state, moved) = &*self.0;
+        let state = state.lock().unwrap();
+        let (state, _) = moved
+            .wait_timeout_while(state, Duration::from_secs(60), |state| !state.0)
+            .unwrap();
+        assert!(state.0, "nothing asked for it");
+    }
+
+    fn open(&self) {
+        self.0 .0.lock().unwrap().1 = true;
+        self.0 .1.notify_all();
+    }
+}
+
+impl Drop for Gate {
+    fn drop(&mut self) {
+        // The hook holds a copy, so only a test's own end counts.
+        if std::thread::panicking() {
+            self.open();
+        }
+    }
+}
+
+#[test]
+fn an_upload_under_way_holds_up_no_other_session_and_can_be_taken_back() {
+    let two = Two::new("slow-upload");
+    two.publish(true);
+    let source = Arc::new(two.source());
+    let there = two._a_home.path();
+    // The copy differs from the one published, so there is one to upload.
+    fs::write(
+        there.join("conversation/session.jsonl"),
+        b"{\"turn\":1}\n{\"turn\":2}\n{\"turn\":3}\n",
+    )
+    .unwrap();
+    let gate = Gate::on(&two, "transcripts");
+    let req = two.request(id(9));
+    let row = two.moving_row();
+    let hold = |req: &Request| {
+        source.hold(req, &row, |save| {
+            save(vec![message("next")], &[])?;
+            Ok(true)
+        })
+    };
+    assert!(matches!(hold(&req).unwrap(), Status::Uploading));
+    gate.reached();
+    assert!(matches!(hold(&req).unwrap(), Status::Uploading));
+    // Another session is acted on meanwhile.
+    let (told, heard) = std::sync::mpsc::channel();
+    let other = source.clone();
+    std::thread::spawn(move || told.send(other.take_back("another").is_ok()));
+    assert!(heard.recv_timeout(Duration::from_secs(30)).unwrap());
+    // Taking it back does not wait for the upload, and the upload that
+    // ends after it offers nothing.
+    assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Released));
+    assert!(matches!(
+        hold(&two.request(id(9))).unwrap(),
+        Status::Waiting
+    ));
+    gate.open();
+    until("the upload over", || {
+        super::super::holding::held(&source.inner().moves.uploads).is_empty()
+    });
+    two.engine().pull(T0 + 60_000).unwrap();
+    assert!(two
+        .engine()
+        .carrying(TOKEN)
+        .unwrap()
+        .unwrap()
+        .offer
+        .is_none());
+    assert_eq!(queued_in(there), ["next"]);
+}
+
+#[test]
+fn an_upload_that_fails_says_so_and_releases_the_session() {
+    let two = Two::new("failed-upload");
+    two.publish(true);
+    let source = two.source();
+    let req = two.request(id(9));
+    let row = two.moving_row();
+    let there = two._a_home.path();
+    fs::remove_dir_all(there.join("conversation")).unwrap();
+    source
+        .hold(&req, &row, |save| {
+            save(vec![message("next")], &[])?;
+            Ok(true)
+        })
+        .unwrap();
+    assert!(offered(&source, &req, &row).is_err());
+    assert!(crate::held_moves::check(there, TOKEN).is_ok());
+    assert_eq!(queued_in(there), ["next"]);
 }
