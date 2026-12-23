@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { stoppedPage, serveWatchedFrame } from "$lib/pageWatch.svelte";
   import { core, type AnyhowFile } from "$lib/core";
   import { putAway } from "$lib/popover";
   import {
@@ -13,7 +14,6 @@
     openedKind,
     outerDocument,
     plainWhy,
-    serveFrame,
     type Anyhow,
     type Opened,
   } from "$lib/pageFrame";
@@ -161,12 +161,16 @@
   let address = $state<string | null>(null);
   /** Whether the app could not serve the page to its frame. */
   let unserved = $state(false);
+  let retried = $state<string | null>(null);
+  let stopped = $derived(retried !== page && stoppedPage(page));
 
   $effect(() => {
     const drawn = outer;
-    if (drawn === null) return;
+    address = null;
+    if (drawn === null || stopped) return;
     unserved = false;
-    return serveFrame(
+    return serveWatchedFrame(
+      { page },
       drawn,
       (given) => (address = given),
       () => (unserved = true),
@@ -396,7 +400,12 @@
   });
 </script>
 
-{#if unserved}
+{#if stopped}
+  <p class="failed" data-testid="media-page-stopped">
+    This page stopped answering and was stopped.
+    <button class="load" onclick={() => retried = page} data-testid="media-page-retry">Run again</button>
+  </p>
+{:else if unserved}
   <p class="failed" data-testid="media-page-failed">This page could not be drawn</p>
 {:else if address !== null}
   <iframe

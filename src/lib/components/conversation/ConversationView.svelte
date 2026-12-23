@@ -1,5 +1,7 @@
 <script lang="ts">
   import { setContext } from "svelte";
+  import McpApp from "./McpApp.svelte";
+  import { stoppedApps } from "$lib/pageWatch.svelte";
   import { appSession } from "$lib/mcpApp";
   import { capsOf, harnessProfile } from "$lib/harness.svelte";
   import { dirFor } from "$lib/accounts.svelte";
@@ -708,7 +710,13 @@
     </div>
   {:else}
     <FindBar bind:open={finding} {conversation} {thread} root={folder} stalled={offLine !== null} {active} host={view} />
+    {#snippet recoveredApps()}
+      {#each stoppedApps(link.handle) as app (app.token)}
+        <McpApp {app} stopped />
+      {/each}
+    {/snippet}
     <Thread
+      {recoveredApps}
       {chatCards}
       bind:this={thread}
       room={finding ? 28 : 0}

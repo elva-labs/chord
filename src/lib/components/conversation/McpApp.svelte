@@ -5,9 +5,9 @@
   import AskChoices from "$lib/components/AskChoices.svelte";
   import { core } from "$lib/core";
   import { appDocument, appServerName, appSession, bridge, type Pending, type View } from "$lib/mcpApp";
-  import { serveFrame } from "$lib/pageFrame";
+  import { serveWatchedFrame } from "$lib/pageWatch.svelte";
 
-  let { app }: { app: { token: string; server: string } } = $props();
+  let { app, stopped = false }: { stopped?: boolean; app: { token: string; server: string } } = $props();
   const questionId = $props.id();
   const fullName = $derived(appServerName(app.server, Infinity));
   const session = getContext<(() => string | null) | undefined>(appSession);
@@ -18,6 +18,7 @@
   let pending = $state.raw<Pending | null>(null);
   let host: ReturnType<typeof bridge> | undefined;
   let release: (() => void) | undefined;
+  let retried = $state(false);
   let timer: ReturnType<typeof setTimeout>;
   let generation = 0;
   let owner = $state("");
@@ -72,6 +73,7 @@
   async function open() {
     const id = session?.();
     if (!id) return;
+    retried = true;
     owner = id;
     refusal = "";
     const run = ++generation;
@@ -83,7 +85,15 @@
       host = bridge(view, message => frame?.contentWindow?.postMessage(message, "*"),
         () => { clearTimeout(timer); status = "ready"; },
         size => { if (!pending) height = size; }, request => pending = request);
-      release = serveFrame(appDocument(view.html), address => src = address, () => close(true));
+      release = serveWatchedFrame(
+        { owner: id, token: app.token, server: app.server },
+        appDocument(view.html),
+        address => {
+          if (session?.() !== id) return close();
+          src = address;
+        },
+        () => close(true),
+      );
     } catch {
       if (run === generation) close(true);
     }
@@ -107,6 +117,7 @@
     <header>
       <strong>MCP app · <Plain text={appServerName(app.server)} /></strong>
       {#if status === "closed" || status === "failed"}
+        {#if stopped && !retried}<span data-testid="app-stopped">This app stopped answering and was stopped.</span>{/if}
         {#if status === "failed"}<span>App unavailable.</span>{/if}
         <button onclick={open} data-testid="app-open">Open app</button>
       {:else}

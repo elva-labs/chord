@@ -47,6 +47,7 @@
    */
   interface Props {
     autoEarlier?: boolean;
+    recoveredApps?: import("svelte").Snippet;
     chatCards?: import("svelte").Snippet<[number]>;
     conversation: Conversation;
     /** The session's machine is out of reach: the thread stops where its
@@ -146,6 +147,7 @@
 
   let {
     autoEarlier = false,
+    recoveredApps,
     chatCards,
     conversation,
     stalled = false,
@@ -1541,6 +1543,7 @@
     {/each}
     </div>
     {/if}
+    {@render recoveredApps?.()}
     {#each goalAfter.last as line (line.id)}<div class="row">{@render goalLine(line)}</div>{/each}
     {#each forkAfter.last as line (line.id)}<div class="row">{@render forkLine(line)}</div>{/each}
 
