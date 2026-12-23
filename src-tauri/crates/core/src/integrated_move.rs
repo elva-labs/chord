@@ -1,5 +1,7 @@
 //! The transition from an armed move to a stopped process runs under the
 //! lock used to admit messages, answer requests and hand over queued work.
+#![cfg_attr(target_env = "musl", allow(dead_code))]
+
 use super::*;
 
 pub(super) const MOVING: &str = "This session is moving.";

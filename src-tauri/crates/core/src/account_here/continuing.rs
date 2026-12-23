@@ -395,14 +395,6 @@ pub enum ContinueOutcome {
 }
 
 impl super::AccountHere {
-    pub(crate) fn awaiting_claim(&self, token: &str) -> bool {
-        let slot = self.inner.waits();
-        slot.waits
-            .runs
-            .get(token)
-            .is_some_and(|run| run.settled.is_none() && run.continued.transfer.is_some())
-    }
-
     /// The checks of the session `token` of another machine, read against
     /// the project `folders` the window has open, with the work going
     /// `into` the place asked for or else where the checks put it, under
@@ -1755,7 +1747,7 @@ impl Inner {
                 &continued.placed.session,
                 &ticket.asks,
             )?;
-            super::holding::save_queue(&self.home, &continued.token, &ticket.queue)?;
+            crate::held_moves::save_queue(&self.home, &continued.token, &ticket.queue)?;
         }
         Ok(())
     }

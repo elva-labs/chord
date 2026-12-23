@@ -24,10 +24,6 @@ use crate::{activity, env, git, hook, project, pty, shell, transcripts, watch};
 
 #[path = "api_goal_seat.rs"]
 mod goal_seat;
-#[cfg(all(
-    any(target_os = "macos", target_os = "windows", target_os = "linux"),
-    not(target_env = "musl")
-))]
 #[path = "api_moving.rs"]
 mod moving;
 #[path = "api_review.rs"]
@@ -2903,32 +2899,25 @@ impl Core {
         starting || self.live_run(token).is_some()
     }
 
-    fn check_move(&self, token: Option<&str>, _session: Option<&str>) -> Result<(), String> {
-        #[cfg(all(
-            any(target_os = "macos", target_os = "windows", target_os = "linux"),
-            not(target_env = "musl")
-        ))]
-        if let (Some(home), Some(session)) = (self.home(), _session) {
-            crate::account_here::holding::check_conversation(home, session)?;
-        }
-        if let Some(token) = token.map(str::trim) {
-            #[cfg(all(
-                any(target_os = "macos", target_os = "windows", target_os = "linux"),
-                not(target_env = "musl")
-            ))]
-            if let Some(home) = self.home() {
-                crate::account_here::holding::check(home, token)?;
-                if self
-                    .account
-                    .as_ref()
-                    .is_some_and(|account| account.awaiting_claim(token))
-                {
-                    return Err("The move is waiting for the account.".into());
+    /// Refuses a session that is moving: held here for another machine,
+    /// brought here with its claim unanswered, or gone on elsewhere.
+    fn check_move(&self, token: Option<&str>, session: Option<&str>) -> Result<(), String> {
+        if let Some(home) = self.home() {
+            if let Some(session) = session {
+                crate::held_moves::check_conversation(home, session)?;
+                for row in self.sessions_held() {
+                    if row.conversation.as_deref() == Some(session) {
+                        crate::held_moves::check(home, &row.token)?;
+                    }
                 }
             }
-            if let Some(machine) = self.continues_on(token) {
-                return Err(format!("The session continues on {machine}."));
+            if let Some(token) = token.map(str::trim) {
+                crate::held_moves::check(home, token)?;
+                crate::held_moves::check_claimed(home, token)?;
             }
+        }
+        if let Some(machine) = token.and_then(|token| self.continues_on(token.trim())) {
+            return Err(format!("The session continues on {machine}."));
         }
         Ok(())
     }
@@ -3637,14 +3626,8 @@ impl Core {
             }),
         )
         .inspect(|started| {
-            #[cfg(all(
-                any(target_os = "macos", target_os = "linux", target_os = "windows"),
-                not(target_env = "musl")
-            ))]
             if let (Some(home), Some(token)) = (self.home(), token) {
-                if let Err(error) =
-                    crate::account_here::holding::deliver(self, home, token, &started.id)
-                {
+                if let Err(error) = self.deliver_queue(home, token, &started.id) {
                     eprintln!("Could not restore the session queue: {error}");
                 }
             }
@@ -12201,7 +12184,7 @@ pub(crate) mod tests {
         core.authors.reserve(msg, Some(&sender)).unwrap();
         let event =
             serde_json::json!({"message":msg, "text":"keep going", "images":[], "sender":sender});
-        crate::account_here::holding::save_queue(&home, "t-held", &[event]).unwrap();
+        crate::held_moves::save_queue(&home, "t-held", &[event]).unwrap();
         let started = window_starts_it(&core, &project).unwrap();
         assert!(crate::integrated::given(&core.integrated, &started.id, msg));
         assert_eq!(core.authors.get(msg), Some(sender));
@@ -12210,10 +12193,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn a_damaged_mark_refuses_its_own_session_and_no_other() {
+        let (core, _recorder, home, project) = held_by_a_window("damaged-move");
+        let damaged = crate::held_moves::file(&home, "t-other");
+        std::fs::create_dir_all(damaged.parent().unwrap()).unwrap();
+        std::fs::write(damaged, "{").unwrap();
+        assert!(core
+            .check_move(Some("t-other"), None)
+            .unwrap_err()
+            .contains("moving"));
+        assert!(core.check_move(None, Some("another-conversation")).is_ok());
+        let started = window_starts_it(&core, &project).unwrap();
+        crate::integrated::stop(&core.integrated, &started.id).unwrap();
+        let conversation = held_row(&project, None).conversation.unwrap();
+        std::fs::write(crate::held_moves::file(&home, "t-held"), "{").unwrap();
+        assert!(core
+            .check_move(None, Some(&conversation))
+            .unwrap_err()
+            .contains("moving"));
+    }
+
+    #[test]
     #[cfg(all(unix, not(target_env = "musl")))]
     fn moving_mark_refuses_the_window_and_phone_after_a_restart() {
         let (core, _recorder, home, project) = held_by_a_window("held-move");
-        crate::account_here::holding::mark_for_test(&home, "t-held");
+        crate::held_moves::mark_for_test(&home, "t-held");
         assert!(core.check_move(None, Some("held-conversation")).is_err());
         assert!(window_starts_it(&core, &project)
             .unwrap_err()

@@ -1,6 +1,11 @@
 use super::Core;
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows", target_os = "linux"),
+    not(target_env = "musl")
+))]
 use crate::account_here::holding::{Request, Status};
-use crate::integrated;
+use crate::{held_moves, integrated};
+use std::path::Path;
 
 impl Core {
     /// An authored message can come back with its reservation when a move
@@ -30,6 +35,29 @@ impl Core {
         Ok(())
     }
 
+    /// Sends the messages that wait for the session `token` to its run `id`,
+    /// in the order they were queued.
+    pub(super) fn deliver_queue(&self, home: &Path, token: &str, id: &str) -> Result<(), String> {
+        let queue = held_moves::queued(home, token)?;
+        for (i, event) in queue.iter().enumerate() {
+            let message = event["message"]
+                .as_str()
+                .ok_or("Missing queued message id")?;
+            let text = event["text"].as_str().ok_or("Missing queued text")?;
+            let images: Vec<integrated::Image> =
+                serde_json::from_value(event["images"].clone()).map_err(|e| e.to_string())?;
+            let sender =
+                serde_json::from_value(event["sender"].clone()).map_err(|e| e.to_string())?;
+            self.replay_message(id, message, text, &images, sender)?;
+            held_moves::save_queue(home, token, &queue[i + 1..])?;
+        }
+        Ok(())
+    }
+
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows", target_os = "linux"),
+        not(target_env = "musl")
+    ))]
     pub fn session_hold(&self, req: &Request) -> Result<Status, String> {
         let rows = self.sessions_held();
         let row = rows

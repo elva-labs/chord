@@ -2104,6 +2104,12 @@ impl Inner {
     /// The overview as it is now, numbered to emit or to answer a call.
     /// It is built under the number's lock, so one built later always
     /// carries a higher number.
+    /// The sessions here held for a move, signed in or not.
+    fn held_for_move(&self) -> Vec<String> {
+        let rows = self.slot().held.rows.clone();
+        holding::tokens(&self.home, &rows)
+    }
+
     fn overview(&self) -> Overview {
         let mut seq = self
             .seq
@@ -2303,7 +2309,7 @@ impl Inner {
                 .collect();
             overview.elsewhere = self.elsewhere();
             overview.moved_away = self.moved_away_views();
-            overview.moving = holding::tokens(&self.home).unwrap_or_default();
+            overview.moving = self.held_for_move();
             overview.projects = engine
                 .projects()
                 .unwrap_or_default()

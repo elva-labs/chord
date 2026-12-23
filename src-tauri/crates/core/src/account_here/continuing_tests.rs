@@ -2790,7 +2790,8 @@ impl Two {
 
 #[test]
 fn moving_recovers_on_the_source_after_a_crash_at_each_boundary() {
-    use crate::account_here::holding::{self, Request, Status};
+    use crate::account_here::holding::{Request, Status};
+    use crate::held_moves;
     for phase in ["mark", "upload", "claim", "lost reply"] {
         let two = Two::new(phase);
         two.publish(true);
@@ -2819,7 +2820,7 @@ fn moving_recovers_on_the_source_after_a_crash_at_each_boundary() {
             Ok(true)
         });
         let home = two._a_home.path();
-        assert!(holding::check(home, TOKEN).is_err());
+        assert!(held_moves::check(home, TOKEN).is_err());
         let transfer = if phase == "mark" {
             assert_eq!(answer.unwrap_err(), "crash");
             None
@@ -2869,10 +2870,10 @@ fn moving_recovers_on_the_source_after_a_crash_at_each_boundary() {
                     Claim::Claimed
                 );
                 two.reread();
-                assert!(two.here.awaiting_claim(TOKEN));
+                assert!(held_moves::check_claimed(two._home._home.path(), TOKEN).is_err());
                 assert!(two.here.continue_undo(TOKEN).is_err());
                 let recovered = two.here.continue_claim(TOKEN).unwrap();
-                assert!(!two.here.awaiting_claim(TOKEN));
+                assert!(held_moves::check_claimed(two._home._home.path(), TOKEN).is_ok());
                 recovered
             } else {
                 outcome
@@ -2885,10 +2886,10 @@ fn moving_recovers_on_the_source_after_a_crash_at_each_boundary() {
         drop(source);
         two.server.state().offline = true;
         two.source().inner().recover_moves();
-        assert!(holding::check(home, TOKEN).is_err());
+        assert!(held_moves::check(home, TOKEN).is_err());
         two.server.state().offline = false;
         let restarted = two.source();
-        assert!(holding::check(home, TOKEN).is_err());
+        assert!(held_moves::check(home, TOKEN).is_err());
         restarted.inner().recover_moves();
         let here = two
             .engine()
@@ -2898,12 +2899,12 @@ fn moving_recovers_on_the_source_after_a_crash_at_each_boundary() {
         let there = two.a.homed_here().unwrap().contains(&TOKEN.to_owned());
         assert_ne!(here, there);
         assert_eq!(here, claimed);
-        assert_eq!(holding::check(home, TOKEN).is_ok(), there);
+        assert_eq!(held_moves::check(home, TOKEN).is_ok(), there);
         let owner = if here { two._home._home.path() } else { home };
         let session = if here { "resumed" } else { "c0ffee" };
         let asks = crate::kept_asks::kept(&crate::kept_asks::path(owner), session);
         assert_eq!(asked_by_all(&asks), ["q1"]);
-        assert_eq!(holding::queued_for_test(owner, TOKEN)[0]["text"], "next");
+        assert_eq!(held_moves::queued(owner, TOKEN).unwrap()[0]["text"], "next");
         if there {
             let renewal = Request { renew: true, ..req };
             assert!(restarted

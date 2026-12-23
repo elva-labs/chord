@@ -3,11 +3,11 @@
 use super::{conversations, elsewhere, snapshots, AccountHere, Inner, SessionRow};
 use crate::account_sync::moving::{Change, Claim, Transfer};
 use crate::account_sync::Engine;
+use crate::held_moves::{self, Mark};
 use crate::sessions_held::HeldRow;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 #[derive(Debug, Deserialize)]
@@ -33,85 +33,10 @@ pub enum Status {
     Moved,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Mark {
-    pub token: String,
-    pub claim: String,
-    pub target: String,
-    conversation: String,
-    account: String,
-    source: String,
-    queue: Vec<Value>,
-    #[serde(flatten)]
-    extra: serde_json::Map<String, Value>,
-}
-
-fn folder(home: &Path) -> PathBuf {
-    crate::home::dir(home).join("moving")
-}
-fn file(home: &Path, token: &str) -> PathBuf {
-    let digest: String = Sha256::digest(token.trim().as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    folder(home).join(format!("{digest}.json"))
-}
-
-pub(crate) fn check(home: &Path, token: &str) -> Result<(), String> {
-    if file(home, token).try_exists().map_err(|e| e.to_string())? {
-        return Err("This session is moving.".into());
-    }
-    Ok(())
-}
-
-pub(crate) fn check_conversation(home: &Path, conversation: &str) -> Result<(), String> {
-    if marks(home)?.iter().any(|m| m.conversation == conversation) {
-        return Err("This session is moving.".into());
-    }
-    Ok(())
-}
-
-fn read(home: &Path, token: &str) -> Result<Option<Mark>, String> {
-    let path = file(home, token);
-    match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(|e| format!("{}: {e}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.to_string()),
-    }
-}
-
-fn save(home: &Path, mark: &Mark) -> Result<(), String> {
-    let text = serde_json::to_string(mark).map_err(|e| e.to_string())?;
-    crate::hook::write_whole_at(&file(home, &mark.token), &text, None).map(|_| ())
-}
-
-fn marks(home: &Path) -> Result<Vec<Mark>, String> {
-    let files = match std::fs::read_dir(folder(home)) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-        result => result.map_err(|e| e.to_string())?,
-    };
-    let mut result = vec![];
-    for entry in files {
-        let path = entry.map_err(|e| e.to_string())?.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("json") {
-            continue;
-        }
-        let mark: Mark = serde_json::from_slice(&std::fs::read(&path).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-        if file(home, &mark.token) == path {
-            result.push(mark)
-        }
-    }
-    Ok(result)
-}
-
 impl AccountHere {
     pub fn take_back(&self, token: &str) -> Result<Status, String> {
         let _guard = self.inner.moves_lock.lock().map_err(|e| e.to_string())?;
-        let Some(mark) = read(&self.inner.home, token)? else {
+        let Some(mark) = held_moves::read(&self.inner.home, token)? else {
             return Ok(Status::Released);
         };
         self.inner.resolve(&mark, true)
@@ -129,7 +54,7 @@ impl AccountHere {
         let _guard = inner.moves_lock.lock().map_err(|e| e.to_string())?;
         let engine = inner.engine_now()?;
         let source = engine.this_device().map_err(|e| e.to_string())?;
-        if let Some(mark) = read(&inner.home, &req.token)? {
+        if let Some(mark) = held_moves::read(&inner.home, &req.token)? {
             if mark.claim != req.claim || mark.target != req.target {
                 return Err("This session is already moving.".into());
             }
@@ -190,7 +115,7 @@ impl AccountHere {
                     }
                 }
             }
-            save(
+            held_moves::save(
                 &inner.home,
                 &Mark {
                     token: req.token.clone(),
@@ -207,7 +132,8 @@ impl AccountHere {
         if !stop(&save_mark)? {
             return Ok(Status::Waiting);
         }
-        let mark = read(&inner.home, &req.token)?.ok_or("The hold could not be saved.")?;
+        let mark =
+            held_moves::read(&inner.home, &req.token)?.ok_or("The hold could not be saved.")?;
         let ticket = inner.publish(&engine, &mark, row)?;
         inner.offers.lock().expect("offers").insert(
             req.token.clone(),
@@ -319,7 +245,7 @@ impl Inner {
             Claim::Claimed if !release => return Ok(Status::Waiting),
             Claim::Claimed => {
                 if !mark.queue.is_empty() {
-                    save_queue(&self.home, &mark.token, &mark.queue)?;
+                    held_moves::save_queue(&self.home, &mark.token, &mark.queue)?;
                 }
                 Status::Released
             }
@@ -331,16 +257,14 @@ impl Inner {
                 Status::Moved
             }
         };
-        std::fs::remove_file(file(&self.home, &mark.token)).map_err(|e| e.to_string())?;
+        std::fs::remove_file(held_moves::file(&self.home, &mark.token))
+            .map_err(|e| e.to_string())?;
         self.offers.lock().expect("offers").remove(&mark.token);
         self.poke();
         Ok(status)
     }
 
     pub(super) fn recover_moves(self: &Arc<Self>) {
-        if !folder(&self.home).exists() {
-            return;
-        }
         let Ok(_guard) = self.moves_lock.try_lock() else {
             return;
         };
@@ -353,7 +277,7 @@ impl Inner {
         }
         *last = Some(now);
         drop(last);
-        for mark in marks(&self.home).unwrap_or_default() {
+        for mark in held_moves::marks(&self.home) {
             let active = self
                 .offers
                 .lock()
@@ -365,68 +289,21 @@ impl Inner {
     }
 }
 
-fn queue_file(home: &Path, token: &str) -> PathBuf {
-    file(home, token).with_extension("queue")
-}
-
-pub(crate) fn save_queue(home: &Path, token: &str, queue: &[Value]) -> Result<(), String> {
-    let data = serde_json::to_string(queue).map_err(|e| e.to_string())?;
-    crate::hook::write_whole_at(&queue_file(home, token), &data, None).map(|_| ())
-}
-
-pub(super) fn tokens(home: &Path) -> Result<Vec<String>, String> {
-    let mut list: Vec<_> = marks(home)?.into_iter().map(|m| m.token).collect();
+/// The tokens of the sessions held here, those whose mark does not read
+/// found among `rows`.
+pub(super) fn tokens(home: &std::path::Path, rows: &[SessionRow]) -> Vec<String> {
+    let mut list: Vec<_> = held_moves::marks(home)
+        .into_iter()
+        .map(|mark| mark.token)
+        .chain(
+            rows.iter()
+                .filter(|row| held_moves::check(home, &row.token).is_err())
+                .map(|row| row.token.clone()),
+        )
+        .collect();
     list.sort();
-    Ok(list)
-}
-
-pub(crate) fn deliver(
-    core: &crate::api::Core,
-    home: &Path,
-    token: &str,
-    id: &str,
-) -> Result<(), String> {
-    let path = queue_file(home, token);
-    let bytes = match std::fs::read(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        result => result.map_err(|e| e.to_string())?,
-    };
-    let queue: Vec<Value> = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    for (i, event) in queue.iter().enumerate() {
-        let message = event["message"]
-            .as_str()
-            .ok_or("Missing queued message id")?;
-        let text = event["text"].as_str().ok_or("Missing queued text")?;
-        let images: Vec<crate::integrated::Image> =
-            serde_json::from_value(event["images"].clone()).map_err(|e| e.to_string())?;
-        let sender = serde_json::from_value(event["sender"].clone()).map_err(|e| e.to_string())?;
-        core.replay_message(id, message, text, &images, sender)?;
-        save_queue(home, token, &queue[i + 1..])?;
-    }
-    std::fs::remove_file(path).map_err(|e| e.to_string())
-}
-
-#[cfg(test)]
-pub(super) fn queued_for_test(home: &Path, token: &str) -> Vec<Value> {
-    serde_json::from_slice(&std::fs::read(queue_file(home, token)).unwrap()).unwrap()
-}
-
-#[cfg(all(test, unix))]
-pub(crate) fn mark_for_test(home: &Path, token: &str) {
-    save(
-        home,
-        &Mark {
-            token: token.into(),
-            claim: "in progress".into(),
-            target: "there".into(),
-            conversation: "held-conversation".into(),
-            account: "account".into(),
-            source: "here".into(),
-            queue: vec![],
-            extra: Default::default(),
-        },
-    )
-    .unwrap();
+    list.dedup();
+    list
 }
 
 impl AccountHere {
