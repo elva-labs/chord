@@ -38,11 +38,11 @@ fn open_url_is_scoped_to_web_links() {
 }
 
 #[test]
-fn profile_pictures_allow_only_the_github_avatar_host_on_the_web() {
+fn the_page_loads_no_image_from_the_web() {
     let config: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
     assert_eq!(
         config["app"]["security"]["csp"]["img-src"],
-        "'self' data: blob: https://avatars.githubusercontent.com"
+        "'self' data: blob:"
     );
 }
 

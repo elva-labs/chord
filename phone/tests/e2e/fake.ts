@@ -35,6 +35,12 @@ export interface FakePhone {
   resolutions?:import("../../src/notifications.svelte").Resolution[];
   oldService?:boolean;
   accountSettings?: AccountSettings;
+  /** What the phone kept of Settings from an earlier run. */
+  keptSettings?: AccountSettings;
+  /** The account service does not answer until `answerSettings`. */
+  settingsHeld?: boolean;
+  /** Why the account service cannot be reached. */
+  settingsError?: string;
   appearance?: AccountAppearance;
   signOutOffline?: boolean;
   stage?: Stage;
@@ -98,6 +104,8 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
     const histories = options.histories ?? {};
     heard.outgoing = options.outgoing ?? null;
     const appearanceListeners = new Set<() => void>();
+    /** The reads of Settings under way, each ended by the spec. */
+    const held: (() => void)[] = [];
     const items: ConversationItem[] = [];
     const itemListeners = new Set<(item: ConversationItem) => void>();
     let machine = "";
@@ -230,6 +238,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       if (pairing.state === "paired" && (view.state !== "paired" || view.account !== pairing.account))
         heard.outgoing = null;
       pairing = view;
+      if (view.state !== "paired") delete options.keptSettings;
       if (gate !== "open") return;
       for (const listener of pairingListeners) listener(view);
     };
@@ -272,7 +281,14 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       async outgoing(words) { if (words !== undefined) { heard.outgoing = words; return null; } requireOpen(); return heard.outgoing ?? null; },
     onAppearance: async (heard) => { appearanceListeners.add(heard); return () => { appearanceListeners.delete(heard); }; },
     async appearance() { requireOpen(); return options.appearance ?? { look: null, themes: [] }; },
-    async settings() { requireOpen(); return options.accountSettings ?? { name: "Sample Person", login: "sample", picture: null, devices: [] }; },
+    async settings() {
+      requireOpen();
+      if (options.settingsHeld) await new Promise<void>((resolve) => held.push(resolve));
+      if (options.settingsError) throw { message: options.settingsError };
+      // The app answers null where the service has no notifications.
+      return structuredClone({ notifications: null, ...(options.accountSettings ?? { name: "Sample Person", login: "sample", picture: null, devices: [] }) });
+    },
+    async keptSettings() { requireOpen(); return options.keptSettings ?? null; },
     async rename(name) { requireOpen(); const current = options.accountSettings?.devices.find(d => d.current); if (current) current.name = name; },
       async signOut() { requireOpen(); tellPairing({ state: "unpaired", ended: options.signOutOffline ? "sign-out-offline" : "signed-out" }); },
       async gate() {
@@ -440,6 +456,10 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
     page.__TELL_EVENT__ = tellEvent;
     page.__SET_CONVERSATION__ = (token: string, next: FakeConversation) => { conversations[token] = next; };
     page.__TELL_AGAIN__ = () => tellItem({ again: "missed" });
+    page.__ANSWER_SETTINGS__ = () => {
+      options.settingsHeld = false;
+      held.splice(0).forEach((end) => end());
+    };
     page.__END_STARTS__ = () => starts.splice(0).forEach((end) => end());
     page.__SET_PAIRING__ = tellPairing;
     page.__SET_APPEARANCE__ = (value: AccountAppearance) => {
@@ -508,4 +528,9 @@ export async function setAppearance(page: Page, value: AccountAppearance) {
 
 export async function setConversation(page: Page, token: string, conversation: FakeConversation) {
   await page.evaluate(({ token, conversation }) => (window as unknown as { __SET_CONVERSATION__: (token: string, conversation: FakeConversation) => void }).__SET_CONVERSATION__(token, conversation), { token, conversation });
+}
+
+/** Lets the account service answer the reads of Settings it was holding. */
+export async function answerSettings(page: Page) {
+  await page.evaluate(() => (window as unknown as { __ANSWER_SETTINGS__: () => void }).__ANSWER_SETTINGS__());
 }
