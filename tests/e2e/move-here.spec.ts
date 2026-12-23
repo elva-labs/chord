@@ -327,10 +327,27 @@ test("a way back the account does not answer keeps the session shut until it doe
 
 test("a session going back when this machine signed out starts here once confirmed", async ({ page }) => {
   const why = "This machine is not syncing with the account";
-  await setup(page, { fake: { __movesHere: [movedHere], __moveBackUnsure: why, __moveBackAnyway: true } });
+  await setup(page, { fake: { __movesHere: [movedHere], __moveBackUnsure: why } });
   await openLive(page);
   await moveFromRow(page);
   await page.getByTestId("moved-here-undo").click();
+  await expect(says(page)).toHaveText("Moving back to Juniper…");
+  // Each change of the account is heard at once.
+  const account = (cannot: string, fields: Record<string, unknown>) =>
+    page.evaluate(({ cannot, told }) => {
+      const w = window as unknown as { __moveBackAnyway?: string; __setAccountOverview: (o: unknown) => void };
+      w.__moveBackAnyway = cannot;
+      w.__setAccountOverview(told);
+    }, { cannot, told: { ...overview(tide), ...fields } });
+  await account("otherAccount", { login: "someone-else" });
+  await expect(says(page)).toHaveText("It may be back on Juniper. Sign in to the account it moved here in to find out.");
+  await shoot(page, "07-anyway-other");
+  await account("deleted", { signedIn: false, login: null, sync: { state: "off" } });
+  await expect(says(page)).toHaveText("It may be back on Juniper. The account it moved here in was deleted, so Chord cannot find out.");
+  await shoot(page, "07-anyway-deleted");
+  await account("signedOut", { signedIn: false, login: null, signInRanOut: true, sync: { state: "off" } });
+  await expect(says(page)).toHaveText("It may be back on Juniper. Sign in to your account again to find out.");
+  await account("signedOut", { signedIn: false, login: null, sync: { state: "off" } });
   await expect(says(page)).toHaveText("It may be back on Juniper. Sign in to your account to find out.");
   await expect(composer(page)).not.toBeEditable();
   const button = page.getByTestId("move-anyway");
@@ -339,7 +356,7 @@ test("a session going back when this machine signed out starts here once confirm
   await button.click();
   const ask = page.getByTestId("move-anyway-ask");
   await expect(ask).toBeInViewport();
-  await expect(ask).toContainText("If it is, it can then run on both machines.");
+  await expect(ask).toContainText("The account cannot tell whether it is back on Juniper. If it is, it can then run on both machines.");
   await expect(page.getByTestId("move-anyway-ask-cancel")).toBeFocused();
   await shoot(page, "07-anyway-ask");
   await page.keyboard.press("Escape");

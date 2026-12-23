@@ -42,6 +42,7 @@ import { heldAway, heldHere, movedAwayOf } from "$lib/movedAway.svelte";
 import { relay } from "$lib/relay.svelte";
 import { resetSessionKinds } from "$lib/sessionKind.svelte";
 import { create, keepTokenFor, reset as resetSessions, sessions } from "$lib/sessions.svelte";
+import { startup } from "$lib/startup.svelte";
 import { workspace } from "$lib/workspace.svelte";
 
 vi.mock("$lib/persist", () => ({ persist: () => {} }));
@@ -178,6 +179,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   heldAs.length = 0;
   progress = null;
+  startup.settled = true;
   resetContinuing();
   closeElsewhere();
   localStorage.removeItem("chord.continuedLines");
@@ -194,6 +196,7 @@ beforeEach(() => {
 
 afterEach(() => {
   resetContinuing();
+  startup.settled = false;
   vi.useRealTimers();
   vi.restoreAllMocks();
   delete (window as unknown as { __CHORD_CORE__?: unknown }).__CHORD_CORE__;
@@ -430,7 +433,7 @@ describe("moving it back", () => {
     await moveHere("t1");
     await vi.waitFor(() => expect(continuing.arrived.t1.undo).toBe(true));
     vi.useFakeTimers();
-    fake.accountMoveBack.mockResolvedValue({ outcome: "unsure", reason: "offline", anyway: false });
+    fake.accountMoveBack.mockResolvedValue({ outcome: "unsure", reason: "offline", anyway: null });
     fake.accountMovedHere.mockResolvedValue([{ ...ARRIVED, returning: true }]);
     await undoMove("t1");
     expect(move()).toMatchObject({ phase: "returning", reason: "offline" });
@@ -457,6 +460,72 @@ describe("moving it back", () => {
     await vi.advanceTimersByTimeAsync(3_000);
     expect(fake.accountMoveBack).toHaveBeenCalledWith("t1");
     expect(move()).toBeUndefined();
+    fake.accountMovedHere.mockResolvedValue([ARRIVED]);
+  });
+
+  it("asks and tells nothing before the rows from before the start are back, and asks at once then", async () => {
+    vi.useFakeTimers();
+    startup.settled = false;
+    fake.accountMovedHere.mockResolvedValue([{ ...ARRIVED, returning: true }]);
+    const stop = followContinuing();
+    flushSync();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(move()).toMatchObject({ phase: "returning" });
+    expect(sessions.all).toHaveLength(0);
+    expect(fake.accountMoveBack).not.toHaveBeenCalled();
+    expect(fake.accountMovedBackTold).not.toHaveBeenCalled();
+
+    // The row is restored, and closes once the account says it went.
+    keepTokenFor("abc", "t1", PROJECT);
+    create(PROJECT, "abc", "claude-code");
+    expect(sessions.all[0].token).toBe("t1");
+    fake.accountMovedHere.mockResolvedValue([]);
+    startup.settled = true;
+    flushSync();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.accountMoveBack).toHaveBeenCalledTimes(1);
+    expect(fake.accountMovedBackTold).toHaveBeenCalledWith("t1");
+    expect(sessions.all).toHaveLength(0);
+    stop();
+    fake.accountMovedHere.mockResolvedValue([ARRIVED]);
+  });
+
+  it("is asked about at once when the account changes, and not at other news of it", async () => {
+    vi.useFakeTimers();
+    fake.accountMoveBack.mockResolvedValue({ outcome: "unsure", reason: "signed out", anyway: "signedOut" });
+    fake.accountMovedHere.mockResolvedValue([{ ...ARRIVED, returning: true }]);
+    const before = chordAccount.overview;
+    const stop = followContinuing();
+    flushSync();
+    await vi.advanceTimersByTimeAsync(3_000);
+    let times = fake.accountMoveBack.mock.calls.length;
+    const tell = async (change: Partial<typeof before>) => {
+      chordAccount.overview = { ...chordAccount.overview, ...change };
+      flushSync();
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    await tell({ lastSynced: 1 });
+    expect(fake.accountMoveBack).toHaveBeenCalledTimes(times);
+    for (const change of [
+      { signedIn: true, login: "sam", sync: { state: "running" } },
+      { login: "ada" },
+      { signedIn: false, login: null, sync: { state: "off" } },
+    ] as const) {
+      await tell(change);
+      expect(fake.accountMoveBack).toHaveBeenCalledTimes((times += 1));
+    }
+    // An account that changes while the core is asked is asked after it.
+    let answer!: (back: MovedBack) => void;
+    fake.accountMoveBack.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    await tell({ signedIn: true, login: "sam" });
+    await tell({ login: "ada" });
+    expect(fake.accountMoveBack).toHaveBeenCalledTimes(times + 1);
+    answer({ outcome: "unsure", reason: "signed out", anyway: "signedOut" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.accountMoveBack).toHaveBeenCalledTimes(times + 2);
+    stop();
+    chordAccount.overview = before;
+    fake.accountMoveBack.mockResolvedValue(BACK);
     fake.accountMovedHere.mockResolvedValue([ARRIVED]);
   });
 
@@ -516,17 +585,17 @@ describe("moving it back", () => {
     vi.useFakeTimers();
     const resumed = vi.fn();
     onResumeRun(resumed);
-    fake.accountMoveBack.mockResolvedValue({ outcome: "unsure", reason: "offline", anyway: false });
+    fake.accountMoveBack.mockResolvedValue({ outcome: "unsure", reason: "offline", anyway: null });
     await undoMove("t1");
     await startReturning("t1");
     expect(fake.sessionStartHereAnyway).not.toHaveBeenCalled();
 
-    fake.accountMoveBack.mockResolvedValue({ outcome: "unsure", reason: "signed out", anyway: true });
+    fake.accountMoveBack.mockResolvedValue({ outcome: "unsure", reason: "signed out", anyway: "signedOut" });
     await vi.advanceTimersByTimeAsync(6_000);
-    expect(move()).toMatchObject({ phase: "returning", anyway: true });
+    expect(move()).toMatchObject({ phase: "returning", anyway: "signedOut" });
     fake.sessionStartHereAnyway.mockRejectedValueOnce(new Error("Your account can be asked again."));
     await startReturning("t1");
-    expect(move()).toMatchObject({ phase: "returning", reason: "Your account can be asked again.", anyway: false });
+    expect(move()).toMatchObject({ phase: "returning", reason: "Your account can be asked again.", anyway: null });
     expect(resumed).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(12_000);

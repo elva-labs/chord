@@ -4433,7 +4433,7 @@ export async function installFakeCore(
         // `__moveBackLeft` is what one leaves here, its files unless
         // `__moveBackStays` says otherwise, `__moveBackFails` why it could
         // not go, and `__moveBackUnsure` why the account's answer is out,
-        // with `__moveBackAnyway` as this machine is signed out of it.
+        // with `__moveBackAnyway` why it cannot be asked.
         accountMovedHere: async () => (window as unknown as { __movedHere?: unknown[] }).__movedHere ?? [],
         accountMoveBack: async (token: string) => {
           accountCalls.push(["moveBack", token]);
@@ -4441,7 +4441,7 @@ export async function installFakeCore(
           if (w.__moveBackFails !== undefined) throw new Error(w.__moveBackFails);
           if (w.__moveBackUnsure !== undefined) {
             w.__movedHere = (w.__movedHere ?? []).map((one) => (one.token === token ? { ...one, returning: true } : one));
-            const anyway = (window as unknown as { __moveBackAnyway?: boolean }).__moveBackAnyway === true;
+            const anyway = (window as unknown as { __moveBackAnyway?: string }).__moveBackAnyway ?? null;
             return { outcome: "unsure", reason: w.__moveBackUnsure, anyway };
           }
           w.__movedHere = (w.__movedHere ?? []).filter((one) => one.token !== token);

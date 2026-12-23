@@ -3839,7 +3839,7 @@ impl Two {
         self.losing_the_way_back(heard);
         let undone = self.undo().unwrap();
         assert!(
-            matches!(undone, MovedBack::Unsure { anyway: false, .. }),
+            matches!(undone, MovedBack::Unsure { anyway: None, .. }),
             "{undone:?}"
         );
         let mut state = self.server.state();
@@ -3970,17 +3970,20 @@ fn a_session_going_back_while_signed_out_starts_here_only_on_the_users_word() {
     );
     let here = two.restarted();
     let home = &*here.inner().home;
-    for _ in 0..2 {
+    let cannot = |why: CannotAsk| {
         let unsure = here.move_back(TOKEN, || Ok(())).unwrap();
         assert!(
-            matches!(unsure, MovedBack::Unsure { anyway: true, .. }),
+            matches!(&unsure, MovedBack::Unsure { anyway: Some(is), .. } if *is == why),
             "{unsure:?}"
         );
         assert!(crate::held_moves::check_returning(home, Some(TOKEN), None).is_err());
-    }
+    };
+    cannot(CannotAsk::SignedOut);
+    cannot(CannotAsk::SignedOut);
     // Deleting the account does not say where it is either.
     here.inner().release_moves_of(&id(1));
     assert!(here.moved_here()[0].returning);
+    cannot(CannotAsk::Deleted);
 
     assert!(matches!(
         here.start_here_anyway(TOKEN).unwrap(),
@@ -4004,7 +4007,10 @@ fn another_account_is_not_asked_about_a_way_back() {
     fs::write(&file, kept.to_string()).unwrap();
     assert!(matches!(
         two.undo().unwrap(),
-        MovedBack::Unsure { anyway: true, .. }
+        MovedBack::Unsure {
+            anyway: Some(CannotAsk::OtherAccount),
+            ..
+        }
     ));
 }
 

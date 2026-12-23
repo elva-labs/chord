@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ContinueCheck, ContinueCheckLine, Continued, ElsewhereSession } from "$lib/core";
-import { arrivedTip, partWords, questionOf, toldLine } from "$lib/moveWords";
+import { arrivedTip, cannotAskWords, partWords, questionOf, toldLine, unansweredWords } from "$lib/moveWords";
 import { clock } from "$lib/elsewhere.svelte";
 import { CONTINUED_HEAD, spoken } from "$lib/instructions";
 
@@ -164,6 +164,30 @@ describe("the words of a move", () => {
     const mb = 1024 * 1024;
     expect(partWords(6 * mb, 18 * mb)).toBe("6 of 18 MB");
     expect(partWords(300 * 1024, 18 * mb)).toBe("300 KB of 18 MB");
+  });
+
+  it("says what to do to find out where a session going back is", () => {
+    const signedIn = { loaded: true, unreadable: false, signedIn: true, signInRanOut: false, signedOutEverywhere: null, sync: { state: "running" } } as const;
+    const off = { ...signedIn, sync: { state: "off" } } as const;
+    const signedOut = { ...off, signedIn: false };
+    const waits = (overview: Parameters<typeof cannotAskWords>[1]) => [cannotAskWords("signedOut", overview), unansweredWords("Offline.", overview)];
+    expect(waits(signedOut)).toEqual([
+      "Sign in to your account to find out.",
+      "Your account has not answered yet, and is asked again once you sign in. Offline.",
+    ]);
+    expect(waits({ ...off, signInRanOut: true })).toEqual([
+      "Sign in to your account again to find out.",
+      "Your account has not answered yet, and is asked again once you sign in again. Offline.",
+    ]);
+    // Signed in without syncing, or not known yet as Chord starts.
+    for (const overview of [off, { ...signedOut, loaded: false }])
+      expect(waits(overview)).toEqual([
+        "Chord finds out once this machine syncs with your account.",
+        "Your account has not answered yet, and is asked again once this machine syncs with it. Offline.",
+      ]);
+    expect(unansweredWords("Offline.", signedIn)).toBe("Your account has not answered yet, and is asked again until it does. Offline.");
+    expect(cannotAskWords("otherAccount", signedIn)).toBe("Sign in to the account it moved here in to find out.");
+    expect(cannotAskWords("deleted", signedOut)).toBe("The account it moved here in was deleted, so Chord cannot find out.");
   });
 
   it("says where the work is once it arrived", () => {

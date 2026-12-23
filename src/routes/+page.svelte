@@ -165,7 +165,7 @@
   import { announce, clicked, seen } from "$lib/notify.svelte";
   import { heedAsks, openAsks } from "$lib/askNotices.svelte";
   import { PANE_MOTION, reduced } from "$lib/motion";
-  import { startup } from "$lib/reopen.svelte";
+  import { startup } from "$lib/startup.svelte";
   import { hearRuns } from "$lib/runs.svelte";
   import { followReconnect, idleOn } from "$lib/reconnect.svelte";
   import { followMachines } from "$lib/machines.svelte";
@@ -469,7 +469,7 @@
     const reads = followReadMarks();
     offs.push(() => void reads.then((stop) => stop()));
     offs.push(shareReadMarks());
-    offs.push(followContinuing(() => startup.settled));
+    offs.push(followContinuing());
     offs.push(primeChime());
     onWaiting(announce);
     offs.push(() => onWaiting(null));

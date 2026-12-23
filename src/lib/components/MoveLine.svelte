@@ -23,7 +23,7 @@
   import { elsewhereFor, goOnFromNotes, machineName } from "$lib/elsewhere.svelte";
   import { focusPane } from "$lib/layout.svelte";
   import { bothDetail } from "$lib/movedAway.svelte";
-  import { partWords, type Question } from "$lib/moveWords";
+  import { cannotAskWords, partWords, unansweredWords, type Question } from "$lib/moveWords";
   import { apart } from "$lib/relay.svelte";
   import { openAgentAccounts, openSetup } from "$lib/settings.svelte";
   import { sources } from "$lib/sourceHold.svelte";
@@ -67,7 +67,7 @@
   /** Whether the user is asked to confirm that a session going back starts
       here all the same. */
   let confirming = $state(false);
-  let anyway = $derived(move?.phase === "returning" && move.anyway);
+  let anyway = $derived(move?.phase === "returning" && move.anyway !== null);
   $effect(() => {
     if (!anyway) confirming = false;
   });
@@ -98,7 +98,7 @@
   <div class="confirm">
     <ConfirmStrip
       question="Start it here anyway?"
-      detail={bothDetail(machine)}
+      detail={bothDetail(`back on ${machine}`)}
       action="Start it here"
       onConfirm={() => void startReturning(token)}
       onCancel={() => (confirming = false)}
@@ -154,16 +154,15 @@
       </div>
     {:else if move?.phase === "returning"}
       <div class="say" role="status">
-        {#if move.anyway}
-          <span data-testid="move-text">It may be back on {machine}. Sign in to your account to find out.</span>
+        {#if move.anyway !== null}
+          <span data-testid="move-text">It may be back on {machine}. {cannotAskWords(move.anyway, chordAccount.overview)}</span>
+          {@render info("Your account had not said whether Undo went through when this machine could last ask it.")}
         {:else}
           <span class="spin" aria-hidden="true"></span><span data-testid="move-text">Moving back to {machine}…</span>
+          {@render info(move.reason === null ? null : unansweredWords(move.reason, chordAccount.overview))}
         {/if}
-        {@render info(
-          move.reason === null ? null : `Your account has not answered yet, and is asked again until it does. ${move.reason}`,
-        )}
       </div>
-      {#if move.anyway}
+      {#if move.anyway !== null}
         <div class="acts">
           <button onclick={() => (confirming = true)} disabled={confirming} data-testid="move-anyway">Start it here anyway</button>
         </div>
@@ -182,7 +181,7 @@
         <div class="say" role="status">
           <span class="spin" aria-hidden="true"></span>
           <span data-testid="move-text">{move.waiting.whole ? `Moving here from ${machine}…` : "Putting back what the move did…"}</span
-          >{@render info(`Your account has not answered yet, and is asked again until it does. ${move.waiting.reason}`)}
+          >{@render info(unansweredWords(move.waiting.reason, chordAccount.overview))}
         </div>
       {/if}
     {/if}

@@ -35,6 +35,7 @@ import {
 } from "$lib/sessions.svelte";
 import { takeUp as takeUpShell, takingUpShell, terminals } from "$lib/terminals.svelte";
 import { besideProject, hostOf, isFromSsh, isRemote, pathOn } from "$lib/remote.svelte";
+import { startup } from "$lib/startup.svelte";
 import { compareVersions } from "$lib/version";
 import {
   isOpen,
@@ -526,11 +527,6 @@ const AT_ONCE = 3;
 /** How long a session taken up holds its place before the next starts
     anyway, where it is slow to come up. */
 const HOLD_MS = 10_000;
-
-/** Whether the window has settled on what is on screen as it starts: the
-    projects on this machine are back, with the sessions that were open in
-    them, and the one on screen is chosen. */
-export const startup = $state({ settled: false });
 
 /** Settles the start once the restore does, whether it brought everything
     back or failed on the way: what waits on the start must not wait for

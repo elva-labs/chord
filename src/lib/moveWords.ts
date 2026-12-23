@@ -4,7 +4,7 @@
  * its agent is told ahead of the first message.
  */
 import { formatBytes } from "$lib/accountStorage.svelte";
-import type { ContinueCheckLine, Continued, ElsewhereSession, LeftOutFile } from "$lib/core";
+import type { AccountOverview, CannotAsk, ContinueCheckLine, Continued, ElsewhereSession, LeftOutFile } from "$lib/core";
 import { carriedAt, clock, keptNotes, lastThere, leftOutTip, machineName } from "$lib/elsewhere.svelte";
 import { harnessName } from "$lib/harness.svelte";
 import { CONTINUED_HEAD } from "$lib/instructions";
@@ -177,6 +177,40 @@ export function arrivedTip(at: { checkout: string; worktree: boolean; branch: st
   const branch = at.branch === null ? "" : `, on ${at.branch}`;
   const kept = at.kept === null ? "" : ` What this checkout had before is on ${at.kept}.`;
   return `Its work is in ${at.worktree ? "a new worktree, " : ""}${at.checkout}${branch}.${kept}`;
+}
+
+type Asked = Pick<AccountOverview, "loaded" | "unreadable" | "signedIn" | "signInRanOut" | "signedOutEverywhere" | "sync">;
+
+/** What has to happen before this machine can ask its account anything:
+    the user signs in, for the first time or again, or it syncs. Null while
+    it can ask. */
+function beforeAsking(overview: Asked): "signIn" | "signInAgain" | "sync" | null {
+  if (overview.signInRanOut || overview.signedOutEverywhere !== null) return "signInAgain";
+  if (overview.loaded && !overview.unreadable && !overview.signedIn) return "signIn";
+  return overview.sync.state === "off" || overview.sync.state === "stopped" ? "sync" : null;
+}
+
+/** How to find out where a session on its way back is, while the account
+    it moved here in cannot be asked. */
+export function cannotAskWords(why: CannotAsk, overview: Asked): string {
+  if (why === "deleted") return "The account it moved here in was deleted, so Chord cannot find out.";
+  if (why === "otherAccount") return "Sign in to the account it moved here in to find out.";
+  const before = beforeAsking(overview);
+  if (before === "signInAgain") return "Sign in to your account again to find out.";
+  if (before === "signIn") return "Sign in to your account to find out.";
+  return "Chord finds out once this machine syncs with your account.";
+}
+
+/** The tip of a line that waits for the account's answer: when it is asked
+    again, and the `reason` it has not answered. */
+export function unansweredWords(reason: string, overview: Asked): string {
+  const again = {
+    signIn: "once you sign in",
+    signInAgain: "once you sign in again",
+    sync: "once this machine syncs with it",
+  };
+  const before = beforeAsking(overview);
+  return `Your account has not answered yet, and is asked again ${before === null ? "until it does" : again[before]}. ${reason}`;
 }
 
 /** A list read out: "a", "a and b", "a, b, and c". */

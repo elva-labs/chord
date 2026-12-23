@@ -19,9 +19,12 @@
  * A session that moved can be moved back until its first message here,
  * which the core sees whichever device sends it. While the account has not
  * answered whether it went back, the session goes on nowhere here, and the
- * core is asked again until it has. The core lists such a session, also
- * after a restart. Signed out of the account, the user can start it here
- * all the same, once they confirmed it.
+ * core is asked again until it has, at once when the account changes. The
+ * core lists such a session, also after a restart, and is asked about it
+ * once the rows open before the start are back: told that it went, the core
+ * lets go of it, and a row restored after that would be a session of this
+ * machine. Where the account cannot be asked, the user can start it here all
+ * the same, once they confirmed it.
  */
 import { untrack } from "svelte";
 import { accounts, OWN_LABEL } from "$lib/accounts.svelte";
@@ -29,6 +32,7 @@ import { chordAccount } from "$lib/chordAccount.svelte";
 import { keepLine } from "$lib/continuedLines";
 import {
   core,
+  type CannotAsk,
   type Continued,
   type ContinueChecks,
   type ContinueOutcome,
@@ -50,6 +54,7 @@ import { hostOf } from "$lib/remotePath";
 import { canIntegrate } from "$lib/sessionKind.svelte";
 import { byKey, close, create, keepTokenFor, label, named, placeAt, sessions, type Session } from "$lib/sessions.svelte";
 import { cancelHold, holdSource, moveNow as interruptSource, releaseSource, sources } from "$lib/sourceHold.svelte";
+import { startup } from "$lib/startup.svelte";
 import { handOver } from "$lib/terminals.svelte";
 import { goTo, openProject, workspace } from "$lib/workspace.svelte";
 
@@ -64,9 +69,9 @@ export type Move =
   /** Whether its home moved here is not known yet. */
   | { phase: "unsure"; waiting: ContinueWaiting; acting: boolean; tries: number }
   /** Going back to where it came from. `reason` is why the account's last
-      answer left open whether it is there. `anyway` once the account cannot
-      be asked, and the user may say that it is not there. */
-  | { phase: "returning"; reason: string | null; tries: number; anyway: boolean };
+      answer left open whether it is there. `anyway` is why the account
+      cannot be asked, where the user may say that it is not there. */
+  | { phase: "returning"; reason: string | null; tries: number; anyway: CannotAsk | null };
 
 /** Where a session that moved here came from, for the line that says so. */
 export interface Arrived {
@@ -470,7 +475,7 @@ export async function refreshArrived(rowsBack = false): Promise<void> {
     const queued = continuing.arrived[token]?.queued ?? false;
     continuing.arrived[token] = { machine: nameOf(one.machine), at, checkout, worktree, branch, kept, queued, undo: !returning };
     if (returning && !moving(token)) {
-      continuing.moves[token] = { phase: "returning", reason: NOT_ASKED, tries: 0, anyway: false };
+      continuing.moves[token] = { phase: "returning", reason: NOT_ASKED, tries: 0, anyway: null };
       askBack(token);
     }
     if (rowsBack && !returning) void openArrived(one);
@@ -513,7 +518,7 @@ export function stayHere(token: string) {
     changed here since stay as they are, and its line says so. */
 export async function undoMove(token: string): Promise<void> {
   if (continuing.arrived[token]?.undo !== true || moving(token)) return;
-  continuing.moves[token] = { phase: "returning", reason: null, tries: 0, anyway: false };
+  continuing.moves[token] = { phase: "returning", reason: null, tries: 0, anyway: null };
   await goBack(token);
 }
 
@@ -528,7 +533,7 @@ function backWords(from: string, back: Extract<MovedBack, { outcome: "back" }>):
 
 /** Says that the session `token` may be back where it came from, and asks
     again later. */
-function stillReturning(token: string, reason: string, anyway: boolean) {
+function stillReturning(token: string, reason: string, anyway: CannotAsk | null) {
   const move = continuing.moves[token];
   const tries = move?.phase === "returning" ? move.tries + 1 : 1;
   continuing.moves[token] = { phase: "returning", reason, tries, anyway };
@@ -541,10 +546,43 @@ async function listedReturning(token: string): Promise<boolean> {
   return list.some((one) => one.token === token && one.returning);
 }
 
-/** Asks the core to give the session `token` back, which ends its run here
-    first, and again later where the account's answer leaves open whether
-    it went. */
+/** The sessions whose way back the core is asked about now, and those to
+    ask about again as soon as it answers. */
+const asking = new Set<string>();
+const askNext = new Set<string>();
+
+/** Asks the core to give the session `token` back, one request at a time.
+    Before the rows are back it only stays on its way: it is asked about
+    once they are. */
 async function goBack(token: string): Promise<void> {
+  if (!startup.settled) return;
+  if (asking.has(token)) {
+    askNext.add(token);
+    return;
+  }
+  clearTimeout(asks.get(token));
+  asks.delete(token);
+  asking.add(token);
+  try {
+    await giveBack(token);
+  } finally {
+    asking.delete(token);
+  }
+  if (askNext.delete(token)) askNow(token);
+}
+
+/** Asks at once whether the session `token` went back, and from then on as
+    often as at first. */
+function askNow(token: string) {
+  const move = continuing.moves[token];
+  if (move?.phase !== "returning") return;
+  move.tries = 0;
+  void goBack(token);
+}
+
+/** Gives the session `token` back, which ends its run here first, and asks
+    again later where the account's answer leaves open whether it went. */
+async function giveBack(token: string): Promise<void> {
   const from = continuing.arrived[token]?.machine ?? "another machine";
   // A listing read before it went, or while it did, does not count.
   arrivals += 1;
@@ -579,7 +617,7 @@ async function goBack(token: string): Promise<void> {
     void core().accountMovedBackTold(token).catch(() => {});
   } catch (error) {
     if (continuing.moves[token]?.phase !== "returning") return;
-    if (await listedReturning(token)) return stillReturning(token, words(error), false);
+    if (await listedReturning(token)) return stillReturning(token, words(error), null);
     continuing.moves[token] = {
       phase: "failed",
       text: `It could not move back to ${from}, so it is still here.`,
@@ -597,8 +635,8 @@ async function goBack(token: string): Promise<void> {
     be asked. */
 export async function startReturning(token: string): Promise<void> {
   const move = continuing.moves[token];
-  if (move?.phase !== "returning" || !move.anyway) return;
-  move.anyway = false;
+  if (move?.phase !== "returning" || move.anyway === null) return;
+  move.anyway = null;
   try {
     await core().sessionStartHereAnyway(token);
   } catch (error) {
@@ -622,7 +660,7 @@ const NOT_ASKED = "It has not said yet where the session is.";
 /** Asks again, in a while, whether the session `token` went back. */
 function askBack(token: string) {
   const move = continuing.moves[token];
-  if (move?.phase !== "returning" || asks.has(token)) return;
+  if (move?.phase !== "returning" || asks.has(token) || !startup.settled) return;
   const wait = ASK_AGAIN[Math.min(move.tries, ASK_AGAIN.length - 1)] * 1000;
   asks.set(token, setTimeout(() => {
     asks.delete(token);
@@ -726,6 +764,8 @@ export async function refreshWaiting(): Promise<void> {
 export function resetContinuing() {
   for (const timer of asks.values()) clearTimeout(timer);
   asks.clear();
+  asking.clear();
+  askNext.clear();
   answers.clear();
   invoked.clear();
   stayed.clear();
@@ -736,17 +776,27 @@ export function resetContinuing() {
 
 /** Follows the moves that wait: reads those the core lists now and
     whenever the account changes, and lets a move go on once the agent or
-    account it waits for is here. `rowsBack` says whether the rows open
-    before the start are back. Answers the way to stop. */
-export function followContinuing(rowsBack: () => boolean = () => true): () => void {
+    account it waits for is here. The account is asked at once about each
+    session on its way back when the rows open before the start are back, and
+    when this machine signs out, in, or in to another account. Answers the
+    way to stop. */
+export function followContinuing(): () => void {
   return $effect.root(() => {
     $effect(() => {
       void chordAccount.overview;
-      const back = rowsBack();
+      const back = startup.settled;
       untrack(() => {
         void refreshWaiting();
         void refreshArrived(back);
       });
+    });
+    const account = $derived.by(() => {
+      const { signedIn, login, signInRanOut, sync } = chordAccount.overview;
+      return JSON.stringify([signedIn, login, signInRanOut, sync.state === "off" || sync.state === "stopped"]);
+    });
+    $effect(() => {
+      void account;
+      if (startup.settled) untrack(() => Object.keys(continuing.moves).forEach(askNow));
     });
     $effect(() => {
       for (const [token, move] of Object.entries(continuing.moves))

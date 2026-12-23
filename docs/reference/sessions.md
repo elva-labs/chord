@@ -3545,7 +3545,8 @@ the other machine already, so it goes on nowhere here: it does not start,
 and it takes no message from any device. The line says that it is moving
 back, with the reason in its tip, and Chord asks again by itself, at
 growing intervals of up to a minute and after a restart, until the account
-answers. A message that was waiting here for the session keeps waiting,
+answers. It asks at once when this machine signs out, in, or in to another
+account. A message that was waiting here for the session keeps waiting,
 and is sent if the session stays. Where the account could not be reached
 to begin with, nothing was sent to it, so the session is still here and
 Undo stays.
@@ -3556,9 +3557,12 @@ bar says so. Its conversation stays here, under Earlier.
 
 Signing out asks the account about such a session first. Where it still
 does not answer, or this machine was signed out in another way, the line
-says that the session may be back on the other machine and offers Start it
-here anyway. Chord asks before it does, since the session could then run on
-both machines. After signing in again the account is asked instead.
+says that the session may be back on the other machine and that signing in
+finds out. Signed in to another account, it asks for the one the session
+moved here in, and where that one was deleted it says that Chord cannot
+find out. In each case it offers Start it here anyway. Chord asks before it
+does, since the session could then run on both machines. After signing in
+again the account is asked instead.
 
 Once its home is here, the session opens in this project as a session in
 Chord, whatever way the agent's sessions run, so the agent can be told

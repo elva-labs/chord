@@ -261,13 +261,25 @@ pub enum MovedBack {
     /// here nor back until the account is asked again and answers.
     Unsure {
         reason: String,
-        /// The account cannot be asked, as this machine is signed out of
-        /// it, so the user may say that the session is not there.
-        anyway: bool,
+        /// Why the account cannot be asked, where it cannot: the user may
+        /// then say that the session is not there.
+        anyway: Option<CannotAsk>,
     },
     /// It went back and is in the account no more, as one archived there
     /// since. What it has here stays.
     Gone,
+}
+
+/// Why this machine cannot ask the account a session moved here in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CannotAsk {
+    /// This machine is signed out of it, or does not sync with it.
+    SignedOut,
+    /// This machine is signed in to another one.
+    OtherAccount,
+    /// It was deleted from this machine.
+    Deleted,
 }
 
 /// A session that moved here and can be moved back, or is on its way back,
@@ -2032,15 +2044,31 @@ impl Inner {
     }
 
     /// The account the session of `entry` moved in, to be asked about it.
-    fn account_of_move(&self, entry: &serde_json::Value) -> Result<Arc<Engine>, String> {
-        let engine = self.engine_now()?;
-        if entry["account"]
-            .as_str()
-            .is_some_and(|account| account != engine.account_id().to_string())
-        {
-            return Err("It moved here in another account. Sign in to that one.".into());
+    fn account_of_move(
+        &self,
+        entry: &serde_json::Value,
+    ) -> Result<Arc<Engine>, (String, CannotAsk)> {
+        if entry["accountDeleted"] == true {
+            return Err((
+                "The account it moved here in was deleted.".into(),
+                CannotAsk::Deleted,
+            ));
         }
-        Ok(engine)
+        let engine = self.engine_now();
+        let now = match &engine {
+            Ok(engine) => Some(engine.account_id()),
+            Err(_) => self.account().ok(),
+        };
+        let other = entry["account"]
+            .as_str()
+            .is_some_and(|account| now.is_some_and(|now| account != now.to_string()));
+        if other {
+            return Err((
+                "It moved here in another account. Sign in to that one.".into(),
+                CannotAsk::OtherAccount,
+            ));
+        }
+        engine.map_err(|reason| (reason, CannotAsk::SignedOut))
     }
 
     /// Moves the session `token` back, its lock held by the caller. An
@@ -2072,7 +2100,7 @@ impl Inner {
         // Whether the account may have it there already. Until then nothing
         // was sent, and it stays here where it cannot be.
         let asked = std::cell::Cell::new(crate::held_moves::asked_back(&entry));
-        let not_now = |reason: String, anyway: bool| {
+        let not_now = |reason: String, anyway: Option<CannotAsk>| {
             if asked.get() {
                 return Ok(MovedBack::Unsure { reason, anyway });
             }
@@ -2080,11 +2108,11 @@ impl Inner {
             Err(reason)
         };
         if let Err(reason) = crate::held_moves::check(&self.home, token) {
-            return not_now(reason, false);
+            return not_now(reason, None);
         }
         let engine = match self.account_of_move(&entry) {
             Ok(engine) => engine,
-            Err(reason) => return not_now(reason, true),
+            Err((reason, why)) => return not_now(reason, Some(why)),
         };
         // Saved before its run ends, so that no start or message comes in
         // between.
@@ -2096,7 +2124,7 @@ impl Inner {
             })
         };
         if let Err(reason) = mark("goingBack").and_then(|()| stop()) {
-            return not_now(reason, false);
+            return not_now(reason, None);
         }
         let sending = || {
             mark("asked")?;
@@ -2109,8 +2137,8 @@ impl Inner {
         let machine = match engine.change_home(token, one.home, change, self.time.now()) {
             Ok(Claim::Claimed) => None,
             Ok(Claim::Moved(id)) => Some(self.name_of(&id)),
-            Err(error) => return not_now(error.to_string(), false),
-            Ok(Claim::Unread) => return not_now(UNREAD_BACK.into(), false),
+            Err(error) => return not_now(error.to_string(), None),
+            Ok(Claim::Unread) => return not_now(UNREAD_BACK.into(), None),
             Ok(Claim::Gone | Claim::DeletedBy(_)) if asked.get() => {
                 // It was there, and was archived there since: only the home
                 // deletes a session.
@@ -2230,7 +2258,8 @@ impl Inner {
 
     /// Lets go of the moves here made in `account`, which is deleted, so
     /// that none can be undone. One the account may have had back there
-    /// stays until the user says that it is not.
+    /// stays until the user says that it is not, and is known to be of a
+    /// deleted account.
     pub(super) fn release_moves_here_of(&self, account: &Id) {
         let all = self.moves_here(|all| all.clone()).unwrap_or_default();
         for (token, entry) in all {
@@ -2239,7 +2268,13 @@ impl Inner {
             }
             let lock = self.moves.session(&token);
             let _guard = super::holding::held(&lock);
-            let _ = self.keep_move(&token);
+            if self.keep_move(&token).is_err() {
+                let _ = self.moves_here(|all| {
+                    if let Some(entry) = all.get_mut(&token) {
+                        entry["accountDeleted"] = true.into();
+                    }
+                });
+            }
         }
     }
 

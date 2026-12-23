@@ -3573,16 +3573,20 @@ export interface ContinueUndone {
   backOn: string | null;
 }
 
+/** Why this machine cannot ask the account a session moved here in: it is
+    signed out of it or does not sync with it, it is signed in to another
+    one, or that one was deleted. */
+export type CannotAsk = "signedOut" | "otherAccount" | "deleted";
+
 /** How moving a session back went. `machine` is where it is now, where
     that is not the machine it came from; `left` says why something of it
     stayed here, and the flags what did. Unsure, it goes on nowhere here
-    until the account is asked again and answers, or, with `anyway`, until
-    the user says that it is not there, as this machine is signed out of the
-    account. Gone, it went back and left the account since, and its
-    conversation here stays. */
+    until the account is asked again and answers, or, where `anyway` says why
+    it cannot be asked, until the user says that it is not there. Gone, it
+    went back and left the account since, and its conversation here stays. */
 export type MovedBack =
   | { outcome: "back"; machine: string | null; left: string | null; conversation: boolean; files: boolean }
-  | { outcome: "unsure"; reason: string; anyway: boolean }
+  | { outcome: "unsure"; reason: string; anyway: CannotAsk | null }
   | { outcome: "gone" };
 
 /** A session that moved here and can still be moved back, or is on its
