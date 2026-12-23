@@ -3869,7 +3869,9 @@ Move here on the line continues the session from the newest copy in the
 account. When the machine was in a turn or has newer work and the line does
 not say so, Move here asks first.
 
-When a newer copy reaches the account, it replaces the one shown. When the newer copy cannot be read, the one shown
+When a newer copy reaches the account, it replaces the one shown. What you
+unfolded stays unfolded, and the keyboard and the place you were reading
+stay where they were. When the newer copy cannot be read, the one shown
 stays, and the line says so and offers Try again.
 
 When the machine is back, the copy stays on screen while the session opens,

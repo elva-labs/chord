@@ -25,9 +25,12 @@
   let { session, project }: { session: ElsewhereSession; project: string } = $props();
 
   /** The copy on screen, by the id it is held under, with its head and
-      when it is from. */
+      when it is from. `line` stays the same while one copy goes on from
+      where another ends, so the thread keeps its rows. */
   let copy = $state.raw<{
     id: string;
+    line: string;
+    first: number | null;
     conversation: Conversation;
     root: string;
     head: string;
@@ -69,11 +72,18 @@
         // All of it is from before: a turn it stops in is over here.
         const items = (history?.items ?? []).map((item) => ({ ...withImagesOf(item, of), conversationId: of.session }));
         conversation.lay({ items, cut: history?.cut ?? false }, { at: null, since: null });
-        // A newer copy takes the place of an older one under the reader.
+        // A newer copy takes the place of an older one under the reader:
+        // rows are keyed by their count from the first, so one that begins
+        // where the older did keeps what is drawn and unfolded.
         const spot = thread?.spot() ?? null;
         const before = copy;
+        const first = items[0]?.at ?? null;
+        const goesOn = before !== null && before.first === first;
+        if (goesOn) conversation.opened = before.conversation.opened;
         copy = {
           id,
+          line: goesOn ? before.line : id,
+          first,
           conversation,
           root: found.cwd,
           head: found.head,
@@ -137,7 +147,7 @@
 
 <div class="away" bind:this={view} tabindex="-1" data-testid="away-view">
   {#if copy !== null && !empty}
-    {#key copy.id}
+    {#key copy.line}
       <Thread bind:this={thread} conversation={copy.conversation} root={copy.root} intro={null} {agent} />
     {/key}
   {:else}

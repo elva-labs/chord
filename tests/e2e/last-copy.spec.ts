@@ -356,6 +356,67 @@ test("a newer copy that cannot be read leaves the one on screen, with its own ti
   await expect(page.getByTestId("away-view")).toBeFocused();
 });
 
+/** A turn whose one command wrote many lines, under a question of its own. */
+const printed = (from: number): Written => [
+  { at: from, event: { type: "message", message: `p-${from}`, text: "Run the tests", images: [], parent: null } },
+  { at: from, event: { type: "turnStarted", messages: [`p-${from}`] } },
+  { at: from, event: { type: "toolStarted", call: `p-${from}`, parent: null, name: "Bash", kind: "execute" } },
+  { at: from, event: { type: "toolInput", call: `p-${from}`, parent: null, delta: null, input: { command: "npm test" }, truncated: false } },
+  { at: from, event: { type: "toolFinished", call: `p-${from}`, parent: null, output: Array.from({ length: 200 }, (_, i) => `line ${i}`).join("\n"), error: false, truncated: false, changes: [] } },
+  { at: from, event: { type: "text", block: `p-${from}`, parent: null, text: "They pass.", done: true } },
+  { at: from, event: { type: "turnEnded", outcome: "done", error: null, totalCostUsd: null, durationMs: 1000, usage: null } },
+] as unknown as Written;
+
+test("a newer copy leaves the keyboard, what is unfolded and its scroll as they were", async ({ page }) => {
+  const items = printed(AT - 60_000);
+  await open(page, { items });
+  const view = thread(page);
+  // Every fold down to the output stands open.
+  await expect(async () => {
+    const shut = view.locator("[aria-expanded=false]");
+    while ((await shut.count()) > 0) await shut.first().click();
+    await expect(view.getByText("line 0", { exact: false }).first()).toBeVisible({ timeout: 200 });
+  }).toPass();
+  const inner = () =>
+    view.evaluate((root) => {
+      const box = [...root.querySelectorAll<HTMLElement>("*")].find((el) => el.scrollHeight > el.clientHeight + 40 && getComputedStyle(el).overflowY === "auto");
+      return box === undefined ? null : (box.dataset.probe = "1", box.scrollTop);
+    });
+  expect(await inner()).not.toBeNull();
+  const box = view.locator("[data-probe]");
+  await box.evaluate((el) => (el.scrollTop = 300));
+  const fold = view.locator("[aria-expanded=true]").last();
+  await fold.focus();
+  await fold.evaluate((el) => (el.dataset.held = "1"));
+  const unfolded = await view.locator("[aria-expanded=true]").count();
+  await newer(page, [...items, ...short]);
+  await expect(says(page)).toContainText("14:21");
+  await expect(view).toContainText(SAID);
+  await expect(view.locator("[data-held]")).toBeFocused();
+  expect(await box.evaluate((el) => el.scrollTop)).toBe(300);
+  expect(await view.locator("[aria-expanded=true]").count()).toBeGreaterThanOrEqual(unfolded);
+});
+
+test("a copy that begins elsewhere is laid anew, and the keyboard stays in the view", async ({ page }) => {
+  await open(page);
+  await expect(thread(page)).toContainText(SAID);
+  await thread(page).focus();
+  await newer(page, printed(AT + 30_000));
+  await expect(thread(page)).toContainText("They pass.");
+  await expect(page.getByTestId("away-view")).toBeFocused();
+});
+
+for (const [what, held] of [["thread", thread], ["button on its line", (page: Page) => page.getByTestId("move-here")]] as const)
+  test(`the live session takes the keyboard from the copy's ${what}`, async ({ page }) => {
+    await open(page);
+    await expect(thread(page)).toContainText(SAID);
+    await held(page).focus();
+    await expect(held(page)).toBeFocused();
+    await relay(page, "online");
+    await expect(page.getByTestId("away-view")).toHaveCount(0);
+    await expect(page.getByTestId("composer-input").filter({ visible: true })).toBeFocused();
+  });
+
 const opened = (page: Page) =>
   page.evaluate(() => (window as unknown as W).__remoteCalls.filter((call) => call.startsWith("relay open")).length);
 
