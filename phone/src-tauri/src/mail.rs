@@ -107,7 +107,8 @@ pub enum Stood {
     Unfit,
     /// The account was not reached.
     Offline,
-    /// The account answered that it cannot now.
+    /// The account answered that it cannot now, or the message can't be
+    /// read here now.
     Busy,
 }
 
@@ -234,10 +235,18 @@ impl Mail {
         Ok(())
     }
 
-    fn ready(&self, message: &Id) -> Option<Ready> {
+    /// The message as it was sealed, or nothing where it is not here. An
+    /// error is one of reading it, which may work later.
+    fn read(&self, message: &Id) -> std::io::Result<Option<Ready>> {
         let folder = self.folder();
-        let kept = fs::read(folder.as_ref()?.join(name(message))).ok()?;
-        serde_json::from_slice(&kept).ok()
+        let Some(folder) = folder.as_ref() else {
+            return Ok(None);
+        };
+        match fs::read(folder.join(name(message))) {
+            Ok(kept) => Ok(serde_json::from_slice(&kept).ok()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// Forgets the messages `gone`.
@@ -260,26 +269,22 @@ impl Mail {
             .collect()
     }
 
-    /// What is sealed here besides `known`, in the order written. One that
-    /// can't be read now stays until no computer would take it.
+    /// What is sealed here besides `known`, in the order written. Only one
+    /// that was read and that no computer would take any more is deleted.
+    /// One that can't be read or opened now stays for the next time.
     fn orphans(&self, client: &Client, known: &BTreeMap<Id, &str>, now: u64) -> serde_json::Value {
         let mut found = vec![];
         for id in self.sealed() {
             if known.contains_key(&id) {
                 continue;
             }
-            let ready = self.ready(&id);
-            let old = ready.as_ref().is_none_or(|ready| {
-                (now / 1000).saturating_sub(ready.deposit.written) > TOO_OLD.as_secs()
-            });
-            if old {
-                self.forget([&id]);
+            let Ok(Some(ready)) = self.read(&id) else {
                 continue;
-            }
-            if let Some(ready) = ready {
-                if let Some(content) = account_mail::reopen(client, &ready) {
-                    found.push((ready.deposit, content));
-                }
+            };
+            if (now / 1000).saturating_sub(ready.deposit.written) > TOO_OLD.as_secs() {
+                self.forget([&id]);
+            } else if let Some(content) = account_mail::reopen(client, &ready) {
+                found.push((ready.deposit, content));
             }
         }
         found.sort_by_key(|(deposit, _)| deposit.written);
@@ -324,7 +329,7 @@ impl Mail {
                 let (Ok(to), Some(id)) = (machine.parse::<Id>(), page_id(&message)) else {
                     return Ok(serde_json::Value::Null);
                 };
-                let ready = match self.ready(&id) {
+                let ready = match self.read(&id).ok().flatten() {
                     Some(ready) if ready.deposit.to == to => Some(ready),
                     Some(_) => None,
                     None => {
@@ -403,9 +408,10 @@ impl Mail {
         let Some(id) = page_id(message) else {
             return Stood::Unfit;
         };
-        match self.ready(&id) {
-            None => Stood::Unfit,
-            Some(ready) => match ask(&id, &ready) {
+        match self.read(&id) {
+            Err(_) => Stood::Busy,
+            Ok(None) => Stood::Unfit,
+            Ok(Some(ready)) => match ask(&id, &ready) {
                 Ok(state) => state.into(),
                 Err(error) => (&error).into(),
             },

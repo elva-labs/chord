@@ -256,6 +256,52 @@ fn a_sealed_message_no_computer_takes_any_more_is_deleted() {
     assert_eq!(writer.files(), 0);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_sealed_message_that_cannot_be_read_now_is_kept_and_found_later() {
+    use std::os::unix::fs::PermissionsExt;
+    let writer = Writer::new();
+    writer.seals(M1, "words");
+    let file = writer
+        .phone
+        .home
+        .path()
+        .join("mail")
+        .join(M1.replace('-', ""));
+    let readable = |mode| {
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    readable(0o000);
+    if std::fs::read(&file).is_ok() {
+        // The system refuses this user nothing.
+        return;
+    }
+    let orphans = || writer.ask(json!({ "ask": "orphans", "messages": [], "gone": [] }));
+    assert_eq!(orphans(), json!([]));
+    assert_eq!(writer.files(), 1);
+    // Nor is it said to be one the account can't have.
+    assert_eq!(writer.sends("deposit", M1), json!("busy"));
+    readable(0o600);
+    assert_eq!(orphans()[0]["text"], json!("words"));
+    assert_eq!(writer.sends("deposit", M1), json!("waiting"));
+}
+
+#[test]
+fn a_sealed_message_that_does_not_read_as_one_is_not_deleted() {
+    let writer = Writer::new();
+    writer.seals(M1, "words");
+    let file = writer
+        .phone
+        .home
+        .path()
+        .join("mail")
+        .join(M1.replace('-', ""));
+    std::fs::write(&file, "{").unwrap();
+    let ask = json!({ "ask": "orphans", "messages": [], "gone": [] });
+    assert_eq!(writer.ask(ask), json!([]));
+    assert_eq!(writer.files(), 1);
+}
+
 #[test]
 fn another_account_answers_nothing_of_this_ones() {
     let writer = Writer::new();
