@@ -54,13 +54,28 @@ it.runIf(process.platform === "linux")("recovers a window blocked by a presented
     }
     expect(question, `the question never came; the windows were ${JSON.stringify(titles)}`).not.toBe("");
     x("windowactivate", "--sync", question, "key", "space");
-    await driver.wait(async () => {
+    let seen = "";
+    const retry = async () => {
       try {
-        return await driver.findElement(By.css("[data-testid='media-page-retry']")).isDisplayed();
-      } catch {
+        const found = await driver.findElements(By.css("[data-testid='media-page-retry']"));
+        seen = await driver.executeScript("return `${document.readyState} ${location.href}: ${document.body?.innerText.slice(0, 600)}`");
+        return found.length > 0 && await found[0].isDisplayed();
+      } catch (error) {
+        seen = String(error);
         return false;
       }
-    }, 30_000, "the new document never offered Run again");
+    };
+    for (const until = Date.now() + 30_000; !(await retry());) {
+      if (Date.now() < until) {
+        await setTimeout(500);
+        continue;
+      }
+      const windows = x("search", "--onlyvisible", "--all", "--pid", pid, "--name", ".").split("\n");
+      const processes = execFileSync("ps", ["-eo", "pid,ppid,etimes,pcpu,args"], { encoding: "utf8" })
+        .split("\n").filter(line => line.includes("WebKit"));
+      throw new Error(`the new document never offered Run again; the window said ${seen}; the windows were ${
+        JSON.stringify(windows.map(window => x("getwindowname", window)))}; ${processes.join("\n")}`);
+    }
     expect(await driver.findElements(By.css("[data-testid='media-page']"))).toHaveLength(0);
   } finally {
     await app.stop();
