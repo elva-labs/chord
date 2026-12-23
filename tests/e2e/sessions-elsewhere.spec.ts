@@ -132,7 +132,7 @@ test("a project that syncs lists other machines' sessions, and one that cannot b
   await rows.nth(1).click();
   await expect(page.getByTestId("away-view")).toBeVisible();
   await expect(page.getByTestId("elsewhere-machine")).toHaveText("Mac mini");
-  await expect(page.getByTestId("move-text")).toHaveText(/^Mac mini cannot be opened from here for now\. Move here uses its copy from .+\.$/);
+  await expect(page.getByTestId("move-text")).toHaveText(/^Mac mini cannot be opened from here for now, and its conversation has not reached your account\.$/);
   await expect(page.getByTestId("away-composer")).toHaveAttribute("aria-disabled", "true");
   await expect(page.getByTestId("changes-elsewhere")).toHaveText(
     "This is Mac mini's session. Its changes show here once it is open or moves here.",

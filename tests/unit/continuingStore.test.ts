@@ -40,8 +40,9 @@ import { flash, resetFlash } from "$lib/flash.svelte";
 import { harnesses } from "$lib/harness.svelte";
 import { heldAway, heldHere, movedAwayOf } from "$lib/movedAway.svelte";
 import { relay } from "$lib/relay.svelte";
+import { reopen } from "$lib/reopen.svelte";
 import { resetSessionKinds } from "$lib/sessionKind.svelte";
-import { create, keepTokenFor, reset as resetSessions, sessions } from "$lib/sessions.svelte";
+import { close, create, keepTokenFor, reset as resetSessions, sessions } from "$lib/sessions.svelte";
 import { startup } from "$lib/startup.svelte";
 import { workspace } from "$lib/workspace.svelte";
 
@@ -110,7 +111,7 @@ const RUN: ContinueWaitingRun = {
   machine: "Juniper",
   waiting: WAITING,
 };
-const ARRIVED: MovedHere = { token: "t1", machineId: "m2", machine: "Juniper", at: 5, checkout: PROJECT, worktree: false, branch: "feat", kept: null, returning: false, title: "Tide times", continued: CONTINUED };
+const ARRIVED: MovedHere = { token: "t1", machineId: "m2", machine: "Juniper", at: 5, checkout: PROJECT, worktree: false, branch: "feat", kept: null, returning: false, undo: true, title: "Tide times", continued: CONTINUED };
 const BACK: MovedBack = { outcome: "back", machine: null, left: null, conversation: false, files: false };
 
 function checks(lines: ContinueCheckLine[] = []): ContinueChecks {
@@ -434,7 +435,7 @@ describe("moving it back", () => {
     await vi.waitFor(() => expect(continuing.arrived.t1.undo).toBe(true));
     vi.useFakeTimers();
     fake.accountMoveBack.mockResolvedValue({ outcome: "unsure", reason: "offline", anyway: null });
-    fake.accountMovedHere.mockResolvedValue([{ ...ARRIVED, returning: true }]);
+    fake.accountMovedHere.mockResolvedValue([{ ...ARRIVED, returning: true, undo: false }]);
     await undoMove("t1");
     expect(move()).toMatchObject({ phase: "returning", reason: "offline" });
     expect(onItsWay("t1")).toBe(true);
@@ -452,7 +453,7 @@ describe("moving it back", () => {
 
   it("is asked again after a restart where the core still has it on its way back", async () => {
     vi.useFakeTimers();
-    fake.accountMovedHere.mockResolvedValue([{ ...ARRIVED, returning: true }]);
+    fake.accountMovedHere.mockResolvedValue([{ ...ARRIVED, returning: true, undo: false }]);
     await refreshArrived(true);
     expect(move()).toMatchObject({ phase: "returning" });
     expect(sessions.all).toHaveLength(0);
@@ -466,7 +467,7 @@ describe("moving it back", () => {
   it("asks and tells nothing before the rows from before the start are back, and asks at once then", async () => {
     vi.useFakeTimers();
     startup.settled = false;
-    fake.accountMovedHere.mockResolvedValue([{ ...ARRIVED, returning: true }]);
+    fake.accountMovedHere.mockResolvedValue([{ ...ARRIVED, returning: true, undo: false }]);
     const stop = followContinuing();
     flushSync();
     await vi.advanceTimersByTimeAsync(3_000);
@@ -493,7 +494,7 @@ describe("moving it back", () => {
   it("is asked about at once when the account changes, and not at other news of it", async () => {
     vi.useFakeTimers();
     fake.accountMoveBack.mockResolvedValue({ outcome: "unsure", reason: "signed out", anyway: "signedOut" });
-    fake.accountMovedHere.mockResolvedValue([{ ...ARRIVED, returning: true }]);
+    fake.accountMovedHere.mockResolvedValue([{ ...ARRIVED, returning: true, undo: false }]);
     const before = chordAccount.overview;
     const stop = followContinuing();
     flushSync();
@@ -562,7 +563,7 @@ describe("moving it back", () => {
     await vi.waitFor(() => expect(continuing.arrived.t1.undo).toBe(true));
     vi.useFakeTimers();
     fake.accountMoveBack.mockRejectedValue(new Error("not syncing"));
-    fake.accountMovedHere.mockResolvedValue([{ ...ARRIVED, returning: true }]);
+    fake.accountMovedHere.mockResolvedValue([{ ...ARRIVED, returning: true, undo: false }]);
     const resumed = vi.fn();
     onResumeRun(resumed);
     await undoMove("t1");
@@ -661,11 +662,13 @@ describe("moving it back", () => {
     expect(continuing.arrived.t1).toBeUndefined();
   });
 
-  it("is not offered where the core lists none, as when queued messages came along", async () => {
-    fake.accountMovedHere.mockResolvedValue([]);
-    await moveHere("t1");
-    await refreshArrived();
-    expect(continuing.arrived.t1).toMatchObject({ machine: "Juniper", undo: false });
+  it("is not offered where the core lists none, or once queued messages came along", async () => {
+    for (const list of [[], [{ ...ARRIVED, undo: false }]]) {
+      fake.accountMovedHere.mockResolvedValue(list);
+      await moveHere("t1");
+      await refreshArrived();
+      expect(continuing.arrived.t1).toMatchObject({ machine: "Juniper", undo: false });
+    }
     fake.accountMovedHere.mockResolvedValue([ARRIVED]);
   });
 
@@ -677,6 +680,18 @@ describe("moving it back", () => {
 });
 
 describe("a session that moved here while the window reloaded", () => {
+  it("gets its row when it brought messages, which its start sends, and is not offered to go back", async () => {
+    fake.accountMovedHere.mockResolvedValue([{ ...ARRIVED, undo: false }]);
+    await refreshArrived(true);
+    await vi.waitFor(() => expect(sessions.all).toHaveLength(1));
+    expect(sessions.all[0]).toMatchObject({ token: "t1", resumedFrom: "abc", status: "starting" });
+    expect(continuing.arrived.t1).toMatchObject({ undo: false, queued: true });
+    close(sessions.all[0].key);
+    await refreshArrived(true);
+    expect(sessions.all).toHaveLength(0);
+    fake.accountMovedHere.mockResolvedValue([ARRIVED]);
+  });
+
   it("gets its row once those from before the reload are back", async () => {
     const front = create(PROJECT, null, "claude-code");
     await refreshArrived(true);
@@ -694,6 +709,87 @@ describe("a session that moved here while the window reloaded", () => {
     await refreshArrived(true);
     await Promise.resolve();
     expect(sessions.all).toHaveLength(0);
+  });
+});
+
+describe("an arrival under a claim", () => {
+  const arrival = (token: string, claim: string, fields: Partial<MovedHere> = {}): MovedHere => ({
+    ...ARRIVED,
+    token,
+    undo: false,
+    continued: { ...CONTINUED, token, placed: { ...CONTINUED.placed, session: `conv-${token}` }, transfer: { id: claim, queue: [{}] } as never },
+    ...fields,
+  });
+  const listed = (...all: MovedHere[]) => fake.accountMovedHere.mockResolvedValue(all);
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const rows = () => sessions.all.map((one) => one.token);
+  /** The window goes away and comes back, with only what it stored. */
+  const restarts = () => {
+    resetContinuing();
+    resetSessions();
+  };
+  let stop = () => {};
+  afterEach(() => {
+    stop();
+    stop = () => {};
+    localStorage.clear();
+    fake.accountMovedHere.mockResolvedValue([ARRIVED]);
+  });
+
+  it("gets its row at the next start when it was cut off before the row was on record", async () => {
+    listed(arrival("t1", "c1"));
+    await refreshArrived(true);
+    await settled();
+    expect(rows()).toEqual(["t1"]);
+    // Nothing recorded the row.
+    expect(localStorage.getItem("chord.open")).toBeNull();
+    restarts();
+    await refreshArrived(true);
+    await settled();
+    expect(rows()).toEqual(["t1"]);
+  });
+
+  it("gets none once its row was on record, or was closed before it got there", async () => {
+    stop = reopen();
+    listed(arrival("t1", "c1"), arrival("t2", "c2"));
+    await refreshArrived(true);
+    close(sessions.all.find((one) => one.token === "t2")!.key);
+    await settled();
+    expect(localStorage.getItem("chord.open")).toContain("conv-t1");
+    stop();
+    restarts();
+    await refreshArrived(true);
+    await settled();
+    expect(rows()).toEqual([]);
+  });
+
+  it("stays closed for as long as the core keeps it, however many came since", async () => {
+    stop = reopen();
+    const all = Array.from({ length: 250 }, (_, i) => arrival(`t${i}`, `c${i}`));
+    listed(...all);
+    await refreshArrived(true);
+    await settled();
+    expect(sessions.all).toHaveLength(250);
+    for (const { key } of [...sessions.all]) close(key);
+    await settled();
+    restarts();
+    const quiet = async () => {
+      await refreshArrived(true);
+      await settled();
+      expect(rows()).toEqual([]);
+    };
+    await quiet();
+    // Signed out, or with a list that does not read, it is kept all the same.
+    listed(...all.map((one) => ({ ...one, here: false })));
+    await quiet();
+    fake.accountMovedHere.mockRejectedValueOnce(new Error("damaged"));
+    await quiet();
+    listed(...all);
+    await quiet();
+    // Its claim goes with the arrival.
+    listed(all[7]);
+    await quiet();
+    expect(JSON.parse(localStorage.getItem("chord.arrivals")!)).toEqual({ t7: "c7" });
   });
 });
 
@@ -719,6 +815,16 @@ describe("a move whose home is not known", () => {
     await refreshWaiting();
     await settleUnsure("t1");
     expect(fake.accountContinueClaim).not.toHaveBeenCalled();
+    fake.accountContinueWaiting.mockResolvedValue([]);
+  });
+
+  it("goes into its project once it is here, also where that is not open", async () => {
+    workspace.open = [];
+    fake.accountContinueWaiting.mockResolvedValue([{ ...RUN, takenIn: true }]);
+    await refreshWaiting();
+    await settleUnsure("t1");
+    expect(workspace.open.map((one) => one.path)).toEqual([PROJECT]);
+    expect(fake.accountContinueClaim).toHaveBeenCalled();
     fake.accountContinueWaiting.mockResolvedValue([]);
   });
 

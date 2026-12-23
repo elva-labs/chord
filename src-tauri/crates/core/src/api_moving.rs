@@ -36,6 +36,22 @@ impl Core {
         self.account()?.move_back(token, || self.end_runs_of(token))
     }
 
+    /// Gives the session `token` back to the machine that sent it here under
+    /// `claim`.
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows", target_os = "linux"),
+        not(target_env = "musl")
+    ))]
+    pub(crate) fn move_back_of(
+        &self,
+        token: &str,
+        claim: &str,
+    ) -> Result<crate::account_here::MovedBack, String> {
+        let token = token.trim();
+        self.account()?
+            .move_back_of(token, claim, || self.end_runs_of(token))
+    }
+
     /// Ends the runs of the session `token`, which starts none any more.
     #[cfg(all(
         any(target_os = "macos", target_os = "windows", target_os = "linux"),
@@ -132,6 +148,27 @@ impl Core {
         let sender = serde_json::from_value(event["sender"].clone()).map_err(|e| e.to_string())?;
         self.goes_on_here(id)?;
         self.replay_message(id, message, text, &images, sender)
+    }
+
+    /// Takes in a session another machine sends here, into the project of
+    /// it among those open here.
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows", target_os = "linux"),
+        not(target_env = "musl")
+    ))]
+    pub fn session_take_in(
+        &self,
+        asked: &crate::account_here::taking::TakeIn,
+    ) -> Result<crate::account_here::taking::TakenIn, String> {
+        let folders: Vec<String> = self
+            .plugins
+            .as_ref()
+            .map(|plugins| plugins.open_projects())
+            .unwrap_or_default()
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        self.account()?.take_in(asked, &folders)
     }
 
     #[cfg(all(

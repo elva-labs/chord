@@ -1,0 +1,590 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  ContinueCheckLine,
+  ContinueChecks,
+  ContinueOutcome,
+  ElsewhereSession,
+  MovedAway,
+  MovedBack,
+  MovedHere,
+  RelayMachine,
+  TakeInRequest,
+  TakenIn,
+} from "$lib/core";
+import { chordAccount } from "$lib/chordAccount.svelte";
+import { answerMove, cancelMove, continuing, moveHere, moveNow, onItsWay, onResumeRun, refreshArrived, resetContinuing, stayHere } from "$lib/continuing.svelte";
+import { closeElsewhere, isHosted, projectShowing, rowParts } from "$lib/elsewhere.svelte";
+import { harnesses } from "$lib/harness.svelte";
+import { bringUnsent, linkFor } from "$lib/integrated.svelte";
+import { relay } from "$lib/relay.svelte";
+import { reopen } from "$lib/reopen.svelte";
+import { askTargets, followSent, moveTo, opensThere, resetSending, sending, sendingAway, sentOf, targetsFor, undoSent, wentOnThere } from "$lib/sending.svelte";
+import { close, create, reset as resetSessions, sessions, type Session } from "$lib/sessions.svelte";
+import { workspace } from "$lib/workspace.svelte";
+
+vi.mock("$lib/persist", () => ({ persist: () => {} }));
+
+const PROJECT = "/u/sam/chord";
+const T0 = 1_000_000;
+
+let row: Session;
+let token = "";
+
+const there = () =>
+  ({
+    token, project: "p", title: "Search by berth", harness: "claude-code", harnessAccount: null, started: null,
+    lastTurn: 1, machineId: "m2", machine: "Juniper", turn: "idle", turnAt: null, work: null, workAt: null,
+    worktree: null, notes: { brief: null, notes: [], items: [] },
+  }) as ElsewhereSession;
+const away = (fields: Partial<MovedAway> = {}): MovedAway => ({
+  token, machineId: "m2", machine: "Juniper", at: T0, stage: "done", kept: null, laid: false, laidThere: false, offer: false, why: null, ...fields,
+});
+const checks = (lines: ContinueCheckLine[] = []) => ({ token, lines }) as unknown as ContinueChecks;
+const asked = (lines: ContinueCheckLine[] = []): TakenIn => ({ state: "checks", device: "d2-id", checks: checks(lines) });
+const ended = (outcome: Partial<ContinueOutcome> & { outcome: string }): TakenIn => ({ state: "ended", outcome: outcome as ContinueOutcome });
+const DONE = ended({ outcome: "continued", checkout: "/u/jo/chord", worktree: false, branch: "berths", kept: null } as never);
+const working = (late = false, count: number | null = null): TakenIn => ({
+  state: "working",
+  late,
+  progress: count === null ? null : { token, step: "conversation", state: "loading", count, total: 11, remote: null },
+});
+const TOO_LARGE = { kind: "leftOut", files: [{ path: "a.mov", reason: "tooLarge", size: 5e7 }], more: 0, level: "warn", text: "a.mov stays.", id: "left:a.mov" } as unknown as ContinueCheckLine;
+const NO_ACCOUNT: ContinueCheckLine = { kind: "noAccount", account: "Side projects", level: "refuse", text: "Not here.", id: "account" };
+
+/** What the other machine answers to its checks, and to each poll of a
+    claim; the last one stays. */
+let lines: ContinueCheckLine[] = [];
+let answers: (TakenIn | Error)[] = [];
+/** How the account answers where the session is once the hold ends. */
+let where: ("moved" | "released" | Error)[] = [];
+let holds: { state: string }[] = [];
+/** How the other machine keeps the move: none once the session went on. */
+let kept: { undo: boolean } | null | Error = { undo: true };
+const arrival = (): TakenIn => {
+  if (kept instanceof Error) throw kept;
+  const moved = kept && { token, checkout: "/u/jo/chord", worktree: false, branch: "berths", kept: null, returning: false, ...kept };
+  return { state: "arrival", moved: moved as MovedHere | null };
+};
+/** What this machine lists as moved here. */
+let listed: MovedHere[] = [];
+
+const calls = () => fake.sessionTakeIn.mock.calls.map(([, request]) => request);
+const claimed = () => calls().filter((request) => request.claim !== undefined && !request.arrival);
+const cancels = () => fake.sessionHold.mock.calls.filter(([, request]) => request.cancel);
+
+const fake = {
+  relayOpen: vi.fn(async () => ({ host: "chord://m2" })),
+  relayMachines: vi.fn(async () => ({ relay: relay.standing, machines: relay.machines })),
+  sessionTakeIn: vi.fn(async (_host: string, request: TakeInRequest): Promise<TakenIn> => {
+    if (request.arrival) return arrival();
+    if (request.claim === undefined) return asked(lines);
+    const next = answers.length > 1 ? answers.shift()! : answers[0];
+    if (next instanceof Error) throw next;
+    return next;
+  }),
+  sessionHold: vi.fn(async (_project: string, request: { cancel?: boolean; now?: boolean; target?: string }) => {
+    if (request.cancel) {
+      const next = where.length > 1 ? where.shift()! : where[0];
+      if (next instanceof Error) throw next;
+      if (next === "moved") chordAccount.overview.movedAway = [away()];
+      return { state: next };
+    }
+    return request.now ? { state: "held" } : (holds.shift() ?? { state: "held" });
+  }),
+  sessionMoveBack: vi.fn(async (): Promise<MovedBack> => {
+    chordAccount.overview.movedAway = [];
+    return { outcome: "back", machine: null, left: null, conversation: false, files: false };
+  }),
+  accountStayHere: async () => {},
+  accountContinueChecks: async () => ({ ...checks(), project: PROJECT }),
+  onAccountContinueProgress: async () => () => {},
+  accountMovedHere: async () => listed,
+  accountContinue: async () => ({
+    outcome: "continued", token, harness: "claude-code", harnessAccount: null, placed: { conversation: {}, session: "new", receipt: {} },
+    folder: PROJECT, project: PROJECT, checkout: PROJECT, worktree: false, branch: null, head: null, kept: null, machineId: "m2",
+    machine: "Juniper", unpushed: 0, changed: 0, workAt: null, leftOut: [], leftOutMore: 0, workNotCarried: null, fromPlatform: "macos", projectRootThere: null,
+  }),
+  integratedStop: vi.fn(async () => {}),
+  setWindowTitle: async () => {},
+};
+
+const machine = (fields: Partial<RelayMachine> = {}) =>
+  ({ device: "d2", machine: "m2", name: "Juniper", platform: "macos", state: "online", choosable: true, chordVersion: "1", lastSeen: 0, ...fields }) as RelayMachine;
+const move = () => continuing.moves[token];
+const resumed = vi.fn();
+/** Long enough for every wait of a move to be over. */
+const settled = () => vi.advanceTimersByTimeAsync(120_000);
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: T0 });
+  vi.clearAllMocks();
+  lines = [];
+  answers = [DONE];
+  where = ["moved"];
+  holds = [];
+  kept = { undo: true };
+  listed = [];
+  localStorage.clear();
+  resetContinuing();
+  resetSending();
+  resetSessions();
+  closeElsewhere();
+  harnesses.integrable = ["claude-code"];
+  onResumeRun(resumed);
+  chordAccount.overview.moving = [];
+  chordAccount.overview.movedAway = [];
+  chordAccount.overview.elsewhere = [];
+  workspace.open = [{ path: PROJECT, name: "chord", repository: PROJECT, isGit: true } as never];
+  workspace.active = PROJECT;
+  relay.standing = { state: "connected" } as never;
+  relay.machines = [machine()];
+  (window as unknown as { __CHORD_CORE__: unknown }).__CHORD_CORE__ = fake;
+  row = create(PROJECT, "conv", "claude-code", null, null, null, null, undefined, "integrated");
+  row.status = "running";
+  token = row.token;
+});
+
+afterEach(() => {
+  resetContinuing();
+  vi.useRealTimers();
+});
+
+describe("sending a session to another machine", () => {
+  it("holds it here for that machine, has it taken in, and keeps its row", async () => {
+    answers = [working(false, 3), working(true), DONE];
+    const went = moveTo(token, "d2");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(continuing.to[token]).toEqual({ device: "d2", name: "Juniper" });
+    expect(move()).toMatchObject({ phase: "moving", count: 3, total: 11, late: false });
+    expect([sendingAway(token), onItsWay(token)]).toEqual([true, true]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(move()).toMatchObject({ late: true, count: null });
+    await settled();
+    expect(await went).toBe(true);
+    const held = fake.sessionHold.mock.calls[0];
+    expect(held[0]).toBe(PROJECT);
+    expect(held[1]).toMatchObject({ token, target: "d2-id" });
+    // Every ask is made under the one claim, and the account has the last word.
+    expect(new Set(claimed().map((request) => request.claim)).size).toBe(1);
+    expect(cancels()).toEqual([[PROJECT, expect.objectContaining({ target: "d2-id", claim: claimed()[0].claim })]]);
+    expect(move()).toBeUndefined();
+    expect(sessions.all).toEqual([row]);
+    expect(resumed).not.toHaveBeenCalled();
+    expect(sentOf(token)).toMatchObject({ machine: "Juniper", checkout: "/u/jo/chord", undo: true });
+  });
+
+  it("waits for a turn, and Move now interrupts it", async () => {
+    holds = [{ state: "waiting" }, { state: "waiting" }, { state: "waiting" }];
+    const went = moveTo(token, "d2");
+    await vi.advanceTimersByTimeAsync(600);
+    expect(onItsWay(token)).toBe(false);
+    expect(rowParts({ ...there() })[0].text).toBe("Moves to Juniper when it is done");
+    moveNow(token);
+    await settled();
+    expect(await went).toBe(true);
+    expect(fake.sessionHold.mock.calls.some(([, request]) => request.now)).toBe(true);
+  });
+
+  it("goes on here when it did not move, says why, and tries again", async () => {
+    answers = [ended({ outcome: "failed", step: "files", reason: "No space left", left: null } as never)];
+    where = ["released"];
+    const went = moveTo(token, "d2");
+    await settled();
+    expect(await went).toBe(false);
+    expect(move()).toEqual({
+      phase: "failed",
+      text: "It could not move to Juniper, so it is still here.",
+      tip: "Juniper stopped while placing the files: No space left.",
+      again: true,
+    });
+    expect(resumed).toHaveBeenCalledWith(row.key);
+    expect(sentOf(token)).toBeNull();
+    answers = [DONE];
+    where = ["moved"];
+    const again = moveTo(token, continuing.to[token].device);
+    await settled();
+    expect(await again).toBe(true);
+  });
+
+  it("leaves a session that did not run at rest", async () => {
+    row.status = "dormant";
+    answers = [{ state: "failed", reason: "cut off" }];
+    where = ["released"];
+    void moveTo(token, "d2");
+    await settled();
+    expect(move()?.phase).toBe("failed");
+    expect(resumed).not.toHaveBeenCalled();
+  });
+
+  it("brings along what was being written when the account lists the move late", async () => {
+    const stop = followSent();
+    linkFor(row.key).draft = "half a thought";
+    fake.sessionHold.mockImplementationOnce(async () => ({ state: "held" })).mockImplementationOnce(async () => ({ state: "moved" }));
+    const went = moveTo(token, "d2");
+    await settled();
+    expect(await went).toBe(true);
+    // Nothing says yet that it is there, so nothing of it is shown.
+    expect(sentOf(token)).toBeNull();
+    chordAccount.overview.movedAway = [away()];
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sentOf(token)).toMatchObject({ at: T0, machine: "Juniper", checkout: "/u/jo/chord", undo: true });
+    const live = create("chord://m2/u/jo/chord", "conv", "claude-code", null, null, null, null, undefined, "integrated");
+    live.token = token;
+    bringUnsent(live);
+    expect(linkFor(live.key).draft).toBe("half a thought");
+    // It is that move, and no later one.
+    chordAccount.overview.movedAway = [away({ at: T0 + 5 })];
+    expect(sentOf(token)).toBeNull();
+    stop();
+  });
+
+  it("goes nowhere until the account says where it is", async () => {
+    where = [new Error("offline"), new Error("offline"), "moved"];
+    const went = moveTo(token, "d2");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(move()).toMatchObject({ phase: "moving", late: true, reason: "offline" });
+    expect(resumed).not.toHaveBeenCalled();
+    cancelMove(token);
+    expect(move()).toMatchObject({ cancelling: false });
+    await settled();
+    expect(await went).toBe(true);
+    expect(cancels()).toHaveLength(3);
+  });
+
+  it("asks on through a lost connection, and then leaves it to the account", async () => {
+    answers = [new Error("closed"), new Error("closed"), DONE];
+    const went = moveTo(token, "d2");
+    await settled();
+    expect(await went).toBe(true);
+
+    chordAccount.overview.movedAway = [];
+    answers = [new Error("closed")];
+    where = ["moved"];
+    const lost = moveTo(token, "d2");
+    await settled();
+    expect(await lost).toBe(true);
+    expect(sentOf(token)).toMatchObject({ checkout: "/u/jo/chord", undo: true });
+  });
+
+  it("offers Undo as the other machine keeps the move, once it says so", async () => {
+    // The answer to the claim is lost, and with it that messages came along.
+    answers = [new Error("closed")];
+    kept = new Error("closed");
+    void moveTo(token, "d2");
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(sentOf(token)).toMatchObject({ undo: null, checkout: null });
+    kept = { undo: false };
+    await settled();
+    expect(sentOf(token)).toMatchObject({ undo: false, queued: true, checkout: "/u/jo/chord" });
+    const { claim } = claimed()[0];
+    expect(calls().filter((request) => request.arrival).every((request) => request.claim === claim)).toBe(true);
+  });
+
+  it("offers no Undo of one that went on there before it was asked", async () => {
+    kept = null;
+    void moveTo(token, "d2");
+    await settled();
+    expect(sentOf(token)).toMatchObject({ undo: false, queued: false });
+  });
+
+  it("asks before it stops anything when work would stay here, and goes on past it", async () => {
+    lines = [TOO_LARGE];
+    const went = moveTo(token, "d2");
+    await settled();
+    expect(fake.sessionHold).not.toHaveBeenCalled();
+    expect(move()).toMatchObject({
+      phase: "asking",
+      question: { text: "a.mov is too large to move and stays here.", way: { label: "Move without it" } },
+    });
+    answerMove(token, "go");
+    await settled();
+    expect(await went).toBe(true);
+    expect(claimed()[0].warnings).toContain(TOO_LARGE.id);
+  });
+
+  it("offers the agent's own account where its account is missing there", async () => {
+    lines = [NO_ACCOUNT];
+    const went = moveTo(token, "d2");
+    await settled();
+    expect(move()).toMatchObject({ question: { way: null, missing: null, other: "Default" } });
+    lines = [];
+    answerMove(token, { account: "Default" });
+    await settled();
+    expect(await went).toBe(true);
+    expect(claimed()[0].account).toBe("Default");
+  });
+
+  it("is let go when what the other machine finds once it is held needs an answer", async () => {
+    fake.sessionTakeIn.mockResolvedValueOnce(asked()).mockResolvedValueOnce(asked([TOO_LARGE]));
+    where = ["released"];
+    void moveTo(token, "d2");
+    await settled();
+    expect(cancels()).toHaveLength(1);
+    expect(resumed).toHaveBeenCalledWith(row.key);
+    expect(move()?.phase).toBe("asking");
+    cancelMove(token);
+    await settled();
+    expect(move()).toBeUndefined();
+    expect(claimed()).toHaveLength(0);
+  });
+
+  it("cancels on its way, and is here once the account said so", async () => {
+    answers = [working()];
+    where = ["released"];
+    const went = moveTo(token, "d2");
+    await vi.advanceTimersByTimeAsync(100);
+    cancelMove(token);
+    answers = [ended({ outcome: "cancelled", step: "files", left: null } as never)];
+    await settled();
+    expect(await went).toBe(false);
+    expect(claimed().at(-1)?.cancel).toBe(true);
+    expect(move()).toBeUndefined();
+    expect(resumed).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses an older Chord and a server before it holds anything", async () => {
+    for (const [state, tip] of [["older", "Juniper needs a newer Chord before it can take sessions."], ["server", "Juniper is a server, which cannot take sessions yet."]] as const) {
+      fake.sessionTakeIn.mockResolvedValueOnce({ state });
+      void moveTo(token, "d2");
+      await settled();
+      expect(move()).toMatchObject({ phase: "failed", tip });
+    }
+    expect(fake.sessionHold).not.toHaveBeenCalled();
+    expect(resumed).not.toHaveBeenCalled();
+  });
+});
+
+describe("the machines a session can go to", () => {
+  it("says why under each that cannot take it, and puts them last", async () => {
+    const at = new Date(2026, 11, 23, 13, 5).getTime();
+    relay.machines = [
+      machine({ device: "a", name: "Willow", state: "asleep", lastSeen: at / 1000 }),
+      machine({ device: "b", name: "Attic" }),
+      machine({ device: "c", name: "Fern", state: "update" }),
+      machine({ device: "d", name: "Oak", state: "closed", choosable: false }),
+      machine(),
+    ];
+    fake.relayOpen.mockImplementation((async (device: string) => ({ host: device })) as never);
+    fake.sessionTakeIn.mockImplementation(async (host) =>
+      asked(host === "b" ? [{ kind: "noHarness", harness: "claude-code", level: "refuse", text: "", id: "h" } as ContinueCheckLine] : [NO_ACCOUNT]),
+    );
+    askTargets(row);
+    await settled();
+    const targets = targetsFor(token, [], at + 3_600_000);
+    expect(targets.map(({ name, why }) => [name, why?.replace(/\d\d.\d\d( [AP]M)?/, "13:05") ?? null])).toEqual([
+      ["Juniper", null],
+      ["Willow", "Asleep since 13:05"],
+      ["Attic", "Claude Code is not installed there"],
+      ["Fern", "Needs a newer Chord"],
+      ["Oak", "Not open to your other machines"],
+    ]);
+  });
+});
+
+describe("the machines while the menu is open", () => {
+  beforeEach(() => {
+    relay.machines = [machine({ device: "a", name: "Attic" }), machine({ device: "b", name: "Birch" })];
+    fake.relayOpen.mockImplementation((async (device: string) => ({ host: device })) as never);
+  });
+
+  it("keep their places when one turns out unable", async () => {
+    fake.sessionTakeIn.mockImplementation(async (host) => (host === "a" ? { state: "older" } : asked()));
+    askTargets(row);
+    const order = targetsFor(token).map((one) => one.device);
+    await settled();
+    expect(targetsFor(token, order).map(({ device, why }) => [device, why])).toEqual([["a", "Needs a newer Chord"], ["b", null]]);
+  });
+
+  it("are not judged by what they answered for an earlier menu", async () => {
+    fake.sessionTakeIn.mockResolvedValueOnce({ state: "older" }).mockResolvedValueOnce(asked());
+    askTargets(row);
+    await settled();
+    expect(sending.cannot[`a ${token}`]).not.toBeUndefined();
+    let late: (answer: TakenIn) => void = () => {};
+    fake.sessionTakeIn.mockImplementation(() => new Promise((resolve) => (late = resolve)));
+    askTargets(row);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(targetsFor(token).every((one) => one.why === null)).toBe(true);
+    fake.sessionTakeIn.mockRejectedValue(new Error("closed"));
+    askTargets(row);
+    late({ state: "older" });
+    await settled();
+    expect(targetsFor(token).every((one) => one.why === null)).toBe(true);
+  });
+});
+
+describe("a session that went", () => {
+  beforeEach(async () => {
+    fake.relayOpen.mockImplementation(async () => ({ host: "chord://m2" }));
+    fake.sessionTakeIn.mockImplementation(async (_host, request) =>
+      request.arrival ? arrival() : request.claim === undefined ? asked() : DONE);
+    void moveTo(token, "d2");
+    await settled();
+    chordAccount.overview.elsewhere = [there()];
+  });
+
+  it("opens there from the row it kept, which stands for the one open there", () => {
+    expect(opensThere(row)?.token).toBe(token);
+    expect(projectShowing(token)).toBe(PROJECT);
+    expect(isHosted("chord://m2/u/jo/chord")).toBe(false);
+    relay.machines = [machine({ state: "asleep" })];
+    expect(opensThere(row)).toBeNull();
+    chordAccount.overview.movedAway = [away({ stage: "keeping" })];
+    expect(opensThere(row)).toBeNull();
+  });
+
+  it("comes back with Undo, once the account lists it here", async () => {
+    const live = create("chord://m2/u/jo/chord", "conv", "claude-code", null, null, null, null, undefined, "integrated");
+    live.token = token;
+    sessions.active = live.key;
+    const undone = undoSent(token);
+    expect(move()).toMatchObject({ phase: "moving", late: true });
+    await settled();
+    await undone;
+    expect(fake.sessionMoveBack).toHaveBeenCalledWith("chord://m2", token, claimed()[0].claim);
+    expect(sessions.all.map((one) => one.key)).toEqual([row.key]);
+    expect(sessions.active).toBe(row.key);
+    expect(resumed).toHaveBeenCalledWith(row.key);
+    expect([move(), sentOf(token)]).toEqual([undefined, null]);
+  });
+
+  it("asks again until the account answers, and says what stays there", async () => {
+    fake.sessionMoveBack.mockResolvedValueOnce({ outcome: "unsure", reason: "offline", anyway: null }).mockImplementationOnce(async () => {
+      chordAccount.overview.movedAway = [];
+      return { outcome: "back", machine: null, left: "a.ts", conversation: false, files: true };
+    });
+    void undoSent(token);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(move()).toMatchObject({ phase: "moving", reason: "offline" });
+    expect(resumed).not.toHaveBeenCalled();
+    await settled();
+    expect(move()).toMatchObject({ phase: "failed", text: "Moved back here. Files changed on Juniper stay there.", tip: "What stays: a.ts" });
+    expect(resumed).toHaveBeenCalled();
+  });
+
+  it("stays there when that machine cannot be asked", async () => {
+    fake.sessionMoveBack.mockRejectedValue(new Error("not reached"));
+    void undoSent(token);
+    await settled();
+    expect(move()).toMatchObject({ phase: "failed", text: "It could not move back, so it is still on Juniper.", tip: "not reached" });
+    expect(resumed).not.toHaveBeenCalled();
+    fake.sessionMoveBack.mockReset();
+  });
+
+  it("is here when it was given back and the answer was lost", async () => {
+    fake.sessionMoveBack.mockImplementation(async () => {
+      chordAccount.overview.movedAway = [];
+      throw new Error("lost");
+    });
+    where = [new Error("offline"), "released"];
+    void undoSent(token);
+    await settled();
+    expect(move()).toBeUndefined();
+    expect(resumed).toHaveBeenCalledWith(row.key);
+    expect(cancels().at(-1)?.[1]).toMatchObject({ claim: claimed()[0].claim, target: "d2-id" });
+    // Asked again, that machine knows only that it left.
+    fake.sessionMoveBack.mockReset();
+  });
+
+  it("is not said to be anywhere until the account answers", async () => {
+    fake.sessionMoveBack.mockRejectedValue(new Error("lost"));
+    where = [new Error("offline")];
+    void undoSent(token);
+    await settled();
+    expect(move()).toMatchObject({ phase: "moving", reason: "offline" });
+    fake.sessionMoveBack.mockReset();
+  });
+
+  it("brings along what was being written, and back again on Undo", async () => {
+    const image = { mediaType: "image/png", data: "AAAA" };
+    const file = (path: string, from: string | null) => ({ path, name: path.split("/").at(-1)!, size: 1, dir: false, from });
+    Object.assign(linkFor(row.key), {
+      draft: "keep @a.ts",
+      images: [image],
+      mentions: ["a.ts"],
+      files: [file("notes.md", null), file("/u/sam/plan.pdf", "sam")],
+    });
+    const live = create("chord://m2/u/jo/chord", "conv", "claude-code", null, null, null, null, undefined, "integrated");
+    live.token = token;
+    bringUnsent(live);
+    const there = linkFor(live.key);
+    expect(there).toMatchObject({ draft: "keep @a.ts", images: [image], mentions: ["a.ts"], files: [{ path: "notes.md" }] });
+    expect(there.backSaid).toContain("Not brought along: plan.pdf.");
+    expect(linkFor(row.key)).toMatchObject({ draft: "", images: [], files: [{ path: "/u/sam/plan.pdf" }] });
+    there.draft = "keep @a.ts, and more";
+    fake.sessionMoveBack.mockImplementation(async () => {
+      chordAccount.overview.movedAway = [];
+      return { outcome: "back", machine: null, left: null, conversation: false, files: false };
+    });
+    void undoSent(token);
+    await settled();
+    expect(sessions.all).toEqual([row]);
+    expect(linkFor(row.key)).toMatchObject({ draft: "keep @a.ts, and more", images: [image], mentions: ["a.ts"] });
+    expect(linkFor(row.key).files.map((one) => one.path)).toEqual(["/u/sam/plan.pdf", "notes.md"]);
+  });
+
+  describe("and is sent back here", () => {
+    const back = async (claim: string, at = T0 + 1000, undo = true) => {
+      chordAccount.overview.movedAway = [];
+      const { outcome: _, ...continued } = await fake.accountContinue();
+      const placed = { ...continued, placed: { ...continued.placed, session: "conv" }, folder: "/wt", worktree: true, transfer: { id: claim, queue: [] } };
+      listed = [{ token, at, undo, returning: false, machineId: "m2", machine: "Juniper", checkout: "/wt", worktree: true, branch: null, kept: null, title: null, continued: placed } as unknown as MovedHere];
+      await refreshArrived(true);
+      await vi.advanceTimersByTimeAsync(0);
+    };
+
+    it("starts where its work was placed, in place of the row it kept", async () => {
+      const stop = reopen();
+      row.status = "exited";
+      linkFor(row.key).draft = "half a thought";
+      continuing.moves[token] = { phase: "failed", text: "", tip: null, again: false };
+      await back("c1");
+      expect(sessions.all.map((one) => [one.startIn, one.token])).toEqual([["/wt", token]]);
+      expect(move()).toBeUndefined();
+      expect(linkFor(sessions.all[0].key).draft).toBe("half a thought");
+      // Once for each claim, also after a reload and once the user closed it.
+      const { key } = sessions.all[0];
+      await back("c1");
+      expect(sessions.all.map((one) => one.key)).toEqual([key]);
+      close(key);
+      const stored = localStorage.getItem("chord.arrivals");
+      resetContinuing();
+      expect(stored).toContain("c1");
+      await back("c1");
+      expect(sessions.all).toEqual([]);
+      stop();
+    });
+
+    it("comes in again under each new claim, also after it went on here", async () => {
+      await back("c1");
+      stayHere(token);
+      await back("c1");
+      expect(continuing.arrived[token].undo).toBe(false);
+      const { key } = sessions.all[0];
+      await back("c2", T0 + 2000);
+      expect(sessions.all).toHaveLength(1);
+      expect(sessions.all[0].key).not.toBe(key);
+      expect(continuing.arrived[token].undo).toBe(true);
+    });
+  });
+
+  it("is not undone once it went on there, nor by an earlier move's Undo", async () => {
+    wentOnThere(token);
+    await undoSent(token);
+    expect(fake.sessionMoveBack).not.toHaveBeenCalled();
+    chordAccount.overview.movedAway = [away({ at: T0 + 5 })];
+    expect(sentOf(token)).toBeNull();
+    expect(sending.sent[token].undo).toBe(false);
+  });
+
+  it("closes both of its rows when it moves here again", async () => {
+    const live = create("chord://m2/u/jo/chord", "conv", "claude-code", null, null, null, null, undefined, "integrated");
+    live.token = token;
+    const here = moveHere(token);
+    await vi.advanceTimersByTimeAsync(1000);
+    const back = await here;
+    expect([back === null, move()]).toEqual([false, undefined]);
+    expect(sessions.all.filter((one) => one.token === token)).toEqual([back]);
+    close(back!.key);
+  });
+});

@@ -1946,6 +1946,26 @@ run began. That holds for an orchestrator's sessions and for an in-Chord
 session another session started, which comes back under its starter, as
 after a restart, when it waits to be resumed like any other.
 
+### When a page stops answering
+
+A script in a presented HTML page or an MCP app can keep the whole window
+busy. After about 15 seconds without an answer in the foreground, the
+desktop asks whether to keep waiting or stop and reload. A slow script
+can finish while the question is open. An answer from the window cancels
+the stop, even when the user then chooses Stop and reload.
+
+Stop and reload affects only that window. Sessions and terminal processes
+keep running. The window returns to the selected session, restores
+composer drafts and attachments from its last copy in memory, and
+reattaches to the terminals. Only the output still held for a terminal
+can be replayed. Unsaved file edits, scroll positions, open menus and
+changes made inside a page or app are lost.
+
+The window cannot tell which script kept it busy. All the pages and apps
+that were running in it stay stopped. Run again opens a stopped page.
+A stopped app appears at the end of its conversation with Open.
+Trying one again can bring back the same question.
+
 ### When the session already runs in a terminal
 
 A session can be asked for, as a conversation or in a terminal, while it
@@ -3531,7 +3551,10 @@ ends it. It makes no difference which device that comes from, so a message
 from a phone ends it as well, and so does one that was already waiting for
 the session and is sent as it starts. A session that brought queued
 messages, one in a terminal and one archived here cannot be undone either.
-After that, Move here on the other machine does the same.
+After that, Move here on the other machine does the same. Where Chord cannot
+write down that work goes on here, or cannot read what it keeps of the moves
+that can be undone, it refuses the message and says why, since the session
+could otherwise still be moved back.
 
 Undo ends the session's run here first. Where that is not possible, as for
 one that runs in a terminal of another window, nothing moves, and the line
@@ -3591,6 +3614,21 @@ included. When it changed since it was laid, or the saved move cannot be
 proved, nothing is removed, and the line offers only Keep it as it is,
 which keeps everything and forgets the move.
 
+The saved move also stands until the session is written down as one that
+moved here, which is what gives it its row where another machine sent it.
+Where that cannot be written, Chord tries again in the same way, opening
+the session's project if it has to, and the session is not lost meanwhile.
+A list of the moves here that is damaged is set aside under another name
+beside it, and a new one is begun. Sessions that brought queued messages
+are listed apart, so an earlier version of Chord does not offer to undo
+their moves.
+
+A session that is sent here while it still has a row here, since it went
+from this machine before, starts where its work was placed now, and that
+row gives its place to it. Each arrival gives a session its row once: one cut
+off before its row was saved gets it at the next start, and one you close
+stays closed until the session comes here again.
+
 A move that waits for the account has its row in its own project, under On
 other machines, while that project is open and in use, or else in the
 project in use its checkout lies in. Any other, one whose project is not
@@ -3604,10 +3642,84 @@ shows the move's line in the conversation's place, and opens the project
 when the account has the session here. A move whose project is opened goes
 to that project.
 
+### Moving a session to another machine
+
+Move to in the menu of a session's row lists your other machines and sends
+the session to the one you pick. It is there for a session of this machine
+that you started yourself and that has a conversation to go on with, in a
+project whose sessions sync, once your account has another machine. A
+session in a terminal can be sent as well.
+
+A machine that can take the session is listed first when the menu opens,
+and the order stays while it is open. One that cannot is grey, with the reason under its name, such as since when it is asleep or
+offline, that it is not open to your other machines, that it is a server or
+needs a newer Chord, or that the agent or the project is not there. Chord
+asks each machine that is online each time the menu opens. One that turns
+out unable goes grey in its place, and the keyboard stays on the machine it
+was on. One that has not answered can still be picked, and the line says
+why if it could not take the session.
+
+A move this way is the same move as [one made from the other
+machine](#moving-a-session-here), and the line above the composer says how
+it stands in the same way. A running turn finishes first, and so do the
+sessions this one started, unless you choose Move now. You can go on
+writing until then. What stands in the composer by then goes along, not
+sent, with its pictures, its mentions and the files of the project, and
+comes back with Undo. A file from outside the project stays here, since an
+agent on another machine cannot read it, and the composer names it. Queued
+messages go along and are sent there. The line asks before the move goes on when:
+
+- files cannot move, or the work is not carried at all. Move without it
+  leaves them on this machine;
+- the account the session uses is not on the other machine. Your Default
+  account there can be used instead, unless it is the one missing. Signing
+  in to another account has to be done on that machine;
+- placing the conversation replaces an older copy the agent has there.
+
+What can be asked is asked before the session stops. Anything found once
+it has stopped is asked after it was let go again, so it can be used here
+while the question stands.
+
+The other machine places the conversation and the work, and goes on with
+that if the connection is lost. When it has not been heard from for a
+while, this machine ends [the hold](#holding-a-session-for-a-move), and the
+account's answer says where the session is. Until the account answers, the
+session goes on nowhere here. A move that did not happen says that the
+session is still here, with the reason in the tip and Try again, and a
+session that was running goes on.
+
+The row of a session that went stays in its place, with the machine's name
+as a tag and what the session is doing there. It is not listed under On
+other machines as well. Selecting it [opens the session live
+there](#opening-a-session-on-its-machine), and a session on screen when it
+moves opens there by itself. Move here, in the menu of the row and of the
+tag in the header, brings it back.
+
+A line in the conversation says when it moved and where, with Undo. Undo
+asks the other machine to give the session back, by the rules an [Undo
+there](#moving-a-session-here) has: files and a conversation changed there
+since stay on that machine, and the line says so. It is offered, after a
+restart too, until the first message sent there, and not for a session that
+took queued messages along. The other machine says whether it can be
+undone, so Undo appears once that machine has answered. When the session
+went on there in another way, that machine refuses.
+
+Undo names the move it is for. One that reaches the other machine late, when
+the session has moved there again since, leaves the newer move alone. When
+no answer to Undo comes back, Chord asks the account itself where the
+session is, not what this machine last read of it, and until the account
+answers the line goes on saying that it moves. A session
+that did come back goes on here. For one that did not, as when the other
+machine cannot be reached, the line says that it is still there. Move here
+then goes on from the copy in the account.
+
 ### Holding a session for a move
 
-When both desktops support a hold and can reach each other, the desktop
-taking a session asks its current machine to stop it first. You can leave
+When both desktops support a hold and can reach each other, the machine a
+session is on stops it before the other takes it. The desktop taking the
+session asks for that, and a desktop [sending
+one](#moving-a-session-to-another-machine) does it itself, for the machine
+the session goes to. You can leave
 the turn to finish, choose Move now to interrupt it or Cancel. The move
 also waits for running sessions this one started. A question or permission
 ends the wait. Chord saves the request and ends the process without
@@ -3633,10 +3745,9 @@ the move.
 Take back on the source cancels a hold. Cancel and Take back each write
 to the same version of the account record as the claim. Only one write
 can succeed. A lost connection leaves the session held until the account
-answers. After a restart or when the destination stops renewing the hold,
-the source checks the home and cancels any outstanding claim before it
-allows a new start. The destination renews the hold every 30 seconds, and
-again after 5 seconds when a renewal fails. After 90 seconds without
+answers. After a restart or when the hold is no longer renewed, the source checks the home and cancels any outstanding claim before it
+allows a new start. The desktop the move was made on renews the hold every
+30 seconds, and again after 5 seconds when a renewal fails. After 90 seconds without
 renewal the source tries to cancel it. A timeout alone never releases the
 session.
 
@@ -3702,15 +3813,9 @@ switch. A project can finish opening in the background. Once Chord has
 asked the other machine to resume a session, that session still starts
 there even if you cancel here.
 
-When the machine cannot be opened, a line above a composer that is off
-says why: it is asleep or offline, with when it was last seen, it needs an
-update, the relay is off for the account, or it does not [let other
-machines open it](../remote.md#letting-other-machines-open-the-desktop),
-with where to turn that on. The line also has Move here, which uses the
-copy in the account, and says from when that copy is. When the machine was
-cut off in a turn or has work it could not send, the line says that
-instead, since what was done there after the copy stays there. The session
-opens live by itself once its machine is back.
+When the machine cannot be opened, the session shows [the last copy in
+your account](#reading-the-last-copy) until it can. The session opens live
+by itself once its machine is back.
 
 Chord finds the session by its token among [the sessions the
 machine holds](../remote.md#the-sessions-a-machine-holds) and opens the
@@ -3736,6 +3841,73 @@ one here.
 
 While it is open, the session keeps its row under On other machines, which
 stands for it.
+
+#### Reading the last copy
+
+A session whose machine cannot be opened shows its conversation as the
+account last received it, read only. The composer is off. Reading the copy
+does not move the session, stop it on its machine or change anything in
+the account. The copy is decrypted into a private temporary folder, which
+is removed when you leave the session, when the window closes or reloads,
+when this machine signs out and when Chord quits. A folder left behind by a
+Chord that could not quit normally is removed the next time Chord starts.
+Images load when they come into view.
+
+The line above the composer says why the session is not live and from when
+the copy on screen is, with the day when that is not today:
+
+- The machine is asleep or offline.
+- It does not [let other machines open
+  it](../remote.md#letting-other-machines-open-the-desktop). The tip says
+  where to turn that on.
+- It needs an update, or the relay is off for the account.
+- It was cut off in a turn, or has work it could not send. What was done
+  there after the copy stays there.
+- Opening it failed.
+
+Move here on the line continues the session from the newest copy in the
+account. When the machine was in a turn or has newer work and the line does
+not say so, Move here asks first.
+
+When a newer copy reaches the account, it replaces the one shown. What you
+unfolded stays unfolded, and the keyboard and the place you were reading
+stay where they were. When the newer copy cannot be read, the one shown
+stays, and the line says so and offers Try again.
+
+When the machine is back, the copy stays on screen while the session opens,
+and the live conversation then opens at the place you were reading. If you
+were at the end, it opens at the end. When the machine goes away again
+while the session opens or after opening it failed, the session opens once
+the machine is back. When that happens several times within minutes, each
+new try waits longer, from two seconds up to a minute, and the line says
+what failed meanwhile. It also says so when Chord has been looking for the
+machine for 20 seconds. Selecting the session tries at once.
+
+When the machine is there and opening fails, the line says why, and
+selecting the session tries again. When the copy cannot be read either, the
+line gives both reasons.
+
+When there is no copy to show, the line gives the reason:
+
+| Reason | Offered |
+| --- | --- |
+| The conversation has not reached your account | Nothing until the machine is back |
+| The copy did not match the session's record, as while a newer one is on its way | Try again, Move here |
+| Your account no longer holds it | Nothing until the machine is back |
+| The copy is damaged | Nothing until the machine is back |
+| The copy needs a newer Chord or agent than this machine has | Nothing until this machine is updated or the other is back |
+| Its agent cannot read the copy on this machine, as with Antigravity CLI on Linux and Windows | Move here |
+| The account cannot be reached, or the copy could not be read here | Try again, Move here |
+
+The tip on the line has the details of an error where there are any.
+
+Move here is offered by the same rule on the line, in the menu of the tag
+in the header, in the row's menu and on the strip of a session that [went
+on on another machine](#after-a-session-goes-on-on-another-machine). It is
+there while the session's machine can be opened, and otherwise when the
+account has a copy that is not known to be removed, damaged or too new. A
+session of an agent whose conversations cannot move has it when it kept
+notes to start from.
 
 ### After a session goes on on another machine
 
@@ -3763,9 +3935,11 @@ a restart:
   stays marked here, naming the third. Nothing of it came from here, so
   its newer work is only offered, never laid by itself.
 
-The session's row stays where it was, its name in the quieter hand and
-the other machine as a dashed tag beside how its work here stands.
-Selected, it does not start. Once its turn here is over it takes no keys
+The session's row stays where it was, with the other machine as a tag.
+While that machine can be reached, selecting the row [opens the session
+there](#moving-a-session-to-another-machine), and taking the newer work is
+in the menu of the tag in its header. Otherwise the row shows what was
+left here. Selected, it does not start. Once its turn here is over it takes no keys
 and no messages, whether a plugin, another session or the board sends
 them, and nothing starts or wakes it here; a session that tries is told
 it continues on the other machine. Its conversation reads as it was when

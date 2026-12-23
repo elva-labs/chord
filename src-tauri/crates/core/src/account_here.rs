@@ -711,6 +711,9 @@ struct Inner {
     /// what its sessions here wait on the user for is withdrawn.
     went_elsewhere: OnceLock<WentElsewhere>,
     feed_read: Arc<FeedRead>,
+    /// Where the copies read here are laid out, when not in the system's
+    /// temporary folder.
+    copies_in: OnceLock<PathBuf>,
     moves: holding::Moves,
     last_recovery: Mutex<Option<u64>>,
     /// The homes of sessions under an earlier device id of this machine are
@@ -855,6 +858,12 @@ struct Slot {
     costs: continuing::Costs,
     /// This machine's sessions that went on elsewhere, as acted on.
     moves: afterwards::Moves,
+    /// The last copies of other machines' sessions the window reads.
+    copies: Vec<copies::Held>,
+    /// Which page of the window may read copies, counted up as each goes.
+    copies_page: u64,
+    /// Chord ends, so no copy is read any more.
+    copies_over: bool,
 }
 
 impl Slot {
@@ -917,6 +926,7 @@ impl AccountHere {
                 life: Mutex::new(()),
                 seq: Mutex::new(0),
                 went_elsewhere: OnceLock::new(),
+                copies_in: OnceLock::new(),
                 moves: Default::default(),
                 last_recovery: Default::default(),
                 taking_up: Default::default(),
@@ -965,6 +975,7 @@ impl AccountHere {
         let spawned = thread::Builder::new()
             .name("account-launch".into())
             .spawn(move || {
+                inner.sweep_copies();
                 let wired = inner.wiring().map(|_| ());
                 if let Err(error) = &wired {
                     eprintln!("account: {error}");
@@ -1328,6 +1339,8 @@ impl AccountHere {
     /// `within` to finish. Answers whether they did.
     pub fn ending(&self, within: Duration) -> bool {
         let started = Instant::now();
+        self.inner.slot().copies_over = true;
+        self.last_copies_done();
         // Before the store stops refreshes, which the cancel may need.
         self.inner
             .leave_phone(phones::PHONE_CANCEL_WAIT.min(within / 4));
@@ -2490,6 +2503,7 @@ mod afterwards;
 #[path = "account_here/continuing.rs"]
 mod continuing;
 mod conversations;
+mod copies;
 #[path = "account_here/elsewhere.rs"]
 mod elsewhere;
 #[path = "account_here/export.rs"]
@@ -2504,6 +2518,8 @@ mod setup;
 #[path = "account_here/snapshots.rs"]
 mod snapshots;
 mod streams;
+#[path = "account_here/taking.rs"]
+pub mod taking;
 #[path = "account_here/version.rs"]
 mod version;
 
@@ -2513,7 +2529,8 @@ pub use continuing::{
     Level, MovedBack, MovedHere, NotCarried, PlaceView, Step, StepState, Undone, Waiting,
     WaitingRun,
 };
-pub use elsewhere::{ElsewhereView, SessionRow, TurnThere};
+pub use copies::{LastCopy, NoCopy};
+pub use elsewhere::{CopyView, ElsewhereView, SessionRow, TurnThere};
 pub use export::{ExportProgress, ExportStage, Exported};
 pub use leaving::{Deleted, Everywhere, FRESH_FOR_MS};
 pub use phones::{PhoneStatus, PhoneView, Qr, PHONE_EVERY_MS};

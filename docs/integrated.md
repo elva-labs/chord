@@ -381,6 +381,10 @@ and result, including structured content and tool metadata where available.
 It can report its height. Close app asks it to tear down and waits up to
 half a second.
 
+A view has 15 seconds to start. A script that blocks the window also
+blocks that timer. The desktop separately watches for
+[a window that stops answering](reference/sessions.md#when-a-page-stops-answering).
+
 ### Self-contained views
 
 A successful MCP call can return one embedded resource with a `ui://` URI,

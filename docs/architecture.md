@@ -223,6 +223,22 @@ on the user's machine and drawn from its bytes, also for a document on a
 remote machine; the remote daemon never fetches from the web for the
 window.
 
+Before a presented page or MCP app runs, the desktop window registers
+it with Rust. While any are live the window sends a heartbeat twice a
+second and keeps a copy of the session list, drafts and terminal handles
+in the desktop process. Sleep, a gap in native sampling or loss of
+foreground focus resets the wait. The native question can open even
+when JavaScript cannot run. A heartbeat or navigation invalidates a
+pending stop.
+
+On macOS a reload can queue behind a busy script. The desktop checks
+for a private WebKit method that resets the view's web content process.
+Without it the desktop requests a normal reload. On Linux it asks
+WebKitGTK to terminate the view's web process and reloads the view.
+On Windows it asks WebView2 to reload the control. The new document
+takes the saved state once and gets a new identity for its heartbeats.
+See [window recovery](reference/sessions.md#when-a-page-stops-answering).
+
 A presented page loads the files in its own folder from an address for
 that drawing alone. When the user asks to load it anyhow, the app gives a
 new drawing an address that holds the folders from the page's project down

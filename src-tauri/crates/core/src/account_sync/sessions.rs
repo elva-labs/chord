@@ -207,6 +207,9 @@ pub struct Elsewhere {
     /// taken, in milliseconds.
     pub work_since: Option<u64>,
     pub notes: NotesHere,
+    /// The head of the conversation the account holds, and when its home
+    /// published it, in milliseconds.
+    pub copy: Option<(String, u64)>,
 }
 
 impl Engine {
@@ -841,6 +844,10 @@ impl Engine {
                 }
                 let mut one = one.with_records(work.as_deref(), &state, &ids);
                 one.project = projects::id_now(&state, &ids, &one.project);
+                one.copy = mirror.body.fields.get("stream").and_then(|entry| {
+                    let head = entry.value.get("head")?.as_str()?;
+                    Some((head.to_string(), entry.stamp.ms))
+                });
                 Some(one)
             })
             .collect();
@@ -1070,6 +1077,7 @@ fn session_of(item: &Fields, id: &str, ids: &Ids) -> Option<(Elsewhere, Option<S
         snapshot_removed: false,
         work_since: None,
         notes: NotesHere::default(),
+        copy: None,
     };
     Some((one, read.work))
 }

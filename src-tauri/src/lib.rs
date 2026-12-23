@@ -28,6 +28,7 @@ mod notices;
 #[cfg(target_os = "macos")]
 mod only_copy;
 mod page_files;
+mod page_watch;
 mod power;
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod probe;
@@ -89,15 +90,15 @@ fn to_channel(channel: Channel) -> Output {
 
 /// A pty this window started: its bytes to the window's channel and to the
 /// hub's ring, from which a machine attached to this desktop follows it.
-/// The pty is read for as long as either listens.
+/// The ring keeps reading across a reload. Reattaching replaces the old
+/// channel, whose callback id may have been reused by the new document.
 fn to_window_and_hub(channel: Channel, hub: Arc<Hub>, id: &str) -> Output {
     hub.ring_here(id);
     let id = id.to_string();
-    let mut window = to_channel(channel);
+    let _ = hub.attach_here(&id, to_channel(channel));
     Box::new(move |bytes| {
-        let shown = window(bytes);
         hub.output(&id, bytes);
-        shown || hub.followed(&id)
+        hub.followed(&id)
     })
 }
 
@@ -4041,6 +4042,8 @@ async fn sessions_held(
     .await
 }
 
+/// Holds a session for a move: one on the host of `project` for this
+/// machine, or one of this machine for the one `request` names.
 #[tauri::command]
 async fn session_hold(
     core: State<'_, Arc<Core>>,
@@ -4048,10 +4051,14 @@ async fn session_hold(
     project: String,
     request: Value,
 ) -> Result<Value, String> {
-    let Route::Remote { host, .. } = route(&project) else {
-        return Err("Choose a session on another machine.".into());
-    };
     let core = Arc::clone(&core);
+    let Route::Remote { host, .. } = route(&project) else {
+        return blocking(move || {
+            let request = serde_json::from_value(request).map_err(|e| e.to_string())?;
+            value(core.session_hold(&request)?)
+        })
+        .await;
+    };
     let remotes = Arc::clone(&remotes);
     blocking(move || {
         let connection = remotes.connection(&host)?;
@@ -4067,6 +4074,50 @@ async fn session_hold(
         }
         params["target"] = Value::String(core.account()?.hold_destination()?);
         connection.call("session_hold", params)
+    })
+    .await
+}
+
+/// Asks the machine `host` to take in a session of this one, or how far it
+/// is. One that cannot says which kind it is: `server` or `older`.
+#[tauri::command]
+async fn session_take_in(
+    remotes: State<'_, Arc<Remotes>>,
+    host: String,
+    request: Value,
+) -> Result<Value, String> {
+    let remotes = Arc::clone(&remotes);
+    blocking(move || {
+        let connection = remotes.connection(&host)?;
+        if !connection.session_take_in() {
+            // Only a daemon says how it was installed.
+            let state = if connection.about().is_some() {
+                "server"
+            } else {
+                "older"
+            };
+            return Ok(json!({ "state": state }));
+        }
+        connection.call("session_take_in", request)
+    })
+    .await
+}
+
+/// Has the machine `host` give back the session `token` that was sent
+/// there under `claim`.
+#[tauri::command]
+async fn session_move_back(
+    remotes: State<'_, Arc<Remotes>>,
+    host: String,
+    token: String,
+    claim: String,
+) -> Result<Value, String> {
+    let remotes = Arc::clone(&remotes);
+    blocking(move || {
+        remotes.connection(&host)?.call(
+            "session_move_back",
+            json!({ "token": token, "claim": claim }),
+        )
     })
     .await
 }
@@ -4208,6 +4259,44 @@ async fn account_elsewhere_briefing(
 ) -> Result<String, String> {
     let core = Arc::clone(&core);
     blocking(move || core.account()?.elsewhere_briefing(&token)).await
+}
+
+/// The window's page now, which it hands back with each copy it asks for.
+#[tauri::command]
+async fn account_last_copy_page(core: State<'_, Arc<Core>>) -> Result<u64, String> {
+    let core = Arc::clone(&core);
+    blocking(move || Ok(core.account()?.last_copy_page())).await
+}
+
+/// Reads the last copy the account holds of another machine's session
+/// `token` under `id`, its paths mapped to `project` here, for the window's
+/// `page`. The session stays where it is.
+#[tauri::command]
+async fn account_last_copy(
+    core: State<'_, Arc<Core>>,
+    id: String,
+    token: String,
+    project: Option<PathBuf>,
+    page: u64,
+) -> Result<chord_core::account_here::LastCopy, String> {
+    let core = Arc::clone(&core);
+    blocking(move || {
+        Ok(core
+            .account()?
+            .last_copy(&id, &token, project.as_deref(), page))
+    })
+    .await
+}
+
+/// Lets go of the copy read under `id`.
+#[tauri::command]
+async fn account_last_copy_done(core: State<'_, Arc<Core>>, id: String) -> Result<(), String> {
+    let core = Arc::clone(&core);
+    blocking(move || {
+        core.account()?.last_copy_done(&id);
+        Ok(())
+    })
+    .await
 }
 
 /// The checks of another machine's session `token`, read against the
@@ -4402,7 +4491,7 @@ async fn account_continue_undo(
 #[tauri::command]
 async fn account_moved_here(core: State<'_, Arc<Core>>) -> Result<Value, String> {
     let core = Arc::clone(&core);
-    blocking(move || value(core.account()?.moved_here())).await
+    blocking(move || value(core.account()?.moves_kept()?)).await
 }
 
 /// Moves the session `token` back to the machine it came from, ending its
@@ -5482,9 +5571,15 @@ pub fn run() {
             }
             let relay = Arc::new(relay::Relay::new(served, keep_awake::power()));
             relay.start(app.handle(), &core);
+            let watch = Arc::new(page_watch::Watch::default());
+            app.manage(Arc::clone(&watch));
             power::on_sleep({
+                let watch = Arc::clone(&watch);
                 let relay = Arc::clone(&relay);
-                move || relay.going_to_sleep()
+                move || {
+                    watch.power(true);
+                    relay.going_to_sleep()
+                }
             });
             app.manage(Arc::clone(&relay));
             app.manage(core);
@@ -5493,6 +5588,7 @@ pub fn run() {
             power::on_wake({
                 let remotes = Arc::clone(&remotes);
                 move || {
+                    watch.power(false);
                     relay.woke();
                     remotes.woke();
                 }
@@ -5517,7 +5613,20 @@ pub fn run() {
             welcome::at_launch(app.handle());
             Ok(())
         })
-        .on_page_load(|_, _| {
+        .on_page_load(|view, load| {
+            if view.label() == "main"
+                && matches!(load.event(), tauri::webview::PageLoadEvent::Started)
+            {
+                if let Some(watch) = view.try_state::<Arc<page_watch::Watch>>() {
+                    watch.navigating();
+                }
+                // The page that read the copies is gone with them.
+                if let Some(core) = view.try_state::<Arc<Core>>() {
+                    if let Ok(account) = core.account() {
+                        account.last_copies_done();
+                    }
+                }
+            }
             // Before the first page's scripts run, so no frame is drawn yet.
             #[cfg(target_os = "macos")]
             frame_ipc::install();
@@ -5531,6 +5640,7 @@ pub fn run() {
                     core.sessions_window_closed();
                     if let Ok(account) = core.account() {
                         account.window_closed();
+                        account.last_copies_done();
                     }
                 }
             }
@@ -5545,6 +5655,9 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            page_watch::page_recovery,
+            page_watch::page_watch,
+            page_watch::page_beat,
             setup_checks,
             manifest_harnesses,
             manifest_harness_set,
@@ -5695,6 +5808,8 @@ pub fn run() {
             sessions_held,
             sessions_held_resume,
             session_hold,
+            session_take_in,
+            session_move_back,
             session_take_back,
             session_start_here_anyway,
             sessions_held_read,
@@ -5702,6 +5817,9 @@ pub fn run() {
             sessions_held_open,
             account_sessions_gone,
             account_elsewhere_briefing,
+            account_last_copy_page,
+            account_last_copy,
+            account_last_copy_done,
             account_continue_checks,
             account_continue,
             account_continue_cancel,
@@ -5909,6 +6027,18 @@ mod tests {
         assert!(!attempts.begin("e", "s", later).unwrap().is_cancelled());
     }
     use super::*;
+
+    #[test]
+    fn pty_output_stops_when_the_last_window_channel_is_gone() {
+        let hub = Hub::new(Default::default());
+        let mut output = to_window_and_hub(Channel::new(|_| Ok(())), hub.clone(), "pty");
+        assert!(output(b"first"));
+        let gone = Channel::new(|_| Err(std::io::Error::other("window gone").into()));
+        let mut other = to_window_and_hub(gone, hub.clone(), "other");
+        assert!(!other(b"lost"));
+        hub.attach_here("pty", Box::new(|_| false)).unwrap();
+        assert!(!output(b"last"));
+    }
 
     fn text(items: &[&str]) -> Vec<String> {
         items.iter().map(|item| item.to_string()).collect()

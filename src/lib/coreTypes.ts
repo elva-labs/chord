@@ -3442,7 +3442,41 @@ export interface ElsewhereSession {
       taken, in milliseconds. */
   workSince?: number | null;
   notes: ElsewhereNotes;
+  /** The copy of its conversation the account holds, none where it never
+      reached the account. */
+  copy?: ConversationCopy | null;
 }
+
+/** The copy the account holds of a conversation. */
+export interface ConversationCopy {
+  /** Changes with each newer copy. */
+  head: string;
+  /** When its machine published it, in milliseconds. */
+  at: number;
+}
+
+/** Why a session has no copy to read: its conversation never reached the
+    account, the account no longer holds it, what it holds is not whole, a
+    newer Chord or agent wrote it, its agent cannot read it here, the
+    account could not be asked, reading it was given up, or it could not be
+    laid out here. */
+export type NoCopy = "notSynced" | "removed" | "damaged" | "newer" | "changing" | "agent" | "unreached" | "cancelled" | "failed";
+
+/** The last copy of another machine's session: whose history it reads as,
+    the head it is and when it was published where that is known, or why
+    there is none to read. */
+export type LastCopy =
+  | {
+      state: "here";
+      agent: HarnessId;
+      project: string;
+      cwd: string;
+      session: string;
+      configDir: string;
+      head: string;
+      at: number | null;
+    }
+  | { state: "none"; why: NoCopy; reason: string | null };
 
 /** Where continued work goes: this checkout, or a new worktree named for
     the branch. */
@@ -3568,6 +3602,9 @@ export interface ContinueWaitingRun {
   harnessAccount: string | null;
   machineId: string | null;
   machine: string | null;
+  /** The session is here with all it brought, and only listing it among
+      those that moved here is left. */
+  takenIn?: boolean;
   waiting: ContinueWaiting;
 }
 
@@ -3597,8 +3634,33 @@ export type MovedBack =
   | { outcome: "unsure"; reason: string; anyway: CannotAsk | null }
   | { outcome: "gone" };
 
-/** A session that moved here and can still be moved back, or is on its
-    way back. */
+/** What a machine that is sent a session answers: its checks, with the
+    device id an offer to it names, before it is given a claim; then how
+    far it is, and how it ended. `older` and `server` cannot take one in. */
+export type TakenIn =
+  | { state: "checks"; device: string; checks: ContinueChecks | null }
+  | { state: "working"; progress: ContinueProgress | null; late: boolean }
+  | { state: "ended"; outcome: ContinueOutcome }
+  | { state: "failed"; reason: string }
+  /** The move under a claim as that machine keeps it until the session goes
+      on there; null once it did, or left. */
+  | { state: "arrival"; moved: MovedHere | null }
+  | { state: "older" }
+  | { state: "server" };
+
+export interface TakeInRequest {
+  token: string;
+  /** The claim this machine holds the session under. */
+  claim?: string;
+  account?: string | null;
+  warnings?: string[];
+  cancel?: boolean;
+  /** Asks only what is kept there of the move made under `claim`. */
+  arrival?: boolean;
+}
+
+/** A session that moved here and has not gone on yet, or is on its way
+    back. */
 export interface MovedHere {
   token: string;
   machineId: string;
@@ -3612,6 +3674,11 @@ export interface MovedHere {
   kept: string | null;
   /** On its way back, with the account's answer still out. */
   returning: boolean;
+  /** It can be moved back. One that brought messages cannot. */
+  undo: boolean;
+  /** False while the account does not have it here, or cannot be asked:
+      the move is still kept then, and is not shown. */
+  here?: boolean;
   /** Its name when it moved, and what resuming it here needs. */
   title: string | null;
   continued: Continued;
@@ -3683,7 +3750,8 @@ export interface Continued {
   fromPlatform: CarryPlatform;
   projectRootThere: string | null;
   /** What its machine let go of with it: the messages still to be sent. */
-  transfer?: { queue: unknown[] } | null;
+  /** What it was offered with: the claim it moved under, and its queue. */
+  transfer?: { id?: string; queue: unknown[] } | null;
 }
 
 /** How continuing ended. `left` names what could not be undone. */
@@ -4389,6 +4457,10 @@ export interface AccountKeySaid {
 }
 
 export interface Core {
+  /** The current desktop document and any one-time recovery from its predecessor. */
+  pageRecovery(): Promise<[string, [string[], string, string?] | null]>;
+  pageWatch(document: string, revision: number, live: string[], snapshot: string, images?: string): Promise<void>;
+  pageBeat(document: string): Promise<void>;
   /** Null when the account or the current connection has no reports. */
   notificationPresent(project: string): Promise<boolean | null>;
   sessionsHeldOpen(project: string, token: string, open: boolean): Promise<{
@@ -5141,6 +5213,13 @@ export interface Core {
   /** The briefing a fresh session goes on from for another machine's
       session, from its notes as they reached the account. */
   accountElsewhereBriefing(token: string): Promise<string>;
+  /** Reads the last copy the account holds of another machine's session
+      `token`, its paths mapped to `project` here, and keeps it to be read
+      as any history under `id` until `accountLastCopyDone`. The session
+      stays where it is. */
+  accountLastCopy(id: string, token: string, project: string | null): Promise<LastCopy>;
+  /** Lets go of the copy read under `id`, or stops reading it. */
+  accountLastCopyDone(id: string): Promise<void>;
   /** The checks of another machine's session, read against the project
       `folders` the window has open, with the work going `into` the
       place asked for and under the harness `account` named, when given;
@@ -5182,8 +5261,15 @@ export interface Core {
   accountMovedBackTold(token: string): Promise<void>;
   /** Keeps the move of the session `token` here for good. */
   accountStayHere(token: string): Promise<void>;
-  sessionHold(project: string, request: { token: string; claim: string; now?: boolean; cancel?: boolean; renew?: boolean }):
+  /** Holds a session for a move: one on the host of `project` for this
+      machine, or this machine's own for the device `target`. */
+  sessionHold(project: string, request: { token: string; claim: string; target?: string; now?: boolean; cancel?: boolean; renew?: boolean }):
     Promise<{ state: "held" | "waiting" | "uploading" | "released" | "moved" | "legacy" }>;
+  /** Asks the machine `host` to take in a session of this one, or how far
+      it is. */
+  sessionTakeIn(host: string, request: TakeInRequest): Promise<TakenIn>;
+  /** Has the machine `host` give back the session `token` sent there. */
+  sessionMoveBack(host: string, token: string, claim: string): Promise<MovedBack>;
   sessionTakeBack(token: string): Promise<{ state: "released" | "moved" }>;
   /** Frees the session `token` here, which shows as gone to a machine that
       deleted its record, or was going back to one when this machine was

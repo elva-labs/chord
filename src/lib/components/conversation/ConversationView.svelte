@@ -1,8 +1,13 @@
 <script lang="ts">
   import MoveLine from "$lib/components/MoveLine.svelte";
   import { continuing, onItsWay, undoMove } from "$lib/continuing.svelte";
+  import { hearUndo, sentOf, undoSent, wentOnThere } from "$lib/sending.svelte";
+  import { movedAwayOf } from "$lib/movedAway.svelte";
   import { arrivedTip } from "$lib/moveWords";
   import { setContext } from "svelte";
+  import { AppView } from "$lib/conversation.svelte";
+  import McpApp from "./McpApp.svelte";
+  import { stoppedApps } from "$lib/pageWatch.svelte";
   import { appSession, appVisible } from "$lib/mcpApp";
   import TrustScope from "../TrustScope.svelte";
   import { capsOf, harnessProfile } from "$lib/harness.svelte";
@@ -14,6 +19,7 @@
   import { openSignInTerminal, signInCommandOf } from "$lib/signInTerminal.svelte";
   import {
     aloneOn,
+    bringUnsent,
     linkFor,
     onTheirWay,
     restore,
@@ -74,6 +80,7 @@
   import Dock from "./Dock.svelte";
   import FindBar from "./FindBar.svelte";
   import LimitNotice from "./LimitNotice.svelte";
+  import { takeSpot } from "$lib/spot";
   import { Steps, currentSteps, shownSteps } from "$lib/steps.svelte";
   import StepList from "./StepList.svelte";
   import StepLine from "./StepLine.svelte";
@@ -374,6 +381,18 @@
     field?.focus();
   }
 
+  // Where the reader was in a copy of this conversation is where it opens,
+  // once what was said before is laid.
+  $effect(() => {
+    if (!active || thread === null || conversation.earlier === "loading") return;
+    const shown = thread;
+    const { token } = session;
+    untrack(() => {
+      const spot = takeSpot(token);
+      if (spot !== null) void tick().then(() => shown.goToSpot(spot));
+    });
+  });
+
   // The thread brings the marked message into view as the mark moves.
   $effect(() => {
     if (marked === null || thread === null) return;
@@ -483,6 +502,19 @@
 
   /** It moved here in this window, or can still be moved back. */
   let arrived = $derived(hostOf(session.project) === null ? (continuing.arrived[session.token] ?? null) : null);
+  /** It went there from here, and is open live. */
+  let sent = $derived(hostOf(session.project) === null ? null : sentOf(session.token));
+  // What was being written here while it waited to go is written on there.
+  $effect(() => {
+    if (sent !== null) untrack(() => bringUnsent(session));
+  });
+  $effect(() => {
+    if (sent !== null && sent.undo === null) untrack(() => void hearUndo(session.token));
+  });
+  // A turn there, whoever asked for it, ends the way back.
+  $effect(() => {
+    if (sent !== null && sent.undo !== false && session.working) untrack(() => wentOnThere(session.token));
+  });
 
   /** The machine a session waits for, kept there while it was out of reach. */
   let waitingOn = $derived(keptHandle(session.key) === null ? null : hostOf(session.project));
@@ -734,7 +766,14 @@
     </div>
   {:else}
     <FindBar bind:open={finding} {conversation} {thread} root={folder} stalled={offLine !== null} {active} host={view} />
+    {#snippet recoveredApps()}
+      {#each stoppedApps(link.handle) as app (app.token)}
+        {@const recovered = new AppView(app.server, app.name ?? "App", app.token)}
+        <McpApp app={recovered} row={app.token} result="" stopped />
+      {/each}
+    {/snippet}
     <Thread
+      {recoveredApps}
       {chatCards}
       bind:this={thread}
       room={finding ? 28 : 0}
@@ -755,7 +794,9 @@
       onGoBack={backable ? goBackHere : null}
       {forkLines}
       machine={remote}
-      arrived={arrived === null
+      arrived={sent !== null
+        ? { ...sent, at: sent.at ?? movedAwayOf(session.token)?.at ?? Date.now(), to: true, tip: arrivedTip(sent), onUndo: sent.undo && !onWay ? () => void undoSent(session.token) : null }
+        : arrived === null
         ? null
         : { ...arrived, tip: arrivedTip(arrived), onUndo: arrived.undo && !onWay ? () => void undoMove(session.token) : null }}
       onForkHere={(message) => canForkAt(session.key, message)}
