@@ -126,8 +126,11 @@ pub enum Claim {
     Moved(Id),
     /// What was to be claimed or offered is not what the record holds.
     Changed,
-    /// The session is not in the account any more. For a claim or an offer
-    /// also that it does not sync.
+    /// The account has the session, and this machine cannot read who its
+    /// home is or may not become it, as while its sessions or its project
+    /// do not sync here. An earlier claim may have reached the account.
+    Unread,
+    /// The session is not in the account any more.
     Gone,
     /// The session is not in the account any more, and the other machine
     /// named here deleted it. Only its home deletes a session, so that
@@ -345,38 +348,33 @@ impl Engine {
                 Err(account_api::Error::NotFound) => return Ok(Claim::Gone),
                 Err(error) => return Err(error.into()),
             }
-            // Only the account says that the session is gone. For its own
-            // home, what this machine cannot read says nothing.
-            let unread = if ours { Claim::Changed } else { Claim::Gone };
             let (version, body) = {
                 let mut locked = self.folder.lock()?;
                 if !switched_on(&locked.state, kind.part) {
-                    return Ok(unread);
+                    return Ok(Claim::Unread);
                 }
                 if held_newer(&locked.state, kind.kind) {
                     return Err(Error::SchemaNewer(kind.kind));
                 }
                 let Some(mirror) = locked.state.mirror(kind.kind, &id) else {
-                    return Ok(unread);
+                    return Ok(Claim::Unread);
                 };
                 if mirror.gone || mirror.deleting {
-                    return Ok(unread);
+                    return Ok(Claim::Unread);
                 }
                 let Some(item) = items::winning(kind, &id, &mirror.body, &ids) else {
-                    return Ok(unread);
+                    return Ok(Claim::Unread);
                 };
+                // Only a new offer or claim needs the project to sync. One
+                // that was made is answered, and withdrawn, without.
                 let project = item.get("project").and_then(Value::as_str).unwrap_or("");
-                // A session frozen here is released whether or not its
-                // project still syncs.
-                if !ours && !project_syncs(&locked.state, &ids, project) {
-                    return Ok(unread);
-                }
+                let syncs = project_syncs(&locked.state, &ids, project);
                 let home = item
                     .get("home")
                     .and_then(Value::as_str)
                     .and_then(|home| home.parse::<Id>().ok());
                 let Some(home) = home else {
-                    return Ok(unread);
+                    return Ok(Claim::Unread);
                 };
                 let held = item.get("transfer");
                 let matches_heads = |ticket: &Transfer| {
@@ -403,6 +401,9 @@ impl Engine {
                         {
                             return Ok(Claim::Changed);
                         }
+                        if !syncs {
+                            return Ok(Claim::Unread);
+                        }
                         fields.insert("transfer".into(), serde_json::json!(ticket));
                     }
                     Change::Release | Change::Inspect => {
@@ -427,7 +428,9 @@ impl Engine {
                     }
                     Change::Take(taking, took) => {
                         let carried = item.get("carried").and_then(Value::as_array);
-                        if home == device {
+                        // A claim made before a sign-out names the device id
+                        // this machine had then.
+                        if home == device || locked.state.earlier_devices.contains(&home) {
                             let ours = taking.is_none_or(|t| {
                                 carried.is_some_and(|ids| ids.iter().any(|id| *id == t.offer.id))
                             });
@@ -449,6 +452,9 @@ impl Engine {
                             fields.insert("carried".into(), Value::Array(carried));
                         } else if standing_offer(&item, &home.to_string()).is_some() {
                             return Ok(Claim::Changed);
+                        }
+                        if !syncs {
+                            return Ok(Claim::Unread);
                         }
                         if held.is_some() {
                             fields.insert("transfer".into(), Value::Null);

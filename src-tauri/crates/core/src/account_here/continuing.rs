@@ -1343,6 +1343,7 @@ impl Inner {
                     self.time.now(),
                 )
                 .map_err(|e| e.to_string())
+                .and_then(answered)
         });
         let undo = |unsure: Unsure| self.undo_waiting(token, unsure).left;
         Ok(match claim {
@@ -1370,7 +1371,7 @@ impl Inner {
                 reason: CHANGED.into(),
                 left: undo(unsure),
             },
-            Ok(Claim::Gone | Claim::DeletedBy(_)) => ContinueOutcome::Failed {
+            Ok(Claim::Gone | Claim::DeletedBy(_) | Claim::Unread) => ContinueOutcome::Failed {
                 step: Step::Home,
                 reason: "The session is no longer in the account.".into(),
                 left: undo(unsure),
@@ -1920,6 +1921,18 @@ fn read_waits(path: &Path) -> Waits {
 /// Why a claim that no longer matches the record was not made.
 const CHANGED: &str = "The session changed during the move. Try again.";
 
+/// Why a claim waits whose session does not sync here.
+const UNREAD: &str = "Whether this machine is the session’s home cannot be read while its sessions or its project do not sync here. Turn syncing on again, then claim it again.";
+
+/// A claim's answer, as an error when it says nothing of who the home is:
+/// an earlier claim may have reached the account, so nothing is undone.
+fn answered(claim: Claim) -> Result<Claim, String> {
+    match claim {
+        Claim::Unread => Err(UNREAD.into()),
+        claim => Ok(claim),
+    }
+}
+
 /// The most bytes of a conversation fetched, opened.
 const CONVERSATION_MOST: u64 = 1024 * 1024 * 1024;
 
@@ -2399,7 +2412,7 @@ impl Run<'_> {
             Ok(Claim::Claimed) => {}
             Ok(Claim::Moved(id)) => return Err(Stop::Moved(id)),
             Ok(Claim::Changed) => return Err(Stop::Failed(CHANGED.into())),
-            Ok(Claim::Gone | Claim::DeletedBy(_)) => {
+            Ok(Claim::Gone | Claim::DeletedBy(_) | Claim::Unread) => {
                 return Err(Stop::Failed(
                     "The session is no longer in the account.".into(),
                 ))
@@ -2425,7 +2438,7 @@ impl Run<'_> {
                 Change::Take(continued.taking(), continued.took.as_ref()),
                 self.inner.time.now(),
             ) {
-                Ok(claim) => return Ok(claim),
+                Ok(claim) => return answered(claim),
                 Err(error) => last = error.to_string(),
             }
         }

@@ -403,7 +403,7 @@ impl Inner {
                 .map_err(|e| e.to_string())
         };
         match claim {
-            Claim::Changed => Err("The account could not confirm the session’s home.".into()),
+            Claim::Changed | Claim::Unread => Err("The account could not confirm the session’s home.".into()),
             Claim::Claimed if !release => Ok(Status::Waiting),
             Claim::Claimed => {
                 self.release(mark, carried()?)?;
