@@ -275,6 +275,21 @@ test("a late message says when it was written, where the agent read it, and a wa
   const late = page.getByTestId("user-message").filter({ hasText: "Cap the host side too" });
   await expect(late.getByTestId("written-at")).toHaveText(/^Written \S+ \d\d?[:.]\d\d/);
   await expect(late).not.toContainText("From Chord");
+  // Quieter than the names beside it, and never capitals, in a look whose
+  // labels are.
+  await page.evaluate(() => document.documentElement.style.setProperty("--label-case", "uppercase"));
+  const style = await late.getByTestId("written-at").evaluate((at) => {
+    const quiet = document.createElement("i");
+    quiet.style.color = "var(--quiet-ink)";
+    at.after(quiet);
+    const [own, header, ink] = [at, at.parentElement!, quiet].map((each) => getComputedStyle(each));
+    const read = { case: own.textTransform, around: header.textTransform, digits: own.fontVariantNumeric, quiet: own.color === ink.color && own.color !== header.color };
+    quiet.remove();
+    return read;
+  });
+  expect(style).toEqual({ case: "none", around: "uppercase", digits: "tabular-nums", quiet: true });
+  await shoot(page, "late-message-capitals");
+  await page.evaluate(() => document.documentElement.style.removeProperty("--label-case"));
   await page.getByTestId("composer-field").fill("And run the tests");
   await page.getByTestId("send").click();
   const waits = page.getByTestId("user-message").filter({ hasText: "And run the tests" });

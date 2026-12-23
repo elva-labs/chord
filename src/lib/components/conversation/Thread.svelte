@@ -1766,7 +1766,7 @@
         {/if}
         {#if written !== null}
           {@const day = dayName(written)}
-          <span class="place" data-testid="written-at">Written {day === "today" ? "" : day + " "}{clock(written)}</span>
+          <span class="when" data-testid="written-at">Written {day === "today" ? "" : day + " "}{clock(written)}</span>
         {/if}
         <b>You</b>
         {#if place !== null}<span class="place" data-testid="message-place">from <Plain text={place} /></span>{/if}
@@ -2178,6 +2178,12 @@
     letter-spacing: var(--label-track-fine);
     text-transform: var(--label-case);
     color: var(--ink-2);
+  }
+
+  .who .when {
+    color: var(--quiet-ink, color-mix(in srgb, var(--ink-2) 60%, var(--ink-3)));
+    font-variant-numeric: tabular-nums;
+    text-transform: none;
   }
 
   .who b {
