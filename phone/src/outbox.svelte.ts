@@ -1993,7 +1993,9 @@ type Saved = ReturnType<Outbox["saved"]>;
     anywhere already, always under the id they keep. */
 async function withOrphans(phone: Phone, saved: Saved[]): Promise<Saved[]> {
   const known = saved.flatMap((box) => [...(box.cancels ?? []), ...box.unsent.map((message) => message.id)]);
-  const gone = saved.flatMap((box) => [...(box.gone ?? []), ...(box.removed ?? [])]);
+  // The words of one that was sent on are in the message that took its place.
+  const before = saved.flatMap((box) => box.unsent.flatMap(({ was }) => was === undefined ? [] : [was]));
+  const gone = [...before, ...saved.flatMap((box) => [...(box.gone ?? []), ...(box.removed ?? [])])];
   // Left where they are, they are found the next time.
   const orphans = await phone.mail?.({ ask: "orphans", messages: known, gone }).catch(() => null) as MailOrphan[] | null | undefined;
   for (const { machine, token, message: id, text, from, written, was } of orphans ?? []) {

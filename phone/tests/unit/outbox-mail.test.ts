@@ -14,19 +14,39 @@ const stops: (() => void)[] = [];
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(NOW); clearOutboxes(); });
 afterEach(() => { for (const stop of stops.splice(0)) stop(); clearOutboxes(); lock.state = "starting"; vi.useRealTimers(); });
 
+/** What is left of everything where the app ends: the page's words on the
+    disk, the sealed files, what the account holds, and what each computer
+    was sent directly. */
+interface World {
+  words: string | null;
+  files: string[];
+  sealed: [string, MailOrphan][];
+  held: Record<string, MailState>;
+  direct: { machine: string; id: string; text: string }[];
+}
+
+/** What a test sets around the page before it starts. */
+interface Around {
+  fake: ReturnType<typeof fakePhone>;
+  moved: string | null | undefined;
+  onward: Record<string, MailOnward>;
+  direct: World["direct"];
+}
+
 /** A phone with an account that takes messages, unless told otherwise. */
-async function account(list = GONE) {
+async function account(list = GONE, from?: World, starts: (it: Around) => void = () => {}) {
   const fake = fakePhone();
   fake.setSessions(list);
   await fake.phone.conversationFollow("m", "s");
   /** What the account holds, by id, and its bytes. */
-  const held: Record<string, MailState> = {};
-  const files = new Set<string>();
+  const held: Record<string, MailState> = { ...from?.held };
+  const files = new Set<string>(from?.files);
   /** What was sealed, by id. */
-  const sealed = new Map<string, MailOrphan>();
+  const sealed = new Map<string, MailOrphan>(from?.sealed);
+  const direct = [...from?.direct ?? []];
   const asks: MailAsk[] = [];
   const it = {
-    fake, held, files, asks,
+    fake, held, files, asks, direct,
     on: true,
     /** The answer to every deposit and take-back while set. */
     fails: null as MailState | null,
@@ -69,6 +89,7 @@ async function account(list = GONE) {
         return Object.fromEntries(ask.messages.filter((id) => held[id]).map((id): [string, MailStand] => [id, { state: held[id], sessionGone: it.gone, ...(held[id] === "refused" && it.moved !== undefined ? { moved: { to: it.moved } } : {}) }]));
       case "forget": ask.messages.forEach((id) => files.delete(id)); return null;
       case "orphans":
+        for (const id of [...files]) if (sealed.get(id)?.was) files.delete(sealed.get(id)!.was!);
         for (const id of ask.gone) if (!ask.messages.includes(id)) files.delete(id);
         return [...files].filter((id) => !ask.messages.includes(id)).flatMap((id) => sealed.get(id) ?? []);
     }
@@ -77,14 +98,18 @@ async function account(list = GONE) {
   fake.answerCall("integrated_history", () => ({ cut: false, items: [] }));
   fake.answerCall("integrated_taken", () => ({ states: {} }));
   fake.answerCall("integrated_send", (params) => { it.sent.push(params); });
-  let words: string | null = null;
+  let words: string | null = from?.words ?? null;
   fake.phone.outgoing = async (next) => { if (next === undefined) return words; words = next; return null; };
   const follow = async () => {
     stops.push(followOutgoing(fake.phone, () => null));
     await vi.advanceTimersByTimeAsync(0);
   };
+  /** All of it as it is now, which nothing later changes. */
+  const world = (): World => structuredClone({ words, files: [...files], sealed: [...sealed], held: { ...held }, direct });
+  starts(it);
   await follow();
   return Object.assign(it, {
+    world,
     /** The app is closed and opened again. */
     async reopen() {
       await vi.advanceTimersByTimeAsync(400);
@@ -849,30 +874,100 @@ test("equal messages each go on once", async () => {
   expect(it.texts()).toEqual([["n", "Go on"], ["n", "Go on"]]);
 });
 
-test("an app that ends at any moment of sending on sends the words once", async () => {
-  const it = await account();
-  const saves: string[] = [];
-  const write = it.fake.phone.outgoing!;
-  it.fake.phone.outgoing = async (words) => { if (words !== undefined) saves.push(words); return write(words); };
-  send(it, A);
-  await settle(400);
-  const from = saves.length - 1;
-  movesOn(it);
-  await old().look();
-  await settle(400);
-  const id = there().unsent[0].id;
-  const marked = saves.findIndex((words) => words.includes('"onward"'));
-  const over = saves.findIndex((words) => words.includes(`"was":"${A}"`));
-  expect(from).toBeLessThan(marked);
-  expect(marked).toBeLessThan(over);
-  // From the save that names the new message on, it is found under one id.
-  for (const words of saves.slice(marked)) {
-    await it.crash(words);
-    await settle(10_000);
-    expect(there().unsent.map((message) => message.id)).toEqual([id]);
-    expect(it.texts()).toEqual([["n", "Message 1"]]);
+/** The session is at "n" now: "m" gives nothing more to an agent, and "n"
+    has what it was sent directly. */
+function computers(it: Around) {
+  it.moved = "n";
+  it.onward.n = "collects";
+  it.fake.answerCall("integrated_send", (params, of) => {
+    if (of.machine === "m") throw { message: "the session let go of that message before the agent took it" };
+    if (!it.direct.some(({ id }) => id === params.message)) it.direct.push({ machine: of.machine, id: params.message as string, text: params.text as string });
+  });
+  it.fake.answerCall("integrated_taken", (params, of) => ({
+    states: Object.fromEntries((params.messages as string[]).flatMap((id) =>
+      of.machine === "m" ? [[id, "refused"]] : it.direct.some((one) => one.id === id) ? [[id, "given"]] : [])),
+  }));
+}
+
+/** What the agent at `machine` gets, in order: what came directly, and what
+    its computer then collects, each id once. */
+function gets(it: Awaited<ReturnType<typeof account>>, machine: string) {
+  const { sealed, held, direct } = it.world();
+  const texts = new Map(direct.filter((one) => one.machine === machine).map(({ id, text }) => [id, text]));
+  const files = new Map(sealed);
+  for (const [id, state] of Object.entries(held)) {
+    if (state === "waiting" && files.get(id)!.machine === machine && !texts.has(id)) texts.set(id, files.get(id)!.text);
   }
-});
+  return [...texts].map(([id, text]) => ({ id, text }));
+}
+
+/** Both computers are connected, and "n" lists the session. */
+const THERE: SessionsList = { ...BOTH, sessions: [{ machine: "n", token: "s", held: true } as SessionsList["sessions"][number]] };
+
+for (const [how, list] of [["away", GONE], ["connected", THERE]] as const) {
+  test(`an app that ends at any step of sending on sends the words once, in order, with the new computer ${how}`, async () => {
+    const it = await account();
+    for (const id of [A, B]) send(it, id);
+    await settle(400);
+    computers(it);
+    for (const id of [A, B]) it.held[id] = "refused";
+
+    // Everything as it is before and after each thing the page does.
+    const steps: { at: string; world: World }[] = [];
+    const step = (at: string) => { steps.push({ at, world: it.world() }); };
+    const mail = it.fake.phone.mail!;
+    it.fake.phone.mail = async (ask) => {
+      step(`before ${ask.ask}`);
+      const older = ask.ask === "seal" && ask.was && it.files.has(ask.was) ? ask.was : null;
+      // The phone could not delete the second one's old file.
+      const answer = await mail(ask.ask === "forget" ? { ...ask, messages: ask.messages.filter((id) => id !== B) } : ask);
+      if (older) {
+        // The new file is written before the old one is deleted.
+        const world = it.world();
+        steps.push({ at: "between the files", world: { ...world, files: [...world.files, older] } });
+      }
+      step(`after ${ask.ask}`);
+      return answer;
+    };
+    const write = it.fake.phone.outgoing!;
+    it.fake.phone.outgoing = async (words) => { step("before a save"); const answer = await write(words); step("after a save"); return answer; };
+    const call = it.fake.phone.conversationCall;
+    it.fake.phone.conversationCall = (async (...args: Parameters<typeof call>) => {
+      step(`before ${args[2]}`);
+      const answer = await call(...args);
+      step(`after ${args[2]}`);
+      return answer;
+    }) as typeof call;
+    it.fake.setSessions(list);
+    await old().look();
+    await settle(10_000);
+    const words = ["Message 1", "Message 2"];
+    expect(gets(it, "n").map(({ text }) => text)).toEqual(words);
+    const kinds = new Set(steps.map(({ at }) => at));
+    for (const at of ["after stands", "after onward", "after a save", "between the files", "after deposit", ...(how === "connected" ? ["after integrated_send"] : [])]) expect(kinds).toContain(at);
+
+    for (const stop of stops.splice(0)) stop();
+    for (const [n, { at, world }] of steps.entries()) {
+      clearOutboxes();
+      await settle();
+      const again = await account(list, structuredClone(world), computers);
+      await settle(120_000);
+      const name = `${n}: ${at}`;
+      const got = gets(again, "n");
+      expect(got.map(({ text }) => text), name).toEqual(words);
+      expect(gets(again, "m"), name).toEqual([]);
+      // None goes under the id it was refused by, and one the account, a
+      // file or a computer had already keeps the id it had there.
+      for (const { id } of got) expect([A, B], name).not.toContain(id);
+      const had = [...Object.keys(world.held), ...world.files, ...world.direct.map(({ id }) => id)].filter((id) => id !== A && id !== B);
+      for (const id of had) expect(got.map((one) => one.id), name).toContain(id);
+      // Once the page kept an id for the words, they go under no other.
+      const saved = JSON.parse(world.words!).boxes.flatMap((box: { unsent: { id: string; onward?: { id: string } }[] }) => box.unsent.map((one) => one.onward?.id ?? one.id));
+      for (const id of saved.filter((id: string) => id !== A && id !== B)) expect(got.map((one) => one.id), name).toContain(id);
+      for (const stop of stops.splice(0)) stop();
+    }
+  });
+}
 
 test("saved words from before the refusal do not send again what is sealed for the new computer", async () => {
   const it = await account();
