@@ -27,7 +27,7 @@ export function currentSteps(conversation: Conversation) {
     const name = plan.progress ?? plan.steps.findLast((step) => step.status === "done")?.text;
     if (name === undefined) return null;
     const stopped = latest.outcome === "interrupted";
-    const waiting = conversation.tasks.some((task) => task.kind === "agent" && !task.ambient && task.status === "running");
+    const waiting = conversation.tasks.some((task) => !task.ambient && task.status === "running");
     const ended = latest.endedAt !== null && !stopped && !waiting && conversation.current === null;
     const count = `${done + Number(active)} of ${n}`;
     const label = complete

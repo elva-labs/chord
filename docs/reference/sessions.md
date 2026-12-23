@@ -1913,8 +1913,8 @@ Stopping leaves the line grey with “Stopped at 3 of 6” and marks work
 under way “Not finished”. A turn that ends with work left says how many
 steps remain. The line stays until your next message and returns when
 the agent takes up the list again. A refused message leaves it in place.
-While the agent waits for a subagent to report, the line stays as it was.
-A server left running in the background does not keep the turn open.
+While a subagent or a command still runs in the background, the line
+stays as it was.
 
 “All 6 steps done” stays through the answer and for about a second and
 a half after the turn ends. The line waits for you to close the list and

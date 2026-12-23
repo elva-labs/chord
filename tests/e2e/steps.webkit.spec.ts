@@ -69,7 +69,7 @@ test("a repeated update resumes stopped steps through a refused message", async 
   await act(page, 'const message = crypto.randomUUID(); f.send(id, message, "more"); f.drop(id, message, "refused");');
   await expect(line).toHaveText("1 of 2 Step 1");
   await act(page, 'f.task(id, null, {kind:"shell", background:true, description:"npm run dev"}); f.endTurn(id);');
-  await expect(line).toHaveText("Ended with 2 of 2 steps left");
+  await expect(line).toHaveText("1 of 2 Step 1");
 });
 
 test("the last of 61 steps scrolls within the list and leaves the composer in place", async ({ page }) => {

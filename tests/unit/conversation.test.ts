@@ -404,7 +404,7 @@ describe("a conversation, from the core's events", () => {
     expect(currentSteps(conversation)).toMatchObject({ label: "New", count: "2 of 3", done: 2 });
   });
 
-  it("keeps the line through a refusal and ends it with only a server left", () => {
+  it("keeps the line through a refusal and while a command runs on in the background", () => {
     const { conversation, fake, id, send } = played();
     send(M1, "go");
     fake.startTurn(id);
@@ -414,7 +414,7 @@ describe("a conversation, from the core's events", () => {
     expect(currentSteps(conversation)?.label).toBe("Try");
     fake.task(id, null, { kind: "shell", background: true, description: "npm run dev" });
     fake.endTurn(id);
-    expect(currentSteps(conversation)?.label).toBe("Ended with 2 of 2 steps left");
+    expect(currentSteps(conversation)).toMatchObject({ label: "Try", count: "1 of 2", still: false });
   });
 
   it("keeps child lists off the line, including a late child with no call", () => {
