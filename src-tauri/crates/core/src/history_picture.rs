@@ -19,6 +19,10 @@ use std::{
 const PART: usize = 32 * 1024;
 const MAX_PIXELS: u64 = 24_000_000;
 
+/// Says that another read of the picture ends the same way: it is over the
+/// limits, or no picture this computer decodes. The phone knows the words.
+pub(crate) const UNSHOWABLE: &str = "This image can't be shown.";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Picture {
     id: String,
@@ -203,7 +207,7 @@ impl Transfers {
         if !full {
             return Ok(match thumbnail(&image.data) {
                 Some(data) => json!({"mediaType":"image/jpeg","data":data,"total":data.len()}),
-                None => return Err("Cannot decode this image.".into()),
+                None => return Err(UNSHOWABLE.into()),
             });
         }
         let answer = part(&image, 0)?;
@@ -249,7 +253,7 @@ impl Source {
         };
         let pixels = u64::from(picture.width) * u64::from(picture.height);
         if pixels == 0 || pixels > MAX_PIXELS {
-            return Err("Unsupported picture dimensions.".into());
+            return Err(UNSHOWABLE.into());
         }
         let reference = reference.as_ref().ok_or("Missing picture reference.")?;
         let Some(image) = core
@@ -273,7 +277,7 @@ impl Source {
             image.media_type.as_str(),
             "image/png" | "image/jpeg" | "image/gif" | "image/webp"
         ) {
-            return Err("Unsupported picture type.".into());
+            return Err(UNSHOWABLE.into());
         }
         Ok(Some(image))
     }

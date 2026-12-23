@@ -513,7 +513,9 @@ The phone reserves space from the dimensions in the history. An image
 that comes into view asks for a JPEG thumbnail up to 320 pixels on its
 long side. Tap to open the full image, pinch to zoom, and drag to pan.
 Back or the close button returns to the thread. A missing image says
-so in its place. An interrupted read retries while the picture is in view.
+so in its place. A picture over the limits, or one the computer cannot
+decode, says that it can’t be shown and is not asked for again. An
+interrupted read retries while the picture is in view.
 
 The computer supplies a picture id derived from the message reference
 and image contents. A request carries that id, a session token, the

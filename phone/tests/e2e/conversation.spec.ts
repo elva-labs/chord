@@ -1617,6 +1617,17 @@ test("a temporary picture read failure retries while visible", async ({ page }) 
   await expect(page.getByTestId("sent-image").locator("img")).toBeVisible();
 });
 
+test("a picture that cannot be shown says so and is not asked for again", async ({ page }) => {
+  await openConversation(page, { ...pagedPictures(), imageError: "This image can't be shown." });
+  const notice = page.getByTestId("image-unread");
+  await expect(notice).toHaveText("This image can’t be shown.");
+  expect(await notice.evaluate((node) => node.scrollHeight <= node.parentElement!.clientHeight && node.scrollWidth <= node.parentElement!.clientWidth)).toBe(true);
+  await expect(page.getByTestId("sent-image")).toBeDisabled();
+  await page.clock.runFor(180_000);
+  await expect(notice).toHaveText("This image can’t be shown.");
+  expect((await heard(page)).calls.filter(c => c.method === "history_images")).toHaveLength(1);
+});
+
 test("a missing picture explains the loss without shifting the thread", async ({ page }) => {
   await openConversation(page, { ...pagedPictures(), thumbnails: {} });
   await expect(page.getByTestId("image-unread")).toHaveText("Gone from computer.");

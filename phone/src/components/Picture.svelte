@@ -1,10 +1,10 @@
 <script lang="ts">
   import { getContext } from "svelte";
   import type { IntegratedImage } from "../core";
-  import { accountPhone, phone } from "../phone";
+  import { accountPhone, phone, words } from "../phone";
   import ImageOf from "$lib/components/conversation/ImageOf.svelte";
   import { HISTORY_IMAGE_POLICY, MissingHistoryImage, type HistoryImagePolicy } from "$lib/historyImages";
-  import { pictureOf } from "../pictures";
+  import { pictureOf, UNSHOWABLE } from "../pictures";
   import PictureViewer from "./PictureViewer.svelte";
 
   let { image, name }: { image: IntegratedImage; name: string } = $props();
@@ -19,9 +19,10 @@
   let thumbnail = $state<string | null>(null);
   let full = $state<string | null>(null);
   let opened = $state(false);
-  let missing = $state(false);
+  /** Why the picture never comes, where that is known. */
+  let lost = $state<string | null>(null);
   let retrying = $state(false);
-  const notice = $derived(missing ? "Gone from computer." : away ?? (retrying ? "Trying again…" : null));
+  const notice = $derived(lost ?? away ?? (retrying ? "Trying again…" : null));
 
   $effect(() => {
     if (!size) return;
@@ -31,7 +32,7 @@
   });
 
   $effect(() => {
-    if (!size || missing) return;
+    if (!size || lost) return;
     if (!visible && !opened) {
       thumbnail = null;
       return;
@@ -54,7 +55,8 @@
         retrying = false;
       } catch (error) {
         if (signal.aborted) return;
-        if (error instanceof MissingHistoryImage) missing = true;
+        if (error instanceof MissingHistoryImage) lost = "Gone from computer.";
+        else if (words(error) === UNSHOWABLE) lost = "This image can’t be shown.";
         else {
           retrying = true;
           timer = setTimeout(read, delay);
@@ -73,15 +75,15 @@
   }
 </script>
 
-<button bind:this={tile} class="picture" aria-label={missing || !thumbnail ? notice ?? name : name} data-testid="sent-image"
+<button bind:this={tile} class="picture" aria-label={lost || !thumbnail ? notice ?? name : name} data-testid="sent-image"
   style:width={size ? `${width}px` : undefined} style:height={size ? `${height}px` : undefined}
-  disabled={!thumbnail || missing} onclick={() => opened = true}>
+  disabled={!thumbnail || lost !== null} onclick={() => opened = true}>
   {#if !size}
     <ImageOf {image} alt={name} bind:src={thumbnail} />
-  {:else if thumbnail && !missing}
+  {:else if thumbnail && !lost}
     <img src={thumbnail} alt={name} />
   {:else}
-    <span data-testid={missing || retrying ? "image-unread" : away ? "image-away" : "image-reading"}>{notice ?? ""}</span>
+    <span data-testid={lost || retrying ? "image-unread" : away ? "image-away" : "image-reading"}>{notice ?? ""}</span>
   {/if}
 </button>
 {#if opened && thumbnail}

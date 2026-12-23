@@ -2,6 +2,10 @@ import type { IntegratedImage } from "./core";
 import { apart, MissingHistoryImage } from "$lib/historyImages";
 import type { Phone } from "./phone";
 
+/** What the computer answers for a picture over its limits or that it
+    cannot decode. Asking again ends the same way. */
+export const UNSHOWABLE = "This image can't be shown.";
+
 type Part = { data: string; mediaType: string; total: number };
 const CHUNK = 32 * 1024;
 const MAX = 4 * 1024 * 1024;

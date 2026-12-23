@@ -2654,6 +2654,49 @@ mod tests {
         assert!(ask(params.clone()).is_err());
         std::fs::write(&path, format!("{entry}\n")).unwrap();
         assert_eq!(ask(params).unwrap()["total"], data.len());
+
+        // Neither a picture over the limit nor one that does not decode is
+        // worth asking for again.
+        let mut large = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut large)
+            .write_image(&[72; 3], 1, 1, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        // The frame header holds its length, the depth, then both sides.
+        let frame = large
+            .windows(2)
+            .position(|two| two == [0xff, 0xc0])
+            .unwrap()
+            + 5;
+        large[frame..frame + 2].copy_from_slice(&5000u16.to_be_bytes());
+        large[frame + 2..frame + 4].copy_from_slice(&6000u16.to_be_bytes());
+        let content: Vec<Value> = [&large[..], b"not a picture"]
+            .map(|bytes| {
+                let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+                json!({"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":data}})
+            })
+            .into();
+        let entry = json!({"type":"user","uuid":"u-2","parentUuid":null,"message":{"role":"user","content":content}});
+        std::fs::write(folder.join("s2.jsonl"), format!("{entry}\n")).unwrap();
+        core.sessions_held_here(vec![serde_json::from_value(json!({
+            "token":"t","project":project,"harness":"claude-code","conversation":"s2","harnessAccount":"Work"
+        })).unwrap()]);
+        let history = dispatch(
+            &core,
+            "integrated_history",
+            json!({
+                "project":project,"agent":"claude-code","session":"s2","account":"Work","part":{}
+            }),
+            no_output,
+        )
+        .unwrap();
+        let images = &history["items"][0]["event"]["images"];
+        assert_eq!(images[0]["picture"]["width"], 6000);
+        assert_eq!(images[1]["picture"]["width"], 0);
+        for image in images.as_array().unwrap() {
+            let params =
+                json!({"token":"t","picture":image["picture"]["id"],"full":false,"offset":0});
+            assert_eq!(ask(params).unwrap_err(), crate::history_picture::UNSHOWABLE);
+        }
     }
 
     // A history asked for with its images apart carries none of their
