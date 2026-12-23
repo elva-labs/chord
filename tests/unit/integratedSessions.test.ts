@@ -13,6 +13,7 @@ import {
   configure,
   conversationOf,
   follow,
+  followHeldRun,
   goBack,
   goOnAfterLimit,
   goOnIfCold,
@@ -3600,6 +3601,54 @@ describe("conversations taken up after their machine restarted", () => {
     await resume(key);
     expect(handleOf(key)).toBe(next.id);
     expect(session.status).toBe("running");
+  });
+
+  it.each(["before", "after"])("stops the run it resumed when the host's report is read %s the start is answered", async (read) => {
+    const project = "chord://lab/srv/api";
+    fake.transcript("conv-lab", written(1_000_000, "Count the files", "There are 12."));
+    const row = reopened(project, "conv-lab", "claude-code", null, null, null, "integrated", null, true, "t-lab");
+    const seam = (window as unknown as { __CHORD_CORE__: {
+      integratedStart: (options: FakeIntegratedOptions) => Promise<unknown>;
+      integratedSnapshot: (id: string) => Promise<unknown>;
+    } }).__CHORD_CORE__;
+    const gate = () => {
+      let open!: () => void;
+      const opened = new Promise<void>((resolve) => { open = resolve; });
+      return { open, opened };
+    };
+    const answer = gate();
+    const reading = gate();
+    let run: string | null = null;
+    seam.integratedStart = async (options) => {
+      const up = fake.start(options, "chord://lab");
+      run = up.id;
+      await answer.opened;
+      return up;
+    };
+    const snapshot = seam.integratedSnapshot;
+    seam.integratedSnapshot = async (id) => {
+      await reading.opened;
+      return snapshot(id);
+    };
+
+    const resuming = resume(row.key).then(() => launch(row.key));
+    await vi.waitFor(() => expect(run).not.toBeNull());
+    const following = followHeldRun(row, run!, "conv-lab");
+    if (read === "before") {
+      reading.open();
+      await following;
+      answer.open();
+    } else {
+      answer.open();
+      await vi.waitFor(() => expect(handleOf(row.key)).toBe(run));
+      reading.open();
+    }
+    await Promise.all([resuming, following]);
+
+    expect(handleOf(row.key)).toBe(run);
+    expect(byKey(row.key)!.following).toBe(false);
+    close(row.key);
+    await vi.waitFor(() => expect(fake.calls).toContainEqual(expect.objectContaining({ method: "stop", id: run })));
   });
 
   it("one whose start fails shows its error under the update line, and the other resumes", async () => {

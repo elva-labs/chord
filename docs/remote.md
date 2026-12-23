@@ -871,6 +871,10 @@ A window restarting its own run waits for the machine to accept the
 stop before starting again. Other windows follow the new run by the
 same token, even when the conversation changes after /clear.
 
+Closing a row that follows a run started elsewhere leaves the run going.
+A run this window started is its own, also when the machine's report of it
+arrives before the answer to the start, and closing its row stops it.
+
 Every event goes to every computer, and a request from any is taken. A session
 or shell started on one shows on the other, under each project it has open on
 that machine, as an ordinary row that is unread until opened; nothing opens a

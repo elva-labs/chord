@@ -320,6 +320,9 @@ export class Link {
   /** The run of the session another device or computer started, while
       the row is taking it up. */
   takingUp: string | null = null;
+  /** The run this window started for the row, until it ends: closing the
+      row stops it, whoever else reports it. */
+  startedHere: string | null = null;
   /** The first prompt was sent, for a session started with one. */
   prompted = false;
   /** The message that carried the first prompt. */
@@ -1023,6 +1026,7 @@ function lastSaid(parts: Part[]): string | null {
 function ended(session: Session, link: Link, code: number | null, clean: boolean) {
   if (link.handle !== null) byHandle.delete(link.handle);
   link.handle = null;
+  link.startedHere = null;
   // A run a reopen stopped goes on the other way, and its row never ends.
   if (runEnded(session.key)) return;
   session.status = clean && !link.conversation.notLoggedIn ? "exited" : "crashed";
@@ -1256,6 +1260,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told, sto
     return;
   }
   row.following = false;
+  link.startedHere = started.id;
   link.handle = started.id;
   link.laid = null;
   // A fork that could not be made again goes on as a fresh conversation,
@@ -2268,7 +2273,8 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
       const { before, after, marked } = aroundSnapshot(heard, snapshot);
       const at = snapshot.seq;
       link.handle = handle;
-      if (following !== undefined) session.following = following && hostOf(session.project) !== null;
+      if (following !== undefined)
+        session.following = following && link.startedHere !== handle && hostOf(session.project) !== null;
       link.laid = at === undefined ? null : { handle, seq: at };
       link.ranWith = { compactAt: snapshot.compactAt, compactsAsSet: snapshot.compactsAsSet };
       heardRanWith(hostOf(session.project), link.ranWith);
