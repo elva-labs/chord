@@ -4764,6 +4764,37 @@ fn a_session_does_not_go_on_here_while_its_undo_cannot_be_ended() {
 }
 
 #[test]
+fn a_machine_that_lost_the_answer_to_undo_asks_the_account_where_the_session_is() {
+    let two = Two::new("undo-answer-lost");
+    let (source, asked, req) = two.sent(Vec::new());
+    assert!(continued(&two.taken(&asked)));
+    assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Moved));
+    until("the hold is over", || {
+        source.inner().last_recovery.lock().unwrap().take();
+        source.inner().recover_moves();
+        source.inner().act_on_moves_if_due();
+        crate::held_moves::read(two._a_home.path(), TOKEN)
+            .unwrap()
+            .is_none()
+    });
+    let cancel = Request {
+        cancel: true,
+        ..req
+    };
+    let row = two.moving_row();
+    let ask = || source.hold(&cancel, &row, |_| panic!("nothing is held anew"));
+    assert!(matches!(ask().unwrap(), Status::Moved));
+    assert_eq!(two.undo().unwrap(), GONE_BACK);
+
+    // What this machine last read says that it is still there.
+    two.server.state().offline = true;
+    assert!(ask().is_err());
+    two.server.state().offline = false;
+    assert!(matches!(ask().unwrap(), Status::Released));
+    assert_eq!(two.home_now(), two.a.this_device().unwrap());
+}
+
+#[test]
 fn an_undo_that_comes_late_leaves_a_newer_move_alone() {
     let two = Two::new("undo-late");
     let (_source, asked, _) = two.sent(Vec::new());

@@ -3685,8 +3685,9 @@ went on there in another way, that machine refuses.
 
 Undo names the move it is for. One that reaches the other machine late, when
 the session has moved there again since, leaves the newer move alone. When
-no answer to Undo comes back, Chord asks the account where the session is,
-and until that is known the line goes on saying that it moves. A session
+no answer to Undo comes back, Chord asks the account itself where the
+session is, not what this machine last read of it, and until the account
+answers the line goes on saying that it moves. A session
 that did come back goes on here. For one that did not, as when the other
 machine cannot be reached, the line says that it is still there. Move here
 then goes on from the copy in the account.
