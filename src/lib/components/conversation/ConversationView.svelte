@@ -70,6 +70,9 @@
   import Dock from "./Dock.svelte";
   import FindBar from "./FindBar.svelte";
   import LimitNotice from "./LimitNotice.svelte";
+  import { Steps, currentSteps, desktopSteps } from "$lib/steps.svelte";
+  import StepList from "./StepList.svelte";
+  import StepLine from "./StepLine.svelte";
   import RunStrip from "./RunStrip.svelte";
   import GoalLine from "./GoalLine.svelte";
   import {
@@ -77,6 +80,7 @@
     goalCheckLines,
     goalChecksOf,
     goalKey,
+    goalForms,
     goalLinesOf,
     goalOf,
     openGoalForm,
@@ -508,6 +512,14 @@
   /** Its machine runs a Chord this app cannot use: why, in place of the
       composer. */
   let cannotUse = $derived(over ? null : blockedFoot(session.project));
+  let strip = $state<RunStrip | null>(null);
+  const steps = new Steps(
+    () => over || cannotUse ? null : currentSteps(conversation),
+    () => docked.some(answerable),
+    (plan) => !!plan.listKey && conversation.opened.has(plan.listKey),
+  );
+  setContext(desktopSteps, steps);
+  let onGoal = $derived(goals && goal !== null && !goalForms.has(session.key) && strip?.showingRun());
 
   /** The other computer that stopped it, where one did. */
   let stoppedFrom = $derived(elsewhere(conversation.ended?.by));
@@ -795,21 +807,33 @@
             </span>
           </div>
         {/if}
-        <!-- A run and a goal share one box: the run on top, the goal under it. -->
-        <div class="lead" data-testid="lead-box">
-          {#if switches.agents}<RunStrip sessionKey={session.key} {conversation} {active} {picked} />{/if}
+        <div class="lead" class:leaving={steps.leaving} data-testid="lead-box">
+          {#if switches.agents}<RunStrip bind:this={strip} sessionKey={session.key} {conversation} {active} {picked} />{/if}
+          {#if onGoal && steps.open && steps.line}
+            <StepList plan={steps.line.plan} still={steps.line.still} />
+          {/if}
           {#if goals}
             <GoalLine
-            bind:this={goalLine}
-            sessionKey={session.key}
-            project={session.project}
-            id={session.id}
-            harness={session.agent}
-            handle={link.handle}
-            {goal}
-            {conversation}
-            onBack={toComposer}
-          />
+              bind:this={goalLine}
+              sessionKey={session.key}
+              project={session.project}
+              id={session.id}
+              harness={session.agent}
+              handle={link.handle}
+              {goal}
+              {conversation}
+              onBack={toComposer}
+            >
+              {#snippet count()}
+                {#if onGoal}<StepLine {steps} compact />{/if}
+              {/snippet}
+            </GoalLine>
+          {/if}
+          {#if steps.line && !onGoal}
+            <div data-part="steps">
+              {#if steps.open}<StepList plan={steps.line.plan} still={steps.line.still} />{/if}
+              <StepLine {steps} />
+            </div>
           {/if}
         </div>
         <Dock bind:this={dock} sessionKey={session.key} agent={name} {active} onAnswered={answered} off={offLine !== null} />
@@ -895,12 +919,9 @@
     padding: 0 max(14px, min(var(--conv-gutter), var(--conv-wide))) 14px;
   }
 
-  /* A team's run and the conversation's goal stand in one box, the run
-     on top and the goal as its second line, each opening on its own. The
-     parts are found by the `data-part` and `data-tone` the run strip and
-     the goal line give their boxes. The box takes the accent where the run
-     waits on the user, a softer accent while the goal is being written,
-     and the warm colour where the goal stopped short. */
+  /* A run, a goal and the agent's steps share at most two lines.
+     The run's request takes precedence over the goal's colour. */
+  .lead:has(> [data-part="steps"]),
   .lead:has(> :global([data-part="run"]) ~ :global([data-part="goal"])) {
     max-width: 740px;
     margin: 0 auto 6px;
@@ -909,18 +930,29 @@
     box-shadow: inset 0 0 0 1px var(--divider, var(--rule));
   }
 
-  .lead:has(> :global([data-part="run"]:not([data-tone="ask"]))):has(> :global([data-part="goal"][data-tone="warm"])) {
+  .lead:has(> :global([data-part] ~ [data-part])):has(> :global([data-part="goal"][data-tone="warm"])) {
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dormant) 55%, var(--divider, var(--rule)));
   }
 
-  .lead:has(> :global([data-part="run"])):has(> :global([data-part="goal"][data-tone="form"])) {
+  .lead:has(> :global([data-part] ~ [data-part])):has(> :global([data-part="goal"][data-tone="form"])) {
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, var(--divider, var(--rule)));
   }
 
-  .lead:has(> :global([data-part="run"][data-tone="ask"])):has(> :global([data-part="goal"])) {
+  .lead:has(> :global([data-part="run"][data-tone="ask"] ~ [data-part])) {
     box-shadow: inset 0 0 0 1px var(--accent);
   }
 
+  .lead.leaving:has(> [data-part="steps"]:only-child) {
+    opacity: 0;
+    margin-bottom: 0;
+    transition: opacity .2s, margin-bottom .18s .16s;
+  }
+
+  .lead :global([data-part] ~ [data-part="steps"]) {
+    border-top: 1px solid var(--divider, var(--rule));
+  }
+
+  .lead :global([data-part]:has(~ [data-part="steps"])),
   .lead :global([data-part="run"]:has(~ [data-part="goal"])),
   .lead :global([data-part="run"] ~ [data-part="goal"]) {
     max-width: none;
