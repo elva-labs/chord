@@ -1030,6 +1030,31 @@ struct DirsParams {
     path: String,
 }
 
+/// Fields the phone needs to draw the list and address a run.
+fn phone_row(row: &crate::sessions_held::HeldRow) -> Value {
+    let mut summary = json!({
+        "token": row.token,
+        "project": row.project,
+        "title": row.title,
+        "harness": row.harness,
+        "starter": row.starter,
+        "started": row.started,
+        "lastTurn": row.last_turn,
+        "running": row.running,
+        "run": row.run,
+        "terminal": row.terminal,
+        "unread": row.unread,
+        "waits": row.waits,
+        "waitsFor": row.waits_for,
+        "historyByToken": row.conversation.is_some()
+    });
+    summary
+        .as_object_mut()
+        .unwrap()
+        .retain(|_, value| !value.is_null());
+    summary
+}
+
 /// The phone resolves transcript locations only when reading a conversation.
 /// The token belongs to a row this machine currently holds.
 fn history_params(core: &Core, mut params: Value) -> Result<Value, String> {
@@ -1526,21 +1551,14 @@ fn run(
             Ok(Value::Null)
         }
         "running" => Ok(json!(core.running())),
-        "sessions_held" if params["phoneList"] == true => {
-            let rows = core.sessions_held().into_iter().map(|row| {
-                let mut summary = json!({
-                    "token":row.token, "project":row.project, "title":row.title, "harness":row.harness,
-                    "starter":row.starter, "started":row.started, "lastTurn":row.last_turn,
-                    "running":row.running, "run":row.run, "terminal":row.terminal,
-                    "unread":row.unread, "waits":row.waits, "waitsFor":row.waits_for,
-                    "historyByToken":row.conversation.is_some()
-                });
-                summary.as_object_mut().unwrap().retain(|_,v| !v.is_null());
-                summary
-            }).collect::<Vec<_>>();
-            Ok(json!({"rows":rows}))
+        "sessions_held" => {
+            let rows = core.sessions_held();
+            if params["phoneList"] == true {
+                Ok(json!({ "rows": rows.iter().map(phone_row).collect::<Vec<_>>() }))
+            } else {
+                Ok(json!({ "rows": rows }))
+            }
         }
-        "sessions_held" => Ok(json!({ "rows": core.sessions_held() })),
         "sessions_held_resume" => {
             let p: TokenParams = parse(params)?;
             value(core.sessions_held_resume(&p.token)?)
