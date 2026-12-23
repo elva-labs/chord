@@ -607,6 +607,50 @@ fn a_message_not_taken_as_chord_quits_goes_with_the_next_run() {
     stop(&core, &id);
 }
 
+/// A message its agent never confirmed, given up on by the session.
+fn given_up(place: &Place, written: Option<u64>) -> (Core, String) {
+    std::fs::remove_file(place.project.join("takes")).ok();
+    place.history(&[]);
+    let core = place.core();
+    let id = start(&core);
+    sends(&core, &id, M1, written).unwrap();
+    assert_eq!(place.given(1).len(), 1);
+    core.integrated.gives_up(&id, M1);
+    (core, id)
+}
+
+#[test]
+fn a_message_never_confirmed_is_unknown_and_goes_to_no_later_run() {
+    let place = Place::new("taken-unconfirmed");
+    let (core, id) = given_up(&place, Some(now()));
+    assert_eq!(state(&core, M1), Some(State::Unknown));
+    let row = taken(&core).row(M1).unwrap().unwrap();
+    assert_eq!(row.body, None);
+    // The session alone starts again, then the whole process.
+    stop(&core, &id);
+    let id = start(&core);
+    assert_eq!(state(&core, M1), Some(State::Unknown));
+    stop(&core, &id);
+    drop(core);
+    let core = place.core();
+    let id = start(&core);
+    assert_eq!(place.given(1).len(), 1);
+    assert_eq!(state(&core, M1), Some(State::Unknown));
+    stop(&core, &id);
+}
+
+#[test]
+fn a_message_given_up_on_is_given_once_the_agent_says_so_late() {
+    for says in ["took", "start"] {
+        let place = Place::new("taken-late-receipt");
+        let (core, id) = given_up(&place, Some(now()));
+        core.integrated.hears(&id, &format!("{says} {M1}"));
+        assert_eq!(state(&core, M1), Some(State::Given), "{says}");
+        stop(&core, &id);
+        assert_eq!(state(&core, M1), Some(State::Given), "{says}");
+    }
+}
+
 #[test]
 fn a_recovery_that_comes_late_does_not_undo_another() {
     let place = Place::new("taken-two-recoveries");

@@ -3507,7 +3507,11 @@ impl Live {
     }
 
     fn settle(&self, message: &str, state: State) {
-        if let Some(taken) = self.taken.as_ref().filter(|taken| taken.is_open(message)) {
+        if let Some(taken) = self
+            .taken
+            .as_ref()
+            .filter(|taken| taken.counts(message, state))
+        {
             taken.settle(message, state);
         }
     }
@@ -3596,6 +3600,20 @@ impl Live {
         let mut out = Vec::new();
         let mut taken = Vec::new();
         for event in reading.events {
+            // Also of a message given up on, which no event tells of.
+            match &event {
+                Event::TurnStarted { messages } => {
+                    for message in messages {
+                        self.settle(message, State::Given);
+                    }
+                }
+                Event::Message {
+                    message,
+                    state: MessageState::Taken,
+                    ..
+                } => self.settle(message, State::Given),
+                _ => {}
+            }
             if let Event::Message {
                 message,
                 state: MessageState::Taken,
@@ -4311,6 +4329,8 @@ impl Live {
         }
         let mut out = Vec::new();
         if machine.tracker.pending.iter().any(|m| m == message) {
+            // The agent may still take it, so no later run is given it.
+            self.settle(message, State::Unknown);
             machine.tracker.observe(
                 Event::message(
                     message,
@@ -4321,8 +4341,7 @@ impl Live {
             );
         }
         self.release(&mut machine, &mut out);
-        // The message given up on may still arrive, so what became of it is
-        // left open.
+        // Not let go of: the message given up on may still arrive.
         self.tell(&out);
     }
 
@@ -4506,6 +4525,18 @@ impl Sessions {
             .get(id)
             .cloned()
             .ok_or_else(|| "no such session".to_string())
+    }
+
+    /// Gives up on the message `message` as when its time ran out.
+    #[cfg(test)]
+    pub(crate) fn gives_up(&self, id: &str, message: &str) {
+        self.get(id).unwrap().overdue(message);
+    }
+
+    /// Takes in `line` as if the agent wrote it.
+    #[cfg(test)]
+    pub(crate) fn hears(&self, id: &str, line: &str) {
+        self.get(id).unwrap().take(line);
     }
 
     /// Whether a session is here and not being stopped.

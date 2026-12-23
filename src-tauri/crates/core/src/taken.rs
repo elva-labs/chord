@@ -19,7 +19,7 @@
 //! [`KEEP`] after they were written, and a message older than that is not
 //! taken.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -127,6 +127,9 @@ pub struct Taken {
     /// when it was last handed over. Every event of every session waits for
     /// this lock, so it is never held as the store is read or written.
     open: Mutex<HashMap<String, Option<u64>>>,
+    /// The messages a run of this process let go of, which its agent may
+    /// still say it took.
+    let_go: Mutex<HashSet<String>>,
     /// Where a test ends the process.
     #[cfg(test)]
     dies: Mutex<Option<(Point, bool)>>,
@@ -205,6 +208,19 @@ impl Taken {
     /// Whether a run of this process has the message.
     pub(crate) fn is_open(&self, message: &str) -> bool {
         self.open().contains_key(message)
+    }
+
+    /// Whether what a run says became of the message counts here: any word
+    /// while the run has it, and once it let go of it, that its agent took
+    /// it after all.
+    pub(crate) fn counts(&self, message: &str, state: State) -> bool {
+        self.is_open(message)
+            || (state == State::Given
+                && self
+                    .let_go
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(message))
     }
 
     /// Makes a message this caller's own. False where another has it.
@@ -401,6 +417,14 @@ impl Taken {
                 params![message, state.name(), given, now_millis() as i64],
             )
         }));
+        {
+            let mut let_go = self.let_go.lock().unwrap_or_else(|e| e.into_inner());
+            if given {
+                let_go.remove(message);
+            } else {
+                let_go.insert(message.to_string());
+            }
+        }
         self.open().remove(message);
         #[cfg(test)]
         if given {
