@@ -3042,7 +3042,7 @@ fn a_queue_taken_back_goes_along_with_the_next_move() {
     source.take_back(TOKEN).unwrap();
     assert_eq!(queued_in(there), ["first"]);
     let req = two.request(two.engine().this_device().unwrap());
-    two.held(&source, &req, vec![message("first"), message("second")]);
+    two.held(&source, &req, vec![message("second")]);
     assert!(matches!(
         two.take_here(Some(&req.claim)),
         ContinueOutcome::Continued(_)
