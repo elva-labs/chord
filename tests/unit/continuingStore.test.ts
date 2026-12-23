@@ -10,6 +10,7 @@ import type {
   ContinueWaitingRun,
   Continued,
   ElsewhereSession,
+  MovedBack,
   MovedHere,
 } from "$lib/core";
 import { accounts } from "$lib/accounts.svelte";
@@ -105,7 +106,8 @@ const RUN: ContinueWaitingRun = {
   machine: "Juniper",
   waiting: WAITING,
 };
-const ARRIVED: MovedHere = { token: "t1", machineId: "m2", machine: "Juniper", at: 5, checkout: PROJECT, worktree: false, branch: "feat", kept: null };
+const ARRIVED: MovedHere = { token: "t1", machineId: "m2", machine: "Juniper", at: 5, checkout: PROJECT, worktree: false, branch: "feat", kept: null, returning: false, title: "Tide times", continued: CONTINUED };
+const BACK: MovedBack = { outcome: "back", machine: null, left: null, conversation: false, files: false };
 
 function checks(lines: ContinueCheckLine[] = []): ContinueChecks {
   return {
@@ -143,7 +145,7 @@ const fake = {
   accountContinueForget: vi.fn(async () => {}),
   accountContinueWaiting: vi.fn(async (): Promise<ContinueWaitingRun[]> => []),
   accountMovedHere: vi.fn(async (): Promise<MovedHere[]> => [ARRIVED]),
-  accountMoveBack: vi.fn(async (): Promise<ContinueUndone> => ({ left: null, worktree: false, backOn: null })),
+  accountMoveBack: vi.fn(async (): Promise<MovedBack> => BACK),
   accountStayHere: vi.fn(async () => {}),
   onAccountContinueProgress: async (handler: (said: ContinueProgress) => void) => {
     progress = handler;
@@ -277,6 +279,20 @@ describe("moving a session here", () => {
     fake.accountContinueChecks.mockResolvedValue(checks());
   });
 
+  it("asks nothing once it was cancelled as its machine was let go", async () => {
+    fake.accountContinueChecks.mockResolvedValueOnce(checks()).mockResolvedValue(checks([TOO_LARGE]));
+    fake.sessionHold.mockImplementation(async (_host, request) => {
+      if (request.cancel) cancelMove("t1");
+      return { state: request.cancel ? "released" : "held" };
+    });
+    expect(await moveHere("t1")).toBeNull();
+    expect(move()).toBeUndefined();
+    fake.sessionHold.mockImplementation(async (_host, request) =>
+      request.cancel ? { state: "released" } : request.now ? { state: "held" } : (heldAs.shift() ?? { state: "held" }),
+    );
+    fake.accountContinueChecks.mockResolvedValue(checks());
+  });
+
   it("goes on by itself once the missing account is here, or under the one picked", async () => {
     harnesses.installed = ["claude-code"];
     fake.accountContinueChecks.mockImplementation(async (_t, _f, _i, account) =>
@@ -375,20 +391,83 @@ describe("moving it back", () => {
     expect(move()).toBeUndefined();
   });
 
-  it("says that files changed here stay", async () => {
+  it("says what stays here", async () => {
+    for (const [files, conversation, said] of [
+      [true, false, "Moved back to Juniper. Files changed here stay."],
+      [false, true, "Moved back to Juniper. A copy of its conversation stays here."],
+      [true, true, "Moved back to Juniper. Files changed here and its conversation stay here too."],
+    ] as const) {
+      await moveHere("t1");
+      await vi.waitFor(() => expect(continuing.arrived.t1.undo).toBe(true));
+      fake.accountMoveBack.mockResolvedValueOnce({ ...BACK, left: "map.ts changed", files, conversation });
+      await undoMove("t1");
+      expect(move()).toMatchObject({ text: said, tip: "What stays: map.ts changed" });
+      dismissMove("t1");
+      expect(move()).toBeUndefined();
+    }
+  });
+
+  it("names the machine it is on where another one took it meanwhile", async () => {
     await moveHere("t1");
     await vi.waitFor(() => expect(continuing.arrived.t1.undo).toBe(true));
-    fake.accountMoveBack.mockResolvedValueOnce({ left: "map.ts changed", worktree: false, backOn: null });
+    fake.accountMoveBack.mockResolvedValueOnce({ ...BACK, machine: "Willow" });
     await undoMove("t1");
-    expect(move()).toMatchObject({ text: "Moved back to Juniper. Files changed here stay.", tip: "What stays: map.ts changed" });
-    dismissMove("t1");
+    expect(move()).toMatchObject({ text: "It is on Willow now.", tip: null });
+  });
+
+  it("goes on nowhere here while the account has not answered, and is asked again until it has", async () => {
+    await moveHere("t1");
+    await vi.waitFor(() => expect(continuing.arrived.t1.undo).toBe(true));
+    vi.useFakeTimers();
+    fake.accountMoveBack.mockResolvedValue({ outcome: "unsure", reason: "offline" });
+    fake.accountMovedHere.mockResolvedValue([{ ...ARRIVED, returning: true }]);
+    await undoMove("t1");
+    expect(move()).toMatchObject({ phase: "returning", reason: "offline" });
+    expect(onItsWay("t1")).toBe(true);
+    expect(sessions.all).toHaveLength(1);
+    // A listing does not end it, nor ask twice.
+    await refreshArrived();
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(fake.accountMoveBack).toHaveBeenCalledTimes(2);
+    fake.accountMoveBack.mockResolvedValue(BACK);
+    fake.accountMovedHere.mockResolvedValue([ARRIVED]);
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(sessions.all).toHaveLength(0);
     expect(move()).toBeUndefined();
+  });
+
+  it("is asked again after a restart where the core still has it on its way back", async () => {
+    vi.useFakeTimers();
+    fake.accountMovedHere.mockResolvedValue([{ ...ARRIVED, returning: true }]);
+    await refreshArrived(true);
+    expect(move()).toMatchObject({ phase: "returning" });
+    expect(sessions.all).toHaveLength(0);
+    fake.accountMovedHere.mockResolvedValue([]);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(fake.accountMoveBack).toHaveBeenCalledWith("t1");
+    expect(move()).toBeUndefined();
+    fake.accountMovedHere.mockResolvedValue([ARRIVED]);
+  });
+
+  it("counts no listing read before it went back", async () => {
+    await moveHere("t1");
+    await vi.waitFor(() => expect(continuing.arrived.t1.undo).toBe(true));
+    let answer!: (list: MovedHere[]) => void;
+    fake.accountMovedHere.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const reading = refreshArrived(true);
+    fake.accountMovedHere.mockResolvedValue([]);
+    await undoMove("t1");
+    answer([ARRIVED]);
+    await reading;
+    expect(continuing.arrived.t1).toBeUndefined();
+    expect(sessions.all).toHaveLength(0);
+    fake.accountMovedHere.mockResolvedValue([ARRIVED]);
   });
 
   it("keeps the session here when the account does not move it back", async () => {
     await moveHere("t1");
     await vi.waitFor(() => expect(continuing.arrived.t1.undo).toBe(true));
-    fake.accountMoveBack.mockRejectedValueOnce(new Error("offline"));
+    fake.accountMoveBack.mockRejectedValueOnce(new Error("It runs in a terminal here."));
     await undoMove("t1");
     expect(sessions.all).toHaveLength(1);
     expect(move()).toMatchObject({ phase: "failed", text: "It could not move back to Juniper, so it is still here." });
@@ -402,6 +481,17 @@ describe("moving it back", () => {
     expect(fake.accountStayHere).toHaveBeenCalledTimes(1);
     await refreshArrived();
     expect(continuing.arrived.t1.undo).toBe(false);
+    // Moved here once more, it can go back once more.
+    await moveHere("t1");
+    await vi.waitFor(() => expect(continuing.arrived.t1.undo).toBe(true));
+    stayHere("t1");
+    expect(fake.accountStayHere).toHaveBeenCalledTimes(2);
+  });
+
+  it("is not offered after a message that went before the list was read", async () => {
+    stayHere("t1");
+    await refreshArrived();
+    expect(continuing.arrived.t1).toBeUndefined();
   });
 
   it("is not offered where the core lists none, as when queued messages came along", async () => {
@@ -415,6 +505,28 @@ describe("moving it back", () => {
   it("is offered again after a restart", async () => {
     await refreshArrived();
     expect(continuing.arrived.t1).toMatchObject({ machine: "Juniper", at: 5, undo: true });
+    expect(sessions.all).toHaveLength(0);
+  });
+});
+
+describe("a session that moved here while the window reloaded", () => {
+  it("gets its row once those from before the reload are back", async () => {
+    const front = create(PROJECT, null, "claude-code");
+    await refreshArrived(true);
+    await vi.waitFor(() => expect(sessions.all).toHaveLength(2));
+    expect(sessions.all.find((one) => one.token === "t1")).toMatchObject({ resumedFrom: "abc", title: "Tide times", project: PROJECT });
+    expect(sessions.active).toBe(front.key);
+    expect(lineFor("t1")).toContain("moved from Juniper");
+    expect(continuing.arrived.t1.undo).toBe(true);
+    await refreshArrived(true);
+    expect(sessions.all).toHaveLength(2);
+  });
+
+  it("gets none where the user closed it since", async () => {
+    keepTokenFor("abc", "t1", PROJECT);
+    await refreshArrived(true);
+    await Promise.resolve();
+    expect(sessions.all).toHaveLength(0);
   });
 });
 

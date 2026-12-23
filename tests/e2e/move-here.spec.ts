@@ -86,6 +86,9 @@ const movedHere = {
   worktree: false,
   branch: "tide-times",
   kept: null,
+  returning: false,
+  title: tide.title,
+  continued,
 };
 
 const checks = (lines: unknown[] = []) => ({
@@ -264,7 +267,7 @@ test("the row's menu moves the session, and keeps what an open one can do", asyn
 test("it moves here with nothing asked, says how far it is, and can go back until the first message", async ({ page }) => {
   await setup(page, {
     fake: {
-      __movedHere: [movedHere],
+      __movesHere: [movedHere],
       __continueProgress: [{ step: "commits", state: "loading", count: 6 * 1024 * 1024, total: 18 * 1024 * 1024 }],
     },
   });
@@ -294,7 +297,7 @@ test("it moves here with nothing asked, says how far it is, and can go back unti
 });
 
 test("Undo moves it back, and says that files changed here stay", async ({ page }) => {
-  await setup(page, { fake: { __movedHere: [movedHere], __moveBackLeft: "src/tides.ts" } });
+  await setup(page, { fake: { __movesHere: [movedHere], __moveBackLeft: "src/tides.ts" } });
   await openLive(page);
   await moveFromRow(page);
   await page.getByTestId("moved-here-undo").click();
@@ -306,8 +309,52 @@ test("Undo moves it back, and says that files changed here stay", async ({ page 
   await expect(line(page)).toHaveCount(0);
 });
 
+test("a way back the account does not answer keeps the session shut until it does", async ({ page }) => {
+  await setup(page, { fake: { __movesHere: [movedHere], __moveBackUnsure: "The account could not be reached." } });
+  await openLive(page);
+  await moveFromRow(page);
+  await page.getByTestId("moved-here-undo").click();
+  await expect(says(page)).toHaveText("Moving back to Juniper…");
+  await expect(line(page).getByTestId("move-info")).toBeVisible();
+  await expect(composer(page)).not.toBeEditable();
+  await expect(page.getByTestId("moved-here-undo")).toHaveCount(0);
+  await shoot(page, "07-returning");
+
+  await page.evaluate(() => delete (window as unknown as { __moveBackUnsure?: string }).__moveBackUnsure);
+  await expect(line(page)).toHaveCount(0, { timeout: 15_000 });
+  await expect(page.getByTestId("session-row").filter({ hasText: tide.title })).toHaveCount(0);
+});
+
+test("a session that moved here as the window reloaded has its row", async ({ page }) => {
+  await setup(page, { fake: { __movedHere: [movedHere] } });
+  const row = page.getByTestId("session-row").filter({ hasText: tide.title });
+  await expect(row).toHaveCount(1);
+  await expect(rowOf(page)).toHaveCount(0);
+});
+
+test("an open session of another machine closes here or stops there, and does neither while it moves", async ({ page }) => {
+  const row = await setup(page);
+  await openLive(page);
+  await row.click({ button: "right" });
+  const menu = page.getByTestId("session-menu");
+  await expect(menu.getByTestId("session-menu-close-here")).toHaveText("Close here");
+  await expect(menu.getByTestId("session-menu-stop")).toHaveText("Stop on Juniper");
+  await page.keyboard.press("Escape");
+
+  await holdMove(page);
+  await moveFromTag(page);
+  await expect(says(page)).toHaveText(/^Moving here from Juniper…/);
+  await row.click({ button: "right" });
+  await expect(menu.getByTestId("session-menu-close-here")).toBeVisible();
+  await expect(menu.getByTestId("session-menu-stop")).toHaveCount(0);
+  await expect(menu.getByTestId("session-menu-reopen")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await letGo(page);
+  await expect(line(page)).toHaveCount(0);
+});
+
 test("a move waits for the turn there, can be cancelled, and Move now interrupts it", async ({ page }) => {
-  await setup(page, { one: { ...tide, turn: "running" }, fake: { __waitForMove: true, __movedHere: [movedHere] } });
+  await setup(page, { one: { ...tide, turn: "running" }, fake: { __waitForMove: true, __movesHere: [movedHere] } });
   await openLive(page);
   await moveFromTag(page);
   await expect(says(page)).toHaveText("Moves here when this turn ends.");
@@ -316,6 +363,7 @@ test("a move waits for the turn there, can be cancelled, and Move now interrupts
   await shoot(page, "08-turn");
   await page.getByTestId("move-cancel").click();
   await expect(line(page)).toHaveCount(0);
+  await expect(composer(page)).toBeFocused();
   expect(await named(page, "continue")).toHaveLength(0);
 
   await moveFromTag(page);
@@ -373,7 +421,7 @@ test("a move that fails says where the session is, and it can be tried again", a
   await expect(says(page)).toHaveText("It could not move here, so it is still on Juniper.");
   await expect(composer(page)).toBeEditable();
   await shoot(page, "13-failed");
-  await set(page, { __continueOutcome: { [tide.token]: continued }, __movedHere: [movedHere] });
+  await set(page, { __continueOutcome: { [tide.token]: continued }, __movesHere: [movedHere] });
   await page.getByTestId("move-again").click();
   await expect(page.getByTestId("moved-here").filter({ visible: true })).toBeVisible();
 });
@@ -398,7 +446,7 @@ test("a session cut off mid-turn says how far the copy goes", async ({ page }) =
 });
 
 test("a machine whose Chord cannot hold a session still lets it move", async ({ page }) => {
-  await setup(page, { fake: { __holdLegacy: true, __movedHere: [movedHere] } });
+  await setup(page, { fake: { __holdLegacy: true, __movesHere: [movedHere] } });
   await openLive(page);
   await moveFromTag(page);
   await expect(page.getByTestId("moved-here").filter({ visible: true })).toBeVisible();
@@ -407,7 +455,7 @@ test("a machine whose Chord cannot hold a session still lets it move", async ({ 
 });
 
 test("moving from the row leaves what is in front alone but for its own line", async ({ page }) => {
-  await setup(page, { fake: { __movedHere: [movedHere] } });
+  await setup(page, { fake: { __movesHere: [movedHere] } });
   await page.getByTestId("new-session").click();
   await startNew(page);
   await holdMove(page);

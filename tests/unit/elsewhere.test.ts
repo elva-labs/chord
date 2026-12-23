@@ -298,7 +298,7 @@ describe("what is said of another machine's session", () => {
     expect(says()).toEqual([{ text: "Could not move here", tone: "warm" }]);
     continuing.moves.t1 = { phase: "failed", text: "", tip: null, again: false };
     expect(says()[0].text).toBe("2 not pushed");
-    continuing.moves.t1 = { phase: "returning" };
+    continuing.moves.t1 = { phase: "returning", reason: null, tries: 0 };
     expect(says()).toEqual([{ text: "Moving back", tone: "live" }]);
     resetContinuing();
   });

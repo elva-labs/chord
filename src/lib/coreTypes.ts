@@ -3559,7 +3559,16 @@ export interface ContinueUndone {
   backOn: string | null;
 }
 
-/** A session that moved here and can still be moved back. */
+/** How moving a session back went. `machine` is where it is now, where
+    that is not the machine it came from; `left` says why something of it
+    stayed here, and the flags what did. Unsure, it goes on nowhere here
+    until the account is asked again and answers. */
+export type MovedBack =
+  | { outcome: "back"; machine: string | null; left: string | null; conversation: boolean; files: boolean }
+  | { outcome: "unsure"; reason: string };
+
+/** A session that moved here and can still be moved back, or is on its
+    way back. */
 export interface MovedHere {
   token: string;
   machineId: string;
@@ -3571,6 +3580,11 @@ export interface MovedHere {
   branch: string | null;
   /** The branch this checkout's own changes were kept on. */
   kept: string | null;
+  /** On its way back, with the account's answer still out. */
+  returning: boolean;
+  /** Its name when it moved, and what resuming it here needs. */
+  title: string | null;
+  continued: Continued;
 }
 
 /** What the window chose for a move. */
@@ -5127,12 +5141,12 @@ export interface Core {
   /** Lets go of the run of the session `token` whose claim could not be
       read, keeping the conversation and the work as they are. */
   accountContinueForget(token: string): Promise<void>;
-  /** The sessions that moved here and can still be moved back. */
+  /** The sessions that moved here and can still be moved back, and those
+      on their way back. */
   accountMovedHere(): Promise<MovedHere[]>;
-  /** Moves the session `token`, which must not run here, back to the
-      machine it came from. `left` says what stayed here because it
-      changed since. */
-  accountMoveBack(token: string): Promise<ContinueUndone>;
+  /** Moves the session `token` back to the machine it came from, ending
+      its run here first, or asks again whether it went. */
+  accountMoveBack(token: string): Promise<MovedBack>;
   /** Keeps the move of the session `token` here for good. */
   accountStayHere(token: string): Promise<void>;
   sessionHold(project: string, request: { token: string; claim: string; now?: boolean; cancel?: boolean; renew?: boolean }):

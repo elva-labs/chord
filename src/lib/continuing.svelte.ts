@@ -16,7 +16,11 @@
  * home, it is asked again until it is known. The core keeps such a move
  * across restarts and lists it by itself.
  *
- * A session that moved can be moved back until its first message here.
+ * A session that moved can be moved back until its first message here,
+ * which the core sees whichever device sends it. While the account has not
+ * answered whether it went back, the session goes on nowhere here, and the
+ * core is asked again until it has. The core lists such a session, also
+ * after a restart.
  */
 import { untrack } from "svelte";
 import { accounts, OWN_LABEL } from "$lib/accounts.svelte";
@@ -31,6 +35,8 @@ import {
   type ContinueWaiting,
   type ContinueWaitingRun,
   type ElsewhereSession,
+  type MovedBack,
+  type MovedHere,
 } from "$lib/core";
 import { closeElsewhere, elsewhere, leaveHosted, samePath, showElsewhere } from "$lib/elsewhere.svelte";
 import { installed } from "$lib/harness.svelte";
@@ -55,8 +61,9 @@ export type Move =
   | { phase: "failed"; text: string; tip: string | null; again: boolean }
   /** Whether its home moved here is not known yet. */
   | { phase: "unsure"; waiting: ContinueWaiting; acting: boolean; tries: number }
-  /** Going back to where it came from. */
-  | { phase: "returning" };
+  /** Going back to where it came from. `reason` is why the account's last
+      answer left open whether it is there. */
+  | { phase: "returning"; reason: string | null; tries: number };
 
 /** Where a session that moved here came from, for the line that says so. */
 export interface Arrived {
@@ -81,15 +88,11 @@ export const continuing = $state({
   waiting: [] as ContinueWaitingRun[],
 });
 
-/** What the integrated runs hand in: the run a session has now, and
-    starting it again. They import this module, so it does not import
-    them. */
-let runs: { handleOf: (key: string) => string | null; resume: (key: string) => void } = {
-  handleOf: () => null,
-  resume: () => {},
-};
-export function onRuns(given: typeof runs) {
-  runs = given;
+/** Starts the run of a session again. The integrated runs hand it in, as
+    they import this module. */
+let resumeRun: (key: string) => void = () => {};
+export function onResumeRun(given: typeof resumeRun) {
+  resumeRun = given;
 }
 
 /** Picks up a session open live on its machine again, handed in likewise. */
@@ -170,6 +173,9 @@ const cancelled = (token: string) => {
   return move?.phase !== "moving" || move.cancelling;
 };
 
+/** Whether the user cancelled the move of `token` on its way. */
+const givenUp = (token: string) => continuing.moves[token]?.phase === "moving" && cancelled(token);
+
 /** Shows `question` on the line until the user answers it. */
 function ask(token: string, question: Question): Promise<Answer> {
   continuing.moves[token] = { phase: "asking", question };
@@ -215,7 +221,8 @@ export async function moveHere(token: string, copySeen = false): Promise<Session
     else for (const id of question.ids) accepted.add(id);
     return true;
   };
-  for (;;) {
+  // A cancel holds while the machine is let go and between two rounds.
+  while (!givenUp(token)) {
     begin();
     let release = true;
     let question: Question | null = null;
@@ -283,6 +290,7 @@ export async function moveHere(token: string, copySeen = false): Promise<Session
       await releaseSource(token, release);
     }
     copyTold = true;
+    if (givenUp(token)) break;
     if (!(await settled(question))) {
       void reattach(one);
       return null;
@@ -379,6 +387,7 @@ function settle(
     screen stays there unless it is this session. */
 function resume(project: string, title: string | null, continued: Continued): Session {
   const { token } = continued;
+  stayed.delete(token);
   const shown = onScreen(token);
   const front = sessions.active;
   // The row it had here, as one that went on on another machine and comes
@@ -430,55 +439,115 @@ function resume(project: string, title: string | null, continued: Continued): Se
   return session;
 }
 
-/** The sessions that went on here in this window: they are not offered to
-    go back, whatever a listing read before says. */
+/** The sessions that went on here in this window since they moved: they
+    are not offered to go back, whatever a listing read before says. */
 const stayed = new Set<string>();
 
-/** Reads which sessions can still be moved back. */
-export async function refreshArrived(): Promise<void> {
-  let list;
+/** The number of the latest listing of the sessions that moved here; a
+    move back makes it newer, so a listing read before it does not count. */
+let arrivals = 0;
+
+/** Reads which sessions can still be moved back, and which are on their
+    way back. With `rowsBack`, once this window's rows are, one that moved
+    here with no window to hear it gets its row. */
+export async function refreshArrived(rowsBack = false): Promise<void> {
+  const read = ++arrivals;
+  let list: MovedHere[];
   try {
     list = await core().accountMovedHere();
   } catch {
     return;
   }
+  if (read !== arrivals) return;
   const can = new Set(list.map((one) => one.token));
   for (const [token, one] of Object.entries(continuing.arrived)) if (!can.has(token)) one.undo = false;
-  for (const { token, machineId: _, machine, ...one } of list) {
-    if (stayed.has(token)) continue;
-    continuing.arrived[token] = { ...one, machine: nameOf(machine), queued: false, undo: true };
+  for (const one of list) {
+    const { token, at, checkout, worktree, branch, kept, returning } = one;
+    if (stayed.has(token) && !returning) continue;
+    const queued = continuing.arrived[token]?.queued ?? false;
+    continuing.arrived[token] = { machine: nameOf(one.machine), at, checkout, worktree, branch, kept, queued, undo: !returning };
+    if (returning && !moving(token)) {
+      continuing.moves[token] = { phase: "returning", reason: NOT_ASKED, tries: 0 };
+      askBack(token);
+    }
+    if (rowsBack && !returning) void openArrived(one);
   }
+}
+
+/** This machine's row of the session `token`. */
+const rowHere = (token: string) =>
+  sessions.all.find((one) => one.token === token && hostOf(one.project) === null);
+
+/** Opens a row for a session that moved here while no window heard it, as
+    one reloaded meanwhile. One the user closed since has its conversation
+    kept under its token, and stays closed. */
+async function openArrived({ token, title, continued }: MovedHere): Promise<void> {
+  const wanted = () =>
+    rowHere(token) === undefined &&
+    sessions.tokens[continued.placed.session]?.token !== token &&
+    continuing.moves[token] === undefined &&
+    continuing.arrived[token]?.undo === true;
+  if (!wanted()) return;
+  const open = workspace.open.find((one) => samePath(one.path, continued.project))?.path;
+  const project = open ?? (await openProject(continued.project, "background"));
+  if (project !== null && wanted()) resume(project, title, continued);
 }
 
 /** The session `token` goes on here: its first message was sent, so it is
     no longer offered to go back. */
 export function stayHere(token: string) {
-  const one = continuing.arrived[token];
-  if (stayed.has(token) || (one === undefined && continuing.moves[token] === undefined)) return;
+  if (stayed.has(token)) return;
   stayed.add(token);
-  if (one !== undefined) one.undo = false;
+  // The core sees the message too, so one sent before the sessions that
+  // moved here were read ends the way back as well.
+  const one = continuing.arrived[token];
+  if (one === undefined) return;
+  one.undo = false;
   void core().accountStayHere(token).catch(() => stayed.delete(token));
 }
 
 /** Moves the session `token` back to the machine it came from. Files
     changed here since stay as they are, and its line says so. */
 export async function undoMove(token: string): Promise<void> {
-  const from = continuing.arrived[token];
-  if (from === undefined || !from.undo || moving(token)) return;
-  const row = sessions.all.find((one) => one.token === token && hostOf(one.project) === null);
-  const shown = onScreen(token);
-  continuing.moves[token] = { phase: "returning" };
+  if (continuing.arrived[token]?.undo !== true || moving(token)) return;
+  continuing.moves[token] = { phase: "returning", reason: null, tries: 0 };
+  await goBack(token);
+}
+
+/** What the line says once a session went back but for what stays here. */
+function backWords(from: string, back: Extract<MovedBack, { outcome: "back" }>): string {
+  const where = back.machine === null ? `Moved back to ${from}.` : `It is on ${apart(back.machine)} now.`;
+  if (back.files && back.conversation) return `${where} Files changed here and its conversation stay here too.`;
+  if (back.files) return `${where} Files changed here stay.`;
+  if (back.conversation) return `${where} A copy of its conversation stays here.`;
+  return where;
+}
+
+/** Asks the core to give the session `token` back, which ends its run here
+    first, and again later where the account's answer leaves open whether
+    it went. */
+async function goBack(token: string): Promise<void> {
+  const from = continuing.arrived[token]?.machine ?? "another machine";
+  // A listing read before it went, or while it did, does not count.
+  arrivals += 1;
   try {
-    const run = row === undefined ? null : runs.handleOf(row.key);
-    if (run !== null) await core().integratedStop(run);
-    const undone = await core().accountMoveBack(token);
+    const back = await core().accountMoveBack(token).finally(() => (arrivals += 1));
+    if (back.outcome === "unsure") {
+      const move = continuing.moves[token];
+      const tries = move?.phase === "returning" ? move.tries + 1 : 1;
+      continuing.moves[token] = { phase: "returning", reason: back.reason, tries };
+      askBack(token);
+      return;
+    }
+    const row = rowHere(token);
+    const shown = onScreen(token);
     delete continuing.arrived[token];
-    if (undone.left === null) delete continuing.moves[token];
+    if (back.left === null && back.machine === null) delete continuing.moves[token];
     else
       continuing.moves[token] = {
         phase: "failed",
-        text: `Moved back to ${from.machine}. Files changed here stay.`,
-        tip: `What stays: ${undone.left}`,
+        text: backWords(from, back),
+        tip: back.left === null ? null : `What stays: ${back.left}`,
         again: false,
       };
     if (row !== undefined) close(row.key);
@@ -486,12 +555,28 @@ export async function undoMove(token: string): Promise<void> {
   } catch (error) {
     continuing.moves[token] = {
       phase: "failed",
-      text: `It could not move back to ${from.machine}, so it is still here.`,
+      text: `It could not move back to ${from}, so it is still here.`,
       tip: words(error),
       again: false,
     };
-    if (row !== undefined && byKey(row.key) !== null) runs.resume(row.key);
+    const row = rowHere(token);
+    if (row !== undefined) resumeRun(row.key);
+    void refreshArrived();
   }
+}
+
+/** Why a session is still on its way back before this window asked. */
+const NOT_ASKED = "It has not said yet where the session is.";
+
+/** Asks again, in a while, whether the session `token` went back. */
+function askBack(token: string) {
+  const move = continuing.moves[token];
+  if (move?.phase !== "returning" || asks.has(token)) return;
+  const wait = ASK_AGAIN[Math.min(move.tries, ASK_AGAIN.length - 1)] * 1000;
+  asks.set(token, setTimeout(() => {
+    asks.delete(token);
+    if (continuing.moves[token]?.phase === "returning") void goBack(token);
+  }, wait));
 }
 
 /** How long the account is left between the times it is asked again, in
@@ -600,14 +685,16 @@ export function resetContinuing() {
 
 /** Follows the moves that wait: reads those the core lists now and
     whenever the account changes, and lets a move go on once the agent or
-    account it waits for is here. Answers the way to stop. */
-export function followContinuing(): () => void {
+    account it waits for is here. `rowsBack` says whether the rows open
+    before the start are back. Answers the way to stop. */
+export function followContinuing(rowsBack: () => boolean = () => true): () => void {
   return $effect.root(() => {
     $effect(() => {
       void chordAccount.overview;
+      const back = rowsBack();
       untrack(() => {
         void refreshWaiting();
-        void refreshArrived();
+        void refreshArrived(back);
       });
     });
     $effect(() => {

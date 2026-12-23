@@ -257,6 +257,25 @@ test("one deleted on its machine starts here only once the user confirms it", as
   expect(await spawns()).toBe(1);
 
   await page.evaluate(() => Object.assign(window, { __startAnywayFails: undefined }));
+
+  // The question goes where the record comes back, and does not return with
+  // a later deletion.
+  await button.click();
+  await expect(ask).toBeVisible();
+  const list = (fields: Record<string, unknown>) =>
+    setOverview(page, {
+      signedIn: true, login: "ada", keys: "held", sync: { state: "running" }, lastSynced: Date.now(),
+      projects: [{ id: "p-chord", identity: IDENTITY, name: "chord", sync: true, never: [] }],
+      elsewhere: [there(token)],
+      movedAway: [moved(token, { kept: null, laid: false, laidThere: false, why, ...fields })],
+    });
+  await list({ deleted: false });
+  await expect(page.getByTestId("moved-bring-back")).toBeVisible();
+  await expect(ask).toHaveCount(0);
+  await list({ deleted: true });
+  await expect(button).toBeVisible();
+  await expect(ask).toHaveCount(0);
+
   await button.click();
   await page.getByTestId("moved-anyway-ask-confirm").click();
   await expect(page.getByTestId("moved-away")).toHaveCount(0);

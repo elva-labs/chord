@@ -4358,6 +4358,9 @@ export async function installFakeCore(
               { project: null, title: null, harness: null, harnessAccount: null, machineId: null, machine: null, ...run, token: choice.token, waiting },
             ]);
           }
+          // `__movesHere` is what a move that ends lists as here.
+          const moves = w as unknown as { __movesHere?: unknown[]; __movedHere?: unknown[] };
+          if (outcome.outcome === "continued" && moves.__movesHere !== undefined) moves.__movedHere = moves.__movesHere;
           return outcome;
         },
         accountContinueCancel: async (attempt: string) => {
@@ -4427,15 +4430,22 @@ export async function installFakeCore(
           setContinueWaiting(continueWaiting().filter((one) => one.token !== token));
         },
         // The sessions that moved here and can move back are `__movedHere`;
-        // `__moveBackLeft` is what one leaves here, and `__moveBackFails`
-        // why it could not go.
+        // `__moveBackLeft` is what one leaves here, its files unless
+        // `__moveBackStays` says otherwise, `__moveBackFails` why it could
+        // not go, and `__moveBackUnsure` why the account's answer is out.
         accountMovedHere: async () => (window as unknown as { __movedHere?: unknown[] }).__movedHere ?? [],
         accountMoveBack: async (token: string) => {
           accountCalls.push(["moveBack", token]);
-          const w = window as unknown as { __movedHere?: { token: string }[]; __moveBackLeft?: string; __moveBackFails?: string };
+          const w = window as unknown as { __movedHere?: { token: string }[]; __moveBackLeft?: string; __moveBackStays?: { files: boolean; conversation: boolean }; __moveBackFails?: string; __moveBackUnsure?: string };
           if (w.__moveBackFails !== undefined) throw new Error(w.__moveBackFails);
+          if (w.__moveBackUnsure !== undefined) {
+            w.__movedHere = (w.__movedHere ?? []).map((one) => (one.token === token ? { ...one, returning: true } : one));
+            return { outcome: "unsure", reason: w.__moveBackUnsure };
+          }
           w.__movedHere = (w.__movedHere ?? []).filter((one) => one.token !== token);
-          return { left: w.__moveBackLeft ?? null, worktree: false, backOn: null };
+          const left = w.__moveBackLeft ?? null;
+          const stays = w.__moveBackStays ?? { files: left !== null, conversation: false };
+          return { outcome: "back", machine: null, left, ...stays };
         },
         accountStayHere: async (token: string) => {
           accountCalls.push(["stayHere", token]);

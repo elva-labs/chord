@@ -43,6 +43,11 @@
   let failed = $derived(movedAway.failed[moved.token] ?? null);
   let starting = $derived(movedAway.starting === moved.token);
   let confirming = $state(false);
+  // With its record back it moves here as any other, so nothing is left to
+  // confirm.
+  $effect(() => {
+    if (!moved.deleted) confirming = false;
+  });
 
   async function startAnyway() {
     const { key } = session;

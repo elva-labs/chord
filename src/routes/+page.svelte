@@ -469,7 +469,7 @@
     const reads = followReadMarks();
     offs.push(() => void reads.then((stop) => stop()));
     offs.push(shareReadMarks());
-    offs.push(followContinuing());
+    offs.push(followContinuing(() => startup.settled));
     offs.push(primeChime());
     onWaiting(announce);
     offs.push(() => onWaiting(null));

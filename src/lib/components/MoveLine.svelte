@@ -6,6 +6,7 @@
    * on its machine now, with the button that moves it from the account's
    * copy. Nothing is drawn while there is nothing to say.
    */
+  import { tick } from "svelte";
   import InfoTip from "$lib/components/InfoTip.svelte";
   import { chordAccount } from "$lib/chordAccount.svelte";
   import {
@@ -44,6 +45,22 @@
   /** Whether a turn holds the move there; else the sessions it started. */
   let turn = $derived(one?.turn === "running" || sessions.all.some((row) => row.token === token && midTurn(row)));
 
+  /** Cancel takes itself away with the line. The keyboard goes back to the
+      composer then, unless it went elsewhere meanwhile. */
+  let cancelledHere = $state(false);
+  function cancel() {
+    cancelledHere = true;
+    cancelMove(token);
+  }
+  $effect(() => {
+    if (!cancelledHere || move?.phase === "moving" || move?.phase === "asking") return;
+    cancelledHere = false;
+    if (move !== null) return;
+    void tick().then(() => {
+      if (document.activeElement === null || document.activeElement === document.body) focusPane("agent");
+    });
+  });
+
   function go(question: Question) {
     switch (question.way?.kind) {
       case "accept":
@@ -80,7 +97,7 @@
         >
       </div>
       <div class="acts">
-        <button onclick={() => cancelMove(token)} data-testid="move-cancel">Cancel</button>
+        <button onclick={cancel} data-testid="move-cancel">Cancel</button>
         <button onclick={() => moveNow(token)} data-testid="move-now">Move now</button>
       </div>
     {:else if move?.phase === "moving"}
@@ -91,13 +108,13 @@
         >
       </div>
       <div class="acts">
-        <button onclick={() => cancelMove(token)} disabled={move.cancelling || move.late} data-testid="move-cancel">Cancel</button>
+        <button onclick={cancel} disabled={move.cancelling || move.late} data-testid="move-cancel">Cancel</button>
       </div>
     {:else if move?.phase === "asking"}
       {@const question = move.question}
       <div class="say" role="alert"><span data-testid="move-text">{question.text}</span>{@render info(question.tip)}</div>
       <div class="acts">
-        <button onclick={() => cancelMove(token)} data-testid="move-cancel">Cancel</button>
+        <button onclick={cancel} data-testid="move-cancel">Cancel</button>
         {#if question.other !== null}
           {@const other = question.other}
           <button onclick={() => answerMove(token, { account: other })} data-testid="move-other">Use {other}</button>
@@ -114,7 +131,10 @@
       </div>
     {:else if move?.phase === "returning"}
       <div class="say" role="status">
-        <span class="spin" aria-hidden="true"></span><span data-testid="move-text">Moving back to {machine}…</span>
+        <span class="spin" aria-hidden="true"></span><span data-testid="move-text">Moving back to {machine}…</span
+        >{@render info(
+          move.reason === null ? null : `Your account has not answered yet, and is asked again until it does. ${move.reason}`,
+        )}
       </div>
     {:else if move?.phase === "unsure"}
       {#if move.waiting.onlyForget}
