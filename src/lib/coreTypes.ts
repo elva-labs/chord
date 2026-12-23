@@ -1090,6 +1090,9 @@ export type IntegratedEventBody =
       /** When a phone's message was written, in milliseconds, where the
           phone said. */
       written?: number;
+      /** Why a `queued` message waits on the machine and is not with the
+          agent, where it does. */
+      waits?: MessageWaits;
     }
   /** Where a command of the user's stands: a line typed with a leading
       `!`, run in the session's folder, whose output the agent takes
@@ -2149,6 +2152,11 @@ export interface PluginTellEvent {
   session: string;
   text: string;
 }
+
+/** Why a phone's message goes to no agent yet: the account has not said
+    that the phone was not removed, or it is not asked while other devices
+    may not open the computer. */
+export type MessageWaits = "account" | "closed";
 
 /** What came of a plugin's tell: the session has it, sent or queued; the
     window holds it for a busy terminal, and says `delivered` or `dropped`

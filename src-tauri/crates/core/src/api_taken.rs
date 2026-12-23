@@ -9,11 +9,15 @@ use super::*;
 use crate::caller::By;
 use crate::integrated::{Event, Image, MessageSender};
 use crate::late::Before;
-use crate::taken::{Body, Found, Incoming, Row, Signed, State, Taken};
+use crate::mailbox::Checked;
+use crate::taken::{Body, Found, Incoming, Row, Signed, State, Taken, Waits};
 
 /// Why a message the agent may have read is not handed over again. A phone
 /// knows this answer by its words.
 pub(crate) const UNKNOWN: &str = "Chord can't tell whether the agent read the message";
+
+/// Why a message of a phone that was removed is given to no agent.
+const REMOVED: &str = "the phone it came from was removed";
 
 const ALREADY: &str = "that message was sent already";
 
@@ -105,6 +109,9 @@ fn holds(history: &crate::integrated::History, message: &str) -> bool {
 pub struct TakenStates {
     /// The state of each message asked about that is known here.
     pub states: HashMap<String, State>,
+    /// Why each of those that are held goes to no agent yet, where it is
+    /// for more than its session.
+    pub waits: HashMap<String, Waits>,
 }
 
 impl Core {
@@ -214,6 +221,9 @@ impl Core {
             Found::Known(State::Passed | State::Refused) => return Err(LET_GO.into()),
             Found::Known(State::Held | State::Handing | State::Given) => return Err(ALREADY.into()),
         }
+        if signed.is_some() {
+            taken.came_directly(message);
+        }
         if signed.is_some_and(|signed| !self.claims(message, signed)) {
             return Err(LET_GO.into());
         }
@@ -247,13 +257,39 @@ impl Core {
         run_goes
     }
 
-    /// Hands the run `id` a message the mailbox gave this machine.
-    pub(crate) fn hand_over_mailed(&self, taken: &Taken, id: &str, message: &str) {
-        match taken.row(message) {
-            Ok(Some(row)) => self.hand_over(taken, id, &row),
+    /// Hands the run `id` the one message `checked` is of, whose phone the
+    /// account said just now was not removed.
+    pub(crate) fn hand_over_checked(&self, taken: &Taken, id: &str, checked: Checked) {
+        match taken.row(checked.message()) {
+            Ok(Some(row)) => match self.settle_left(taken, &row) {
+                (State::Held, _) => self.give(taken, id, &row),
+                (State::Unknown, true) => self.tell_left(id, &row, UNKNOWN),
+                _ => {}
+            },
             Ok(None) => {}
             Err(error) => eprintln!("chord: {error}"),
         }
+    }
+
+    /// A message waits here whose phone was removed. It goes to no agent.
+    pub(crate) fn drop_removed(&self, taken: &Taken, row: &Row) {
+        taken.settle(&row.message, State::Passed);
+        if let Some(id) = self.live_run(&row.session) {
+            self.tell_left(&id, row, REMOVED);
+        }
+    }
+
+    /// Why the message of `row` goes to no agent before the account was
+    /// asked of its phone. `None` where nothing is to be asked.
+    fn waits(&self, taken: &Taken, row: &Row) -> Option<Waits> {
+        taken.needs_check(row).then(|| {
+            let closed = self.mailbox.get().is_some_and(|mailbox| !mailbox.is_open());
+            if closed {
+                Waits::Closed
+            } else {
+                Waits::Account
+            }
+        })
     }
 
     /// Takes back a message its phone asked the account for after this
@@ -357,6 +393,11 @@ impl Core {
                     (state, _) => state,
                 }
             };
+            if state == State::Held && !taken.is_open(message) {
+                if let Some(waits) = self.waits(taken, &row) {
+                    said.waits.insert(message.clone(), waits);
+                }
+            }
             said.states.insert(message.clone(), state);
         }
         Ok(said)
@@ -406,14 +447,62 @@ impl Core {
         let Some(taken) = &self.integrated.taken else {
             return false;
         };
+        let row = taken.row(message).ok().flatten();
         let left = taken.claim(message);
         if left {
             taken.settle(message, State::Passed);
+            if let Some(id) = row.and_then(|row| self.live_run(&row.session)) {
+                crate::integrated::left_taken_back(&self.integrated, &id, message);
+            }
         }
         left
     }
 
+    /// Hands the run `id` a message that waits here. One from the mailbox,
+    /// or left by an earlier process, is given by the mailbox's thread once
+    /// the account said that its phone was not removed, and the windows are
+    /// told that it waits for that.
     fn hand_over(&self, taken: &Taken, id: &str, row: &Row) {
+        if !taken.needs_check(row) {
+            return self.give(taken, id, row);
+        }
+        self.tell_waits(taken, id, row);
+        self.mail_may_wait();
+    }
+
+    /// Tells the windows of the run `id` why the message of `row` waits.
+    fn tell_waits(&self, taken: &Taken, id: &str, row: &Row) {
+        if let (Some(waits), Some(body)) = (self.waits(taken, row), &row.body) {
+            crate::caller::acting(Some(body.by.clone()), || {
+                crate::integrated::left_waiting(
+                    &self.integrated,
+                    id,
+                    &row.message,
+                    &body.text,
+                    &body.images,
+                    row.written,
+                    waits,
+                )
+            });
+        }
+    }
+
+    /// The account could not say whether the phone of the held message
+    /// `message` was removed: the windows of its session are told.
+    pub(crate) fn mail_waits(&self, taken: &Taken, message: &str) {
+        let Ok(Some(row)) = taken.row(message) else {
+            return;
+        };
+        if row.state != State::Held || taken.is_open(message) {
+            return;
+        }
+        if let Some(id) = self.live_run(&row.session) {
+            self.tell_waits(taken, &id, &row);
+        }
+    }
+
+    /// Gives the run `id` a message whose sender needs no more asking.
+    fn give(&self, taken: &Taken, id: &str, row: &Row) {
         let Some(body) = &row.body else {
             return;
         };

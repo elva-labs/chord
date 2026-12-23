@@ -33,6 +33,9 @@ const REGULAR: Duration = Duration::from_secs(5 * 60);
 /// How often an account whose mailbox is off is asked again.
 const OFF: Duration = Duration::from_secs(60 * 60);
 
+/// How old an answer about a phone may be as its message is handed over.
+const FRESH: Duration = Duration::from_secs(10);
+
 /// The least time between two such questions, however often a hint comes.
 const OFF_LEAST: Duration = Duration::from_secs(5 * 60);
 
@@ -73,6 +76,21 @@ pub(crate) trait Opened {
     /// such message for this machine.
     fn claim(&self, message: &Id, from: &Id, written: u64) -> Result<Option<MessageState>, String>;
     fn refuse(&self, message: &Id, reason: RefusalReason) -> Result<(), String>;
+}
+
+/// The mailbox open for one visit, and since when: what it says of the
+/// phones is from no earlier.
+struct Visit {
+    opened: Box<dyn Opened>,
+    since: Instant,
+}
+
+impl std::ops::Deref for Visit {
+    type Target = dyn Opened;
+
+    fn deref(&self) -> &Self::Target {
+        &*self.opened
+    }
 }
 
 impl Post for Client {
@@ -179,6 +197,11 @@ impl Mailbox {
         }
     }
 
+    /// Whether it is read now.
+    pub(crate) fn is_open(&self) -> bool {
+        (self.open)()
+    }
+
     /// Something may wait in the mailbox.
     pub fn hint(&self) {
         *lock(&self.told) = true;
@@ -228,6 +251,7 @@ impl Mailbox {
     pub(crate) fn visit(&self, core: &Core, taken: &Taken) -> Duration {
         self.waits.store(false, Ordering::SeqCst);
         let mut again = REGULAR;
+        let since = Instant::now();
         let visited = self.post.open().and_then(|opened| {
             let mail = self.has_mail(&*opened)?;
             if mail {
@@ -235,7 +259,7 @@ impl Mailbox {
             } else {
                 again = OFF;
             }
-            self.settle(core, taken, &*opened)
+            self.settle(core, taken, &Visit { opened, since })
         });
         match visited {
             Ok(soon) => {
@@ -291,7 +315,7 @@ impl Mailbox {
         &self,
         core: &Core,
         taken: &Taken,
-        opened: &dyn Opened,
+        opened: &Visit,
     ) -> Result<Option<Duration>, String> {
         loop {
             let rows = taken.in_the_mail()?;
@@ -316,13 +340,7 @@ impl Mailbox {
         }
     }
 
-    fn step(
-        &self,
-        core: &Core,
-        taken: &Taken,
-        opened: &dyn Opened,
-        row: &Row,
-    ) -> Result<Step, String> {
+    fn step(&self, core: &Core, taken: &Taken, opened: &Visit, row: &Row) -> Result<Step, String> {
         let Some(claim) = &row.claim else {
             return Ok(Step::Stays);
         };
@@ -351,28 +369,20 @@ impl Mailbox {
                 State::Handing => return Ok(Step::Waits(REGULAR)),
                 _ => return Ok(Step::Stays),
             }
-            match opened.phone(&from)? {
+            // Nothing is started for a phone that is gone.
+            match asked(core, taken, &row.message, opened.phone(&from))? {
                 Phone::Allowed(_) => {}
                 Phone::Gone => {
-                    taken.settle(&row.message, State::Passed);
+                    core.drop_removed(taken, row);
                     return Ok(Step::Went);
                 }
                 Phone::Withheld => return Ok(Step::Waits(REGULAR)),
             }
             let by = row.body.as_ref().map(|body| body.by.clone());
-            return Ok(match self.run(core, &row.session, by) {
-                Some(run) => {
-                    core.hand_over_left(&run);
-                    let left = taken.row(&row.message)?;
-                    let moved =
-                        left.is_none_or(|left| !matches!(left.state, State::Held | State::Handing));
-                    match moved || taken.is_open(&row.message) {
-                        true => Step::Went,
-                        false => Step::Waits(REGULAR),
-                    }
-                }
-                None => Step::Waits(NOT_STARTED),
-            });
+            let Some(run) = self.run(core, &row.session, by) else {
+                return Ok(Step::Waits(NOT_STARTED));
+            };
+            return self.give(core, taken, opened, &run, &row.message, &from);
         }
         let gone = |message: &str| {
             taken.settle(message, State::Passed);
@@ -425,8 +435,44 @@ impl Mailbox {
             by,
         };
         taken.claimed(&row.message, &core.harness_of(&run), Some(&body))?;
-        core.hand_over_mailed(taken, &run, &row.message);
-        Ok(Step::Went)
+        self.give(core, taken, opened, &run, &row.message, &from)
+    }
+
+    /// Hands the run `run` the one message `message`, where its phone is
+    /// one of the account's as it goes. Starting a session can take long, so
+    /// an older answer is asked for again.
+    fn give(
+        &self,
+        core: &Core,
+        taken: &Taken,
+        opened: &Visit,
+        run: &str,
+        message: &str,
+        from: &Id,
+    ) -> Result<Step, String> {
+        let phone = if opened.since.elapsed() < FRESH {
+            opened.phone(from)
+        } else {
+            self.post.open().and_then(|now| now.phone(from))
+        };
+        match asked(core, taken, message, phone)? {
+            Phone::Allowed(_) => {}
+            Phone::Gone => {
+                if let Some(row) = taken.row(message)? {
+                    core.drop_removed(taken, &row);
+                }
+                return Ok(Step::Went);
+            }
+            Phone::Withheld => return Ok(Step::Waits(REGULAR)),
+        }
+        core.hand_over_checked(taken, run, Checked(message.into()));
+        let left = taken.row(message)?;
+        let moved = left.is_none_or(|left| !matches!(left.state, State::Held | State::Handing));
+        Ok(if moved || taken.is_open(message) {
+            Step::Went
+        } else {
+            Step::Waits(REGULAR)
+        })
     }
 
     /// The run of the session, started where it has none. `None` where it
@@ -455,12 +501,37 @@ impl Mailbox {
     }
 }
 
+/// That the account said just now that the phone of one message was not
+/// removed. Only the mailbox makes one, and a message it is not of cannot
+/// be handed over with it.
+pub(crate) struct Checked(String);
+
+impl Checked {
+    pub(crate) fn message(&self) -> &str {
+        &self.0
+    }
+}
+
 enum Step {
     /// It came further, so another may too.
     Went,
     Stays,
     /// It is looked at again after this.
     Waits(Duration),
+}
+
+/// What the account answered of the phone of a claimed message. Where that
+/// is no answer the message waits, and its session's windows are told.
+fn asked(
+    core: &Core,
+    taken: &Taken,
+    message: &str,
+    phone: Result<Phone, String>,
+) -> Result<Phone, String> {
+    if !matches!(phone, Ok(Phone::Allowed(_) | Phone::Gone)) {
+        core.mail_waits(taken, message);
+    }
+    phone
 }
 
 /// How long the message still waits for the one its phone wrote before it.
@@ -485,7 +556,7 @@ fn work(core: &Weak<Core>, mailbox: &Mailbox) {
             return;
         };
         most = match &core.integrated.taken {
-            Some(taken) if (mailbox.open)() => mailbox.visit(&core, taken),
+            Some(taken) if mailbox.is_open() => mailbox.visit(&core, taken),
             _ => REGULAR,
         };
     }
@@ -523,7 +594,7 @@ impl Core {
 
     /// Whether messages left in the account are collected here.
     pub fn collects_mail(&self) -> bool {
-        self.mailbox.get().is_some_and(|mailbox| (mailbox.open)())
+        self.mailbox.get().is_some_and(|mailbox| mailbox.is_open())
     }
 
     /// Claims a message that came directly and is in the mailbox too. False

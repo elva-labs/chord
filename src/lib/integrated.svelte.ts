@@ -84,7 +84,7 @@ import {
   type ReviewTarget,
   type SignInOutcome,
 } from "$lib/core";
-import { Conversation, type Command, type Message, type Part, type Ready, type Request, type Task } from "$lib/conversation.svelte";
+import { Conversation, waitsForTurn, type Command, type Message, type Part, type Ready, type Request, type Task } from "$lib/conversation.svelte";
 import { earlierAtStart, earlierOfFork, layEarlier, runFrom } from "$lib/earlier";
 import {
   keepTeamLine,
@@ -2542,7 +2542,7 @@ export function userWaiting(key: string, since: number | null = null): boolean {
   if (conversation === undefined) return false;
   return Object.values(conversation.messages).some(
     (message) =>
-      (message.state === "sending" || message.state === "queued" || message.state === "sent") &&
+      (message.state === "sending" || waitsForTurn(message) || message.state === "sent") &&
       (since === null || (message.at !== null && message.at >= since)) &&
       senderOf(message) === null,
   );
@@ -3619,7 +3619,7 @@ export function sendNowBlocked(key: string): string | null {
   const link = links.get(key);
   if (link === undefined || link.handle === null) return "The agent is not running";
   const conversation = link.conversation;
-  if (!conversation.waiting.some((message) => message.state === "queued")) return "No message waits";
+  if (!conversation.waiting.some(waitsForTurn)) return "No message waits";
   if (onTheirWay(key)) return "Sending it now";
   if (conversation.open.length > 0) return "Answer the request below first";
   if (conversation.compacting) return "It goes once the compaction is done";
@@ -3635,7 +3635,7 @@ export function onTheirWay(key: string): boolean {
   const link = links.get(key);
   if (link === undefined) return false;
   if (link.sendingNow) return true;
-  return link.conversation.waiting.some((message) => message.state === "queued" && link.sentNow.includes(message.id));
+  return link.conversation.waiting.some((message) => waitsForTurn(message) && link.sentNow.includes(message.id));
 }
 
 /** Sends the messages that wait now, in the order sent, the way the
@@ -3648,7 +3648,7 @@ export async function sendNow(key: string): Promise<boolean> {
   if (sendNowBlocked(key) !== null) return false;
   link.nowError = null;
   link.sendingNow = true;
-  link.sentNow = link.conversation.waiting.filter((said) => said.state === "queued").map((said) => said.id);
+  link.sentNow = link.conversation.waiting.filter(waitsForTurn).map((said) => said.id);
   const conversation = link.conversation;
   const turn = conversation.current;
   try {

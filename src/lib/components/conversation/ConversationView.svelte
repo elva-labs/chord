@@ -66,7 +66,7 @@
   import { markCall, shownCall, takeCall } from "$lib/callShown.svelte";
   import { openSubagentThread, provideThreadOpener } from "$lib/subagentThread.svelte";
   import { foldKey, locate } from "$lib/thread";
-  import type { Message } from "$lib/conversation.svelte";
+  import { waitsForTurn, type Message } from "$lib/conversation.svelte";
   import Composer from "./Composer.svelte";
   import Dock from "./Dock.svelte";
   import FindBar from "./FindBar.svelte";
@@ -234,7 +234,7 @@
   let takeChord = $derived(actionOf(TAKE_BACK_CHORD) === null ? describe(TAKE_BACK_CHORD) : null);
 
   /** The messages that wait for a turn, in the order sent. */
-  let queued = $derived(conversation.waiting.filter((message) => message.state === "queued"));
+  let queued = $derived(conversation.waiting.filter(waitsForTurn));
   let blocked = $derived(sendNowBlocked(session.key));
   let going = $derived(onTheirWay(session.key));
 

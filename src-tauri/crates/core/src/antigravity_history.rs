@@ -435,6 +435,7 @@ impl Reader {
             goal: false,
             by: None,
             written: None,
+            waits: None,
         });
         self.begin(vec![id]);
     }

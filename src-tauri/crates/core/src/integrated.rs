@@ -252,6 +252,10 @@ pub enum Event {
         /// phone said. The words never hold what the agent is told of it.
         #[serde(skip_serializing_if = "Option::is_none")]
         written: Option<u64>,
+        /// Why a `queued` message waits on this machine and is not with the
+        /// agent, where it does.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        waits: Option<crate::taken::Waits>,
     },
     /// Where a command of the user's stands: a line typed with a leading
     /// `!`, run in the session's folder, whose output the agent takes as
@@ -1265,6 +1269,7 @@ impl Event {
             goal: false,
             by: None,
             written: None,
+            waits: None,
         }
     }
 
@@ -5517,12 +5522,60 @@ pub(crate) fn left_behind(
     written: Option<u64>,
     error: &str,
 ) {
+    let told = Event::message(message, MessageState::Dropped, Some(error.to_string()));
+    left(sessions, id, told, text, images, written);
+}
+
+/// Tells the windows of a message that waits on this machine and is not
+/// with the agent, with why.
+pub(crate) fn left_waiting(
+    sessions: &Sessions,
+    id: &str,
+    message: &str,
+    text: &str,
+    images: &[Image],
+    written: Option<u64>,
+    why: crate::taken::Waits,
+) {
+    let mut told = Event::message(message, MessageState::Queued, None);
+    if let Event::Message { waits, .. } = &mut told {
+        *waits = Some(why);
+    }
+    left(sessions, id, told, text, images, written);
+}
+
+/// Tells the windows that a message that waited on this machine was taken
+/// back.
+pub(crate) fn left_taken_back(sessions: &Sessions, id: &str, message: &str) {
     let Ok(live) = sessions.get(id) else {
         return;
     };
     let mut machine = live.machine.lock().expect("machine lock");
-    let mut told = Event::message(message, MessageState::Dropped, Some(error.to_string()));
+    if machine.tracker.late_messages.remove(message).is_none() {
+        return;
+    }
+    let mut told = Event::message(message, MessageState::Withdrawn, None);
+    if let Event::Message { by, .. } = &mut told {
+        *by = crate::caller::current();
+    }
+    live.tell(&[told]);
+}
+
+fn left(
+    sessions: &Sessions,
+    id: &str,
+    mut told: Event,
+    text: &str,
+    images: &[Image],
+    written: Option<u64>,
+) {
+    let Ok(live) = sessions.get(id) else {
+        return;
+    };
+    let mut machine = live.machine.lock().expect("machine lock");
+    let mut left = String::new();
     if let Event::Message {
+        message,
         text: words,
         images: pictures,
         by,
@@ -5534,12 +5587,12 @@ pub(crate) fn left_behind(
         *pictures = images.to_vec();
         *by = crate::caller::current();
         *at = written;
+        left.clone_from(message);
     }
-    machine
-        .tracker
-        .late_messages
-        .insert(message.to_string(), told.clone());
-    live.tell(&[told]);
+    let known = machine.tracker.late_messages.insert(left, told.clone());
+    if known.as_ref() != Some(&told) {
+        live.tell(&[told]);
+    }
 }
 
 /// The session's activity as it stands: moved on by each message or
@@ -5864,7 +5917,9 @@ fn deliver_as(
             goal: images.is_empty() && machine.driver.goal_command(text),
             by: crate::caller::current(),
             written: written.map(|(at, _)| at.min(now_millis())),
+            waits: None,
         };
+        machine.tracker.late_messages.remove(message);
         machine
             .tracker
             .told

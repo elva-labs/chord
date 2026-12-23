@@ -2,7 +2,7 @@
   import InfoTip from "$lib/components/InfoTip.svelte";
   import { setContext, tick, untrack } from "svelte";
   import { windowFrames, appFrames } from "$lib/mcpApp";
-  import type { Command, Conversation, Entry, Message } from "$lib/conversation.svelte";
+  import { waitsForTurn, waitsLine, type Command, type Conversation, type Entry, type Message } from "$lib/conversation.svelte";
   import { clock, commandEnd, drawnPart, lineCount, liveRun, notRead, nowDoing, QUIET_MS, replyMarkdown, speaker, startedIds, timeBreaks, tokens, toHear, turnFailure, exactTime, dayName } from "$lib/thread";
   import { ahead, agentAt, ownImages, reportsShown, spoken, wakeShown, withoutPluginLead } from "$lib/instructions";
   import { sentParts, unsent } from "$lib/mention";
@@ -255,12 +255,12 @@
 
   /** The last message that waits for a turn, under which sending them
       all now is offered. */
-  let lastQueued = $derived(conversation.waiting.findLast((said) => said.state === "queued")?.id ?? null);
+  let lastQueued = $derived(conversation.waiting.findLast(waitsForTurn)?.id ?? null);
   /** The newest of the user's own messages that wait, which the chord
       takes back. */
   let newestOwn = $derived(
     conversation.waiting.findLast(
-      (said) => said.state === "queued" && (sender?.(said) ?? null) === null && elsewhere(said.by) === null,
+      (said) => waitsForTurn(said) && (sender?.(said) ?? null) === null && elsewhere(said.by) === null,
     )?.id ?? null,
   );
 
@@ -1926,7 +1926,7 @@
       {@const take = waiting !== undefined && (from === null || from.plugin === true) && place === null && waiting.canTake}
       {@const remove = waiting?.remove?.(said.id)}
       <p class="state" data-testid="message-waiting">
-        {waiting?.lineFor?.(said.id) ?? waiting?.line ?? "Waiting for the agent to finish what it is doing"}{#if waiting !== undefined && (send || take)}<span
+        {waiting?.lineFor?.(said.id) ?? (said.waits && waitsLine(said.waits)) ?? waiting?.line ?? "Waiting for the agent to finish what it is doing"}{#if waiting !== undefined && (send || take)}<span
             class="acts"
             >{#if send}<button
                 class="link"
