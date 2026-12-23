@@ -341,6 +341,7 @@ impl Served {
         writer: Box<dyn Write + Send>,
         closer: Option<Closer>,
     ) -> Result<ClientId, ClientId> {
+        let phone_list = hello.params["phoneList"] == true;
         let params: HelloParams = serde_json::from_value(hello.params.clone()).unwrap_or_default();
         if let Some(seconds) = params.idle_limit {
             let mut idle = self.idle.lock().expect("idle lock");
@@ -376,7 +377,11 @@ impl Served {
             .map(|resume| resume.seq);
         let after = wanted.or_else(|| self.fresh_start());
         // Read before joining: the core is not called under the hub's lock.
-        let running = self.core.running();
+        let running = if phone_list {
+            Vec::new()
+        } else {
+            self.core.running()
+        };
         let integrated: Vec<Value> = running
             .iter()
             .filter(|entry| entry["kind"] == "integrated")
@@ -421,7 +426,7 @@ impl Served {
                 if let Some(account) = &account {
                     answer["account"] = json!(account);
                 }
-                if !resumed {
+                if !resumed && !phone_list {
                     // Each pty with the offsets its ring holds and what its
                     // start said of it.
                     let ptys: Vec<Value> = joined

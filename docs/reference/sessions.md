@@ -439,7 +439,7 @@ or is opened from the fold. It keeps its place there when the session takes
 another id, as when it goes on as a fresh conversation, goes back to an
 earlier message or resumes the whole conversation; a fork is a new row and
 starts in its own place. While the session asks, is unread, or a session it
-started asks or is unread, the row stands out of Earlier like any other
+started runs, asks or is unread, the row stands out of Earlier like any other
 that needs the user, and goes back once that is over unless the session
 was active since the move. Every window of the app sees the same moves. A row that is unread never folds away, however old it is: it stands
 and counts as one of the two until it is read, and with more than two
@@ -1946,6 +1946,42 @@ run began. That holds for an orchestrator's sessions and for an in-Chord
 session another session started, which comes back under its starter, as
 after a restart, when it waits to be resumed like any other.
 
+### The agent's steps
+
+When the agent starts work on a list of two or more steps, the desktop
+shows one line above the message box. It gives the first step under way
+in the agent’s words. “3 of 6” counts the two finished steps and one
+under way, wherever they come in the list. A step the agent marks done
+without announcing its start counts too. The words stay between steps.
+When Claude Code adds a task after finishing every step, a new list starts.
+
+Press the line to open the list upward at the current step. Long names
+wrap there and the list scrolls. A question closes the list until you
+answer and sits between the line and the message box.
+
+The steps share a box with a team’s run or a goal, on the second line.
+With both present, press the count on the goal line to see the list.
+Messages waiting to go and work in the background stay in the thread.
+A subagent’s list stays in its own run.
+
+Stopping leaves the line grey with “Stopped at 3 of 6” and marks work
+under way “Not finished”. A turn that ends with work left says how many
+steps remain. The line stays until your next message and returns when
+the agent takes up the list again. A refused message leaves it in place.
+While a subagent or a command still runs in the background, the line
+stays as it was.
+
+“All 6 steps done” stays through the answer and for about a second and
+a half after the turn ends. The line waits for you to close the list and
+move the pointer away. Closing the finished list with the keyboard puts
+focus back in the message box. With reduced motion the words change and
+the line leaves without a fade.
+
+“Planned 6 steps” stands where the agent made the list. Once the line
+leaves, press those words to see the final list. A plan the agent writes
+out for approval stays in full. [Claude Code’s list tools](settings.md#let-claude-code-list-its-steps)
+are a choice in Sessions.
+
 ### When the setting is switched
 
 The sessions already open follow a switch of the setting: each that runs
@@ -3068,20 +3104,33 @@ session's name, its id and the worktree it ran in, and Enter or a click on
 one to resume it. With more than one harness installed, the dialog says
 whose each one is. Resuming one adopts it.
 
-A session started by another stays in Earlier once its row is gone,
-regardless of its login or whether a restart left its end unrecorded.
-A project opened through the relay follows the same rule using the
-starts the other desktop remembers and the [usage log](#usage-log)
-on the machine running the project. This includes fresh runs from
-notes and starts requested from another desktop. Conversations can
-share a session token, so a shared token alone does not put a
-conversation in Earlier.
-Resuming the session while its starter is open puts it under that starter.
-When a fresh run from notes left no transcript, the earlier conversation
-stays in Earlier too. Opening that earlier conversation by hand gives it
-a row of its own under the project. It stays a main session after a
-restart. Choosing Resume whole conversation on the existing row
-keeps it under its starter.
+A finished session that another session started stays out of the project
+list, the Earlier count and the unfiltered dialog. This holds even when
+the starter is closed, put away or on another machine. A child that still
+runs, asks or is unread stays under its starter or stands in its own
+project while the starter is absent. A failed start or a crash keeps
+the row listed. Once read, it lets its starter fold and you can move
+either row into Earlier with ×. A child that finishes on screen stays visible until
+you leave it. A start by an agent outside Chord follows the same rule
+as one whose starter is absent. Closing a row keeps its transcript.
+
+Open **Done** under the starter to see the finished conversations.
+Both the dialog and <kbd>Cmd</kbd><kbd>P</kbd> find a finished child by
+name or id and say who started it when known. Where there are children
+to find and no outside sessions to list, **Search past sessions…** in
+the project menu opens the dialog.
+Resuming a child while its starter is open puts it under that starter.
+
+Chord uses the starts the desktop remembers and, for projects opened
+through the relay, the [usage log](#usage-log) on the other machine.
+A conversation with no clear record of a start by another session
+appears as a main session. A shared session token alone does not
+identify a child. A fresh run from notes can leave no transcript.
+Opening the earlier conversation by hand gives it a row of its own
+that stays independent across restarts. For a remote project, the
+desktop remembers that choice for the conversation and its token even
+when the other machine still lists it as a child. Choosing Resume whole
+conversation on the existing row keeps it under its starter.
 
 How long lately is, is a [setting](settings.md#sessions): forever to begin
 with, or a span after which a session of the app's own that has not changed
@@ -3242,9 +3291,11 @@ place of Chord's home.
 A chat has the same tools to start and direct sessions as any session.
 Its own folder is not a project, so a start in a project is asked about as
 a start in another project is, and once allowed there, starts in that
-project are not asked about again. Each session it starts runs in its
-project and is drawn there as a row of its own, with a small chat tag that
-goes to the chat. The conversation lists the sessions it started with Open.
+project are not asked about again. Each active session it starts runs in
+its project and has a row there with a small tag that goes to the chat.
+The conversation lists open rows with Open. In the quick chats window,
+click the title and open **Done** under a chat to reach its finished
+sessions.
 
 ### Finding a chat
 
@@ -3347,6 +3398,7 @@ bound.
 On other machines lists the main sessions of a project switched on for
 sync. A session another started stays off the list even when its starter
 is in another project, has continued on another machine or is gone.
+A session started by an agent outside Chord appears while it runs.
 
 For older account records without a starter, the machine that ran the
 session checks its [usage log](#usage-log) and the starts its desktop

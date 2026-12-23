@@ -1016,3 +1016,37 @@ fn reads_a_refused_goal_as_refused() {
         Event::Goal { said: GoalSaid::Refused { objective, .. }, .. } if objective == "The file e.txt exists"
     )));
 }
+
+#[test]
+fn task_results_name_the_steps_later_updates_change() {
+    let body = r#"{"type":"assistant","uuid":"a","parentUuid":null,"message":{"id":"m","content":[{"type":"tool_use","id":"c","name":"TaskCreate","input":{"subject":"Read"}}]}}
+{"type":"user","uuid":"b","parentUuid":"a","message":{"content":[{"type":"tool_result","tool_use_id":"c"}]},"toolUseResult":{"task":{"id":"42"}}}
+{"type":"assistant","uuid":"d","parentUuid":"b","message":{"id":"n","content":[{"type":"tool_use","id":"u","name":"TaskUpdate","input":{"taskId":"42","subject":"Write","status":"in_progress"}}]}}
+{"type":"user","uuid":"e","parentUuid":"d","message":{"content":[{"type":"tool_result","tool_use_id":"u"}]},"toolUseResult":{"success":true}}"#;
+    let (_home, path) = transcript("tasks", PROJECT, body);
+    let plans: Vec<_> = read(&path)
+        .items
+        .into_iter()
+        .filter_map(|item| match item.event {
+            Event::Plan { steps, .. } => Some(steps),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(plans.len(), 2);
+    assert_eq!(plans[0][0].text, "Read");
+    assert_eq!(plans[1][0].text, "Write");
+    assert_eq!(plans[1][0].status, crate::integrated::StepStatus::Active);
+}
+
+#[test]
+fn session_steps_from_saved_results() {
+    let (_home, path) = crate::claude_steps::tests::session();
+    crate::claude_steps::tests::check(read(&path).items.into_iter().map(|item| item.event));
+
+    let (_home, path) = transcript(
+        "fork-tasks",
+        PROJECT,
+        include_str!("../fixtures/claude-steps/fork-history.jsonl"),
+    );
+    crate::claude_steps::tests::check_fork(read(&path).items.into_iter().map(|item| item.event));
+}

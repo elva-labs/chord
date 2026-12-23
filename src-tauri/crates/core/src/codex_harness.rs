@@ -155,6 +155,7 @@ pub const CODEX_HARNESS: Description = Description {
         compacts_when_asked: true,
         reviews: true,
         compacts_at_figure: false,
+        offers_step_tools: false,
         message_closes_questions: true,
         turn_models: false,
         send_now: SendNow::Steers,

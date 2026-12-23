@@ -166,6 +166,7 @@ pub const CLAUDE_CODE_HARNESS: Description = Description {
         compacts_when_asked: true,
         reviews: false,
         compacts_at_figure: true,
+        offers_step_tools: true,
         message_closes_questions: true,
         turn_models: true,
         send_now: SendNow::Interrupts,

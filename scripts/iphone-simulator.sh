@@ -45,7 +45,14 @@ stop_answering() {
   fi
 }
 cleanup() {
+  status=$?
   stop_answering
+  if [ "$status" -ne 0 ] && [ -n "${screen:-}" ]; then
+    echo "What the system said of the prompt:"
+    xcrun simctl spawn "$device" log show --last 15m --style compact \
+      --predicate 'subsystem == "com.apple.LocalAuthentication" AND (process == "Chord" OR process == "coreauthd")' |
+      grep -iE 'cancel|error|fail|interactive|evaluat' | tail -n 60 || true
+  fi
   xcrun simctl shutdown "$device" || true
   xcrun simctl delete "$device"
   if [ -n "${screen:-}" ]; then

@@ -114,6 +114,8 @@ pub struct Caps {
     /// A run compacts at the context figure Chord gives it, and keeps its
     /// cache for as long as Chord says.
     pub compacts_at_figure: bool,
+    /// The harness takes an opt-in to give its models list tools.
+    pub offers_step_tools: bool,
     /// A message the user sends while a conversation waits on a question
     /// of its own settles the question, and is read in that turn. One that
     /// steers messages into a running turn takes it so only while the turn
@@ -199,6 +201,7 @@ impl Caps {
         compacts_when_asked: false,
         reviews: false,
         compacts_at_figure: false,
+        offers_step_tools: false,
         message_closes_questions: false,
         turn_models: false,
         send_now: SendNow::Interrupts,

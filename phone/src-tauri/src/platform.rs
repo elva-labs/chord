@@ -51,8 +51,11 @@ pub enum Prompted {
     Passed,
     /// They tried and the platform did not take it, as often as it allows.
     Failed,
-    /// They put the prompt away, or the system did.
+    /// They put the prompt away.
     Cancelled,
+    /// The system put it away, or never showed it, as when the app is not
+    /// on the screen.
+    Interrupted,
 }
 
 /// The network the phone is on.
@@ -169,6 +172,10 @@ pub trait Platform: Send + Sync {
     fn shield(&self, on: bool);
     /// Opens the system's settings where a screen lock is set.
     fn open_lock_settings(&self) -> Result<(), PlatformError>;
+    /// Waits until the prompt can be shown, and says whether it had to.
+    fn wait_to_prompt(&self) -> Result<bool, PlatformError> {
+        Ok(false)
+    }
     /// Asks the person at the phone to prove who they are, with their
     /// fingerprint, face or the phone's code, saying `reason` as why.
     fn prompt(&self, reason: &str) -> Result<Prompted, PlatformError>;
@@ -314,6 +321,7 @@ mod stand_in {
         heard: Vec<Heard>,
         while_asked: Option<Box<dyn FnOnce() + Send>>,
         before_unheard: Option<Box<dyn FnOnce() + Send>>,
+        away: Option<Box<dyn FnOnce() + Send>>,
         camera: Camera,
         scans: Vec<Result<Scanned, PlatformError>>,
         scanning: u32,
@@ -352,6 +360,7 @@ mod stand_in {
                     heard: Vec::new(),
                     while_asked: None,
                     before_unheard: None,
+                    away: None,
                     camera: Camera::Ready,
                     scans: Vec::new(),
                     scanning: 0,
@@ -427,6 +436,12 @@ mod stand_in {
         /// it is locked, before whoever asked has the answer.
         pub fn after_next_lock_answer(&self, then: impl FnOnce() + Send + 'static) {
             self.state().while_asked = Some(Box::new(then));
+        }
+
+        /// Runs `then` once, as a prompt after the first waits for the app
+        /// to be back on the screen.
+        pub fn before_second_prompt(&self, then: impl FnOnce() + Send + 'static) {
+            self.state().away = Some(Box::new(then));
         }
 
         /// Runs `then` once, just before the next answer to whether a lock
@@ -631,6 +646,22 @@ mod stand_in {
         fn open_lock_settings(&self) -> Result<(), PlatformError> {
             self.state().settings_opened += 1;
             Ok(())
+        }
+
+        fn wait_to_prompt(&self) -> Result<bool, PlatformError> {
+            let then = {
+                let mut state = self.state();
+                if state.reasons.is_empty() {
+                    None
+                } else {
+                    state.away.take()
+                }
+            };
+            let waited = then.is_some();
+            if let Some(then) = then {
+                then();
+            }
+            Ok(waited)
         }
 
         fn prompt(&self, reason: &str) -> Result<Prompted, PlatformError> {

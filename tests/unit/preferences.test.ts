@@ -49,6 +49,7 @@ const DEFAULTS: Settings = {
   askEveryStart: false,
   notesOn: true,
   agentsOn: true,
+  stepTools: true,
   compact: false,
   wordWrap: false,
   lastChosen: {},
@@ -145,7 +146,7 @@ import { accounts, reset as resetAccounts } from "$lib/accounts.svelte";
 import { adopt, currentSettings, followSettings } from "$lib/preferences.svelte";
 import { loadTheme, setLook, setPalette, setThemes, theme } from "$lib/theme.svelte";
 import { notify, resetNotify, setChime, setNotifications } from "$lib/notify.svelte";
-import { resetSwitches, setAgentsOn, setNotesOn, switches } from "$lib/switches.svelte";
+import { resetSwitches, setAgentsOn, setNotesOn, setStepTools, switches } from "$lib/switches.svelte";
 import { workspace } from "$lib/workspace.svelte";
 import { STARTED_COMPACT_AT, compactAt, compactFigure } from "$lib/compactAt.svelte";
 import { unknowWorkflows, workflowsKnown } from "$lib/workflows.svelte";
@@ -224,10 +225,10 @@ describe("followSettings", () => {
   it("takes the notes and agents switches, and reads settings without them as both on", async () => {
     state.stored = { ...DEFAULTS, notesOn: false, agentsOn: false };
     await followSettings();
-    expect(switches).toEqual({ notes: false, agents: false });
+    expect(switches).toEqual({ notes: false, agents: false, steps: true });
     const { notesOn: _notes, agentsOn: _agents, ...older } = DEFAULTS;
     state.changed?.(older as Settings);
-    expect(switches).toEqual({ notes: true, agents: true });
+    expect(switches).toEqual({ notes: true, agents: true, steps: true });
   });
 
   it("keeps a copy for the first frame of the next start", async () => {
@@ -451,6 +452,14 @@ describe("a change in the window", () => {
     await settle();
     expect(state.sets).toEqual([{ notifications: false }, { chime: true }]);
     expect(currentSettings()).toMatchObject({ notifications: false, chime: true });
+  });
+
+  it("offers step tools by default and persists opting out", async () => {
+    adopt({ ...DEFAULTS, stepTools: undefined });
+    expect(switches.steps).toBe(true);
+    setStepTools(false);
+    await vi.waitFor(() => expect(state.sets).toContainEqual({ stepTools: false }));
+    expect(currentSettings().stepTools).toBe(false);
   });
 
   it("sends the notes and agents switches on their own", async () => {

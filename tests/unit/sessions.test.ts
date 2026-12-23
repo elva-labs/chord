@@ -79,6 +79,7 @@ import {
   closeProject,
   create,
   cycle,
+  rememberStart,
   defaultAgent,
   ended,
   identified,
@@ -410,6 +411,18 @@ describe("switching", () => {
     expect(sessions.active).toBe(first.key);
     expect(cycle(A, -1)).toBe(true);
     expect(sessions.active).toBe(second.key);
+  });
+
+  it("skips a hidden finished child until it needs attention", () => {
+    const main = live(A, "pty-1");
+    const child = reopened(A, "child", "claude-code", null, null, null);
+    rememberStart(A, "child", "missing");
+    child.unread = false;
+    select(main.key);
+    expect(cycle(A, 1)).toBe(false);
+    child.unread = true;
+    expect(cycle(A, 1)).toBe(true);
+    expect(sessions.active).toBe(child.key);
   });
 
   it("has nowhere to step with one session", () => {

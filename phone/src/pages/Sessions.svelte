@@ -16,6 +16,7 @@
   import Chevron from "$lib/components/Chevron.svelte";
   import MachineTag from "$lib/components/MachineTag.svelte";
   import AwayCard from "../components/AwayCard.svelte";
+  import SessionFold from "../components/SessionFold.svelte";
   import ProfilePicture from "../components/ProfilePicture.svelte";
   import { accountCopy, profilePicture } from "../settings.svelte";
   import SessionBranch from "../components/SessionBranch.svelte";
@@ -25,6 +26,7 @@
   import {
     display,
     drawn,
+    expanded,
     following,
     machineName,
     putAway,
@@ -139,7 +141,7 @@
         <section data-testid="needs-you">
           <h2 class="grp"><b>Needs you</b><span class="n">{shown.needs.length}</span></h2>
           {#each shown.needsTrees as node (`${node.session.machine}\n${node.session.token}`)}
-            <SessionBranch {node} all={list?.sessions ?? []} {now} pinned machine={names.get(node.session.machine)} onOpen={open} />
+            <SessionBranch {node} {now} pinned machine={names.get(node.session.machine)} onOpen={open} />
           {/each}
         </section>
         {#if shown.projects.length > 0}<div class="sep"></div>{/if}
@@ -155,8 +157,16 @@
             <AwayCard {away} onTry={tryNow} onClose={() => putAway(away)} />
           {/if}
           {#each group.trees as node (`${node.session.machine}\n${node.session.token}`)}
-            <SessionBranch {node} all={list?.sessions ?? []} {now} dim={group.dim} onOpen={open} />
+            <SessionBranch {node} {now} dim={group.dim} onOpen={open} />
           {/each}
+          {#if group.earlier.length}
+            <SessionFold id={group.key} count={group.earlier.length} />
+            {#if expanded["earlier:" + group.key]}
+              {#each group.earlier as node (node.session.token)}
+                <SessionBranch {node} {now} dim={group.dim} onOpen={open} />
+              {/each}
+            {/if}
+          {/if}
         </section>
       {/snippet}
 

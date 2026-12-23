@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/sv
 import { readyImage } from "../../src/images";
 import { Conversation } from "$lib/conversation.svelte";
 import { Attachments } from "../../src/attachments.svelte";
+import { Outbox } from "../../src/outbox.svelte";
 import Composer from "../../src/components/Composer.svelte";
 
 vi.mock("../../src/images", () => ({ readyImage: vi.fn() }));
@@ -12,6 +13,20 @@ function open() {
   return onSend;
 }
 const image = { mediaType: "image/png", data: "cGhvdG8=" };
+
+test.each([
+  { limit: "count", images: Array.from({ length: 12 }, () => image) },
+  { limit: "size", images: [{ ...image, data: "x".repeat(8 * 1024 * 1024) }] },
+])("the $limit limit keeps earlier picks and names each excess file", async ({ images }) => {
+  const draft = new Outbox("m", "s");
+  draft.images = images;
+  vi.mocked(readyImage).mockResolvedValue(image);
+  await draft.attachments.pick(["one.png", "two.png"].map(name => new File(["photo"], name)));
+  expect(draft.images).toEqual(images);
+  expect(draft.attachments.problem).toMatch(/one.png.*limit.*two.png.*limit/);
+  expect(draft.attachments.needsChoice).toBe(true);
+});
+
 async function pick() {
   await fireEvent.click(screen.getByTestId("attach"));
   await fireEvent.change(screen.getByTestId("attach-input"), { target: { files: [new File(["photo"], "photo.png", { type: "image/png" })] } });

@@ -153,6 +153,7 @@ impl Drop for HarnessReservation {
 }
 
 pub struct Core {
+    pub(crate) pictures: crate::history_picture::Transfers,
     registry: adapter::SharedRegistry,
     desired_harnesses: adapter::SharedRegistry,
     saved_harnesses: Mutex<HashMap<String, (String, Arc<adapter::Registry>)>>,
@@ -752,6 +753,7 @@ impl Core {
             passes: Arc::default(),
             leading: Arc::default(),
             move_gate: Default::default(),
+            pictures: Default::default(),
             sessions_held: Arc::default(),
             home,
         }
@@ -5737,7 +5739,14 @@ impl Core {
                 .session_store_get()
                 .map(|stored| stored.data)
                 .unwrap_or_default();
-            let found = self.stored_conversations(&store);
+            let mut found = self.stored_conversations(&store);
+            if let Ok(storage) = self.session_store() {
+                for (id, owner) in storage.held_starters(&store) {
+                    if let Some(conversation) = found.get_mut(&id) {
+                        conversation.starter = Some(owner);
+                    }
+                }
+            }
             (store, found)
         });
         for (id, on) in crate::sessions_held::reads_only_unkept(&runs, &store) {
@@ -5798,6 +5807,7 @@ impl Core {
                     for transcript in transcripts.into_iter().filter(|t| ids.contains(&t.id)) {
                         found.entry(transcript.id).or_insert_with(|| {
                             crate::sessions_held::StoredConversation {
+                                starter: None,
                                 harness: agent.to_string(),
                                 account: account.clone(),
                                 last_turn: Some(
@@ -7663,6 +7673,7 @@ pub(crate) mod tests {
             judging: Arc::clone(&judging),
         }));
         Core {
+            pictures: Default::default(),
             desired_harnesses: adapter::SharedRegistry::new((*registry.snapshot()).clone()),
             authors: crate::message_authors::Authors::new(Some(home)),
             registry,

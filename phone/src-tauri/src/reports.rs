@@ -128,6 +128,7 @@ pub(crate) fn kept_name(wrapped: &Wrapped) -> String {
 pub(crate) fn prompted(code: Option<&str>) -> Prompted {
     match code {
         Some("authenticationFailed" | "biometryLockout") => Prompted::Failed,
+        Some("systemCancel" | "notInteractive") => Prompted::Interrupted,
         _ => Prompted::Cancelled,
     }
 }
@@ -221,7 +222,8 @@ mod tests {
         assert_eq!(prompted(Some("authenticationFailed")), Prompted::Failed);
         assert_eq!(prompted(Some("biometryLockout")), Prompted::Failed);
         assert_eq!(prompted(Some("userCancel")), Prompted::Cancelled);
-        assert_eq!(prompted(Some("systemCancel")), Prompted::Cancelled);
+        assert_eq!(prompted(Some("systemCancel")), Prompted::Interrupted);
+        assert_eq!(prompted(Some("notInteractive")), Prompted::Interrupted);
         assert_eq!(prompted(None), Prompted::Cancelled);
     }
 

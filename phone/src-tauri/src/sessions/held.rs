@@ -41,6 +41,9 @@ pub struct HeldRow {
     /// by and which starting it again goes on from.
     #[serde(default)]
     pub conversation: Option<String>,
+    /// The machine resolves history and image reads by this row's token.
+    #[serde(default)]
+    pub history_by_token: bool,
     /// The name of the harness account it runs under there, none for the
     /// harness's own.
     #[serde(default)]
@@ -153,6 +156,7 @@ mod tests {
                 title: Some("Fix it".into()),
                 harness: "claude-code".into(),
                 conversation: Some("c-1".into()),
+                history_by_token: false,
                 harness_account: None,
                 cwd: None,
                 started: Some(1),

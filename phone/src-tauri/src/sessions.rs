@@ -78,6 +78,8 @@ pub struct MachineView {
     pub last_seen: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notifications: Option<bool>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<String>,
     pub follows: Follows,
 }
 
@@ -674,6 +676,7 @@ pub fn list(
                 state: "offline",
                 last_seen: 0,
                 notifications: None,
+                removed: Vec::new(),
                 follows: Follows::Synced,
             });
         }
@@ -698,6 +701,7 @@ pub fn list(
             state: row.state,
             last_seen: row.last_seen,
             notifications: None,
+            removed: Vec::new(),
             follows,
         });
     }

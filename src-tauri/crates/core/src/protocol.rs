@@ -49,6 +49,7 @@ pub const RELEASES: &[(&str, u32)] = &[
     ("1.0.0-beta.33", 1),
     ("1.0.0-beta.34", 1),
     ("1.0.0-beta.35", 1),
+    ("1.0.0-beta.36", 1),
 ];
 
 /// The last release from before protocol numbers, which knows no `hello`.
@@ -76,7 +77,7 @@ fn hello(core: &Core, params: Value) -> Result<Value, String> {
             "protocol": protocol,
             "version": version,
             "resumed": false,
-            "can": [HISTORY_BY_ACCOUNT, HISTORY_PARTS, chord_link::protocol::PHONE_COMPOSER, chord_link::protocol::NOTIFICATIONS, chord_link::protocol::NOTIFICATION_REFRESH],
+            "can": [chord_link::protocol::FRAME_REPAIR, HISTORY_BY_ACCOUNT, HISTORY_PARTS, chord_link::protocol::PHONE_COMPOSER, chord_link::protocol::NOTIFICATIONS, chord_link::protocol::NOTIFICATION_REFRESH],
             "composerHarnesses": core.harnesses().iter().map(|h| json!({
                 "id": h.id, "modes": h.modes, "readsOnly": h.reads_only,
                 "compact": h.caps.compacts_when_asked,
@@ -1032,6 +1033,53 @@ struct DirsParams {
     path: String,
 }
 
+/// Fields the phone needs to draw the list and address a run.
+fn phone_row(row: &crate::sessions_held::HeldRow) -> Value {
+    let mut summary = json!({
+        "token": row.token,
+        "project": row.project,
+        "title": row.title,
+        "harness": row.harness,
+        "starter": row.starter,
+        "started": row.started,
+        "lastTurn": row.last_turn,
+        "running": row.running,
+        "run": row.run,
+        "terminal": row.terminal,
+        "unread": row.unread,
+        "waits": row.waits,
+        "waitsFor": row.waits_for,
+        "historyByToken": row.conversation.is_some()
+    });
+    summary
+        .as_object_mut()
+        .unwrap()
+        .retain(|_, value| !value.is_null());
+    summary
+}
+
+/// The phone resolves transcript locations only when reading a conversation.
+/// The token belongs to a row this machine currently holds.
+fn history_params(core: &Core, mut params: Value) -> Result<Value, String> {
+    let Some(token) = params.get("heldToken").and_then(Value::as_str) else {
+        return Ok(params);
+    };
+    let row = core
+        .sessions_held()
+        .into_iter()
+        .find(|row| row.token == token)
+        .ok_or("That session is no longer listed.")?;
+    params["agent"] = json!(row.harness);
+    params["project"] = json!(row.project);
+    params["cwd"] = json!(row.cwd);
+    params["account"] = json!(row.harness_account);
+    params["configDir"] = Value::Null;
+    params["session"] = json!(row
+        .conversation
+        .ok_or("The session has no conversation to read.")?);
+    Ok(params)
+}
+
 /// The directory a history is read from: the one given, else the named
 /// account's for the harness.
 fn history_dir(
@@ -1381,7 +1429,7 @@ fn run(
             )?)
         }
         "integrated_history" => {
-            let p: IntegratedHistoryParams = parse(params)?;
+            let p: IntegratedHistoryParams = parse(history_params(core, params)?)?;
             let config_dir = history_dir(core, &p.agent, p.config_dir, p.account.as_deref())?;
             let read = if p.images_apart || p.part.is_some() {
                 Core::integrated_history_apart
@@ -1402,7 +1450,10 @@ fn run(
             }
         }
         "history_images" => {
-            let p: HistoryImagesParams = parse(params)?;
+            if params.get("picture").is_some() {
+                return core.pictures.read(core, parse(params)?);
+            }
+            let p: HistoryImagesParams = parse(history_params(core, params)?)?;
             let config_dir = history_dir(core, &p.agent, p.config_dir, p.account.as_deref())?;
             value(core.history_images(
                 &p.agent,
@@ -1517,7 +1568,25 @@ fn run(
             #[allow(unreachable_code)]
             Err("This machine cannot hold a move.".into())
         }
-        "sessions_held" => Ok(json!({ "rows": core.sessions_held() })),
+        "sessions_held" => {
+            let rows = core.sessions_held();
+            let rows = if params["phoneList"] == true {
+                json!(rows.iter().map(phone_row).collect::<Vec<_>>())
+            } else {
+                json!(rows)
+            };
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows", target_os = "linux"),
+                not(target_env = "musl")
+            ))]
+            if let Ok(account) = core.account() {
+                let removed = account.removed_sessions();
+                if !removed.is_empty() {
+                    return Ok(json!({ "rows": rows, "removed": removed }));
+                }
+            }
+            Ok(json!({ "rows": rows }))
+        }
         "sessions_held_resume" => {
             let p: TokenParams = parse(params)?;
             value(core.sessions_held_resume(&p.token)?)
@@ -2563,6 +2632,145 @@ mod tests {
         )
         .unwrap();
         assert_eq!(images, json!([]));
+    }
+
+    #[test]
+    fn phone_pictures_are_scoped_to_held_history_and_read_in_parts() {
+        crate::scratch::isolate();
+        let home = Scratch::new("protocol-picture");
+        let project = std::path::Path::new("/projects/demo");
+        let work = home.join("work");
+        let folder = crate::claude_records::directory_for(&work, project);
+        std::fs::create_dir_all(&folder).unwrap();
+        use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+        use image::ImageEncoder;
+        // Two parts, under the test reader's 64 KiB line limit.
+        let mut bytes = Vec::new();
+        PngEncoder::new_with_quality(
+            &mut bytes,
+            CompressionType::Uncompressed,
+            FilterType::NoFilter,
+        )
+        .write_image(
+            &vec![72; 120 * 90 * 3],
+            120,
+            90,
+            image::ExtendedColorType::Rgb8,
+        )
+        .unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let entry = json!({"type":"user","uuid":"u-1","parentUuid":null,"message":{"role":"user","content":[
+            {"type":"image","source":{"type":"base64","media_type":"image/png","data":data}}
+        ]}});
+        let path = folder.join("s1.jsonl");
+        std::fs::write(&path, format!("{entry}\n")).unwrap();
+        let core = Core::at_home_with_registry(
+            Arc::new(Recorder::default()),
+            Some(home.to_path_buf()),
+            crate::adapter::Registry::default(),
+        );
+        core.settings_set(
+            &json!({"accounts":{"list":{"Work":{"directories":{"claude-code":work}}}}}),
+        )
+        .unwrap();
+        let history = dispatch(
+            &core,
+            "integrated_history",
+            json!({
+                "project":project,"agent":"claude-code","session":"s1","account":"Work","part":{}
+            }),
+            no_output,
+        )
+        .unwrap();
+        let image = &history["items"][0]["event"]["images"][0];
+        assert_eq!(image["data"], "");
+        let picture = &image["picture"];
+        assert_eq!(picture["width"], 120);
+        assert_eq!(picture["height"], 90);
+        let ask = |params| dispatch(&core, "history_images", params, no_output);
+        let mut params = json!({"token":"t","picture":picture["id"],"full":false,"offset":0});
+        assert!(ask(params.clone()).is_err());
+        core.sessions_held_here(vec![serde_json::from_value(json!({
+            "token":"t","project":project,"harness":"claude-code","conversation":"s1","harnessAccount":"Work"
+        })).unwrap()]);
+        let mut forged = params.clone();
+        forged["project"] = json!("/elsewhere");
+        assert!(ask(forged).is_err());
+        let mut unknown = params.clone();
+        unknown["picture"] = json!("x".repeat(43));
+        assert_eq!(ask(unknown).unwrap(), Value::Null);
+        let small = ask(params.clone()).unwrap();
+        assert_eq!(small["mediaType"], "image/jpeg");
+        assert!(small["total"].as_u64().unwrap() <= 32768);
+        params["full"] = json!(true);
+        let mut got = String::new();
+        assert!(data.len() > 32768);
+        while got.len() < data.len() {
+            params["offset"] = json!(got.len());
+            if !got.is_empty() {
+                assert!(dispatch_by(
+                    &core,
+                    "history_images",
+                    params.clone(),
+                    Some(crate::caller::By::default()),
+                    no_output
+                )
+                .is_err());
+            }
+            let chunk = ask(params.clone()).unwrap();
+            let part = chunk["data"].as_str().unwrap();
+            assert!(part.len() <= 32768);
+            got.push_str(part);
+        }
+        assert_eq!(got, data);
+        std::fs::remove_file(&path).unwrap();
+        params["offset"] = json!(0);
+        assert!(ask(params.clone()).is_err());
+        std::fs::write(&path, format!("{entry}\n")).unwrap();
+        assert_eq!(ask(params).unwrap()["total"], data.len());
+
+        // Neither a picture over the limit nor one that does not decode is
+        // worth asking for again.
+        let mut large = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut large)
+            .write_image(&[72; 3], 1, 1, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        // The frame header holds its length, the depth, then both sides.
+        let frame = large
+            .windows(2)
+            .position(|two| two == [0xff, 0xc0])
+            .unwrap()
+            + 5;
+        large[frame..frame + 2].copy_from_slice(&5000u16.to_be_bytes());
+        large[frame + 2..frame + 4].copy_from_slice(&6000u16.to_be_bytes());
+        let content: Vec<Value> = [&large[..], b"not a picture"]
+            .map(|bytes| {
+                let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+                json!({"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":data}})
+            })
+            .into();
+        let entry = json!({"type":"user","uuid":"u-2","parentUuid":null,"message":{"role":"user","content":content}});
+        std::fs::write(folder.join("s2.jsonl"), format!("{entry}\n")).unwrap();
+        core.sessions_held_here(vec![serde_json::from_value(json!({
+            "token":"t","project":project,"harness":"claude-code","conversation":"s2","harnessAccount":"Work"
+        })).unwrap()]);
+        let history = dispatch(
+            &core,
+            "integrated_history",
+            json!({
+                "project":project,"agent":"claude-code","session":"s2","account":"Work","part":{}
+            }),
+            no_output,
+        )
+        .unwrap();
+        let images = &history["items"][0]["event"]["images"];
+        assert_eq!(images[0]["picture"]["width"], 6000);
+        assert_eq!(images[1]["picture"]["width"], 0);
+        for image in images.as_array().unwrap() {
+            let params =
+                json!({"token":"t","picture":image["picture"]["id"],"full":false,"offset":0});
+            assert_eq!(ask(params).unwrap_err(), crate::history_picture::UNSHOWABLE);
+        }
     }
 
     // A history asked for with its images apart carries none of their
@@ -4209,6 +4417,22 @@ mod tests {
             row("t-1", "/work/chord"),
             row("t-2", "chord://m-2/srv"),
         ]);
+        let summary =
+            dispatch(&core, "sessions_held", json!({"phoneList":true}), no_output).unwrap();
+        let phone = &summary["rows"][0];
+        assert_eq!(phone["historyByToken"], true);
+        assert_eq!(phone["waits"], "question");
+        assert!(phone.get("conversation").is_none() && phone.get("model").is_none());
+        let history = history_params(
+            &core,
+            json!({"heldToken":"t-1","configDir":"ignored","session":"wrong"}),
+        )
+        .unwrap();
+        assert_eq!(history["session"], "c-1");
+        assert_eq!(history["project"], "/work/chord");
+        assert!(history["configDir"].is_null());
+        assert!(history_params(&core, json!({"heldToken":"gone"})).is_err());
+
         let held = dispatch(&core, "sessions_held", Value::Null, no_output).unwrap();
         let rows = held["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 1, "{held}");
@@ -4366,6 +4590,7 @@ mod tests {
         )
         .unwrap();
         let result = dispatch(&core, "session_store_get", Value::Null, no_output).unwrap();
+        assert_eq!(result["data"]["usageOwners"]["replacement"], "lead");
         assert_eq!(
             result["data"]["usageStarters"],
             json!(["first", "fresh", "replacement"])

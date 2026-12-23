@@ -8,7 +8,7 @@
 //! machine to be tried again runs out. Connections are opened on threads
 //! of their own, since opening one waits on the network. A machine that
 //! failed is tried again after a wait that doubles, up to
-//! [`LONGEST_WAIT`]; Try now tries it at once. A machine that is no longer
+//! [`FOLLOW_BACKOFF`]; Try now tries it at once. A machine that is no longer
 //! online has its connection closed.
 //!
 //! A machine whose connection dropped is kept while it is tried again, so
@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 
 use chord_link::account_records::Synced;
 use chord_link::connection::Carried;
+use chord_link::relay::journal::{Event as Recorded, Journal};
 use chord_link::relay_client::{Row, Standing};
 
 use super::machine::{Heard, Machine, Said};
@@ -36,12 +37,18 @@ use super::{list, Link, List};
 /// How often the synced records are read again.
 pub const RECORDS_EVERY: Duration = Duration::from_secs(60);
 
-/// The longest wait before a machine that failed is tried again.
+/// A machine still answering discovery gets another attempt within four seconds.
+const FOLLOW_BACKOFF: Duration = Duration::from_secs(4);
+
+/// Upper bound for account listing retries.
 pub const LONGEST_WAIT: Duration = Duration::from_secs(60);
 
 /// The relay, as following needs it.
 pub trait Relay: Send + Sync {
     fn standing(&self) -> Standing;
+    fn journal(&self) -> Option<Journal> {
+        None
+    }
     fn listed_devices(&self) -> Option<Vec<String>> {
         None
     }
@@ -49,7 +56,7 @@ pub trait Relay: Send + Sync {
     /// phones left out.
     fn rows(&self) -> Vec<Row>;
     /// Opens a session to the machine `device`, ready for a hello.
-    fn open(&self, device: &str) -> Result<Carried, String>;
+    fn open(&self, device: &str, wait: Duration) -> Result<Carried, String>;
     /// Reads the account again and asks who is there.
     fn look(&self);
     /// Connects to the relay again at once, as on another network, rather
@@ -102,6 +109,7 @@ enum Slot {
     Waiting {
         until: Instant,
         tries: u32,
+        stage: Duration,
         kept: Option<Arc<Machine>>,
     },
 }
@@ -435,20 +443,26 @@ impl Inner {
         });
         let now = Instant::now();
         for device in online {
-            let (tries, kept) = match slots.remove(&device) {
-                None => (0, None),
+            let (tries, stage, kept) = match slots.remove(&device) {
+                None => (0, super::machine::STAGE_WAIT, None),
                 Some(Slot::Open(machine)) if !machine.standing() => {
                     slots.insert(
                         device.clone(),
                         Slot::Waiting {
                             until: now + wait_after(0),
                             tries: 1,
+                            stage: super::machine::STAGE_WAIT,
                             kept: Some(machine),
                         },
                     );
                     continue;
                 }
-                Some(Slot::Waiting { until, tries, kept }) if until <= now => (tries, kept),
+                Some(Slot::Waiting {
+                    until,
+                    tries,
+                    stage,
+                    kept,
+                }) if until <= now => (tries, stage, kept),
                 Some(slot) => {
                     slots.insert(device, slot);
                     continue;
@@ -457,13 +471,20 @@ impl Inner {
             slots.insert(device.clone(), Slot::Opening);
             let inner = Arc::clone(self);
             let epoch = self.retry_epoch.load(Ordering::SeqCst);
-            self.spawn(move || inner.open(device, tries, kept, epoch));
+            self.spawn(move || inner.open(device, tries, stage, kept, epoch));
         }
     }
 
     /// Opens a connection to `device`, or opens `kept` again where its
     /// connection dropped.
-    fn open(self: Arc<Self>, device: String, tries: u32, kept: Option<Arc<Machine>>, epoch: u64) {
+    fn open(
+        self: Arc<Self>,
+        device: String,
+        tries: u32,
+        stage: Duration,
+        kept: Option<Arc<Machine>>,
+        epoch: u64,
+    ) {
         let wake = Mutex::new(lock(&self.wake).clone());
         let heard = Arc::new(move |_: Heard| {
             let _ = lock(&wake).send(Wake::Changed);
@@ -471,12 +492,38 @@ impl Inner {
         let tell = Arc::clone(&self.tell);
         let of = device.clone();
         let said = Arc::new(move |said: Said| tell(&of, said));
-        let opened = self.relay.open(&device).and_then(|carried| match &kept {
-            Some(machine) => machine
-                .reopen(carried, &self.label)
-                .map(|()| Arc::clone(machine)),
-            None => Machine::open(carried, &self.label, heard, said),
+        let journal = self.relay.journal();
+        let start = Instant::now();
+        if let Some(log) = &journal {
+            log.record(Recorded::FollowOpen);
+        }
+        let opened = self.relay.open(&device, stage).and_then(|carried| {
+            if let Some(log) = &journal {
+                log.elapsed(Recorded::FollowHello, start.elapsed());
+            }
+            match &kept {
+                Some(machine) => machine
+                    .reopen_within(carried, &self.label, stage)
+                    .map(|()| Arc::clone(machine)),
+                None => Machine::open_recording(
+                    carried,
+                    &self.label,
+                    heard,
+                    said,
+                    journal.clone(),
+                    stage,
+                ),
+            }
         });
+        if let Some(log) = &journal {
+            match &opened {
+                Ok(machine) if !machine.outdated() => {
+                    log.elapsed(Recorded::FollowLive, start.elapsed())
+                }
+                Err(_) => log.elapsed(Recorded::FollowRetry, start.elapsed()),
+                _ => {}
+            }
+        }
         let mut slots = lock(&self.slots);
         match opened {
             // A machine that went while it was opened is let go.
@@ -499,8 +546,9 @@ impl Inner {
                 slots.insert(
                     device,
                     Slot::Waiting {
-                        until: Instant::now() + wait_after(tries),
+                        until: Instant::now() + wait_after(tries).min(FOLLOW_BACKOFF),
                         tries: tries + 1,
+                        stage: (stage * 2).min(Duration::from_secs(20)),
                         kept,
                     },
                 );
@@ -551,6 +599,7 @@ impl Inner {
                 if let Some(Slot::Open(machine)) = slots.get(&row.device) {
                     if matches!(row.follows, super::Follows::Held) {
                         row.notifications = Some(machine.notifications());
+                        row.removed = machine.removed();
                     }
                 }
             }
@@ -703,7 +752,7 @@ pub(crate) mod tests {
             *lock(&self.read) += 1;
             lock(&self.rows).clone()
         }
-        fn open(&self, device: &str) -> Result<Carried, String> {
+        fn open(&self, device: &str, _wait: Duration) -> Result<Carried, String> {
             lock(&self.opened).push(device.to_string());
             let far = lock(&self.far);
             let (carried, end) = far.get(device).ok_or("unknown")?()?;
@@ -827,6 +876,71 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_six_second_hello_connects_on_the_second_attempt() {
+        let relay = FakeRelay::new();
+        let (ready, wait) = mpsc::channel();
+        lock(&relay.far).insert(
+            "studio".into(),
+            Box::new(move || {
+                let ready = ready.clone();
+                Ok(FarEnd::start(Box::new(move |method, _| {
+                    if method == "hello" {
+                        // Model the remote's response latency on every connection.
+                        thread::sleep(Duration::from_secs(6));
+                        return hello_ok();
+                    }
+                    let _ = ready.send(());
+                    Ok(json!({"rows":[row("a")]}))
+                })))
+            }),
+        );
+        relay.set(vec![machine("studio", "online")]);
+        let (_following, heard) = follow(&relay);
+        wait.recv_timeout(Duration::from_secs(40)).unwrap();
+        until("slow machine live", || {
+            heard.last().is_some_and(|list| held_tokens(&list) == ["a"])
+        });
+        assert_eq!(relay.opens(), ["studio", "studio"]);
+    }
+
+    #[test]
+    fn an_unanswered_list_retries_while_presence_stays_online() {
+        let relay = FakeRelay::new();
+        let first = AtomicBool::new(true);
+        let (ready, wait) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        let blocked = Arc::new(Mutex::new(blocked));
+        lock(&relay.far).insert(
+            "studio".into(),
+            Box::new(move || {
+                let silent = first.swap(false, Ordering::SeqCst);
+                let ready = ready.clone();
+                let blocked = Arc::clone(&blocked);
+                Ok(FarEnd::start(Box::new(move |method, _| {
+                    if method == "hello" {
+                        return hello_ok();
+                    }
+                    if silent {
+                        let _ = lock(&blocked).recv_timeout(Duration::from_secs(90));
+                    } else {
+                        let _ = ready.send(());
+                    }
+                    Ok(json!({"rows":[row("a")]}))
+                })))
+            }),
+        );
+        relay.set(vec![machine("studio", "online")]);
+        let started = Instant::now();
+        let (_following, heard) = follow(&relay);
+        wait.recv_timeout(Duration::from_secs(30)).unwrap();
+        release.send(()).unwrap();
+        until("list recovered", || {
+            heard.last().is_some_and(|list| held_tokens(&list) == ["a"])
+        });
+        eprintln!("silent list recovered in {:?}", started.elapsed());
+    }
+
+    #[test]
     fn each_machine_online_is_opened_once_and_its_sessions_listed() {
         let relay = FakeRelay::new();
         lock(&relay.far).insert("studio".into(), serving(&["a"]));
@@ -862,6 +976,13 @@ pub(crate) mod tests {
         lock(&relay.ends)[0].event(json!({ "rows": [row("b")], "gone": ["a"] }));
         until("the change is listed", || {
             heard.last().is_some_and(|list| held_tokens(&list) == ["b"])
+        });
+        assert!(heard.last().unwrap().machines[0].removed.is_empty());
+        lock(&relay.ends)[0].event(json!({ "rows": [], "gone": [], "removed": ["a"] }));
+        until("an explicit removal reaches the phone", || {
+            heard
+                .last()
+                .is_some_and(|list| list.machines[0].removed == ["a"])
         });
     }
 
