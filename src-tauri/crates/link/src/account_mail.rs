@@ -19,9 +19,9 @@ use crate::account_crypto::message::{
     open_content, open_reason, refusal, seal_message, seal_reason, sign_take_back, verify_message,
 };
 use crate::account_crypto::wire::{
-    Bytes, ClaimMessage, CloseReason, DepositMessage, Id, Message, MessageContent, MessageKind,
-    MessageState, MessagesState, Platform, RefusalContent, RefusalReason, RefuseMessage,
-    TakeBackMessage, MESSAGE_CONTENT_VERSION, MESSAGE_IDS,
+    Bytes, ClaimMessage, CloseReason, DepositMessage, Id, Message, MessageAnswer, MessageContent,
+    MessageKind, MessageState, MessagesState, Platform, RefusalContent, RefusalReason,
+    RefuseMessage, TakeBackMessage, MESSAGE_CONTENT_VERSION, MESSAGE_IDS,
 };
 use crate::account_crypto::{self as crypto};
 use crate::account_devices::mark_collects;
@@ -54,6 +54,7 @@ pub struct Written<'a> {
     /// The computer the session is on.
     pub to: &'a Id,
     pub session: &'a str,
+    /// The words, empty with an answer.
     pub text: &'a str,
     /// The phone's local time, in RFC 3339 with its offset.
     pub at: &'a str,
@@ -61,6 +62,9 @@ pub struct Written<'a> {
     pub after: Option<Id>,
     /// How long ago it was written, in seconds.
     pub ago: u64,
+    /// The answer it gives a request of the session, which makes it one and
+    /// no message to the agent.
+    pub answer: Option<&'a MessageAnswer>,
 }
 
 /// A message ready to be deposited and to be taken back, with nothing left
@@ -103,12 +107,19 @@ pub fn ready(client: &Client, written: &Written) -> Result<Ready, Error> {
     let time = client.phone_now().saturating_sub(written.ago);
     let content = MessageContent {
         version: MESSAGE_CONTENT_VERSION,
-        kind: MessageKind::Message,
+        kind: match written.answer {
+            Some(_) => MessageKind::Answer,
+            None => MessageKind::Message,
+        },
         session: written.session.into(),
         text: written.text.into(),
         at: written.at.into(),
         after: written.after,
+        answer: written.answer.cloned(),
     };
+    if content.answer.is_some() && !content.text.is_empty() {
+        return Err(Error::NotSent("an answer holds no text of its own"));
+    }
     let deposit =
         seal_message(epochs, device, &place, time, &content).map_err(|error| match error {
             crypto::Error::Malformed("message length") => Error::TooLarge,
@@ -253,10 +264,23 @@ pub struct Letter {
     pub content: MessageContent,
 }
 
+/// An answer to a request of a session, which is for that request alone and
+/// for no agent to read as words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    pub id: Id,
+    pub from: Id,
+    /// When the phone signed that it was given, in seconds.
+    pub written: u64,
+    pub session: String,
+    pub answer: MessageAnswer,
+}
+
 /// One entry of what the account has for this computer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mail {
     Letter(Box<Letter>),
+    Reply(Box<Reply>),
     /// The phone wrote it and this computer can't read it.
     Unreadable {
         id: Id,
@@ -509,6 +533,18 @@ impl Letters {
                     content,
                 })))
             }
+            Ok(MessageContent {
+                kind: MessageKind::Answer,
+                session,
+                answer: Some(answer),
+                ..
+            }) => Some(Mail::Reply(Box::new(Reply {
+                id,
+                from,
+                written,
+                session,
+                answer,
+            }))),
             // This computer has not taken up the account's newest key yet.
             Err(crypto::Error::UnknownEpoch(_)) => None,
             _ => Some(Mail::Unreadable { id }),
@@ -524,9 +560,9 @@ impl Letters {
         }
     }
 
-    /// Opens the envelope of a message this computer keeps. `None` where
-    /// the keys it was sealed under are gone, as after signing out, and an
-    /// error where this computer has not taken up a key as new as its.
+    /// Opens the envelope of a message to an agent this computer keeps.
+    /// `None` where it holds anything else or the keys it was sealed under
+    /// are gone, as after signing out, and an error where this computer has not taken up a key as new as its.
     pub fn content(
         &self,
         message: &Id,
@@ -546,7 +582,9 @@ impl Letters {
                 return Err(Error::Invalid("a message under a key not taken up yet"));
             }
         }
-        Ok(opened.and_then(|(opened, _)| opened.ok()))
+        Ok(opened
+            .and_then(|(opened, _)| opened.ok())
+            .filter(|content| content.kind == MessageKind::Message))
     }
 
     /// Takes a message for this computer, before it is given to anyone. An

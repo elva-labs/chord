@@ -438,6 +438,8 @@ impl Mailbox {
                 }
                 // The account ends one that is too old by itself.
                 Mail::Letter(_) => {}
+                // It is for a request, and never words for an agent.
+                Mail::Reply(_) => {}
                 Mail::Unreadable { id } => {
                     opened.refuse(&id, RefusalReason::Unreadable, None)?;
                 }

@@ -373,6 +373,7 @@ impl Mail {
                                 at: &at,
                                 after,
                                 ago: now.saturating_sub(written) / 1000,
+                                answer: None,
                             },
                         );
                         // Without it on the disk, it goes only directly.
