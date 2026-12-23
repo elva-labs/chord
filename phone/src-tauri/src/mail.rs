@@ -11,7 +11,7 @@
 //! to keep, beside its words.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -231,7 +231,7 @@ impl Mail {
         file.sync_all()?;
         fs::rename(&partial, folder.join(name))?;
         #[cfg(unix)]
-        File::open(folder)?.sync_all()?;
+        fs::File::open(folder)?.sync_all()?;
         Ok(())
     }
 

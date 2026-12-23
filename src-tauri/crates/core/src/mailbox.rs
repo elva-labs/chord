@@ -714,6 +714,11 @@ impl Core {
         let made = Arc::new(Mailbox::new(Arc::new(client), Box::new(open)));
         let mailbox = self.has_mailbox(&made);
         if Arc::ptr_eq(&made, &mailbox) {
+            // The daemon of a remote machine holds no account.
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows", target_os = "linux"),
+                not(target_env = "musl")
+            ))]
             if let Ok(account) = self.account() {
                 let of = Arc::clone(&mailbox);
                 let core = Arc::downgrade(self);
