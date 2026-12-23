@@ -127,7 +127,7 @@ describe("the questions before a move", () => {
     const file = { path: "media/harbour-flyover.mov", reason: "tooLarge", size: 5e7 } as never;
     const single = questionOf([at({ kind: "leftOut", files: [file], more: 0 })], one(), none, "sends")!;
     expect(single.text).toBe("harbour-flyover.mov is too large to move and stays on Juniper.");
-    expect(single.way?.label).toBe("Move without");
+    expect(single.way?.label).toBe("Move without it");
     const several = questionOf([at({ kind: "leftOut", files: [file, file], more: 3 })], one(), none, "sends")!;
     expect(several.text).toBe("5 files cannot move and stay on Juniper.");
     expect(several.tip).toContain("media/harbour-flyover.mov");

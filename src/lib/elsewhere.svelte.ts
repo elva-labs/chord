@@ -32,6 +32,7 @@ import {
 import { continuing, type Move } from "$lib/continuing.svelte";
 import { installed } from "$lib/harness.svelte";
 import { GOING_ON_WAIT } from "$lib/instructions";
+import { openOnOf } from "$lib/openOn.svelte";
 import { hostOf } from "$lib/remotePath";
 import { sources } from "$lib/sourceHold.svelte";
 import { outsideFolder } from "$lib/senders.svelte";
@@ -46,7 +47,7 @@ import {
   starterTokenOf,
   type Session,
 } from "$lib/sessions.svelte";
-import { workspace } from "$lib/workspace.svelte";
+import { close as closeProject, workspace } from "$lib/workspace.svelte";
 
 /** How often the times are said again, in milliseconds. */
 export const TICK_MS = 30_000;
@@ -86,6 +87,15 @@ export function host(path: string) {
 /** The project at `path` is one of the user's own to see, or was closed. */
 export function unhost(path: string) {
   if (elsewhere.hosted.includes(path)) setHosted(elsewhere.hosted.filter((one) => one !== path));
+}
+
+/** Closes the project at `path` where it was opened for a session of
+    another machine alone and holds none any more. */
+export function leaveHosted(path: string | null) {
+  if (path === null || !elsewhere.hosted.includes(path)) return;
+  if (sessions.all.some((one) => one.project === path)) return;
+  unhost(path);
+  closeProject(path);
 }
 
 /** Whether the project at `path` was opened for a session alone, and each
@@ -334,7 +344,7 @@ export function lastThere(one: ElsewhereSession): number | null {
 }
 
 /** One part of a row's second line: its words and whether it is warm,
-    for what has not reached a remote, or live, for a turn running. */
+    for what cannot come along, or live, for a turn running. */
 export interface RowPart {
   text: string;
   tone: "warm" | "live" | null;
@@ -358,39 +368,37 @@ function movePart(token: string, move: Move): RowPart {
   }
 }
 
-/** The row's second line after the machine: at most two of how its turn
-    and work stand there. */
-export function rowParts(one: ElsewhereSession): RowPart[] {
+/** The row's second line after the machine: how its move here stands, or
+    at most two of how the session stands there. `note` is the last thing
+    it said, known while it is open live. Work not pushed is said quietly,
+    since it comes along; what cannot come along is warm. */
+export function rowParts(one: ElsewhereSession, note: string | null = null): RowPart[] {
   const move = continuing.moves[one.token];
   if (move !== undefined && !(move.phase === "failed" && !move.again)) return [movePart(one.token, move)];
+  if (note !== null) return [{ text: note, tone: null }];
   const parts: RowPart[] = [];
   if (one.turn === "running") parts.push({ text: "Running there", tone: "live" });
   if (one.turn === "cutOff") parts.push({ text: "Cut off mid-turn", tone: "warm" });
-  const work = one.work;
-  if (work !== null && work.unavailable) return [...parts, { text: "Work state unavailable", tone: null }].slice(0, 2);
+  const there = openOnOf(one);
+  const away = there?.kind === "off" ? (there.word ?? null) : null;
+  if (away !== null) parts.push({ text: away, tone: null });
   if (one.snapshot?.tooLarge === true) parts.push({ text: "Too large to carry", tone: "warm" });
-  if (
-    one.snapshot?.leftOut?.some(
-      (f) => f.reason === "inCommit" || f.reason === "scanLimit",
-    )
-  )
+  if (one.snapshot?.leftOut?.some((f) => f.reason === "inCommit" || f.reason === "scanLimit"))
     parts.push({ text: "Nothing in account", tone: "warm" });
-  if (work !== null && work.changed.count > 0) parts.push({ text: `${work.changed.count} not committed`, tone: "warm" });
-  if (work !== null && work.unpushed > 0)
-    parts.push({ text: `${commitsWord(work.unpushed)} not pushed`, tone: "warm" });
   if ((one.workSince ?? null) !== null) parts.push({ text: "Newer work there", tone: "warm" });
+  if (away !== null) return parts.slice(0, 2);
+  const work = one.work;
+  if (work !== null && work.unavailable) parts.push({ text: "Work state unavailable", tone: null });
+  else if (work !== null) {
+    if (work.changed.count > 0) parts.push({ text: `${work.changed.count} not committed`, tone: null });
+    if (work.unpushed > 0) parts.push({ text: `${commitsWord(work.unpushed)} not pushed`, tone: null });
+  }
   if (parts.length === 0)
     parts.push({
       text: work === null ? "No work state yet" : !work.remote ? "No remote" : !work.fetched ? "Not fetched" : "All pushed",
       tone: null,
     });
   return parts.slice(0, 2);
-}
-
-/** When the work was captured: the snapshot's time when
-    a copy is in the account, otherwise when git status was last read. */
-export function workAsOf(one: ElsewhereSession): number | null {
-  return carriedAt(one) ?? one.workAt;
 }
 
 /** When the work snapshot the account holds for `one` was taken, when it

@@ -191,13 +191,16 @@ test("offers the newer work when it was not taken by itself, and says once it is
   expect(calls.filter((call) => call[0] === "takeNewerWork")).toEqual([["takeNewerWork", token]]);
 });
 
-test("bringing it back here opens its card to continue it", async ({ page }) => {
+test("Move here brings it back from its own view, with its line there", async ({ page }) => {
   await setup(page);
   await sessionRowOf(page, 1).click();
+  await page.evaluate(() => {
+    const w = window as unknown as { __continueChecksHold: Record<string, Promise<void>> };
+    w.__continueChecksHold = { auto: new Promise(() => {}) };
+  });
   await page.getByTestId("moved-bring-back").click();
-  const card = page.getByTestId("elsewhere-card");
-  await expect(card).toBeVisible();
-  await expect(card.getByTestId("elsewhere-title")).toHaveText("Storage meter in Settings");
+  await expect(page.getByTestId("move-text").filter({ visible: true })).toContainText("Moving here from");
+  await expect(page.getByTestId("moved-bring-back")).toBeDisabled();
 });
 
 for (const look of ["modern", "terminal"] as const) {

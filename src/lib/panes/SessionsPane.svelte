@@ -184,6 +184,7 @@
     elsewhereFor,
     elsewhereName,
     isHosted,
+    leaveHosted,
     projectShowing,
     lastThere,
     opensByItself,
@@ -1677,6 +1678,7 @@
         closeShells({ project, session: key });
         if (stop) stopAndClose(key);
         else closeSession(key);
+        leaveHosted(project);
       },
       "session",
       busy,
@@ -3261,8 +3263,8 @@
 
 <!-- A session of another machine: an open circle for its dot, green while
      a turn runs there and warm when one was cut off, its machine as a tag
-     on the second line, and how its work stands there, warm for what has
-     not reached a remote. -->
+     on the second line, and how it stands there, or the last thing it said
+     while it is open live. -->
 {#snippet awayRow(path: string | null, one: ElsewhereSession)}
   {@const last = lastThere(one)}
   {@const liveOne = liveOf(one.token)}
@@ -3294,7 +3296,7 @@
       <span class="second">
         {#if one.machine !== null}<MachineTag name={apart(one.machine)} testid="elsewhere-row-machine" />{/if}
         <span class="note" data-testid="elsewhere-row-state"
-          >{#each rowParts(one) as part, at (part.text)}{#if at > 0}{" · "}{/if}<span
+          >{#each rowParts(one, liveOne?.note ?? null) as part, at (part.text)}{#if at > 0}{" · "}{/if}<span
               class:warm={part.tone === "warm"}
               class:live={part.tone === "live"}>{part.text}</span
             >{/each}</span
@@ -4463,7 +4465,7 @@
     opacity: 1;
   }
 
-  .session:hover > .row .when,
+  .session:not(.away-row):hover > .row .when,
   .idle:hover > .row .when {
     visibility: hidden;
   }

@@ -102,7 +102,7 @@ export function questionOf(
   });
   switch (line.kind) {
     case "leftOut":
-      return question("", { ...filesQuestion(line.files, line.more, machine), way: { kind: "accept", label: "Move without" } });
+      return question("", { ...filesQuestion(line.files, line.more, machine), way: { kind: "accept", label: line.files.length + line.more === 1 ? "Move without it" : "Move without them" } });
     case "workNotCarried": {
       const why = {
         tooLarge: "is too large to move",

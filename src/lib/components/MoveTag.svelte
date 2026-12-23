@@ -4,10 +4,10 @@
    * here behind it. While the session moves it only names the machine.
    */
   import Icon from "$lib/components/conversation/Icon.svelte";
-  import MachineTag from "$lib/components/MachineTag.svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import { moveHere, moving } from "$lib/continuing.svelte";
   import { hangMenu } from "$lib/hangMenu";
+  import { focusPane } from "$lib/layout.svelte";
   import { tick } from "svelte";
 
   let { name, token, testid }: { name: string; token: string; testid: string } = $props();
@@ -38,12 +38,10 @@
   function pick() {
     shut(false);
     void moveHere(token);
+    focusPane("agent");
   }
 </script>
 
-{#if moving(token)}
-  <MachineTag {name} {testid} />
-{:else}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <span
     class="anchor"
@@ -56,6 +54,7 @@
       class="tag"
       class:open
       bind:this={button}
+      disabled={moving(token)}
       onclick={() => void toggle()}
       aria-haspopup="menu"
       aria-expanded={open}
@@ -68,7 +67,6 @@
       </div>
     {/if}
   </span>
-{/if}
 
 <svelte:window
   onpointerdown={(event) => {
@@ -95,10 +93,13 @@
     color: var(--ink-2);
     cursor: pointer;
   }
-  .tag:hover,
+  .tag:hover:not(:disabled),
   .tag.open {
     background: var(--surface-2);
     color: var(--ink);
+  }
+  .tag:disabled {
+    cursor: default;
   }
   .chev {
     display: inline-flex;

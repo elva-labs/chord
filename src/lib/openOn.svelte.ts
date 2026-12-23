@@ -8,7 +8,7 @@
 import { tick } from "svelte";
 import { onItsWay } from "$lib/continuing.svelte";
 import { core, type ElsewhereSession, type RelayMachine, type RelayStanding, type SessionHereRow } from "$lib/core";
-import { closeElsewhereIfMoved, elsewhere, host, showElsewhere } from "$lib/elsewhere.svelte";
+import { closeElsewhereIfMoved, elsewhere, host, leaveHosted, showElsewhere } from "$lib/elsewhere.svelte";
 import { dropKept, followHeldRun, handleOf } from "$lib/integrated.svelte";
 import { apart, atStart, lastSeenLine, readRelay, relay } from "$lib/relay.svelte";
 import { hostOf } from "$lib/remotePath";
@@ -19,14 +19,15 @@ import { goTo, isOpen, openProject, workspace } from "$lib/workspace.svelte";
 /** Whether the session can be opened on its machine:
     - `looking`: the relay is still finding out;
     - `open`: the machine may be opened and is there;
-    - `off`: it may be opened but cannot be now, with why in `line`;
+    - `off`: it may be opened but cannot be now, with why in `line`, and
+      in one `word` where it sleeps or is offline;
     - `closed`: it does not let other machines open it, with how to change
       that in `tip`;
     - null while nothing is known of the machine. */
 export type OpenOn =
   | { kind: "looking"; name: string }
   | { kind: "open"; name: string; device: string }
-  | { kind: "off"; name: string; line: string; tip: string | null }
+  | { kind: "off"; name: string; line: string; tip: string | null; word?: "Asleep" | "Offline" }
   | { kind: "closed"; name: string; line: string; tip: string };
 
 export const openOn = $state({
@@ -46,7 +47,7 @@ export function openOnFor(
   const machine = machines.find((listed) => listed.machine === one.machineId) ?? null;
   const named = one.machine ?? machine?.name ?? null;
   const name = named === null ? "another machine" : apart(named);
-  const off = (line: string, tip: string | null = null): OpenOn => ({ kind: "off", name, line, tip });
+  const off = (line: string, tip: string | null = null) => ({ kind: "off" as const, name, line, tip });
   switch (standing.state) {
     case "starting":
     case "connecting":
@@ -78,9 +79,9 @@ export function openOnFor(
         tip: `To open it from here, turn it on there: Settings › Remote machines › Let your other machines open this one.`,
       };
     case "asleep":
-      return off(`${atStart(name)} is asleep.`, lastSeenLine(machine.lastSeen, now));
+      return { ...off(`${atStart(name)} is asleep.`, lastSeenLine(machine.lastSeen, now)), word: "Asleep" };
     case "offline":
-      return off(`${atStart(name)} is offline.`, lastSeenLine(machine.lastSeen, now));
+      return { ...off(`${atStart(name)} is offline.`, lastSeenLine(machine.lastSeen, now)), word: "Offline" };
     case "update":
       return off(`${atStart(name)} needs a newer Chord.`);
     case "app_update":
@@ -181,6 +182,7 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     return elsewhere.at === at;
   };
   delete openOn.failed[token];
+  let path: string | null = null;
   try {
     const opened = await core().relayOpen(offered.device);
     if (!current()) return null;
@@ -195,7 +197,7 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     // The project is opened for this session alone, whose row stays where
     // it is, unless the user has it open already.
     if (!isOpen(held.project)) host(held.project);
-    const path = await openProject(held.project, "background");
+    path = await openProject(held.project, "background");
     if (!current()) return null;
     if (path === null) throw new Error(workspace.error ?? `${atStart(name)} couldn't open its project`);
     let run = held.run;
@@ -226,6 +228,10 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
       : `Couldn't open ${name}: ${why}.`;
     showElsewhere(token, "still");
     return null;
+  } finally {
+    // A pick given up leaves no project behind that no row leads to; one
+    // that is opening now may be opening the same project.
+    if (elsewhere.at?.mode !== "opening") leaveHosted(path);
   }
 }
 

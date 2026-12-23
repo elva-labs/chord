@@ -53,6 +53,8 @@
     /** The session's machine is out of reach: the thread stops where its
         stream stopped, with nothing said as live. */
     stalled?: boolean;
+    /** The other machine it runs on. */
+    machine?: string | null;
     /** It moved here from another machine: where from and when, where its
         work is, and the way to send it back while there is one. */
     arrived?: { machine: string; at: number; queued: boolean; tip: string; onUndo: (() => void) | null } | null;
@@ -152,6 +154,7 @@
   }
 
   let {
+    machine = null,
     arrived = null,
     autoEarlier = false,
     chatCards,
@@ -1456,7 +1459,7 @@
         <Icon name="info" size={13} />No earlier messages were found for this session.
       </p>
     {/if}
-    {#if beganAtTop}
+    {#if beganAtTop || (conversation.began === null && conversation.earlier !== "loading")}
       {@render runBegan()}
     {/if}
 
@@ -1702,14 +1705,14 @@
 {/snippet}
 
 {#snippet runBegan()}
-  {#if conversation.began !== null && arrived !== null}
-    <div class="divider" data-testid="moved-here">
+  {#if arrived !== null}
+    <div class="divider moved" data-testid="moved-here">
       <span
         >Moved here from {arrived.machine}{arrived.queued ? " with its queued messages" : ""} ·
         <time class="num">{clock(arrived.at)}</time></span
       ><InfoTip text={arrived.tip} label="About where its work is" size={13} testid="moved-here-info" />
       {#if arrived.onUndo !== null}
-        <button class="undo" onclick={arrived.onUndo} data-testid="moved-here-undo">Undo</button>
+        <button class="link undo" onclick={arrived.onUndo} data-testid="moved-here-undo">Undo</button>
       {/if}
     </div>
   {:else if conversation.began !== null}
@@ -1719,7 +1722,7 @@
           ? "Went on by itself here after the usage limit reset"
           : conversation.wentOn
             ? "Went on from its notes here"
-            : "Resumed here"},
+            : `Resumed ${machine === null ? "here" : `on ${machine}`}`},
         <time class="num">{beganAt}</time></span
       >
     </div>
@@ -2632,6 +2635,11 @@
     flex: 1;
     height: 1px;
     background: var(--rule);
+  }
+
+  /* The words of a move, what is said of it and the way back read as one. */
+  .divider.moved > .undo {
+    margin-left: -4px;
   }
 
   /* A time between entries after a quiet while: its words alone, with the

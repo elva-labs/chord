@@ -32,7 +32,7 @@ import {
   type ContinueWaitingRun,
   type ElsewhereSession,
 } from "$lib/core";
-import { closeElsewhere, elsewhere, samePath, showElsewhere, unhost } from "$lib/elsewhere.svelte";
+import { closeElsewhere, elsewhere, leaveHosted, samePath, showElsewhere } from "$lib/elsewhere.svelte";
 import { installed } from "$lib/harness.svelte";
 import { handleOf, resume as resumeRun } from "$lib/integrated.svelte";
 import { broughtBack } from "$lib/movedAway.svelte";
@@ -44,7 +44,7 @@ import { canIntegrate } from "$lib/sessionKind.svelte";
 import { byKey, close, create, keepTokenFor, named, placeAt, sessions, type Session } from "$lib/sessions.svelte";
 import { cancelHold, holdSource, moveNow as interruptSource, releaseSource, sources } from "$lib/sourceHold.svelte";
 import { handOver } from "$lib/terminals.svelte";
-import { close as closeProject, goTo, openProject, workspace } from "$lib/workspace.svelte";
+import { goTo, openProject, workspace } from "$lib/workspace.svelte";
 
 /** Where the move of a session stands, as its one line shows it. */
 export type Move =
@@ -412,15 +412,6 @@ function resume(project: string, title: string | null, continued: Continued): Se
   leaveHosted(held?.project ?? null);
   if (!shown) sessions.active = front !== null && byKey(front) !== null ? front : null;
   return session;
-}
-
-/** Closes the project of another machine that was opened for one session
-    alone, once that session is here. */
-function leaveHosted(path: string | null) {
-  if (path === null || !elsewhere.hosted.includes(path)) return;
-  if (sessions.all.some((one) => one.project === path)) return;
-  unhost(path);
-  closeProject(path);
 }
 
 /** The sessions that went on here in this window: they are not offered to

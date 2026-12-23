@@ -1,4 +1,4 @@
-import { closeElsewhere, unhost } from "$lib/elsewhere.svelte";
+import { closeElsewhere, isHosted, unhost } from "$lib/elsewhere.svelte";
 import { quickChats } from "$lib/quickChats.svelte";
 import type { SessionKind } from "$lib/sessionKind.svelte";
 import { untrack } from "svelte";
@@ -171,7 +171,7 @@ export function projectLabel(path: string): string {
   const project = workspace.open.find((candidate) => candidate.path === path);
   if (project === undefined) return lastSegment(path);
   const others = workspace.open.filter(
-    (candidate) => candidate.path !== path && candidate.name === project.name,
+    (candidate) => candidate.path !== path && candidate.name === project.name && !isHosted(candidate.path),
   );
   if (others.length === 0) return project.name;
   const segments = (of: string) =>

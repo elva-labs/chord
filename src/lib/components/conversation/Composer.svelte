@@ -270,6 +270,8 @@
     /** Its machine is out of reach: why it takes no message, in place of
         its prompt. */
     offLine?: string | null;
+    /** The session is on its way to another machine or from one. */
+    onWay?: boolean;
     /** The session is a fork on its way: it takes nothing until it is. */
     forking?: boolean;
   }
@@ -300,6 +302,7 @@
     backable = false,
     goal = null,
     offLine = null,
+    onWay = false,
     forking = false,
   }: Props = $props();
 
@@ -2504,7 +2507,7 @@
   {/if}
 {/snippet}
 
-<div class="composer" class:sh={shell !== null} class:forking bind:this={box} data-drop={dropId} class:target={drops.over === dropId} data-testid="composer">
+<div class="composer" class:sh={shell !== null} class:forking class:away={onWay} bind:this={box} data-drop={dropId} class:target={drops.over === dropId} data-testid="composer">
   {#if reviewing !== null}
     <ReviewPicker
       id="review-{sessionKey.replace(/[^\w-]/g, '_')}"
@@ -3023,8 +3026,9 @@
     box-shadow: inset 0 0 0 1px var(--divider, var(--rule));
   }
 
-  /* A fork on its way takes nothing yet. */
-  .composer.forking {
+  /* A fork, or a session, on its way takes nothing yet. */
+  .composer.forking,
+  .composer.away {
     opacity: 0.6;
   }
 

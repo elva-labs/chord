@@ -8,7 +8,7 @@
   import { continuing } from "$lib/continuing.svelte";
   import type { ElsewhereSession } from "$lib/core";
   import { elsewhere, machineName } from "$lib/elsewhere.svelte";
-  import { harnessLabel } from "$lib/harness.svelte";
+  import { harnessName } from "$lib/harness.svelte";
   import { copyFrom, copyLine } from "$lib/moveWords";
   import { openOn, openOnOf } from "$lib/openOn.svelte";
   import { atStart } from "$lib/relay.svelte";
@@ -24,7 +24,7 @@
     if (session.turn !== "idle" || (session.workSince ?? null) !== null) return { ...copyLine(session), copy: true };
     const why = there?.line ?? `${atStart(machineName(session))} cannot be reached now.`;
     const from = copyFrom(session);
-    return { text: `${why} Move here goes on from ${from ?? "its last copy"}.`, tip: there?.tip ?? null, copy: true };
+    return { text: `${why} Move here uses its ${from === null ? "last copy" : `copy from ${from}`}.`, tip: there?.tip ?? null, copy: true };
   });
 </script>
 
@@ -37,7 +37,7 @@
   <div class="foot">
     <MoveLine token={session.token} {still} />
     <div class="compose" aria-disabled="true" data-testid="away-composer">
-      Message {session.harness === null ? "the agent" : harnessLabel(session.harness)}
+      Message {session.harness === null ? "the agent" : harnessName(session.harness)}
     </div>
   </div>
 </div>

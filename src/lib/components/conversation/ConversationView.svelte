@@ -520,7 +520,7 @@
   /** It ended on its machine while the window was away from it. */
   let away = $derived(awayFoot(session.key, session.project));
   /** Its machine is out of reach, and why it takes no message. */
-  let offLine = $derived(onWay ? `Message ${agent}` : composerOff(session.project));
+  let offLine = $derived(onWay ? `Message ${name}` : composerOff(session.project));
   /** Its machine runs a Chord this app cannot use: why, in place of the
       composer. */
   let cannotUse = $derived(over ? null : blockedFoot(session.project));
@@ -754,6 +754,7 @@
       {reviews}
       onGoBack={backable ? goBackHere : null}
       {forkLines}
+      machine={remote}
       arrived={arrived === null
         ? null
         : { ...arrived, tip: arrivedTip(arrived), onUndo: arrived.undo && !onWay ? () => void undoMove(session.token) : null }}
@@ -862,6 +863,7 @@
           agent={name}
           ready={offLine === null && session.status === "running" && (link.handle !== null || link.restarting)}
           {offLine}
+          {onWay}
           forking={isForking(session.key)}
           {active}
           onDock={toDock}

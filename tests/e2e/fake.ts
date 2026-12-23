@@ -4445,8 +4445,12 @@ export async function installFakeCore(
         sessionHold: async (project: string, request: { token: string; claim: string; now?: boolean; cancel?: boolean }) => {
           accountCalls.push(["sessionHold", project, request]);
           if (request.cancel) return { state: "released" };
+          // `__holdLegacy` answers as a Chord that knows no hold does.
+          if ((window as unknown as { __holdLegacy?: boolean }).__holdLegacy) return { state: "legacy" };
           if ((window as unknown as { __waitForMove?: boolean }).__waitForMove && !request.now)
             return { state: "waiting" };
+          // A held session's run there has ended.
+          for (const row of heldRows() ?? []) if (row.token === request.token) row.run = null;
           return { state: "held" };
         },
         sessionTakeBack: async (token: string) => {

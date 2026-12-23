@@ -1,6 +1,6 @@
 import { wentOn, resetGoingOn } from "$lib/goingOn.svelte";
 import { afterEach, describe, expect, it } from "vitest";
-import type { AccountOverview, ContinueWaitingRun, ElsewhereSession, ProjectInfo, WorkState } from "$lib/core";
+import type { AccountOverview, ContinueWaitingRun, ElsewhereSession, ProjectInfo, RelayMachine, WorkState } from "$lib/core";
 import { chordAccount } from "$lib/chordAccount.svelte";
 import { continuing, resetContinuing } from "$lib/continuing.svelte";
 import {
@@ -20,6 +20,7 @@ import {
   unpushedThere,
   waitingAlone,
 } from "$lib/elsewhere.svelte";
+import { relay, resetRelay } from "$lib/relay.svelte";
 import { startersFrom } from "$lib/senders.svelte";
 import { sessions, type Session } from "$lib/sessions.svelte";
 import { workspace } from "$lib/workspace.svelte";
@@ -187,7 +188,7 @@ describe("rows of other machines' sessions", () => {
     );
     expect(parts).toEqual([
       { text: "Running there", tone: "live" },
-      { text: "1 not committed", tone: "warm" },
+      { text: "1 not committed", tone: null },
     ]);
   });
 
@@ -196,7 +197,7 @@ describe("rows of other machines' sessions", () => {
       rowParts(one({ turn: "cutOff", work: work({ unpushed: 3 }) })),
     ).toEqual([
       { text: "Cut off mid-turn", tone: "warm" },
-      { text: "3 not pushed", tone: "warm" },
+      { text: "3 not pushed", tone: null },
     ]);
   });
 
@@ -207,6 +208,23 @@ describe("rows of other machines' sessions", () => {
     expect(rowParts(one())).toEqual([
       { text: "No work state yet", tone: null },
     ]);
+  });
+
+  it("say the last thing an open session said in place of how it stands", () => {
+    expect(rowParts(one({ turn: "running", work: work({ unpushed: 2 }) }), "Tests pass")).toEqual([{ text: "Tests pass", tone: null }]);
+  });
+
+  it("say a sleeping machine in one word, and of its work only what cannot come along", () => {
+    relay.standing = { state: "connected" };
+    relay.machines = [
+      { device: "d", machine: "d2", name: "Mac mini", platform: "macos", state: "asleep", choosable: false, chordVersion: null, lastSeen: null } as unknown as RelayMachine,
+    ];
+    expect(rowParts(one({ work: work({ unpushed: 2 }) }))).toEqual([{ text: "Asleep", tone: null }]);
+    expect(rowParts(one({ turn: "cutOff" }))).toEqual([
+      { text: "Cut off mid-turn", tone: "warm" },
+      { text: "Asleep", tone: null },
+    ]);
+    resetRelay();
   });
 
   it("open the fold by itself only while one runs or has work not pushed", () => {

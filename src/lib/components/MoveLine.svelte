@@ -87,8 +87,7 @@
       <div class="say" role="status">
         <span class="spin" aria-hidden="true"></span>
         <span data-testid="move-text"
-          >{move.cancelling ? "Stopping the move…" : `Moving here from ${machine}…`}{#if move.count !== null && move.total !== null && !move.cancelling}
-            <span class="q" data-testid="move-bytes">{partWords(move.count, move.total)}</span>{/if}</span
+          >{move.cancelling ? "Stopping the move…" : `Moving here from ${machine}…`}{#if move.count !== null && move.total !== null && !move.cancelling}{" "}<span class="q" data-testid="move-bytes">{partWords(move.count, move.total)}</span>{/if}</span
         >
       </div>
       <div class="acts">
