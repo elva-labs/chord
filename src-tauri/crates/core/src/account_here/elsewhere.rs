@@ -524,13 +524,15 @@ impl Inner {
                         .forget_sessions_here(&pass.forget, now)
                         .unwrap_or(false);
                     // A session held for a move is forgotten once its move
-                    // is taken back. One that went elsewhere has no record
-                    // of this machine's to forget.
+                    // is taken back, and one whose claim here waits once
+                    // that is answered. One that went elsewhere has no
+                    // record of this machine's to forget.
                     let held = pass.forget.iter().filter(|token| {
-                        match crate::held_moves::read(&inner.home, token) {
-                            Ok(mark) => mark.is_some_and(|mark| mark.left.is_none()),
-                            Err(_) => true,
-                        }
+                        crate::held_moves::claim_waits(&inner.home, token)
+                            || match crate::held_moves::read(&inner.home, token) {
+                                Ok(mark) => mark.is_some_and(|mark| mark.left.is_none()),
+                                Err(_) => true,
+                            }
                     });
                     inner.slot().held.forget.extend(held.cloned());
                 }

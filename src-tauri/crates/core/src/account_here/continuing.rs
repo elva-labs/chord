@@ -1694,10 +1694,10 @@ impl Inner {
         match self.write_waits(&slot.waits) {
             Ok(()) => {
                 drop(slot);
-                // Its record stayed while the run waited, also where its
-                // project stopped syncing meanwhile.
+                // Its record stayed while the run waited, also where the
+                // session was archived or its project stopped syncing.
                 if let Ok(engine) = self.engine_now() {
-                    let _ = engine.forget_switched_off(self.time.now());
+                    self.forget_what_waited(&engine);
                 }
                 Ok(())
             }
