@@ -188,6 +188,7 @@ test("several are left in the order written, each naming the one before", async 
 
 test("one behind an image waits for it, since the account does not take images", async () => {
   const it = await account();
+  await outboxOf("m", "s").asksLeaves(it.fake.phone);
   void outboxOf("m", "s").send(it.fake.phone, A, "Look", [{ mediaType: "image/png", data: "aa" }], 0);
   send(it, B);
   await settle();
@@ -243,6 +244,50 @@ test("how far it came never goes back, however the connection comes and goes", a
   expect(at(A)).toBe("computer");
   box.computerAway();
   expect(at(A)).toBe("computer");
+});
+
+test("an account that says it still waits does not take the line back a step", async () => {
+  const it = await account();
+  send(it, A);
+  await settle();
+  outboxOf("m", "s").computerAway();
+  it.asks.length = 0;
+  await settle(60_000);
+  expect(it.of("stands").length).toBeGreaterThan(0);
+  expect(at(A)).toBe("away");
+});
+
+test("a deposit answered after the computer took the message leaves it at the computer", async () => {
+  const it = await account(HERE);
+  const mail = it.fake.phone.mail!;
+  let go = () => {};
+  it.fake.phone.mail = async (ask) => {
+    if (ask.ask === "deposit") await new Promise<void>((resolve) => { go = resolve; });
+    return mail(ask);
+  };
+  send(it, A);
+  await settle();
+  expect(at(A)).toBe("computer");
+  go();
+  await settle();
+  expect(it.held[A]).toBe("waiting");
+  expect(at(A)).toBe("computer");
+});
+
+test("one that may have been left there as the app closed is taken back in the account", async () => {
+  const it = await account();
+  it.held[A] = "waiting";
+  it.files.add(A);
+  it.fails = "offline";
+  const saved = { version: 1, boxes: [{ machine: "m", token: "s", text: "", images: [], missingImages: false, doubts: [], unsent: [{ id: A, text: "Message 1", images: [], state: "waiting", error: null, alike: 0, doubtful: false, asked: false, at: NOW, mail: { reached: "phone", from: "phone", written: 1 } }] }] };
+  const mail = it.fake.phone.mail!;
+  // The next deposit has not begun.
+  it.fake.phone.mail = async (ask) => ask.ask === "keep" ? (outboxOf("m", "s").takeBackMailed(it.fake.phone, A), mail(ask)) : mail(ask);
+  await it.crash(JSON.stringify(saved));
+  it.fails = null;
+  await settle(60_000);
+  expect(it.held[A]).toBe("taken-back");
+  expect(outboxOf("m", "s").text).toBe("Message 1");
 });
 
 test("a message the computer collected first is not doubted when it also comes directly", async () => {

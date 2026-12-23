@@ -58,7 +58,8 @@
     reason: string;
     again?: string;
     retry: () => void;
-    remove: () => void;
+    /** None where the other act takes it out of the thread. */
+    remove?: () => void;
   }
   interface Props {
     autoEarlier?: boolean;
@@ -2000,7 +2001,7 @@
         {failure.reason}
         <span class="acts">
           <button class="link" data-thread-item onclick={failure.retry} data-testid="retry-message">{failure.again ?? "Try again"}</button>
-          <button class="link" data-thread-item onclick={failure.remove} data-testid="remove-message">Remove</button>
+          {#if failure.remove}<button class="link" data-thread-item onclick={failure.remove} data-testid="remove-message">Remove</button>{/if}
         </span>
       </p>
     {:else if said.state === "dropped"}

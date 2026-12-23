@@ -136,7 +136,7 @@
   const outbox = $derived(outboxOf(machine, token));
 
   const failures = $derived.by(() => {
-    const actions = new Map<string, { reason: string; again?: string; retry: () => void; remove: () => void }>();
+    const actions = new Map<string, { reason: string; again?: string; retry: () => void; remove?: () => void }>();
     for (const pending of outbox.unsent) {
       if (pending.state !== "failed" && pending.state !== "dropped") continue;
       const { id } = pending;
@@ -148,7 +148,8 @@
         ...(pending.error === EXPIRED ? { again: "Put back in the composer", retry: () => putBack(id) }
           : pending.error === SESSION_GONE || pending.error === COMPUTER_GONE
             ? { again: "Copy the message", retry: () => void core().copyText(pending.text).catch(() => {}) } : {}),
-        remove: () => talk?.removeMessage(id),
+        // Back in the composer it is gone from here too.
+        ...(pending.error === EXPIRED ? {} : { remove: () => talk?.removeMessage(id) }),
       });
     }
     return actions;
@@ -203,7 +204,7 @@
       case "offline": return { icon: "phone", text: "Waits for internet", take, send: false };
       case "account": return { icon: "check", text: away ? `Sent, waits for ${place}` : "Sent", take, send: false };
       case "away": return { icon: "check", text: `Sent, waits for ${place}`, take, send: false };
-      case "computer": return { icon: "checks", text: onComputer(waits), take, send: waits === undefined && !away && conversation?.turn != null };
+      case "computer": return { icon: "checks", text: onComputer(waits), take, send: waits === undefined && !away && conversation?.turn != null && !conversation.open.length };
       case "back": return { icon: "ring", text: "Taking back", take, send: false };
       case "late": return { icon: "checks", text: `${agent} had already read it`, take, send: false, read: true };
     }

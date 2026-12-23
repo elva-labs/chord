@@ -54,6 +54,11 @@ async function send(page: Page, words = WORDS) {
   await page.getByTestId("send").click();
 }
 
+/** No word of the line is cut off. */
+async function fits(page: Page) {
+  expect(await line(page).locator(".words").evaluate((words) => words.scrollWidth - words.clientWidth)).toBeLessThanOrEqual(0);
+}
+
 /** Keeps every line the last message had, each once, with where its bubble
     stood from the thread's end and how tall the line was. */
 async function watch(page: Page, words = WORDS) {
@@ -197,6 +202,7 @@ for (const [waits, words] of [["account", "On studio, waits for your account"], 
     await tellEvent(page, { type: "message", message: id, state: "queued", waits, error: null, text: WORDS, images: [] } as IntegratedEventBody);
     await expect(line(page)).toHaveText(new RegExp(`^\\s*${words}\\s*Take back\\s*$`));
     expect((await line(page).boundingBox())!.height).toBeLessThan(26);
+    await fits(page);
     await shoot(page, `waits-${waits}`);
   });
 }
@@ -207,7 +213,8 @@ test("a message behind a request says that it waits for the answer", async ({ pa
   await expect(line(page)).toContainText("On studio");
   await tellEvent(page, ASKS_TO_RUN);
   await expect(page.getByTestId("conversation-ask")).toBeVisible();
-  await expect(line(page)).toContainText("On studio, waits for your answer");
+  await expect(line(page)).toHaveText(/^\s*On studio, waits for your answer\s*Take back\s*$/);
+  await fits(page);
   expect((await line(page).boundingBox())!.height).toBeLessThan(26);
   await shoot(page, "asked");
 });
@@ -225,6 +232,7 @@ for (const [state, reason, act] of [
     await page.clock.runFor(21_000);
     await expect(page.getByTestId("message-failure")).toContainText(reason);
     await expect(page.getByTestId("retry-message")).toHaveText(act);
+    await expect(page.getByTestId("remove-message")).toHaveCount(state === "expired" ? 0 : 1);
     await expect(line(page)).toHaveCount(0);
     await shoot(page, state);
     if (state !== "expired") return;

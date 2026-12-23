@@ -127,6 +127,21 @@ fn nothing_is_left_where_no_mailbox_is_on_or_the_computer_does_not_collect() {
 }
 
 #[test]
+fn the_page_is_told_whether_a_message_would_be_left_also_while_locked() {
+    let writer = Writer::without_a_mailbox();
+    let leaves =
+        |writer: &Writer, machine: &str| writer.ask(json!({ "ask": "leaves", "machine": machine }));
+    writer.learns();
+    assert_eq!(leaves(&writer, &id(2).to_string()), json!(false));
+    let writer = Writer::new();
+    assert_eq!(leaves(&writer, &id(2).to_string()), json!(true));
+    assert_eq!(leaves(&writer, &id(3).to_string()), json!(false));
+    assert_eq!(leaves(&writer, "studio"), json!(false));
+    let ask: Ask = serde_json::from_value(json!({ "ask": "leaves", "machine": "x" })).unwrap();
+    assert!(ask.while_locked());
+}
+
+#[test]
 fn a_mailbox_turned_off_since_takes_none_and_is_not_tried_again() {
     let writer = Writer::new();
     assert!(writer.seals(M1, "words").is_object());
