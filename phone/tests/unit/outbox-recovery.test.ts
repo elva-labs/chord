@@ -20,6 +20,62 @@ afterEach(() => { for (const b of boxes.splice(0)) b.clear(); closeTalk(); clear
 const sends = (fake: ReturnType<typeof fakePhone>) => fake.calls.filter((c) => c.method === "integrated_send").length;
 const empty = { cut: false, items: [] };
 
+test.each([true, false])("a restart after losing an image reply respects the receipt (%s) and sends the next photo once", async (received) => {
+  const fake = fakePhone();
+  fake.setSessions(UP);
+  await fake.phone.conversationFollow("m", "s");
+  const first = { data: "AAAA", mediaType: "image/png" };
+  const second = { data: "BBBB", mediaType: "image/png" };
+  const another = "22222222-2222-4222-8222-222222222222";
+  const snapshot = { messages: [], run: "run", instance: "boot" };
+  fake.answerCall("integrated_snapshot", () => snapshot);
+  fake.answerCall("integrated_send", () => {
+    fake.setSessions(DOWN);
+    throw { message: "no answer", unsure: true };
+  });
+  const before = box();
+  void before.send(fake.phone, ID, "Look", [first], 0);
+  void before.send(fake.phone, another, "", [second], 0);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(before.unsent.map(item => item.state)).toEqual(["waiting", "waiting"]);
+  const saved = JSON.parse(JSON.stringify(before.saved()));
+  before.clear();
+
+  fake.answerCall("integrated_snapshot", () => ({
+    ...snapshot, messages: received ? [{ message: ID, state: "taken" }] : [],
+  }));
+  fake.answerCall("integrated_history", () => empty);
+  const sent: unknown[] = [];
+  fake.answerCall("integrated_send", params => { sent.push(params); });
+  const restored = box();
+  restored.restore(fake.phone, saved);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(restored.unsent.map(item => item.images)).toEqual([[first], [second]]);
+  expect(sent).toEqual([]);
+  fake.setSessions(UP);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(sent).toEqual([
+    ...(received ? [] : [{ message: ID, text: "Look", images: [first] }]),
+    { message: another, text: "", images: [second] },
+  ]);
+  restored.heard({ type: "turnStarted", messages: [ID, another] } as never);
+  expect(restored.saved().unsent).toEqual([]);
+  expect(restored.saved().doubts).toEqual([]);
+});
+
+test("a photo waiting for its first attempt is not settled by someone else's captionless picture", async () => {
+  const fake = fakePhone();
+  fake.setSessions(DOWN);
+  const b = box();
+  void b.send(fake.phone, ID, "", [{ mediaType: "image/png", data: "AAAA" }], 0);
+  await vi.advanceTimersByTimeAsync(0);
+  b.reconcile([], { waiting: [], history: { cut: false, items: [{ at: 1, event: {
+    type: "message", message: "item-1", text: "", images: [{ mediaType: "image/png", data: "BBBB" }],
+    state: "sent", error: null,
+  } }] } });
+  expect(b.unsent[0]).toMatchObject({ id: ID, state: "waiting" });
+});
+
 test("1 machine back while the app is locked: goes after unlock", async () => {
   const fake = fakePhone();
   let gate = "open"; let list = DOWN;

@@ -103,6 +103,7 @@ export interface Read {
 
 /** Why a message is marked that neither the history nor the run has. */
 const NOT_TAKEN = "the agent did not take it";
+export const NO_IMAGE = "The image wasn’t saved on this phone.";
 
 /** Why neither the run nor history can establish the delivery. */
 const UNSEEN = "whether the agent took it is not known";
@@ -111,6 +112,12 @@ const ASK_AGAIN =
   "an earlier try may have got there, and the history does not say for sure. Put it back and send it to send it anyway";
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+function renumbered(event: IntegratedEventBody, message: Unsent) {
+  return event.type === "message" && !UUID.test(event.message) &&
+    event.text?.trim() === message.text.trim() &&
+    (!message.images.length || event.images.length === message.images.length);
+}
 
 /** Whether the history says the agent took `message`: under its id, or,
     where the harness keeps none of the ids it is given and numbers the
@@ -122,8 +129,11 @@ function took(history: IntegratedHistory, message: Unsent): boolean {
     if (event.type === "turnStarted" && event.messages.includes(message.id)) return true;
     if (event.type !== "message") continue;
     if (event.message === message.id) return true;
-    if (!UUID.test(event.message) && event.text?.trim() === message.text.trim()) alike += 1;
+    if (renumbered(event, message)) alike += 1;
   }
+  // A local attachment still waiting for its first attempt cannot be
+  // another device's picture with the same caption (often no caption).
+  if (message.images.length && message.state === "waiting" && !message.doubtful && !message.heldBefore) return false;
   return message.alike >= 0 && alike > message.alike;
 }
 
@@ -135,7 +145,7 @@ export function deliveryDecision(message: Unsent, { waiting, history, partial, c
   if (receipt !== undefined) return "held";
   if (history !== null && took(history, message)) return "taken";
   if (partial && (message.heldBefore || message.state === "held")) return covered?.includes(message.id) ? "dropped" : "ask";
-  const ambiguous = message.alike < 0 && history?.items.some(({ event }) => event.type === "message" && !UUID.test(event.message) && event.text?.trim() === message.text.trim());
+  const ambiguous = message.alike < 0 && history?.items.some(({ event }) => renumbered(event, message));
   if (ambiguous) return "ask";
   if (message.heldBefore || message.state === "held") return history !== null && !history.cut ? "dropped" : "ask";
   if (sameRun) return "retry";
@@ -398,7 +408,12 @@ export class Outbox {
           return;
         }
         if (!waits()) return;
-        if (message.missingImages) { message.state = "dropped"; message.error = "Attach the images again. Their words were kept."; return; }
+        if (message.missingImages) {
+          message.state = "dropped";
+          message.error = NO_IMAGE;
+          this.shown?.uncertain?.(id, NO_IMAGE);
+          return;
+        }
         const params = { message: id, text, images };
         if (message.run === undefined) {
           const snapshot = await this.#call<IntegratedSnapshot>(phone, "integrated_snapshot").catch(() => null);
@@ -648,7 +663,7 @@ export class Outbox {
     if (saved.missingImages) this.attachments.failed = true;
     this.#doubts = [...saved.doubts.filter((saved) => !this.#doubts.some((live) => live.id === saved.id)), ...this.#doubts];
     const restored = saved.unsent.filter((saved) => !pending.some((live) => live.id === saved.id)).map((message) => {
-      if (message.missingImages && message.state !== "held") return { ...message, missingImages: true, state: "dropped" as const, error: "Attach the images again. Their words were kept.", doubtful: true };
+      if (message.missingImages && message.state !== "held") return { ...message, state: "dropped" as const, error: NO_IMAGE, doubtful: true };
       if (message.state === "sending" || message.state === "waiting" || message.state === "held") {
         return { ...message, state: "waiting" as const, doubtful: message.doubtful || message.state === "held", heldBefore: message.state === "held" || message.heldBefore };
       }
@@ -661,7 +676,9 @@ export class Outbox {
     const scoped = accountPhone(phone);
     for (const message of this.#unsent.filter((message) => restored.some((saved) => saved.id === message.id))) {
       if (message.state !== "waiting") continue;
-      if (message.doubtful) this.#doubts.push(message);
+      if (message.doubtful) {
+        this.#doubts = [...this.#doubts.filter(doubt => doubt.id !== message.id), message];
+      }
       this.#last = this.#last.then(() => this.#deliver(scoped, message));
     }
   }
