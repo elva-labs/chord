@@ -196,6 +196,7 @@
     waitingAlone,
   } from "$lib/elsewhere.svelte";
   import { movedAwayOf, movedMachine, movedNote, movingHere } from "$lib/movedAway.svelte";
+  import { canMoveHere } from "$lib/lastCopy.svelte";
   import { openOnOf } from "$lib/openable";
   import { askTargets, moveTo as sendTo, targetsFor, thereOf } from "$lib/sending.svelte";
   import type { ElsewhereSession } from "$lib/core";
@@ -745,7 +746,7 @@
     const { id } = sessionMenu;
     const went = id.startsWith("session:") ? wentThere(byKey(id.slice("session:".length))) : null;
     const run =
-      went !== null && !moving(went.token)
+      went !== null && !moving(went.token) && canMoveHere(went)
         ? () => {
             choose(id.slice("session:".length));
             void moveHere(went.token);
@@ -1607,7 +1608,7 @@
         for (const one of there) out.push({
           id: `away:${one.token}`,
           run: () => pickAway(path, one),
-          moveHere: moving(one.token) ? undefined : () => moveAway(path, one),
+          moveHere: moving(one.token) || !canMoveHere(one) ? undefined : () => moveAway(path, one),
         });
     }
     return out;

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { ElsewhereSession } from "../../src/lib/core";
-import { stillLine } from "../../src/lib/moveWords";
+import type { ElsewhereSession, NoCopy } from "../../src/lib/core";
+import { stillLine, type CopySeen } from "../../src/lib/moveWords";
 
 const NOW = new Date(2026, 9, 14, 15, 0);
 const at = (day: number) => new Date(2026, 9, day, 14, 20).getTime();
@@ -15,31 +15,67 @@ const again = () => {};
 beforeEach(() => void vi.useFakeTimers({ now: NOW }));
 afterEach(() => void vi.useRealTimers());
 
+const reading: CopySeen = { shown: null, none: null };
+const shown = (head = "h", from = at(14)): CopySeen => ({ shown: { head, at: from }, none: null });
+const noCopy = (why: NoCopy, reason: string | null = null): CopySeen => ({ shown: null, none: { why, reason } });
+const asleep = { ...off("Juniper is asleep.", "Last seen"), word: "Asleep" as const };
+const open = { kind: "open" as const, name: "Juniper", device: "d" };
+const closed = { kind: "closed" as const, name: "Juniper", line: "Juniper is not open to your other machines.", tip: "Turn it on" };
+
 test("the copy's own time is said, with its day when that is not today", () => {
-  const asleep = { ...off("Juniper is asleep.", "Last seen"), word: "Asleep" as const };
-  const today = stillLine(one(), asleep, null, null, again);
+  const today = stillLine(one(), asleep, null, reading, true, again);
   expect(today.text).toMatch(/^Juniper is asleep, and this is its copy from \d/);
-  expect(today).toMatchObject({ tip: null, move: true, copy: true, again: null });
-  expect(stillLine(one({ copy: { head: "h", at: at(12) } }), asleep, null, null, again).text).toMatch(/copy from Mon /);
+  expect(today).toMatchObject({ tip: null, move: true, again: null });
+  expect(stillLine(one({ copy: { head: "h", at: at(12) } }), asleep, null, reading, true, again).text).toMatch(/copy from Mon /);
+});
+
+test("the time is that of the copy on screen while a newer one is read", () => {
+  const { text } = stillLine(one({ turn: "running" }), asleep, null, shown("older", at(12)), true, again);
+  expect(text).toMatch(/^Juniper is asleep, and this is its copy from Mon /);
+  expect(stillLine(one(), asleep, null, { shown: { head: "older", at: null }, none: null }, true, again).text).toBe(
+    "Juniper is asleep, and this is its last copy.",
+  );
+});
+
+test("a newer copy that cannot be read is said beside the one on screen, with a retry", () => {
+  for (const [there, failed] of [[asleep, null], [closed, null], [open, "Couldn't open Juniper."]] as const) {
+    const line = stillLine(one({ turn: "cutOff" }), there, failed, { ...shown("older", at(12)), none: { why: "damaged", reason: null } }, false, again);
+    expect(line.text).toMatch(/copy from Mon .+\. A newer copy could not be read\.$/);
+    expect(line).toMatchObject({ tip: "Its copy in your account is damaged.", copy: false, move: false, again });
+  }
+});
+
+test("a copy that did not match its record can be read again", () => {
+  const line = stillLine(one(), asleep, null, noCopy("changing"), true, again);
+  expect(line).toMatchObject({ text: "Juniper is asleep, and its copy in your account did not match its record.", move: true, again });
 });
 
 test("what the user is asked to do stands as a sentence of its own", () => {
-  const { text } = stillLine(one(), off("Update Chord on this machine to open Juniper."), null, null, again);
+  const { text } = stillLine(one(), off("Update Chord on this machine to open Juniper."), null, reading, true, again);
   expect(text).toMatch(/^Update Chord on this machine to open Juniper\. This is its copy from /);
 });
 
 test("a closed machine is said to be closed even with a turn running there", () => {
-  const closed = { kind: "closed" as const, name: "Juniper", line: "Juniper is not open to your other machines.", tip: "Turn it on" };
-  const line = stillLine(one({ turn: "running" }), closed, null, null, again);
+  const line = stillLine(one({ turn: "running" }), closed, null, reading, true, again);
   expect(line.text).toMatch(/^Juniper is not open to your other machines, and this is its copy/);
   expect(line.tip).toBe("Turn it on");
 });
 
-test("a session whose machine can be reached moves from there, copy or not", () => {
-  const open = { kind: "open" as const, name: "Juniper", device: "d" };
-  const none = { why: "notSynced" as const, reason: null };
-  expect(stillLine(one(), open, "Couldn't open Juniper.", none, again)).toMatchObject({
-    text: "Couldn't open Juniper.", copy: false, move: true, again: null,
+test("only a line that says how far the copy goes keeps the move from asking", () => {
+  const cut = one({ turn: "cutOff" });
+  expect(stillLine(cut, asleep, null, shown(), true, again)).toMatchObject({ text: expect.stringContaining("so this goes on from"), copy: true });
+  expect(stillLine(one({ turn: "running" }), closed, null, shown(), true, again).copy).toBe(false);
+  expect(stillLine(one({ workSince: at(14) }), closed, null, shown(), true, again).copy).toBe(false);
+  expect(stillLine(one(), asleep, null, shown(), true, again).copy).toBe(false);
+  expect(stillLine(cut, asleep, null, shown("older", at(12)), true, again).copy).toBe(false);
+  expect(stillLine(cut, open, "Couldn't open Juniper.", shown(), true, again).copy).toBe(false);
+});
+
+test("Move here is on the line only where the session can move", () => {
+  const none = noCopy("notSynced");
+  expect(stillLine(one(), open, "Couldn't open Juniper.", none, false, again)).toMatchObject({
+    text: "Couldn't open Juniper.", copy: false, move: false, again: null,
   });
-  expect(stillLine(one(), open, null, null, again)).toMatchObject({ text: "Opening on Juniper…", move: false });
+  expect(stillLine(one(), asleep, null, none, false, again).move).toBe(false);
+  expect(stillLine(one(), open, null, reading, true, again)).toMatchObject({ text: "Opening on Juniper…", move: false });
 });

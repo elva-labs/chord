@@ -46,8 +46,8 @@ const held: SessionHereRow = {
   terminal: false, waits: null, effort: null, profile: null, readsOnly: false,
 };
 
-const here = (head = "h-1", session = "copy-tide") => ({
-  state: "here", agent: "claude-code", project: CHORD, cwd: CHORD, session, configDir: COPY_DIR, head,
+const here = (head = "h-1", session = "copy-tide", at = AT) => ({
+  state: "here", agent: "claude-code", project: CHORD, cwd: CHORD, session, configDir: COPY_DIR, head, at,
 });
 
 const relayWith = (state: "online" | "asleep" | "closed") => ({
@@ -66,6 +66,7 @@ type W = {
   __lastCopyHeld: (() => void)[];
   __setRelay: (read: unknown) => void;
   __setAccountOverview: (overview: unknown) => void;
+  __continueChecks: Record<string, unknown>;
   __relayOpenHold?: Promise<void>;
   __letOpen: () => void;
   __remoteCalls: string[];
@@ -140,7 +141,7 @@ async function open(
   await list(page, one);
   const fold = page.getByTestId("elsewhere-fold");
   if ((await fold.getAttribute("aria-expanded")) !== "true") await fold.click();
-  await page.getByTestId("elsewhere-row").filter({ hasText: tide.title }).click();
+  await row(page).click();
   await expect(page.getByTestId("away-view")).toBeVisible();
 }
 
@@ -194,6 +195,7 @@ for (const [why, text, buttons] of [
   ["removed", "Juniper is asleep, and your account no longer holds its conversation.", []],
   ["damaged", "Juniper is asleep, and its copy in your account is damaged.", []],
   ["newer", "Juniper is asleep, and its copy needs a newer Chord or agent than this machine has.", []],
+  ["changing", "Juniper is asleep, and its copy in your account did not match its record.", ["copy-again", "move-here"]],
   ["unreached", "Juniper is asleep, and your account cannot be reached to read its copy.", ["copy-again", "move-here"]],
 ] as const)
   test(`a copy that is ${why} says so on its line`, async ({ page }) => {
@@ -202,7 +204,39 @@ for (const [why, text, buttons] of [
     for (const button of ["copy-again", "move-here"])
       await expect(page.getByTestId(button)).toHaveCount((buttons as readonly string[]).includes(button) ? 1 : 0);
     await expect(page.getByTestId("away-hint")).toBeVisible();
+    // The row's menu and the tag offer the move just where the line does.
+    const movable = (buttons as readonly string[]).includes("move-here") ? 1 : 0;
+    await expect(page.getByTestId("elsewhere-machine")).toBeEnabled({ enabled: movable === 1 });
+    await row(page).click({ button: "right" });
+    await expect(page.getByTestId("session-menu-move-here")).toHaveCount(movable);
   });
+
+test("a session with no copy offers no move where its machine could not be opened either", async ({ page }) => {
+  await open(page, { one: { ...tide, copy: null } });
+  await page.evaluate(() => localStorage.setItem("fake.relayOpenFails", "it stopped answering"));
+  await relay(page, "online");
+  await expect(says(page)).toHaveText("Couldn't open Juniper: it stopped answering.");
+  await expect(page.getByTestId("move-here")).toHaveCount(0);
+  await expect(page.getByTestId("elsewhere-machine")).toBeDisabled();
+});
+
+test("Move here asks about a turn running on a machine whose line does not say so", async ({ page }) => {
+  await open(page, { state: "closed", one: { ...tide, turn: "running" } });
+  await expect(thread(page)).toContainText(SAID);
+  await page.evaluate(() => {
+    const line = { kind: "runningThere", id: "running", level: "warn", text: "A turn runs there." };
+    (window as unknown as W).__continueChecks = {
+      "t-tide": {
+        token: "t-tide", machineId: "m-juniper", machine: "Juniper", harness: "claude-code", harnessAccount: null, project: "/home/ada/chord",
+        into: "checkout", places: [], lines: [line], canContinue: true, warned: true, unsure: null,
+      },
+    };
+  });
+  await page.getByTestId("move-here").click();
+  await expect(says(page)).toHaveText(/^Juniper was in a turn when it was last heard from, so this goes on from 14:20\.$/);
+  await expect(page.getByTestId("move-go")).toBeVisible();
+  expect(await calls(page, "continue")).toHaveLength(0);
+});
 
 test("a session with no copy in the account says so without asking for one", async ({ page }) => {
   await open(page, { one: { ...tide, copy: null } });
@@ -293,6 +327,33 @@ test("the copy stays on screen and the keyboard where it is while the machine op
   await relay(page, "online");
   await expect(page.getByTestId("away-view")).toHaveCount(0);
   await expect(page.getByTestId("composer-input").filter({ visible: true })).toBeVisible();
+});
+
+/** The account holds a newer copy, which reads as `items`, or not at all. */
+async function newer(page: Page, items: Written | null, copy: unknown = here("h-2", "copy-newer", AT + 60_000)) {
+  await page.evaluate(({ items, dir, copy }) => {
+    const w = window as unknown as W;
+    if (items !== null) w.__integrated.transcript("copy-newer", items, "claude-code", dir);
+    w.__lastCopy = { "t-tide": copy };
+  }, { items, dir: COPY_DIR, copy });
+  await list(page, { ...tide, copy: { head: "h-2", at: AT + 60_000 } });
+}
+
+test("a newer copy that cannot be read leaves the one on screen, with its own time and a retry", async ({ page }) => {
+  await open(page);
+  await expect(thread(page)).toContainText(SAID);
+  await newer(page, null, { state: "none", why: "damaged", reason: null });
+  await expect(says(page)).toHaveText("Juniper is asleep, and this is its copy from 14:20. A newer copy could not be read.");
+  await expect(thread(page)).toContainText(SAID);
+  await expect(page.getByTestId("move-here")).toHaveCount(0);
+  await shoot(page, "13-newer-unread");
+  await newer(page, short);
+  await page.getByTestId("copy-again").focus();
+  await page.keyboard.press("Enter");
+  await expect(says(page)).toHaveText("Juniper is asleep, and this is its copy from 14:21.");
+  await expect(page.getByTestId("move-here")).toBeVisible();
+  // The button went with the line; the keyboard stays in the view.
+  await expect(page.getByTestId("away-view")).toBeFocused();
 });
 
 const opened = (page: Page) =>

@@ -15,6 +15,7 @@
   import { elsewhere, machineName } from "$lib/elsewhere.svelte";
   import { harnessLabel, harnessName } from "$lib/harness.svelte";
   import { withImagesOf } from "$lib/historyImages";
+  import { canMoveHere, lastCopy } from "$lib/lastCopy.svelte";
   import { stillLine } from "$lib/moveWords";
   import { openOnOf } from "$lib/openable";
   import { openOn } from "$lib/openOn.svelte";
@@ -23,11 +24,19 @@
 
   let { session, project }: { session: ElsewhereSession; project: string } = $props();
 
-  /** The copy on screen, by the id it is held under. */
-  let copy = $state.raw<{ id: string; conversation: Conversation; root: string } | null>(null);
-  /** Why there is no copy to show. */
+  /** The copy on screen, by the id it is held under, with its head and
+      when it is from. */
+  let copy = $state.raw<{
+    id: string;
+    conversation: Conversation;
+    root: string;
+    head: string;
+    at: number | null;
+  } | null>(null);
+  /** Why the copy the account holds now cannot be read. */
   let none = $state.raw<{ why: NoCopy; reason: string | null } | null>(null);
   let thread = $state<Thread | null>(null);
+  let view = $state<HTMLElement | null>(null);
   /** The read under way; one that ends after another began is let go. */
   let reading: string | null = null;
 
@@ -39,7 +48,8 @@
     done(reading);
     const id = crypto.randomUUID();
     reading = id;
-    const { token } = session;
+    none = null;
+    const { token, copy: held } = session;
     const folder = project === "" || hostOf(project) !== null ? null : project;
     let missing: { why: NoCopy; reason: string | null };
     try {
@@ -61,12 +71,18 @@
         conversation.lay({ items, cut: history?.cut ?? false }, { at: null, since: null });
         // A newer copy takes the place of an older one under the reader.
         const spot = thread?.spot() ?? null;
-        const before = copy?.id ?? null;
-        copy = { id, conversation, root: found.cwd };
-        none = null;
+        const before = copy;
+        copy = {
+          id,
+          conversation,
+          root: found.cwd,
+          head: found.head,
+          at: found.at ?? (held?.head === found.head ? held.at : null),
+        };
+        delete lastCopy.unread[token];
         reading = null;
-        done(before);
-        await tick();
+        done(before?.id ?? null);
+        await keepingFocus(tick);
         if (spot !== null) await thread?.goToSpot(spot);
         return;
       }
@@ -77,8 +93,16 @@
     done(id);
     if (reading !== id) return;
     reading = null;
-    // An older copy on screen stays while a newer one cannot be read.
-    if (copy === null) none = missing;
+    none = missing;
+    if (held) lastCopy.unread[token] = { head: held.head, why: missing.why };
+  }
+
+  /** The keyboard stays in this view where what had it goes. */
+  async function keepingFocus(draw: () => Promise<void>) {
+    const had = view?.contains(document.activeElement) ?? false;
+    await draw();
+    const owner = document.activeElement;
+    if (had && (owner === null || owner === document.body)) view?.focus({ preventScroll: true });
   }
 
   /** The copy the account holds now: a newer one is read as it comes. */
@@ -86,7 +110,7 @@
   $effect(() => {
     if (head !== null) untrack(() => void read());
   });
-  let missing = $derived(copy !== null ? null : head === null ? { why: "notSynced" as const, reason: null } : none);
+  let missing = $derived(copy === null && head === null ? { why: "notSynced" as const, reason: null } : none);
 
   $effect(() => {
     const { token } = session;
@@ -99,17 +123,19 @@
   });
 
   function again() {
-    none = null;
-    void read();
+    void keepingFocus(() => {
+      void read();
+      return tick();
+    });
   }
 
   let there = $derived(openOnOf(session, elsewhere.now));
-  let still = $derived(stillLine(session, there, openOn.failed[session.token] ?? null, missing, again));
+  let still = $derived(stillLine(session, there, openOn.failed[session.token] ?? null, { shown: copy, none: missing }, canMoveHere(session), again));
   let agent = $derived(session.harness === null ? "the agent" : harnessLabel(session.harness));
   let empty = $derived(copy?.conversation.entries.length === 0);
 </script>
 
-<div class="away" data-testid="away-view">
+<div class="away" bind:this={view} tabindex="-1" data-testid="away-view">
   {#if copy !== null && !empty}
     {#key copy.id}
       <Thread bind:this={thread} conversation={copy.conversation} root={copy.root} intro={null} {agent} />
@@ -138,6 +164,7 @@
     position: absolute;
     inset: 0;
     z-index: 2;
+    outline: none;
     display: flex;
     flex-direction: column;
     background: var(--surface);

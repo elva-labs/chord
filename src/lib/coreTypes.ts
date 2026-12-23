@@ -3452,10 +3452,11 @@ export interface ConversationCopy {
     newer Chord or agent wrote it, its agent cannot read it here, the
     account could not be asked, reading it was given up, or it could not be
     laid out here. */
-export type NoCopy = "notSynced" | "removed" | "damaged" | "newer" | "agent" | "unreached" | "cancelled" | "failed";
+export type NoCopy = "notSynced" | "removed" | "damaged" | "newer" | "changing" | "agent" | "unreached" | "cancelled" | "failed";
 
-/** The last copy of another machine's session: whose history it reads as
-    and the head it is, or why there is none to read. */
+/** The last copy of another machine's session: whose history it reads as,
+    the head it is and when it was published where that is known, or why
+    there is none to read. */
 export type LastCopy =
   | {
       state: "here";
@@ -3465,6 +3466,7 @@ export type LastCopy =
       session: string;
       configDir: string;
       head: string;
+      at: number | null;
     }
   | { state: "none"; why: NoCopy; reason: string | null };
 

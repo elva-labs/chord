@@ -3848,11 +3848,13 @@ A session whose machine cannot be opened shows its conversation as the
 account last received it, read only. The composer is off. Reading the copy
 does not move the session, stop it on its machine or change anything in
 the account. The copy is decrypted into a private temporary folder, which
-is removed when you leave the session. Images load when they come into
-view.
+is removed when you leave the session, when the window closes or reloads,
+when this machine signs out and when Chord quits. A folder left behind by a
+Chord that could not quit normally is removed the next time Chord starts.
+Images load when they come into view.
 
 The line above the composer says why the session is not live and from when
-the copy is, with the day when that is not today:
+the copy on screen is, with the day when that is not today:
 
 - The machine is asleep or offline.
 - It does not [let other machines open
@@ -3863,12 +3865,16 @@ the copy is, with the day when that is not today:
   there after the copy stays there.
 - Opening it failed.
 
-Move here on the line continues the session from the copy.
+Move here on the line continues the session from the newest copy in the
+account. When the machine was in a turn or has newer work and the line does
+not say so, Move here asks first.
 
-When a newer copy reaches the account, it replaces the one shown. When the
-machine is back, the copy stays on screen while the session opens, and the
-live conversation then opens at the place you were reading. If you were at
-the end, it opens at the end. When the machine goes away again
+When a newer copy reaches the account, it replaces the one shown. When the newer copy cannot be read, the one shown
+stays, and the line says so and offers Try again.
+
+When the machine is back, the copy stays on screen while the session opens,
+and the live conversation then opens at the place you were reading. If you
+were at the end, it opens at the end. When the machine goes away again
 while the session opens, the session opens once the machine is back. When
 the machine is there and opening fails, the line says why, and selecting
 the session tries again.
@@ -3878,6 +3884,7 @@ When there is no copy to show, the line gives the reason:
 | Reason | Offered |
 | --- | --- |
 | The conversation has not reached your account | Nothing until the machine is back |
+| The copy did not match the session's record, as while a newer one is on its way | Try again, Move here |
 | Your account no longer holds it | Nothing until the machine is back |
 | The copy is damaged | Nothing until the machine is back |
 | The copy needs a newer Chord or agent than this machine has | Nothing until this machine is updated or the other is back |
@@ -3885,6 +3892,14 @@ When there is no copy to show, the line gives the reason:
 | The account cannot be reached, or the copy could not be read here | Try again, Move here |
 
 The tip on the line has the details of an error where there are any.
+
+Move here is offered by the same rule on the line, in the menu of the tag
+in the header, in the row's menu and on the strip of a session that [went
+on on another machine](#after-a-session-goes-on-on-another-machine). It is
+there while the session's machine can be opened, and otherwise when the
+account has a copy that is not known to be removed, damaged or too new. A
+session of an agent whose conversations cannot move has it when it kept
+notes to start from.
 
 ### After a session goes on on another machine
 

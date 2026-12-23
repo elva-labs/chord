@@ -2,22 +2,24 @@
   /**
    * The machine a session is on, beside its name, as a button with Move
    * here behind it, and taking its newer work where it went from here and
-   * the core did not take that by itself. While the session moves it only
-   * names the machine.
+   * the core did not take that by itself. While the session moves, and
+   * where neither can be done, it only names the machine.
    */
   import Icon from "$lib/components/conversation/Icon.svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import { moveHere, moving } from "$lib/continuing.svelte";
   import { hangMenu } from "$lib/hangMenu";
   import { focusPane } from "$lib/layout.svelte";
+  import { canMoveHere } from "$lib/lastCopy.svelte";
   import { movedAway, movedAwayOf, takeNewerWork } from "$lib/movedAway.svelte";
+  import { thereOf } from "$lib/sending.svelte";
   import { tick } from "svelte";
 
   let { name, token, testid }: { name: string; token: string; testid: string } = $props();
 
   let open = $state(false);
   let button = $state<HTMLButtonElement | null>(null);
-  let item = $state<HTMLButtonElement | null>(null);
+  let menu = $state<HTMLElement | null>(null);
 
   function shut(back: boolean) {
     open = false;
@@ -28,7 +30,7 @@
     open = !open;
     if (!open) return;
     await tick();
-    item?.focus({ preventScroll: true });
+    menu?.querySelector<HTMLElement>("[role=menuitem]")?.focus({ preventScroll: true });
   }
 
   function key(event: KeyboardEvent) {
@@ -39,6 +41,12 @@
   }
 
   let offered = $derived(movedAwayOf(token)?.offer === true);
+  let one = $derived(thereOf(token));
+  let movable = $derived(one !== null && canMoveHere(one));
+  let empty = $derived(!movable && !offered);
+  $effect(() => {
+    if (empty) open = false;
+  });
 
   /** The arrows walk the items there are. */
   function walk(event: KeyboardEvent & { currentTarget: HTMLElement }) {
@@ -73,16 +81,18 @@
       class="tag"
       class:open
       bind:this={button}
-      disabled={moving(token)}
+      disabled={moving(token) || empty}
       onclick={() => void toggle()}
       aria-haspopup="menu"
       aria-expanded={open}
       title="This session is on {name}"
-      data-testid={testid}>{name}<span class="chev" aria-hidden="true"><Icon name="chev" size={10} /></span></button
+      data-testid={testid}>{name}{#if !empty}<span class="chev" aria-hidden="true"><Icon name="chev" size={10} /></span>{/if}</button
     >
-    {#if open}
-      <div class="menu" data-card use:hangMenu={{ gap: 4, start: true }} use:coversBrowser role="menu" tabindex="-1" onkeydown={walk} data-testid="machine-menu">
-        <button role="menuitem" tabindex="-1" bind:this={item} onclick={pick} data-testid="machine-move-here">Move here</button>
+    {#if open && !empty}
+      <div class="menu" bind:this={menu} data-card use:hangMenu={{ gap: 4, start: true }} use:coversBrowser role="menu" tabindex="-1" onkeydown={walk} data-testid="machine-menu">
+        {#if movable}
+          <button role="menuitem" tabindex="-1" onclick={pick} data-testid="machine-move-here">Move here</button>
+        {/if}
         {#if offered}
           <button role="menuitem" tabindex="-1" onclick={take} disabled={movedAway.taking !== null} data-testid="machine-take">Take the newer work</button>
         {/if}

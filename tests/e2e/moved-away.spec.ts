@@ -82,6 +82,7 @@ function there(token: string) {
     workAt: null,
     worktree: null,
     notes: { brief: null, notes: [], items: [] },
+    copy: { head: "h-1", at: Date.now() - 600_000 },
   };
 }
 
