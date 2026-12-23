@@ -1040,6 +1040,55 @@ Claude Code does, and read only once a long turn ends: the message is with
 the harness by then, and nothing can be put ahead of it. The conversation
 leaves out only a note that is word for word one Chord writes.
 
+### Messages left in the account
+
+A phone can leave a message in the Chord account for a machine it cannot
+reach. A machine that other devices may open collects them, and the
+account's device list says that it does. A machine that no longer lets other
+devices open it takes that mark away and collects nothing.
+
+The machine asks the account for its messages when it connects to the
+relay, when the relay or the account's change feed says that something
+waits, and otherwise every five minutes, or every hour while it reads the
+feed. An account service that offers no messages is asked about them once
+an hour.
+
+Each message is checked before it is used. It must carry the signature of a
+phone of the account that has not been removed, be addressed to this machine
+and have been written in the last 35 days. The core then goes on in this
+order, so that a crash at any point loses nothing and gives nothing twice:
+
+1. It writes the sealed message to its database.
+2. It has the session's run ready, starting the session again where none
+   is up.
+3. It claims the message in the account. From then on the phone can no
+   longer take it back there, and the account deletes its copy. Where the
+   phone took it back first, the message goes no further.
+4. It keeps the words as `held` and hands the message over as any other from
+   another device.
+
+A message the phone sent directly has the same id and is claimed too. Where
+the account does not answer within two seconds the message goes to the
+agent, and it is claimed later.
+
+A message names the one the same phone wrote before it to the session. It
+waits for that one for at most two minutes where the machine does not know
+of it, and at most 24 hours where it is here and still waits.
+
+A message for a session the machine has not had for ten minutes is refused,
+and the phone says that the session was deleted. Where a session can't be
+started, the message waits in the account and is tried again after half an
+hour.
+
+The core asks the account about the phone again just before it hands a
+message over. This holds for one that came directly and was left waiting
+too, but not for one from a device that came by no account. The message of a
+phone removed meanwhile is dropped. Where the account does not answer, the
+message waits and the conversation says that it waits for the account.
+
+What the account service can see of a message is described under
+[privacy on the phone](reference/phone.md#privacy).
+
 ### Across a restart
 
 A harness's process ends with the core that runs it, so a quit, an update

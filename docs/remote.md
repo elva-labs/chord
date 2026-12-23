@@ -433,6 +433,17 @@ was, as [below](#when-the-connection-goes-away) describes.
 to that machine, opened the first time it is named. What has no path to route
 by, a session's title, the end of watching, is asked of every open connection.
 
+## Messages for a machine that is away
+
+A phone can leave a message in the account for a machine that is asleep or
+out of reach, where the account service offers it. Every machine the
+account's other devices may open collects them, a desktop and one with no
+window alike, and says so in the account's device list. The service can't
+read them. How a machine
+[takes one and gives it to the agent](integrated.md#messages-left-in-the-account)
+and [what the phone shows](reference/phone.md#messages-left-in-the-account)
+are described there.
+
 ## Who may open a machine
 
 A device of the account may open a machine when the device list shows it with

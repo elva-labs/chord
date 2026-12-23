@@ -135,6 +135,14 @@ purpose. All use the same independent random key in the phone's
 keychain. The app deletes that key before clearing the files on
 sign-out, device removal or removal of the screen lock.
 
+A message left in the account is also kept as the sealed and signed request
+that carries it, in a file of its own in the same storage. The file is
+encrypted with the account's keys and needs no key to be sent, so that it
+can go while the phone is locked. It is deleted once the message has ended,
+and with everything else on sign-out, device removal or removal of the
+screen lock. Beside it the phone keeps the ids of the computers that
+collect messages.
+
 The account service handles device registration, public keys, tokens and
 connection information. Synced record contents are end-to-end encrypted;
 the service stores ciphertext. The relay carries end-to-end encrypted
@@ -142,6 +150,33 @@ session traffic between the phone and the machine running the agent. Neither
 service can read those encrypted contents. They still receive the network
 addresses and routing information needed to deliver them. The agent and its
 provider receive messages on the machine under that agent's own terms.
+
+For a [message left in the account](#messages-left-in-the-account) the
+service sees:
+
+- which phone wrote to which computer;
+- when the message was written, left there and ended, and whether it was
+  collected, taken back, refused or ran out of time;
+- how large it is sealed, which is padded so that it says less of the
+  length of the words;
+- how many messages the account has waiting, and how many it left in the
+  latest minute and that day.
+
+The service does not see the words, the session, the project or why a
+computer refused the message. It can often tell which session a message was
+for by comparing its time with that of the records the computer syncs just
+after. This holds for every message left in the account, also when the
+computer is connected and gets it directly.
+
+The service deletes the sealed message when the computer collects it or the
+phone takes it back, and after 30 days at most. It keeps the rest for 30
+days more, so that a copy sent again is recognised. Which phone wrote to
+which computer is therefore known there for up to 60 days.
+
+Whoever runs the service can hold a message back, delay it, delete it or say
+that it was collected when it was not. They can't read it, change it or
+write one: the computer checks the phone's signature against the account's
+keys and takes each message once.
 
 Camera access is requested only to read a pairing code. Scanning on Android
 uses Google's ML Kit barcode scanner through Google Play services. Camera
@@ -509,9 +544,14 @@ the conversation clears secret drafts.
 
 ## Outgoing messages
 
-During reconnection a queued message says “Waiting to send”. After the
-grace period it says “Goes when … is back”. The writer can take it back
-into the composer while offline.
+A message goes straight to the computer, and where it can it is
+[left in the account](#messages-left-in-the-account) at the same time.
+This section says what holds for both, and for a message that goes only
+straight to the computer.
+
+During reconnection a queued message that is not left in the account says
+“Waiting to send”. After the grace period it says “Goes when … is back”.
+The writer can take it back into the composer while offline.
 Messaging sessions keep their composer while history is unavailable or a
 session is missing from the list. Terminal sessions stay on the desktop.
 
@@ -625,6 +665,75 @@ copy. The phone clears a session's outgoing images when its computer
 reports archiving or pruning it. A temporary gap in the list keeps
 attachments intact. Older computers omit removal reports. The words
 stay available and messages that lost images cannot go automatically.
+
+### Messages left in the account
+
+The account service can hold a message for a computer that is asleep, off
+or out of reach. The computer collects it when it is back and
+[gives it to the agent once](../integrated.md#messages-left-in-the-account),
+whichever way it came first. This needs three things: the service offers
+messages to the account, the computer says in the account's device list
+that it collects them, and the message has words, no images and at most
+64 KiB once sealed. Any other message goes only straight to the computer.
+
+Send seals the message and signs it with the phone's device key, once. The
+sealed copy is written to a file on the phone and then sent. Every later
+try sends the same bytes, also after the app was closed or the phone
+restarted. The words themselves are kept with the
+[drafts and untaken messages](#privacy). A lock right after Send does not
+stop a message that is already sealed, for as long as the system lets the
+app run. One not sealed yet is sealed after the next unlock.
+
+One line under the message says how far it has come:
+
+| Line | What it means |
+| --- | --- |
+| Sending | It is on the phone and on its way. |
+| Waits for internet | It is on the phone. The system reports no network, or the account has been out of reach for five seconds. |
+| Sent | The account has it. The phone is no longer needed. |
+| Sent, waits for studio | The account has it, and the computer named is away. |
+| On studio | The computer has it, and the agent has not read it. |
+| No line | The agent has read it. |
+| Taking back | The account or the computer has not yet answered whether it could be taken back. |
+| Claude had already read it | It was taken back too late and stays in the conversation. |
+
+The line never goes back to an earlier one of Sending, Sent and On studio,
+however the connection comes and goes. It stays on one row, and a long
+computer name is cut short. “On studio” adds why the message waits where
+the reason is not the running turn: “waits for your account” while the
+computer can't ask the account about the phone, “closed to other devices”
+where the computer no longer lets other devices open it, and “waits for
+your answer” while a request is open. The last message in line offers
+**Send now** while a turn runs and no request is open.
+
+Until the line says Sent, the message is only on the phone. If the system
+stops the app before that, the message goes when Chord is next opened.
+
+Messages are left in the account in the order written, and each names the
+one before it, so the agent gets them in that order. The phone tries until
+the account answers, first after two seconds and then with growing pauses
+up to a minute, and at once when it is back on a network or in front. While
+the page is shown it asks every 20 seconds how the messages in the account
+stand.
+
+**Take back** asks the account first. If the computer has not collected the
+message, the account ends it and the words return to the composer. If it
+has, the phone asks the computer to withdraw it. The message says Taking
+back until one of them has answered, also when the app is closed in
+between.
+
+A message the account or the computer ends is marked in red:
+
+| Line | What can be done |
+| --- | --- |
+| Not sent. studio was away for 30 days. | **Put back in the composer** |
+| Not sent. This session was deleted on studio. | **Copy the message** or **Remove** |
+| Not sent. studio was removed from your account. | **Copy the message** or **Remove** |
+
+A message that ends on the phone, by **Remove** or because the computer
+refused it, is taken back in the account too, so it does not arrive later.
+Signing out or removing the phone ends every message of its that no computer
+has taken: the account gives them to no one.
 
 ## Images in earlier messages
 
