@@ -65,7 +65,7 @@
     /** A message that failed to send is taken back into the composer. */
     onPutBack?: (message: Message) => void;
     /** Local failures stand at the time they were written. */
-    failures?: ReadonlyMap<string, { reason: string; retry: () => void; remove: () => void }>;
+    failures?: ReadonlyMap<string, { reason: string; again?: string; retry: () => void; remove: () => void }>;
     /** The session that sent a message, or null for the user. */
     sender?: (message: Message) => Sender | null;
     /** What opens a file a message mentions, or null for one the viewer
@@ -1945,7 +1945,7 @@
       <p class="state bad" data-testid="message-failure">
         {failure.reason}
         <span class="acts">
-          <button class="link" data-thread-item onclick={failure.retry} data-testid="retry-message">Try again</button>
+          <button class="link" data-thread-item onclick={failure.retry} data-testid="retry-message">{failure.again ?? "Try again"}</button>
           <button class="link" data-thread-item onclick={failure.remove} data-testid="remove-message">Remove</button>
         </span>
       </p>

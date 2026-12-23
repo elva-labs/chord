@@ -1087,6 +1087,9 @@ export type IntegratedEventBody =
       /** The computer that sent it, on its first event, or took it back,
           on `withdrawn`, where one connected to the machine's daemon did. */
       by?: By;
+      /** When a phone's message was written, in milliseconds, where the
+          phone said. */
+      written?: number;
     }
   /** Where a command of the user's stands: a line typed with a leading
       `!`, run in the session's folder, whose output the agent takes

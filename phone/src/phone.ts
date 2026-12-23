@@ -153,6 +153,7 @@ export type ConversationMethod =
   | "integrated_send"
   | "integrated_send_now"
   | "integrated_withdraw"
+  | "integrated_taken"
   | "integrated_compact"
   | "integrated_configure"
   | "integrated_answer"

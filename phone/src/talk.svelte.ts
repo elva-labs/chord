@@ -511,8 +511,9 @@ export class Talk {
         (read) => ({ read, why: null }),
         (error: unknown) => ({ read: null, why: words(error) }),
       );
-    const history = reading();
-    const [snapshot, first] = await Promise.all([snapshotting, history]);
+    // The history is read after, so it has what the computer says was taken.
+    const keeping = this.#outbox.kept(this.#phone, this.#outbox.uncertain);
+    const [snapshot, taken, first] = await Promise.all([snapshotting, keeping, keeping.then(reading)]);
     if (this.#closed || this.#again) return;
     const waiting = snapshot?.messages ?? [];
     let readSince: IntegratedHistory["items"] = [];
@@ -566,7 +567,8 @@ export class Talk {
       cursor === (keptHistory?.part?.cursor ?? keptHistory?.part?.ids.at(-1)) && !readSince.some(({ event }) =>
         event.type === "message" && event.text?.trim() === this.#outbox.unsent.find((message) => message.id === id)?.text.trim()),
     ).map(([id]) => id) : [];
-    this.#outbox.reconcile(held, { history: stays ? null : earlier.read ?? (none ? { items: [], cut: false } : null), waiting, covered, partial: earlier.read?.part !== undefined && (earlier.read.part.before || earlier.read.part.shortened) });
+    const idle = this.#outbox.reconcile(held, { taken, idle: snapshot === null, history: stays ? null : earlier.read ?? (none ? { items: [], cut: false } : null), waiting, covered, partial: earlier.read?.part !== undefined && (earlier.read.part.before || earlier.read.part.shortened) });
+    this.#outbox.sendOn(this.#phone, idle);
     this.#showUnsent(fresh);
     for (const id of this.#outbox.asked) {
       if (!fresh.open.some((request) => this.askKey(request.request) === id)) this.#returnDraft(id);

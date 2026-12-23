@@ -440,6 +440,24 @@ function noteAt(words: string, head: string, shaped: (line: string) => boolean) 
   return { lines: lines.slice(1, end).join("\n"), rest: lines.slice(end + 1).join("\n") };
 }
 
+const LATE_HEAD = "From Chord, not the user: the user wrote the message below on their phone at ";
+const LATE_END =
+  "Read it as said at that time. If what it asks is already done, answered or changed by something later, say so briefly and do not do it again. If you can't tell, ask before you do anything that is hard to undo.";
+
+/** When a message its agent read late was written, in milliseconds, by the
+    note Chord put ahead of it, and what comes after the note. Null for one
+    without the note. */
+export function writtenBefore(text: string): { at: number; rest: string } | null {
+  if (!text.startsWith(LATE_HEAD)) return null;
+  const cut = text.indexOf("\n");
+  const line = cut < 0 ? text : text.slice(0, cut);
+  const named = /^\d\d:\d\d \((\d{4}-\d\d-\d\dT\d\d:\d\d[+-]\d\d:\d\d)\), /.exec(line.slice(LATE_HEAD.length));
+  if (named === null || !line.endsWith(LATE_END)) return null;
+  const at = Date.parse(named[1]);
+  if (Number.isNaN(at) || (cut >= 0 && text[cut + 1] !== "\n")) return null;
+  return { at, rest: cut < 0 ? "" : text.slice(cut + 2) };
+}
+
 /** A message's own words, the workbench's sentence after them when it has
     one, the agent it went out as, whether reading only was turned on or off
     with it, how many of the user's unanswered
@@ -462,7 +480,12 @@ export function spoken(
   readsOnly?: { on: boolean; by: CommandsGoBy };
   carried?: { messages: number; images: number };
   continued?: string;
+  /** When it was written, where its agent read it late. */
+  written?: number;
 } {
+  // The note on a message read late goes ahead of everything else.
+  const late = user ? writtenBefore(text) : null;
+  if (late !== null) return { ...spoken(late.rest, user), written: late.at };
   let words = text;
   let reports: string | null = null;
   let filesBack: string | null = null;
