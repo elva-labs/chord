@@ -8,6 +8,8 @@ import type { AccountSettings, AccountAppearance, ConversationItem, GateState, G
     and what its history holds. */
 export interface FakeConversation {
   partItems?: number;
+  /** The list of steps told with a part that starts after it was made. */
+  partPlan?: import("../../src/core").CurrentPlan;
   composerSupport?: boolean;
   images?: Record<string, IntegratedImage>;
   thumbnails?: Record<string, IntegratedImage>;
@@ -182,7 +184,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
             const missing = cursor !== undefined && at < 0;
             const end = request.before && !missing ? at : request.after && !missing ? Math.min(items.length, at + 1 + followed.partItems) : items.length;
             const start = request.after && !missing ? at + 1 : Math.max(0, end - followed.partItems);
-            return { items: items.slice(start, end), cut: followed.history.cut || start > 0,
+            return { items: items.slice(start, end), cut: followed.history.cut || start > 0, ...(followed.partPlan && !cursor ? { plan: followed.partPlan } : {}),
               part: { ids: items.slice(start, end).map((_, i) => `item-${start + i}`), before: start > 0, after: end < items.length, missing, shortened: false } };
           }
           return followed.history;

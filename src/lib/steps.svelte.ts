@@ -1,5 +1,6 @@
 import { onDestroy } from "svelte";
-import type { Conversation, Entry, Part, PlanPart, Turn } from "./conversation.svelte";
+import type { CurrentPlan } from "./core";
+import { newListKey, type Conversation, type Entry, type Part, type PlanPart, type Turn } from "./conversation.svelte";
 
 export const shownSteps = Symbol("shownSteps");
 
@@ -65,6 +66,27 @@ export function currentSteps(conversation: Conversation) {
     still: !complete && (stopped || ended),
     until: complete && latest.endedAt !== null ? latest.endedAt + LINGER : null,
   };
+}
+
+/** Puts a list told beside what was read where the work it is of begins.
+    What was read counts over it, and so does a message the user wrote
+    since. */
+export function placeSteps(to: Conversation, told: CurrentPlan | undefined) {
+  if (!told) return;
+  const { message, runs } = sinceMessage(to);
+  if (runs.length === 0 || runs.some(({ run }) => run.parts.some(isList))) return;
+  if (message !== null && !told.messages.includes(message)) {
+    // Some agents' records name the messages their own way: there the time
+    // tells which came first.
+    const at = to.messages[message]?.at ?? null;
+    if (told.messages.some((id) => id in to.messages) || at === null || at > told.at) return;
+  }
+  const active = told.steps.find((step) => step.status === "active");
+  runs[runs.length - 1].run.parts.unshift({
+    kind: "plan", call: null, text: null, steps: told.steps,
+    at: told.at, until: told.at, listKey: newListKey(),
+    ...(active ? { progress: active.text } : {}),
+  });
 }
 
 /** What a part is known by in every read of its conversation. */

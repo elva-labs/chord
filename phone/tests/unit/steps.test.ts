@@ -92,3 +92,80 @@ test("a computer that tells no steps leaves nothing to show", async () => {
   await talk.retry();
   expect(steps()).toBeNull();
 });
+
+/** The list as a computer tells it beside what it reads. */
+const told = (done: number, messages = ["m1"], at = 50) => {
+  const { steps } = list(done) as Extract<IntegratedEventBody, { type: "plan" }>;
+  return { messages, at, steps };
+};
+const planned = (talk: Talk) => parts(talk).filter((part) => part === "plan");
+
+describe("a list told beside a conversation that does not hold it", () => {
+  /** A followed conversation whose first read goes with `plan`. */
+  async function tellsWith(first: Items, plan: ReturnType<typeof told> | undefined, working = true) {
+    const fake = fakePhone();
+    const host = { reads: first, snapshot: { ...relaySnapshot(working), plan } as IntegratedSnapshot };
+    fake.answerCall("integrated_history", () => ({ items: host.reads, cut: false }));
+    fake.answerCall("integrated_snapshot", () => host.snapshot);
+    const talk = new Talk(fake.phone, "m", "s");
+    talks.push(talk);
+    await talk.open();
+    return { talk, host, tell: (event: IntegratedEventBody) => fake.tellItem({ machine: "m", token: "s", event: { ...event, id: "run-2" } }), steps: () => currentSteps(talk.conversation) };
+  }
+
+  test("shows at once, goes on with the next update and stays one list", async () => {
+    const { talk, host, tell, steps } = await tellsWith(items(said("m1"), started, text("a")), told(1));
+    expect(steps()).toMatchObject({ count: "2 of 4", label: "Step 2" });
+    const { listKey } = steps()!.plan;
+    host.snapshot = { ...host.snapshot, plan: told(2) };
+    await talk.retry();
+    expect(steps()).toMatchObject({ count: "3 of 4", plan: { listKey } });
+    tell(list(3));
+    expect(steps()).toMatchObject({ count: "4 of 4", plan: { listKey } });
+    expect(planned(talk)).toHaveLength(1);
+  });
+
+  test("says how far a turn that ended came", async () => {
+    const { steps } = await tellsWith(items(said("m1"), started, text("a"), ended()), told(1), false);
+    expect(steps()).toMatchObject({ label: "Ended with 3 of 4 steps left" });
+  });
+
+  test("gives way to the list the read holds", async () => {
+    const { talk, steps } = await tellsWith(items(said("m1"), started, list(2)), told(1));
+    expect(steps()).toMatchObject({ count: "3 of 4" });
+    expect(planned(talk)).toHaveLength(1);
+  });
+
+  test("is not of work on a later message", async () => {
+    const { steps } = await tellsWith(items(said("m1"), started, text("a"), ended(), said("m2"), { type: "turnStarted", messages: ["m2"] }, text("b")), told(1));
+    expect(steps()).toBeNull();
+  });
+
+  test("goes by the time where the record names messages its own way", async () => {
+    const read = items(said("x1"), { type: "turnStarted", messages: ["x1"] }, text("a"));
+    expect((await tellsWith(read, told(1))).steps()).toMatchObject({ count: "2 of 4" });
+    expect((await tellsWith(read, told(1, ["m1"], 0))).steps()).toBeNull();
+  });
+
+  for (const over of [false, true]) test(`comes with a part read from the middle of a turn, and is there once with the part before it, ${over ? "ended" : "running"}`, async () => {
+    const all = items(said("m1"), started, text("a"), list(1), text("b"), text("c"), ...(over ? [ended()] : []));
+    const fake = fakePhone();
+    fake.answerCall("integrated_history", (params) => {
+      const before = (params as { part?: { before?: string } }).part?.before !== undefined;
+      const [from, to] = before ? [0, 4] : [4, all.length];
+      return { items: all.slice(from, to), cut: !before, ...(before ? {} : { plan: told(1) }),
+        part: { ids: all.slice(from, to).map((_, at) => `i${from + at}`), before: !before, after: before, missing: false, shortened: false } };
+    });
+    fake.answerCall("integrated_snapshot", () => relaySnapshot(!over));
+    const talk = new Talk(fake.phone, "m", "s");
+    talks.push(talk);
+    await talk.open();
+    const steps = () => currentSteps(talk.conversation);
+    const shown = steps()!.label;
+    expect(shown).toBe(over ? "Ended with 3 of 4 steps left" : "Step 2");
+    await talk.earlier();
+    expect(parts(talk)).toContain("a");
+    expect(steps()).toMatchObject({ label: shown });
+    expect(planned(talk)).toHaveLength(1);
+  });
+});

@@ -1451,6 +1451,14 @@ export type IntegratedEvent = IntegratedEventBody & { id: string; seq?: number }
     say; `commands` every command of the user's that waits or runs, in
     the order sent, a running one with its output so far, absent from a
     core that does not say. */
+/** The main agent's list of steps, told beside events that do not hold it:
+    the user's messages its work answers, and when it last changed. */
+export interface CurrentPlan {
+  messages: string[];
+  at: number;
+  steps: Extract<IntegratedEventBody, { type: "plan" }>["steps"];
+}
+
 export interface IntegratedSnapshot {
   instance?: string | null;
   /** The run shown, when supplied by the phone. */
@@ -1469,6 +1477,9 @@ export interface IntegratedSnapshot {
   resumedAt?: number | null;
   tasks?: Extract<IntegratedEventBody, { type: "taskStarted" }>[];
   commands?: Extract<IntegratedEventBody, { type: "command" }>[];
+  /** Absent where the agent made no list since the user last wrote, and
+      from a core that does not say. */
+  plan?: CurrentPlan;
   /** Where the session was started to compact, as on its start. */
   compactAt?: number | null;
   compactsAsSet?: boolean;

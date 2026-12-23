@@ -180,6 +180,35 @@ test("a conversation opened midway shows the line with its first words", async (
   expect((await seen()).filter((frame) => !frame.startsWith("no line"))).toEqual(frames);
 });
 
+for (const by of ["the running session", "the part read"] as const) test(`a conversation opened in the middle of a very long turn shows the line at once, told by ${by}`, async ({ page }) => {
+  const steps = (plan(4) as Extract<IntegratedEventBody, { type: "plan" }>).steps;
+  const told = { messages: ["m2"], at: NOW, steps };
+  const work = Array.from({ length: 40 }, (_, i): IntegratedEventBody => ({ type: "text", block: `w${i}`, parent: null, text: `Went on with part ${i} of the work.`, done: true }));
+  await installFakePhone(page, { sessions: list(), conversations: { relay: {
+    snapshot: { ...relaySnapshot(), ...(by === "the running session" ? { plan: told } : {}) },
+    history: history(plan(4), ...work), partItems: 30, ...(by === "the part read" ? { partPlan: told } : {}),
+  } } });
+  await page.goto("/");
+  await expect(page.getByTestId("session-row")).toBeVisible();
+  const seen = await watch(page);
+  await page.locator('[data-testid="session-row"][data-token="relay"]').click();
+  const line = page.getByTestId("step-line");
+  await expect(line).toHaveText(`4 of 6 ${NAMES[3]}`);
+  // The thread never shows without its line first.
+  const heights = new Set((await seen()).filter((frame) => !frame.endsWith("|0")).map((frame) => frame.split("|").at(-1)));
+  expect(heights.size).toBe(1);
+  await line.tap();
+  await expect(page.getByTestId("step-list").locator("li")).toHaveCount(6);
+  await tellEvent(page, plan(5));
+  await expect(line).toHaveText(`5 of 6 ${NAMES[4]}`);
+  // The part that holds the list itself comes above, and it is there once.
+  const count = await reads(page);
+  await page.getByTestId("thread").evaluate((el) => { el.dispatchEvent(new WheelEvent("wheel")); el.scrollTop = 0; el.dispatchEvent(new Event("scroll")); });
+  await expect.poll(() => reads(page)).toBeGreaterThan(count);
+  await expect(line).toHaveText(`5 of 6 ${NAMES[4]}`);
+  expect(await page.getByTestId("planned").count()).toBeLessThanOrEqual(1);
+});
+
 for (const kept of [true, false]) test(`a connection that drops and returns leaves the open list as it is, ${kept ? "kept in" : "missing from"} the agent's records`, async ({ page }) => {
   const { line, rows } = await open(page, kept ? {} : { history: history() });
   if (!kept) await tellEvent(page, plan(3));

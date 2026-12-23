@@ -409,6 +409,7 @@ let questionCount = 0;
 /** Counts the lists of steps the same way, so one carried into a fresh
     read of its conversation is known there. */
 let listCount = 0;
+export const newListKey = () => `steps-${++listCount}`;
 
 export class Conversation {
   /** The agent's id for the conversation, the one resuming takes. */
@@ -1204,9 +1205,13 @@ export class Conversation {
     const left = this.current;
     // A turn read in two parts has its list once, as it stands in the later.
     const goesOn = later.slice(0, later.findIndex((entry) => entry.kind === "user") >>> 0);
-    if (left !== null && goesOn.some((entry) => entry.kind === "agent" && this.#planIn(entry.parts, true)))
+    // Its end is read again with the first part; there its later runs are
+    // the ones heard from no start.
+    const loose = goesOn.some((entry) => entry.kind === "agent" && this.#loose.has(entry.turn));
+    const halved = left ?? (loose ? this.entries.findLast((entry) => entry.kind === "agent")?.turn : undefined);
+    if (halved !== undefined && goesOn.some((entry) => entry.kind === "agent" && this.#planIn(entry.parts, true)))
       for (const entry of this.entries)
-        if (entry.kind === "agent" && entry.turn === left)
+        if (entry.kind === "agent" && entry.turn === halved)
           entry.parts = entry.parts.filter((part) => part.kind !== "plan" || part.text !== null);
     this.entries = [...this.entries, ...later];
     this.current = running;
@@ -1434,7 +1439,7 @@ export class Conversation {
             steps: event.steps,
             at: now,
             until: now,
-            ...(list ? { listKey: `steps-${++listCount}` } : {}),
+            ...(list ? { listKey: newListKey() } : {}),
           };
           parts.push(plan);
         } else {

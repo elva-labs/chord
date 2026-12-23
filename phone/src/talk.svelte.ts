@@ -30,10 +30,10 @@ import { following } from "./sessions.svelte";
 import { Conversation, type Message, type Request } from "$lib/conversation.svelte";
 import { withImagesOf } from "$lib/historyImages";
 import { aroundSnapshot, runOf, seqOf, snapshotSeq } from "$lib/snapshotPlace";
-import { carrySteps } from "$lib/steps.svelte";
+import { carrySteps, placeSteps } from "$lib/steps.svelte";
 import { isOwn, mcpName } from "$lib/thread";
 import type { Part } from "$lib/conversation.svelte";
-import type { HistoryOf, IntegratedHistory, IntegratedImage, IntegratedRunsOn, IntegratedSnapshot, IntegratedSettings, HarnessMode, ReadsOnlyHold, PermissionChoice } from "./core";
+import type { CurrentPlan, HistoryOf, IntegratedHistory, IntegratedImage, IntegratedRunsOn, IntegratedSnapshot, IntegratedSettings, HarnessMode, ReadsOnlyHold, PermissionChoice } from "./core";
 import { onceOpen } from "./gate.svelte";
 import { outboxOf, type Outbox } from "./outbox.svelte";
 import { ANOTHER_RUN, unsure, completed, NO_CONVERSATION, NOT_RUNNING, words, type ConversationItem, type ConversationMethod, type FollowedEvent, type Phone } from "./phone";
@@ -274,6 +274,7 @@ export class Talk {
         this.#live = (live ?? []).filter(item => !["compacting", "compacted"].includes(item.event.type));
         const of: HistoryOf = { agent: "claude-code", project: this.machine, session: this.token };
         this.conversation.lay({ items: [...cached.items, ...this.#live].map((item) => withImagesOf(item, of)), cut: cached.cut }, null);
+        placeSteps(this.conversation, cached.plan);
         this.#showUnsent(this.conversation);
         this.hasEarlier = cached.part?.before ?? false;
         this.phase = "open";
@@ -561,7 +562,7 @@ export class Talk {
         { items: earlier.read.items.map((item) => withImagesOf(item, of)), cut: earlier.read.cut },
         snapshot === null ? null : runOf(snapshot),
       );
-    this.#lay(fresh, snapshot);
+    this.#lay(fresh, snapshot, earlier.read?.plan);
     // A session with nothing said in it has an empty history.
     const none = earlier.why === null || earlier.why === NO_CONVERSATION;
     const covered = completeSince ? [...this.#sentAfterCursor].filter(([id, cursor]) =>
@@ -641,8 +642,9 @@ export class Talk {
   /** Lays the events held around `snapshot`, where there is one, and
       takes the events as they come from here. From a core that does not
       say where the snapshot stands among them, what the events say the
-      session waits on counts over it. */
-  #lay(conversation: Conversation, snapshot: IntegratedSnapshot | null) {
+      session waits on counts over it. `plan` is the list of steps told
+      with the history. */
+  #lay(conversation: Conversation, snapshot: IntegratedSnapshot | null, plan?: CurrentPlan) {
     this.harnessControls = (snapshot as (IntegratedSnapshot & { phoneHarness?: HarnessControls }) | null)?.phoneHarness ?? null;
     this.controlsAvailable = (snapshot as (IntegratedSnapshot & { phoneComposer?: boolean }) | null)?.phoneComposer === true;
     this.instance = snapshot?.instance ?? null;
@@ -651,12 +653,15 @@ export class Talk {
     this.#held = null;
     this.#laid = undefined;
     if (snapshot === null) {
+      placeSteps(conversation, plan);
       for (const event of held) this.#apply(conversation, event);
       return;
     }
     const { before, after, marked } = aroundSnapshot(held, snapshot);
     for (const event of before) this.#apply(conversation, event);
     conversation.restore(snapshot, marked ? [] : held);
+    placeSteps(conversation, snapshot.plan);
+    placeSteps(conversation, plan);
     this.#hideRemoved(conversation);
     conversation.late = conversation.earlier !== "read";
     this.#laid = snapshotSeq(snapshot);
