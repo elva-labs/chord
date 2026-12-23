@@ -279,6 +279,7 @@ export interface AccountSettings {
 export interface Phone {
   notifications?(save?:import("./notifications.svelte").Choices):Promise<import("./notifications.svelte").Preferences|null>;
   destination?(event:string):Promise<import("./notifications.svelte").Resolution>;
+  pictureCache?(machine: string, token: string, id: string, full: boolean, image?: import("./core").IntegratedImage): Promise<import("./core").IntegratedImage | null>;
   historyCache?(machine: string, token: string, history?: import("./historyParts").ReadHistory): Promise<import("./historyParts").ReadHistory | null>;
   /** Sealed outgoing words, scoped to the current account. */
   outgoing?(words?: string): Promise<string | null>;
@@ -407,6 +408,7 @@ function scopedPhone(account: number | null): Phone {
   };
   return {
     ...tauriPhone,
+    pictureCache: (machine, token, id, full, image) => ask("history_cache", { machine, token, history: null, picture: { id, full, image } }),
     historyCache: (machine, token, history) => ask("history_cache", { machine, token, history: history ?? null }),
     outgoing: (words) => ask<string | null>("outgoing", { words: words ?? null }),
     forAccount: () => scopedPhone(account),
