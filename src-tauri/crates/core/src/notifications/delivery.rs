@@ -1082,6 +1082,7 @@ mod loop_tests {
             self.world.fake.answer(
                 200,
                 &crate::account_crypto::wire::Account {
+                    messages: None,
                     notifications: Some(NotificationsCapability {
                         state: NotificationsState::On,
                         senders: vec![],
