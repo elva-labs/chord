@@ -81,16 +81,31 @@ impl Sent {
         }
     }
 
-    /// The frames to publish again at `now`, to `to` or to every device,
-    /// in publication order. A full window can take longer to replay
-    /// than the receiver can hold a later frame for a missing one.
+    /// On local takeover the socket can have a whole window of unsent
+    /// frames, so drain in order. When a peer resubscribes, a short hole
+    /// near the end can already be timed by a newer frame. Move the tail
+    /// ahead of the middle, keeping each range in order. Start with enough
+    /// of the prefix that the remaining replay fits the older receiver's
+    /// two-second hold even when the entire window was lost.
     pub fn again(&mut self, now: Instant, to: Option<Id>) -> Vec<(Id, Vec<u8>)> {
         self.forget_old(now);
-        let again: Vec<(Id, Vec<u8>)> = self
+        let mut frames: Vec<_> = self
             .frames
             .iter()
-            .filter(|kept| to.is_none_or(|to| to == kept.to))
-            .map(|kept| (kept.to, kept.frame.clone()))
+            .filter(|k| to.is_none_or(|to| k.to == to))
+            .collect();
+        if to.is_some() {
+            let prefix = frames.partition_point(|k| {
+                now.saturating_duration_since(k.at) > Duration::from_millis(1900)
+            });
+            let tail = frames.partition_point(|k| {
+                now.saturating_duration_since(k.at) > Duration::from_millis(650)
+            });
+            frames[prefix..].rotate_left(tail - prefix);
+        }
+        let again: Vec<_> = frames
+            .into_iter()
+            .map(|k| (k.to, k.frame.clone()))
             .collect();
         self.again += again.len();
         again

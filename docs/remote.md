@@ -765,9 +765,12 @@ reaching it goes to neither connection. The old connection may also
 have unsent frames. Each device announces its new connection first and
 replays the last three seconds of session traffic. Peers that hear the
 announcement replay what they sent that device in the same window.
-Replay keeps publication order and precedes queued traffic. At the
-connection's pace the replay can take longer than the two seconds the
-receiver would wait for an earlier frame. It reads each frame once.
+Replay precedes queued traffic. A sender changing its own connection
+replays in order. When the receiver reconnects, the sender starts in
+order until 1.9 seconds remain, then sends the latest 650 milliseconds
+before the middle. This covers short subscription gaps before the
+receiver times out and keeps each part in order. The receiver delivers
+each frame once in counter order.
 
 For a client upload of at least 64 KiB in one batch, the client checks
 the broker after the batch leaves the socket writer. It subscribes again
@@ -804,8 +807,9 @@ control has no effect. Controls travel outside the ordered stream and need
 no acknowledgement. After 500 milliseconds without another publish, a
 sender still awaiting acknowledgement can report its last counter up to
 three times. This exposes loss even at the end of a reply. A gap exposed
-by later data still ends the session after two seconds or more than 256
-held frames. A peer without repair uses only the renewal cache.
+by later data ends the session after two seconds without advancing the
+next missing counter. The receiver holds at most 256 frames and keeps
+each for at most four seconds. A peer without repair uses only the renewal cache.
 
 ## When the app opens again
 
