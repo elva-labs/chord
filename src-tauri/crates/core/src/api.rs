@@ -151,6 +151,7 @@ impl Drop for HarnessReservation {
 }
 
 pub struct Core {
+    pub(crate) pictures: crate::history_picture::Transfers,
     registry: adapter::SharedRegistry,
     desired_harnesses: adapter::SharedRegistry,
     saved_harnesses: Mutex<HashMap<String, (String, Arc<adapter::Registry>)>>,
@@ -746,6 +747,7 @@ impl Core {
             running: Arc::default(),
             passes: Arc::default(),
             leading: Arc::default(),
+            pictures: Default::default(),
             sessions_held: Arc::default(),
             home,
         }
@@ -7600,6 +7602,7 @@ pub(crate) mod tests {
             judging: Arc::clone(&judging),
         }));
         Core {
+            pictures: Default::default(),
             desired_harnesses: adapter::SharedRegistry::new((*registry.snapshot()).clone()),
             authors: crate::message_authors::Authors::new(Some(home)),
             registry,

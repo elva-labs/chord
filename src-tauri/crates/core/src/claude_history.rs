@@ -1173,8 +1173,7 @@ impl Reader {
             if self.images_apart {
                 for (place, image) in images.iter_mut().enumerate() {
                     if !image.data.is_empty() {
-                        image.data = String::new();
-                        image.at = Some(format!("{message}/{place}"));
+                        image.separate(format!("{message}/{place}"));
                     }
                 }
             }
@@ -1762,6 +1761,7 @@ fn prompt(content: &Value, origin: Option<&str>) -> Prompt {
                                 media_type: kind.to_string(),
                                 data: data.to_string(),
                                 at: None,
+                                picture: None,
                             });
                         }
                     }

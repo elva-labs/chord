@@ -1402,6 +1402,9 @@ fn run(
             }
         }
         "history_images" => {
+            if params.get("picture").is_some() {
+                return core.pictures.read(core, parse(params)?);
+            }
             let p: HistoryImagesParams = parse(params)?;
             let config_dir = history_dir(core, &p.agent, p.config_dir, p.account.as_deref())?;
             value(core.history_images(
@@ -2542,6 +2545,100 @@ mod tests {
         )
         .unwrap();
         assert_eq!(images, json!([]));
+    }
+
+    #[test]
+    fn phone_pictures_are_scoped_to_held_history_and_read_in_parts() {
+        crate::scratch::isolate();
+        let home = Scratch::new("protocol-picture");
+        let project = std::path::Path::new("/projects/demo");
+        let work = home.join("work");
+        let folder = crate::claude_records::directory_for(&work, project);
+        std::fs::create_dir_all(&folder).unwrap();
+        use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+        use image::ImageEncoder;
+        // Two parts, under the test reader's 64 KiB line limit.
+        let mut bytes = Vec::new();
+        PngEncoder::new_with_quality(
+            &mut bytes,
+            CompressionType::Uncompressed,
+            FilterType::NoFilter,
+        )
+        .write_image(
+            &vec![72; 120 * 90 * 3],
+            120,
+            90,
+            image::ExtendedColorType::Rgb8,
+        )
+        .unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let entry = json!({"type":"user","uuid":"u-1","parentUuid":null,"message":{"role":"user","content":[
+            {"type":"image","source":{"type":"base64","media_type":"image/png","data":data}}
+        ]}});
+        let path = folder.join("s1.jsonl");
+        std::fs::write(&path, format!("{entry}\n")).unwrap();
+        let core = Core::at_home_with_registry(
+            Arc::new(Recorder::default()),
+            Some(home.to_path_buf()),
+            crate::adapter::Registry::default(),
+        );
+        core.settings_set(
+            &json!({"accounts":{"list":{"Work":{"directories":{"claude-code":work}}}}}),
+        )
+        .unwrap();
+        let history = dispatch(
+            &core,
+            "integrated_history",
+            json!({
+                "project":project,"agent":"claude-code","session":"s1","account":"Work","part":{}
+            }),
+            no_output,
+        )
+        .unwrap();
+        let image = &history["items"][0]["event"]["images"][0];
+        assert_eq!(image["data"], "");
+        let picture = &image["picture"];
+        assert_eq!(picture["width"], 120);
+        assert_eq!(picture["height"], 90);
+        let ask = |params| dispatch(&core, "history_images", params, no_output);
+        let mut params = json!({"token":"t","picture":picture["id"],"full":false,"offset":0});
+        assert_eq!(ask(params.clone()).unwrap(), Value::Null);
+        core.sessions_held_here(vec![serde_json::from_value(json!({
+            "token":"t","project":project,"harness":"claude-code","conversation":"s1","harnessAccount":"Work"
+        })).unwrap()]);
+        let mut forged = params.clone();
+        forged["project"] = json!("/elsewhere");
+        assert!(ask(forged).is_err());
+        let mut unknown = params.clone();
+        unknown["picture"] = json!("x".repeat(43));
+        assert_eq!(ask(unknown).unwrap(), Value::Null);
+        let small = ask(params.clone()).unwrap();
+        assert_eq!(small["mediaType"], "image/jpeg");
+        assert!(small["total"].as_u64().unwrap() <= 32768);
+        params["full"] = json!(true);
+        let mut got = String::new();
+        assert!(data.len() > 32768);
+        while got.len() < data.len() {
+            params["offset"] = json!(got.len());
+            if !got.is_empty() {
+                assert!(dispatch_by(
+                    &core,
+                    "history_images",
+                    params.clone(),
+                    Some(crate::caller::By::default()),
+                    no_output
+                )
+                .is_err());
+            }
+            let chunk = ask(params.clone()).unwrap();
+            let part = chunk["data"].as_str().unwrap();
+            assert!(part.len() <= 32768);
+            got.push_str(part);
+        }
+        assert_eq!(got, data);
+        std::fs::remove_file(path).unwrap();
+        params["offset"] = json!(0);
+        assert_eq!(ask(params).unwrap(), Value::Null);
     }
 
     // A history asked for with its images apart carries none of their

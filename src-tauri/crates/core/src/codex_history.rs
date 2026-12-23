@@ -446,6 +446,7 @@ fn data_image(url: &str) -> Option<Image> {
         media_type: media_type.to_string(),
         data: data.to_string(),
         at: None,
+        picture: None,
     })
 }
 
