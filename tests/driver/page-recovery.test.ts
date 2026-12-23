@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout } from "node:timers/promises";
 import { By } from "selenium-webdriver";
 import { expect, it } from "vitest";
 import { DAEMON, launch, openProjects, waitForPaneText } from "./harness";
@@ -38,8 +39,20 @@ it.runIf(process.platform === "linux")("recovers a window blocked by a presented
       input: messages.map(message => JSON.stringify(message)).join("\n") + "\n",
     });
     expect(result.toString()).toContain("Presented 1 file.");
-    const question = x("search", "--sync", "--onlyvisible", "--all", "--pid", pid,
-      "--name", "^This window isn.t answering$");
+    // xdotool matches bytes, so the title with its curly apostrophe is
+    // compared here.
+    let titles: string[] = [];
+    let question = "";
+    for (const until = Date.now() + 45_000; question === "" && Date.now() < until; await setTimeout(500)) {
+      try {
+        const windows = x("search", "--onlyvisible", "--all", "--pid", pid, "--name", ".").split("\n");
+        titles = windows.map(window => x("getwindowname", window));
+        question = windows[titles.indexOf("This window isn’t answering")] ?? "";
+      } catch {
+        // A window that closed between the two calls has no name to give.
+      }
+    }
+    expect(question, `the question never came; the windows were ${JSON.stringify(titles)}`).not.toBe("");
     x("windowactivate", "--sync", question, "key", "space");
     await driver.wait(async () => {
       try {
