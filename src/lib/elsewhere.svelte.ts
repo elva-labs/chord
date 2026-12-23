@@ -32,7 +32,7 @@ import {
 import { continuing, type Move } from "$lib/continuing.svelte";
 import { installed } from "$lib/harness.svelte";
 import { GOING_ON_WAIT } from "$lib/instructions";
-import { openOnOf } from "$lib/openOn.svelte";
+import { openOnOf } from "$lib/openable";
 import { hostOf } from "$lib/remotePath";
 import { sources } from "$lib/sourceHold.svelte";
 import { outsideFolder } from "$lib/senders.svelte";

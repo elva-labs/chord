@@ -34,10 +34,9 @@ import {
 } from "$lib/core";
 import { closeElsewhere, elsewhere, leaveHosted, samePath, showElsewhere } from "$lib/elsewhere.svelte";
 import { installed } from "$lib/harness.svelte";
-import { handleOf, resume as resumeRun } from "$lib/integrated.svelte";
 import { broughtBack } from "$lib/movedAway.svelte";
 import { questionOf, toldLine, type Question } from "$lib/moveWords";
-import { openOnOf, reattach } from "$lib/openOn.svelte";
+import { openOnOf } from "$lib/openable";
 import { apart, apartAtStart } from "$lib/relay.svelte";
 import { hostOf } from "$lib/remotePath";
 import { canIntegrate } from "$lib/sessionKind.svelte";
@@ -81,6 +80,23 @@ export const continuing = $state({
   /** The moves the core lists as waiting for the account's answer. */
   waiting: [] as ContinueWaitingRun[],
 });
+
+/** What the integrated runs hand in: the run a session has now, and
+    starting it again. They import this module, so it does not import
+    them. */
+let runs: { handleOf: (key: string) => string | null; resume: (key: string) => void } = {
+  handleOf: () => null,
+  resume: () => {},
+};
+export function onRuns(given: typeof runs) {
+  runs = given;
+}
+
+/** Picks up a session open live on its machine again, handed in likewise. */
+let reattach: (one: ElsewhereSession) => Promise<void> = async () => {};
+export function onReattach(given: typeof reattach) {
+  reattach = given;
+}
 
 /** How the user answers a question: go on past it, give the move up, or
     move under another account. */
@@ -453,7 +469,7 @@ export async function undoMove(token: string): Promise<void> {
   const shown = onScreen(token);
   continuing.moves[token] = { phase: "returning" };
   try {
-    const run = row === undefined ? null : handleOf(row.key);
+    const run = row === undefined ? null : runs.handleOf(row.key);
     if (run !== null) await core().integratedStop(run);
     const undone = await core().accountMoveBack(token);
     delete continuing.arrived[token];
@@ -474,7 +490,7 @@ export async function undoMove(token: string): Promise<void> {
       tip: words(error),
       again: false,
     };
-    if (row !== undefined && byKey(row.key) !== null) resumeRun(row.key);
+    if (row !== undefined && byKey(row.key) !== null) runs.resume(row.key);
   }
 }
 

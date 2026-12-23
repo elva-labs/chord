@@ -10,7 +10,8 @@
   import { elsewhere, machineName } from "$lib/elsewhere.svelte";
   import { harnessName } from "$lib/harness.svelte";
   import { copyFrom, copyLine } from "$lib/moveWords";
-  import { openOn, openOnOf } from "$lib/openOn.svelte";
+  import { openOnOf } from "$lib/openable";
+  import { openOn } from "$lib/openOn.svelte";
   import { atStart } from "$lib/relay.svelte";
 
   let { session }: { session: ElsewhereSession } = $props();

@@ -77,7 +77,8 @@
   import MoveTag from "$lib/components/MoveTag.svelte";
   import MachineTag from "$lib/components/MachineTag.svelte";
   import { apart } from "$lib/relay.svelte";
-  import { actionFor, openOn, openOnMachine, openOnOf } from "$lib/openOn.svelte";
+  import { actionFor, openOn, openOnMachine } from "$lib/openOn.svelte";
+  import { openOnOf } from "$lib/openable";
   import {
     closeElsewhere,
     closeElsewhereIfMoved,

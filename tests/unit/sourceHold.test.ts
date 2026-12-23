@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { ElsewhereSession } from "$lib/core";
 import { cancelHold, holdSource, moveNow, releaseSource, sources } from "$lib/sourceHold.svelte";
 
-vi.mock("$lib/openOn.svelte", () => ({ openOnOf: () => ({ kind: "open", device: "source" }) }));
+vi.mock("$lib/openable", () => ({ openOnOf: () => ({ kind: "open", device: "source" }) }));
 const one = { token: "session" } as ElsewhereSession;
 const hold = vi.fn();
 afterEach(async () => {

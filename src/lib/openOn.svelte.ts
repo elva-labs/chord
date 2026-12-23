@@ -6,94 +6,21 @@
  * The same host guards a resume against a simultaneous start.
  */
 import { tick } from "svelte";
-import { onItsWay } from "$lib/continuing.svelte";
-import { core, type ElsewhereSession, type RelayMachine, type RelayStanding, type SessionHereRow } from "$lib/core";
+import { onItsWay, onReattach } from "$lib/continuing.svelte";
+import { core, type ElsewhereSession, type SessionHereRow } from "$lib/core";
 import { closeElsewhereIfMoved, elsewhere, host, leaveHosted, showElsewhere } from "$lib/elsewhere.svelte";
 import { dropKept, followHeldRun, handleOf } from "$lib/integrated.svelte";
-import { apart, atStart, lastSeenLine, readRelay, relay } from "$lib/relay.svelte";
+import { openOnOf } from "$lib/openable";
+import { atStart, readRelay } from "$lib/relay.svelte";
 import { hostOf } from "$lib/remotePath";
 import { byKey, close, followTerminal, reopened, sessions, type Session } from "$lib/sessions.svelte";
 import { waitForHeldRun } from "$lib/sessionsHeld.svelte";
 import { goTo, isOpen, openProject, workspace } from "$lib/workspace.svelte";
 
-/** Whether the session can be opened on its machine:
-    - `looking`: the relay is still finding out;
-    - `open`: the machine may be opened and is there;
-    - `off`: it may be opened but cannot be now, with why in `line`, and
-      in one `word` where it sleeps or is offline;
-    - `closed`: it does not let other machines open it, with how to change
-      that in `tip`;
-    - null while nothing is known of the machine. */
-export type OpenOn =
-  | { kind: "looking"; name: string }
-  | { kind: "open"; name: string; device: string }
-  | { kind: "off"; name: string; line: string; tip: string | null; word?: "Asleep" | "Offline" }
-  | { kind: "closed"; name: string; line: string; tip: string };
-
 export const openOn = $state({
   /** Why opening failed, by token. */
   failed: {} as Record<string, string>,
 });
-
-/** Whether to open `one` on its machine, from where the
-    relay stands for the account and the machines it lists. */
-export function openOnFor(
-  one: ElsewhereSession,
-  standing: RelayStanding,
-  machines: RelayMachine[],
-  now: number,
-): OpenOn | null {
-  if (one.machineId === "") return null;
-  const machine = machines.find((listed) => listed.machine === one.machineId) ?? null;
-  const named = one.machine ?? machine?.name ?? null;
-  const name = named === null ? "another machine" : apart(named);
-  const off = (line: string, tip: string | null = null) => ({ kind: "off" as const, name, line, tip });
-  switch (standing.state) {
-    case "starting":
-    case "connecting":
-      return { kind: "looking", name };
-    case "connected":
-      break;
-    case "off":
-      return off(`${atStart(name)} cannot be opened from here for now.`, "Opening machines through your Chord account is off.");
-    case "blocked":
-      return off(`${atStart(name)} cannot be opened from here for now.`, "Opening machines through your Chord account is paused.");
-    case "upgrade":
-      return off(`Update Chord on this machine to open ${name}.`);
-    default:
-      return null;
-  }
-  // A device can still be waiting to identify its machine.
-  const looking = (row: RelayMachine) => row.looking || row.state === "looking";
-  if (machine ? looking(machine) : machines.some((row) => row.machine === null && looking(row)))
-    return { kind: "looking", name };
-  if (machine === null) return null;
-  switch (machine.state) {
-    case "online":
-      return machine.choosable ? { kind: "open", name, device: machine.device } : null;
-    case "closed":
-      return {
-        kind: "closed",
-        name,
-        line: `${atStart(name)} is not open to your other machines.`,
-        tip: `To open it from here, turn it on there: Settings › Remote machines › Let your other machines open this one.`,
-      };
-    case "asleep":
-      return { ...off(`${atStart(name)} is asleep.`, lastSeenLine(machine.lastSeen, now)), word: "Asleep" };
-    case "offline":
-      return { ...off(`${atStart(name)} is offline.`, lastSeenLine(machine.lastSeen, now)), word: "Offline" };
-    case "update":
-      return off(`${atStart(name)} needs a newer Chord.`);
-    case "app_update":
-      return off(`Update Chord on this machine to open ${name}.`);
-  }
-  return null;
-}
-
-/** Whether to open `one` on its machine now. */
-export function openOnOf(one: ElsewhereSession, now = Date.now()): OpenOn | null {
-  return openOnFor(one, relay.standing, relay.machines, now);
-}
 
 /** A pick waits for discovery. A session on its way here is shown with its
     line, and one whose machine is out of reach with why. */
@@ -251,6 +178,9 @@ export async function reattach(one: ElsewhereSession): Promise<void> {
     // The row says that its session stopped, and offers to resume it.
   }
 }
+
+// A move that stops here has the session picked up on its machine again.
+onReattach(reattach);
 
 /** Test seam. */
 export function resetOpenOn() {

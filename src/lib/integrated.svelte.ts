@@ -6,7 +6,7 @@ import { earlierIdChanged } from "$lib/earlier.svelte";
 import { dropDraft, keepDraft, keptDraft } from "$lib/askDrafts";
 import type { QuestionDraft } from "$lib/requestAsk";
 import { lineBack, lineDelivered, takeLine } from "$lib/continuedLines";
-import { stayHere } from "$lib/continuing.svelte";
+import { onRuns, stayHere } from "$lib/continuing.svelte";
 import { tick } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
 import { withoutArrowControls } from "$lib/strayKeys";
@@ -518,6 +518,7 @@ export function waitsOn(session: Session): "question" | "permission" | null {
 }
 
 onWaitingCheck(waitsOn);
+onRuns({ handleOf, resume: (key) => void resume(key) });
 
 /** What an integrated session waits for, in one line, or null where it
     waits on nothing. Null for a terminal, whose hooks say only that it is
