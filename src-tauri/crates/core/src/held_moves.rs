@@ -107,14 +107,18 @@ pub(crate) fn check_claimed(home: &Path, token: &str) -> Result<(), String> {
 /// yet, by token.
 pub(crate) const MOVED_HERE: &str = "moved-here.json";
 
+/// The file beside [`MOVED_HERE`] of the moves here that brought messages,
+/// which are not undone.
+pub(crate) const STAYS_HERE: &str = "stays-here.json";
+
 /// Whether an entry of [`MOVED_HERE`] is of a session on its way back to
 /// the machine it came from, or back there with no window told yet.
 pub(crate) fn returning(entry: &Value) -> bool {
     entry["goingBack"] == true
 }
 
-/// Whether an entry of [`MOVED_HERE`] is of a session that brought messages,
-/// which is not moved back.
+/// Whether an entry is of a session that brought messages, which is not
+/// moved back and is kept in [`STAYS_HERE`].
 pub(crate) fn stays(entry: &Value) -> bool {
     entry["stays"] == true
 }

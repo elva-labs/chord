@@ -4639,3 +4639,29 @@ fn a_session_is_taken_in_by_one_run_at_a_time() {
     gate.open();
     assert!(continued(&two.taken(&asked)));
 }
+
+/// The file `name` in the state folder of this machine.
+fn kept_in(two: &Two, name: &str) -> PathBuf {
+    crate::home::dir(two._home._home.path()).join(name)
+}
+
+#[test]
+fn an_earlier_version_is_offered_no_undo_of_a_session_that_brought_messages() {
+    let two = Two::new("undo-downgrade");
+    let (_source, asked, _) = two.sent(vec![message("next")]);
+    // An earlier move of it could be undone.
+    let file = kept_in(&two, crate::held_moves::MOVED_HERE);
+    fs::write(
+        &file,
+        json!({ TOKEN: { "movedAt": 1 }, "other": { "movedAt": 1 } }).to_string(),
+    )
+    .unwrap();
+    assert!(continued(&two.taken(&asked)));
+    // What an earlier version reads, each entry of which it can undo.
+    let read: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(read, json!({ "other": { "movedAt": 1 } }));
+    let listed = two.here.moved_here();
+    assert_eq!((listed.len(), listed[0].undo), (1, false));
+    two.here.stay_here(TOKEN).unwrap();
+    assert!(!kept_in(&two, crate::held_moves::STAYS_HERE).exists());
+}

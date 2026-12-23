@@ -1994,24 +1994,60 @@ impl Inner {
         &self,
         edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> T,
     ) -> Result<T, String> {
+        self.edit_moves(false, edit)
+    }
+
+    /// Edits the moves here, those that stay among them. They are kept in a
+    /// file of their own: an earlier version of Chord offers every move of
+    /// [`crate::held_moves::MOVED_HERE`] to be undone. With `aside`, a file
+    /// that is damaged is set aside under another name and begun anew.
+    fn edit_moves<T>(
+        &self,
+        aside: bool,
+        edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> T,
+    ) -> Result<T, String> {
+        type Moves = serde_json::Map<String, serde_json::Value>;
         let _one = super::holding::held(&self.moves.here);
-        let path = crate::home::dir(&self.home).join(crate::held_moves::MOVED_HERE);
-        let mut all = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|e| format!("{} could not be read ({e})", path.display()))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
-            Err(e) => return Err(format!("{}: {e}", path.display())),
-        };
-        let before = all.clone();
-        let done = edit(&mut all);
-        if all.is_empty() {
-            match std::fs::remove_file(&path) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
-                _ => {}
+        let folder = crate::home::dir(&self.home);
+        let read = |name: &str| -> Result<Moves, String> {
+            let path = folder.join(name);
+            match std::fs::read(&path) {
+                Ok(bytes) => match serde_json::from_slice(&bytes) {
+                    Ok(all) => Ok(all),
+                    Err(_) if aside => std::fs::rename(&path, path.with_extension("damaged"))
+                        .map(|()| Moves::new())
+                        .map_err(|e| format!("{}: {e}", path.display())),
+                    Err(e) => Err(format!("{} could not be read ({e})", path.display())),
+                },
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Moves::new()),
+                Err(e) => Err(format!("{}: {e}", path.display())),
             }
-        } else if all != before {
-            let text = serde_json::to_string(&all).map_err(|e| e.to_string())?;
-            crate::hook::write_whole_at(&path, &text, None)?;
+        };
+        let write = |name: &str, all: &Moves| -> Result<(), String> {
+            let path = folder.join(name);
+            if all.is_empty() {
+                return match std::fs::remove_file(&path) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+                    _ => Ok(()),
+                };
+            }
+            let text = serde_json::to_string(all).map_err(|e| e.to_string())?;
+            crate::hook::write_whole_at(&path, &text, None).map(|_| ())
+        };
+        let undoable = read(crate::held_moves::MOVED_HERE)?;
+        let staying = read(crate::held_moves::STAYS_HERE)?;
+        // One in both was being written as one that stays.
+        let mut all = undoable.clone();
+        all.extend(staying.clone());
+        let done = edit(&mut all);
+        let (stays, moved): (Moves, Moves) = all
+            .into_iter()
+            .partition(|(_, entry)| crate::held_moves::stays(entry));
+        if stays != staying {
+            write(crate::held_moves::STAYS_HERE, &stays)?;
+        }
+        if moved != undoable {
+            write(crate::held_moves::MOVED_HERE, &moved)?;
         }
         Ok(done)
     }
@@ -2339,12 +2375,8 @@ impl Inner {
     }
 
     fn stay_here(&self, token: &str) -> Result<(), String> {
-        let path = crate::home::dir(&self.home).join(crate::held_moves::MOVED_HERE);
         // Moves that do not read are never undone, so nothing is at stake.
-        let reads = std::fs::read(&path).is_ok_and(|bytes| {
-            serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&bytes).is_ok()
-        });
-        if !reads {
+        if self.moves_here(|_| ()).is_err() {
             return Ok(());
         }
         self.keep_move(token)
