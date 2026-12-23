@@ -305,6 +305,11 @@ impl Mailbox {
         if !self.is_open() {
             return Vouched::Unknown(Waits::Closed);
         }
+        self.ask_also_closed(phone)
+    }
+
+    /// The same, also while other devices may not open this machine.
+    pub(crate) fn ask_also_closed(self: &Arc<Self>, phone: &str) -> Vouched {
         let Ok(phone) = phone.parse::<Id>() else {
             return Vouched::Unknown(Waits::Account);
         };
@@ -400,6 +405,10 @@ impl Mailbox {
                 Mail::Letter(_) => {}
                 Mail::Unreadable { id } => opened.refuse(&id, RefusalReason::Unreadable)?,
                 Mail::AskedBack { id, from, written } => {
+                    if core.leaves_with(taken, &message_id(&id)) {
+                        // Listed again until the move has ended.
+                        continue;
+                    }
                     core.take_back_mailed(taken, &message_id(&id));
                     // Claimed again, it is no longer listed.
                     opened.claim(&id, &from, written)?;
@@ -438,6 +447,26 @@ impl Mailbox {
                 return Ok(soon);
             }
         }
+    }
+
+    /// Has the claims `rows` still owe answered, as their session is about
+    /// to leave this machine: the account knows them as this machine's.
+    pub(crate) fn claims_owed(
+        &self,
+        core: &Core,
+        taken: &Taken,
+        rows: &[Row],
+    ) -> Result<(), String> {
+        let owed = |row: &&Row| row.claim.as_ref().is_some_and(|claim| claim.owed);
+        let mut rows = rows.iter().filter(owed).peekable();
+        if rows.peek().is_none() {
+            return Ok(());
+        }
+        let opened = self.post.open()?;
+        for row in rows.filter(|row| !row.unclaimed()) {
+            self.step(core, taken, &*opened, row)?;
+        }
+        Ok(())
     }
 
     fn step(
@@ -626,6 +655,10 @@ impl Mailbox {
         if let Some(run) = core.live_run(session) {
             lock(&self.not_started).remove(session);
             return Some(run);
+        }
+        if core.held_for_move(session).is_some() {
+            // Not for long: the end of the move has the mailbox visited.
+            return None;
         }
         if let Some(at) = lock(&self.not_started).get(session) {
             if at.elapsed() < NOT_STARTED {

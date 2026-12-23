@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use super::*;
 use crate::caller::By;
+use crate::held_moves::Mark;
 use crate::integrated::{Event, Image, MessageSender};
 use crate::late::Before;
 use crate::mailbox::Checked;
-use crate::taken::{Body, Found, Incoming, Row, Signed, State, Taken, Vouched, Waits};
+use crate::taken::{Body, Found, Incoming, Row, Sender, Signed, State, Taken, Vouched, Waits};
 
 /// Why a message the agent may have read is not handed over again. A phone
 /// knows this answer by its words.
@@ -262,6 +263,11 @@ impl Core {
         }
         match found {
             Found::Ours => {}
+            Found::Left if self.held_for_move(&session).is_some() => {
+                // It goes along with its session, or waits here again.
+                taken.leave(message);
+                return Err(ALREADY.into());
+            }
             Found::Left => {
                 let row = taken.row(message).ok().flatten();
                 if row.is_some_and(|row| self.has(&row)) {
@@ -272,7 +278,9 @@ impl Core {
             Found::Known(_) if older_had => return Err(ALREADY.into()),
             Found::Known(State::Unknown) => return Err(UNKNOWN.into()),
             Found::Known(State::Passed | State::Refused) => return Err(LET_GO.into()),
-            Found::Known(State::Held | State::Handing | State::Given) => return Err(ALREADY.into()),
+            Found::Known(State::Held | State::Handing | State::Given | State::Moved) => {
+                return Err(ALREADY.into())
+            }
         }
         if signed.is_some_and(|signed| !self.claims(message, signed)) {
             return Err(LET_GO.into());
@@ -330,6 +338,9 @@ impl Core {
         let run_goes = !self.integrated.running(id)
             || error == crate::integrated::GOING_BACK
             || self.goes_on_here(id).is_err();
+        if run_goes && self.stays_behind(taken, message) {
+            return false;
+        }
         if run_goes {
             // The words went nowhere, so the next run is handed them.
             if let Err(error) = taken.unhand(message) {
@@ -338,6 +349,114 @@ impl Core {
             taken.leave(message);
         }
         run_goes
+    }
+
+    /// The record of the move the session `token` is held here for, where it
+    /// is. One that does not read holds the session as well.
+    pub(crate) fn held_for_move(&self, token: &str) -> Option<Option<Mark>> {
+        let home = self.home()?;
+        match crate::held_moves::read(home, token) {
+            Ok(mark) => mark.map(Some),
+            Err(_) => Some(None),
+        }
+    }
+
+    /// Whether the message waits here with a session that is held for a
+    /// move, so that it may be on its way to another machine.
+    pub(crate) fn leaves_with(&self, taken: &Taken, message: &str) -> bool {
+        let row = taken.row(message).ok().flatten();
+        row.is_some_and(|row| {
+            matches!(row.state, State::Held | State::Handing)
+                && self.held_for_move(&row.session).is_some()
+        })
+    }
+
+    /// Whether the session of a message leaves this machine, or has left
+    /// it, without the message.
+    fn stays_behind(&self, taken: &Taken, message: &str) -> bool {
+        let Ok(Some(row)) = taken.row(message) else {
+            return false;
+        };
+        match self.held_for_move(&row.session) {
+            Some(Some(mark)) => !mark.queue.iter().any(|one| one["message"] == message),
+            Some(None) => false,
+            None => self.continues_on(&row.session).is_some(),
+        }
+    }
+
+    /// Settles what can be settled of the messages of the session `token`
+    /// before it is frozen for a move. False while an old agent may still
+    /// read one of them, which `now` ends: nobody can tell of it then.
+    pub(super) fn settle_before_move(&self, token: &str, now: bool) -> Result<bool, String> {
+        let Some(taken) = &self.integrated.taken else {
+            return Ok(true);
+        };
+        if let Some(mailbox) = self.mailbox.get() {
+            mailbox.claims_owed(self, taken, &taken.waiting(token)?)?;
+        }
+        let mut settled = true;
+        for row in taken.left(token)? {
+            let (mut state, mut here) = self.settle_left(taken, &row);
+            if state == State::Handing && now {
+                here = taken.settle_handed(&row.message, row.handed, State::Unknown)?;
+                state = State::Unknown;
+            }
+            settled &= state != State::Handing;
+            if let Some(id) = self.live_run(token).filter(|_| here) {
+                if state == State::Unknown {
+                    self.tell_left(&id, &row, unknown(&row));
+                }
+            }
+        }
+        Ok(settled)
+    }
+
+    /// Hands the run `id` the message of `entry`, which came with the
+    /// session `token` as that moved here. It is written down first, and
+    /// from then on it goes as any other that waits here. `said` keeps what
+    /// the account said of each phone. An error says why the entry is still
+    /// needed.
+    pub(super) fn deliver_moved(
+        &self,
+        taken: &Taken,
+        id: &str,
+        token: &str,
+        entry: &serde_json::Value,
+        said: &mut HashMap<String, Vouched>,
+    ) -> Result<(), String> {
+        let row = taken
+            .arrived(token, &self.harness_of(id), entry)?
+            .ok_or("it could not be written down")?;
+        if taken.is_open(&row.message) {
+            return Ok(());
+        }
+        match self.settle_left(taken, &row) {
+            (State::Held, _) => {}
+            (State::Unknown, true) => {
+                self.tell_left(id, &row, unknown(&row));
+                return Ok(());
+            }
+            _ => return Ok(()),
+        }
+        if self.waits_for(taken, &row)?.is_some() {
+            return Ok(());
+        }
+        let vouched = match &row.sender {
+            Sender::Device(phone) => *said
+                .entry(phone.clone())
+                .or_insert_with_key(|phone| taken.ask_of_moved(phone)),
+            _ => Vouched::Yes,
+        };
+        match vouched {
+            Vouched::Yes => self.give(taken, id, &row),
+            Vouched::Removed => self.drop_removed(taken, &row),
+            // The mailbox's thread asks again, unless it rests.
+            Vouched::Unknown(_) if self.mailbox.get().is_some_and(|mailbox| !mailbox.is_open()) => {
+                return Err("your account did not say whether its phone was removed".into());
+            }
+            Vouched::Unknown(_) => {}
+        }
+        Ok(())
     }
 
     /// Hands the run `id` the one message `checked` is of, whose phone the
@@ -587,6 +706,10 @@ impl Core {
         };
         let row = taken.row(message).ok().flatten();
         let left = taken.claim(message);
+        if left && self.leaves_with(taken, message) {
+            taken.leave(message);
+            return false;
+        }
         if left {
             taken.settle(message, State::Passed);
             if let Some(id) = row.and_then(|row| self.live_run(&row.session)) {

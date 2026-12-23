@@ -14,6 +14,7 @@
 //! - `refused`: the harness would not take it.
 //! - `unknown`: a crash left no way to tell whether the agent read it. It is
 //!   never handed over again.
+//! - `moved`: it went to another machine along with its session.
 //!
 //! One the agent is not known to have is `held` again where a phone that
 //! does not say when it was written sends it again, which it does under the
@@ -58,6 +59,10 @@ pub enum State {
     Passed,
     Refused,
     Unknown,
+    /// Phones know no such state. To them it is `given`: nothing is left to
+    /// do here, neither for this machine nor for them.
+    #[serde(rename = "given")]
+    Moved,
 }
 
 impl State {
@@ -69,6 +74,7 @@ impl State {
             State::Passed => "passed",
             State::Refused => "refused",
             State::Unknown => "unknown",
+            State::Moved => "moved",
         }
     }
 
@@ -80,6 +86,7 @@ impl State {
             "given" => State::Given,
             "passed" => State::Passed,
             "refused" => State::Refused,
+            "moved" => State::Moved,
             _ => State::Unknown,
         }
     }
@@ -367,6 +374,17 @@ impl Taken {
         };
         let collects = mailbox.collects().unwrap_or(row.claim.is_some());
         collects.then_some(phone)
+    }
+
+    /// Asks the account about `phone`, whose message came here with its
+    /// session. That machine took it, so it is asked also while other
+    /// devices may not open this one. Without a mailbox nothing can be asked
+    /// and the message goes, as one sent here directly does.
+    pub(crate) fn ask_of_moved(&self, phone: &str) -> Vouched {
+        match self.mailbox.get().and_then(Weak::upgrade) {
+            Some(mailbox) => mailbox.ask_also_closed(phone),
+            None => Vouched::Yes,
+        }
     }
 
     /// Asks the account about `phone`.
@@ -811,15 +829,7 @@ impl Taken {
     /// The messages an earlier run of the session left with their words, in
     /// the order written.
     pub(crate) fn left(&self, session: &str) -> Result<Vec<Row>, String> {
-        let mut rows = self.with(vec![], false, |conn| {
-            conn.prepare(&format!(
-                "SELECT {COLUMNS} FROM taken_messages
-                 WHERE session = ?1 AND state IN ('held', 'handing') AND body IS NOT NULL
-                 ORDER BY written, rowid"
-            ))?
-            .query_map([session], row)?
-            .collect()
-        })?;
+        let mut rows = self.waiting(session)?;
         let open = self.open();
         rows.retain(|row: &Row| !open.contains_key(&row.message));
         Ok(rows)
@@ -913,6 +923,9 @@ impl Taken {
         self.dies.lock().unwrap().is_some_and(|(_, dead)| dead)
     }
 }
+
+#[path = "taken_moving.rs"]
+pub(crate) mod moving;
 
 #[cfg(test)]
 #[path = "taken_tests.rs"]

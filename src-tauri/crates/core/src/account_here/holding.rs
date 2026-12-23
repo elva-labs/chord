@@ -5,6 +5,8 @@ use crate::account_sync::moving::{Change, Claim, Transfer};
 use crate::account_sync::Engine;
 use crate::held_moves::{self, Mark};
 use crate::sessions_held::HeldRow;
+use crate::taken::moving::device_of;
+use crate::taken::{State, Vouched};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -40,6 +42,10 @@ pub enum Status {
 
 /// How long a hold stands without a word from the machine that asked.
 const RENEWED_FOR_MS: u64 = 90_000;
+
+/// What saving a hold answers while a message of the session is just being
+/// handed over. The machine that asked asks again.
+const HANDED_OVER: &str = "A message of the session is being handed over.";
 
 const UNCONFIRMED: &str = "The account could not confirm the session’s home.";
 
@@ -291,6 +297,10 @@ impl AccountHere {
         // came with the session and were not sent yet, wait in a file.
         let waiting = held_moves::queued(&inner.home, &req.token)?;
         let save_mark = |queue: Vec<Value>, requests: &[crate::integrated::Event]| {
+            let mut queue = held_moves::joined(&waiting, &queue);
+            if let Some(taken) = inner.taken.get() {
+                queue = taken.joins(&req.token, queue)?.ok_or(HANDED_OVER)?;
+            }
             let path = crate::kept_asks::path(&inner.home);
             for request in requests {
                 crate::kept_asks::keep(&path, conversation, request)?
@@ -318,15 +328,18 @@ impl AccountHere {
                     source: source.to_string(),
                     conversation: conversation.clone(),
                     account: engine.account_id().to_string(),
-                    queue: held_moves::joined(&waiting, &queue),
+                    queue,
                     left: None,
                     deleted: false,
                     extra: Default::default(),
                 },
             )
         };
-        if !stop(&save_mark)? {
-            return Ok(Status::Waiting);
+        match stop(&save_mark) {
+            Ok(true) => {}
+            Ok(false) => return Ok(Status::Waiting),
+            Err(why) if why == HANDED_OVER => return Ok(Status::Waiting),
+            Err(why) => return Err(why),
         }
         let mark =
             held_moves::read(&inner.home, &req.token)?.ok_or("The hold could not be saved.")?;
@@ -417,6 +430,7 @@ impl Inner {
         engine
             .flush(self.time.now(), true)
             .map_err(|e| e.to_string())?;
+        let queue = self.still_goes(&mark.queue)?;
         let ticket = Transfer {
             id: mark.claim.clone(),
             from: mark.source.clone(),
@@ -424,7 +438,7 @@ impl Inner {
             stream,
             snapshot,
             work: work.first().map(|w| w.state.clone()),
-            queue: mark.queue.clone(),
+            queue,
             asks,
         };
         let from = engine.this_device().map_err(|e| e.to_string())?;
@@ -443,6 +457,40 @@ impl Inner {
             return Err("The session changed during the move.".into());
         }
         Ok(())
+    }
+
+    /// What of the queue of a held session is still to go along as it is
+    /// offered. The message of a phone removed meanwhile goes to no agent.
+    fn still_goes(&self, queue: &[Value]) -> Result<Vec<Value>, String> {
+        let mut queue = queue.to_vec();
+        let Some(taken) = self.taken.get() else {
+            return Ok(queue);
+        };
+        taken.drop_ended(&mut queue)?;
+        let mut removed = HashMap::new();
+        queue.retain(|entry| {
+            let Some(phone) = device_of(entry).filter(|phone| !phone.is_empty()) else {
+                return true;
+            };
+            let removed = *removed
+                .entry(phone.to_string())
+                .or_insert_with(|| taken.ask_of_moved(phone) == Vouched::Removed);
+            if let Some(message) = entry["message"].as_str().filter(|_| removed) {
+                taken.settle(message, State::Passed);
+            }
+            !removed
+        });
+        Ok(queue)
+    }
+
+    /// Settles the queue of a held session, and the messages of other
+    /// devices in it. They are written down as gone first: until the queue
+    /// is settled too, the mark has both done again.
+    fn settle_queue(&self, mark: &Mark, carried: bool) -> Result<(), String> {
+        if let Some(taken) = self.taken.get().filter(|_| carried) {
+            taken.moved(&mark.queue)?;
+        }
+        held_moves::settle_queue(&self.home, mark, carried)
     }
 
     /// What the account it moved in answers `change` of a held session.
@@ -498,7 +546,13 @@ impl Inner {
                 Ok(Status::Released)
             }
             Claim::DeletedBy(to) => {
-                // The mark alone keeps what waited, unsent.
+                // The mark alone keeps what waited, unsent. That machine
+                // may have given its agent what phones sent, and their
+                // users are told that nothing tells.
+                if let Some(taken) = self.taken.get() {
+                    taken.lost(&mark.queue);
+                    taken.stays_behind(&mark.token)?;
+                }
                 held_moves::settle_queue(&self.home, mark, true)?;
                 let asks = crate::kept_asks::path(&self.home);
                 crate::kept_asks::went_elsewhere(&asks, &mark.conversation)?;
@@ -514,7 +568,10 @@ impl Inner {
                 self.let_go(&left)
             }
             Claim::Moved(to) => {
-                held_moves::settle_queue(&self.home, mark, carried()?)?;
+                self.settle_queue(mark, carried()?)?;
+                if let Some(taken) = self.taken.get() {
+                    taken.stays_behind(&mark.token)?;
+                }
                 let left = Mark {
                     left: Some(to.to_string()),
                     queue: Vec::new(),
@@ -578,8 +635,12 @@ impl Inner {
     }
 
     fn release(&self, mark: &Mark, carried: bool) -> Result<(), String> {
-        held_moves::settle_queue(&self.home, mark, carried)?;
-        self.unmark(&mark.token)
+        self.settle_queue(mark, carried)?;
+        self.unmark(&mark.token)?;
+        if let Some(taken) = self.taken.get() {
+            taken.waits_outside();
+        }
+        Ok(())
     }
 
     /// Deletes the records that stayed only for a held session, or for a
@@ -697,7 +758,7 @@ impl Inner {
             .map_err(|e| e.to_string())?
             || mark.deleted;
         crate::kept_asks::went_elsewhere(&crate::kept_asks::path(&self.home), &mark.conversation)?;
-        held_moves::settle_queue(&self.home, &mark, carried)?;
+        self.settle_queue(&mark, carried)?;
         self.unmark(token)
     }
 

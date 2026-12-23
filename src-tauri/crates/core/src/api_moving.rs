@@ -4,7 +4,10 @@ use super::Core;
     not(target_env = "musl")
 ))]
 use crate::account_here::holding::{Request, Status};
+use crate::taken::moving::device_of;
+use crate::taken::Vouched;
 use crate::{held_moves, integrated};
+use std::collections::HashMap;
 use std::path::Path;
 
 impl Core {
@@ -117,8 +120,9 @@ impl Core {
             Err(why) => return warn(why),
         };
         let mut kept: Vec<serde_json::Value> = Vec::new();
+        let mut said = HashMap::new();
         for (i, event) in queue.iter().enumerate() {
-            if let Err(why) = self.deliver(id, event) {
+            if let Err(why) = self.deliver(id, token, event, &mut said) {
                 kept.push(event.clone());
                 let text: String = event["text"]
                     .as_str()
@@ -140,7 +144,17 @@ impl Core {
         }
     }
 
-    fn deliver(&self, id: &str, event: &serde_json::Value) -> Result<(), String> {
+    fn deliver(
+        &self,
+        id: &str,
+        token: &str,
+        event: &serde_json::Value,
+        said: &mut HashMap<String, Vouched>,
+    ) -> Result<(), String> {
+        if let (Some(_), Some(taken)) = (device_of(event), &self.integrated.taken) {
+            self.goes_on_here(id)?;
+            return self.deliver_moved(taken, id, token, event, said);
+        }
         let message = event["message"].as_str().ok_or("it has no id")?;
         let text = event["text"].as_str().ok_or("it has no text")?;
         let images: Vec<integrated::Image> =
@@ -188,6 +202,9 @@ impl Core {
             }
         }
         account.hold(req, row, |save| {
+            if !self.settle_before_move(&req.token, req.now)? {
+                return Ok(false);
+            }
             let _gate = self.move_gate.write().map_err(|e| e.to_string())?;
             if self
                 .leading

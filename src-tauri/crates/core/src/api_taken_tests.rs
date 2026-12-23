@@ -1197,3 +1197,42 @@ fn a_session_going_back_takes_no_message_in_and_loses_none() {
 
 #[path = "mailbox_tests.rs"]
 mod mailbox;
+
+#[test]
+fn a_session_does_not_leave_with_a_message_its_old_agent_may_still_read() {
+    let place = Place::new("taken-move-old-agent");
+    std::fs::remove_file(place.project.join("takes")).unwrap();
+    place.history(&[]);
+    let before = place.core();
+    let old = start(&before);
+    sends(&before, &old, M1, Some(now())).unwrap();
+    assert_eq!(place.given(1).len(), 1);
+    let core = place.core();
+    assert_eq!(core.settle_before_move("t-1", false), Ok(false));
+    assert_eq!(taken(&core).joins("t-1", vec![]), Ok(None));
+    // Moved now all the same, it goes along with nobody knowing.
+    assert_eq!(core.settle_before_move("t-1", true), Ok(true));
+    assert_eq!(state(&core, M1), Some(State::Unknown));
+    assert_eq!(taken(&core).joins("t-1", vec![]), Ok(Some(vec![])));
+    stop(&before, &old);
+}
+
+#[test]
+fn a_message_in_a_runs_queue_goes_along_once_and_says_whose_it_is() {
+    let place = Place::new("taken-move-run");
+    place.keeps_busy();
+    let core = place.core();
+    let id = start(&core);
+    sends(&core, &id, M1, Some(now())).unwrap();
+    assert!(until(|| works(&core, &id)));
+    sends(&core, &id, M2, Some(now())).unwrap();
+    let own = serde_json::json!({"message": M2, "text": "Open a PR", "images": []});
+    let queue = taken(&core).joins("t-1", vec![own]).unwrap().unwrap();
+    // The agent has the first.
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0]["message"], M2);
+    assert_eq!(queue[0]["device"], "");
+    assert_eq!(queue[0]["by"]["label"], "phone");
+    place.rests();
+    stop(&core, &id);
+}

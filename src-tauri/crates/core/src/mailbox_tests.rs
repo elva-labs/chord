@@ -1634,3 +1634,226 @@ fn a_message_is_refused_once_the_last_session_is_deleted_and_not_where_the_windo
         [(id(M1), RefusalReason::SessionGone)]
     );
 }
+
+/// The entry a move brings of the message `message` of the phone `from`,
+/// as the machine it waited on makes it.
+fn brought(message: &str, from: Id) -> serde_json::Value {
+    let there = Scratch::new("mail-brought");
+    let taken = Taken::new(Some(there.to_path_buf()));
+    let new = Incoming {
+        message,
+        session: "t-1",
+        harness: "keeper",
+        written: Some(now()),
+        again: false,
+        signed: None,
+        device: Some(&from.to_string()),
+        after: None,
+        body: crate::taken::Body {
+            text: "Open a PR".into(),
+            images: vec![],
+            answering: vec![],
+            by: phone().unwrap(),
+        },
+    };
+    taken.take(&new).unwrap();
+    taken.leave(message);
+    taken.joins("t-1", vec![]).unwrap().unwrap().remove(0)
+}
+
+fn queue(place: &Place, entries: &[serde_json::Value]) {
+    crate::held_moves::save_queue(&place.home, "t-1", entries).unwrap();
+}
+
+fn queued(place: &Place) -> usize {
+    crate::held_moves::queued(&place.home, "t-1").unwrap().len()
+}
+
+/// Holds the session for a move that takes `queue` along.
+fn hold(place: &Place, queue: Vec<serde_json::Value>) {
+    crate::held_moves::mark_for_test(&place.home, "t-1");
+    let mut mark = crate::held_moves::read(&place.home, "t-1")
+        .unwrap()
+        .unwrap();
+    mark.queue = queue;
+    crate::held_moves::save(&place.home, &mark).unwrap();
+}
+
+#[test]
+fn a_crash_as_a_message_that_moved_here_is_handed_over_neither_loses_nor_doubles_it() {
+    for point in [
+        Point::BeforeHanding,
+        Point::AfterHanding,
+        Point::BeforeGiven,
+        Point::AfterGiven,
+    ] {
+        let place = Place::new(&format!("mail-moved-{point:?}"));
+        let account = Account::new();
+        let entries = [brought(M1, PHONE), brought(M2, PHONE)];
+        queue(&place, &entries);
+        let core = collecting(&place, &account);
+        taken(&core).dies_at(point);
+        start(&core);
+        assert!(until(|| taken(&core).dead()), "{point:?} is never reached");
+        end(core);
+        let read = place.given(0);
+        let had = |message: &str| read.iter().any(|line| line.contains(message));
+        let said: Vec<_> = [M1, M2]
+            .into_iter()
+            .filter(|message| had(message))
+            .map(|message| (message, "Open a PR", now()))
+            .collect();
+        place.history(&said);
+
+        // The queue is as it was before any of it was written down as sent.
+        queue(&place, &entries);
+        let core = collecting(&place, &account);
+        start(&core);
+        for message in [M1, M2] {
+            assert!(
+                until(|| {
+                    visit(&core);
+                    state(&core, message) == Some(State::Given)
+                }),
+                "{point:?}"
+            );
+        }
+        let given = place.given(2);
+        assert_eq!(given.len(), 2, "{point:?}: {given:?}");
+        assert!(given[0].contains(M1) && given[1].contains(M2), "{given:?}");
+        assert_eq!(queued(&place), 0);
+        end(core);
+    }
+}
+
+#[test]
+fn a_message_that_moved_here_goes_only_where_its_phone_was_not_removed() {
+    let place = Place::new("mail-moved-removed");
+    let account = Account::new();
+    account.now().removed.push(OTHER);
+    queue(&place, &[brought(M1, OTHER), brought(M2, PHONE)]);
+    let core = collecting(&place, &account);
+    start(&core);
+    let given = place.given(1);
+    assert!(given.len() == 1 && given[0].contains(M2), "{given:?}");
+    assert_eq!(state(&core, M1), Some(State::Passed));
+    assert_eq!(queued(&place), 0);
+    end(core);
+}
+
+#[test]
+fn a_message_that_moved_here_waits_where_the_account_says_nothing() {
+    for open in [true, false] {
+        let place = Place::new(&format!("mail-moved-down-{open}"));
+        let account = Account::new();
+        account.now().down = true;
+        queue(&place, &[brought(M1, PHONE)]);
+        let core = || {
+            let core = place.core();
+            let mailbox = Mailbox::new(Arc::new(account.clone()), Box::new(move || open));
+            core.has_mailbox(&Arc::new(mailbox));
+            core
+        };
+        let first = core();
+        start(&first);
+        assert_eq!(state(&first, M1), Some(State::Held));
+        assert!(place.given(0).is_empty());
+        // Only the next start asks again where the mailbox rests.
+        assert_eq!(queued(&place), usize::from(!open));
+        account.now().down = false;
+        if open {
+            visit(&first);
+        } else {
+            end(first);
+            start(&core());
+        }
+        assert_eq!(place.given(1).len(), 1, "open: {open}");
+        assert_eq!(queued(&place), 0);
+    }
+}
+
+#[test]
+fn a_message_held_for_a_move_stays_as_it_is_until_the_move_has_ended() {
+    let place = Place::new("mail-held-move");
+    place.history(&[]);
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    let signed = account.deposit(M1, "Open a PR", None);
+    let id = start(&core);
+    taken(&core).dies_at(Point::BeforeHanding);
+    let _ = direct(&core, &id, M1, &signed);
+    end(core);
+    let core = collecting(&place, &account);
+    hold(&place, vec![serde_json::json!({ "message": M1 })]);
+
+    // Sent again, taken back and collected, it still is the move's.
+    assert_eq!(
+        over(Some(PHONE), &core, "t-1", M1, None),
+        Err(ALREADY.into())
+    );
+    assert!(take_back(&core, "", M1, &signed).is_err());
+    account.take_back(M1);
+    visit(&core);
+    assert_eq!(state(&core, M1), Some(State::Held));
+    assert!(!account.now().held[0].told_back);
+    assert_eq!(core.live_run("t-1"), None);
+
+    // The move is undone.
+    crate::held_moves::remove(&place.home, "t-1").unwrap();
+    visit(&core);
+    assert_eq!(state(&core, M1), Some(State::Passed));
+    assert!(place.given(0).is_empty());
+    end(core);
+}
+
+#[test]
+fn a_session_held_for_a_move_starts_for_its_message_as_soon_as_it_is_released() {
+    let place = Place::new("mail-released");
+    let account = Account::new();
+    account.deposit(M1, "Open a PR", None);
+    let core = collecting(&place, &account);
+    hold(&place, vec![]);
+    visit(&core);
+    assert_eq!(account.stands(M1), Some(Stands::Waiting));
+    crate::held_moves::remove(&place.home, "t-1").unwrap();
+    visit(&core);
+    assert_eq!(place.given(1).len(), 1);
+    end(core);
+}
+
+#[test]
+fn a_message_that_came_as_its_session_was_frozen_waits_only_where_it_goes_along() {
+    let place = Place::new("mail-frozen");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    claimed(&core, M1, PHONE);
+    claimed(&core, M2, PHONE);
+    hold(&place, vec![serde_json::json!({ "message": M1 })]);
+    assert!(core.waits_on(taken(&core), "gone", M1, "ended"));
+    assert!(!core.waits_on(taken(&core), "gone", M2, "ended"));
+}
+
+#[test]
+fn a_claim_that_is_owed_is_answered_before_the_session_leaves() {
+    let place = Place::new("mail-owed-move");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    let (mut signs, id) = (vec![], start(&core));
+    for message in [M1, M2] {
+        signs.push(account.deposit(message, "Open a PR", None));
+    }
+    account.now().down = true;
+    taken(&core).dies_at(Point::BeforeHanding);
+    let _ = direct(&core, &id, M1, &signs[0]);
+    end(core);
+    let core = collecting(&place, &account);
+    assert!(taken(&core).joins("t-1", vec![]).unwrap().is_none());
+    assert!(core.settle_before_move("t-1", false).is_err());
+
+    // Its phone took it back while it was owed.
+    account.now().down = false;
+    account.take_back(M1);
+    assert_eq!(core.settle_before_move("t-1", false), Ok(true));
+    assert_eq!(state(&core, M1), Some(State::Passed));
+    assert_eq!(taken(&core).joins("t-1", vec![]), Ok(Some(vec![])));
+}

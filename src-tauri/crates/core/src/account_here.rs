@@ -715,6 +715,8 @@ struct Inner {
     /// temporary folder.
     copies_in: OnceLock<PathBuf>,
     moves: holding::Moves,
+    /// The messages of other devices, which go along with their sessions.
+    taken: OnceLock<Arc<crate::taken::Taken>>,
     last_recovery: Mutex<Option<u64>>,
     /// The homes of sessions under an earlier device id of this machine are
     /// being written as this one's.
@@ -926,6 +928,7 @@ impl AccountHere {
                 life: Mutex::new(()),
                 seq: Mutex::new(0),
                 went_elsewhere: OnceLock::new(),
+                taken: OnceLock::new(),
                 copies_in: OnceLock::new(),
                 moves: Default::default(),
                 last_recovery: Default::default(),
@@ -938,6 +941,12 @@ impl AccountHere {
     /// once a move, as its requests here are let go. Set once.
     pub fn on_went_elsewhere(&self, told: impl Fn(&str) + Send + Sync + 'static) {
         let _ = self.inner.went_elsewhere.set(Box::new(told));
+    }
+
+    /// Has the messages kept in `taken` go along with a session that moves
+    /// from here. Set once.
+    pub(crate) fn moves_messages_of(&self, taken: &Arc<crate::taken::Taken>) {
+        let _ = self.inner.taken.set(Arc::clone(taken));
     }
 
     /// Tells `told` of each read of the account's feed, and whether it said

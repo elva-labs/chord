@@ -502,6 +502,17 @@ impl Inner {
                 told(&conversation);
             }
         }
+        if let Some(taken) = self.taken.get() {
+            // The mark of a move from here settles what went along itself.
+            for one in &todo {
+                if marks.iter().any(|mark| mark.token == one.token) {
+                    continue;
+                }
+                if let Err(error) = taken.stays_behind(&one.token) {
+                    eprintln!("chord: {error}");
+                }
+            }
+        }
         if todo.is_empty() && stopped.is_empty() {
             return;
         }
