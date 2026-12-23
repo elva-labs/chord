@@ -326,7 +326,7 @@ export function drawn(
     for (const child of row.children) visit(child, show);
   }
   for (const root of sessionForest(available))
-    visit(root, !root.session.starter || tokens.has(root.session.starter));
+    visit(root, root.session.starter == null || tokens.has(root.session.starter));
   const sessions = available
     .filter(session => visible.has(session))
     .filter(matches)

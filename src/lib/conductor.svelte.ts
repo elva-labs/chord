@@ -172,7 +172,7 @@ import { agentNote, atWorkLine, holdsAgentNote, holdsUnansweredNote, OUTCOME_ASK
 import { agentByKey, agentByTitle, agentEfforts, agentOn, allAgents, loadInstalled, type Agent } from "$lib/agents.svelte";
 import { askCatalog, catalogsOf } from "$lib/modelCatalog.svelte";
 import { startAs, startAtOwnEffort } from "$lib/sessionAgents.svelte";
-import { nameKeptBy, outsideCaller, outsideFolder, senderOf, startersFrom } from "$lib/senders.svelte";
+import { byFolder, nameKeptBy, outsideCaller, outsideFolder, sharedStarter, senderOf, startersFrom } from "$lib/senders.svelte";
 import { pluginMark, pluginStarted, pluginStartOf } from "$lib/pluginStarts.svelte";
 import { mixesScripts, readsAsWorkbench, readsAsYou, reservedName, shown } from "$lib/unseen";
 import { within } from "$lib/show.svelte";
@@ -1211,10 +1211,6 @@ function idsOf(token: string): string[] {
     .filter(([id, kept]) => kept.token === token && id !== token)
     .map(([id]) => id);
 }
-
-/** Whether a list is kept under a folder rather than a caller's token: an
-    earlier version's, for a caller whose calls named no session. */
-const byFolder = (caller: string) => /^(?:\/|ssh:\/\/|chord:\/\/|[A-Za-z]:[\\/])/.test(caller);
 
 /** The caller of each remembered session, by the session's id: the first
     caller listed where two remember one, a caller's own list before one
@@ -5216,7 +5212,7 @@ export function desktopStarters(): Record<string, string> {
   for (const [id, owner] of known) {
     const kept = sessions.tokens[id];
     if ((kept !== undefined && hostOf(kept.project) === null) || history.has(id))
-      starts.set(id, byFolder(owner) || outsideFolder(owner) !== null ? "" : owner);
+      starts.set(id, sharedStarter(owner));
   }
   return Object.fromEntries(starts);
 }

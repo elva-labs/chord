@@ -366,3 +366,14 @@ it("reserves quiet places for unread rows and starters with work, even beyond fo
   expect(result.projects[0].trees.map(n => n.session.token)).toEqual(["c"]);
   expect(result.projects[0].earlier.map(n => n.session.token)).toEqual(["a", "b"]);
 });
+
+it("hides finished outside starts but keeps an unread one and an unknown main session", () => {
+  const list = mockupList();
+  list.sessions = [
+    session("done", "Outside", { starter: "", live: false }),
+    session("unread", "Outside", { starter: "", live: false, unread: true }),
+    session("main", "Unknown", { starter: undefined, live: false }),
+  ];
+  const group = drawn(list, shown({ group: "project" }), NOW).projects[0];
+  expect(group.trees.map(node => node.session.token).sort()).toEqual(["main", "unread"]);
+});

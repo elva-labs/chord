@@ -625,6 +625,20 @@ it("detaches a manually reopened earlier conversation without losing its session
   expect(heldRowOf(byKey(sessions.active!)!)).toMatchObject({ token, starter: null, detached: true });
 });
 
+it.each([outsideCaller(B), B])("reports an outside start without sharing the caller's folder %s", async owner => {
+  const { heldRowOf } = await import("$lib/sessionsHeld.svelte");
+  const { mainOrActive } = await import("$lib/sessions.svelte");
+  const child = live(A, "pty-1", "outside-child");
+  conductor.startedBy[child.key] = owner;
+  child.status = "exited";
+  child.unread = false;
+  sessions.active = null;
+  expect(mainOrActive(child)).toBe(false);
+  expect(heldRowOf(child).starter).toBe("");
+  child.unread = true;
+  expect(mainOrActive(child)).toBe(true);
+});
+
 it("supplements desktop starts with the serving core's usage logs", async () => {
   const { emptySessionStore } = await import("$lib/sessionStore");
   const host = "chord://headless";

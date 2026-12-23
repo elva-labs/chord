@@ -162,6 +162,21 @@ fn a_session_its_notes_and_its_work_reach_the_other_machine_and_not_its_own() {
 }
 
 #[test]
+fn an_outside_start_stays_off_other_machines_lists_without_a_folder_in_sync() {
+    let world = World::new();
+    let (a, b, project, work) = written(&world);
+    let mut row = session(&project, &work, false);
+    row.starter = Some(String::new());
+    a.engine.sessions_here(&[row], &[], &[], T0 + 7000).unwrap();
+    a.engine.flush(T0 + 11000, false).unwrap();
+    let id = a.engine.ids().unwrap().id(&kinds::SESSION, TOKEN);
+    let held = world.held_named("session", &id).unwrap();
+    assert_eq!(value_of(&held, "starter"), json!(""));
+    b.engine.pull(T0 + 12000).unwrap();
+    assert!(listed(&b).is_empty());
+}
+
+#[test]
 fn a_session_another_started_is_listed_through_its_starter() {
     let world = World::new();
     let (a, b) = two(&world);

@@ -14,7 +14,7 @@
 
 import { core, type SessionHereRow, type SessionsHeldChanges } from "$lib/core";
 import { changedWait } from "$lib/presence.svelte";
-import { outsideFolder } from "$lib/senders.svelte";
+import { sharedStarter } from "$lib/senders.svelte";
 import { hostOf } from "$lib/remotePath";
 import { rowOf } from "$lib/elsewhere.svelte";
 import { effortNow, followHeldRun, linkOf, modeNow, readsOnlyNext, runIdOf, waitsFor, waitsOn } from "$lib/integrated.svelte";
@@ -40,7 +40,7 @@ export function heldRowOf(session: Session): SessionHereRow {
   return {
     ...row,
     detached: session.detached,
-    starter: !owner || outsideFolder(owner) !== null ? null : row.starter ?? owner,
+    starter: owner === null ? null : sharedStarter(row.starter ?? owner),
     run: runIdOf(session),
     model: session.runsOn ?? session.model,
     mode: modeNow(session),
