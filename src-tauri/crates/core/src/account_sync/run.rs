@@ -151,7 +151,7 @@ impl Runner {
     /// Starts keeping the engine's account in sync, when the machine holds
     /// the account's key, its device id and the epoch keys.
     pub fn start(engine: Arc<Engine>, time: Arc<dyn Time>) -> Result<Runner, Error> {
-        engine.this_device()?;
+        engine.know_this_device()?;
         engine.resume();
         let shared = Arc::new(Shared::default());
         shared.inbox().changed = true;

@@ -364,9 +364,18 @@ impl Inner {
             let feed = slot.runner.as_ref().and_then(|runner| runner.last_synced());
             (engine, feed)
         };
-        let Ok(away) = engine.moved_away() else {
+        self.take_up_homes(&engine);
+        let Ok(mut away) = engine.moved_away() else {
             return;
         };
+        // A session held under an earlier device id of this machine has not
+        // gone anywhere.
+        let marks = crate::held_moves::marks(&self.home);
+        away.retain(|one| {
+            !marks
+                .iter()
+                .any(|mark| mark.token == one.token && mark.source == one.to.to_string())
+        });
         let home = engine.homed_here().unwrap_or_default();
         let mut went = Vec::new();
         let (todo, rows, stopped) = {

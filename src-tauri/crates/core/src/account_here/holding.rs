@@ -98,6 +98,11 @@ impl AccountHere {
         {
             return Err("The session is no longer on this machine.".into());
         }
+        // Nothing is stopped for a session whose copy cannot be uploaded.
+        engine
+            .conversation_checkpoint(&req.token)
+            .map_err(|e| e.to_string())?
+            .ok_or("The project or its sessions do not sync, so the session cannot move.")?;
         // Messages kept from an earlier move that was taken back, or that
         // came with the session and were not sent yet, wait in a file.
         let waiting = held_moves::queued(&inner.home, &req.token)?;
@@ -239,11 +244,17 @@ impl Inner {
         if mark.left.is_some() {
             return self.let_go(mark);
         }
-        let engine = self.engine_now()?;
-        let source = engine.this_device().map_err(|e| e.to_string())?;
-        if source.to_string() != mark.source || engine.account_id().to_string() != mark.account {
-            return Err("Sign in to the account that started the move.".into());
-        }
+        let engine = self
+            .engine_now()
+            .ok()
+            .filter(|engine| engine.account_id().to_string() == mark.account)
+            .ok_or("Sign in to the account that started the move.")?;
+        // The device id the session was frozen under, which a later sign-in
+        // changes.
+        let source = mark
+            .source
+            .parse::<crate::account_crypto::wire::Id>()
+            .map_err(|_| "The record of this move names no machine.")?;
         let change = if release {
             Change::Release
         } else {
@@ -261,13 +272,13 @@ impl Inner {
             Claim::Changed => Err("The account could not confirm the session’s home.".into()),
             Claim::Claimed if !release => Ok(Status::Waiting),
             Claim::Claimed => {
-                held_moves::settle_queue(&self.home, mark, carried()?)?;
-                self.unmark(&mark.token)?;
+                self.release(mark, carried()?)?;
+                self.forget_what_waited(&engine);
                 Ok(Status::Released)
             }
             Claim::Gone => {
-                held_moves::settle_queue(&self.home, mark, false)?;
-                self.unmark(&mark.token)?;
+                self.release(mark, false)?;
+                self.forget_what_waited(&engine);
                 Ok(Status::Released)
             }
             Claim::Moved(to) => {
@@ -296,6 +307,84 @@ impl Inner {
             self.unmark(&mark.token)?;
         }
         Ok(Status::Moved)
+    }
+
+    fn release(&self, mark: &Mark, carried: bool) -> Result<(), String> {
+        held_moves::settle_queue(&self.home, mark, carried)?;
+        self.unmark(&mark.token)
+    }
+
+    /// Deletes the records that stayed for a held session only: of one
+    /// archived, or of a project that stopped syncing, meanwhile.
+    fn forget_what_waited(&self, engine: &Engine) {
+        let now = self.time.now();
+        let _ = engine.forget_switched_off(now);
+        let mut slot = self.slot();
+        if !slot.held.forget.is_empty() {
+            slot.held.due = Some(now);
+        }
+    }
+
+    /// Takes back every move from this machine while the account can still
+    /// be asked. No move starts while what is answered first is held.
+    pub(super) fn settle_moves(
+        &self,
+    ) -> Result<(std::sync::MutexGuard<'_, ()>, Result<(), String>), String> {
+        let guard = self.moves_lock.lock().map_err(|e| e.to_string())?;
+        let mut settled = Ok(());
+        for mark in held_moves::marks(&self.home) {
+            if mark.left.is_none() {
+                settled = settled.and(self.resolve(&mark, true).map(|_| ()));
+            }
+        }
+        Ok((guard, settled))
+    }
+
+    /// Releases the sessions held for a move in `account`, which is deleted
+    /// and has none of them any more.
+    pub(super) fn release_moves_of(&self, account: &crate::account_crypto::wire::Id) {
+        let Ok(_guard) = self.moves_lock.lock() else {
+            return;
+        };
+        for mark in held_moves::marks(&self.home) {
+            if mark.left.is_none() && mark.account == account.to_string() {
+                let _ = self.release(&mark, false);
+            }
+        }
+    }
+
+    /// Makes this machine the home of its sessions whose home is an earlier
+    /// device id of it, each in a write that another machine's claim wins
+    /// over.
+    pub(super) fn take_up_homes(self: &Arc<Self>, engine: &Arc<Engine>) {
+        use std::sync::atomic::Ordering;
+        let before = engine.homed_before().unwrap_or_default();
+        if before.is_empty() || self.taking_up.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (inner, engine) = (self.clone(), engine.clone());
+        let spawned = std::thread::Builder::new()
+            .name("account-homes".into())
+            .spawn(move || {
+                for (token, from) in before {
+                    let Ok(_guard) = inner.moves_lock.lock() else {
+                        break;
+                    };
+                    // A held one is settled as its move is.
+                    if held_moves::check(&inner.home, &token).is_ok()
+                        && engine
+                            .change_home(&token, from, Change::Release, inner.time.now())
+                            .is_err()
+                    {
+                        break;
+                    }
+                }
+                inner.taking_up.store(false, Ordering::SeqCst);
+                inner.poke();
+            });
+        if spawned.is_err() {
+            self.taking_up.store(false, Ordering::SeqCst);
+        }
     }
 
     fn unmark(&self, token: &str) -> Result<(), String> {

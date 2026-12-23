@@ -534,6 +534,48 @@ impl Engine {
         Ok(())
     }
 
+    /// Keeps the device id this machine syncs under, and the one before it
+    /// among its earlier ones when it changed.
+    pub(crate) fn know_this_device(&self) -> Result<(), Error> {
+        let device = self.this_device()?;
+        if self.folder.peek()?.this_device == Some(device) {
+            return Ok(());
+        }
+        let mut locked = self.folder.lock()?;
+        if let Some(before) = locked.state.this_device.replace(device) {
+            if before != device {
+                locked.state.earlier_devices.insert(before);
+            }
+        }
+        locked.state.earlier_devices.remove(&device);
+        locked.save()?;
+        Ok(())
+    }
+
+    /// The sessions whose home is an earlier device id of this machine,
+    /// with that id.
+    pub(crate) fn homed_before(&self) -> Result<Vec<(String, Id)>, Error> {
+        let ids = self.ids()?;
+        let state = self.folder.peek()?;
+        if state.earlier_devices.is_empty() || !switched_on(&state, kinds::SESSION.part) {
+            return Ok(Vec::new());
+        }
+        let mirrors = state.records.get(kinds::SESSION.kind).into_iter().flatten();
+        Ok(mirrors
+            .filter(|(_, mirror)| !mirror.gone && !mirror.deleting && !mirror.held_newer())
+            .filter_map(|(id, mirror)| {
+                let item = items::winning(&kinds::SESSION, id, &mirror.body, &ids)?;
+                let text = |field: &str| item.get(field).and_then(Value::as_str);
+                let token = text("token").filter(|token| ids.id(&kinds::SESSION, token) == *id)?;
+                let home = text("home")?.parse::<Id>().ok()?;
+                state
+                    .earlier_devices
+                    .contains(&home)
+                    .then(|| (token.to_string(), home))
+            })
+            .collect())
+    }
+
     /// The sessions of projects that sync whose record names another
     /// machine as their home, whether they went on from here or, later,
     /// from another machine. The caller keeps those it holds.
@@ -563,7 +605,8 @@ impl Engine {
             let Some(home) = text("home").and_then(|home| home.parse::<Id>().ok()) else {
                 continue;
             };
-            if home == device {
+            // One under an earlier device id of this machine is its own.
+            if home == device || state.earlier_devices.contains(&home) {
                 continue;
             }
             let moved = item.get("moved");

@@ -3155,3 +3155,138 @@ fn a_session_gone_from_the_account_is_released_with_its_queue() {
     assert!(crate::held_moves::check(there, TOKEN).is_ok());
     assert_eq!(queued_in(there), ["kept"]);
 }
+
+impl Two {
+    /// The source signed out and in again, under the device id `device`.
+    fn source_again(&self, device: u8) -> (AccountHere, Arc<Engine>) {
+        let home = self._a_home.path();
+        let engine = Arc::new(Engine::new(
+            home,
+            id(1),
+            store_for(home, &self.key, &self.keys, device),
+            Arc::new(api_as(&self.fake, device)),
+            Arc::new(settings::Store::new(home, Arc::new(Recorder::default()))),
+        ));
+        engine.know_this_device().unwrap();
+        let source = self.source();
+        source.inner().slot().engine = Some(engine.clone());
+        let row = self.moving_row();
+        source.inner().slot().held.rows = vec![crate::account_here::SessionRow::from(&row)];
+        (source, engine)
+    }
+}
+
+#[test]
+fn a_hold_is_taken_back_under_the_device_id_of_a_later_sign_in() {
+    use crate::account_here::holding::Status;
+    let two = Two::new("signed-in-again");
+    two.publish(true);
+    two.a.know_this_device().unwrap();
+    let source = two.source();
+    let there = two._a_home.path();
+    two.held(&source, &two.request(id(9)), vec![message("next")]);
+    drop(source);
+    let (source, engine) = two.source_again(5);
+    source.inner().act_on_moves_if_due();
+    assert!(source.moved_away(TOKEN).is_none());
+    assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Released));
+    assert!(crate::held_moves::check(there, TOKEN).is_ok());
+    assert_eq!(queued_in(there), ["next"]);
+    assert!(engine.homed_here().unwrap().contains(&TOKEN.to_string()));
+}
+
+#[test]
+fn sessions_under_an_earlier_device_id_are_this_machines_own() {
+    let two = Two::new("own-sessions");
+    two.publish(true);
+    two.a.know_this_device().unwrap();
+    let there = two._a_home.path();
+    let asks = crate::kept_asks::path(there);
+    crate::kept_asks::keep(&asks, "c0ffee", &waiting_question("q1", "toolu_1")).unwrap();
+    let (source, engine) = two.source_again(5);
+    source.inner().act_on_moves_if_due();
+    assert!(source.moved_away(TOKEN).is_none(), "it went nowhere");
+    assert_eq!(
+        asked_by_all(&crate::kept_asks::kept(&asks, "c0ffee")),
+        ["q1"]
+    );
+    until("the home written under the new device id", || {
+        engine.homed_here().unwrap().contains(&TOKEN.to_string())
+    });
+}
+
+#[test]
+fn a_session_claimed_while_its_machine_was_signed_out_stays_claimed() {
+    let two = Two::new("claimed-signed-out");
+    two.publish(true);
+    two.a.know_this_device().unwrap();
+    assert!(matches!(two.take_here(None), ContinueOutcome::Continued(_)));
+    // The mirror of the source still names its earlier id.
+    let (source, engine) = two.source_again(5);
+    source.inner().act_on_moves_if_due();
+    until("the look at the homes over", || {
+        !source
+            .inner()
+            .taking_up
+            .load(std::sync::atomic::Ordering::SeqCst)
+    });
+    assert!(engine.homed_here().unwrap().is_empty());
+    assert_eq!(
+        engine.moved_away().unwrap()[0].to,
+        two.engine().this_device().unwrap()
+    );
+}
+
+#[test]
+fn moves_are_settled_before_the_account_can_no_longer_be_asked() {
+    let two = Two::new("settled-first");
+    two.publish(true);
+    let source = two.source();
+    let there = two._a_home.path();
+    two.held(&source, &two.request(id(9)), vec![message("next")]);
+    two.server.state().offline = true;
+    assert!(source
+        .switch(crate::account_here::SyncPart::Sessions, false)
+        .is_err());
+    assert!(crate::held_moves::check(there, TOKEN).is_err());
+    two.server.state().offline = false;
+    source
+        .switch(crate::account_here::SyncPart::Sessions, false)
+        .unwrap();
+    assert!(crate::held_moves::check(there, TOKEN).is_ok());
+    assert_eq!(queued_in(there), ["next"]);
+}
+
+#[test]
+fn a_held_session_keeps_its_record_until_its_move_is_taken_back() {
+    let two = Two::new("record-stays");
+    two.publish(true);
+    let source = two.source();
+    two.held(&source, &two.request(id(9)), vec![]);
+    let there = |engine: &Engine| engine.homed_here().unwrap().contains(&TOKEN.to_string());
+    two.a
+        .forget_sessions_here(&[TOKEN.to_string()], T0 + 60_000)
+        .unwrap();
+    two.a
+        .set_project_sync(&identity(), "chord", false, T0 + 60_000)
+        .unwrap();
+    assert!(there(&two.a));
+    source.take_back(TOKEN).unwrap();
+    assert!(!there(&two.a), "the project no longer syncs");
+}
+
+#[test]
+fn a_session_that_does_not_sync_is_not_stopped_for_a_move() {
+    let two = Two::new("not-synced");
+    two.publish(true);
+    let source = two.source();
+    let mut state = two.a.folder().lock().unwrap();
+    state.state.switches.sessions = false;
+    state.save().unwrap();
+    drop(state);
+    assert!(source
+        .hold(&two.request(id(9)), &two.moving_row(), |_| panic!(
+            "stopped"
+        ))
+        .is_err());
+}

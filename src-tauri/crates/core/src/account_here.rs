@@ -702,6 +702,9 @@ struct Inner {
     moves_lock: Mutex<()>,
     offers: Mutex<HashMap<String, (sync::moving::Transfer, u64)>>,
     last_recovery: Mutex<Option<u64>>,
+    /// The homes of sessions under an earlier device id of this machine are
+    /// being written as this one's.
+    taking_up: std::sync::atomic::AtomicBool,
 }
 
 /// What is told of a conversation that went on on another machine.
@@ -904,6 +907,7 @@ impl AccountHere {
                 moves_lock: Default::default(),
                 offers: Default::default(),
                 last_recovery: Default::default(),
+                taking_up: Default::default(),
             }),
         }
     }
@@ -1086,6 +1090,17 @@ impl AccountHere {
 
     /// Turns a part of what syncs on or off.
     pub fn switch(&self, part: SyncPart, on: bool) -> Result<Overview, String> {
+        // With Sessions off the account can no longer be asked who has a
+        // session that is moving.
+        let _moves = if matches!(part, SyncPart::Sessions) && !on {
+            let (guard, settled) = self.inner.settle_moves()?;
+            settled.map_err(|why| {
+                format!("A session is moving to another machine, and the move could not be taken back: {why}")
+            })?;
+            Some(guard)
+        } else {
+            None
+        };
         self.inner
             .with_engine(|engine, now| engine.switch(part.into(), on, now).map(|_| ()))
     }
@@ -1705,11 +1720,15 @@ impl Inner {
         if record.as_ref().is_some_and(Account::key_only_here) {
             return Ok(SignOut::KeyNotKept);
         }
+        // A move that cannot be taken back now is once this machine is
+        // signed in to the account again.
+        let moves = self.settle_moves();
         let runner = {
             let mut slot = self.slot();
             slot.set_engine(None);
             slot.runner.take()
         };
+        drop(moves);
         if let Some(runner) = runner {
             let _ = stop_apart(runner).join();
         }
@@ -2156,6 +2175,7 @@ impl Inner {
                 unreadable,
                 machine_name,
                 machines_read,
+                moving: self.held_for_move(),
                 ..Overview::signed_out(signing_in)
             };
         };
@@ -2245,7 +2265,7 @@ impl Inner {
             projects: Vec::new(),
             elsewhere: Vec::new(),
             moved_away: Vec::new(),
-            moving: Vec::new(),
+            moving: self.held_for_move(),
             storage,
             switches,
             signed_out_everywhere,
@@ -2309,7 +2329,6 @@ impl Inner {
                 .collect();
             overview.elsewhere = self.elsewhere();
             overview.moved_away = self.moved_away_views();
-            overview.moving = self.held_for_move();
             overview.projects = engine
                 .projects()
                 .unwrap_or_default()

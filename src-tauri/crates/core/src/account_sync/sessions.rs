@@ -821,6 +821,7 @@ impl Engine {
                 let (one, work) = session_of(&item, id, &ids)?;
                 if one.starter.is_some()
                     || one.home == device
+                    || state.earlier_devices.contains(&one.home)
                     || !project_syncs(&state, &ids, &one.project)
                 {
                     return None;
@@ -851,6 +852,13 @@ impl Engine {
         Ok(any)
     }
 
+    /// Whether the session of the record `item` is held here for a move. Its
+    /// record stays until the move is settled, since a claim is made on it.
+    fn holds(&self, item: &Fields) -> bool {
+        text(item, "token")
+            .is_some_and(|token| crate::held_moves::check(&self.home, &token).is_err())
+    }
+
     /// Marks this machine's records of projects switched off for deletion
     /// in `state`; see [`Engine::forget_switched_off`].
     pub(super) fn forget_unsynced(
@@ -864,21 +872,28 @@ impl Engine {
             text(item, "project").is_some_and(|project| projects::off(state, ids, &project))
         };
         let mut marked: Vec<(&Kind, String)> = Vec::new();
+        let mut work_held = Vec::new();
         for (key, item) in ours(state, ids, &kinds::SESSION, "home", &device, off) {
+            if self.holds(&item) {
+                work_held.extend(text(&item, "work"));
+                continue;
+            }
             marked.push((&kinds::SESSION, key));
             if let Some(token) = text(&item, "token") {
                 marked.push((&kinds::NOTE, ids.id(&kinds::NOTE, &token)));
             }
         }
         for (key, _) in ours(state, ids, &kinds::WORK, "device", &device, off) {
-            marked.push((&kinds::WORK, key));
+            if !work_held.contains(&key) {
+                marked.push((&kinds::WORK, key));
+            }
         }
         Ok(mark_deleting(state, marked, now))
     }
 
     /// Deletes this machine's `session` and `note` records of the sessions
     /// `tokens`, archived or pruned off the list, and the `work` records
-    /// only they named. Answers whether any was marked; the runner writes them.
+    /// only they named, leaving those of a session held for a move. Answers whether any was marked; the runner writes them.
     pub fn forget_sessions_here(&self, tokens: &[String], now: u64) -> Result<bool, Error> {
         let device = self.this_device()?.to_string();
         let ids = self.ids()?;
@@ -892,7 +907,7 @@ impl Engine {
         let sessions = ours(state, &ids, &kinds::SESSION, "home", &device, |_| true);
         let (gone, kept): (Vec<_>, Vec<_>) = sessions
             .into_iter()
-            .partition(|(key, _)| wanted.contains(key));
+            .partition(|(key, item)| wanted.contains(key) && !self.holds(item));
         let still_named: Vec<String> = kept
             .iter()
             .filter_map(|(_, item)| text(item, "work"))
