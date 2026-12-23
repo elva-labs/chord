@@ -1,5 +1,5 @@
 import { onDestroy } from "svelte";
-import type { CurrentPlan } from "./core";
+import type { CurrentPlan } from "$lib/core";
 import { newListKey, type Conversation, type Entry, type Part, type PlanPart, type Turn } from "./conversation.svelte";
 
 export const shownSteps = Symbol("shownSteps");
