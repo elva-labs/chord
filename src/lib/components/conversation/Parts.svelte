@@ -1,7 +1,8 @@
 <script lang="ts">
   import Plain from "./Plain.svelte";
   import type { Part } from "$lib/conversation.svelte";
-  import { segments } from "$lib/thread";
+  import McpApp from "$lib/components/conversation/McpApp.svelte";
+  import { segments, stepOutput } from "$lib/thread";
   import { elsewhere } from "$lib/computers.svelte";
   import Icon from "./Icon.svelte";
   import Markdown from "./Markdown.svelte";
@@ -17,6 +18,7 @@
    */
   interface Props {
     parts: Part[];
+    row?: string;
     root: string | null;
     nested?: boolean;
     /** Runs a command the agent wrote in its text for the user to run.
@@ -28,7 +30,7 @@
     over?: boolean;
   }
 
-  let { parts, root, nested = false, onrun, review = false, over = false }: Props = $props();
+  let { parts, row = "", root, nested = false, onrun, review = false, over = false }: Props = $props();
 
   let drawn = $derived(segments(parts, over));
 
@@ -36,7 +38,7 @@
 </script>
 
 <div class="parts" class:nested>
-  {#each drawn as segment (segment.kind === "work" ? segment.key : segment.kind === "text" || segment.kind === "thought" ? segment.part.block : segment.kind === "question" ? segment.part.key : `plan-${segment.part.at}`)}
+  {#each drawn as segment (segment.kind === "work" ? segment.key : segment.kind === "text" || segment.kind === "thought" ? segment.part.block : segment.kind === "question" ? segment.part.key : segment.kind === "app" ? segment.app : `plan-${segment.part.at}`)}
     {#if segment.kind === "text"}
       <div class="text" data-testid="agent-text" data-find={segment.part.block}>
         <Markdown text={segment.part.text} streaming={!segment.part.done} onrun={nested ? undefined : onrun} />
@@ -51,6 +53,8 @@
       </div>
     {:else if segment.kind === "work"}
       <WorkFold parts={segment.parts} fold={segment.key} {root} {review} />
+    {:else if segment.kind === "app"}
+      <McpApp app={segment.app} {row} result={stepOutput(segment.part)} />
     {:else if segment.kind === "plan"}
       <div class="plan" data-testid="plan" data-find="plan-{segment.part.at}">
         <div class="plan-head" data-find-skip><Icon name="plan" size={13} />Plan</div>

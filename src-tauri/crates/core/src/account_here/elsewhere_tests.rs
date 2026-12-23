@@ -194,6 +194,7 @@ fn row(token: &str, running: bool) -> SessionRow {
         running,
         cwd: None,
         starter: None,
+        detached: None,
     }
 }
 

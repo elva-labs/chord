@@ -39,6 +39,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 if-addrs = "0.15"
 toml_edit = "0.25"
 regex = "1"
+html5ever = "0.40"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 url = "2.5.8"
 # Hashing, key derivation, compression and randomness for the core's own

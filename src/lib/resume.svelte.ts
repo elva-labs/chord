@@ -14,7 +14,7 @@ import { focusPane } from "$lib/layout.svelte";
 import { lastSegment } from "$lib/paths";
 import { touch } from "$lib/projects.svelte";
 import {
-  create,
+  openPast,
   historyLabel,
   outsideFor,
   type HistoryEntry,
@@ -73,7 +73,7 @@ export function offered(): HistoryEntry[] {
 export function pickResume(entry: HistoryEntry) {
   if (resume.project === null) return;
   touch(resume.project);
-  const session = create(resume.project, entry.id, entry.agent, entry.cwd ?? null, null, null, entry.account);
+  const session = openPast(resume.project, entry);
   session.madeTree = treeMadeFor(entry.id, entry.cwd ?? null);
   closeResume();
   focusPane("agent");

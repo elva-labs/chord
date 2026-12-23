@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/svelte";
 import Parts from "$lib/components/conversation/Parts.svelte";
 import { Conversation, type Entry, type ToolCall } from "$lib/conversation.svelte";
+import { segments } from "$lib/thread";
 import { fakeIntegrated, type FakeIntegratedOptions } from "../fakeIntegrated";
 import { carriedBy, carries, typedWords, unansweredNote } from "$lib/instructions";
 
@@ -1641,7 +1642,67 @@ it("attaches a live MCP view to its completed step and keeps the text result", (
   fake.finishTool(id, call, "echoed");
   fake.endTurn(id);
   conversation.apply(app);
-  expect(conversation.call(call)).toMatchObject({ result: "echoed", app: { token: "view", server: "demo" } });
+  const step = conversation.call(call)!;
+  expect(step).toMatchObject({ result: "echoed", app: { token: "view", server: "demo", tool: "echo" } });
+  expect(step.app?.takeAutomaticStart()).toBe(false);
+  expect(segments([step, { ...step, call: "another", app: undefined }]).map(s => s.kind)).toEqual(["work", "app", "work"]);
+});
+
+it("consumes only the core's automatic start once and retires the handle on resume", () => {
+  const { fake, conversation, id, send } = played({}, "codex");
+  send(M1, "show");
+  fake.startTurn(id);
+  const call = fake.startTool(id, "mcp__chord__present_app", {}, { kind: "mcp" });
+  fake.finishTool(id, call, "Ready");
+  const event = { type: "mcpApp", call, token: "view", server: "chord", tool: "present_app", autoOpen: true } as const;
+  conversation.apply(event);
+  expect(conversation.call(call)?.app?.takeAutomaticStart()).toBe(true);
+  conversation.apply(event);
+  expect(conversation.call(call)?.app?.takeAutomaticStart()).toBe(false);
+  conversation.resumed();
+  expect(conversation.call(call)?.app?.token).toBeNull();
+});
+
+it.each([
+  ["The user denied this tool.", true],
+  ["MCP app ready. Open the tool step to use it.", false],
+  ["MCP app ready in the conversation.", false],
+] as const)("shows only successful past presentations for %s", (output, error) => {
+  const c = new Conversation();
+  c.lay({ cut: false, items: [
+    { at: 1, event: { type: "toolStarted", parent: null, call: "p", kind: "mcp", name: "mcp__chord__present_app" } },
+    { at: 2, event: { type: "toolFinished", parent: null, call: "p", output, error, changes: [], truncated: false } },
+  ] }, null);
+  render(Parts, { parts: [c.call("p")!], root: null });
+  if (error) expect(screen.queryByTestId("mcp-app")).toBeNull();
+  else expect(screen.getByTestId("mcp-app").textContent?.trim()).toBe("This app is no longer running.");
+});
+
+it("retires presentations heard before the reload snapshot", () => {
+  const { fake, conversation, id, send } = played({}, "codex");
+  send(M1, "show");
+  fake.startTurn(id);
+  const call = fake.startTool(id, "mcp__chord__present_app", {}, { kind: "mcp" });
+  fake.finishTool(id, call, "Ready");
+  conversation.apply({ type: "mcpApp", call, token: "view", server: "chord", autoOpen: true });
+  conversation.restore(fake.snapshot(id));
+  expect(conversation.call(call)?.app?.takeAutomaticStart()).toBe(false);
+});
+
+it("draws old presentations as text even when the transcript includes a handle", () => {
+  const conversation = new Conversation();
+  const call = "past";
+  conversation.lay({ cut: false, items: [
+    { at: 1, event: { type: "toolStarted", parent: null, call, kind: "mcp", name: "mcp__chord__present_app" } },
+    { at: 2, event: { type: "toolFinished", parent: null, call, output: "Ready", error: false, changes: [], truncated: false } },
+    { at: 3, event: { type: "mcpApp", call, token: "view", server: "chord", autoOpen: true } },
+  ] }, null);
+  const step = conversation.call(call)!;
+  expect(step.app?.token).toBeNull();
+  expect(step.app?.takeAutomaticStart()).toBe(false);
+  render(Parts, { parts: [step], root: null });
+  expect(screen.getByTestId("mcp-app")).toHaveTextContent("This app is no longer running.");
+  expect(screen.queryByTestId("app-open")).toBeNull();
 });
 
 

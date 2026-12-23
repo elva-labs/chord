@@ -7,7 +7,7 @@
   import { chats, chatRows, pastChats } from "$lib/chats.svelte";
   import { drops, quickDropId } from "$lib/drops.svelte";
   import { quickChats, clickChat, toggleQuickChats, windowKey } from "$lib/quickChats.svelte";
-  import { byKey, create, historyLabel, sessions, shownName, markRead, loadHistory, activeShown, since, turnAt, type Session, type HistoryEntry } from "$lib/sessions.svelte";
+  import { byKey, create, openPast, historyLabel, sessions, shownName, markRead, loadHistory, activeShown, since, turnAt, type Session, type HistoryEntry } from "$lib/sessions.svelte";
   import { focusPane } from "$lib/layout.svelte";
   import { goTo, restoreChatBehind } from "$lib/workspace.svelte";
   import { compact } from "$lib/compact.svelte";
@@ -206,7 +206,7 @@
   function resume(entry: HistoryEntry) {
     if (!chats.dir) return;
     const active = sessions.active;
-    const session = create(chats.dir, entry.id, entry.agent, null, null, null, entry.account);
+    const session = openPast(chats.dir, entry, null);
     sessions.active = active;
     void choose(session);
     return session;

@@ -102,7 +102,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -472,6 +472,7 @@ fn read_tombstone(json: &[u8]) -> Option<Stamp> {
 
 /// The record sync of one account on this machine.
 pub struct Engine {
+    pub(super) home: PathBuf,
     account: Id,
     pub(super) folder: Folder,
     store: AccountStore,
@@ -492,6 +493,7 @@ pub struct Engine {
     /// user's choice alike, so the runner does not finish a setup a
     /// choice is in the middle of.
     pub(super) setting_up: Mutex<()>,
+    pub(super) starter_checks: Mutex<super::sessions::StarterChecks>,
     /// Where the rewrite goes on from in the next pass, once a pass read
     /// its most pages.
     rewriting: Mutex<Option<Rewriting>>,
@@ -1098,6 +1100,7 @@ impl Engine {
     ) -> Self {
         Engine {
             account,
+            home: home.to_owned(),
             folder: Folder::new(home, &account),
             store,
             api,
@@ -1108,6 +1111,7 @@ impl Engine {
             device_changes: AtomicU64::new(0),
             notification_changes: AtomicU64::new(0),
             setting_up: Mutex::new(()),
+            starter_checks: Mutex::default(),
             rewriting: Mutex::new(None),
             harnesses_removed: Mutex::new(BTreeMap::new()),
         }
@@ -2226,7 +2230,7 @@ impl Engine {
             Some(body) if !record.deleted => body,
             _ if kind.named() => {
                 let deletion = self.deletion(kind, &record)?;
-                let (incoming, why) = self.weigh(kind, &record.id, deletion)?;
+                let (incoming, why) = self.weigh(kind, &record.id, at, deletion)?;
                 let applied = self.apply(kind, &record.id, at, incoming, true, now)?;
                 if kind.shape == Shape::Harness && applied == Some(true) && why.is_none() {
                     self.harnesses_removed
@@ -2341,21 +2345,25 @@ impl Engine {
         &self,
         kind: &Kind,
         id: &str,
+        at: At,
         deletion: Deletion,
     ) -> Result<(Incoming<'static>, Option<Why>), Error> {
         Ok(match deletion {
             Deletion::Sealed(t) => {
                 let mut locked = self.folder.lock()?;
-                let held = locked
-                    .state
-                    .mirror(kind.kind, id)
-                    .is_none_or(|mirror| later_than_held(mirror, t));
+                let mut held = true;
                 if let Some(mirror) = locked
                     .state
                     .records
                     .get_mut(kind.kind)
                     .and_then(|records| records.get_mut(id))
                 {
+                    if kind.kind == kinds::SESSION.kind
+                        && !matches!(at, At::Read(version) if version <= mirror.version)
+                    {
+                        cancel_starter_repair(mirror);
+                    }
+                    held = later_than_held(mirror, t);
                     mirror.deleted_at = Some(mirror.deleted_at.map_or(t, |held| held.max(t)));
                     locked.save()?;
                 }
@@ -2854,7 +2862,7 @@ impl Engine {
         }
         for (kind, id, version, deletion) in gone {
             let at = At::Read(version);
-            let (incoming, why) = self.weigh(kind, &id, deletion)?;
+            let (incoming, why) = self.weigh(kind, &id, at, deletion)?;
             if let Some(applied) = self.apply(kind, &id, at, incoming, true, now)? {
                 self.note(Taken::Applied(applied), kind, pulled);
                 if why == Some(Why::OlderTombstone) {
@@ -3232,6 +3240,19 @@ enum Opened {
     Skip(Why),
 }
 
+fn cancel_starter_repair(mirror: &mut Mirror) {
+    let repaired = mirror.body.fields.get("starter").is_some_and(|field| {
+        mirror
+            .rest
+            .get("starterChecked")
+            .is_some_and(|mark| mark == &field.stamp.to_string())
+    });
+    if repaired && mirror.pending.remove("starter") {
+        mirror.body.fields.remove("starter");
+        mirror.rest.remove("starterChecked");
+    }
+}
+
 /// Merges an incoming record of a kind kept in the mirror alone into the
 /// mirror in `state`, without touching `settings.json`. Validates the
 /// incoming body (a project's identity against `id`) before observing any
@@ -3247,6 +3268,31 @@ fn merge_mirrored(
     ids: &Ids,
     now: u64,
 ) -> (bool, bool) {
+    // A repair is evidence about an existing session, never a request
+    // to restore it or to override a claim racing the upload.
+    if kind.kind == kinds::SESSION.kind
+        && match incoming {
+            Incoming::Body(body) => {
+                body.fields
+                    .get("starter")
+                    .is_some_and(|entry| !entry.value.is_null())
+                    || body.fields.contains_key("moved")
+                    || body
+                        .fields
+                        .get("detached")
+                        .is_some_and(|entry| entry.value == true)
+            }
+            _ => true,
+        }
+    {
+        if let Some(mirror) = state
+            .records
+            .get_mut(kind.kind)
+            .and_then(|records| records.get_mut(id))
+        {
+            cancel_starter_repair(mirror);
+        }
+    }
     match incoming {
         Incoming::Body(body) => {
             if !projects::takes(state, kind, id, body, ids) {

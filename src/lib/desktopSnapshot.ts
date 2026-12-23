@@ -2,7 +2,7 @@ import type { SessionStoreData } from "$lib/core";
 
 type Row = { id: string | null; project: string };
 type Rows = { open: Row[]; run?: string; savedAt?: number; partial?: boolean };
-export type Snapshot = { rows: Rows; waiting: Record<string, unknown>; models?: unknown };
+export type Snapshot = { rows: Rows; waiting: Record<string, unknown>; models?: unknown; starters?: Record<string, string> };
 
 export function installedWindow(dev: boolean, fake: boolean) {
   return !dev || fake;
@@ -34,6 +34,7 @@ function retain(previous: Snapshot, next: Snapshot, loaded: Set<string | null>):
     rows: { ...next.rows, open: [...next.rows.open, ...absent] },
     waiting: { ...Object.fromEntries(waiting), ...next.waiting },
     models: [...models.values()],
+    starters: next.starters,
   };
 }
 

@@ -1354,6 +1354,13 @@ impl Hub {
         Ok(None)
     }
 
+    /// Leaves the terminal running, with its ring ready for the next view.
+    pub fn detach_here(&self, pty: &str) {
+        if let Some(ring) = self.lock().rings.get_mut(pty) {
+            ring.here = None;
+        }
+    }
+
     /// Whether any client, or the window here, is attached to a pty's
     /// bytes.
     pub fn followed(&self, pty: &str) -> bool {
@@ -3713,6 +3720,21 @@ mod tests {
             hub.attach_here("nowhere", shown_here().1).unwrap_err(),
             "no such session"
         );
+    }
+
+    #[test]
+    fn detaching_the_window_leaves_the_terminal_for_the_next_view() {
+        let (hub, _core, _window) = desktop();
+        hub.ring_here("local-4");
+        let (first, output) = shown_here();
+        hub.attach_here("local-4", output).unwrap();
+        hub.detach_here("local-4");
+        assert!(!hub.followed("local-4"));
+        hub.output("local-4", b"still running");
+        assert!(first.lock().unwrap().is_empty());
+        let (next, output) = shown_here();
+        hub.attach_here("local-4", output).unwrap();
+        assert_eq!(next.lock().unwrap().as_slice(), b"still running");
     }
 
     #[test]

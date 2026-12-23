@@ -2216,8 +2216,18 @@ impl Stream {
                         &Value::Null
                     };
                     let result = claude_result(&name, raw, &block["content"]);
-                    out.events
-                        .extend(self.embedded.capture(call, &name, &input, &result));
+                    if let Some((server, tool)) = name
+                        .strip_prefix(MCP_PREFIX)
+                        .and_then(|n| n.split_once("__"))
+                    {
+                        out.events.extend(self.embedded.capture(
+                            call,
+                            crate::mcp_apps::Source::Server(server, tool),
+                            self.attached,
+                            &input,
+                            &result,
+                        ));
+                    }
                 }
             }
         }
@@ -4307,6 +4317,27 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn claude_present_app_needs_the_attached_server_to_start() {
+        for attached in [false, true] {
+            let mut driver = stream();
+            driver.attached = attached;
+            let input = json!({"resource":{"uri":"ui://demo/app","mimeType":crate::mcp_apps::MIME,"text":"<button>View</button>"}});
+            let ack = crate::mcp_apps::present(&input).unwrap();
+            let out = events(
+                &mut driver,
+                &[
+                    init(),
+                    json!({"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"c","name":"mcp__chord__present_app","input":input}]}}),
+                    json!({"type":"user","message":{"role":"user","content":[{"tool_use_id":"c","type":"tool_result","content":ack["content"]}]}}),
+                ],
+            );
+            assert!(out
+                .iter()
+                .any(|e| matches!(e, Event::McpApp { auto_open, .. } if *auto_open == attached)));
+        }
     }
 
     #[test]
