@@ -42,6 +42,7 @@ fn message(id: &str, words: &str) -> Event {
         goal: false,
         by: None,
         written: None,
+        waits: None,
     }
 }
 struct Noise(u64);

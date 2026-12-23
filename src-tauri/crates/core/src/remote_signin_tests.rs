@@ -142,6 +142,7 @@ fn world(with_keys: bool) -> World {
                 last_seen: 10,
                 current: false,
                 added_by: None,
+                collects_messages: false,
             },
         );
     }

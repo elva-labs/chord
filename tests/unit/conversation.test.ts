@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/svelte";
 import { currentSteps } from "$lib/steps.svelte";
 import Parts from "$lib/components/conversation/Parts.svelte";
-import { Conversation, type Entry, type ToolCall } from "$lib/conversation.svelte";
+import { Conversation, waitsForTurn, type Entry, type ToolCall } from "$lib/conversation.svelte";
 import type { IntegratedEventBody } from "$lib/core";
 import { segments } from "$lib/thread";
 import { fakeIntegrated, type FakeIntegratedOptions } from "../fakeIntegrated";
@@ -1898,4 +1898,35 @@ it("joins decisions on either side of the tool start without marking it finished
   conversation.apply(event);
   expect(conversation.call("edit")?.decisions).toHaveLength(2);
   expect(conversation.call("edit")?.done).toBe(false);
+});
+
+describe("a phone's message that waits on its machine", () => {
+  const waiting = { type: "message" as const, message: M1, state: "queued" as const, error: null, text: "go on", images: [], waits: "account" as const };
+
+  it("says so until the agent is given it", () => {
+    const conversation = new Conversation(() => 1_000);
+    conversation.apply(waiting);
+    expect(conversation.messages[M1]).toMatchObject({ state: "queued", waits: "account" });
+    expect(waitsForTurn(conversation.messages[M1])).toBe(false);
+    conversation.apply({ type: "message", message: M1, state: "sent", error: null, text: "go on", images: [] });
+    expect(conversation.messages[M1].state).toBe("sent");
+    expect(conversation.messages[M1].waits).toBeUndefined();
+  });
+
+  it("is not called unanswered as the run ends, since the machine keeps it", () => {
+    const conversation = new Conversation(() => 1_000);
+    conversation.apply(waiting);
+    conversation.apply({ type: "ended", code: 0, clean: true });
+    expect(conversation.messages[M1]).toMatchObject({ state: "queued", waits: "account" });
+    expect(conversation.unanswered()).toEqual([]);
+  });
+
+  it("marks one shown as sent before, and gives up on one whose phone was removed", () => {
+    const conversation = new Conversation(() => 1_000);
+    conversation.apply({ type: "message", message: M1, state: "sent", error: null, text: "go on", images: [] });
+    conversation.apply(waiting);
+    expect(conversation.messages[M1].state).toBe("queued");
+    conversation.apply({ type: "message", message: M1, state: "dropped", error: "the phone it came from was removed", text: "go on", images: [] });
+    expect(conversation.messages[M1]).toMatchObject({ state: "dropped", error: "the phone it came from was removed" });
+  });
 });

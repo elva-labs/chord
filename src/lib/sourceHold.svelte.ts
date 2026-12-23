@@ -3,6 +3,8 @@ import { openOnOf } from "$lib/openable";
 
 type Source = {
   host: string;
+  /** The device it is held for, where this machine sends it. */
+  target?: string;
   claim: string;
   waiting: boolean;
   now: boolean;
@@ -18,10 +20,12 @@ const renewals = new Map<string, ReturnType<typeof setTimeout>>();
 const RENEW_EVERY = 30_000;
 const RENEW_AGAIN = 5_000;
 
+const named = (token: string, { claim, target }: Source) => ({ token, claim, ...(target === undefined ? {} : { target }) });
+
 function renew(token: string, source: Source, wait = RENEW_EVERY): void {
   if (sources[token] !== source || source.cancelled) return;
   renewals.set(token, setTimeout(async () => {
-    const reply = await core().sessionHold(source.host, { token, claim: source.claim, renew: true }).catch(() => null);
+    const reply = await core().sessionHold(source.host, { ...named(token, source), renew: true }).catch(() => null);
     if (!reply) renew(token, source, RENEW_AGAIN);
     else if (reply.state === "held") renew(token, source);
   }, wait));
@@ -59,16 +63,33 @@ export async function holdSource(one: ElsewhereSession, cancelled: () => boolean
   const offered = openOnOf(one);
   if (offered?.kind === "looking") throw new Error("Still looking for this machine.");
   if (offered?.kind !== "open") return undefined;
-  const { token } = one;
   const { host } = await core().relayOpen(offered.device);
-  sources[token] = { host, claim: crypto.randomUUID(), waiting: false, now: false, cancelled: false };
+  return holdOn(one.token, host, undefined, cancelled);
+}
+
+/** Holds the session `token` on the machine of `host` until it is offered,
+    for this machine or for the device `target`. */
+export async function holdOn(
+  token: string,
+  host: string,
+  target: string | undefined,
+  cancelled: () => boolean,
+): Promise<string | undefined> {
+  sources[token] = {
+    host,
+    ...(target === undefined ? {} : { target }),
+    claim: crypto.randomUUID(),
+    waiting: false,
+    now: false,
+    cancelled: false,
+  };
   const source = sources[token];
   let uploading = false;
   let failed = 0;
   while (!cancelled() && !source.cancelled) {
     let result;
     try {
-      result = await core().sessionHold(host, { token, claim: source.claim, now: source.now });
+      result = await core().sessionHold(host, { ...named(token, source), now: source.now });
       failed = 0;
     } catch (error) {
       // The upload goes on without the connection, so a few lost answers
@@ -95,14 +116,38 @@ export async function holdSource(one: ElsewhereSession, cancelled: () => boolean
   return undefined;
 }
 
-export async function releaseSource(token: string, cancel: boolean): Promise<void> {
+function letGo(token: string): Source | undefined {
   const source = sources[token];
-  if (!source) return;
   clearTimeout(renewals.get(token));
   renewals.delete(token);
   delete sources[token];
-  if (cancel) {
+  return source;
+}
+
+export async function releaseSource(token: string, cancel: boolean): Promise<void> {
+  const source = letGo(token);
+  if (source !== undefined && cancel) {
     // When the reply is lost the source still resolves its mark against the account.
-    await core().sessionHold(source.host, { token, claim: source.claim, cancel: true }).catch(() => {});
+    await core().sessionHold(source.host, { ...named(token, source), cancel: true }).catch(() => {});
   }
+}
+
+/** Asks the account whether the session `token`, sent from `project` under
+    `claim` for the device `target`, is there or here. Fails while the
+    account does not say. */
+export async function askedWhere(token: string, project: string, claim: string, target: string): Promise<"moved" | "released"> {
+  const { state } = await core().sessionHold(project, { token, claim, target, cancel: true });
+  return state === "moved" ? "moved" : "released";
+}
+
+/** Ends the hold of a session this machine sends. Answers how to ask
+    whether it went, which fails while the account does not say; null where
+    nothing was held. */
+export function endHold(token: string): (() => Promise<"moved" | "released">) | null {
+  const source = letGo(token);
+  if (source === undefined) return null;
+  return async () => {
+    const { state } = await core().sessionHold(source.host, { ...named(token, source), cancel: true });
+    return state === "moved" ? "moved" : "released";
+  };
 }

@@ -8,7 +8,6 @@
    * started here once the user confirms it. Nothing runs behind it, and its
    * composer is off.
    */
-  import { chordAccount } from "$lib/chordAccount.svelte";
   import ConfirmStrip from "$lib/components/ConfirmStrip.svelte";
   import MoveLine from "$lib/components/MoveLine.svelte";
   import Thread from "$lib/components/conversation/Thread.svelte";
@@ -27,6 +26,9 @@
     stripTitle,
     takeNewerWork,
   } from "$lib/movedAway.svelte";
+  import { machineName } from "$lib/elsewhere.svelte";
+  import { canMoveHere } from "$lib/lastCopy.svelte";
+  import { thereOf } from "$lib/sending.svelte";
   import { leftToStart, wake, type Session } from "$lib/sessions.svelte";
 
   let { session, moved }: { session: Session; moved: MovedAway } = $props();
@@ -36,9 +38,9 @@
     void layEarlier(session, conversation, null, 0);
   });
 
-  /** The account lists it as the other machine's, so it can move
-      here. */
-  let bringable = $derived((chordAccount.overview.elsewhere ?? []).some((one) => one.token === moved.token));
+  /** The account's row of it on the other machine, which a move needs. */
+  let there = $derived(thereOf(moved.token));
+  let bringable = $derived(there !== null && canMoveHere(there));
   let taking = $derived(movedAway.taking === moved.token);
   let failed = $derived(movedAway.failed[moved.token] ?? null);
   let starting = $derived(movedAway.starting === moved.token);
@@ -99,7 +101,11 @@
           class="btn"
           onclick={() => void moveHere(moved.token)}
           disabled={!bringable || moving(moved.token)}
-          title={bringable ? undefined : "The account does not list it on another machine just now."}
+          title={bringable
+            ? undefined
+            : there === null
+              ? "The account does not list it on another machine just now."
+              : `Your account has no copy that reads here. It can move once ${machineName(there)} is back.`}
           data-testid="moved-bring-back">Move here</button
         >
       {/if}

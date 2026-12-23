@@ -279,6 +279,18 @@ impl Served {
         writer: Box<dyn Write + Send>,
         closer: Option<Closer>,
     ) -> Option<ClientId> {
+        self.client_of(reader, writer, closer, None)
+    }
+
+    /// Serves one client as [`Served::client`] does, whose connection was
+    /// accepted for the account's device `device`.
+    pub(crate) fn client_of(
+        self: &Arc<Self>,
+        reader: impl BufRead,
+        writer: Box<dyn Write + Send>,
+        closer: Option<Closer>,
+        device: Option<String>,
+    ) -> Option<ClientId> {
         let mut requests = reader.lines().map_while(Result::ok).filter_map(|line| {
             if line.trim().is_empty() {
                 return None;
@@ -319,11 +331,11 @@ impl Served {
             }
         } else {
             let (client, _) = self.hub.connect(writer, closer, self.fresh_start());
-            self.run(client, first);
+            self.run(client, &device, first);
             client
         };
         for request in requests {
-            self.run(client, request);
+            self.run(client, &device, request);
         }
         Some(client)
     }
@@ -367,7 +379,8 @@ impl Served {
         };
         if !self.daemon {
             if let Some(can) = answer["can"].as_array_mut() {
-                can.push(Value::String("sessionHold".into()))
+                can.push(Value::String("sessionHold".into()));
+                can.push(Value::String("sessionTakeIn".into()));
             }
         }
         let protocol = agreed("hello", &Ok(answer.clone())).unwrap_or(0);
@@ -458,8 +471,8 @@ impl Served {
 
     /// Runs one request of a client's on a thread of its own, so a slow
     /// `git status` never holds up a keystroke bound for a pty.
-    fn run(self: &Arc<Self>, client: ClientId, request: Request) {
-        let served = Arc::clone(self);
+    fn run(self: &Arc<Self>, client: ClientId, device: &Option<String>, request: Request) {
+        let (served, device) = (Arc::clone(self), device.clone());
         std::thread::spawn(move || {
             #[cfg(unix)]
             if served.daemon && crate::daemon::own_request(&request.method) {
@@ -471,7 +484,11 @@ impl Served {
                 }
                 return;
             }
-            served.hub.serve(&served.core, client, request);
+            // The connection's own, not looked up: the client may have left
+            // by now, and its request is still that device's.
+            crate::caller::from_device(device, || {
+                served.hub.serve(&served.core, client, request);
+            });
         });
     }
 }

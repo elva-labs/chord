@@ -14,7 +14,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use zeroize::Zeroizing;
 
-use crate::account_api::{self, CHORD_VERSION};
+use crate::account_api::{self, Api, CHORD_VERSION};
 use crate::account_crypto::{
     self,
     device::{certify, DeviceKeys},
@@ -93,6 +93,8 @@ pub struct Machine {
     pub current: bool,
     /// The device that added it, for a phone, as the server says.
     pub added_by: Option<Id>,
+    /// Whether it collects the messages phones leave for it.
+    pub collects_messages: bool,
 }
 impl fmt::Debug for Machine {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -130,6 +132,7 @@ pub fn list(client: &Client) -> Result<Machines, Error> {
                 registered: d.registered,
                 last_seen: d.last_seen,
                 added_by: d.added_by,
+                collects_messages: d.collects_messages,
             })
             .collect(),
     })
@@ -137,8 +140,10 @@ pub fn list(client: &Client) -> Result<Machines, Error> {
 
 /// Tells the account the version this machine runs, when the account
 /// holds another for it. Returns whether it was sent. A machine the
-/// account does not list is left alone.
+/// account does not list is left alone. A version sent alone says that the
+/// machine collects no messages, so the mark it has goes with it.
 pub fn announce_version(client: &Client) -> Result<bool, Error> {
+    let _writing = writing_mark();
     let (_, api, this) = client.account_snapshot()?;
     let list = api.devices()?;
     let Some(held) = list.devices.iter().find(|device| device.id == this) else {
@@ -150,8 +155,37 @@ pub fn announce_version(client: &Client) -> Result<bool, Error> {
     api.update_this_device(&UpdateDevice {
         chord_version: Some(CHORD_VERSION.to_string()),
         label: None,
+        collects_messages: held.collects_messages.then_some(true),
     })?;
     Ok(true)
+}
+
+/// Has the account say whether this machine collects the messages phones
+/// leave for it, where it says otherwise. A machine the account does not
+/// list is left alone.
+pub(crate) fn mark_collects(
+    api: &Api,
+    this: &Id,
+    collects: bool,
+) -> Result<(), account_api::Error> {
+    let _writing = writing_mark();
+    let list = api.devices()?;
+    let held = list.devices.iter().find(|device| device.id == *this);
+    if held.is_some_and(|held| held.collects_messages != collects) {
+        api.update_this_device(&UpdateDevice {
+            collects_messages: Some(collects),
+            ..UpdateDevice::default()
+        })?;
+    }
+    Ok(())
+}
+
+/// Held while this device's mark of collecting messages is read and
+/// written again, which its version is written with.
+static MARK: Mutex<()> = Mutex::new(());
+
+fn writing_mark() -> MutexGuard<'static, ()> {
+    MARK.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Held while this device's label is read and written again, so that a new
@@ -192,6 +226,7 @@ pub fn rename(
     let update = UpdateDevice {
         chord_version: None,
         label: Some(Bytes::from(label)),
+        collects_messages: None,
     };
     if device == this {
         api.update_this_device(&update)?;
@@ -227,6 +262,7 @@ pub fn mend_label(client: &Client, name: &str) -> Result<bool, Error> {
     api.update_this_device(&UpdateDevice {
         chord_version: None,
         label: Some(Bytes::from(seal_label(keys, record.id(), &this, name))),
+        collects_messages: None,
     })?;
     Ok(true)
 }
@@ -327,6 +363,7 @@ pub fn register_again(
                 platform,
                 chord_version: CHORD_VERSION.to_string(),
                 label: Bytes::from(seal_label(epochs, record.id(), &this, name)),
+                collects_messages: false,
             };
             Ok::<_, Error>(Some(registration))
         })?;

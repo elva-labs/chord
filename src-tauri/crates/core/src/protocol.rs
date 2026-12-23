@@ -72,12 +72,20 @@ fn hello(core: &Core, params: Value) -> Result<Value, String> {
     }
     let version = env!("CARGO_PKG_VERSION");
     let ours = [PROTOCOL_OLDEST, PROTOCOL];
+    let can = vec![
+        chord_link::protocol::FRAME_REPAIR,
+        HISTORY_BY_ACCOUNT,
+        HISTORY_PARTS,
+        chord_link::protocol::PHONE_COMPOSER,
+        chord_link::protocol::NOTIFICATIONS,
+        chord_link::protocol::NOTIFICATION_REFRESH,
+    ];
     match pick(ours, p.protocol) {
         Ok(protocol) => Ok(json!({
             "protocol": protocol,
             "version": version,
             "resumed": false,
-            "can": [FRAME_REPAIR, HISTORY_BY_ACCOUNT, HISTORY_PARTS, chord_link::protocol::PHONE_COMPOSER, chord_link::protocol::NOTIFICATIONS, chord_link::protocol::NOTIFICATION_REFRESH],
+            "can": can,
             "composerHarnesses": core.harnesses().iter().map(|h| json!({
                 "id": h.id, "modes": h.modes, "readsOnly": h.reads_only,
                 "compact": h.caps.compacts_when_asked,
@@ -446,6 +454,14 @@ struct IntegratedSendParams {
     /// clock. Absent from one that predates it.
     #[serde(default)]
     written: Option<u64>,
+    /// What the account knows the message by, for one the phone leaves in
+    /// the account's mailbox too.
+    #[serde(default)]
+    signed: Option<crate::taken::Signed>,
+    /// The message the phone wrote before it, where that may still wait on
+    /// its way to the agent.
+    #[serde(default)]
+    after: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -458,6 +474,12 @@ struct IntegratedTakenParams {
 struct IntegratedWithdrawParams {
     id: String,
     message: String,
+    /// The message's session and what the account knows the message by, for
+    /// one its phone leaves in the account's mailbox too.
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    signed: Option<crate::taken::Signed>,
 }
 
 #[derive(Deserialize)]
@@ -829,6 +851,17 @@ struct IdParams {
 #[derive(Deserialize)]
 struct TokenParams {
     token: String,
+}
+
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows", target_os = "linux"),
+    not(target_env = "musl")
+))]
+#[derive(Deserialize)]
+struct MoveBackParams {
+    token: String,
+    /// The claim it was sent under.
+    claim: String,
 }
 
 #[derive(Deserialize)]
@@ -1352,6 +1385,8 @@ fn run(
                 &p.answering,
                 crate::integrated::MessageSender::read(p.sender),
                 p.written,
+                p.signed.as_ref(),
+                p.after.as_deref(),
             )?;
             Ok(Value::Null)
         }
@@ -1370,7 +1405,12 @@ fn run(
         }
         "integrated_withdraw" => {
             let p: IntegratedWithdrawParams = parse(params)?;
-            core.integrated_withdraw(&p.id, &p.message)?;
+            match (&p.token, &p.signed) {
+                (Some(token), Some(signed)) => {
+                    core.integrated_take_back(&p.id, token, &p.message, signed)?;
+                }
+                _ => core.integrated_withdraw(&p.id, &p.message)?,
+            }
             Ok(Value::Null)
         }
         "integrated_run" => {
@@ -1582,6 +1622,29 @@ fn run(
             }
             #[allow(unreachable_code)]
             Err("This machine cannot hold a move.".into())
+        }
+        "session_move_back" => {
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows", target_os = "linux"),
+                not(target_env = "musl")
+            ))]
+            {
+                let p: MoveBackParams = parse(params)?;
+                return value(core.move_back_of(&p.token, &p.claim)?);
+            }
+            #[allow(unreachable_code)]
+            Err("This machine takes no sessions in.".into())
+        }
+        "session_take_in" => {
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows", target_os = "linux"),
+                not(target_env = "musl")
+            ))]
+            {
+                return value(core.session_take_in(&parse(params)?)?);
+            }
+            #[allow(unreachable_code)]
+            Err("This machine takes no sessions in.".into())
         }
         "sessions_held" => {
             let rows = core.sessions_held();

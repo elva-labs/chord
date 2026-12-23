@@ -381,6 +381,10 @@ and result, including structured content and tool metadata where available.
 It can report its height. Close app asks it to tear down and waits up to
 half a second.
 
+A view has 15 seconds to start. A script that blocks the window also
+blocks that timer. The desktop separately watches for
+[a window that stops answering](reference/sessions.md#when-a-page-stops-answering).
+
 ### Self-contained views
 
 A successful MCP call can return one embedded resource with a `ui://` URI,
@@ -1039,6 +1043,78 @@ does one sent in time to an agent that takes messages while it works, as
 Claude Code does, and read only once a long turn ends: the message is with
 the harness by then, and nothing can be put ahead of it. The conversation
 leaves out only a note that is word for word one Chord writes.
+
+### Messages left in the account
+
+A phone can leave a message in the Chord account for a machine it cannot
+reach. A machine that other devices may open collects them, and the
+account's device list says that it does. A machine that no longer lets other
+devices open it takes that mark away and collects nothing.
+
+The machine asks the account for its messages when it connects to the
+relay, when the relay or the account's change feed says that something
+waits, and otherwise every five minutes, or every hour while it reads the
+feed. An account service that offers no messages is asked about them once
+an hour.
+
+Each message is checked before it is used. It must carry the signature of a
+phone of the account that has not been removed, be addressed to this machine
+and have been written in the last 35 days. Where the account's key or the
+phone's certificate changed while the machine read its messages, the message
+is left for the next time and not dropped. The core then goes on in this
+order, so that a crash at any point loses nothing and gives nothing twice:
+
+1. It writes the sealed message to its database.
+2. It has the session's run ready, starting the session again where none
+   is up.
+3. It claims the message in the account. From then on the phone can no
+   longer take it back there, and the account deletes its copy. Where the
+   message ended there first, taken back, refused or expired, it goes no
+   further.
+4. It keeps the words as `held` and hands the message over as any other from
+   another device.
+
+A claim whose answer was lost in a crash is made again, whatever the age of
+the message by then. Where the answer says that the phone has asked for the
+message back since, the message goes no further either.
+
+A message the phone sent directly has the same id and is claimed too, and
+the same answers keep it from the agent. Where the account does not answer
+within two seconds the message goes to the agent, and it is claimed later.
+
+So a message taken back in the account may still reach the agent if it was
+also sent directly. The phone therefore asks the machine as well. The
+machine answers that the message is taken back only where no agent has it or
+will be given it. It writes down one it has not seen yet as `passed`, so
+that one still on its way is refused.
+
+A message names the one the same phone wrote before it to the session. It
+waits for that one for at most two minutes where the machine does not know
+of it, and at most 24 hours where it is here and still waits. A message sent
+directly names the one before it too where the agent is not known to have
+that one, so neither way overtakes the other.
+
+A message for a session the machine has not had for ten minutes is refused,
+and the phone says that the session was deleted. Where a session can't be
+started, the message waits in the account and is tried again after half an
+hour.
+
+The core asks the account about the phone again just before it hands a
+message over. This holds for one that came directly and was left waiting
+too, but not for one from a device that came by no account. The message of a
+phone removed meanwhile is dropped. Where the account does not answer, the
+message waits and the conversation says that it waits for the account.
+
+The same holds for a phone's message that waits for a turn to end, as the
+turn ends and as the user sends it now. An answer from before is not used
+again, also where the account gave it as the message came. Where the account does not answer
+within ten seconds, the message leaves the session's queue, so that those
+behind it go, and is given once the account answers. A message in the
+agent's own queue is asked back from the agent when the machine hears that
+its phone was removed. An agent that has read it keeps it.
+
+What the account service can see of a message is described under
+[privacy on the phone](reference/phone.md#privacy).
 
 ### Across a restart
 

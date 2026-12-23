@@ -285,7 +285,28 @@ export interface AccountSettings {
   devices: { id: string; name: string | null; current: boolean; added: number; lastSeen: number; addedBy: string | null; platform: string }[];
 }
 
+/** How a message stands in the account's mailbox, or why the account did
+    not say: the message cannot be left there, the account was not reached,
+    or it cannot take it now. */
+export type MailState = "waiting" | "taken" | "taken-back" | "refused" | "expired" | "computer-gone" | "unfit" | "offline" | "busy";
+export interface MailStand { state: MailState; sessionGone: boolean }
+
+/** What the page asks of the mailbox. Sealing answers what the computer
+    knows the message by, or null where it cannot be left. A deposit and a
+    take-back answer a state, also while the app is locked. */
+export type MailAsk =
+  | { ask: "leaves"; machine: string }
+  | { ask: "seal"; machine: string; token: string; message: string; text: string; written: number; at: string; after: string | null }
+  | { ask: "deposit" | "takeBack"; message: string }
+  | { ask: "stands" | "forget"; messages: string[] }
+  | { ask: "orphans"; messages: string[]; gone: string[] };
+
+/** A message sealed on this phone that the saved words do not hold. */
+export interface MailOrphan { machine: string; token: string; message: string; text: string; from: string; written: number }
+
 export interface Phone {
+  /** Absent where messages are only sent directly. */
+  mail?(ask: MailAsk): Promise<unknown>;
   notifications?(save?:import("./notifications.svelte").Choices):Promise<import("./notifications.svelte").Preferences|null>;
   destination?(event:string):Promise<import("./notifications.svelte").Resolution>;
   pictureCache?(machine: string, token: string, id: string, full: boolean, image?: import("./core").IntegratedImage): Promise<import("./core").IntegratedImage | null>;
@@ -439,6 +460,7 @@ function scopedPhone(account: number | null): Phone {
     pictureCache: (machine, token, id, full, image) => ask("history_cache", { machine, token, history: null, picture: { id, full, image } }),
     historyCache: (machine, token, history) => ask("history_cache", { machine, token, history: history ?? null }),
     outgoing: (words) => ask<string | null>("outgoing", { words: words ?? null }),
+    mail: (about) => ask("mail", { ask: about }),
     forAccount: () => scopedPhone(account),
     onAppearance: (heard) => listen<number>("chord-appearance", (event) => {
       if (event.payload === account && account === accountGeneration) heard();
@@ -461,6 +483,7 @@ function scopedPhone(account: number | null): Phone {
 const tauriPhone: Phone = {
   historyCache: (machine, token, history) => scopedPhone(accountGeneration).historyCache!(machine, token, history),
   outgoing: (words) => scopedPhone(accountGeneration).outgoing!(words),
+  mail: (about) => scopedPhone(accountGeneration).mail!(about),
   forAccount: () => scopedPhone(accountGeneration),
   onAppearance: (heard) => scopedPhone(accountGeneration).onAppearance(heard),
   appearance: () => scopedPhone(accountGeneration).appearance(),

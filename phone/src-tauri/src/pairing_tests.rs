@@ -2298,3 +2298,6 @@ fn a_paired_view_is_published_only_after_its_outgoing_account_is_prepared() {
         .unwrap()
         .contains(&(generation, account)));
 }
+
+#[path = "mail_tests.rs"]
+mod mail;

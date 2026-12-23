@@ -2,7 +2,7 @@ import type { ReadHistory } from "../../src/historyParts";
 import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
 import type { Core, IntegratedEventBody, IntegratedHistory, IntegratedSnapshot, IntegratedImage } from "../../src/core";
-import type { AccountSettings, AccountAppearance, ConversationItem, GateState, GateView, Insets, PairingView, ScanEnd, Phone, SessionsList, Stage, Unlocked } from "../../src/phone";
+import type { MailAsk, MailState, AccountSettings, AccountAppearance, ConversationItem, GateState, GateView, Insets, PairingView, ScanEnd, Phone, SessionsList, Stage, Unlocked } from "../../src/phone";
 
 /** A session's conversation as its machine answers it: the snapshot of
     its run, or null where it runs no process until it is started again,
@@ -40,6 +40,9 @@ export const GOOD_CODE = "HX4F9KQ2";
 /** What a spec sets of the fake phone before the page loads. */
 export interface FakePhone {
   histories?: Record<string, ReadHistory>;
+  /** The account takes messages. What it answers a deposit with is `mail`
+      until the spec sets another with `setMail`; `held` answers nothing. */
+  mail?: MailState | "held";
   outgoing?: string;
   system?:import("../../src/notifications.svelte").System;
   resolutions?:import("../../src/notifications.svelte").Resolution[];
@@ -83,6 +86,8 @@ export interface Heard {
   /** Whether text is selected, by an iPhone's page's last word. */
   selecting?: boolean;
   outgoing?: string | null;
+  /** What the page asked of the account's mailbox. */
+  mail: MailAsk[];
   opened: string[];
   unlocks: number;
   settings: number;
@@ -135,7 +140,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
     });
   }
   await page.addInitScript(({ options, iphone }: { options: FakePhone; iphone: boolean }) => {
-    const heard: Heard = { bars: [], opened: [], unlocks: 0, settings: 0, refused: 0, tried: 0, calls: [], followed: null, codes: [], scans: 0, scanCancels: 0, pairCancels: 0 };
+    const heard: Heard = { mail: [], bars: [], opened: [], unlocks: 0, settings: 0, refused: 0, tried: 0, calls: [], followed: null, codes: [], scans: 0, scanCancels: 0, pairCancels: 0 };
     const conversations = options.conversations ?? {};
     const histories = options.histories ?? {};
     const pictures = new Map<string, IntegratedImage>();
@@ -157,6 +162,8 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       for (const listener of itemListeners) listener(item);
     };
     const tellEvent = (event: IntegratedEventBody) => tellItem({ event: { ...event, id: "run-2" } });
+    /** How the messages left in the account stand there. */
+    const mailed: Record<string, MailState> = {};
     const requireOpen = () => {
       if (gate === "open") return;
       heard.refused += 1;
@@ -332,6 +339,29 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         return pictures.get(key) ?? null;
       },
       async historyCache(machine, token, history) { requireOpen(); const key = `${machine}/${token}`; if (history) { histories[key] = history; return null; } return histories[key] ?? null; },
+      ...(options.mail === undefined ? {} : { async mail(ask) {
+        heard.mail.push(ask);
+        const answer = async (): Promise<MailState> => {
+          while (options.mail === "held") await new Promise((resolve) => setTimeout(resolve, 20));
+          return options.mail as MailState;
+        };
+        switch (ask.ask) {
+          case "leaves": return true;
+          case "seal": requireOpen(); return { from: "phone", written: Math.floor(ask.written / 1000) };
+          case "deposit": {
+            const now = await answer();
+            return now === "waiting" ? (mailed[ask.message] ??= "waiting") : now;
+          }
+          case "takeBack": {
+            const now = await answer();
+            if (now !== "waiting") return now;
+            return mailed[ask.message] === "taken" ? "taken" : (mailed[ask.message] = "taken-back");
+          }
+          case "stands": requireOpen(); return Object.fromEntries(ask.messages.filter((id) => mailed[id]).map((id) => [id, { state: mailed[id], sessionGone: false }]));
+          case "orphans": requireOpen(); return [];
+          default: return null;
+        }
+      } } satisfies Pick<Phone, "mail">),
       async outgoing(words) { if (words !== undefined) { heard.outgoing = words; return null; } requireOpen(); return heard.outgoing ?? null; },
     onAppearance: async (heard) => { appearanceListeners.add(heard); return () => { appearanceListeners.delete(heard); }; },
     async appearance() { requireOpen(); return options.appearance ?? { look: null, themes: [] }; },
@@ -515,6 +545,10 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       if (gate !== "open") return;
       for (const listener of sessionListeners) listener(next);
     };
+    page.__SET_MAIL__ = (next: MailState | "held", all?: MailState) => {
+      options.mail = next;
+      if (all) for (const id of Object.keys(mailed)) mailed[id] = all;
+    };
     page.__TELL_EVENT__ = tellEvent;
     page.__SET_CONVERSATION__ = (token: string, next: FakeConversation) => { conversations[token] = next; };
     page.__TELL_AGAIN__ = () => tellItem({ again: "missed" });
@@ -635,4 +669,10 @@ export async function setConversation(page: Page, token: string, conversation: F
 /** Lets the account service answer the reads of Settings it was holding. */
 export async function answerSettings(page: Page) {
   await page.evaluate(() => (window as unknown as { __ANSWER_SETTINGS__: () => void }).__ANSWER_SETTINGS__());
+}
+
+/** Sets what the account answers from here on, and how every message it
+    holds stands. */
+export async function setMail(page: Page, next: MailState | "held", all?: MailState) {
+  await page.evaluate(({ next, all }) => (window as unknown as { __SET_MAIL__: (next: string, all?: string) => void }).__SET_MAIL__(next, all), { next, all });
 }

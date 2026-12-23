@@ -27,6 +27,7 @@ fn one(running: bool, state_at: Option<u64>) -> Elsewhere {
         work_since: None,
         notes: NotesHere::default(),
         starter: None,
+        copy: None,
     }
 }
 

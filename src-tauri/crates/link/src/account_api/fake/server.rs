@@ -43,6 +43,7 @@ pub struct State {
     pub registrations: BTreeMap<Id, chord_account_wire::PushRegistration>,
     pub notifications: Option<chord_account_wire::NotificationsCapability>,
     pub events: BTreeMap<Id, chord_account_wire::Notification>,
+    pub mailbox: super::messages::Mailbox,
     pub keys: Option<AccountKeys>,
     pub devices: BTreeMap<Id, Device>,
     pub removed: BTreeSet<Id>,
@@ -383,6 +384,7 @@ impl State {
             &serde_json::json!({
                 "changes": changes,
                 "next_since": end,
+                "mail": self.mailbox.told,
                 "more": end < self.feed.len(),
             }),
         )
@@ -390,7 +392,7 @@ impl State {
 }
 
 /// The value of `name` in a query string.
-fn query_value(query: &str, name: &str) -> Option<String> {
+pub(super) fn query_value(query: &str, name: &str) -> Option<String> {
     url::form_urlencoded::parse(query.as_bytes())
         .find(|(key, _)| key == name)
         .map(|(_, value)| value.into_owned())
@@ -479,6 +481,9 @@ impl State {
         if let Some(answer) = self.phone_side(sent, &parts) {
             return answer;
         }
+        if let Some(answer) = self.message_without_token(sent, &parts) {
+            return answer;
+        }
         let Some(did) = did(sent) else {
             return refuse(ErrorCode::Unauthorized);
         };
@@ -495,6 +500,9 @@ impl State {
             return refuse(ErrorCode::NotFound);
         }
         if let Some(answer) = self.desktop_side(sent, did, &parts) {
+            return answer;
+        }
+        if let Some(answer) = self.message_with_token(sent, did, &parts, query) {
             return answer;
         }
         match (sent.method, parts.as_slice()) {
@@ -579,6 +587,10 @@ impl State {
                 }
                 if let Some(version) = update.chord_version {
                     device.chord_version = version;
+                    device.collects_messages = false;
+                }
+                if let Some(collects) = update.collects_messages {
+                    device.collects_messages = collects;
                 }
                 let device = device.clone();
                 if relabelled {
@@ -667,6 +679,7 @@ impl State {
                     200,
                     &crate::account_crypto::wire::Account {
                         notifications: self.notifications.clone(),
+                        messages: self.mailbox.capability(),
                         id: Id::from([1; 16]),
                         created: 1,
                         terms_version: "1".into(),
@@ -1303,6 +1316,7 @@ impl State {
             last_seen: self.now,
             current: true,
             added_by: None,
+            collects_messages: request.collects_messages,
         };
         self.devices.insert(did, device.clone());
         self.devices_version += 1;

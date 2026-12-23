@@ -3,8 +3,8 @@
 //! The page follows one session at a time, by its machine and token, and
 //! names that session with every call. A call that names another is
 //! refused, except a message and the start it needs to a session the page
-//! followed before or whose destination the phone’s own list names, and
-//! the snapshot and history used to check delivery:
+//! followed before or whose destination the phone’s own list names, taking
+//! that message back, and the snapshot and history used to check delivery:
 //! a message goes to the session it was written to, also
 //! once the page has left it. Besides the session, the page names a method
 //! and what is its own to give, such as the text of a message; the
@@ -31,9 +31,12 @@ use crate::sessions::watch::{Followed, Watch};
 /// The methods on the session's run, and what of the page's they take.
 const ON_THE_RUN: &[(&str, &[&str])] = &[
     ("integrated_snapshot", &[]),
-    ("integrated_send", &["message", "text", "images", "written"]),
+    (
+        "integrated_send",
+        &["message", "text", "images", "written", "signed", "after"],
+    ),
     ("integrated_send_now", &[]),
-    ("integrated_withdraw", &["message"]),
+    ("integrated_withdraw", &["message", "signed"]),
     ("integrated_configure", &["model", "effort", "mode"]),
     ("integrated_compact", &[]),
     ("integrated_answer", &["request", "choice", "message"]),
@@ -74,6 +77,7 @@ const WRITES: &[&str] = &[
     "integrated_snapshot",
     "integrated_history",
     "integrated_taken",
+    "integrated_withdraw",
 ];
 
 /// Moves when a message was written by `correction`, what the phone's clock
@@ -113,6 +117,10 @@ pub fn shape(
         }
         let mut params = taken(keys);
         params.insert("id".into(), json!(run));
+        // One the machine never saw is taken back too, of this session.
+        if method == "integrated_withdraw" && params.contains_key("signed") {
+            params.insert("token".into(), json!(followed.token));
+        }
         return Ok(Value::Object(params));
     }
     let row = row.ok_or_else(|| Failure::new("That session is no longer on the machine."))?;
@@ -590,6 +598,16 @@ mod tests {
             ),
             Ok(json!({ "id": "", "message": "m-1" }))
         );
+        let signed = json!({ "from": "phone", "written": 1 });
+        assert_eq!(
+            shape(
+                "integrated_withdraw",
+                &json!({ "message": "m-1", "signed": signed, "token": "t-9" }),
+                &followed(Some("int-1")),
+                Some(&row(Some("int-1"))),
+            ),
+            Ok(json!({ "id": "int-1", "message": "m-1", "signed": signed, "token": "t-1" }))
+        );
     }
 
     #[test]
@@ -709,6 +727,16 @@ mod tests {
                 ),
             ]
         );
+        // The machine's own answer: it was asked.
+        assert!(
+            ask("integrated_withdraw", json!({ "message": "m-1" }))
+                .unwrap_err()
+                .refused
+        );
+        assert_eq!(
+            asked(&far).last().unwrap().1,
+            json!({ "id": "int-2", "message": "m-1" })
+        );
         assert_eq!(watch.followed().unwrap().run.as_deref(), Some("int-9"));
     }
 
@@ -758,7 +786,6 @@ mod tests {
             "integrated_reply",
             "integrated_interrupt",
             "integrated_send_now",
-            "integrated_withdraw",
             "sessions_held_read",
         ] {
             assert_eq!(ask(method), Err(Failure::new(NOT_OPEN)), "{method}");

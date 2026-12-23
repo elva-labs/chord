@@ -22,7 +22,7 @@
   import { stopsIn } from "$lib/tabStops";
   import { putAway } from "$lib/popover";
   import { hangBeside, hangMenu } from "$lib/hangMenu";
-  import { moveHere, moving } from "$lib/continuing.svelte";
+  import { continuing, moveHere, moving } from "$lib/continuing.svelte";
   import { forgetSecret, heldBy, secretWaits } from "$lib/secrets.svelte";
   import { holdsWords } from "$lib/secretText";
   import { coversBrowser } from "$lib/browser.svelte";
@@ -120,7 +120,7 @@
   } from "$lib/conductor.svelte";
   import { isInstalled } from "$lib/hook.svelte";
   import { hostOf, openRemote, pathOn } from "$lib/remote.svelte";
-  import { apart } from "$lib/relay.svelte";
+  import { apart, relay } from "$lib/relay.svelte";
   import {
     actOnReach,
     askStopSessions,
@@ -171,7 +171,7 @@
   import { chordFor, describe } from "$lib/keys.svelte";
   import { tick, untrack } from "svelte";
   import { rowFade, rowMove } from "$lib/motion";
-  import { linkOf, reviewingOf } from "$lib/integrated.svelte";
+  import { linkOf, reviewingOf, unspoken } from "$lib/integrated.svelte";
   import type { SessionKind } from "$lib/sessionKind.svelte";
   import { subagentNote, subagentSaid, subagentWords, subagentsOf, type Subagent } from "$lib/subagents";
   import { showCall } from "$lib/callShown.svelte";
@@ -190,10 +190,15 @@
     lastThere,
     opensByItself,
     rowParts,
+    movePart,
     showElsewhere,
+    showsElsewhere,
     waitingAlone,
   } from "$lib/elsewhere.svelte";
-  import { movedAwayOf, movedMachine, movedNote } from "$lib/movedAway.svelte";
+  import { movedAwayOf, movedMachine, movedNote, movingHere } from "$lib/movedAway.svelte";
+  import { canMoveHere } from "$lib/lastCopy.svelte";
+  import { openOnOf } from "$lib/openable";
+  import { askTargets, moveTo as sendTo, targetsFor, thereOf } from "$lib/sending.svelte";
   import type { ElsewhereSession } from "$lib/core";
   import MachineTag from "$lib/components/MachineTag.svelte";
   import { goalOf, rowGoalNote, sawGoal } from "$lib/goals.svelte";
@@ -721,9 +726,12 @@
   let sessionMenu = $state<{ id: string; up: boolean } | null>(null);
   let sessionMenuAt = $state(0);
   /** The submenu of the item the cursor is on is open, and the item its
-      keyboard cursor is on: -1 while the keyboard is still in the menu. */
+      keyboard cursor is on, by its id, so that it stays on the same one
+      when the others change: null while the keyboard is still in the menu. */
   let sessionSubOpen = $state(false);
-  let sessionSubAt = $state(-1);
+  let sessionSubId = $state<string | null>(null);
+  /** The machines Move to lists, by device, in the order it opened with. */
+  let targetOrder = $state<string[]>([]);
   /** The row whose menu offers its notes: one that keeps any, found as
       the menu opens. */
   let sessionMenuNotes = $state<string | null>(null);
@@ -736,7 +744,14 @@
   let sessionItems = $derived.by((): MenuItem[] => {
     if (sessionMenu === null) return [];
     const { id } = sessionMenu;
-    const run = rows.find((row) => row.id === id)?.moveHere;
+    const went = id.startsWith("session:") ? wentThere(byKey(id.slice("session:".length))) : null;
+    const run =
+      went !== null && !moving(went.token) && canMoveHere(went)
+        ? () => {
+            choose(id.slice("session:".length));
+            void moveHere(went.token);
+          }
+        : rows.find((row) => row.id === id)?.moveHere;
     const move: MenuItem[] = run ? [{ id: "session-menu-move-here", label: "Move here", disabled: false, run }] : [];
     const session = menuSession(id);
     if (session === null) return move;
@@ -814,6 +829,27 @@
                   : resumeWholeTerminal(session.key, wentOnNow.from)),
             },
           ]),
+      ...(!sendable(session)
+        ? []
+        : [
+            {
+              id: "session-menu-move-to",
+              label: "Move to",
+              title: "Go on with it on another of your machines",
+              disabled: false,
+              children: targetsFor(session.token, targetOrder).map((target) => ({
+                id: `session-menu-move-to-${target.device}`,
+                label: target.name,
+                ...(target.why === null ? {} : { detail: target.why }),
+                disabled: target.why !== null,
+                run: () => {
+                  choose(session.key);
+                  void sendTo(session.token, target.device);
+                },
+              })),
+              run: () => {},
+            },
+          ]),
       ...(sessionMenuNotes !== session.key
         ? []
         : [
@@ -872,6 +908,37 @@
     ];
   });
 
+  /** The account's row of a session that went on on another machine and is
+      settled here, which the row it kept here stands for. */
+  function wentThere(session: Session | null): ElsewhereSession | null {
+    if (session === null) return null;
+    const moved = movedAwayOf(session.token);
+    return moved?.stage === "done" && !moved.deleted ? thereOf(session.token) : null;
+  }
+
+  /** What the row of a session that went from here says of it there. Its
+      work says nothing until that machine has read it. */
+  const partsThere = (one: ElsewhereSession, note: string | null) =>
+    note === null && one.work === null && one.turn === "idle" && openOnOf(one)?.kind === "open" ? [] : rowParts(one, note);
+
+  /** Whether a session can be sent to another machine: one of this machine
+      that nothing started, with a conversation to go on with, in a project
+      whose sessions the account has. */
+  function sendable(session: Session): boolean {
+    return (
+      hostOf(session.project) === null &&
+      session.id !== null &&
+      !unspoken(session) &&
+      !isChat(session) &&
+      startedFor(session.key) === null &&
+      !moving(session.token) &&
+      !movingHere(session.token) &&
+      movedAwayOf(session.token) === null &&
+      relay.machines.length > 0 &&
+      showsElsewhere(session.project)
+    );
+  }
+
   function openSessionMenu(id: string, e: MouseEvent | null) {
     e?.preventDefault();
     const row = nav?.querySelector<HTMLElement>(`[data-row="${CSS.escape(id)}"]`) ?? null;
@@ -888,9 +955,13 @@
     sessionMenu = { id, up };
     sessionMenuAt = 0;
     sessionSubOpen = false;
-    sessionSubAt = -1;
+    sessionSubId = null;
     sessionMenuNotes = null;
     const session = menuSession(id);
+    if (session !== null && sendable(session)) {
+      askTargets(session);
+      targetOrder = targetsFor(session.token).map((target) => target.device);
+    }
     if (session !== null)
       void hasNotes(session).then((kept) => {
         if (kept && sessionMenu?.id === id) sessionMenuNotes = session.key;
@@ -908,7 +979,7 @@
       const at = sessionItems.indexOf(item);
       if (at !== -1) sessionMenuAt = at;
       sessionSubOpen = true;
-      sessionSubAt = keys ? 0 : -1;
+      sessionSubId = keys ? (item.children[0]?.id ?? null) : null;
       return;
     }
     sessionMenu = null;
@@ -921,11 +992,11 @@
   function pointSessionItem(item: MenuItem, index: number) {
     if (item.children === undefined) {
       sessionSubOpen = false;
-      sessionSubAt = -1;
+      sessionSubId = null;
       return;
     }
     sessionMenuAt = index;
-    if (!sessionSubOpen) sessionSubAt = -1;
+    if (!sessionSubOpen) sessionSubId = null;
     sessionSubOpen = true;
   }
 
@@ -1537,7 +1608,7 @@
         for (const one of there) out.push({
           id: `away:${one.token}`,
           run: () => pickAway(path, one),
-          moveHere: moving(one.token) ? undefined : () => moveAway(path, one),
+          moveHere: moving(one.token) || !canMoveHere(one) ? undefined : () => moveAway(path, one),
         });
     }
     return out;
@@ -1740,7 +1811,9 @@
     const session = byKey(key);
     if (session !== null) takeFromEarlier(session);
     closeSubagentThread();
-    if (!goTo(key)) return;
+    // One that went on on another machine is where it is open live.
+    const live = session === null || movedAwayOf(session.token) === null ? null : liveOf(session.token);
+    if (!goTo(live?.key ?? key)) return;
     focusPane("agent");
   }
 
@@ -1977,22 +2050,23 @@
     const children = item?.children;
     // Inside a submenu the arrows walk its items, Enter runs one, and Left
     // or Escape go back to the item it opens from.
-    if (sessionSubOpen && sessionSubAt >= 0 && children !== undefined) {
+    const at = children?.findIndex((child) => child.id === sessionSubId) ?? -1;
+    if (sessionSubOpen && at >= 0 && children !== undefined) {
       switch (e.key) {
         case "ArrowDown":
-          sessionSubAt = Math.min(sessionSubAt + 1, children.length - 1);
+          sessionSubId = children[Math.min(at + 1, children.length - 1)].id;
           return true;
         case "ArrowUp":
-          sessionSubAt = Math.max(sessionSubAt - 1, 0);
+          sessionSubId = children[Math.max(at - 1, 0)].id;
           return true;
         case "Enter":
         case " ":
-          fromSessionMenu(children[sessionSubAt]);
+          fromSessionMenu(children[at]);
           return true;
         case "ArrowLeft":
         case "Escape":
           sessionSubOpen = false;
-          sessionSubAt = -1;
+          sessionSubId = null;
           e.stopPropagation();
           return true;
         default:
@@ -2357,6 +2431,10 @@
   <!-- It went on on another machine: a quiet dot and label, that machine
        as a dashed tag, and how its work here stands. -->
   {@const moved = movedAwayOf(session.token)}
+  {@const went = wentThere(session)}
+  {@const liveThere = moved === null ? null : liveOf(session.token)}
+  <!-- Its move from here, while its line says anything. -->
+  {@const move = continuing.to[session.token] === undefined ? undefined : continuing.moves[session.token]}
   <!-- Its goal met, or stopped short of it, until the session is read,
        once for each change. -->
   {@const goalSaid = rowGoalNote(session.key, goalOf(session.project, session.id), session.unread)}
@@ -2371,7 +2449,8 @@
   {#if session.team !== null && switches.agents}<RunFollow sessionKey={session.key} />{/if}
   <div
     class="session"
-    class:on={sessions.active === session.key && openThreadOf(session.key) === null}
+    class:on={(sessions.active === session.key || (liveThere !== null && sessions.active === liveThere.key)) &&
+      openThreadOf(session.key) === null}
     class:cursor={current === `session:${session.key}`}
     class:starter={kids.length > 0}
     class:off={off !== null}
@@ -2383,6 +2462,7 @@
       class:two={off !== null ||
         away !== null ||
         moved !== null ||
+        move !== undefined ||
         step !== null ||
         line !== null ||
         marks.length > 0 ||
@@ -2397,14 +2477,16 @@
     >
       <span
         class="dot"
-        class:live={isLive(session)}
+        class:away={went !== null}
+        class:live={went === null && isLive(session)}
         class:dormant={session.status === "dormant"}
         class:recent={dotAge(session, now) === "recent"}
         class:stale={dotAge(session, now) === "stale"}
-        class:working={conducting(session)}
-        class:unread={session.unread}
+        class:working={went === null ? conducting(session) : went.turn === "running"}
+        class:cut={went?.turn === "cutOff"}
+        class:unread={went === null && session.unread}
         class:permission={trust || session.needs === "permission" || secretWaits(session.token)}
-        class:moved={moved !== null}
+        class:moved={moved !== null && went === null}
         title={stays === null ? stateWord(session) : `${stateWord(session)}, ${stays.line}`}
       ></span>
       <span class="first" class:away={moved === null && hostOf(session.project) !== null}>
@@ -2413,10 +2495,10 @@
         {/if}
         <span
           class="label"
-          class:strong={session.status !== "dormant"}
-          class:unread={session.unread || isAsking(session)}
+          class:strong={went !== null || session.status !== "dormant"}
+          class:unread={liveThere === null ? session.unread || isAsking(session) : liveThere.unread || isAsking(liveThere)}
           class:unnamed={rowName(session) === null}
-          class:gone={moved !== null}>{shownName(session)}</span
+          class:gone={moved !== null && went === null}>{shownName(session)}</span
         >
         {#if moved === null}{@render onMachine(session)}{/if}
         {#if byChat !== null}
@@ -2427,7 +2509,7 @@
         {#if held.length > 0}
           <span class="secrets" title={holdsWords(held)} data-testid="session-secrets"><Icon name="lock" size={12} /></span>
         {/if}
-        <span class="when" data-testid="session-when">{since(moved?.at ?? activeShown(session, now), now)}</span>
+        <span class="when" data-testid="session-when">{went?.turn === "running" ? "now" : since(moved === null ? activeShown(session, now) : Math.max(moved.at, went === null ? 0 : (lastThere(went) ?? 0)), now)}</span>
       </span>
       {#if off !== null}
         <span class="second">
@@ -2438,6 +2520,21 @@
       {:else if away !== null}
         <span class="second">
           <span class="note" data-testid="session-away">{away}</span>
+        </span>
+      {:else if move !== undefined}
+        {@const part = movePart(session.token, move)}
+        <span class="second">
+          <span class="note" class:asking={part.tone === "warm"} data-testid="session-move">{part.text}</span>
+        </span>
+      {:else if moved !== null && went !== null}
+        <span class="second">
+          {#if moved.machine !== null}<MachineTag name={apart(moved.machine)} testid="session-moved" />{/if}
+          <span class="note" data-testid="session-moved-note"
+            >{#if moved.offer || moved.kept !== null}{movedNote(moved)}{:else}{#each partsThere(went, liveThere?.note ?? (went.turn === "idle" ? session.note : null)) as part, at (part.text)}{#if at > 0}{" · "}{/if}<span
+                  class:warm={part.tone === "warm"}
+                  class:live={part.tone === "live"}>{part.text}</span
+                >{/each}{/if}</span
+          >
         </span>
       {:else if moved !== null}
         <span class="second">
@@ -2601,7 +2698,7 @@
         <button
           role="menuitem"
           tabindex="-1"
-          class:at={sessionMenuAt === index && (item.children === undefined || sessionSubAt < 0)}
+          class:at={sessionMenuAt === index && (item.children === undefined || !item.children.some((child) => child.id === sessionSubId))}
           class:open={opened}
           class:destructive={item.destructive}
           onclick={() => fromSessionMenu(item)}
@@ -2631,18 +2728,22 @@
             aria-label={item.label}
             data-testid="session-submenu"
           >
-            {#each item.children as child, at (child.id)}
+            {#each item.children as child (child.id)}
               <button
                 role="menuitem"
                 tabindex="-1"
-                class:at={sessionSubAt === at}
+                class:at={sessionSubId === child.id}
+                class:told={child.detail !== undefined}
+                aria-label={child.detail === undefined ? undefined : child.label}
+                aria-describedby={child.detail === undefined ? undefined : `${child.id}-detail`}
                 onclick={() => fromSessionMenu(child)}
-                onpointerenter={() => (sessionSubAt = at)}
+                onpointerenter={() => (sessionSubId = child.id)}
                 disabled={child.disabled}
                 title={child.title}
                 data-testid={child.id}
               >
                 <span>{child.label}</span>
+                {#if child.detail !== undefined}<small class="detail" id="{child.id}-detail" data-testid="{child.id}-detail">{child.detail}</small>{/if}
               </button>
             {/each}
           </div>
@@ -4826,15 +4927,15 @@
     border-color: var(--dormant);
   }
 
-  .away-row .second :global(.machine-tag) {
+  .second :global(.machine-tag) {
     margin-right: 6px;
   }
 
-  .away-row .note .warm {
+  .second .note .warm {
     color: var(--dormant);
   }
 
-  .away-row .note .live {
+  .second .note .live {
     color: var(--add);
   }
 

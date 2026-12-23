@@ -124,6 +124,7 @@ pub mod known;
 pub mod last_end;
 mod late;
 pub mod limits;
+pub mod mailbox;
 pub mod manifest;
 pub mod manifest_harness;
 mod manifest_hooks;

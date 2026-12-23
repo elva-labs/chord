@@ -8,6 +8,10 @@
 //! as `by`, so a window can say an action came from another computer.
 //!
 //! The caller holds for the request's own call on the thread it runs on.
+//! What a hello says of a client is the client's own word. For one that came
+//! over the account's relay, [`device`] is the device its connection was
+//! accepted for, which the relay's handshake proved.
+//!
 //! The desktop's own core, which has one window, runs with none, and its
 //! events carry no `by`.
 
@@ -46,6 +50,7 @@ impl By {
 
 thread_local! {
     static CALLER: RefCell<Option<By>> = const { RefCell::new(None) };
+    static DEVICE: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 /// Runs `call` with `by` as the caller on this thread, and puts back the
@@ -66,6 +71,26 @@ pub fn acting<R>(by: Option<By>, call: impl FnOnce() -> R) -> R {
 /// The client whose request runs on this thread, if one does.
 pub fn current() -> Option<By> {
     CALLER.with(|caller| caller.borrow().clone())
+}
+
+/// Runs `call` as asked by the account's device `device`, or by a client
+/// that did not come by the account where there is none.
+pub fn from_device<R>(device: Option<String>, call: impl FnOnce() -> R) -> R {
+    struct Restore(Option<String>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let before = self.0.take();
+            DEVICE.with(|device| *device.borrow_mut() = before);
+        }
+    }
+    let _restore = Restore(DEVICE.with(|now| now.replace(device)));
+    call()
+}
+
+/// The device of the account whose own connection the request running on
+/// this thread came over.
+pub fn device() -> Option<String> {
+    DEVICE.with(|device| device.borrow().clone())
 }
 
 #[cfg(test)]

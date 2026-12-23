@@ -61,7 +61,7 @@ pub struct Relay {
     served: Arc<Served>,
     /// Where the hosting settings are kept, where the app has a folder.
     settings_path: Option<PathBuf>,
-    settings: Mutex<HostingSettings>,
+    settings: Arc<Mutex<HostingSettings>>,
     keep_awake: Arc<Mutex<KeepAwake>>,
     /// When each device attached now was first seen attached, in seconds.
     since: Arc<Mutex<HashMap<String, u64>>>,
@@ -83,7 +83,7 @@ impl Relay {
             served,
             settings_path,
             keep_awake: Arc::new(Mutex::new(KeepAwake::new(power, settings.keep_awake))),
-            settings: Mutex::new(settings),
+            settings: Arc::new(Mutex::new(settings)),
             since: Arc::default(),
         }
     }
@@ -108,8 +108,18 @@ impl Relay {
             Arc::clone(&self.keep_awake),
             Arc::clone(&self.since),
         );
+        // Phones leave messages for this desktop only while it lets the
+        // account's devices open it.
+        let settings = Arc::clone(&self.settings);
+        let mailbox = self
+            .served
+            .core
+            .collect_mail(sign_in.clone(), move || lock(&settings).open);
         let client = RelayClient::start(
-            Arc::new(ClientAccount::new(sign_in)),
+            Arc::new(ClientAccount::telling(
+                sign_in,
+                Arc::new(move || mailbox.hint()),
+            )),
             vec![Carrier::Tls, Carrier::WebSocket],
             map_path(&chord_core::home::dir(&home)),
             removals_path(&chord_core::home::dir(&home)),
@@ -193,6 +203,8 @@ impl Relay {
                 client.host(None);
             }
         }
+        // The account is told whether messages are collected here.
+        self.served.core.mail_may_wait();
         let _ = app.emit(HOSTING_CHANGED, Value::Null);
         Ok(())
     }
@@ -270,6 +282,8 @@ impl Relay {
                     chord_version: machine.version,
                     last_seen: machine.last_seen,
                     current: machine.current,
+                    // Only phones leave messages.
+                    collects: false,
                 })
             })
             .collect();

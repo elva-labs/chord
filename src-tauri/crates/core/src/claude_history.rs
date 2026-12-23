@@ -1367,6 +1367,7 @@ impl Reader {
                 goal,
                 by: None,
                 written: None,
+                waits: None,
             });
             return;
         }
@@ -1381,6 +1382,7 @@ impl Reader {
             goal,
             by: None,
             written: None,
+            waits: None,
         });
         self.begin(vec![id]);
     }
@@ -1784,6 +1786,7 @@ impl Reader {
                 goal: false,
                 by: None,
                 written: None,
+                waits: None,
             }),
             None => self.said(id, text, images),
         }

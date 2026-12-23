@@ -1447,6 +1447,8 @@ export async function installFakeCore(
         answer: Record<string, unknown>,
       ) => (heldAccount.signOut = answer);
       const accountCalls: unknown[][] = [];
+      /** The sessions another machine took in, by token. */
+      const takenThere = new Set<string>();
       (window as unknown as Record<string, unknown>).__accountCalls = accountCalls;
       type AccountLeaving = {
         everywhere: Record<string, unknown> | { fails: string };
@@ -3192,6 +3194,15 @@ export async function installFakeCore(
         // on Windows, answered by the route `installFakeCore` sets up.
         // `__pageFrameRefused` makes it refuse, as an app that cannot keep
         // the document would.
+        pageWatch: async (_id: string, _revision: number, live: string[], snapshot: string, images?: string) => {
+          const w = window as unknown as { __livePages?: [string[], string, string?] };
+          w.__livePages = [live, snapshot, images ?? w.__livePages?.[2]];
+        },
+        pageRecovery: async () => {
+          const saved = sessionStorage.getItem("fake.pageRecovery");
+          sessionStorage.removeItem("fake.pageRecovery");
+          return ["fake", saved ? JSON.parse(saved) : null];
+        },
         pageFrame: async (html: string, drawing?: string) => {
           const w = window as unknown as {
             __frames?: number;
@@ -3235,6 +3246,8 @@ export async function installFakeCore(
           if (machine === undefined || !machine.choosable) throw new Error(`${device} is not there to open`);
           const host = `chord://${machine.machine}`;
           remoteCalls().push(`relay open ${device}`);
+          // A test holds the opening with `__relayOpenHold`.
+          await (window as unknown as { __relayOpenHold?: Promise<void> }).__relayOpenHold;
           // A machine that stops answering as it is opened, as a test says
           // in `fake.relayOpenFails`.
           const fails = localStorage.getItem("fake.relayOpenFails");
@@ -4309,6 +4322,22 @@ export async function installFakeCore(
           if (fail !== undefined && fail !== null) throw new Error(fail);
           return w.__elsewhereBriefing ?? `Going on from ${token}.`;
         },
+        // The copy the account holds of a session is what `__lastCopy` says
+        // for its token; one held back waits in `__lastCopyHeld` until the
+        // test calls it.
+        accountLastCopy: async (id: string, token: string, project: string | null) => {
+          accountCalls.push(["lastCopy", id, token, project]);
+          const w = window as unknown as {
+            __lastCopy?: Record<string, unknown>;
+            __lastCopyHold?: boolean;
+            __lastCopyHeld?: (() => void)[];
+          };
+          if (w.__lastCopyHold === true) await new Promise<void>((go) => (w.__lastCopyHeld ??= []).push(go));
+          return (w.__lastCopy?.[token] ?? { state: "none", why: "notSynced", reason: null }) as never;
+        },
+        accountLastCopyDone: async (id: string) => {
+          accountCalls.push(["lastCopyDone", id]);
+        },
         accountContinueChecks: async (
           token: string,
           folders: string[],
@@ -4440,7 +4469,7 @@ export async function installFakeCore(
           const w = window as unknown as { __movedHere?: { token: string }[]; __moveBackLeft?: string; __moveBackStays?: { files: boolean; conversation: boolean }; __moveBackFails?: string; __moveBackUnsure?: string };
           if (w.__moveBackFails !== undefined) throw new Error(w.__moveBackFails);
           if (w.__moveBackUnsure !== undefined) {
-            w.__movedHere = (w.__movedHere ?? []).map((one) => (one.token === token ? { ...one, returning: true } : one));
+            w.__movedHere = (w.__movedHere ?? []).map((one) => (one.token === token ? { ...one, returning: true, undo: false } : one));
             const anyway = (window as unknown as { __moveBackAnyway?: string }).__moveBackAnyway ?? null;
             return { outcome: "unsure", reason: w.__moveBackUnsure, anyway };
           }
@@ -4455,8 +4484,30 @@ export async function installFakeCore(
           const w = window as unknown as { __movedHere?: { token: string }[] };
           w.__movedHere = (w.__movedHere ?? []).filter((one) => one.token !== token);
         },
-        sessionHold: async (project: string, request: { token: string; claim: string; now?: boolean; cancel?: boolean }) => {
+        sessionHold: async (project: string, request: { token: string; claim: string; target?: string; now?: boolean; cancel?: boolean }) => {
           accountCalls.push(["sessionHold", project, request]);
+          const sends = window as unknown as { __goesTo?: { row: object; held: SessionHereRow } | null };
+          const listing = (heldAccount.overview.moving ?? []) as string[];
+          if (request.cancel && request.target !== undefined) {
+            // `__goesTo` is the row of a session taken in there, and how that
+            // machine holds it; without one the session stays.
+            const to = takenThere.delete(request.token) ? sends.__goesTo : null;
+            const moving = listing.filter((one) => one !== request.token);
+            if (!to) {
+              heldAccount.set({ ...heldAccount.overview, moving });
+              return { state: "released" };
+            }
+            const w = window as unknown as { __heldRows?: SessionHereRow[] };
+            w.__heldRows = [...(w.__heldRows ?? []), to.held];
+            const row = to.row as { machineId: string; machine: string };
+            heldAccount.set({
+              ...heldAccount.overview,
+              moving,
+              elsewhere: [...((heldAccount.overview.elsewhere ?? []) as object[]), row],
+              movedAway: [{ token: request.token, machineId: row.machineId, machine: row.machine, at: Date.now(), stage: "done", kept: null, laid: true, laidThere: false, offer: false, why: null }],
+            });
+            return { state: "moved" };
+          }
           if (request.cancel) return { state: "released" };
           // `__holdLegacy` answers as a Chord that knows no hold does.
           if ((window as unknown as { __holdLegacy?: boolean }).__holdLegacy) return { state: "legacy" };
@@ -4464,7 +4515,54 @@ export async function installFakeCore(
             return { state: "waiting" };
           // A held session's run there has ended.
           for (const row of heldRows() ?? []) if (row.token === request.token) row.run = null;
+          if (request.target !== undefined) {
+            for (const call of [...integrated().calls])
+              if (call.method === "start" && call.options.token === request.token && integrated().holds(call.id)) integrated().stop(call.id);
+            heldAccount.set({ ...heldAccount.overview, moving: [...listing, request.token] });
+          }
           return { state: "held" };
+        },
+        // A machine a session is sent to answers its checks with the lines of
+        // `__takeIn`, by its host, or the `state` there; and under a claim with
+        // `__taking` while that is set, then `__takenIn`, or that it took it.
+        // It answers no checks while `__checksWait` is set.
+        sessionTakeIn: async (host: string, request: { token: string; claim?: string; cancel?: boolean; arrival?: boolean }) => {
+          accountCalls.push(["takeIn", host, request]);
+          const w = window as unknown as {
+            __takeIn?: Record<string, { state?: string; lines?: unknown[] }>;
+            __taking?: unknown;
+            __checksWait?: boolean;
+            __takenIn?: { outcome: { outcome: string } };
+          };
+          if (request.arrival)
+            return { state: "arrival", moved: { undo: true, returning: false, checkout: "/Users/ada/chord", worktree: false, branch: "main", kept: null } };
+          while (request.claim === undefined && w.__checksWait) await new Promise((resolve) => setTimeout(resolve, 20));
+          const there = w.__takeIn?.[host];
+          if (there?.state !== undefined) return { state: there.state };
+          if (request.claim === undefined)
+            return { state: "checks", device: `id-${host}`, checks: { token: request.token, lines: there?.lines ?? [] } };
+          if (request.cancel) return { state: "ended", outcome: { outcome: "cancelled", step: "files", left: null } };
+          if (w.__taking) return w.__taking;
+          const ended = w.__takenIn ?? {
+            state: "ended",
+            outcome: { outcome: "continued", checkout: "/Users/ada/chord", worktree: false, branch: "main", kept: null },
+          };
+          if (ended.outcome.outcome === "continued") takenThere.add(request.token);
+          return ended;
+        },
+        // It gives the session back unless `__givesBack` says how else that
+        // ends.
+        sessionMoveBack: async (host: string, token: string, claim: string) => {
+          accountCalls.push(["sentBack", host, token, claim]);
+          const answer = (window as unknown as { __givesBack?: { outcome: string } }).__givesBack ?? {
+            outcome: "back", machine: null, left: null, conversation: false, files: false,
+          };
+          if (answer.outcome === "back") {
+            const others = (key: string) =>
+              ((heldAccount.overview[key] ?? []) as { token: string }[]).filter((one) => one.token !== token);
+            heldAccount.set({ ...heldAccount.overview, elsewhere: others("elsewhere"), movedAway: others("movedAway") });
+          }
+          return answer;
         },
         sessionTakeBack: async (token: string) => {
           accountCalls.push(["takeBack", token]);

@@ -34,6 +34,7 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use zeroize::Zeroizing;
@@ -535,6 +536,8 @@ pub fn keep_own_name(client: &Client, http: impl Http + 'static, folder: &Path) 
 /// name each time the host reads the devices.
 pub struct NamingAccount {
     pub(crate) notifications: Option<std::sync::Weak<crate::notifications::Host>>,
+    /// Told when something may wait in the account's mailbox.
+    pub(crate) mailbox: Option<Arc<crate::mailbox::Mailbox>>,
     inner: ClientAccount,
     client: Client,
     folder: PathBuf,
@@ -545,6 +548,7 @@ impl NamingAccount {
     pub fn new(client: Client, folder: PathBuf) -> Self {
         NamingAccount {
             notifications: None,
+            mailbox: None,
             inner: ClientAccount::new(client.clone()),
             client,
             folder,
@@ -584,6 +588,12 @@ impl HostAccount for NamingAccount {
 
     fn removals(&self, after: u32) -> Result<RemovalPage, Unready> {
         self.inner.removals(after)
+    }
+
+    fn mail(&self) {
+        if let Some(mailbox) = &self.mailbox {
+            mailbox.hint();
+        }
     }
 
     fn removed_here(&self) -> Vec<Id> {

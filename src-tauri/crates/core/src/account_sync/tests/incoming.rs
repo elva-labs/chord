@@ -505,6 +505,17 @@ fn a_feed_that_expired_counts_as_a_device_change() {
 }
 
 #[test]
+fn a_read_of_the_feed_says_whether_messages_wait_for_this_machine() {
+    let world = World::new();
+    let a = world.machine(2).started(T0);
+    a.local.mail.lock().unwrap().clear();
+    a.engine.pull(T0 + 100).unwrap();
+    world.server.state().mailbox.told = true;
+    a.engine.pull(T0 + 200).unwrap();
+    assert_eq!(*a.local.mail.lock().unwrap(), [false, true]);
+}
+
+#[test]
 fn a_record_under_keys_this_machine_lacks_waits_for_them() {
     let world = World::new();
     let a = world.machine(2).started(T0);

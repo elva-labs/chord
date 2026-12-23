@@ -63,6 +63,9 @@ pub const PAGE_LIMIT: u64 = 6 * 1024 * 1024;
 pub const REQUEST_LIMIT: usize = 1024 * 1024;
 /// The largest request body the API takes on a route that takes no token.
 pub const NO_TOKEN_REQUEST_LIMIT: usize = 16 * 1024;
+/// The largest deposit of a message the API takes, which takes no token
+/// either.
+pub const DEPOSIT_REQUEST_LIMIT: usize = 96 * 1024;
 /// The largest object a presigned transfer moves: a segment's largest size.
 /// An asset is smaller. A larger transfer is refused before anything is
 /// sent, so what is read and how long it may take stay bounded.
@@ -105,6 +108,9 @@ pub enum Error {
     /// minutes.
     SignInRequired,
     NotFound,
+    /// `recipient_gone`: the computer a message is for is not one of the
+    /// account's any more.
+    RecipientGone,
     /// `no_keys`: the account has no keys yet.
     NoKeys,
     /// `version_conflict`: what was named changed since it was read. For a
@@ -187,6 +193,7 @@ impl fmt::Display for Error {
             Error::DeviceRequired => f.write_str("this machine is not registered with the account"),
             Error::SignInRequired => f.write_str("this needs a sign-in in the last ten minutes"),
             Error::NotFound => f.write_str("the account has no such item"),
+            Error::RecipientGone => f.write_str("the computer is no longer in the account"),
             Error::NoKeys => f.write_str("the account has no keys yet"),
             Error::Conflict { .. } => f.write_str("it has changed since it was read"),
             Error::KeysExist => f.write_str("the account's keys were set up on another machine"),
@@ -415,10 +422,10 @@ impl<'a> ApiClient<'a> {
     /// Sends a call, renewing the token once and repeating what is safe to
     /// repeat, and returns a success or the refusal it maps to.
     fn exchange(&self, call: &Call) -> Result<Response, Error> {
-        let limit = if call.anonymous {
-            NO_TOKEN_REQUEST_LIMIT
-        } else {
-            REQUEST_LIMIT
+        let limit = match call.anonymous {
+            true if call.path == "messages" => DEPOSIT_REQUEST_LIMIT,
+            true => NO_TOKEN_REQUEST_LIMIT,
+            false => REQUEST_LIMIT,
         };
         if call.body.as_ref().is_some_and(|body| body.len() > limit) {
             return Err(Error::TooLarge);
@@ -538,6 +545,7 @@ fn refusal(response: &Response) -> Error {
         ErrorCode::SignInRequired => Error::SignInRequired,
         ErrorCode::NotFound => Error::NotFound,
         ErrorCode::NoKeys => Error::NoKeys,
+        ErrorCode::RecipientGone => Error::RecipientGone,
         ErrorCode::VersionConflict => Error::Conflict {
             current: body.current.map(|record| Current(Box::new(record))),
         },

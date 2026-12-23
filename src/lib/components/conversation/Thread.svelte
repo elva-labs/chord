@@ -2,11 +2,12 @@
   import InfoTip from "$lib/components/InfoTip.svelte";
   import { setContext, tick, untrack } from "svelte";
   import { windowFrames, appFrames } from "$lib/mcpApp";
-  import type { Command, Conversation, Entry, Message } from "$lib/conversation.svelte";
+  import { waitsForTurn, waitsLine, type Command, type Conversation, type Entry, type Message } from "$lib/conversation.svelte";
   import { clock, commandEnd, drawnPart, lineCount, liveRun, notRead, nowDoing, QUIET_MS, replyMarkdown, speaker, startedIds, timeBreaks, tokens, toHear, turnFailure, exactTime, dayName } from "$lib/thread";
   import { ahead, agentAt, ownImages, reportsShown, spoken, wakeShown, withoutPluginLead } from "$lib/instructions";
   import { sentParts, unsent } from "$lib/mention";
   import { mentionsOf } from "$lib/mentioned.svelte";
+  import type { Spot } from "$lib/spot";
   import { threadHost, type Sender } from "$lib/threadHost";
   import { shareFolds } from "$lib/folds";
   import { shareAsking } from "$lib/stepAsking";
@@ -46,8 +47,24 @@
    * above it changes height or entries come above it. A short one is drawn
    * whole.
    */
+  interface Standing {
+    icon: string;
+    text: string;
+    take: boolean;
+    send: boolean;
+    /** It stays under a message the agent has read. */
+    read?: boolean;
+  }
+  interface Failure {
+    reason: string;
+    again?: string;
+    retry: () => void;
+    /** None where the other act takes it out of the thread. */
+    remove?: () => void;
+  }
   interface Props {
     autoEarlier?: boolean;
+    recoveredApps?: import("svelte").Snippet;
     chatCards?: import("svelte").Snippet<[number]>;
     conversation: Conversation;
     /** The session's machine is out of reach: the thread stops where its
@@ -57,7 +74,7 @@
     machine?: string | null;
     /** It moved here from another machine: where from and when, where its
         work is, and the way to send it back while there is one. */
-    arrived?: { machine: string; at: number; queued: boolean; tip: string; onUndo: (() => void) | null } | null;
+    arrived?: { to?: boolean; machine: string; at: number; queued: boolean; tip: string; onUndo: (() => void) | null } | null;
     /** The folder paths in the thread are shown from. */
     root: string | null;
     /** What stands above a thread with nothing in it yet. */
@@ -70,7 +87,7 @@
     /** A message that failed to send is taken back into the composer. */
     onPutBack?: (message: Message) => void;
     /** Local failures stand at the time they were written. */
-    failures?: ReadonlyMap<string, { reason: string; again?: string; retry: () => void; remove: () => void }>;
+    failures?: ReadonlyMap<string, Failure>;
     /** The session that sent a message, or null for the user. */
     sender?: (message: Message) => Sender | null;
     /** What opens a file a message mentions, or null for one the viewer
@@ -92,6 +109,10 @@
       /** The line under each, which says what it waits for. */
       line: string;
       lineFor?: (id: string) => string;
+      /** How far a message came that has a line of its own from the
+          moment it is sent until it is read, always one row: an icon, the
+          words, and what can be done there. Null for any other. */
+      standing?: (id: string) => Standing | null;
       /** Whether they can be sent now. */
       canSend: boolean;
       /** Whether a message can be taken back: not while they are on
@@ -157,6 +178,7 @@
     machine = null,
     arrived = null,
     autoEarlier = false,
+    recoveredApps,
     chatCards,
     conversation,
     stalled = false,
@@ -262,12 +284,12 @@
 
   /** The last message that waits for a turn, under which sending them
       all now is offered. */
-  let lastQueued = $derived(conversation.waiting.findLast((said) => said.state === "queued")?.id ?? null);
+  let lastQueued = $derived(conversation.waiting.findLast(waitsForTurn)?.id ?? null);
   /** The newest of the user's own messages that wait, which the chord
       takes back. */
   let newestOwn = $derived(
     conversation.waiting.findLast(
-      (said) => said.state === "queued" && (sender?.(said) ?? null) === null && elsewhere(said.by) === null,
+      (said) => waitsForTurn(said) && (sender?.(said) ?? null) === null && elsewhere(said.by) === null,
     )?.id ?? null,
   );
 
@@ -1265,6 +1287,40 @@
     return null;
   }
 
+  /** Where the reader is in the thread, said so that another thread of the
+      same conversation finds it; null at the foot, which a thread opens at. */
+  export function spot(): Spot | null {
+    if (scroller === null || pinned || !shown()) return null;
+    const view = scroller.getBoundingClientRect().top;
+    const node = rowNodes().find((one) => one.getBoundingClientRect().bottom > view);
+    const at = node === undefined ? undefined : rowAt.get(node.dataset.row!);
+    if (node === undefined || at === undefined) return null;
+    const { kind } = rows[at];
+    const when = writtenAt(rows[at]);
+    const nth = rows.slice(0, at).filter((entry) => entry.kind === kind && writtenAt(entry) === when).length;
+    return { kind, at: when, nth, offset: node.getBoundingClientRect().top - view };
+  }
+
+  /** Brings the thread to where the reader was in another thread of the
+      same conversation: the same row, or the last one written before it
+      where this thread does not have it. */
+  export async function goToSpot(to: Spot) {
+    const same = rows.filter((entry) => entry.kind === to.kind && writtenAt(entry) === to.at)[to.nth];
+    const { at } = to;
+    const row = same ?? (at === null ? undefined : rows.findLast((entry) => (writtenAt(entry) ?? Infinity) <= at));
+    if (row === undefined || (await reveal(row.key, "start")) === null) return;
+    const node = box?.querySelector<HTMLElement>(`:scope > [data-row="${CSS.escape(row.key)}"]`) ?? null;
+    if (node === null || scroller === null) return;
+    pinned = false;
+    behind = false;
+    const offset = same === undefined ? 0 : to.offset;
+    scroller.scrollTop += node.getBoundingClientRect().top - scroller.getBoundingClientRect().top - offset;
+    ownTop = scroller.scrollTop;
+    lastTop = scroller.scrollTop;
+    if (windowed) mark();
+    look();
+  }
+
   /**
    * Puts what find found in the middle of the view, and into view across
    * a block that scrolls sideways. It glides there from near, and is there
@@ -1618,6 +1674,7 @@
     {/each}
     </div>
     {/if}
+    {@render recoveredApps?.()}
     {#each goalAfter.last as line (line.id)}<div class="row">{@render goalLine(line)}</div>{/each}
     {#each forkAfter.last as line (line.id)}<div class="row">{@render forkLine(line)}</div>{/each}
 
@@ -1719,7 +1776,7 @@
   {#if arrived !== null}
     <div class="divider moved" data-testid="moved-here">
       <span
-        >Moved here from {arrived.machine}{arrived.queued ? " with its queued messages" : ""} ·
+        >{arrived.to ? "Moved to" : "Moved here from"} {arrived.machine}{arrived.queued ? " with its queued messages" : ""} ·
         <time class="num">{clock(arrived.at)}</time></span
       ><InfoTip text={arrived.tip} label="About where its work is" size={13} testid="moved-here-info" />
       {#if arrived.onUndo !== null}
@@ -1763,6 +1820,7 @@
   {@const images = ownImages(said.text, said.images)}
   {@const written = from === null ? writtenShown(said, at, "written" in words ? words.written : undefined) : null}
   {@const failure = (said.state === "dropped" || said.state === "failed") && failures?.get(said.id)}
+  {@const stands = waiting?.standing?.(said.id) ?? null}
   <article
     class="msg you"
     class:from={from !== null}
@@ -1937,13 +1995,36 @@
       >
       {#if unfolded[said.id]}<p class="state" data-testid="workbench-instructions-text">{words.instructions}</p>{/if}
     {/if}
-    {#if said.state === "queued"}
+    {#if waiting && stands !== null && (!said.placed || stands.read)}
+      {@const send = stands.send && said.id === lastQueued && waiting.canSend}
+      <p class="state stands" data-testid="message-standing">
+        <span class="say"><Icon name={stands.icon} size={14} /><span class="words">{stands.text}</span></span>{#if send || stands.take}<span class="acts"
+            >{#if send}<button
+                class="link"
+                tabindex="-1"
+                data-thread-item
+                onclick={waiting.sendNow}
+                title={waiting.title}
+                aria-label="Send the waiting messages now"
+                data-testid="send-now">Send now</button
+              >{/if}{#if stands.take}<button
+                class="link"
+                tabindex="-1"
+                data-thread-item
+                onclick={() => waiting.takeBack(said)}
+                title={waiting.takeTitle}
+                aria-label="Take back “{shortly(words.text)}”"
+                data-testid="take-back">Take back</button
+              >{/if}</span
+          >{/if}
+      </p>
+    {:else if said.state === "queued"}
       {@const last = waiting !== undefined && said.id === lastQueued}
       {@const send = waiting !== undefined && last && waiting.canSend}
       {@const take = waiting !== undefined && (from === null || from.plugin === true) && place === null && waiting.canTake}
       {@const remove = waiting?.remove?.(said.id)}
       <p class="state" data-testid="message-waiting">
-        {waiting?.lineFor?.(said.id) ?? waiting?.line ?? "Waiting for the agent to finish what it is doing"}{#if waiting !== undefined && (send || take)}<span
+        {waiting?.lineFor?.(said.id) ?? (said.waits && waitsLine(said.waits)) ?? waiting?.line ?? "Waiting for the agent to finish what it is doing"}{#if waiting !== undefined && (send || take)}<span
             class="acts"
             >{#if send}<button
                 class="link"
@@ -1975,7 +2056,7 @@
         {failure.reason}
         <span class="acts">
           <button class="link" data-thread-item onclick={failure.retry} data-testid="retry-message">{failure.again ?? "Try again"}</button>
-          <button class="link" data-thread-item onclick={failure.remove} data-testid="remove-message">Remove</button>
+          {#if failure.remove}<button class="link" data-thread-item onclick={failure.remove} data-testid="remove-message">Remove</button>{/if}
         </span>
       </p>
     {:else if said.state === "dropped"}
@@ -2477,6 +2558,34 @@
     font-size: var(--conv-fine);
     color: var(--ink-2);
     text-align: right;
+  }
+
+  /* One row: a long name of a computer ends in an ellipsis. Only text far
+     larger than usual takes the actions to a row of their own. */
+  .state.stands {
+    align-self: stretch;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .stands .say {
+    flex: 1 1 9em;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 5px;
+  }
+
+  .stands .say :global(svg) {
+    flex: none;
+  }
+
+  .stands .words {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .state.turned {

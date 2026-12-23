@@ -1,0 +1,281 @@
+import { expect, test, type Page } from "@playwright/test";
+import type { IntegratedEventBody } from "../../src/core";
+import type { MailState, SessionsList } from "../../src/phone";
+import { ASKS_TO_RUN, relayDone, relayHistory, relaySnapshot } from "../conversations";
+import { NOW, STUDIO, machine, session } from "../lists";
+import { heard, installFakePhone, onIphone, setMail, setSessions, tellEvent, type FakeConversation, type FakePhone } from "./fake";
+
+/** The line under a message that is left in the account: how far it came,
+    from the moment it is sent until the agent reads it. */
+
+const RELAY = "relay";
+const WORDS = "Then open a PR for it";
+const HERE = { state: "online", follows: "held" } as const;
+const AWAY = { state: "asleep", follows: "synced" } as const;
+
+function list(over: Parameters<typeof machine>[2] = HERE, name = "studio"): SessionsList {
+  const held = over?.follows === "held";
+  return {
+    inAccount: true,
+    relay: { state: "connected" },
+    machines: [machine(STUDIO, name, over)],
+    sessions: [session(RELAY, "Bound the relay's frame queue", { projectName: "chord", harness: "claude-code", running: held, lastTurn: NOW - 72_000, held })],
+  };
+}
+
+/** Where the screenshots go when CHORD_PHONE_SHOTS names a folder, in both
+    schemes. */
+async function shoot(page: Page, name: string) {
+  const folder = process.env.CHORD_PHONE_SHOTS;
+  if (!folder) return;
+  await page.evaluate(() => document.fonts.ready);
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await page.screenshot({ scale: "css", path: `${folder}/${onIphone(page) ? "iphone" : "phone"}-${name}-${colorScheme}.png` });
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+}
+
+async function open(page: Page, conversation: FakeConversation, options: Partial<FakePhone> = {}) {
+  await page.clock.install({ time: NOW });
+  await installFakePhone(page, { mail: "waiting", sessions: list(), conversations: { [RELAY]: conversation }, ...options });
+  await page.goto("/");
+  await page.locator(`[data-testid="session-row"][data-token="${RELAY}"]`).click();
+  await expect(page.getByTestId("conversation")).toBeVisible();
+}
+
+const idle = (): FakeConversation => ({ snapshot: relaySnapshot(false), history: relayDone() });
+const busy = (): FakeConversation => ({ snapshot: relaySnapshot(), history: relayHistory() });
+const line = (page: Page) => page.getByTestId("message-standing");
+const field = (page: Page) => page.getByTestId("composer-field");
+
+async function send(page: Page, words = WORDS) {
+  await field(page).fill(words);
+  await page.getByTestId("send").click();
+}
+
+/** No word of the line is cut off. */
+async function fits(page: Page) {
+  expect(await line(page).locator(".words").evaluate((words) => words.scrollWidth - words.clientWidth)).toBeLessThanOrEqual(0);
+}
+
+/** Keeps every line the last message had, each once, with where its bubble
+    stood from the thread's end and how tall the line was. */
+async function watch(page: Page, words = WORDS) {
+  await page.evaluate((words) => {
+    const seen: { text: string; height: number; top: number }[] = [];
+    (window as unknown as { __LINES__: typeof seen }).__LINES__ = seen;
+    const look = () => {
+      const message = [...document.querySelectorAll<HTMLElement>('[data-testid="user-message"]')].findLast((said) => said.textContent!.includes(words));
+      if (!message) return;
+      const line = message.querySelector<HTMLElement>(":scope > .state");
+      const next = { text: [...(line?.querySelectorAll(".say, .link") ?? (line ? [line] : []))].map((part) => part.textContent!.trim()).join(" ") || (line?.textContent!.trim() ?? ""), height: line?.offsetHeight ?? 0, top: message.offsetTop };
+      const last = seen.at(-1);
+      if (last?.text !== next.text || last.height !== next.height || last.top !== next.top) seen.push(next);
+    };
+    new MutationObserver(look).observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true });
+  }, words);
+}
+const lines = (page: Page) => page.evaluate(() => (window as unknown as { __LINES__: { text: string; height: number; top: number }[] }).__LINES__);
+
+test("a message goes from Sending to Sent and on, in one row that never changes height", async ({ page }) => {
+  await open(page, idle(), { mail: "held" });
+  await setSessions(page, list(AWAY));
+  await expect(page.getByTestId("conversation-stalled")).toBeVisible();
+  await watch(page);
+  await send(page);
+  await expect(line(page)).toHaveText("Sending");
+  await shoot(page, "sending");
+  await setMail(page, "waiting");
+  await expect(line(page)).toHaveText(/^\s*Sent, waits for studio\s*Take back\s*$/);
+  await shoot(page, "away");
+  await setMail(page, "waiting", "taken");
+  await page.clock.runFor(21_000);
+  await expect(line(page)).toHaveText(/On studio/);
+  const seen = await lines(page);
+  expect(seen.map(({ text }) => text)).toEqual(["Sending", "Sent, waits for studio Take back", "On studio Take back"]);
+  expect(new Set(seen.map(({ height }) => height)).size, JSON.stringify(seen)).toBe(1);
+  expect(new Set(seen.map(({ top }) => top)).size).toBe(1);
+  expect(seen[0].height).toBeLessThan(26);
+});
+
+test("while the computer is there a message says Sent, then where it is, and nothing once it is read", async ({ page }) => {
+  await open(page, { ...idle(), holdSends: true });
+  await watch(page);
+  await send(page);
+  await expect(line(page)).toHaveText(/^\s*Sent\s*Take back\s*$/);
+  await shoot(page, "sent");
+  const [{ params }] = (await heard(page)).calls.filter((call) => call.method === "integrated_send");
+  expect(params.signed).toEqual({ from: "phone", written: Math.floor((params.written as number) / 1000) });
+  await tellEvent(page, { type: "message", message: params.message as string, state: "sent", error: null, text: WORDS, images: [] });
+  await expect(line(page)).toHaveCount(0);
+  await expect(page.getByTestId("user-message").last()).not.toHaveClass(/waiting/);
+  expect((await lines(page)).map(({ text }) => text)).toEqual(["Sending", "Sent Take back", ""]);
+});
+
+test("a message behind a turn is on the computer, and can go now or come back", async ({ page }) => {
+  await open(page, busy());
+  await watch(page);
+  await send(page);
+  await expect(line(page)).toHaveText(/^\s*On studio\s*Send now\s*Take back\s*$/);
+  await expect(page.getByTestId("remove-message")).toHaveCount(0);
+  expect((await line(page).boundingBox())!.height).toBeLessThan(26);
+  await shoot(page, "busy");
+  const words = (await lines(page)).map(({ text }) => text);
+  expect(words[0]).toBe("Sending");
+  expect(words.filter((text) => text.startsWith("Waiting"))).toEqual([]);
+  await page.getByTestId("take-back").click();
+  await expect(field(page)).toHaveValue(WORDS);
+  await expect(line(page)).toHaveCount(0);
+});
+
+test("a short drop and return of the computer do not change the line back", async ({ page }) => {
+  await open(page, { ...idle(), holdSends: true });
+  await setSessions(page, list(AWAY));
+  await expect(page.getByTestId("conversation-stalled")).toBeVisible();
+  await watch(page);
+  await send(page);
+  await expect(line(page)).toContainText("Sent, waits for studio");
+  for (let turn = 0; turn < 3; turn += 1) {
+    await setSessions(page, list());
+    await expect(page.getByTestId("conversation-stalled")).toHaveCount(0);
+    await setSessions(page, list(AWAY));
+    await expect(page.getByTestId("conversation-stalled")).toBeVisible();
+  }
+  expect((await lines(page)).map(({ text }) => text)).toEqual(["Sending", "Sent, waits for studio Take back"]);
+});
+
+test("without internet a message says so after a moment, and goes by itself", async ({ page }) => {
+  await open(page, idle(), { mail: "offline" });
+  await setSessions(page, list(AWAY));
+  await watch(page);
+  await send(page);
+  await expect(line(page)).toHaveText("Sending");
+  await page.clock.runFor(6000);
+  await expect(line(page)).toHaveText(/^\s*Waits for internet\s*Take back\s*$/);
+  await shoot(page, "offline");
+  await setMail(page, "waiting");
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(line(page)).toContainText("Sent, waits for studio");
+  const seen = await lines(page);
+  expect(seen.map(({ text }) => text)).toEqual(["Sending", "Waits for internet Take back", "Sent, waits for studio Take back"]);
+  expect(new Set(seen.map(({ height }) => height)).size, JSON.stringify(seen)).toBe(1);
+});
+
+test("several wait in the order written, and one of them comes back", async ({ page }) => {
+  await open(page, idle());
+  await setSessions(page, list(AWAY));
+  for (const words of [WORDS, "And tell me when CI is green", "Use the short title"]) await send(page, words);
+  await expect(line(page)).toHaveText(Array(3).fill(/Sent, waits for studio\s*Take back/));
+  await shoot(page, "several");
+  await setMail(page, "held");
+  await page.getByTestId("take-back").nth(1).click();
+  await expect(line(page).nth(1)).toHaveText("Taking back");
+  await expect(field(page)).toHaveValue("");
+  await shoot(page, "taking-back");
+  await setMail(page, "waiting");
+  await expect(field(page)).toHaveValue("And tell me when CI is green");
+  await expect(line(page)).toHaveCount(2);
+});
+
+test("a message taken back too late stays, filled, and says that it was read", async ({ page }) => {
+  await open(page, { ...busy(), withdrawError: "the agent took that message" });
+  await send(page);
+  await expect(line(page)).toContainText("On studio");
+  await setMail(page, "waiting", "taken");
+  const id = (await heard(page)).calls.find((call) => call.method === "integrated_send")!.params.message as string;
+  await setMail(page, "held", "taken");
+  await page.getByTestId("take-back").click();
+  await tellEvent(page, { type: "message", message: id, state: "taken", error: null, text: null, images: [] });
+  await expect(line(page)).toHaveText("Claude had already read it");
+  await expect(page.getByTestId("user-message").last()).not.toHaveClass(/waiting/);
+  await expect(field(page)).toHaveValue("");
+  await shoot(page, "late");
+});
+
+test("a message the computer may still give to the agent says that this is not known", async ({ page }) => {
+  await open(page, { ...busy(), withdrawError: "no such message" });
+  await send(page);
+  await expect(line(page)).toContainText("On studio");
+  await page.getByTestId("take-back").click();
+  await expect(line(page)).toHaveText("Not known if it was stopped");
+  await fits(page);
+  await expect(field(page)).toHaveValue("");
+  await shoot(page, "unsure");
+});
+
+for (const [waits, words] of [["account", "On studio, waits for your account"], ["closed", "On studio, closed to other devices"]] as const) {
+  test(`a message the computer holds says why it waits: ${waits}`, async ({ page }) => {
+    await open(page, { ...idle(), holdSends: true });
+    await send(page);
+    await expect(line(page)).toContainText("Sent");
+    const id = (await heard(page)).calls.find((call) => call.method === "integrated_send")!.params.message as string;
+    await tellEvent(page, { type: "message", message: id, state: "queued", waits, error: null, text: WORDS, images: [] } as IntegratedEventBody);
+    await expect(line(page)).toHaveText(new RegExp(`^\\s*${words}\\s*Take back\\s*$`));
+    expect((await line(page).boundingBox())!.height).toBeLessThan(26);
+    await fits(page);
+    await shoot(page, `waits-${waits}`);
+  });
+}
+
+test("a message behind a request says that it waits for the answer", async ({ page }) => {
+  await open(page, busy());
+  await send(page);
+  await expect(line(page)).toContainText("On studio");
+  await tellEvent(page, ASKS_TO_RUN);
+  await expect(page.getByTestId("conversation-ask")).toBeVisible();
+  await expect(line(page)).toHaveText(/^\s*On studio, waits for your answer\s*Take back\s*$/);
+  await fits(page);
+  expect((await line(page).boundingBox())!.height).toBeLessThan(26);
+  await shoot(page, "asked");
+});
+
+for (const [state, reason, act] of [
+  ["expired", "Not sent. studio was away for 30 days.", "Put back in the composer"],
+  ["computer-gone", "Not sent. studio was removed from your account.", "Copy the message"],
+] as [MailState, string, string][]) {
+  test(`a message that ended in the account says so once: ${state}`, async ({ page }) => {
+    await open(page, idle());
+    await setSessions(page, list(AWAY));
+    await send(page);
+    await expect(line(page)).toContainText("Sent");
+    await setMail(page, "waiting", state);
+    await page.clock.runFor(21_000);
+    await expect(page.getByTestId("message-failure")).toContainText(reason);
+    await expect(page.getByTestId("retry-message")).toHaveText(act);
+    await expect(page.getByTestId("remove-message")).toHaveCount(state === "expired" ? 0 : 1);
+    await expect(line(page)).toHaveCount(0);
+    await shoot(page, state);
+    if (state !== "expired") return;
+    await page.getByTestId("retry-message").click();
+    await expect(field(page)).toHaveValue(WORDS);
+    await expect(page.getByTestId("message-failure")).toHaveCount(0);
+  });
+}
+
+test("a message reads the same when the app is opened again", async ({ page, context }) => {
+  await open(page, idle());
+  await setSessions(page, list(AWAY));
+  await send(page);
+  await expect(line(page)).toContainText("Sent, waits for studio");
+  await expect.poll(async () => (await heard(page)).outgoing ?? "").toContain('"reached":"away"');
+  const outgoing = (await heard(page)).outgoing!;
+  const later = await context.newPage();
+  await open(later, idle(), { outgoing, mail: "held", sessions: list(AWAY) });
+  await expect(line(later)).toHaveText(/^\s*Sent, waits for studio\s*Take back\s*$/);
+});
+
+for (const width of [360, 412]) {
+  test(`a long name of a computer keeps the line in one row at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await open(page, idle(), { sessions: list(HERE, "The workshop's MacBook Pro 16 on the second floor") });
+    await setSessions(page, list(AWAY, "The workshop's MacBook Pro 16 on the second floor"));
+    await send(page);
+    await expect(line(page)).toContainText("Sent, waits for");
+    expect((await line(page).boundingBox())!.height).toBeLessThan(26);
+    const back = (await page.getByTestId("take-back").boundingBox())!;
+    expect(back.x + back.width).toBeLessThanOrEqual(width);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await shoot(page, `long-${width}`);
+  });
+}

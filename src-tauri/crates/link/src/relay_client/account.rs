@@ -1,6 +1,8 @@
 //! What the relay's client and a host read from the account they are
 //! signed in to, and the account a sign-in client holds, read through it.
 
+use std::sync::Arc;
+
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use serde::Deserialize;
@@ -8,7 +10,8 @@ use zeroize::Zeroizing;
 
 use crate::account_api::Error as ApiError;
 use crate::account_crypto::wire::{
-    DeviceList, Id, RelayConfig, RemovalPage, RemovalStatement, SigningPublicKey,
+    DeviceList, FrameHeader, FrameKind, Id, RelayConfig, RemovalPage, RemovalStatement,
+    SigningPublicKey, Topic,
 };
 use crate::account_keys::{self, Keys};
 use crate::account_signin::{Client, Error as SignInError};
@@ -51,6 +54,9 @@ pub trait HostAccount: Send + Sync {
     fn signed_here(&self, _device: &Id) -> Option<RemovalStatement> {
         None
     }
+    /// Something may wait in the account's mailbox for this device: it has
+    /// just connected to the relay, or the API said so.
+    fn mail(&self) {}
     /// Reads the account's keys and takes up a new account key that a chain
     /// of rotation statements leads to from the ASPK this machine trusts,
     /// so that [`identity`](Self::identity) trusts the new ASPK. Says which
@@ -64,17 +70,34 @@ pub trait HostAccount: Send + Sync {
     ) -> Result<Option<Vec<SigningPublicKey>>, Unready>;
 }
 
+/// Whether `frame`, heard on `topic`, is the API saying that something
+/// waits in the mailbox for `device`.
+pub fn says_mail(topic: &Topic, frame: &[u8], device: &Id) -> bool {
+    matches!(topic, Topic::ServerTo { to, .. } if to == device)
+        && FrameHeader::parse(frame).is_ok_and(|(header, _)| header.kind == FrameKind::Mail)
+}
+
 /// How many removals one request reads.
 const REMOVALS_PAGE: u32 = 100;
 
 /// The account `client` is signed in to, as the host reads it.
 pub struct ClientAccount {
     client: Client,
+    mail: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl ClientAccount {
     pub fn new(client: Client) -> Self {
-        ClientAccount { client }
+        ClientAccount { client, mail: None }
+    }
+
+    /// The same, telling `mail` when something may wait in the account's
+    /// mailbox.
+    pub fn telling(client: Client, mail: Arc<dyn Fn() + Send + Sync>) -> Self {
+        ClientAccount {
+            client,
+            mail: Some(mail),
+        }
     }
 }
 
@@ -174,6 +197,12 @@ impl HostAccount for ClientAccount {
             ));
         }
         Ok(super::chain_between(from, &now, &account, &keys.rotations))
+    }
+
+    fn mail(&self) {
+        if let Some(mail) = &self.mail {
+            mail();
+        }
     }
 
     fn removed_here(&self) -> Vec<Id> {

@@ -122,8 +122,9 @@ See [conversations in the account](reference/sessions.md#conversations-in-the-ac
 Select a session under On other machines to [open its live
 conversation](reference/sessions.md#opening-a-session-on-its-machine)
 where it runs. Both windows can follow and answer the same turn.
-When the machine cannot be reached or opened, a line above the composer
-says why. The list shows only main sessions, never one an agent started.
+When the machine is asleep or cannot be opened, the session shows [the last
+copy in your account](reference/sessions.md#reading-the-last-copy), read
+only, and opens live once the machine is back. The list shows only main sessions, never one an agent started.
 
 To bring a session to this machine, choose Move here in the menu of the
 tag that names its machine, or in the row's menu. A Claude Code, Codex or
@@ -135,6 +136,14 @@ behind or the agent or its account is missing here. Undo moves the session
 back until work goes on here, such as your first message from any device.
 The agent is told in one line what came along, and a question or permission
 it waited on comes back on its card.
+
+To send a session to another machine, choose Move to in its row's menu and
+pick the machine. One that cannot take it is grey and says why. The same
+line follows the move, and queued messages go along, as do words not sent
+yet. The row stays where it
+was, with the machine's name, and opens the session live there. Undo brings
+it back until your first message there. See [moving a session to another
+machine](reference/sessions.md#moving-a-session-to-another-machine).
 
 A reachable desktop can [hold the session for the move](reference/sessions.md#holding-a-session-for-a-move).
 Take back on that desktop cancels a pending move. A sleeping or unreachable

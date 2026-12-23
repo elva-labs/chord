@@ -104,7 +104,7 @@ fn transcript_text(lines: usize) -> String {
 
 /// A conversation database of the layout given, with `steps` steps, closed
 /// in WAL mode as Antigravity CLI leaves one.
-fn write_database(path: &Path, id: &str, steps: i64, layout: i64) {
+pub(crate) fn write_database(path: &Path, id: &str, steps: i64, layout: i64) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let _ = std::fs::remove_file(path);
     let db = Connection::open(path).unwrap();
@@ -451,7 +451,7 @@ fn placing_refuses_another_folder_a_running_agy_and_a_foreign_file_before_writin
 
     let (placed, _) = place_on(&b, &carried, &other, &STOPPED);
     match placed {
-        Err(Error::Incompatible(why)) => {
+        Err(Error::NotHere(why)) => {
             assert!(why.ends_with("Go on from its notes instead."), "{why}")
         }
         other => panic!("{other:?}"),
@@ -477,7 +477,7 @@ fn placing_refuses_another_folder_a_running_agy_and_a_foreign_file_before_writin
     headless.files.remove(0);
     assert!(matches!(
         place_on(&b, &headless, &a.project, &STOPPED).0,
-        Err(Error::Failed(_))
+        Err(Error::Malformed(_))
     ));
     assert!(!b.cli().exists(), "nothing was written");
 }
@@ -500,7 +500,7 @@ fn placing_refuses_a_database_of_another_layout_or_conversation() {
         assert!(
             matches!(
                 (&placed, layout),
-                (Err(Error::Incompatible(_)), 2) | (Err(Error::Failed(_)), 1)
+                (Err(Error::Incompatible(_)), 2) | (Err(Error::Malformed(_)), 1)
             ),
             "{placed:?}"
         );

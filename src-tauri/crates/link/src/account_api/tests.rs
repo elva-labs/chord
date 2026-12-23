@@ -80,6 +80,7 @@ fn registration() -> RegisterDevice {
         platform: Platform::Macos,
         chord_version: "1.4.0".into(),
         label: Bytes(vec![6; 64]),
+        collects_messages: false,
     }
 }
 
@@ -94,6 +95,7 @@ fn device() -> Device {
         last_seen: 1_800_000_100,
         current: true,
         added_by: None,
+        collects_messages: false,
     }
 }
 
@@ -216,6 +218,7 @@ fn the_account_s_calls_send_their_requests() {
     let s = setup();
     let account = Account {
         notifications: None,
+        messages: None,
         id: id(1),
         created: 1_700_000_000,
         terms_version: "2026-11".into(),
@@ -337,6 +340,7 @@ fn the_device_calls_send_their_requests() {
     let update = UpdateDevice {
         chord_version: Some("1.5.0".into()),
         label: None,
+        collects_messages: None,
     };
     s.fake.answer(200, &device());
     s.api.update_this_device(&update).unwrap();
@@ -350,6 +354,7 @@ fn the_device_calls_send_their_requests() {
     let relabel = UpdateDevice {
         chord_version: None,
         label: Some(Bytes::from(vec![7; 4])),
+        collects_messages: None,
     };
     s.fake.answer(200, &device());
     assert_eq!(s.api.update_device(&id(9), &relabel).unwrap(), device());
@@ -485,6 +490,7 @@ fn the_record_calls_send_their_requests() {
         ],
         next_since: 42,
         more: true,
+        mail: false,
     };
     s.fake.answer(200, &changes).answer(200, &changes);
     assert_eq!(s.api.changes(40, None).unwrap(), changes);

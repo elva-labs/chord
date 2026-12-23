@@ -467,7 +467,7 @@ fn target_files(
     let mut metas = BTreeMap::new();
     for (path, (rollout, file)) in &rollouts {
         let meta = meta(&file.bytes).ok_or_else(|| {
-            Error::Incompatible(format!("{} does not start as a Codex rollout", file.path))
+            Error::Malformed(format!("{} does not start as a Codex rollout", file.path))
         })?;
         if meta.id.as_deref() != Some(rollout.id) {
             return Err(Error::InvalidPath {
@@ -510,7 +510,7 @@ fn target_files(
         .chain(std::iter::once(&id.to_string()))
     {
         if !metas.values().any(|(thread, _)| thread == base) {
-            return Err(Error::Incompatible(
+            return Err(Error::Malformed(
                 "Part of this conversation's history did not come with it.".into(),
             ));
         }
@@ -520,7 +520,7 @@ fn target_files(
     if from.platform.is_windows() != to.platform.is_windows() {
         let (_, file) = &rollouts[&leaf];
         if let Some(root) = unmapped_root(&file.bytes, &map) {
-            return Err(Error::Incompatible(format!(
+            return Err(Error::NotHere(format!(
                 "This conversation also works in {root}, which has no place on this machine, so Codex here could not resume it."
             )));
         }
@@ -559,7 +559,7 @@ fn targets<'a>(carried: &'a Carried, id: &str) -> Result<(Targets<'a>, RelativeP
         .filter(|(rollout, _)| rollout.id == id)
         .max_by(|(a, _), (b, _)| a.order().cmp(&b.order()))
         .map(|(rollout, _)| rollout.name)
-        .ok_or_else(|| Error::Failed("The conversation is incomplete".into()))?;
+        .ok_or_else(|| Error::Malformed("The conversation is incomplete".into()))?;
     let mut rollouts: Targets<'_> = BTreeMap::new();
     let mut names = HashSet::new();
     for (rollout, file) in parsed {
@@ -600,7 +600,7 @@ fn settle_bases(
     files: &mut BTreeMap<RelativePath, Vec<u8>>,
 ) -> Result<(), Error> {
     let misaligned = || {
-        Error::Incompatible(
+        Error::Malformed(
             "Part of this conversation's history does not line up with the rollout it starts from."
                 .into(),
         )

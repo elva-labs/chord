@@ -117,6 +117,7 @@ impl Machine {
                 last_seen: 10,
                 current: false,
                 added_by: None,
+                collects_messages: false,
             },
         );
         machine

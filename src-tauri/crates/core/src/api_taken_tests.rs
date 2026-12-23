@@ -13,7 +13,10 @@ const M3: &str = "00000000-0000-4000-8000-000000000003";
 const MINUTE: u64 = 60_000;
 
 /// A harness whose agent writes each line it is given to `given` in the
-/// project's folder, and says it took a message where `takes` is there, and whose history is what the test wrote to
+/// project's folder, and says it took a message where `takes` is there. Where
+/// `busy` is there too the message begins a turn that lasts, with nothing
+/// read, until that is gone. Where `queues` is there as it starts, it queues
+/// what it is sent meanwhile and gives it back when asked. Its history is what the test wrote to
 /// `history.json` there, or to one named after the conversation: `[id, text,
 /// at]` each, null where it is cut, and unreadable where the file is absent.
 struct Keeper;
@@ -40,7 +43,11 @@ impl crate::integrated::Protocol for Keeper {
             while read -r line; do
                 printf '%s\n' "$line" >> given
                 set -- $line
-                if [ "$1" = send ] && [ -f takes ]; then echo "took $2"; fi
+                if [ "$1" = send ] && [ -f busy ]; then
+                    echo "start $2"
+                    while [ -f busy ]; do sleep 0.02; done
+                    echo end
+                elif [ "$1" = send ] && [ -f takes ]; then echo "took $2"; fi
             done"#,
         ]);
         Ok(Prepared {
@@ -48,7 +55,10 @@ impl crate::integrated::Protocol for Keeper {
             files: vec![],
         })
     }
-    fn driver(&self, _: &crate::integrated::Launch) -> Box<dyn crate::integrated::Driver> {
+    fn driver(&self, launch: &crate::integrated::Launch) -> Box<dyn crate::integrated::Driver> {
+        if launch.project.join("queues").exists() {
+            return crate::integrated::tests::queueing_driver();
+        }
         crate::integrated::tests::fake_driver()
     }
     fn trusted(&self, _: &Path, _: Option<&Path>, _: &HashMap<String, String>, _: &Path) -> bool {
@@ -249,6 +259,20 @@ impl Place {
     fn forget_given(&self) {
         std::fs::remove_file(self.project.join("given")).ok();
     }
+
+    /// Has the next message begin a turn that lasts until [`Place::rests`].
+    fn keeps_busy(&self) {
+        std::fs::write(self.project.join("busy"), "").unwrap();
+    }
+
+    fn rests(&self) {
+        std::fs::remove_file(self.project.join("busy")).ok();
+    }
+}
+
+/// Whether the agent of the run `id` is in a turn.
+fn works(core: &Core, id: &str) -> bool {
+    crate::integrated::snapshot(&core.integrated, id).is_ok_and(|now| now.turn)
 }
 
 fn until(done: impl Fn() -> bool) -> bool {
@@ -293,7 +317,17 @@ fn phone() -> Option<By> {
 
 fn sends(core: &Core, id: &str, message: &str, written: Option<u64>) -> Result<(), String> {
     acting(phone(), || {
-        core.integrated_take_in(id, message, "Open a PR", &[], &[], None, written)
+        core.integrated_take_in(
+            id,
+            message,
+            "Open a PR",
+            &[],
+            &[],
+            None,
+            written,
+            None,
+            None,
+        )
     })
 }
 
@@ -315,11 +349,13 @@ fn ended_saying(place: &Place, point: Point, text: &str, written: Option<u64>) {
     let id = start(&core);
     taken(&core).dies_at(point);
     let _ = acting(phone(), || {
-        core.integrated_take_in(&id, M1, text, &[], &[], None, written)
+        core.integrated_take_in(&id, M1, text, &[], &[], None, written, None, None)
     });
     assert!(until(|| taken(&core).dead()), "{point:?} is never reached");
     stop(&core, &id);
     drop(core);
+    let gave = matches!(point, Point::BeforeGiven | Point::AfterGiven);
+    assert_eq!(place.given(0).len(), usize::from(gave), "{point:?}");
     place.forget_given();
 }
 
@@ -424,6 +460,9 @@ fn a_message_whose_agent_still_ends_waits_until_it_did() {
         harness: "keeper",
         written: None,
         again: false,
+        signed: None,
+        device: None,
+        after: None,
         body: Body {
             text: String::new(),
             images: vec![],
@@ -500,7 +539,7 @@ fn a_refused_message_may_come_again_and_one_the_session_let_go_may_not() {
     let id = start(&core);
     let bad = || {
         acting(phone(), || {
-            core.integrated_take_in(&id, M1, "bad", &[], &[], None, Some(now()))
+            core.integrated_take_in(&id, M1, "bad", &[], &[], None, Some(now()), None, None)
         })
     };
     assert!(bad().unwrap_err().contains("not a message"));
@@ -543,6 +582,9 @@ fn messages_left_go_in_the_order_written_and_say_they_are_late() {
             harness: "keeper",
             written: Some(at),
             again: false,
+            signed: None,
+            device: None,
+            after: None,
             body: Body {
                 text: message.into(),
                 images: vec![],
@@ -607,7 +649,7 @@ fn the_machine_s_own_window_sends_as_before() {
     let place = Place::new("taken-window");
     let core = place.core();
     let id = start(&core);
-    core.integrated_take_in(&id, M1, "Go on", &[], &[], None, None)
+    core.integrated_take_in(&id, M1, "Go on", &[], &[], None, None, None, None)
         .unwrap();
     assert_eq!(taken(&core).row(M1), Ok(None));
     assert_eq!(place.given(1).len(), 1);
@@ -1100,3 +1142,6 @@ fn a_session_going_back_takes_no_message_in_and_loses_none() {
     assert_eq!(place.given(2).len(), 2);
     stop(&core, &id);
 }
+
+#[path = "mailbox_tests.rs"]
+mod mailbox;

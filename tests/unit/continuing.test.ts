@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { dayName } from "../../src/lib/thread";
 import type { ContinueCheck, ContinueCheckLine, Continued, ElsewhereSession } from "$lib/core";
 import { arrivedTip, cannotAskWords, partWords, questionOf, toldLine, unansweredWords } from "$lib/moveWords";
 import { clock } from "$lib/elsewhere.svelte";
@@ -147,7 +148,7 @@ describe("the questions before a move", () => {
 
   it("says how far the copy goes for a machine cut off in a turn", () => {
     const asked = questionOf([at({ kind: "cutOff", at: null, workAt: null })], one({ turn: "cutOff" }), none, "copy")!;
-    expect(asked.text).toBe(`Juniper fell asleep during a turn, so this goes on from ${clock(one().lastTurn!)}.`);
+    expect(asked.text).toBe(`Juniper fell asleep during a turn, so this goes on from ${dayName(one().lastTurn!)} ${clock(one().lastTurn!)}.`);
     expect(asked.way?.label).toBe("Move here");
   });
 

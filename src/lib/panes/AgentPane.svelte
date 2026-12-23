@@ -78,8 +78,9 @@
   import MoveTag from "$lib/components/MoveTag.svelte";
   import MachineTag from "$lib/components/MachineTag.svelte";
   import { apart } from "$lib/relay.svelte";
-  import { actionFor, openOn, openOnMachine } from "$lib/openOn.svelte";
+  import { actionFor, machineAway, OPEN_WAIT, openingFailed, openOn, openOnMachine } from "$lib/openOn.svelte";
   import { openOnOf } from "$lib/openable";
+  import { opensThere, sendingAway } from "$lib/sending.svelte";
   import {
     closeElsewhere,
     closeElsewhereIfMoved,
@@ -102,32 +103,52 @@
   let away = $derived(openElsewhere());
   /** The session in front went on on another machine: once a turn of it
       that ran here is over, it reads as it was and does not start here. */
-  let moved = $derived(current === null ? null : movedAwayOf(current.token));
+  let moved = $derived(current === null || hostOf(current.project) !== null ? null : movedAwayOf(current.token));
   /** The session in front is another machine's, open live on it, as the
       account lists it. */
   let live = $derived.by(() => {
     if (current === null || hostOf(current.project) === null) return null;
     return (chordAccount.overview.elsewhere ?? []).find((one) => one.token === current.token) ?? null;
   });
+  /** Whether the row `session` takes nothing here while another machine has
+      it. One being sent stays on screen with its line until it is there. */
+  const goneFrom = (session: Session) =>
+    hostOf(session.project) === null && heldAway(session.token) && !sendingAway(session.token);
   /** The read-only view stands in its place. */
-  let covered = $derived(current !== null && heldAway(current.token));
+  let covered = $derived(current !== null && goneFrom(current));
+  /** The session whose opening on its machine the user gave up: it reads
+      as it was here until another comes in front. */
+  let stayedWith = $state<string | null>(null);
+  $effect(() => {
+    if (current?.token !== stayedWith) stayedWith = null;
+  });
+  // One that went on there opens live there, in its row's place.
+  $effect(() => {
+    if (current === null || away !== null || sendingAway(current.token) || stayedWith === current.token) return;
+    const { token } = current;
+    if (continuing.moves[token] === undefined && opensThere(current) !== null) untrack(() => showElsewhere(token));
+  });
   $effect(() => {
     void sessions.active;
     void workspace.active;
     untrack(closeElsewhereIfMoved);
   });
   // A fresh pick follows discovery, and one that could not be opened turns
-  // live once its machine is back. An opening that failed waits to be
-  // asked again, and one whose move stands on its line stays with it.
+  // live once its machine is back, past a wait where it keeps going away.
+  // An opening that failed with its machine there waits to be asked again,
+  // and one whose move stands on its line stays with it.
   $effect(() => {
     if (away === null || elsewhere.at?.mode === "opening") return;
     const { session } = away;
     const action = actionFor(session);
     const stays =
       elsewhere.at?.mode === "still" &&
-      (openOn.failed[session.token] !== undefined || continuing.moves[session.token] !== undefined);
+      (openOn.failed[session.token] !== undefined ||
+        openOn.lost[session.token]?.waits === true ||
+        continuing.moves[session.token] !== undefined);
     untrack(() => {
       if (action === "still" && elsewhere.at?.mode === "pick") showElsewhere(session.token, "still");
+      if (action !== "open" && openOnOf(session)?.kind !== "open") machineAway(session.token);
       if (action === "open" && !stays) void openOnMachine(session);
     });
   });
@@ -143,9 +164,8 @@
     const reveal = setTimeout(() => { showOpening = true; }, 300);
     const deadline = setTimeout(() => {
       if (elsewhere.at !== pick) return;
-      openOn.failed[token] = "Opening the session timed out.";
-      showElsewhere(token, "still");
-    }, 20_000);
+      openingFailed(token, "Opening the session timed out.", true);
+    }, OPEN_WAIT);
     return () => {
       clearTimeout(reveal);
       clearTimeout(deadline);
@@ -155,7 +175,7 @@
   // Moving to another pane leaves the selection behind. A completed
   // opening takes focus through the active session's usual focus rule.
   $effect(() => {
-    if (pending && layout.focus !== "agent") untrack(closeElsewhere);
+    if (pending && !pending.over && layout.focus !== "agent") untrack(closeElsewhere);
   });
 
   function focusOpening(node: HTMLDivElement) {
@@ -181,6 +201,7 @@
   }
 
   function cancelOpen() {
+    if (current !== null && current.token === elsewhere.open) stayedWith = current.token;
     closeElsewhere();
     focusPane("agent");
   }
@@ -253,7 +274,7 @@
     if (!attention.focused) return null;
     const quick = quickChats.open ? quickChats.key : null;
     const row = quick !== null ? byKey(quick) : current;
-    if (!row || row.status === "dormant" || leaving(row) || heldAway(row.token)) return null;
+    if (!row || row.status === "dormant" || leaving(row) || (hostOf(row.project) === null && heldAway(row.token))) return null;
     if (!quick && (!agentVisible() || away || subThread || blocked)) return null;
     const request = row.kind === "terminal"
       ? row.needs === "permission" ? { token: row.token, id: null } : null
@@ -516,7 +537,7 @@
         <TerminalView
           id={session.key}
           ptyId={session.ptyId}
-          active={away === null && session.key === sessions.active && !leaving(session) && !heldAway(session.token)}
+          active={away === null && session.key === sessions.active && !leaving(session) && !goneFrom(session)}
           shown={agentVisible()}
           focused={layout.focus === "agent"}
           start={(cols, rows, onOutput) => launch(session.key, cols, rows, onOutput)}
@@ -529,15 +550,15 @@
       {:else if session.status !== "dormant" && !(quickChats.open && quickChats.key === session.key)}
         <ConversationView
           {session}
-          active={away === null && session.key === sessions.active && !heldAway(session.token)}
+          active={away === null && session.key === sessions.active && !goneFrom(session)}
           covered={subThread !== null && subThread.key === session.key}
         />
       {/if}
     {/each}
 
     {#if away !== null}
-      {#if elsewhere.at?.mode === "still"}
-        <AwayView session={away.session} />
+      {#if elsewhere.at?.mode === "still" || elsewhere.at?.over}
+        {#key away.session.token}<AwayView session={away.session} project={away.project} />{/key}
       {:else}
         <div class="opening" tabindex="-1" use:focusOpening data-testid="elsewhere-opening">
           {#if showOpening}
@@ -546,7 +567,7 @@
           {/if}
         </div>
       {/if}
-    {:else if current !== null && moved === null && movingHere(current.token)}
+    {:else if current !== null && moved === null && movingHere(current.token) && !sendingAway(current.token)}
       {@const token = current.token}
       <div class="opening" data-testid="move-held">
         <p class="message" role="status">{movedAway.failed[token] ?? "This session is moving to another machine."}</p>

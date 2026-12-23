@@ -22,6 +22,7 @@
 //! one read that machine's [`SESSIONS_HELD`] says was read there.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::thread::ThreadId;
 use std::time::SystemTime;
@@ -386,6 +387,9 @@ type StoredRead = (SessionData, BTreeMap<String, StoredConversation>);
 pub struct Kept {
     marks: Mutex<BTreeMap<String, Mark>>,
     window: Mutex<Option<Vec<HeldRow>>>,
+    /// The window that told the rows went, so they say nothing of what the
+    /// machine has.
+    closed: AtomicBool,
     told: Mutex<Option<Vec<HeldRow>>>,
     stored: Mutex<Option<(StoredKey, StoredRead)>>,
     resuming: Mutex<BTreeMap<String, ThreadId>>,
@@ -481,6 +485,18 @@ impl Kept {
             }
         }
         *self.window.lock().expect("held lock") = Some(rows);
+        self.closed.store(false, Ordering::SeqCst);
+    }
+
+    /// The window went, and holds no sessions.
+    pub fn window_closed(&self) {
+        self.window(Vec::new());
+        self.closed.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether a window is there that told every session it holds.
+    pub fn window_tells(&self) -> bool {
+        !self.closed.load(Ordering::SeqCst) && self.window.lock().expect("held lock").is_some()
     }
 
     /// The rows of this machine's projects the window last told, or none

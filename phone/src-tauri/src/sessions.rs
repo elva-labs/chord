@@ -186,6 +186,8 @@ pub struct Sessions {
     /// The conversation the page follows, over every following.
     watch: Arc<watch::Watch>,
     pub(crate) presence: Arc<presence::Presence>,
+    /// The messages left in the account, and which computers collect them.
+    pub(crate) mail: Arc<crate::mail::Mail>,
 }
 
 impl Default for Sessions {
@@ -206,6 +208,7 @@ impl Sessions {
             network: NetworkWatch::default(),
             watch: Arc::default(),
             presence: Arc::default(),
+            mail: Arc::default(),
         }
     }
 
@@ -247,6 +250,7 @@ impl Sessions {
         });
         let listing = Arc::new(account::Listing::default());
         let folder = folder.to_path_buf();
+        let mail = Arc::clone(&self.mail);
         self.follow_account(
             move |changed| {
                 Arc::new(account::AccountRelay::start(
@@ -256,6 +260,7 @@ impl Sessions {
                     &folder,
                     changed,
                     journal.clone(),
+                    Arc::clone(&mail),
                 ))
             },
             records,
@@ -359,6 +364,7 @@ impl Sessions {
         let _stopping = self.stopping.lock().unwrap_or_else(PoisonError::into_inner);
         self.presence.stop();
         self.watch.forget();
+        self.mail.close();
         *self.cache.lock().unwrap_or_else(PoisonError::into_inner) = None;
         let following = {
             let mut state = self.state();
@@ -464,9 +470,11 @@ impl Sessions {
         true
     }
 
-    /// Keeps diagnostics in the platform's private no-backup folder.
+    /// Keeps diagnostics and the messages left in the account in the
+    /// platform's private no-backup folder.
     pub fn record_in(&self, folder: &Path) {
         *self.journal.lock().unwrap_or_else(PoisonError::into_inner) = Some(Journal::new(folder));
+        self.mail.open(folder);
     }
 
     fn record(&self, event: Recorded) {

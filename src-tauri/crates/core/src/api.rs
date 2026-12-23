@@ -30,6 +30,7 @@ mod moving;
 mod review;
 #[path = "api_taken.rs"]
 mod taken_in;
+pub(crate) use taken_in::REMOVED;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -168,6 +169,8 @@ pub struct Core {
     pub integrated: Arc<crate::integrated::Sessions>,
     /// The agents of earlier processes that still have a message.
     old_agents: Arc<taken_in::OldAgents>,
+    /// What collects the messages phones leave in the account.
+    pub(crate) mailbox: std::sync::OnceLock<Arc<crate::mailbox::Mailbox>>,
     pub watchers: Arc<Watchers>,
     pub sink: Arc<dyn Sink>,
     home: Option<PathBuf>,
@@ -753,6 +756,7 @@ impl Core {
             limits,
             runs,
             old_agents: Arc::default(),
+            mailbox: Default::default(),
             held: Arc::new(crate::rewind::Held::new(home.as_deref())),
             sign_ins: Arc::default(),
             running: Arc::default(),
@@ -2963,7 +2967,7 @@ impl Core {
         })
     }
 
-    fn live_run(&self, token: &str) -> Option<String> {
+    pub(crate) fn live_run(&self, token: &str) -> Option<String> {
         let ids: Vec<String> = self
             .runs
             .lock()
@@ -4382,6 +4386,7 @@ impl Core {
     /// fails saying why they cannot go now. The answer's `sendNow` says how
     /// they went: `stopped`, `delivering` or `nothingWaiting`.
     pub fn integrated_send_now(&self, id: &str) -> Result<serde_json::Value, String> {
+        self.drop_removed_open(id);
         crate::integrated::control(&self.integrated, id, &crate::integrated::Control::SendNow)
     }
 
@@ -5397,12 +5402,28 @@ impl Core {
     /// Takes every session row the window holds, and tells other devices
     /// of this machine's when they changed.
     pub fn sessions_held_here(&self, rows: Vec<crate::sessions_held::HeldRow>) {
-        if let Some(host) = &self.integrated.notifications {
-            host.names(&rows);
-            let _ = host.reconcile(&crate::sessions_held::here(&rows));
-        }
+        self.notifications_hear(&rows);
+        let first = !self.sessions_held.window_tells();
         self.sessions_held.window(rows);
         self.tell_sessions_held();
+        if let Some(mailbox) = self.mailbox.get().filter(|_| first) {
+            mailbox.sessions_changed();
+        }
+    }
+
+    /// The window that told the sessions went. It holds none any more,
+    /// which does not say that they were deleted.
+    pub fn sessions_window_closed(&self) {
+        self.notifications_hear(&[]);
+        self.sessions_held.window_closed();
+        self.tell_sessions_held();
+    }
+
+    fn notifications_hear(&self, rows: &[crate::sessions_held::HeldRow]) {
+        if let Some(host) = &self.integrated.notifications {
+            host.names(rows);
+            let _ = host.reconcile(&crate::sessions_held::here(rows));
+        }
     }
 
     /// The sessions this machine holds, as other devices are told of them:
@@ -7755,6 +7776,7 @@ pub(crate) mod tests {
             limits,
             runs,
             old_agents: Arc::default(),
+            mailbox: Default::default(),
             held: Arc::new(crate::rewind::Held::new(Some(home))),
             sign_ins: Arc::default(),
             running: Arc::default(),

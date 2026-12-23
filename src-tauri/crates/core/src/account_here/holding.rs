@@ -56,6 +56,11 @@ pub(super) struct Moves {
     pub(super) uploads: Mutex<HashSet<String>>,
     /// Held while the file of the moves here that can be undone is edited.
     pub(super) here: Mutex<()>,
+    /// The sessions being continued here.
+    pub(super) continues: Mutex<HashSet<String>>,
+    /// The runs another machine began that sends its session here, by
+    /// token.
+    pub(super) taking: Mutex<HashMap<String, super::taking::Taking>>,
 }
 
 struct Active {
@@ -134,6 +139,37 @@ impl Drop for Uploading {
     }
 }
 
+/// Where a session no move holds any more is: a move settled in the
+/// background may have ended on the other machine, and that one may have
+/// given the session back since. A move that ended here was answered by the
+/// account and left no offer to claim it by, so only a session whose last
+/// known home is not this machine is asked about. Fails while the account
+/// does not say.
+fn settled(engine: &Engine, token: &str, now: u64) -> Result<Status, String> {
+    let here = || {
+        let homed = engine.homed_here().map_err(|e| e.to_string())?;
+        let before = engine.homed_before().map_err(|e| e.to_string())?;
+        // An earlier device id of this machine is this machine.
+        Ok::<_, String>(
+            homed.iter().any(|one| one == token) || before.iter().any(|(one, _)| one == token),
+        )
+    };
+    if here()? {
+        return Ok(Status::Released);
+    }
+    let device = engine.this_device().map_err(|e| e.to_string())?;
+    match engine
+        .change_home(token, device, Change::Inspect, now)
+        .map_err(|e| e.to_string())?
+    {
+        Claim::Claimed | Claim::Gone => Ok(Status::Released),
+        Claim::Moved(_) if here()? => Ok(Status::Released),
+        // Only the machine that has a session deletes it.
+        Claim::Moved(_) | Claim::DeletedBy(_) => Ok(Status::Moved),
+        Claim::Changed | Claim::Unread => Err(UNCONFIRMED.into()),
+    }
+}
+
 impl AccountHere {
     /// Starts a session here again that shows as gone to a machine which
     /// deleted its record, once the user confirmed that it is not there. An
@@ -172,7 +208,10 @@ impl AccountHere {
         let lock = self.inner.moves.session(token);
         let _guard = held(&lock);
         let Some(mark) = held_moves::read(&self.inner.home, token)? else {
-            return Ok(Status::Released);
+            let engine = self.inner.slot().engine.clone();
+            return engine.map_or(Ok(Status::Released), |engine| {
+                settled(&engine, token, self.inner.time.now())
+            });
         };
         self.inner.resolve(&mark, true)
     }
@@ -215,7 +254,7 @@ impl AccountHere {
             return Err("The move was interrupted. Take it back on its machine.".into());
         }
         if req.cancel {
-            return Ok(Status::Released);
+            return settled(&engine, &req.token, inner.time.now());
         }
         if req.renew {
             return Err("The session is no longer held.".into());
@@ -482,6 +521,9 @@ impl Inner {
                     ..mark.clone()
                 };
                 held_moves::save(&self.home, &left)?;
+                // A move here it had not gone on from is not undone any
+                // more, also once the session is back.
+                let _ = self.keep_move(&mark.token);
                 self.let_go(&left)
             }
         }

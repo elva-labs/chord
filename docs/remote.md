@@ -330,6 +330,21 @@ account has the offer. The destination can ask to interrupt the current
 turn or cancel the claim. A machine that signs in again keeps its sessions
 under its new device id, and settles a hold made under the earlier one.
 
+A desktop advertising `sessionTakeIn` takes in a session [sent from
+another machine](reference/sessions.md#moving-a-session-to-another-machine).
+The sending desktop holds the session itself, for the device id the other
+one gives. `session_take_in` names the session token. Without a claim it
+answers that device id and what continuing the session there would run
+into. With the claim of the hold it starts the move, once for a claim, and
+each further call says how far it is or how it ended, which is kept for ten
+minutes. It also takes another agent account to use, the warnings the user
+went on past, and a cancel. With `arrival` and the claim it answers only
+how that machine keeps the move, with whether it can be undone, or none
+once the session went on there or left. `session_move_back` names the token
+and the claim, and gives a session back that nothing was done in since. A
+session that moved there under another claim since is left alone. A machine without the capability needs a newer
+Chord before a session can be sent to it.
+
 ### Notification reports
 
 After writing its sealed notification choices, a phone sends
@@ -433,6 +448,17 @@ was, as [below](#when-the-connection-goes-away) describes.
 to that machine, opened the first time it is named. What has no path to route
 by, a session's title, the end of watching, is asked of every open connection.
 
+## Messages for a machine that is away
+
+A phone can leave a message in the account for a machine that is asleep or
+out of reach, where the account service offers it. Every machine the
+account's other devices may open collects them, a desktop and one with no
+window alike, and says so in the account's device list. The service can't
+read them. How a machine
+[takes one and gives it to the agent](integrated.md#messages-left-in-the-account)
+and [what the phone shows](reference/phone.md#messages-left-in-the-account)
+are described there.
+
 ## Who may open a machine
 
 A device of the account may open a machine when the device list shows it with
@@ -444,6 +470,10 @@ whatever the device list says, closing its sessions at once. When another
 device says it holds a removal the server does not give this machine, or a
 different one at the same place in the log, the machine accepts no session
 until the log it reads holds what that device holds, also after a restart.
+A machine that collects messages from the account reads the removals for that
+too, and keeps them in `~/.chord/remote/mail-removals.json` before it takes
+any message. A removal it has read once stands, also when the server leaves
+it out later.
 
 A device that removes another, or signs itself out, signs a removal that
 continues the log it holds. It keeps the signed removal before sending it,

@@ -96,6 +96,7 @@ impl Account {
                         last_seen: 0,
                         current: true,
                         added_by: None,
+                        collects_messages: false,
                     },
                 )
             }

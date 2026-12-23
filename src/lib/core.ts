@@ -79,6 +79,7 @@ import {
   type IntegratedEvent,
   type IntegratedEventBody,
   type IntegratedHistory,
+  type LastCopy,
   type IntegratedImage,
   type IntegratedPoints,
   type IntegratedPreview,
@@ -517,6 +518,9 @@ const tauriCore: Core = {
   pageFilesBase: (page) => invoke<string>("page_files_base", { page }),
   checkPageFile: (page, file) =>
     invoke<{ mime: string; size: number }>("check_page_file", { page, file }),
+  pageRecovery: () => invoke("page_recovery"),
+  pageWatch: (document, revision, live, snapshot, images) => invoke("page_watch", { document, revision, live, snapshot, images }),
+  pageBeat: (document) => invoke("page_beat", { document }),
   pageFrame: (html, drawing) => invoke<string>("page_frame", { html, drawing: drawing ?? null }),
   pageAnyhow: (page, root) =>
     invoke<{ folder: string[]; files: AnyhowFile[] }>("page_anyhow", { page, root }),
@@ -690,6 +694,10 @@ const tauriCore: Core = {
   },
   accountSessionsGone: (tokens) => invoke<void>("account_sessions_gone", { tokens }),
   accountElsewhereBriefing: (token) => invoke<string>("account_elsewhere_briefing", { token }),
+  // The core refuses a copy asked for by a page that has gone since.
+  accountLastCopy: async (id, token, project) =>
+    invoke<LastCopy>("account_last_copy", { id, token, project, page: await invoke<number>("account_last_copy_page") }),
+  accountLastCopyDone: (id) => invoke<void>("account_last_copy_done", { id }),
   accountContinueChecks: (token, folders, into, account, now) =>
     invoke<ContinueChecks>("account_continue_checks", { token, folders, into, account, now: now === true }),
   accountContinue: (choice, attempt) => invoke<ContinueOutcome>("account_continue", { choice, attempt }),
@@ -705,6 +713,8 @@ const tauriCore: Core = {
   accountMovedBackTold: (token) => invoke<void>("account_moved_back_told", { token }),
   accountStayHere: (token) => invoke<void>("account_stay_here", { token }),
   sessionHold: (project, request) => invoke("session_hold", { project, request }),
+  sessionTakeIn: (host, request) => invoke("session_take_in", { host, request }),
+  sessionMoveBack: (host, token, claim) => invoke("session_move_back", { host, token, claim }),
   sessionTakeBack: (token) => invoke("session_take_back", { token }),
   sessionStartHereAnyway: (token) => invoke("session_start_here_anyway", { token }),
   accountTakeNewerWork: (token) => invoke<MovedAway>("account_take_newer_work", { token }),
@@ -1265,6 +1275,9 @@ const detachedCore: Core = {
   async checkPageFile() {
     throw new Error("no core");
   },
+  pageRecovery: async () => ["", null],
+  pageWatch: async () => {},
+  pageBeat: async () => {},
   async pageFrame() {
     throw new Error("no core");
   },
@@ -1465,6 +1478,10 @@ const detachedCore: Core = {
   async accountElsewhereBriefing() {
     throw new Error("no core");
   },
+  async accountLastCopy() {
+    throw new Error("no core");
+  },
+  async accountLastCopyDone() {},
   async accountContinueChecks() {
     throw new Error("no core");
   },
@@ -1493,6 +1510,8 @@ const detachedCore: Core = {
   async accountMovedBackTold() {},
   async accountStayHere() {},
   async sessionHold() { throw new Error("no core"); },
+  async sessionTakeIn() { throw new Error("no core"); },
+  async sessionMoveBack() { throw new Error("no core"); },
   async sessionTakeBack() { throw new Error("no core"); },
   async sessionStartHereAnyway() { throw new Error("no core"); },
   async accountTakeNewerWork() {

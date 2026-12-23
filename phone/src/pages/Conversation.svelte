@@ -28,8 +28,9 @@
   import Picture from "../components/Picture.svelte";
   import Composer from "../components/Composer.svelte";
   import StepsBox from "../components/StepsBox.svelte";
-  import { CANT_TELL, MAY_ARRIVE, NO_IMAGE, outboxOf, outgoing, type Unsent } from "../outbox.svelte";
+  import { CANT_TELL, COMPUTER_GONE, EXPIRED, MAY_ARRIVE, NO_IMAGE, SESSION_GONE, outboxOf, outgoing, type Unsent } from "../outbox.svelte";
   import { MADE_ROOM } from "../attachments.svelte";
+  import { core } from "../core";
   import { phone } from "../phone";
   import { back } from "../route.svelte";
   import { delayedNotice } from "../recovery.svelte";
@@ -135,7 +136,7 @@
   const outbox = $derived(outboxOf(machine, token));
 
   const failures = $derived.by(() => {
-    const actions = new Map<string, { reason: string; again?: string; retry: () => void; remove: () => void }>();
+    const actions = new Map<string, { reason: string; again?: string; retry: () => void; remove?: () => void }>();
     for (const pending of outbox.unsent) {
       if (pending.state !== "failed" && pending.state !== "dropped") continue;
       const { id } = pending;
@@ -143,14 +144,27 @@
         reason: failureReason(pending),
         ...(pending.error === CANT_TELL ? { again: "Send again" } : {}),
         retry: () => talk?.retryMessage(id),
-        remove: () => talk?.removeMessage(id),
+        // Sent again, it would only end the same way.
+        ...(pending.error === EXPIRED ? { again: "Put back in the composer", retry: () => putBack(id) }
+          : pending.error === SESSION_GONE || pending.error === COMPUTER_GONE
+            ? { again: "Copy the message", retry: () => void core().copyText(pending.text).catch(() => {}) } : {}),
+        // Back in the composer it is gone from here too.
+        ...(pending.error === EXPIRED ? {} : { remove: () => talk?.removeMessage(id) }),
       });
     }
     return actions;
   });
 
+  function putBack(id: string) {
+    const message = conversation?.messages[id];
+    if (message) talk?.putBack(message);
+  }
+
   function failureReason(pending: Unsent) {
     return pending.error === MAY_ARRIVE ? MAY_ARRIVE
+      : pending.error === SESSION_GONE ? `Not sent. This session was deleted on ${place}.`
+      : pending.error === EXPIRED ? `Not sent. ${place} was away for 30 days.`
+      : pending.error === COMPUTER_GONE ? `Not sent. ${place} was removed from your account.`
       : pending.error === CANT_TELL ? `${place} can’t tell whether ${agent} read it.`
       : pending.missingImages ? pending.released ? MADE_ROOM : NO_IMAGE
       : pending.error === "Not confirmed by the agent. It may still arrive." ? pending.error
@@ -165,13 +179,45 @@
   const agentWaitLine = $derived(conversation !== null && conversation.open.length > 0
     ? "Waits for the turn. Answer the request below to send it now"
     : "Waiting for the agent to finish what it is doing");
+  // Once a message is said to wait for the computer, it does until the
+  // computer has it, however the connection comes and goes.
+  $effect(() => {
+    if (away) outbox.computerAway();
+    void outbox.unsent.map((message) => message.mail?.reached);
+  });
+
+  /** Why a message at the computer is not with the agent, in few words. */
+  function onComputer(waits: Message["waits"]) {
+    return waits === "account" ? `On ${place}, waits for your account`
+      : waits === "closed" ? `On ${place}, closed to other devices`
+      : conversation?.open.length ? `On ${place}, waits for your answer`
+      : `On ${place}`;
+  }
+
+  function standing(id: string) {
+    const waits = conversation?.messages[id]?.waits;
+    const at = outbox.standing(id);
+    if (at === null) return waits === undefined ? null : { icon: "checks", text: onComputer(waits), take: !conversation?.messages[id]?.sender, send: false };
+    const { take } = at;
+    switch (at.at) {
+      case "sending": return { icon: "ring", text: take && away ? `Goes when ${place} is back` : "Sending", take, send: false };
+      case "offline": return { icon: "phone", text: "Waits for internet", take, send: false };
+      case "account": return { icon: "check", text: away ? `Sent, waits for ${place}` : "Sent", take, send: false };
+      case "away": return { icon: "check", text: `Sent, waits for ${place}`, take, send: false };
+      case "computer": return { icon: "checks", text: onComputer(waits), take, send: waits === undefined && !away && conversation?.turn != null && !conversation.open.length };
+      case "back": return { icon: "ring", text: "Taking back", take, send: false };
+      case "unsure": return { icon: "ring", text: "Not known if it was stopped", take, send: false };
+      case "late": return { icon: "checks", text: `${agent} had already read it`, take, send: false, read: true };
+    }
+  }
   const waiting = $derived({
+    standing,
     sendNow: () => void talk?.sendNow().catch(() => {}),
     remove: (id: string) => outbox.unsent.some(item => item.id === id && item.state === "waiting" && !item.heldBefore)
       ? () => talk?.removeMessage(id) : null,
     // One the agent took already stays in the thread.
     takeBack: (message: Message) => {
-      if (outbox.unsent.some((unsent) => unsent.id === message.id && unsent.state === "waiting" && !unsent.doubtful && !unsent.heldBefore)) talk?.putBack(message);
+      if (outbox.unsent.some((unsent) => unsent.id === message.id && !unsent.mail && unsent.state === "waiting" && !unsent.doubtful && !unsent.heldBefore)) talk?.putBack(message);
       else void talk?.takeBack(message).catch(() => {});
     },
     lineFor: (id: string) => outbox.unsent.some((message) => message.id === id && message.state === "waiting" && !message.heldBefore)

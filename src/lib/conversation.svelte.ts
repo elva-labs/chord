@@ -93,6 +93,22 @@ export interface Message {
   /** Its agent read it late: minutes after it was written, or after a
       newer message of the user's. Unset until it is read. */
   late?: boolean;
+  /** Why it waits on its machine and is not with the agent, where it
+      does. */
+  waits?: import("$lib/coreTypes").MessageWaits;
+}
+
+/** Whether a message waits with the agent for a turn, and not on its
+    machine for something else. */
+export function waitsForTurn(message: Message): boolean {
+  return message.state === "queued" && message.waits === undefined;
+}
+
+/** What a message that waits on its machine waits for. */
+export function waitsLine(waits: import("$lib/coreTypes").MessageWaits): string {
+  return waits === "closed"
+    ? "Not given to the agent yet. Waits until other devices may open the computer again"
+    : "Not given to the agent yet. Waits until your account confirms the phone wasn’t removed";
 }
 
 /** What was said before, as it is laid: each item with the agent's id for
@@ -615,10 +631,10 @@ export class Conversation {
     // The core says it is idle only with nothing of the window's waiting
     // in it: a message still sent or queued then was left behind.
     const idle = this.state === "idle";
-    const held = (message: Message) => (message.state === "sent" || message.state === "queued") && idle;
+    const held = (message: Message) => (message.state === "sent" || waitsForTurn(message)) && idle;
     const ahead = (message: Message | undefined) =>
       message !== undefined &&
-      (message.state === "sending" || ((message.state === "sent" || message.state === "queued") && !held(message)));
+      (message.state === "sending" || ((message.state === "sent" || waitsForTurn(message)) && !held(message)));
     if (this.order.some((id) => ahead(this.messages[id]) && !aside(this.messages[id]))) return [];
     const of = new Map<string, Turn>();
     for (const turn of Object.values(this.turns))
@@ -1696,7 +1712,7 @@ export class Conversation {
       // One the agent took stands in the transcript, where it was said:
       // it is drawn from there, and only a message shown here is settled.
       if (told.state === "taken" && known === undefined) continue;
-      if (told.state === "dropped" || told.state === "taken") {
+      if (told.state === "dropped" || told.state === "taken" || told.waits !== undefined) {
         this.#message(told, now);
         continue;
       }
@@ -1714,7 +1730,8 @@ export class Conversation {
         };
         this.order.push(told.message);
       } else {
-        if (known.state === "sending") known.state = told.state === "queued" ? "queued" : "sent";
+        if (known.state === "sending" || known.waits !== undefined) known.state = told.state === "queued" ? "queued" : "sent";
+        delete known.waits;
         if (told.by !== undefined) known.by = told.by;
         if (told.sender !== undefined) known.sender = told.sender;
       }
@@ -1793,16 +1810,22 @@ export class Conversation {
     if (event.goal === true) message.goal = true;
     if (event.written !== undefined) message.written = event.written;
     if (event.by !== undefined && event.state !== "withdrawn" && message.by === undefined) message.by = event.by;
+    const waited = message.waits !== undefined;
+    delete message.waits;
     switch (event.state) {
       case "sent":
-        if (message.state === "sending") message.state = "sent";
+        if (message.state === "sending" || waited) message.state = "sent";
         if (this.current === null) {
           this.#place(message);
           this.#read(message, now);
         }
         break;
       case "queued":
-        if (message.state === "sending") message.state = "queued";
+        if (event.waits !== undefined && message.state !== "taken") {
+          message.state = "queued";
+          message.error = null;
+          message.waits = event.waits;
+        } else if (message.state === "sending") message.state = "queued";
         break;
       case "taken":
         message.error = null;
@@ -2350,7 +2373,7 @@ export class Conversation {
         this.#placeCommand(command);
         continue;
       }
-      if (message.state === "sending" || message.state === "queued" || (message.state === "sent" && !message.placed)) {
+      if (message.state === "sending" || waitsForTurn(message) || (message.state === "sent" && !message.placed)) {
         message.state = "dropped";
         message.error = message.error ?? "the session ended before the agent took it";
         this.#place(message);

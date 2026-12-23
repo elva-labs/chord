@@ -7,9 +7,9 @@ import { conductor, PUT_AWAY_AFTER, resetConductor, startedFor, unheard, watchSt
 import { childrenOf } from "$lib/orchestrator.svelte";
 import { pluginStarted, pluginStartOf, resetPluginStarts } from "$lib/pluginStarts.svelte";
 import { keepFork, resetForkStore, startedForks, takeStoredForks } from "$lib/forkStore.svelte";
-import { restoreDesktop, appEnding, decided, newerVersion, reopen, settleWhen } from "$lib/reopen.svelte";
+import { recoveryImages, recoverySnapshot, restoreDesktop, appEnding, decided, newerVersion, reopen, settleWhen } from "$lib/reopen.svelte";
 import { startup } from "$lib/startup.svelte";
-import { conversationOf, resetIntegrated } from "$lib/integrated.svelte";
+import { linkFor, conversationOf, resetIntegrated } from "$lib/integrated.svelte";
 import { relay, resetRelay } from "$lib/relay.svelte";
 import { GO_ON, resetCutTurns } from "$lib/cutTurn.svelte";
 import { resetReconnect, updateNote } from "$lib/reconnect.svelte";
@@ -1815,4 +1815,76 @@ describe("after the app restarts", () => {
     await decided();
     expect(far.status).toBe("dormant");
   });
+});
+
+it("recovers the selected session, unsent words and local terminals without starting a process", async () => {
+  resetShells();
+  takenUp.ids.length = 0;
+  const terminal = live(A, "local");
+  const shell = createShell({ project: A, session: terminal.key });
+  shellStarted(shell.key, "shell-id");
+  const chat = create(A, "chat", "codex", null, null, null, null, null, "integrated");
+  const link = linkFor(chat.key);
+  link.draft = "unfinished words";
+  link.mentions = ["one.txt"];
+  select(chat.key);
+  const snapshot = recoverySnapshot();
+  resetSessions();
+  resetIntegrated();
+  resetShells();
+  const runs = spawned.length;
+  stop = reopen(new Map(), null, null, snapshot);
+  flushSync();
+  expect(activeSession()?.id).toBe("chat");
+  expect(linkFor(activeSession()!.key)).toMatchObject({ draft: "unfinished words", mentions: ["one.txt"] });
+  expect(localStorage.getItem(KEY)).not.toContain("unfinished words");
+  const back = forProject(A).find(row => row.id === "local")!;
+  expect(await launch(back.key, 80, 24, () => {})).toBe(true);
+  expect(terminals.all[0].session).toBe(back.key);
+  expect(await launchShell(terminals.all[0].key, 80, 24, () => {})).toBe(true);
+  expect(takenUp.ids).toEqual(["pty-local", "shell-id"]);
+  expect(spawned.length).toBe(runs);
+  resetShells();
+});
+
+it("keeps an ended terminal in front without making it eligible for automatic wake", () => {
+  const row = live(A, "done");
+  select(row.key);
+  ended({ id: "pty-done", code: 0, clean: true });
+  row.unread = false;
+  const snapshot = recoverySnapshot();
+  resetSessions();
+  stop = reopen(new Map(), null, null, snapshot);
+  expect(activeSession()).toMatchObject({ id: "done", status: "exited", exitCode: 0 });
+});
+
+it("retains rows and shells while a remote project is still connecting", () => {
+  const project = "chord://lab/srv/x";
+  const row = { project, id: "conv-7", agent: "claude-code", startIn: null, model: null, pty: "chord://lab#pty-7" };
+  const shell = { project, owner: null, ptyId: "chord://lab#pty-9" };
+  localStorage.setItem(KEY, JSON.stringify({ open: [row], active: null }));
+  localStorage.setItem("chord.remoteShells", JSON.stringify([shell]));
+  const arrivals = new Map([[project, new Promise<void>(() => {})]]);
+  stop = reopen(arrivals);
+  live(A, "local");
+  flushSync();
+  const snapshot = recoverySnapshot();
+  stop();
+  resetSessions();
+  resetShells();
+  stop = reopen(arrivals, null, null, snapshot);
+  flushSync();
+  expect(record().open).toContainEqual(row);
+  expect(JSON.parse(localStorage.getItem("chord.remoteShells")!)).toEqual([shell]);
+});
+
+it("keeps image bytes out of the snapshot sent on every keystroke", () => {
+  const chat = create(A, "images", "codex", null, null, null, null, null, "integrated");
+  const link = linkFor(chat.key);
+  link.images = [{ mediaType: "image/png", data: "attached-image-bytes" }];
+  for (const draft of ["a", "ab"]) {
+    link.draft = draft;
+    expect(recoverySnapshot()).not.toContain("attached-image-bytes");
+  }
+  expect(JSON.parse(recoveryImages())).toContainEqual([chat.token, link.images]);
 });

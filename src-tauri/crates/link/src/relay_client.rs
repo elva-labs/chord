@@ -42,7 +42,7 @@ use crate::protocol::{PROTOCOL, PROTOCOL_OLDEST};
 use crate::relay::mqtt::Carrier;
 
 pub use crate::relay::Carried;
-pub use account::{ClientAccount, HostAccount, Token, Unready};
+pub use account::{says_mail, ClientAccount, HostAccount, Token, Unready};
 pub use answering::{NoRecords, RecordVersions};
 pub use hosts::{Hosted, Hosts, NoHost};
 pub use peers::{
@@ -541,6 +541,12 @@ pub fn host_removals_path(app: &Path) -> PathBuf {
     app.join("remote").join("removals.json")
 }
 
+/// Where a machine that collects messages keeps the removals it read as it
+/// did, which the relay may not have told it of.
+pub fn mail_removals_path(app: &Path) -> PathBuf {
+    app.join("remote").join("mail-removals.json")
+}
+
 /// One of the account's machines as the picker lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(into = "Value")]
@@ -580,6 +586,8 @@ pub struct Listed {
     pub chord_version: String,
     pub last_seen: u64,
     pub current: bool,
+    /// Whether it collects the messages phones leave for it.
+    pub collects: bool,
 }
 
 /// The picker's rows: every machine of the account but this one, those

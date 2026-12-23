@@ -578,6 +578,7 @@ mod tests {
                     goal: false,
                     by: None,
                     written: None,
+                    waits: None,
                 },
             },
         );

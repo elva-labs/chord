@@ -7,9 +7,9 @@
   import type { AppView } from "$lib/conversation.svelte";
   import { appFrames, appVisible, type AppFrames, appDocument, appServerName, appSession, bridge, type Pending, type View } from "$lib/mcpApp";
   import { isWebKit } from "$lib/platform";
-  import { serveFrame } from "$lib/pageFrame";
+  import { serveWatchedFrame } from "$lib/pageWatch.svelte";
 
-  let { app, row, result }: { app: AppView; row: string; result: string } = $props();
+  let { app, row, result, stopped = false }: { stopped?: boolean; app: AppView; row: string; result: string } = $props();
   const frames = getContext<ReturnType<AppFrames["thread"]>>(appFrames);
   const visible = getContext<(() => boolean) | undefined>(appVisible);
   let foreground = $state(!document.hidden);
@@ -26,6 +26,7 @@
   let pending = $state.raw<Pending | null>(null);
   let host: ReturnType<typeof bridge> | undefined;
   let release: (() => void) | undefined;
+  let retried = $state(false);
   let timer: ReturnType<typeof setTimeout>;
   let generation = 0;
   let owner = $state("");
@@ -165,6 +166,7 @@
     unpin = frames.keep(row, close, automatic);
     if (!unpin) return;
     app.failed = false;
+    retried = true;
     owner = id;
     refusal = "";
     const run = ++generation;
@@ -177,7 +179,15 @@
       host = bridge(view, message => frame?.contentWindow?.postMessage(message, "*"),
         () => { clearTimeout(timer); status = "ready"; },
         size => { if (!pending) height = size; }, request => pending = request);
-      release = serveFrame(appDocument(view.html, name), address => src = address, () => close(true));
+      release = serveWatchedFrame(
+        { owner: id, token: app.token, server: app.server, name },
+        appDocument(view.html, name),
+        address => {
+          if (session?.() !== id) return close();
+          src = address;
+        },
+        () => close(true),
+      );
     } catch {
       if (run === generation) close(true);
     }
@@ -204,6 +214,7 @@
     <header>
       <strong><Plain text={name} /></strong>
       {#if !app.presented}<span class="server">· <Plain text={appServerName(app.server)} /></span>{/if}
+      {#if stopped && !retried}<span data-testid="app-stopped">This app stopped answering and was stopped.</span>{/if}
       {#if app.failed}
         <span class="fallback" role="status">App unavailable.{#if result}{" "}<Plain text={result.slice(0, 256)} />{/if}</span>
       {/if}

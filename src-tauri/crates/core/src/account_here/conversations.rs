@@ -7,12 +7,13 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
+use super::streams::{fetch_stream, random_id, upload_segment, FetchError};
 use super::streams::{jittered_ms, rate_limit_wait_ms, BACKOFF_MS};
-use super::streams::{random_id, upload_segment};
 use super::{Inner, Slot};
 use crate::account_api;
 use crate::account_crypto::envelope::SegmentPlace;
 use crate::account_sync::conversations::{Checkpoint, FileCursor};
+use crate::account_sync::moving::Carrying;
 use crate::account_sync::Engine;
 use crate::carry::{self, CarryCtx, Content, Entry, Growth, Origin, Platform, TakenOut};
 
@@ -795,12 +796,86 @@ fn put_header(frame: &mut Vec<u8>, header: &FrameHeader) -> Result<(), Failure> 
     Ok(())
 }
 
+/// Why what the account holds of a conversation does not read here.
+#[derive(Debug)]
+pub(super) enum Unread {
+    /// It is written in a way a newer Chord introduced.
+    Newer,
+    /// It is not whole, with what is wrong in words.
+    Broken(String),
+}
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Unread::Newer => "The conversation in the account needs a newer Chord.",
+            Unread::Broken(why) => why,
+        })
+    }
+}
+
+/// Why a conversation did not come from the account.
+#[derive(Debug)]
+pub(super) enum Unfetched {
+    /// Its record names none, or not all that is needed to read it.
+    NotThere,
+    Stream(FetchError),
+    Unread(Unread),
+}
+
+/// The most bytes of a conversation fetched, opened.
+const CONVERSATION_MOST: u64 = 1024 * 1024 * 1024;
+
+/// Fetches the conversation the record of `carrying` published, checked
+/// against the head it names and laid together from its parts. `stop` is
+/// asked before each part, as [`fetch_stream`] asks it. Only reads the
+/// account.
+pub(super) fn fetch_carried(
+    engine: &Engine,
+    carrying: &Carrying,
+    stop: &dyn Fn(u64, u64) -> bool,
+) -> Result<carry::Carried, Unfetched> {
+    let (Some(conversation), Some(version), Some(stream)) = (
+        carrying.conversation.clone(),
+        carrying.version.clone(),
+        carrying.stream.as_ref(),
+    ) else {
+        return Err(Unfetched::NotThere);
+    };
+    let keys = engine
+        .epoch_keys()
+        .map_err(|e| Unfetched::Unread(Unread::Broken(e.to_string())))?;
+    let archives = fetch_stream(
+        engine.api(),
+        &keys,
+        &engine.account_id(),
+        &stream.id,
+        &stream.head,
+        CONVERSATION_MOST,
+        stop,
+    )
+    .map_err(Unfetched::Stream)?;
+    let carried = carry::Carried {
+        conversation,
+        version,
+        files: unpack(&archives).map_err(Unfetched::Unread)?,
+    };
+    carried
+        .check_unique_paths()
+        .map_err(|e| Unfetched::Unread(Unread::Broken(e.to_string())))?;
+    Ok(carried)
+}
+
 /// The files a conversation stream holds, from its segments' archives in
 /// order: each file laid together from its parts, every part beginning
 /// where the file so far ends, and every file as long as its last part
 /// says it is once whole.
-pub(super) fn unpack(archives: &[Vec<u8>]) -> Result<Vec<carry::CarriedFile>, String> {
-    let broken = |why: &str| format!("The conversation in the account is not whole: {why}");
+pub(super) fn unpack(archives: &[Vec<u8>]) -> Result<Vec<carry::CarriedFile>, Unread> {
+    let broken = |why: &str| {
+        Unread::Broken(format!(
+            "The conversation in the account is not whole: {why}"
+        ))
+    };
     let mut files: Vec<(carry::RelativePath, Vec<u8>, u64)> = Vec::new();
     let mut at_path: BTreeMap<String, usize> = BTreeMap::new();
     for archive in archives {
@@ -816,7 +891,7 @@ pub(super) fn unpack(archives: &[Vec<u8>]) -> Result<Vec<carry::CarriedFile>, St
             let header: FrameHeader = serde_json::from_slice(&after[..len])
                 .map_err(|_| broken("a frame's header does not read"))?;
             if header.format != FRAME_FORMAT {
-                return Err(broken("a frame is of a format this version does not read"));
+                return Err(Unread::Newer);
             }
             let after = &after[len..];
             let length = usize::try_from(header.length)

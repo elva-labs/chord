@@ -30,6 +30,7 @@ fn listed(byte: u8, name: &str, current: bool) -> Listed {
         chord_version: "0.9.0".into(),
         last_seen: 1_800_000_000,
         current,
+        collects: false,
     }
 }
 
@@ -1589,6 +1590,19 @@ mod through_the_broker {
         // A request goes through the dispatcher on the hosting core.
         let ping: Value = connection.call("ping", Value::Null).unwrap();
         assert_eq!(ping["version"], env!("CARGO_PKG_VERSION"));
+        // It says that it takes sessions in, and answers for them.
+        assert!(connection.session_hold() && connection.session_take_in());
+        assert!(connection.about().is_none());
+        for (method, params) in [
+            ("session_take_in", json!({ "token": "t-none" })),
+            (
+                "session_move_back",
+                json!({ "token": "t-none", "claim": "c-none" }),
+            ),
+        ] {
+            let refused = connection.call(method, params).unwrap_err();
+            assert!(!refused.contains("unknown"), "{refused}");
+        }
         // A desktop answers nothing of a daemon's own.
         assert!(connection.call("daemon_stop", Value::Null).is_err());
 

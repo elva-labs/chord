@@ -1,18 +1,29 @@
 //! The one way in for messages from other devices, and what becomes of
 //! those a process that ended left behind.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Weak;
 use std::time::Duration;
 
 use super::*;
+use crate::caller::By;
 use crate::integrated::{Event, Image, MessageSender};
 use crate::late::Before;
-use crate::taken::{Body, Found, Incoming, Row, State, Taken};
+use crate::mailbox::Checked;
+use crate::taken::{Body, Found, Incoming, Row, Signed, State, Taken, Vouched, Waits};
 
 /// Why a message the agent may have read is not handed over again. A phone
 /// knows this answer by its words.
 pub(crate) const UNKNOWN: &str = "Chord can't tell whether the agent read the message";
+
+/// Why a message of a phone that was removed is given to no agent.
+pub(crate) const REMOVED: &str = "the phone it came from was removed";
+
+/// Why a message that says another device signed it is not taken.
+const NOT_ITS_OWN: &str = "the message was signed by another device than the one connected";
+
+/// Why a message kept without the device it is from is given to no agent.
+const OF_NOBODY: &str = "Chord can't tell which device the message came from";
 
 const ALREADY: &str = "that message was sent already";
 
@@ -92,6 +103,15 @@ fn commands(text: &str) -> bool {
         .is_some_and(|name| !name.contains('/'))
 }
 
+/// Why what became of the message of `row` is not known.
+fn unknown(row: &Row) -> &'static str {
+    if row.of_nobody() {
+        OF_NOBODY
+    } else {
+        UNKNOWN
+    }
+}
+
 fn holds(history: &crate::integrated::History, message: &str) -> bool {
     history
         .items
@@ -104,6 +124,9 @@ fn holds(history: &crate::integrated::History, message: &str) -> bool {
 pub struct TakenStates {
     /// The state of each message asked about that is known here.
     pub states: HashMap<String, State>,
+    /// Why each of those that are held goes to no agent yet, where it is
+    /// for more than its session.
+    pub waits: HashMap<String, Waits>,
 }
 
 impl Core {
@@ -142,7 +165,10 @@ impl Core {
     /// one is calling, and hands it to the agent. A device's message is
     /// taken at most once, whichever way and however often it comes, also
     /// where this process or an earlier one ended partway. `written` is
-    /// when the device says it was written, in milliseconds.
+    /// when the device says it was written, in milliseconds, and `signed`
+    /// what the account knows it by, for one its phone leaves in the
+    /// mailbox too. `after` is the message the phone wrote before it: while
+    /// that waits here or in the mailbox, this one waits behind it.
     #[allow(clippy::too_many_arguments)]
     pub fn integrated_take_in(
         &self,
@@ -153,12 +179,25 @@ impl Core {
         answering: &[String],
         sender: Option<MessageSender>,
         written: Option<u64>,
+        signed: Option<&Signed>,
+        after: Option<&str>,
     ) -> Result<(), String> {
         let (Some(by), Some(taken)) = (crate::caller::current(), &self.integrated.taken) else {
             return self.integrated_send_as(id, message, text, images, answering, sender);
         };
-        let session =
-            crate::integrated::token(&self.integrated, id).unwrap_or_else(|| id.to_string());
+        let device = crate::caller::device();
+        if signed.is_some_and(|signed| device.as_ref() != Some(&signed.from)) {
+            return Err(NOT_ITS_OWN.into());
+        }
+        let token = crate::integrated::token(&self.integrated, id);
+        let signed = signed.filter(|signed| {
+            written.is_some() && images.is_empty() && crate::mailbox::names(message, signed)
+        });
+        if signed.is_some() && token.is_none() {
+            // The one in the mailbox names the session to start.
+            return Err("the session does not run".into());
+        }
+        let session = token.unwrap_or_else(|| id.to_string());
         let run = self.run(id).ok();
         // A run that had it takes no message under that id again. An older
         // phone that hears so reads what became of it.
@@ -174,6 +213,9 @@ impl Core {
             harness: run.as_ref().map_or("", |run| &run.agent),
             written,
             again,
+            signed,
+            device: device.as_deref(),
+            after: after.filter(|_| written.is_some() && device.is_some()),
             body: Body {
                 text: text.to_string(),
                 images: images.to_vec(),
@@ -202,11 +244,211 @@ impl Core {
             Found::Known(State::Passed | State::Refused) => return Err(LET_GO.into()),
             Found::Known(State::Held | State::Handing | State::Given) => return Err(ALREADY.into()),
         }
-        let sent = self.send_taken(id, message, &incoming.body, sender, written);
-        if sent.is_err() && !crate::integrated::given(&self.integrated, id, message) {
-            taken.forget(message);
+        if signed.is_some_and(|signed| !self.claims(message, signed)) {
+            return Err(LET_GO.into());
         }
+        if self.waits_behind(taken, message)? {
+            return Ok(());
+        }
+        let sent = self.send_taken(id, message, &incoming.body, sender, written);
+        if let Err(error) = &sent {
+            if crate::integrated::given(&self.integrated, id, message) {
+                return sent;
+            }
+            if signed.is_none() {
+                taken.forget(message);
+            } else if self.waits_on(taken, id, message, error) {
+                // The account counts it as this machine's by now.
+                return Ok(());
+            } else {
+                taken.settle(message, State::Refused);
+            }
+        }
+        self.one_may_follow();
         sent
+    }
+
+    /// Leaves a message that just came to the mailbox's thread where the
+    /// one its phone wrote before it still waits. False where it goes now.
+    fn waits_behind(&self, taken: &Taken, message: &str) -> Result<bool, String> {
+        if self.mailbox.get().is_none() {
+            return Ok(false);
+        }
+        let Some(row) = taken.row(message)? else {
+            return Ok(false);
+        };
+        if self.waits_for(taken, &row)?.is_none() {
+            return Ok(false);
+        }
+        taken.leave(message);
+        self.mail_waits(taken, message);
+        self.mail_may_wait();
+        Ok(true)
+    }
+
+    /// A message went, or goes to no agent: the one written after it may go.
+    fn one_may_follow(&self) {
+        if let Some(mailbox) = self.mailbox.get() {
+            mailbox.sessions_changed();
+        }
+    }
+
+    /// Whether a message that did not go waits for the session's next run,
+    /// which it does where the run and not the message was why.
+    fn waits_on(&self, taken: &Taken, id: &str, message: &str, error: &str) -> bool {
+        // One going back to the machine it came from may stay after all.
+        let run_goes = !self.integrated.running(id)
+            || error == crate::integrated::GOING_BACK
+            || self.goes_on_here(id).is_err();
+        if run_goes {
+            // The words went nowhere, so the next run is handed them.
+            if let Err(error) = taken.unhand(message) {
+                eprintln!("chord: {error}");
+            }
+            taken.leave(message);
+        }
+        run_goes
+    }
+
+    /// Hands the run `id` the one message `checked` is of, whose phone the
+    /// account said just now was not removed.
+    pub(crate) fn hand_over_checked(&self, taken: &Taken, id: &str, checked: Checked) {
+        match taken.row(checked.message()) {
+            Ok(Some(row)) => match self.settle_left(taken, &row) {
+                (State::Held, _) => self.give(taken, id, &row),
+                (State::Unknown, true) => self.tell_left(id, &row, unknown(&row)),
+                _ => {}
+            },
+            Ok(None) => {}
+            Err(error) => eprintln!("chord: {error}"),
+        }
+    }
+
+    /// A message waits here whose phone was removed. It goes to no agent.
+    pub(crate) fn drop_removed(&self, taken: &Taken, row: &Row) {
+        taken.settle(&row.message, State::Passed);
+        if let Some(id) = self.live_run(&row.session) {
+            self.tell_left(&id, row, REMOVED);
+        }
+    }
+
+    /// Drops the messages of removed phones that the run `id` has and its
+    /// agent has not taken, where the account answers.
+    pub(crate) fn drop_removed_open(&self, id: &str) {
+        let (Some(taken), Some(token)) = (
+            &self.integrated.taken,
+            crate::integrated::token(&self.integrated, id),
+        ) else {
+            return;
+        };
+        let mut said = HashMap::new();
+        for row in taken.in_the_mail().unwrap_or_default() {
+            let phone = Some(&row)
+                .filter(|row| row.session == token)
+                .and_then(|row| taken.asks_first(&row.message));
+            let Some(phone) = phone else {
+                continue;
+            };
+            let said = said
+                .entry(phone)
+                .or_insert_with_key(|phone| taken.ask(phone));
+            if *said == Vouched::Removed {
+                crate::integrated::drop_removed(&self.integrated, id, &row.message);
+            }
+        }
+    }
+
+    /// Why the message of `row` goes to no agent before the account was
+    /// asked for it or of its phone. `None` where nothing is to be asked.
+    fn waits(&self, row: &Row) -> Option<Waits> {
+        if row.unclaimed() {
+            return Some(Waits::Claim);
+        }
+        row.needs_check().then(|| {
+            let closed = self.mailbox.get().is_some_and(|mailbox| !mailbox.is_open());
+            if closed {
+                Waits::Closed
+            } else {
+                Waits::Account
+            }
+        })
+    }
+
+    /// Takes back a message its phone asked the account for after this
+    /// machine had it, where the agent has not read it.
+    pub(crate) fn take_back_mailed(&self, taken: &Taken, message: &str) {
+        let Ok(Some(row)) = taken.row(message) else {
+            return;
+        };
+        if row.state != State::Held || self.take_back_left(message) {
+            return;
+        }
+        let by = By {
+            client: String::new(),
+            label: row.label,
+        };
+        if let Some(id) = self.live_run(&row.session) {
+            // One the agent has by now stays, as its phone is told.
+            let _ = crate::caller::acting(Some(by), || self.integrated_withdraw(&id, message));
+        }
+    }
+
+    /// Whether the session is known not to be on this machine. Nothing is
+    /// known while no window tells its sessions, or where the store they are
+    /// kept in is not there to be read.
+    pub(crate) fn lacks_session(&self, token: &str) -> bool {
+        let headless = self
+            .integrated
+            .notifications
+            .as_ref()
+            .is_some_and(|host| host.daemon);
+        let held = self.sessions_held();
+        (self.sessions_held.window_tells() || headless)
+            && !held.iter().any(|row| row.token == token)
+            && self.live_run(token).is_none()
+            && self.continues_on(token).is_none()
+            && self
+                .session_store_get()
+                .is_ok_and(|kept| kept.stored && !kept.unreadable)
+    }
+
+    /// Takes back a message of the session `token`, run by `id` where it
+    /// runs, for the device that signed it. An answer says that no agent is
+    /// given it, by whichever way it still comes: one never seen here is
+    /// refused from now on. An error says nothing of the kind.
+    pub fn integrated_take_back(
+        &self,
+        id: &str,
+        token: &str,
+        message: &str,
+        signed: &Signed,
+    ) -> Result<(), String> {
+        if crate::caller::device().as_ref() != Some(&signed.from) {
+            return Err(NOT_ITS_OWN.into());
+        }
+        let Some(taken) = &self.integrated.taken else {
+            return self.integrated_withdraw(id, message);
+        };
+        taken.never(message, token, signed)?;
+        self.one_may_follow();
+        match taken.row(message)?.map(|row| row.state) {
+            Some(State::Passed | State::Refused) => Ok(()),
+            _ => self.integrated_withdraw(id, message),
+        }
+    }
+
+    /// What became of a message no run of this process has, as far as can
+    /// be told now.
+    pub(crate) fn fate_of(&self, row: &Row) -> State {
+        match row.state {
+            State::Handing => self.fate(row),
+            state => state,
+        }
+    }
+
+    /// The harness of the run `id`, empty where that is gone.
+    pub(crate) fn harness_of(&self, id: &str) -> String {
+        self.run(id).map(|run| run.agent).unwrap_or_default()
     }
 
     fn send_taken(
@@ -255,10 +497,15 @@ impl Core {
                         taken.row(message)?.map_or(State::Held, |row| row.state)
                     }
                     // Only the device has the words, and sends it again.
-                    (State::Held, _) if row.body.is_none() => continue,
+                    (State::Held, _) if row.body.is_none() && row.sealed.is_none() => continue,
                     (state, _) => state,
                 }
             };
+            if state == State::Held && !taken.is_open(message) {
+                if let Some(waits) = self.waits(&row) {
+                    said.waits.insert(message.clone(), waits);
+                }
+            }
             said.states.insert(message.clone(), state);
         }
         Ok(said)
@@ -267,7 +514,7 @@ impl Core {
     /// Hands the run `id` the messages an earlier run of its session left,
     /// in the order written, and tells of those that may have been read. One
     /// whose agent still runs is looked at again once that ends.
-    pub(super) fn hand_over_left(&self, id: &str) {
+    pub(crate) fn hand_over_left(&self, id: &str) {
         let (Some(taken), Some(token)) = (
             &self.integrated.taken,
             crate::integrated::token(&self.integrated, id),
@@ -282,12 +529,15 @@ impl Core {
         for row in rows {
             match self.settle_left(taken, &row) {
                 (State::Held, _) => self.hand_over(taken, id, &row),
-                (State::Unknown, true) => self.tell_left(id, &row, UNKNOWN),
+                (State::Unknown, true) => self.tell_left(id, &row, unknown(&row)),
                 (State::Handing, _) => old.extend(row.agent),
                 _ => {}
             }
         }
         self.watch_old(&token, old);
+        if let Some(mailbox) = self.mailbox.get() {
+            mailbox.sessions_changed();
+        }
     }
 
     /// Hands over what was left as the session of `run` went back, which
@@ -305,14 +555,63 @@ impl Core {
         let Some(taken) = &self.integrated.taken else {
             return false;
         };
+        let row = taken.row(message).ok().flatten();
         let left = taken.claim(message);
         if left {
             taken.settle(message, State::Passed);
+            if let Some(id) = row.and_then(|row| self.live_run(&row.session)) {
+                crate::integrated::left_taken_back(&self.integrated, &id, message);
+            }
+            self.one_may_follow();
         }
         left
     }
 
+    /// Hands the run `id` a message that waits here. One from the mailbox,
+    /// or left by an earlier process, is given by the mailbox's thread once
+    /// the account said that its phone was not removed, and the windows are
+    /// told that it waits for that.
     fn hand_over(&self, taken: &Taken, id: &str, row: &Row) {
+        if !row.needs_check() {
+            return self.give(taken, id, row);
+        }
+        self.tell_waits(id, row);
+        self.mail_may_wait();
+    }
+
+    /// Tells the windows of the run `id` why the message of `row` waits.
+    fn tell_waits(&self, id: &str, row: &Row) {
+        if let (Some(waits), Some(body)) = (self.waits(row), &row.body) {
+            crate::caller::acting(Some(body.by.clone()), || {
+                crate::integrated::left_waiting(
+                    &self.integrated,
+                    id,
+                    &row.message,
+                    &body.text,
+                    &body.images,
+                    row.written,
+                    waits,
+                )
+            });
+        }
+    }
+
+    /// The account could not say whether the phone of the held message
+    /// `message` was removed: the windows of its session are told.
+    pub(crate) fn mail_waits(&self, taken: &Taken, message: &str) {
+        let Ok(Some(row)) = taken.row(message) else {
+            return;
+        };
+        if row.state != State::Held || taken.is_open(message) {
+            return;
+        }
+        if let Some(id) = self.live_run(&row.session) {
+            self.tell_waits(&id, &row);
+        }
+    }
+
+    /// Gives the run `id` a message whose sender needs no more asking.
+    fn give(&self, taken: &Taken, id: &str, row: &Row) {
         let Some(body) = &row.body else {
             return;
         };
@@ -323,6 +622,10 @@ impl Core {
             taken.settle(&row.message, State::Given);
             return;
         }
+        let owed = row.claim.as_ref().filter(|claim| claim.owed);
+        if owed.is_some_and(|claim| !self.claims(&row.message, &claim.signed)) {
+            return;
+        }
         let sent = crate::caller::acting(Some(body.by.clone()), || {
             self.send_taken(id, &row.message, body, None, row.written)
         });
@@ -330,17 +633,7 @@ impl Core {
             if crate::integrated::given(&self.integrated, id, &row.message) {
                 return;
             }
-            // One going back to the machine it came from may stay after all.
-            let run_goes = !self.integrated.running(id)
-                || error == crate::integrated::GOING_BACK
-                || self.goes_on_here(id).is_err();
-            if run_goes {
-                // The words went nowhere, so the next run is handed them.
-                if let Err(error) = taken.unhand(&row.message) {
-                    eprintln!("chord: {error}");
-                }
-                taken.leave(&row.message);
-            } else {
+            if !self.waits_on(taken, id, &row.message, &error) {
                 taken.settle(&row.message, State::Refused);
                 self.tell_left(id, row, &error);
             }
@@ -366,8 +659,17 @@ impl Core {
 
     /// The state of a message no run of this process has, with one found on
     /// its way to the agent held against the harness's own history first,
-    /// and whether it was this call that settled it.
+    /// and whether it was this call that settled it. One that waits and
+    /// does not say whose it is can be asked about nowhere, so it is not
+    /// given and its phone is told that it is not known.
     fn settle_left(&self, taken: &Taken, row: &Row) -> (State, bool) {
+        if row.of_nobody() {
+            if !taken.claim(&row.message) {
+                return (row.state, false);
+            }
+            taken.settle(&row.message, State::Unknown);
+            return (State::Unknown, true);
+        }
         if row.state != State::Handing {
             return (row.state, false);
         }
