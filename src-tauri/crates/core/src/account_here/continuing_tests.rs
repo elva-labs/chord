@@ -3517,6 +3517,33 @@ fn a_claim_that_did_not_arrive_waits_while_its_project_does_not_sync() {
 }
 
 #[test]
+fn a_project_switched_off_while_a_claim_waits_leaves_the_session_here() {
+    let two = Two::new("off-while-waiting");
+    let source = two.claimed_unheard();
+    // The switch comes from the other machine.
+    two.a
+        .set_project_sync(&identity(), "chord", false, T0 + 62_000)
+        .unwrap();
+    two.a.flush(T0 + 62_000, true).unwrap();
+    let engine = two.engine();
+    engine.pull(T0 + 63_000).unwrap();
+    engine.forget_switched_off(T0 + 63_000).unwrap();
+    engine
+        .forget_sessions_here(&[TOKEN.to_string()], T0 + 63_000)
+        .unwrap();
+    engine.flush(T0 + 63_000, true).unwrap();
+    assert_eq!(engine.homed_here().unwrap(), [TOKEN], "the record stays");
+    assert!(matches!(
+        two.here.continue_claim(TOKEN).unwrap(),
+        ContinueOutcome::Continued(_)
+    ));
+    // Settled, it goes as those of the project do.
+    assert!(engine.homed_here().unwrap().is_empty());
+    engine.flush(T0 + 64_000, true).unwrap();
+    two.only_here(&source);
+}
+
+#[test]
 fn a_claim_made_before_a_sign_out_is_this_machines_own() {
     let two = Two::new("claim-signed-in-again");
     let source = two.claimed_unheard();

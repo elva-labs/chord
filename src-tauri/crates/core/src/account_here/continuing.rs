@@ -1692,7 +1692,15 @@ impl Inner {
         let mut slot = self.waits();
         slot.waits.runs.remove(token);
         match self.write_waits(&slot.waits) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                drop(slot);
+                // Its record stayed while the run waited, also where its
+                // project stopped syncing meanwhile.
+                if let Ok(engine) = self.engine_now() {
+                    let _ = engine.forget_switched_off(self.time.now());
+                }
+                Ok(())
+            }
             Err(error) => {
                 slot.waits.runs.insert(
                     token.to_string(),

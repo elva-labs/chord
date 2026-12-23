@@ -860,11 +860,14 @@ impl Engine {
         Ok(any)
     }
 
-    /// Whether the session of the record `item` is held here for a move. Its
-    /// record stays until the move is settled, since a claim is made on it.
+    /// Whether the session of the record `item` is moving from here, or here
+    /// with its claim not answered yet. Its record stays until the move is
+    /// settled, since the machines read from it where the session is.
     fn holds(&self, item: &Fields) -> bool {
-        text(item, "token")
-            .is_some_and(|token| crate::held_moves::check(&self.home, &token).is_err())
+        text(item, "token").is_some_and(|token| {
+            crate::held_moves::check(&self.home, &token).is_err()
+                || crate::held_moves::claim_waits(&self.home, &token)
+        })
     }
 
     /// Marks this machine's records of projects switched off for deletion
@@ -901,7 +904,8 @@ impl Engine {
 
     /// Deletes this machine's `session` and `note` records of the sessions
     /// `tokens`, archived or pruned off the list, and the `work` records
-    /// only they named, leaving those of a session held for a move. Answers whether any was marked; the runner writes them.
+    /// only they named, leaving those of a session that is moving. Answers
+    /// whether any was marked; the runner writes them.
     pub fn forget_sessions_here(&self, tokens: &[String], now: u64) -> Result<bool, Error> {
         let device = self.this_device()?.to_string();
         let ids = self.ids()?;

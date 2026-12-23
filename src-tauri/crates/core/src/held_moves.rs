@@ -103,6 +103,24 @@ pub(crate) fn check_claimed(home: &Path, token: &str) -> Result<(), String> {
     Err("The move is waiting for the account.".into())
 }
 
+/// Whether a claim of the session made here still waits for its answer. The
+/// account may name this machine as its home already, so its record stays.
+/// Runs that cannot be read may hold one.
+pub(crate) fn claim_waits(home: &Path, token: &str) -> bool {
+    let bytes = match std::fs::read(crate::home::dir(home).join("continuing.json")) {
+        Ok(bytes) => bytes,
+        Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
+    };
+    let Ok(runs) = serde_json::from_slice::<serde_json::Map<String, Value>>(&bytes) else {
+        return true;
+    };
+    runs.get(token).is_some_and(|run| {
+        !run["continued"]["transfer"]["id"]
+            .as_str()
+            .is_some_and(|claim| took_in(home, token, claim).unwrap_or(false))
+    })
+}
+
 pub(crate) fn read(home: &Path, token: &str) -> Result<Option<Mark>, String> {
     let path = file(home, token);
     match std::fs::read(&path) {
