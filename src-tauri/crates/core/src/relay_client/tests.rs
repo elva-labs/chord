@@ -213,7 +213,9 @@ mod through_the_broker {
                 move || connection.call("ping", json!({"image": image}))
             });
             until("image frames go out", || {
-                world.client.published().len() > before + 5
+                world.client.published()[before..]
+                    .iter()
+                    .any(|(_, size)| *size > 64 * 1024)
             });
             world.client.check();
             let start = Instant::now();
@@ -1140,6 +1142,118 @@ mod through_the_broker {
         assert!(connection.is_alive());
     }
 
+    fn large_list() -> Desktops {
+        let world = desktops();
+        let token = |n| {
+            incompressible(16, 2 * n + 1)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
+        world.served.core.sessions_held_here((0..1166).map(|i| {
+            serde_json::from_value(json!({
+                "token":token(i), "project":"/work/project", "title":format!("Follow up change {} in the session list", token(i+3000)),
+                "starter":(i>1000).then(||token(1000)), "conversation":token(i+2000),
+                "started":1798000000000u64+i*12345,"lastTurn":1798000000000u64+i*12345+987,
+                "harness":"codex","cwd":format!("/work/project/.worktrees/{}",token(i)),
+                "mode":"default","model":"test","run":(i==1000).then_some("running"),"unread":i==1000
+            })).unwrap()
+        }).collect());
+        world
+    }
+
+    #[test]
+    fn large_phone_list_over_the_broker() {
+        let mut baseline = 0;
+        for compact in [false, true] {
+            let world = large_list();
+            let start = Instant::now();
+            world.host();
+            let connection = Connection::unopened(Box::new(|_, _| {}));
+            connection.reopen_carried(world.opening.open(world.here.id).unwrap());
+            connection
+            .hello(
+                json!({"phoneList":compact,"label":"Phone","protocol":[RANGE.oldest,RANGE.newest]}),
+                PATIENCE,
+            )
+            .unwrap();
+            let before = world.hosting.published().len();
+            let answer = connection
+                .call("sessions_held", json!({"phoneList":compact}))
+                .unwrap();
+            let sent = world.hosting.published();
+            let bytes = |from: usize| sent[from..].iter().map(|(_, size)| size).sum::<usize>();
+            eprintln!(
+                "list: {:?}, {} json, {} frames, {} bytes, {} total host",
+                start.elapsed(),
+                answer.to_string().len(),
+                sent.len() - before,
+                bytes(before),
+                bytes(0)
+            );
+            assert_eq!(answer["rows"].as_array().unwrap().len(), 1166);
+            assert_eq!(
+                answer["rows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|r| r["starter"].is_string())
+                    .count(),
+                165
+            );
+            if compact {
+                assert!(answer.to_string().len() * 3 < baseline * 2);
+                assert!(bytes(before) < 409_600);
+            } else {
+                baseline = answer.to_string().len();
+            }
+        }
+    }
+
+    #[test]
+    fn large_phone_list_repairs_a_lost_frame_and_survives_a_network_switch() {
+        for lost in [true, false] {
+            let world = large_list();
+            world.host();
+            let connection = Connection::unopened(Box::new(|_, _| {}));
+            connection.reopen_carried(world.opening.open(world.here.id).unwrap());
+            let greeting = connection
+                .hello(
+                    json!({"label":"Phone","protocol":[RANGE.oldest,RANGE.newest],
+                "phoneList":true,"can":["frameRepair"]}),
+                    PATIENCE,
+                )
+                .unwrap();
+            assert!(greeting.get("sessions").is_none());
+            if lost {
+                world._broker.fault_frame(world.there.id, 4, false);
+            } else {
+                // A suspended receiver leaves its frames at the broker.
+                world._broker.keep(world.there.id);
+            }
+            let start = Instant::now();
+            let reading = std::thread::spawn({
+                let connection = Arc::clone(&connection);
+                move || connection.call_within("sessions_held", json!({"phoneList":true}), PATIENCE)
+            });
+            if !lost {
+                until("part of the list waits at the broker", || {
+                    world._broker.held(world.there.id).len() >= 2
+                });
+                world.opening.network_changed();
+                until("the new phone network is subscribed", || {
+                    world._broker.kept_and_replaced(world.there.id)
+                });
+                world._broker.release(world.there.id);
+                world.opening.check();
+            }
+            let answer = reading.join().unwrap().unwrap();
+            assert_eq!(answer["rows"].as_array().unwrap().len(), 1166);
+            eprintln!("list lost={lost} took {:?}", start.elapsed());
+            connection.call("ping", Value::Null).unwrap();
+        }
+    }
+
     #[test]
     fn a_slow_four_mb_answer_survives_check_probe_renewal_and_a_waiting_call() {
         let world = desktops();
@@ -1602,6 +1716,56 @@ mod through_the_broker {
     }
 
     #[test]
+    fn renewal_logs_only_the_number_of_sessions_in_each_direction() {
+        let world = desktops();
+        world.host();
+        let (live, _events) = world.open();
+        let _pending = world.opening.open(world.here.id).unwrap();
+        world.hosting.woke();
+        world.opening.woke();
+        for folder in ["here", "there"] {
+            let path = world
+                ._scratch
+                .path()
+                .join(folder)
+                .join("remote/relay-events.log");
+            until("renewal names only the held session count", || {
+                std::fs::read_to_string(&path).is_ok_and(|log| {
+                    log.lines().any(|line| {
+                        line.split_once(' ')
+                            .is_some_and(|(_, event)| event == "renewed 2")
+                    })
+                })
+            });
+        }
+        live.call("ping", Value::Null).unwrap();
+    }
+
+    #[test]
+    fn reopening_without_a_close_leaves_one_relay_client() {
+        let world = desktops();
+        world.host();
+        // Keep every handle alive so none can send a close on drop.
+        let clients: Vec<_> = (0..27).map(|_| world.open()).collect();
+        let (current, _) = clients.last().unwrap();
+        current.call("ping", Value::Null).unwrap();
+        assert_eq!(
+            world.hosting.attached(),
+            [Attached {
+                device: world.there.id.to_string(),
+                sessions: 1,
+            }]
+        );
+        until("only the current client remains in the hub", || {
+            world.served.hub.attached() == 1
+        });
+        for (old, _) in &clients[..26] {
+            until("the superseded session closes", || !old.is_alive());
+        }
+        current.call("ping", Value::Null).unwrap();
+    }
+
+    #[test]
     fn disconnect_closes_a_devices_sessions_and_it_may_open_again() {
         let world = desktops();
         world.host();
@@ -1669,6 +1833,170 @@ mod through_the_broker {
         let answer = sending.join().unwrap();
         assert!(answer.is_ok(), "{answer:?}");
         assert!(connection.is_alive());
+    }
+
+    #[test]
+    fn phone_screenshots_under_broker_quotas() {
+        send_screenshots(Uplink::Open);
+    }
+
+    #[test]
+    fn phone_screenshots_across_a_blocked_uplink_takeover() {
+        send_screenshots(Uplink::Changed);
+    }
+
+    #[test]
+    fn slow_upload_progress_keeps_the_session_and_a_queued_foreground_check_alive() {
+        slow_upload(450_000, 12_000);
+    }
+
+    #[test]
+    fn a_buffered_image_on_a_mobile_uplink_does_not_restart() {
+        slow_upload(900_000, 50_000);
+    }
+
+    fn slow_upload(size: usize, rate: u32) {
+        use base64::Engine;
+        let world = desktops();
+        world.host();
+        let (connection, _events) = world.open();
+        let image = base64::engine::general_purpose::STANDARD.encode(incompressible(size, 42));
+        let before = world.opening.published().len();
+        world._broker.upload_rate(world.there.id, rate);
+        let start = Instant::now();
+        let sending = std::thread::spawn({
+            let connection = Arc::clone(&connection);
+            move || connection.call_within("ping", json!({"image":image}), PATIENCE * 4)
+        });
+        until("first upload frame", || {
+            world.opening.published()[before..]
+                .iter()
+                .any(|(_, n)| *n >= 64 * 1024)
+        });
+        world.opening.check();
+        let reply = sending.join().unwrap();
+        eprintln!(
+            "upload of {size} at {rate} bytes/s took {:?}",
+            start.elapsed()
+        );
+        let log = world._scratch.path().join("there/remote/relay-events.log");
+        assert!(
+            reply.is_ok(),
+            "{reply:?} {:?}",
+            std::fs::read_to_string(&log)
+        );
+        connection
+            .call_within("ping", Value::Null, PATIENCE)
+            .unwrap();
+        let journal = std::fs::read_to_string(log).unwrap();
+        assert!(!journal.contains("upload-replay"), "{journal}");
+    }
+
+    #[test]
+    fn phone_screenshots_recover_without_a_network_change_notice() {
+        send_screenshots(Uplink::Silent);
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Uplink {
+        Open,
+        Changed,
+        Silent,
+    }
+
+    fn send_screenshots(uplink: Uplink) {
+        use base64::Engine;
+        let world = desktops();
+        world.host();
+        let stats = world._broker.limit(world.there.id);
+        let host_stats = world._broker.limit(world.here.id);
+        let connection = Connection::unopened(Box::new(|_, _| {}));
+        connection.reopen_carried(world.opening.open(world.here.id).unwrap());
+        let mut hello = json!({"label":"Phone","protocol":[RANGE.oldest,RANGE.newest]});
+        if uplink == Uplink::Silent {
+            hello["can"] = json!(["frameRepair"]);
+            hello["phoneList"] = json!(true);
+        }
+        connection.hello(hello, PATIENCE).unwrap();
+        for (n, size) in [1_000_000, 3_000_000].into_iter().enumerate() {
+            let image = base64::engine::general_purpose::STANDARD
+                .encode(incompressible(size, n as u64 + 42));
+            let params = json!({
+                "id":"int-none", "message":format!("11111111-1111-4111-8111-11111111111{n}"),
+                "text":"screenshot", "images":[{"mediaType":"image/png","data":image}]
+            });
+            let pause = (uplink != Uplink::Open && n == 1)
+                .then(|| world._broker.pause_upload(world.there.id));
+            if let Some(pause) = &pause {
+                pause.wait();
+            }
+            let before = world.opening.published().len();
+            let start = Instant::now();
+            let sending = std::thread::spawn({
+                let connection = Arc::clone(&connection);
+                move || connection.call_within("integrated_send", params, PATIENCE)
+            });
+            until("first upload frame", || {
+                world.opening.published()[before..]
+                    .iter()
+                    .any(|(_, size)| *size > 64 * 1024)
+            });
+            world.opening.foreground(false);
+            world.opening.foreground(true);
+            world.opening.check();
+            world.opening.look();
+            if pause.is_some() {
+                let journal = world._scratch.path().join("there/remote/relay-events.log");
+                until("the upload outlives the replay window", || {
+                    std::fs::read_to_string(&journal)
+                        .is_ok_and(|log| log.contains("upload-stalled"))
+                });
+                let queued: usize = world.opening.published()[before..]
+                    .iter()
+                    .map(|(_, n)| n)
+                    .sum();
+                assert!(
+                    queued <= MAX_BYTES_PER_SECOND as usize,
+                    "{queued} submitted while blocked"
+                );
+                if uplink == Uplink::Changed {
+                    world.opening.network_changed();
+                }
+                until("the unconfirmed batch is replayed", || {
+                    std::fs::read_to_string(&journal).is_ok_and(|log| log.contains("upload-replay"))
+                });
+            }
+            let result = sending.join().unwrap();
+            let observed = stats.lock().unwrap().clone();
+            drop(pause);
+            eprintln!(
+                "screenshot {size}, {uplink:?}, {:?}, {} delayed, {} dropped",
+                start.elapsed(),
+                observed.delayed,
+                observed.dropped
+            );
+            let mut last = 0;
+            for &(counter, _) in &observed.frames {
+                // Repair controls have a separate counter space.
+                if counter < 1 << 63 && counter > last {
+                    assert_eq!(
+                        counter,
+                        last + 1,
+                        "an earlier upload frame never reached the broker"
+                    );
+                    last = counter;
+                }
+            }
+            // Only a complete request reaches the dispatcher for this absent run.
+            assert!(result.unwrap_err().contains("no such session"));
+            assert_eq!(observed.oversized + observed.dropped, 0);
+            let host = host_stats.lock().unwrap();
+            assert_eq!(host.oversized + host.dropped, 0);
+            drop(host);
+            connection
+                .call_within("ping", Value::Null, PATIENCE)
+                .unwrap();
+        }
     }
 
     #[test]

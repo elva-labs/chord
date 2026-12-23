@@ -3,7 +3,7 @@
   import { setContext, tick, untrack } from "svelte";
   import { windowFrames, appFrames } from "$lib/mcpApp";
   import type { Command, Conversation, Entry, Message } from "$lib/conversation.svelte";
-  import { clock, commandEnd, drawnPart, lineCount, liveRun, notRead, nowDoing, replyMarkdown, speaker, startedIds, timeBreaks, tokens, toHear, turnFailure, exactTime, dayName } from "$lib/thread";
+  import { clock, commandEnd, drawnPart, lineCount, liveRun, notRead, nowDoing, QUIET_MS, replyMarkdown, speaker, startedIds, timeBreaks, tokens, toHear, turnFailure, exactTime, dayName } from "$lib/thread";
   import { ahead, agentAt, ownImages, reportsShown, spoken, wakeShown, withoutPluginLead } from "$lib/instructions";
   import { sentParts, unsent } from "$lib/mention";
   import { mentionsOf } from "$lib/mentioned.svelte";
@@ -64,6 +64,8 @@
     models?: boolean;
     /** A message that failed to send is taken back into the composer. */
     onPutBack?: (message: Message) => void;
+    /** Local failures stand at the time they were written. */
+    failures?: ReadonlyMap<string, { reason: string; retry: () => void; remove: () => void }>;
     /** The session that sent a message, or null for the user. */
     sender?: (message: Message) => Sender | null;
     /** What opens a file a message mentions, or null for one the viewer
@@ -81,6 +83,7 @@
     waiting?: {
       sendNow: () => void;
       takeBack: (message: Message) => void;
+      remove?: (id: string) => (() => void) | null;
       /** The line under each, which says what it waits for. */
       line: string;
       lineFor?: (id: string) => string;
@@ -155,6 +158,7 @@
     agent,
     models = true,
     onPutBack,
+    failures,
     sender,
     opener,
     onImage,
@@ -710,6 +714,22 @@
     return conversation.messages[id] ?? null;
   }
 
+  let failureClock = $state(Date.now());
+  $effect(() => {
+    if (!failures?.size) return;
+    const written = [...failures.keys()].map(id => message(id)?.at);
+    let timer: ReturnType<typeof setTimeout>;
+    function updateClock() {
+      const now = Date.now();
+      failureClock = now;
+      const next = written.reduce<number>((soonest, at) =>
+        at != null && at + QUIET_MS > now ? Math.min(soonest, at + QUIET_MS) : soonest, Infinity);
+      if (Number.isFinite(next)) timer = setTimeout(updateClock, Math.min(next - now, QUIET_MS));
+    }
+    updateClock();
+    return () => clearTimeout(timer);
+  });
+
   /** The error a session ended with is said where it offers to resume,
       and not again at the foot of the thread. */
   let endedWith = $derived.by(() => {
@@ -742,7 +762,30 @@
 
   /** The entries that draw something, in order: what the thread draws a
       window of. */
-  let rows = $derived(conversation.entries.filter(draws));
+  let rows = $derived.by(() => {
+    const entries = conversation.entries.filter(draws);
+    if (!failures?.size) return entries;
+    // Refusals have no place in the transcript. Merge the local rows by
+    // time without changing the order in which the agent saw other turns.
+    const local: { entry: Extract<Entry, { kind: "user" }>; at: number }[] = [];
+    for (const id of failures.keys()) {
+      const said = message(id);
+      if (said && (said.state === "dropped" || said.state === "failed")) {
+        local.push({ entry: { kind: "user", message: id, key: `unsent-${id}` }, at: said.at ?? Infinity });
+      }
+    }
+    local.sort((a, b) => a.at - b.at);
+    const placed = new Set(local.map(row => row.entry.message));
+    const joined: Entry[] = [];
+    let next = 0;
+    for (const entry of entries) {
+      if (entry.kind === "user" && placed.has(entry.message)) continue;
+      const at = writtenAt(entry);
+      while (at !== null && next < local.length && local[next].at < at) joined.push(local[next++].entry);
+      joined.push(entry);
+    }
+    return joined.concat(local.slice(next).map(row => row.entry));
+  });
   let rowAt = $derived(new Map(rows.map((entry, at) => [entry.key, at])));
 
   /** A thread of no more rows than this is drawn whole, as it costs
@@ -1562,7 +1605,9 @@
 
     {#each conversation.below as item (item.kind === "message" ? item.message.id : item.command.id)}
       {#if item.kind === "message"}
-        {@render userMessage(item.message)}
+        {#if item.message.state !== "failed" || !failures?.has(item.message.id)}
+          {@render userMessage(item.message)}
+        {/if}
       {:else}
         {@render commandEntry(item.command)}
       {/if}
@@ -1688,23 +1733,28 @@
   {@const putBack = from?.workbench ? undefined : onPutBack}
   {@const place = from === null ? elsewhere(said.by) : null}
   {@const images = ownImages(said.text, said.images)}
+  {@const failure = (said.state === "dropped" || said.state === "failed") && failures?.get(said.id)}
   <article
     class="msg you"
     class:from={from !== null}
     class:asked={from?.asked === true}
     class:waiting={!said.placed}
-    class:dropped={said.state === "dropped" || said.state === "failed"}
+    class:dropped={!failure && (said.state === "dropped" || said.state === "failed")}
     data-testid="user-message"
     data-state={said.state}
     data-from={from?.workbench ? "workbench" : from?.plugin ? "plugin" : from?.id}
     data-copy-host="message"
   >
-    {#if words.text.trim() !== "" || images.length > 0}
+    {#if words.text.trim() !== "" || images.length > 0 || failure}
     <header class="who" title={at === null ? undefined : exactTime(at)}>
       {#if at !== null}<time class="said-at" datetime={new Date(at).toISOString()}>{exactTime(at)}</time>{/if}
       {#if from === null}
         {#if words.text !== ""}
           <Copy label="Copy" name="Copy the message" text={() => unsent(words.text, mentionsOf(said.id)).draft} host="message" testid="copy-message" />
+        {/if}
+        {#if failure && at !== null && failureClock - at >= QUIET_MS}
+          {@const day = dayName(at)}
+          <span class="place" data-testid="written-at">Written {day === "today" ? "" : day + " "}{clock(at)}</span>
         {/if}
         <b>You</b>
         {#if place !== null}<span class="place" data-testid="message-place">from <Plain text={place} /></span>{/if}
@@ -1741,6 +1791,7 @@
       {/if}
     </header>
     <div class="bubble">
+      {#if failure && !images.length && !words.text.trim()}<span>Image unavailable</span>{/if}
       {#if images.length > 0}<SentImages {images} onOpen={from === null ? onImage : undefined} />{/if}
       {#if words.text !== "" && from === null}<Sent text={words.text} mentions={mentionsOf(said.id)} find={said.id} {opener} />{:else if words.text !== ""}<p data-find={said.id}
           >{#each sentParts(words.text, mentionsOf(said.id)) as part, at (at)}{#if part.path === undefined}<Plain text={part.text} />{:else}{@const open =
@@ -1861,6 +1912,7 @@
       {@const last = waiting !== undefined && said.id === lastQueued}
       {@const send = waiting !== undefined && last && waiting.canSend}
       {@const take = waiting !== undefined && (from === null || from.plugin === true) && place === null && waiting.canTake}
+      {@const remove = waiting?.remove?.(said.id)}
       <p class="state" data-testid="message-waiting">
         {waiting?.lineFor?.(said.id) ?? waiting?.line ?? "Waiting for the agent to finish what it is doing"}{#if waiting !== undefined && (send || take)}<span
             class="acts"
@@ -1884,11 +1936,19 @@
                     : waiting.takeTitle}
                 aria-label="Take back “{shortly(words.text)}”"
                 data-testid="take-back">Take back</button
-              >{/if}</span
+              >{/if}{#if remove}<button class="link" data-thread-item onclick={remove} data-testid="remove-message">Remove</button>{/if}</span
           >{/if}
       </p>
     {:else if said.state === "sending"}
       <p class="state">Sending</p>
+    {:else if failure}
+      <p class="state bad" data-testid="message-failure">
+        {failure.reason}
+        <span class="acts">
+          <button class="link" data-thread-item onclick={failure.retry} data-testid="retry-message">Try again</button>
+          <button class="link" data-thread-item onclick={failure.remove} data-testid="remove-message">Remove</button>
+        </span>
+      </p>
     {:else if said.state === "dropped"}
       <p class="state bad">
         {#if said.error === "Not confirmed by the agent. It may still arrive."}

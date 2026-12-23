@@ -801,8 +801,8 @@ impl Engine {
     }
 
     /// The sessions of the user's other machines in projects whose
-    /// `project` record has `sync` on, newest turn first. Only the
-    /// session's own starter field determines whether it is a main row.
+    /// `project` record has `sync` on, newest turn first. Outside starts
+    /// have no starter row and appear here while running.
     pub fn elsewhere(&self) -> Result<Vec<Elsewhere>, Error> {
         let device = self.this_device()?;
         let ids = self.ids()?;
@@ -819,7 +819,10 @@ impl Engine {
             .filter_map(|(id, mirror)| {
                 let item = items::winning(&kinds::SESSION, id, &mirror.body, &ids)?;
                 let (one, work) = session_of(&item, id, &ids)?;
-                if one.starter.is_some()
+                if one
+                    .starter
+                    .as_ref()
+                    .is_some_and(|s| !s.is_empty() || !one.running)
                     || one.home == device
                     || !project_syncs(&state, &ids, &one.project)
                 {

@@ -1626,7 +1626,9 @@ export function heldIn(
       if (segment.kind === "text" || segment.kind === "thought") add(segment.part.block, around, "", segment.part.text);
       else if (segment.kind === "plan") {
         const plan = segment.part;
-        add(`plan-${plan.at}`, around, lines(plan.steps.map((step) => step.text)), plan.text);
+        if (plan.listKey && plan.steps.length < 2) continue;
+        const key = plan.listKey ?? `plan-${plan.at}`;
+        add(key, plan.listKey ? [...around, key] : around, lines(plan.steps.map((step) => step.text)), plan.text);
       } else if (segment.kind === "question") {
         const asked = segment.part;
         const answered = asked.outcome === "answered";

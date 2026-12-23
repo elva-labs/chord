@@ -293,8 +293,15 @@ async fn history_cache(
     machine: String,
     token: String,
     history: Option<serde_json::Value>,
+    picture: Option<history_cache::Picture>,
 ) -> Result<Option<serde_json::Value>, Failure> {
     let cache = phone.gate.history(account)?;
+    if let Some(picture) = picture {
+        return guarded_blocking(&phone, "history_cache", move || {
+            Ok(cache.picture(machine, token, picture))
+        })
+        .await;
+    }
     if let Some(history) = history {
         cache.save(machine, token, history);
         return Ok(None);

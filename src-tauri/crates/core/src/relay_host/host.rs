@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use chord_link::relay_client::answering::{Checks, NoRecords, Opening};
 
@@ -44,9 +44,52 @@ pub enum Out {
     ReadDevices,
 }
 
-/// One session of Chord's protocol the host holds, a client of the hub,
-/// and the device at its other end.
+/// A greeting or identity lookup has a short lifetime. An update can
+/// take the caller's full five minutes before its answer goes out.
+const GREETING_WAIT: Duration = Duration::from_secs(30);
+const UPDATE_WAIT: Duration = Duration::from_secs(300);
+
+enum Purpose {
+    Pending(Instant),
+    Client,
+    Auxiliary(Instant),
+}
+
+impl Purpose {
+    fn first_line(line: &str, now: Instant) -> Self {
+        let until = now + GREETING_WAIT;
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            return Self::Auxiliary(until);
+        };
+        let params = &value["params"];
+        // Desktop identity probes send only the protocol range.
+        if value["method"] != "hello"
+            || params
+                .as_object()
+                .is_some_and(|p| p.len() == 1 && p.contains_key("protocol"))
+        {
+            Self::Auxiliary(until)
+        } else if params["update"] == true {
+            Self::Auxiliary(until + UPDATE_WAIT)
+        } else {
+            Self::Client
+        }
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        match self {
+            Self::Pending(until) | Self::Auxiliary(until) => Some(*until),
+            Self::Client => None,
+        }
+    }
+
+    fn expired(&self, now: Instant) -> bool {
+        self.deadline().is_some_and(|until| now >= until)
+    }
+}
+
 struct Held {
+    purpose: Purpose,
     peer: Id,
     session: Session,
 }
@@ -277,6 +320,11 @@ impl Host {
         };
         let peer = held.peer;
         let mut out = Vec::new();
+        if held.purpose.expired(now) {
+            out.extend(self.retire(peer, session, CloseReason::Expired));
+            out.extend(self.flush(now));
+            return out;
+        }
         match held.session.send(&outgoing(line), now) {
             Ok(frames) => {
                 for frame in frames {
@@ -375,6 +423,10 @@ impl Host {
                 continue;
             };
             let peer = held.peer;
+            if held.purpose.expired(now) {
+                out.extend(self.retire(peer, id, CloseReason::Expired));
+                continue;
+            }
             match held.session.poll(now) {
                 Ok(frames) => {
                     for frame in frames {
@@ -396,7 +448,12 @@ impl Host {
         let sessions = self
             .sessions
             .values()
-            .filter_map(|held| held.session.deadline())
+            .flat_map(|held| {
+                held.session
+                    .deadline()
+                    .into_iter()
+                    .chain(held.purpose.deadline())
+            })
             .chain(self.checks.deadline())
             .min();
         let paced = match (&mut self.pacer, self.outbox.front()) {
@@ -515,6 +572,7 @@ impl Host {
         self.sessions.insert(
             session,
             Held {
+                purpose: Purpose::Pending(now + GREETING_WAIT),
                 peer: from,
                 session: Session::new(accepted.keys, now),
             },
@@ -523,6 +581,37 @@ impl Host {
             peer: from,
             session,
         }]
+    }
+
+    fn replace_client(&mut self, from: Id, current: Id) -> Vec<Out> {
+        let previous: Vec<_> = self
+            .sessions
+            .iter()
+            .filter_map(|(&id, held)| {
+                (id != current && held.peer == from && matches!(held.purpose, Purpose::Client))
+                    .then_some(id)
+            })
+            .collect();
+        let mut out = Vec::new();
+        for old in previous {
+            out.extend(self.retire(from, old, CloseReason::Done));
+        }
+        out
+    }
+
+    /// Retired clients leave no queued events or replay reservations.
+    fn retire(&mut self, from: Id, old: Id, reason: CloseReason) -> Vec<Out> {
+        self.outbox.retain(|(to, frame)| {
+            if *to == Some(from)
+                && FrameHeader::parse(frame).is_ok_and(|(header, _)| header.session == old)
+            {
+                self.sent.discard_queued(from, frame);
+                false
+            } else {
+                true
+            }
+        });
+        self.end(old, End::Close(reason))
     }
 
     fn refuse(&mut self, to: Id, session: Id, reason: CloseReason) -> Vec<Out> {
@@ -548,10 +637,31 @@ impl Host {
         if held.peer != from {
             return Vec::new();
         }
+        if held.purpose.expired(now) {
+            return self.retire(from, header.session, CloseReason::Expired);
+        }
         let received = held.session.receive(header, body, now);
+        if let Some(frame) = received.retry {
+            if self.sent.retry(from, &frame) {
+                self.outbox.push_front((Some(from), frame));
+            } else if let Some(i) = self
+                .outbox
+                .iter()
+                .position(|(to, f)| *to == Some(from) && f == &frame)
+            {
+                let requested = self.outbox.remove(i).unwrap();
+                self.outbox.push_front(requested);
+            }
+        }
         let mut out = Vec::new();
         let lines: Vec<String> = received.incoming.into_iter().map(incoming_line).collect();
-        if !lines.is_empty() {
+        if let Some(first) = lines.first() {
+            if matches!(held.purpose, Purpose::Pending(_)) {
+                held.purpose = Purpose::first_line(first, now);
+                if matches!(held.purpose, Purpose::Client) {
+                    out.extend(self.replace_client(from, header.session));
+                }
+            }
             out.push(Out::Lines {
                 session: header.session,
                 lines,
@@ -605,6 +715,11 @@ impl Host {
     pub fn take_waiting(&mut self, now: Instant) -> Option<(Option<Id>, Vec<u8>)> {
         let (to, frame) = self.outbox.pop_front()?;
         if let Some(to) = to {
+            if let Ok((header, _)) = FrameHeader::parse(&frame) {
+                if let Some(held) = self.sessions.get_mut(&header.session) {
+                    held.session.published(&header, &frame, now);
+                }
+            }
             self.sent.sent(now, to, &frame);
         }
         Some((to, frame))

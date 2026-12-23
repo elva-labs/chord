@@ -126,15 +126,14 @@ closed. An interrupted launch without a marker repeats the wipe.
 
 When a phone follows an account, local account data includes device identity,
 tokens and encrypted copies of synced records. Records are opened in memory.
-Drafts, untaken words and read conversation text are sealed in app-private
-storage excluded from backup. An independent random key lives in the
-phone's keychain. Conversation history uses a separate envelope
-bound to the account and purpose, under the same key as outgoing words.
-Images are never saved there, apart from the account's own picture. The
-display name, login, picture, computer and phone names, and notification
-choices that Settings shows are kept there too. The app deletes that key before clearing
-saved words and history when it leaves the account, is removed, or the
-phone has no screen lock.
+Drafts and untaken messages, including their attachments, are sealed in
+app-private storage excluded from backup. Read conversations and cached
+pictures have separate envelopes, and so has what Settings shows: the
+account's display name, login and picture, computer and phone names, and
+notification choices. Each envelope is bound to the account and its
+purpose. All use the same independent random key in the phone's
+keychain. The app deletes that key before clearing the files on
+sign-out, device removal or removal of the screen lock.
 
 The account service handles device registration, public keys, tokens and
 connection information. Synced record contents are end-to-end encrypted;
@@ -180,10 +179,11 @@ its own 12 seconds. Discovery asks again after 1, 3 and 7 seconds. The
 interval also allows for a ten-second peer check, a one-second retry pause
 and a second for the reply.
 
-After 12 seconds the list dims the rows and offers Try now on the computer's
-card. “Looking for” means the computer has yet to answer discovery.
-“Connecting to” means the computer has answered and the phone is opening
-the connection or reading the first rows. While the relay itself is
+After 12 seconds the list dims the rows and shows one line with Try now
+per computer. “Looking for” means the computer has yet to answer discovery.
+When discovery succeeded but the connection or list is still pending, the
+line says the computer is online but isn’t answering. A computer reported
+offline has an offline notice. While the relay itself is
 unreachable, one line above the list replaces the individual cards.
 Settings observes the same grace. “Loading sessions…” appears only
 during initial discovery with no rows and an empty search. A reconnect
@@ -191,9 +191,19 @@ leaves an empty list or search result in place. Removal, refusal, an
 incompatible version and an explicit sleep report take effect immediately.
 Each call needs an authorized live session throughout.
 
-A foreground check waits at most 30 seconds altogether, including a queued
-upload. After the broker check is sent, only socket reads extend its three-second
-response window. The broker's reply starts ten-second peer probes. Any
+The phone waits up to five seconds each for a relay session, the greeting
+and the list or replay on the first attempt. Each failure doubles these
+limits up to twenty seconds. A working connection resets them. It retries an online computer after one second,
+then two, then four seconds between attempts. A successful replay from the
+same running computer updates the previous list in memory. The phone waits
+for a ping reply queued behind those events before using any run. Without
+a complete list or when replay is unavailable, the phone requests the
+[fields for the list](../remote.md#the-sessions-a-machine-holds).
+
+A foreground check has a 30-second limit. Each socket write while a
+publish is pending restarts that limit until the check is issued. After
+the check is sent, only socket reads extend its three-second response
+window, within the remaining limit. The broker's reply starts ten-second peer probes. Any
 valid session frame or verified presence from a peer counts as life.
 A peer on a new connection still has to demonstrate possession of its
 retained sessions.
@@ -206,11 +216,11 @@ underlying moves, so socket failure and foreground checks remain necessary.
 | Loss or lifecycle event | Detection limit | Visible result |
 | --- | --- | --- |
 | Idle broker stops replying | Normally the next 60-second ping and following 60-second response window; blocked TCP writes can take longer | Reconnect begins and retains rows during grace. |
-| Foreground broker check | 3 seconds after check, extended by reads; 30 seconds overall | Retry retains the rows and their colours. |
+| Foreground broker check | 3 seconds after check, extended by reads within the 30-second limit above | Retry retains the rows and their colours. |
 | Silent peer after a broker reply | 10 seconds after its probe leaves the outbox | The phone retries and keeps the conversation and draft open. |
 | Interrupted relay or computer connection | 12 seconds from the first interrupted list | The list and conversation report continuing trouble. |
 | Discovery after broker return | 31 seconds | An unheard computer shows as offline. |
-| Missing frame exposed by a later frame | 2 seconds | Session ends and retries. |
+| Missing frame exposed by a later frame | 2 seconds without in-order progress, 4 seconds per held frame | An unrepaired gap ends the session and starts a retry. |
 | Background | 3 minutes | Connections close; returning retains rows and reconnects immediately. |
 | Explicit removal, refusal, sleep or incompatible version | Immediate | Machine state changes immediately. |
 
@@ -240,19 +250,37 @@ socket reads when full and resumes when the consumer releases space. A
 queue overflow never deliberately discards part of a reply. Ending the
 connection releases a paused producer without waiting for the consumer.
 
-A frame lost by the broker still ends the session at the gap deadline.
-There is no acknowledgement or retransmission request inside a session.
-Renewal republishes only the bounded three-second cache; it cannot repair
-an older gap. A large record and later replies share one ordered stream,
-so later replies wait for that record. A call's response timeout does not
-itself end the session.
+Devices that both advertise [frame repair](../remote.md#frame-repair)
+can fill a gap or recover a missing last frame without starting over.
+The phone keeps [large uploads](../remote.md#when-the-connection-goes-away)
+available across a broker takeover, including a change during an image send.
+Older devices rely on renewal to resend recent frames. A large record and
+later replies share one ordered stream, so later replies wait for that
+record. A timeout opening or following a list closes that attempt.
 
 ### Connection records
 
 Both apps keep `relay-events.log`, at most 32 KiB, containing Unix millisecond
 times and fixed connection, renewal, lifecycle, network and session-ending
-categories. It contains no device names, identifiers, addresses or message
-contents. Older complete lines are discarded as the file fills. On a desktop
+categories. The number after `renewed` counts sessions held across the
+connection change, both hosted and outgoing, including sessions waiting
+for a greeting. It excludes record checks. The relay client records `peer-gone` when a disconnect notice
+marks a peer offline and `peer-reconnected` when it verifies a new connection
+number for a known peer. A `session-ended local-gap` means this receiver
+ran out of time or space for out-of-order frames. A `session-ended peer-gap`
+means the other end reported a gap. Either can happen when a frame is
+delayed. Neither establishes where a frame went missing.
+
+The client records `upload-stalled` after three seconds without
+upload progress and `upload-replay` when a new connection
+takes over with a batch still waiting.
+
+On the phone, `follow-open`, `follow-hello`, `follow-list`
+and `follow-replay` mark the start of each wait. The number beside
+`follow-hello` is the stream opening time in milliseconds. `follow-live` and
+`follow-retry` include the total time for that attempt. Attempts for
+different machines can overlap. The journal contains no device names,
+identifiers, addresses or message contents. Older complete lines are discarded as the file fills. On a desktop
 it sits beside the other relay state in `~/.chord/remote`; it can be read with
 `cat ~/.chord/remote/relay-events.log`. Android keeps it in the app's private
 no-backup folder. A debuggable build can read it with
@@ -391,21 +419,33 @@ the composer. Another session's and Chord's messages cannot be taken back.
 
 ## Sessions started by sessions
 
-Sessions started by another session fold beneath it. The starter's row has
-its own fold button with counts of running sessions, sessions that need you,
-and done sessions, in that order. Each fold starts closed and keeps its
-expanded state while the app runs. Children can have folds of their own.
-An expanded fold connects its starter's dot to each child's dot with a
-rounded rail that ends at the last child. Closed folds show no rail.
+A project's main sessions follow the [desktop's Earlier rule](sessions.md#what-a-row-says).
+Tap **Earlier · 8** to show the eight older rows below the line.
+Search includes folded rows. Clearing it restores the folds as you left
+them. The phone keeps each project's and each starter's folds for the
+life of the app.
+
+Sessions started by another session fold beneath it. The starter's row
+counts running sessions, sessions that need you and done sessions.
+Opening the count shows current children first. **Done** opens the
+finished children below them. Children can have folds of their own.
+A rounded rail joins the starter's dot to each child.
 
 With Needs you first, a child that needs attention appears once at the top,
 with its starter's name when known. Its starter's count still includes it.
-By project keeps a highlighted request beneath a folded starter; tapping
-that request opens the child. Search finds children inside closed folds.
-A machine filter leaves matching children visible even when their starter
-is on another machine. A child whose starter is absent stands on its own,
-with the starter's name when known. Cyclic starter relationships leave all
-sessions reachable.
+By project keeps a highlighted request beneath a folded starter. Tapping
+the request opens the child.
+
+A child whose starter is missing or on a machine excluded by the filter
+stands on its own while it runs, asks or is unread. A finished child
+appears only through a listed starter, including in search. A session
+without a known starter appears as a main session. A cycle in the
+starter records leaves its sessions reachable.
+
+Reading a finished child can hide its row while the conversation stays
+open. Its history and reply box remain available. A notification can
+open it directly. A child started by an agent outside Chord has no
+starter row and follows the same rule as one whose starter is missing.
 
 ## Answers during reconnection
 
@@ -431,13 +471,41 @@ it is reachable wait two seconds before trying again, without a retry
 limit. Messages go in the order written. A machine or agent refusal is
 marked as not sent; a lost connection or unanswered call keeps waiting.
 
+Waiting messages show their saved thumbnails even without a caption.
+Reopening the app or unlocking the phone resumes delivery when the
+computer is reachable. A refusal keeps the words and images together.
+**Try again** sends that message without changing the current draft.
+For an older message saved without its image, **Try again** opens the
+picker so the writer can supply the missing image.
+
+A failed message stands where it was written. After five minutes its
+writing time appears beside **You**. Messages the agent takes stay in
+the order the agent read them.
+
+**Remove** discards a failed message or one still waiting on the phone.
+When a send reply went missing, the phone stops retrying and asks the
+computer to withdraw the message. If the computer refuses, the phone
+checks its receipts and history: a message the agent took stays in the
+conversation, and any other is removed. When neither can tell, or the
+computer does not answer, the phone warns that the message may still
+arrive. **Remove** on a message with that warning always clears it from
+the phone.
+The phone immediately saves the removal and retries failed saves while
+open. **Undo** restores the last removal for five seconds after it saves. Only the message id remains there so a
+repeated refusal from the computer cannot restore the message. The copy
+for Undo stays in memory. A saved message with neither words nor image
+data is discarded on opening the outbox, unless its image made room for a
+newer one.
+
 Every attempt uses the same message id. After an unanswered attempt the
 phone checks the run's receipts, then history, before sending again, also
 when the run ended or the desktop restarted. A receipt or a matching
 history entry prevents another send. A text match from a harness that
 renumbers messages counts only when the phone knew the earlier number of
-matches. Missing or truncated history, or an unknown earlier count, asks the
-person to put the message back and send it explicitly. An already-sent
+matches. Messages with the same text, such as pictures without words,
+are matched in the order they were sent. A transcript can keep the words without the attachments.
+Missing or truncated history, or an unknown earlier count, can require
+the writer to confirm another attempt. An already-sent
 reply triggers a fresh read to find whether the agent took the message.
 
 Drafts and untaken messages survive process death. Writes follow a
@@ -465,13 +533,59 @@ save, while sending remains available. Unreadable files are renamed beside
 the current file, with at most one set-aside copy. A second unreadable
 file replaces the previous set-aside copy so saving can continue.
 
-The saved envelope contains session destinations, draft text, untaken
-message text, ids, delivery state and receipt evidence. Conversation
-history, images and request answers are excluded, including secret answers.
-A draft or message that had images keeps its words and asks for its images
-to be attached again after reopening. Such messages are not sent
-automatically. Continuous typing is saved at least every three seconds.
-An unreadable saved copy stays untouched while the app remains usable.
+The saved envelope contains session destinations, draft and message
+text, attachments, ids, delivery state and receipt evidence. Answers to
+requests, including secret answers, stay in memory. Continuous typing is
+saved at least every three seconds. Attachment changes trigger a save
+immediately. All drafts and waiting messages share
+a limit of 12 images and 8 MiB of base64 data. A pick over either limit
+leaves earlier attachments in place and names the image that did not fit.
+When space runs out, the phone first removes the oldest images of sessions
+that a connected computer does not list, and only when that makes enough
+room. It never removes those of a listed session or of a computer that is
+away. If the session comes back, the message or draft says that its image
+was removed.
+
+Taking a message back moves its images to the draft. A message whose
+images would exceed either limit stays on the computer. Removing an image
+or confirmation that the agent took the message releases the outgoing
+copy. The phone clears a session's outgoing images when its computer
+reports archiving or pruning it. A temporary gap in the list keeps
+attachments intact. Older computers omit removal reports. The words
+stay available and messages that lost images cannot go automatically.
+
+## Images in earlier messages
+
+Messages sent from a phone or a computer use the same harness records.
+Claude Code keeps base64 image blocks and Codex keeps image data URLs.
+An ACP agent can replay inline images with the user's words. Antigravity's
+text record has no image data. A file path or a web address in a message
+does not supply a picture. History keeps images up to 4 MiB of base64
+data each. The computer makes thumbnails for PNG, JPEG, GIF and WebP
+images up to 24 megapixels and 16,384 pixels on either side.
+
+The phone reserves space from the dimensions in the history. An image
+that comes into view asks for a JPEG thumbnail up to 320 pixels on its
+long side. Tap to open the full image, pinch to zoom, and drag to pan.
+Back or the close button returns to the thread. A missing image says
+so in its place. A picture over the limits, or one the computer cannot
+decode, says that it can’t be shown and is not asked for again. An
+interrupted read retries while the picture is in view.
+
+The computer supplies a picture id derived from the message reference
+and image contents. A request carries that id, a session token, the
+choice of thumbnail or full image, and an offset. The computer looks up
+the session among the conversations it holds and finds the image in
+that conversation's history. A continuation belongs to the same connection
+and session. The phone asks for one part at a time, each at most 32 KiB
+of base64 data. Conversation events and replies go ahead of queued image
+parts. A computer without picture ids uses the whole-image read. An older
+phone can still use the message reference.
+
+The phone caches up to 32 thumbnails and full images together, within
+6 MiB before sealing. A cache hit works offline. Other images wait for
+the computer to return. [Privacy](#privacy) describes how the app protects
+and clears these copies.
 
 ## Composer controls
 
@@ -491,14 +605,8 @@ or continue without it. The same warning appears one second after a return
 without a result or cancellation. A photo that arrives before the writer
 chooses either option attaches and clears the warning. A draft saved while
 the picker is open or an image is loading records that it needs an image.
-After a restart the composer offers the same choice.
-
-Sent images are read from the computer's transcript when needed again.
-They are not kept on the phone between app starts. While the computer is
-away, an image that has not been loaded explains this; it loads when the
-computer returns. Interrupted reads retry while the conversation is open. An image no longer
-held by the transcript says so and is not retried.
-
+After a restart the composer offers the same choice for the interrupted
+pick. Images that finished loading stay attached.
 
 Permission modes use the harness's names and descriptions. Changing one asks
 for confirmation on the phone. A reading-only hold stays on when the
@@ -581,7 +689,8 @@ that arrives while the page is still catching up can appear.
 The machine that runs a session keeps track of each question or permission
 waiting for a person and each turn the person started or answered. It does
 so with or without a window. An automatic answer or a turn another session
-answers for needs no notification.
+answers for needs no notification. A session started by an agent outside
+Chord receives notifications in its own conversation.
 
 The host creates an event only when the account service offers notifications,
 the project shares its sessions and a phone wants the event. Computer input

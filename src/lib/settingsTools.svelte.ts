@@ -211,6 +211,7 @@ const USERS_OWN = new Set([
   "askEveryStart",
   "notesOn",
   "agentsOn",
+  "stepTools",
   "lastChosen",
   "autoResume",
   "ownCompactAt",

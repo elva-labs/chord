@@ -44,10 +44,11 @@ Let sessions talk to Chord, in the Sessions tab. Off, the app learns what a sess
 - **Keep listed**: how long past sessions stay listed, forever, 30 days, 7 days or 1 day. Older ones are still there to resume behind the project's Earlier line.
 - **Claude Code context**: the tokens of context at which Claude Code sessions compact. Compact my sessions at is for those you start yourself, empty to begin with, which leaves it to Claude Code. Compact started sessions at is for those another session starts, empty to begin with too, which is 300,000. A figure runs from 100,000 to 1,000,000, and None leaves it to Claude Code. A session takes it when it starts or is resumed, and a conversation running in Chord with the next message sent to it while it rests, when Claude Code is started again on the same conversation.
 - **Fold inactive projects after**: 1 day, 7 days, 30 days or never, 7 days to begin with.
+- [**Let Claude Code list its steps**](reference/settings.md#let-claude-code-list-its-steps) gives newer models the list tools when a conversation starts or resumes. On to begin with.
 - **Keep notes**: on to begin with. Off, a session is not asked to keep notes, and a conversation is always resumed whole rather than going on from its notes. One too large for the model is left to the harness's own compaction.
 - **Agents and teams**: on to begin with. Off, nothing offers an agent, a team or a gate: the composer has no agent chip, the Agents tab is gone, and a session cannot start another as an agent. A team's run already going on stops holding anything until they are on again, so work it held goes through. Workflows are offered for new sessions only while agents and teams are off.
 
-A remote machine follows both switches. Neither switch deletes anything. Turned on again, the notes, agents, teams and runs are all as they were.
+A remote machine follows these switches. None deletes anything. Turned on again, the notes, agents, teams and runs are all as they were.
 
 See [sessions](reference/settings.md#sessions).
 
@@ -89,7 +90,7 @@ While the window is in the background, a system notification says when a session
 
 ## An agent changing them
 
-An agent can ask to change the settings when you ask it to, such as a darker look or a shortcut of your own. Each change is put to you over the window first, from what it is to what it would be, and nothing changes unless you choose Allow. It can also add or change a harness manifest you ask for, shown to you whole with the commands it runs, and written off: turning it on stays your step. The hooks, plugins, accounts, notifications, what is asked before a session starts and the notes and agents switches are yours alone to change. See [an agent changing them](reference/settings.md#an-agent-changing-them).
+An agent can ask to change the settings when you ask it to, such as a darker look or a shortcut of your own. Each change is put to you over the window first, from what it is to what it would be, and nothing changes unless you choose Allow. It can also add or change a harness manifest you ask for, shown to you whole with the commands it runs, and written off: turning it on stays your step. The hooks, plugins, accounts, notifications, what is asked before a session starts and the notes, list tools and agents switches are yours alone to change. See [an agent changing them](reference/settings.md#an-agent-changing-them).
 
 ## Where they are kept
 

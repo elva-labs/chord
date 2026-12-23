@@ -23,7 +23,7 @@ use crate::relay::connect::{connection_number, Backoff, TokenLife};
 use crate::relay::mqtt::{Carrier, ConnectError, ConnectOptions, Connection, Ending, Heard as Got};
 use crate::relay::pace::{Side, Turns};
 use crate::relay::records::Outgoing;
-use crate::relay::resend::Sent;
+use crate::relay::resend::{Sent, RESEND_WINDOW};
 use crate::relay::session::{handshake_frame, refusal_frame, End, Opening, SeenOpens, Session};
 
 use crate::relay::journal::{Event as Recorded, Journal};
@@ -220,9 +220,55 @@ struct Up {
     /// on it having stayed open.
     renewal_failed: bool,
     check_due: Option<Check>,
+    /// Start of a large client batch awaiting its broker subscription reply.
+    upload: Option<Instant>,
+    upload_bytes: usize,
+    upload_flushed: Option<Instant>,
+    upload_stalled: bool,
+    /// Only one automatic takeover until the broker confirms progress.
+    upload_retried: bool,
     token: String,
     config: RelayConfig,
 }
+
+impl Up {
+    fn upload_progress(&self) -> Option<Instant> {
+        self.upload.map(|at| {
+            self.upload_flushed
+                .unwrap_or_else(|| at.max(self.connection.last_write()))
+        })
+    }
+
+    // A socket can buffer a whole publish at once. Once the check has
+    // also left the writer, allow time for those bytes on a 10 KiB/s link.
+    fn retry_after(&self) -> Duration {
+        if self.upload_flushed.is_some() {
+            UPLOAD_RETRY.max(
+                Duration::from_secs_f64(self.upload_bytes as f64 / 10_240.0)
+                    + Duration::from_secs(1),
+            )
+        } else {
+            UPLOAD_RETRY
+        }
+    }
+
+    fn check_deadline(&self) -> Option<Instant> {
+        let check = self.check_due?;
+        if !check.issued {
+            // Foreground checks queue behind data on the same socket.
+            return Some(
+                check
+                    .hard
+                    .max(self.connection.last_write() + CONNECT_TIMEOUT),
+            );
+        }
+        Some(check.deadline(self.connection.last_read()))
+    }
+}
+
+/// A stalled upload gets one fresh transport even when the network
+/// identity stays the same, as it can under a VPN.
+const UPLOAD_RETRY: Duration = Duration::from_secs(6);
 
 /// A queued check has a hard bound even when the writer makes no progress.
 #[derive(Clone, Copy)]
@@ -546,6 +592,11 @@ impl<H: Hosts> Running<H> {
             renew_at: TokenLife::new(received, token.iat, token.exp).renew_at(),
             renewal_failed: false,
             check_due: None,
+            upload: None,
+            upload_bytes: 0,
+            upload_flushed: None,
+            upload_stalled: false,
+            upload_retried: false,
             token: token.access.to_string(),
             config,
         })
@@ -595,17 +646,25 @@ impl<H: Hosts> Running<H> {
                 // up ends the serving.
                 Ok(Event::Heard(seq, heard)) => match heard {
                     Got::CheckSent => {
-                        self.journal.record(Recorded::CheckSent);
                         if let Some(up) = self.up.as_mut().filter(|up| up.seq == seq) {
-                            if let Some(check) = &mut up.check_due {
+                            if up.upload.is_some() {
+                                up.upload_flushed = Some(now);
+                            } else if let Some(check) =
+                                up.check_due.as_mut().filter(|check| check.issued)
+                            {
+                                self.journal.record(Recorded::CheckSent);
                                 check.sent = Some(now);
                             }
                         }
                     }
                     Got::Checked => {
-                        self.journal.record(Recorded::CheckAnswered);
                         if let Some(up) = self.up.as_mut().filter(|up| up.seq == seq) {
-                            if up.check_due.take().is_some() {
+                            if let Some(since) = up.upload.take() {
+                                up.upload_retried = false;
+                                self.sent.retain_from(since, now);
+                                self.pace.confirmed(since, now);
+                            } else if up.check_due.take().is_some() {
+                                self.journal.record(Recorded::CheckAnswered);
                                 let ids: Vec<_> = self
                                     .sessions
                                     .iter()
@@ -709,15 +768,33 @@ impl<H: Hosts> Running<H> {
                 Ok(Event::Gone(session)) => self.end(session, End::Close(CloseReason::Done), ""),
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     if self.up.as_ref().is_some_and(|up| {
-                        up.check_due
-                            .is_some_and(|check| now >= check.deadline(up.connection.last_read()))
+                        up.upload_progress()
+                            .is_some_and(|at| now >= at + CONNECT_TIMEOUT)
+                            || up.check_deadline().is_some_and(|due| now >= due)
                     }) {
                         self.up = None;
                         self.replaced.clear();
                         self.journal.record(Recorded::CheckExpired);
                         return Ended::Reconnect("broker liveness deadline");
                     }
-                    if self.up.as_ref().is_some_and(|up| now >= up.renew_at) {
+                    if let Some(up) = self.up.as_mut() {
+                        if !up.upload_stalled
+                            && up
+                                .upload_progress()
+                                .is_some_and(|at| now >= at + RESEND_WINDOW)
+                        {
+                            up.upload_stalled = true;
+                            self.journal.record(Recorded::UploadStalled);
+                        }
+                    }
+                    if self.up.as_ref().is_some_and(|up| {
+                        !up.upload_retried
+                            && up
+                                .upload_progress()
+                                .is_some_and(|at| now >= at + up.retry_after())
+                    }) {
+                        self.renew(false);
+                    } else if self.up.as_ref().is_some_and(|up| now >= up.renew_at) {
                         self.renew(true);
                     }
                     if now >= self.peers_read + PEERS_EVERY
@@ -755,8 +832,19 @@ impl<H: Hosts> Running<H> {
             };
         if let Some(up) = &self.up {
             deadline = deadline.min(up.renew_at);
-            if let Some(due) = up.check_due {
-                deadline = deadline.min(due.deadline(up.connection.last_read()));
+            if let Some(at) = up.upload_progress() {
+                deadline = deadline.min(
+                    at + if !up.upload_stalled {
+                        RESEND_WINDOW
+                    } else if !up.upload_retried {
+                        up.retry_after()
+                    } else {
+                        CONNECT_TIMEOUT
+                    },
+                );
+            }
+            if let Some(due) = up.check_deadline() {
+                deadline = deadline.min(due);
             }
         }
         if let Some(due) = self.discovery.as_ref().and_then(Discovery::deadline) {
@@ -773,9 +861,11 @@ impl<H: Hosts> Running<H> {
                 deadline = deadline.min(due);
             }
         }
-        let waiting = self.outbox.front().map(|(_, frame)| frame.len());
-        if let Some(paced) = self.pace.due(now, waiting, self.host.waiting()) {
-            deadline = deadline.min(paced);
+        if !self.waiting_for_broker() {
+            let waiting = self.outbox.front().map(|(_, frame)| frame.len());
+            if let Some(paced) = self.pace.due(now, waiting, self.host.waiting()) {
+                deadline = deadline.min(paced);
+            }
         }
         if let Some(due) = self.checks.deadline() {
             deadline = deadline.min(due);
@@ -892,6 +982,7 @@ impl<H: Hosts> Running<H> {
                     _ => false,
                 };
                 if went {
+                    self.journal.record(Recorded::PeerGone);
                     (self.changed)();
                 }
             }
@@ -1004,6 +1095,7 @@ impl<H: Hosts> Running<H> {
         self.peer_lives(from);
         let before = self.connections.insert(from, connection);
         if before.is_some_and(|before| before != connection) {
+            self.journal.record(Recorded::PeerReconnected);
             self.send_again(Some(from), now);
         }
         if probes(before, connection, to_all, here.flags) {
@@ -1033,7 +1125,14 @@ impl<H: Hosts> Running<H> {
     /// `to`, or to every device: a change of connection, `to`'s or this
     /// device's, may have lost them.
     fn send_again(&mut self, to: Option<Id>, now: Instant) {
+        if let Some(since) = self.up.as_ref().and_then(|up| up.upload) {
+            self.sent.retain_from(since, now);
+        }
         let again = self.sent.again(now, to);
+        self.prepend(again);
+    }
+
+    fn prepend(&mut self, again: Vec<(Id, Vec<u8>)>) {
         let count = again.len() as u64;
         for frame in again.into_iter().rev() {
             self.outbox.push_front(frame);
@@ -1216,6 +1315,18 @@ impl<H: Hosts> Running<H> {
         for incoming in received.incoming {
             let _ = held.lines.send(incoming_line(incoming));
         }
+        if let Some(frame) = received.retry {
+            if self.sent.retry(from, &frame) {
+                self.prepend(vec![(from, frame)]);
+            } else if let Some(i) = self
+                .outbox
+                .iter()
+                .position(|(to, f)| *to == from && f == &frame)
+            {
+                let requested = self.outbox.remove(i).unwrap();
+                self.outbox.push_front(requested);
+            }
+        }
         if received.opened {
             self.peer_lives(from);
         }
@@ -1283,7 +1394,9 @@ impl<H: Hosts> Running<H> {
         }
         let due = self.checks.poll(now);
         self.outbox.extend(due);
-        self.sent.forget_old(now);
+        if self.up.as_ref().is_none_or(|up| up.upload.is_none()) {
+            self.sent.forget_old(now);
+        }
     }
 
     /// Ends a session: a `close` goes when this side ends it, and the
@@ -1340,11 +1453,23 @@ impl<H: Hosts> Running<H> {
         (self.changed)();
     }
 
+    /// Upload and foreground checks use the same subscription. Only one
+    /// may be outstanding, so each reply belongs to exactly one check.
+    fn waiting_for_broker(&self) -> bool {
+        self.up
+            .as_ref()
+            .is_some_and(|up| up.upload.is_some() || up.check_due.is_some_and(|c| c.issued))
+    }
+
     /// Publishes what the pace lets go at `now`, the client's frames and
     /// the hosting's each in their order and in turn with each other. The
     /// hosting's are taken while no connection is up too, at the same
     /// pace, so that what it sends meanwhile goes again on the next.
     fn flush(&mut self, now: Instant) {
+        if self.waiting_for_broker() {
+            return;
+        }
+        let mut uploaded = 0;
         loop {
             let client = self
                 .outbox
@@ -1355,8 +1480,17 @@ impl<H: Hosts> Running<H> {
                 Some(Side::Client) => {
                     let (to, frame) = self.outbox.pop_front().expect("there is a front");
                     self.published += 1;
-                    self.sent.sent(now, to, &frame);
+                    if let Ok((header, _)) = FrameHeader::parse(&frame) {
+                        if let Some(held) = self.sessions.get_mut(&header.session) {
+                            held.session.published(&header, &frame, now);
+                        }
+                    }
+                    uploaded += frame.len();
+                    self.sent.submitted(now, to, &frame);
                     let _ = self.publish(now, Some(to), frame);
+                    if uploaded >= 64 * 1024 {
+                        break;
+                    }
                 }
                 Some(Side::Host) => {
                     let (to, frame) = self.host.take_waiting(now).expect("one waits");
@@ -1365,9 +1499,21 @@ impl<H: Hosts> Running<H> {
                 None => break,
             }
         }
-        if self.outbox.is_empty() && self.host.waiting().is_none() {
+        // MQTT accepts a publish before the socket writes it. A SUBACK
+        // behind a large burst proves broker progress without waiting on
+        // the runner thread or changing the session's delivery QoS.
+        if uploaded >= 64 * 1024 {
+            if let Some(up) = self.up.as_mut() {
+                up.upload = Some(now);
+                up.upload_bytes = uploaded;
+                up.upload_flushed = None;
+                up.upload_stalled = false;
+                up.connection.check();
+            }
+        } else if self.outbox.is_empty() && self.host.waiting().is_none() {
             if let Some(up) = self.up.as_mut() {
                 if let Some(check) = up.check_due.as_mut().filter(|check| !check.issued) {
+                    check.hard = check.hard.max(up.connection.last_write() + CONNECT_TIMEOUT);
                     check.issued = true;
                     up.connection.check();
                 }
@@ -1570,7 +1716,9 @@ impl<H: Hosts> Running<H> {
     /// connection had none fail says `here` without asking for answers, as
     /// only then is the connection before it known to be open.
     fn renew(&mut self, timed: bool) {
-        let Some(old) = self.up.as_ref() else { return };
+        let Some(old) = self.up.as_mut() else { return };
+        let replaying = old.upload.is_some();
+        old.upload_retried |= replaying;
         let stale = old.token.clone();
         let config = old.config.clone();
         let renewing = timed && !old.renewal_failed;
@@ -1589,12 +1737,19 @@ impl<H: Hosts> Running<H> {
         let connected = self.connect(&me, config, token);
         self.me = Some(me);
         match connected {
-            Ok(up) => {
+            Ok(mut up) => {
+                up.upload_retried = replaying;
                 let number = up.number;
                 if let Some(old) = self.up.replace(up) {
+                    if let Some(since) = old.upload {
+                        self.sent.retain_from(since, Instant::now());
+                        self.journal.record(Recorded::UploadReplay);
+                    }
                     self.replaced.push((old.seq, old.connection));
                 }
-                self.journal.record(Recorded::Renewed);
+                let hosted: usize = self.host.attached().iter().map(|(_, n)| n).sum();
+                self.journal
+                    .record(Recorded::Renewed(hosted + self.sessions.len()));
                 self.send_again(None, Instant::now());
                 self.say_here(number, renewing);
             }

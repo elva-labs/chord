@@ -112,6 +112,7 @@ impl Listing {
 pub struct AccountRelay {
     client: Client,
     relay: RelayClient<NoHost>,
+    journal: chord_link::relay::journal::Journal,
     listing: Arc<Listing>,
     changed: Changed,
 }
@@ -141,9 +142,10 @@ impl AccountRelay {
             removals_path(folder),
             reader,
             Arc::clone(&changed),
-            journal,
+            journal.clone(),
         );
         AccountRelay {
+            journal,
             client,
             relay,
             listing,
@@ -235,11 +237,15 @@ impl Relay for AccountRelay {
         rows
     }
 
-    fn open(&self, device: &str) -> Result<Carried, String> {
+    fn open(&self, device: &str, wait: Duration) -> Result<Carried, String> {
         let device: Id = device
             .parse()
             .map_err(|_| format!("{device} is not a machine's id"))?;
-        self.relay.open(device)
+        self.relay.open_within(device, wait)
+    }
+
+    fn journal(&self) -> Option<chord_link::relay::journal::Journal> {
+        Some(self.journal.clone())
     }
 
     fn look(&self) {

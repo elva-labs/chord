@@ -81,8 +81,6 @@
     if (open && pairing.view.state === "paired") return followAppearance(phone());
   });
 
-  $effect(() => { if (open && pairing.view.state === "paired" && following.list?.inAccount) return followOutgoing(phone()); });
-
   /** Which account Settings are read for, none while there is none to read. */
   const account = $derived(open && pairing.view.state === "paired" && following.list?.inAccount ? (pairing.view.account ?? 0) : null);
   $effect(() => {
@@ -96,6 +94,11 @@
     (paired.state === "paired" && following.list?.inAccount === true && (!outgoing.ready || !accountCopy.ready)) || paired.state === "starting" || (paired.state === "paired" && following.list === null && !following.failed),
   );
   const follows = $derived(following.list?.inAccount === true);
+  $effect(() => {
+    if (open && paired.state === "paired" && follows) {
+      return untrack(() => followOutgoing(phone(), () => following.list));
+    }
+  });
   $effect(()=>{
     if(open && paired.state==="paired" && follows && !asking)return untrack(()=>followNotices(phone()));
   });

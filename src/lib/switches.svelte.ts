@@ -1,12 +1,11 @@
 /**
- * The two switches on the Sessions page: notes, and agents with their teams
- * and gates.
+ * The switches on the Sessions page for notes, step tools and agents.
  *
  * Notes off, a session is not told to keep notes and its conversation is
  * always resumed whole. Agents off, nothing offers an agent, a team or a
  * gate, and a team's run already going on holds nothing until they are on
  * again. Off hides and stops; it deletes nothing, so turned on again
- * everything is as it was. Both are settings kept with the others for the
+ * everything is as it was. These are settings kept with the others for the
  * machine, on unless the user turns them off, and the user's alone to
  * change.
  */
@@ -19,11 +18,12 @@ export const switches = $state({
   notes: true,
   /** Whether agents, teams and gates are offered. */
   agents: true,
+  steps: true,
 });
 
 /** This part of the settings. */
-export function switchesSettings(): Pick<Settings, "notesOn" | "agentsOn"> {
-  return { notesOn: switches.notes, agentsOn: switches.agents };
+export function switchesSettings(): Pick<Settings, "notesOn" | "agentsOn" | "stepTools"> {
+  return { notesOn: switches.notes, agentsOn: switches.agents, stepTools: switches.steps };
 }
 
 /** Who is told when agents go on or off. */
@@ -41,9 +41,10 @@ function agents(on: boolean) {
 }
 
 /** Takes the core's word for the machine. Anything but false is on. */
-export function adoptSwitches(notes: unknown, agentsOn: unknown) {
+export function adoptSwitches(notes: unknown, agentsOn: unknown, stepTools?: unknown) {
   switches.notes = notes !== false;
   agents(agentsOn !== false);
+  switches.steps = stepTools !== false;
 }
 
 /** Sets whether sessions keep notes and go on from them. */
@@ -58,8 +59,14 @@ export function setAgentsOn(on: boolean) {
   persist({ agentsOn: on });
 }
 
+export function setStepTools(on: boolean) {
+  switches.steps = on;
+  persist({ stepTools: on });
+}
+
 /** Test seam. */
 export function resetSwitches() {
   switches.notes = true;
   switches.agents = true;
+  switches.steps = true;
 }

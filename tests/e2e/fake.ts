@@ -1223,6 +1223,7 @@ export async function installFakeCore(
         askEveryStart: false,
         notesOn: true,
         agentsOn: true,
+        stepTools: true,
         lastChosen: {},
         ownCompactAt: null,
         startedCompactAt: null,
@@ -4021,7 +4022,7 @@ export async function installFakeCore(
             } else if (field === "integrated") {
               if (!Array.isArray(value) || value.some((agent) => !integrable.includes(agent)))
                 throw new Error(`only ${integrable.join(", ")} can run integrated, not ${JSON.stringify(value)}`);
-            } else if (["userStyles", "notifications", "chime", "askEveryStart", "notesOn", "agentsOn", "compact", "autoResume", "wordWrap"].includes(field)) {
+            } else if (["userStyles", "notifications", "chime", "askEveryStart", "notesOn", "agentsOn", "stepTools", "compact", "autoResume", "wordWrap"].includes(field)) {
               if (typeof value !== "boolean") throw new Error(`${field} is true or false`);
             } else if (field === "ownCompactAt" || field === "startedCompactAt") {
               if (value !== null && value !== "none" && (!Number.isInteger(value) || (value as number) < 100_000 || (value as number) > 1_000_000))
@@ -5002,7 +5003,17 @@ export async function installFakeCore(
             on ? (list.includes(id) ? list : [...list, id]) : list.filter((x) => x !== id);
           let changed = false;
           if (change.op === "desktop") {
-            data.desktop = change.snapshot;
+            type Marks = Record<string, Record<string, string>>;
+            const previous = data.desktop as { remoteDetached?: Marks } | undefined;
+            const remoteDetached = previous?.remoteDetached ?? {};
+            const snapshot = change.snapshot as { rows: { open: { project: string; id: string | null; detached?: boolean; token?: string }[] } };
+            for (const { project, id, detached, token } of snapshot.rows.open) {
+              if (!hostFromProject(project) || !id || !token || detached === undefined) continue;
+              const marks = remoteDetached[project] ??= {};
+              if (detached) marks[id] = token;
+              else if (marks[id] === token) delete marks[id];
+            }
+            data.desktop = Object.keys(remoteDetached).length ? { ...snapshot, remoteDetached } : snapshot;
             changed = true;
           } else if (change.op === "continuation") {
             const entries = { ...(change.also as typeof data.continuations ?? {}), [change.id as string]: { from: change.from as string | null, back: change.back as string | null, took: change.took as string | null } };

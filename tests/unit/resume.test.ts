@@ -12,6 +12,7 @@ import {
 } from "$lib/resume.svelte";
 import {
   reset as resetSessions,
+  rememberStart,
   sessions,
   loadHistory,
 } from "$lib/sessions.svelte";
@@ -68,6 +69,22 @@ beforeEach(async () => {
 });
 
 describe("the sessions to resume", () => {
+  it("finds a finished child by name or id and names its starter, without matching its folder", async () => {
+    sessions.tokens.lead = { project: "/repo", token: "lead-token" };
+    sessions.names.lead = "Review the release";
+    rememberStart("/repo", "aaa-1", "lead-token");
+    openResume("/repo");
+    render(Resume);
+    const filter = screen.getByTestId("resume-filter");
+    expect(screen.getAllByTestId("resume-row")).toHaveLength(2);
+    await fireEvent.input(filter, { target: { value: "gerrit-integration" } });
+    expect(screen.queryByTestId("resume-row")).toBeNull();
+    for (const value of ["gerrit", "aaa-1"]) {
+      await fireEvent.input(filter, { target: { value } });
+      expect(screen.getByTestId("resume-starter")).toHaveTextContent("Started by Review the release");
+    }
+  });
+
   it("lists them newest first, with where each ran, and narrows by every word", async () => {
     openResume("/repo", "claude-code");
     render(Resume);

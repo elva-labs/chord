@@ -1,3 +1,5 @@
+import { YELLOW_FOR } from "$lib/sessionFold";
+export { earlierLabel, YELLOW_FOR } from "$lib/sessionFold";
 import { readSessionValue, writeSessionValue, sameValue, mergeTokenDomains } from "$lib/sessionStorage";
 import { captureLogin, sessionDir, readLoginStore, retainedLoginSources, resolveChoices, loginForChoice, resolveDirectory, loginForDirectory, resetLogins } from "$lib/logins.svelte";
 import { SvelteMap } from "svelte/reactivity";
@@ -1740,7 +1742,7 @@ function closed(project: string): HistoryEntry[] {
   // A conversation another went on from is that one's, which lists it,
   // from the moment its row decides to go on.
   const leaving = leftBy(forProject(project).map(row => row.key));
-  const detached = desktopDetachments.get(hostOf(project));
+  const detached = detachedIn(project);
   const visible = new Set([...known.map(entry => entry.id), ...open]);
   const hidden = hiddenConversations(project, visible, open);
   if (detached?.size) {
@@ -1788,73 +1790,151 @@ export function everyPast(project: string): HistoryEntry[] {
 
 /** A host's starter list only classifies history. It gives the viewing
     window no control over the sessions on that list. */
-const remoteStarts = new SvelteMap<string, Set<string>>();
+const savedStarts = new SvelteMap<string | null, Map<string, string>>();
 
 const desktopDetachments = new SvelteMap<string | null, Set<string>>();
+
+// A window can open a remote conversation independently without changing
+// what its host remembers. A different token ends that decision.
+const remoteDetached = new SvelteMap<string, Record<string, string>>();
+
+const remoteMarks = $derived.by(() => {
+  const valid = new Map<string, Set<string>>();
+  for (const [project, marks] of remoteDetached) {
+    const ids = new Set(desktopDetachments.get(hostOf(project)));
+    for (const [id, token] of Object.entries(marks)) {
+      const binding = sessions.tokens[id];
+      if (binding?.project === project && binding.token === token) ids.add(id);
+    }
+    valid.set(project, ids);
+  }
+  return valid;
+});
+
+function detachedIn(project: string): Set<string> | undefined {
+  return remoteMarks.get(project) ?? desktopDetachments.get(hostOf(project));
+}
 
 function sameIds(previous: Set<string> | undefined, next: Set<string>): boolean {
   return previous?.size === next.size && [...next].every(id => previous.has(id));
 }
 
 export function takeRemoteStarts(host: string | null, data: SessionStoreData) {
+  if (host === null) {
+    for (const [project, marks] of Object.entries(data.desktop?.remoteDetached ?? {}))
+      if (hostOf(project) !== null) remoteDetached.set(project, marks);
+  }
   const detached = new Set<string>();
   for (const [id, token] of Object.entries(data.desktop?.detached ?? {}))
-    if (data.tokens[id]?.token === token) detached.add(id);
+    if (data.tokens[id]?.token === token) {
+      const project = data.tokens[id].project;
+      if (host === null && hostOf(project) !== null)
+        remoteDetached.set(project, { ...remoteDetached.get(project), [id]: token });
+      else detached.add(id);
+    }
   if (!sameIds(desktopDetachments.get(host), detached))
     desktopDetachments.set(host, detached);
-  if (host === null) return;
-
-  const starts = new Set(data.usageStarters ?? []);
+  const starts = new Map<string, string>();
+  for (const id of data.usageStarters ?? []) {
+    const owner = data.usageOwners?.[id];
+    starts.set(id, typeof owner === "string" ? owner : "");
+  }
   for (const [id, starter] of Object.entries(data.desktop?.starters ?? {}))
-    if (typeof starter === "string") starts.add(id);
-  if (!sameIds(remoteStarts.get(host), starts)) remoteStarts.set(host, starts);
+    if (typeof starter === "string") starts.set(id, starter);
+  for (const id of data.quarantined ?? []) starts.delete(id);
+  const previous = savedStarts.get(host);
+  if (previous?.size !== starts.size || [...starts].some(([id, owner]) => previous.get(id) !== owner))
+    savedStarts.set(host, starts);
 }
 
-const remoteHistory = $derived.by(() => {
-  const history = new Map<string, Set<string>>();
-  for (const [host, starts] of remoteStarts) {
-    const ids = new Set<string>();
-    for (const child of starts)
-      for (const id of wholeLineageOf(child, host + "/")) ids.add(id);
+/** Removing a child from its caller's tools leaves its history classified. */
+export function rememberStart(project: string, id: string, owner: string) {
+  const host = hostOf(project);
+  savedStarts.set(host, new Map(savedStarts.get(host)).set(id, owner));
+}
+
+export function localStarts(): ReadonlyMap<string, string> {
+  return savedStarts.get(null) ?? new Map();
+}
+
+const savedHistory = $derived.by(() => {
+  const history = new Map<string | null, Map<string, string>>();
+  for (const [host, starts] of savedStarts) {
+    const ids = new Map(starts);
+    for (const [child, owner] of starts)
+      for (const id of wholeLineageOf(child, (host ?? "") + "/"))
+        if (!ids.has(id)) ids.set(id, owner);
     history.set(host, ids);
   }
   return history;
 });
 
-let startedHistory = (_project: string, _id: string) => false;
+let startedHistory = (_project: string, _id: string): string | null => null;
 
-/** Who says whether a past conversation belongs to a session another
-    started, including one that went on under a different id. */
 export function onStartedHistory(check: typeof startedHistory) {
   startedHistory = check;
 }
 
-/** List recent project transcripts except those of a session another
-    started, including earlier conversations it went on from and starts
-    whose end went unrecorded at a restart. */
-function listed(project: string, transcript: HistoryEntry): boolean {
+/** An empty owner marks a known start whose caller cannot be named. */
+export function pastStarter(project: string, id: string): string | null {
   const host = hostOf(project);
-  if (!isMine(project, transcript.id) || aged(transcript)) return false;
-  if (desktopDetachments.get(host)?.has(transcript.id)) return true;
-  return !startedHistory(project, transcript.id) && (host === null || !remoteHistory.get(host)?.has(transcript.id));
+  if (detachedIn(project)?.has(id)) return null;
+  return startedHistory(project, id) ?? savedHistory.get(host)?.get(id) ?? null;
 }
 
-/** Past sessions this app ran lately, ready to resume. */
+/** The words that can reveal a finished child in a search. */
+export function childSearchText(entry: HistoryEntry): string {
+  return [hasName(entry) ? historyLabel(entry) : "", entry.title ?? "", entry.id].join(" ");
+}
+
+export function starterName(owner: string): string {
+  const row = byToken(owner);
+  if (row) return shownName(row);
+  const id = Object.keys(sessions.tokens).find(id => sessions.tokens[id].token === owner);
+  return id ? sessions.names[id] ?? id : "another session";
+}
+
+/** Display ownership never grants control of another machine's session. */
+export function rowStarter(session: Session): string | null {
+  const host = hostOf(session.project);
+  if (session.detached ?? (session.id !== null && detachedIn(session.project)?.has(session.id))) return null;
+  // An open row needs a direct link. A successor alone cannot identify
+  // a manually opened earlier conversation as its child.
+  return starterOf(session.key) ?? (session.id === null ? null : savedStarts.get(host)?.get(session.id) ?? null);
+}
+
+export function mainOrActive(session: Session): boolean {
+  return session.key === sessions.active || session.status === "failed" || session.status === "crashed" ||
+    isLive(session) || session.unread || session.needs !== null || rowStarter(session) === null;
+}
+
+function listed(project: string, transcript: HistoryEntry): boolean {
+  return isMine(project, transcript.id) && !aged(transcript);
+}
+
+/** Past main sessions this app ran lately, ready to resume. */
 export function historyFor(project: string): HistoryEntry[] {
-  return closed(project).filter((transcript) => listed(project, transcript));
+  return closed(project).filter(row => listed(project, row) && pastStarter(project, row.id) === null);
 }
 
-/** Past sessions available to resume in Earlier, for one agent or all:
-    finished starts and their earlier conversations, sessions run outside
-    the app, archived sessions and those past the age limit. */
+/** The resume dialog includes finished children only during a search. */
 export function outsideFor(
   project: string,
   agent: HarnessId | null = null,
+  searching = false,
 ): HistoryEntry[] {
-  return closed(project).filter(
-    (transcript) =>
-      !listed(project, transcript) &&
-      (agent === null || transcript.agent === agent),
+  const rows = closed(project);
+  if (searching) {
+    // A finished child can still have a dormant row after a restart.
+    const held = new Set(forProject(project).filter(row => !mainOrActive(row)).map(row => row.id));
+    if (held.size) {
+      for (const row of sessions.history[project] ?? []) if (held.has(row.id)) rows.push(row);
+      rows.sort((a, b) => b.modified - a.modified);
+    }
+  }
+  return rows.filter(row =>
+    (agent === null || row.agent === agent) &&
+    (pastStarter(project, row.id) === null ? !listed(project, row) : searching),
   );
 }
 
@@ -1892,12 +1972,6 @@ export function since(ms: number, now = Date.now()): string {
   if (days < 30) return `${Math.floor(days / 7)}w`;
   if (days < 365) return `${Math.floor(days / 30)}mo`;
   return `${Math.floor(days / 365)}y`;
-}
-
-/** The line that folds away the rows at the end of a project, with how
-    many it holds: `Earlier · 26`. */
-export function earlierLabel(count: number): string {
-  return `Earlier · ${count}`;
 }
 
 /** What a session's model is called on its row and tooltip, the row of
@@ -1996,10 +2070,6 @@ export function transcriptAt(project: string, id: string): number | null {
 
 /** How long after its last activity a session's dot is green. */
 export const GREEN_FOR = 4 * 86_400_000;
-/** How long after its last activity a session's dot is yellow, counted
-    from the same moment: past it the row goes into Earlier. */
-export const YELLOW_FOR = 14 * 86_400_000;
-
 /** When a session was last active, in milliseconds: the user's last message
     or the agent's last turn. A row that has not been active since it was
     brought back reads it from its conversation's stored record, and from
@@ -2511,7 +2581,7 @@ export function select(key: string) {
 /** Steps to the next or previous session of the project, wrapping around.
     False when there is nothing to step to. */
 export function cycle(project: string, direction: 1 | -1): boolean {
-  const own = forProject(project);
+  const own = forProject(project).filter(mainOrActive);
   if (own.length < 2) return false;
   const at = own.findIndex((session) => session.key === sessions.active);
   const next = at === -1 ? 0 : (at + direction + own.length) % own.length;
@@ -4227,6 +4297,12 @@ export function close(key: string, keepShells = false, pruned = false) {
   interrupts.delete(key);
   answered.delete(key);
   worded.delete(key);
+  if (session.id && session.detached !== undefined && hostOf(session.project) !== null) {
+    const marks = { ...remoteDetached.get(session.project) };
+    if (session.detached) marks[session.id] = session.token;
+    else if (marks[session.id] === session.token) delete marks[session.id];
+    remoteDetached.set(session.project, marks);
+  }
   closing(session);
   // A plugin's start goes with its row. Closed for good, the core lets go
   // of it as well, so the plugin can send its session nothing more; a row
@@ -5278,8 +5354,9 @@ export function reset() {
   ordinals = {};
   dirtyMirror.clear();
   mirrorFlushScheduled = false;
-  remoteStarts.clear();
+  savedStarts.clear();
   desktopDetachments.clear();
+  remoteDetached.clear();
   resetSessionStore();
   resetExits();
 }

@@ -159,6 +159,7 @@ pub const PREFS: Kind = Kind {
         "integrated",
         "notesOn",
         "agentsOn",
+        "stepTools",
         "wordWrap",
         "autoResume",
         "askEveryStart",

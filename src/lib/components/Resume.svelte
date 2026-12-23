@@ -4,7 +4,7 @@
   import { harnessTag, installed } from "$lib/harness.svelte";
   import { lastSegment } from "$lib/paths";
   import { returnFocus } from "$lib/layout.svelte";
-  import { closeResume, offered, pickResume, resume } from "$lib/resume.svelte";
+  import { closeResume, offered, pickResume, resume, startedBy } from "$lib/resume.svelte";
   import { ago } from "$lib/thread";
   import { hasName, historyLabel, turnAt, type HistoryEntry } from "$lib/sessions.svelte";
   import { workspace } from "$lib/workspace.svelte";
@@ -76,6 +76,8 @@
       account it ran under, and whose it is when agents are mixed. */
   function said(entry: HistoryEntry): { text: string; title: string | undefined; testid: string }[] {
     const parts: { text: string; title: string | undefined; testid: string }[] = [];
+    const starter = startedBy(entry);
+    if (starter !== null) parts.push({ text: `Started by ${starter}`, title: starter, testid: "resume-starter" });
     if (entry.cwd) parts.push({ text: lastSegment(entry.cwd), title: entry.cwd, testid: "session-where" });
     if (entry.account !== null) parts.push({ text: entry.account, title: `account: ${entry.account}`, testid: "resume-account" });
     if (mixed) parts.push({ text: harnessTag(entry.agent), title: undefined, testid: "resume-agent" });
@@ -115,7 +117,7 @@
         class="s-field"
         bind:this={field}
         bind:value={resume.query}
-        placeholder="filter by name or worktree"
+        placeholder="filter by name, id or worktree"
         autocomplete="off"
         spellcheck="false"
         aria-label="Filter"
