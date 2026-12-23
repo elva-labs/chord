@@ -726,15 +726,18 @@
       the menu opens. */
   let sessionMenuNotes = $state<string | null>(null);
 
+  /** The session of this window a row's menu is about: the row's own, or
+      the one another machine's row stands for while it is open live. */
+  const menuSession = (id: string): Session | null =>
+    id.startsWith("away:") ? liveOf(id.slice("away:".length)) : byKey(id.slice("session:".length));
+
   let sessionItems = $derived.by((): MenuItem[] => {
     if (sessionMenu === null) return [];
     const { id } = sessionMenu;
-    if (id.startsWith("away:")) {
-      const run = rows.find((row) => row.id === id)?.moveHere;
-      return run ? [{ id: "session-menu-move-here", label: "Move here", disabled: false, run }] : [];
-    }
-    const session = byKey(id.slice("session:".length));
-    if (session === null) return [];
+    const run = rows.find((row) => row.id === id)?.moveHere;
+    const move: MenuItem[] = run ? [{ id: "session-menu-move-here", label: "Move here", disabled: false, run }] : [];
+    const session = menuSession(id);
+    if (session === null) return move;
     const other = otherWayFor(session);
     const live = isLive(session);
     const following = live && session.following;
@@ -743,6 +746,7 @@
     const byChat = chatOf(session);
     const held = heldBy(session.token);
     return [
+      ...move,
       session.unread
         ? {
             id: "session-menu-read",
@@ -881,7 +885,7 @@
     sessionSubOpen = false;
     sessionSubAt = -1;
     sessionMenuNotes = null;
-    const session = id.startsWith("session:") ? byKey(id.slice("session:".length)) : null;
+    const session = menuSession(id);
     if (session !== null)
       void hasNotes(session).then((kept) => {
         if (kept && sessionMenu?.id === id) sessionMenuNotes = session.key;
@@ -1829,7 +1833,7 @@
     // The menu key, or Shift+F10 where there is none, opens the menu of
     // the session or project under the cursor, as a right click on it does.
     if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
-      if (current && (current.startsWith("session:") || rows[at]?.moveHere)) openSessionMenu(current, null);
+      if (current && (current.startsWith("session:") || rows[at]?.moveHere || menuSession(current) !== null)) openSessionMenu(current, null);
       else if (current?.startsWith("project:")) openProjectMenu(current.slice("project:".length), null);
       e.preventDefault();
       return;

@@ -69,7 +69,7 @@ vi.mock("$lib/sessionStore", async (actual) => ({
 
 import { conversationOf, handleOf, heard, reattach, resetIntegrated } from "$lib/integrated.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
-import { closeElsewhere, elsewhere, elsewhereFor, showElsewhere } from "$lib/elsewhere.svelte";
+import { closeElsewhere, elsewhere, elsewhereFor, host, isHosted, showElsewhere, unhost } from "$lib/elsewhere.svelte";
 import { continuing } from "$lib/continuing.svelte";
 import { actionFor, openOn, openOnFor, openOnMachine, openOnOf, resetOpenOn } from "$lib/openOn.svelte";
 import { relay, resetRelay } from "$lib/relay.svelte";
@@ -489,21 +489,31 @@ describe("the fold once the machine's project is open", () => {
     return reopened(THERE, `conv-${token}`, "claude-code", null, null, null, "integrated", null, true, token);
   }
 
-  it("drops the sessions shown as live rows of the opened project, and lists them again once it closes", async () => {
+  it("keeps each session in its place while it is open live and once its machine's project closes", () => {
     synced();
+    host(THERE);
     expect(listed()).toEqual(["t-relay", "t-hosting", "t-think"]);
     remoteRow("t-relay").status = "running";
-    remoteRow("t-hosting").status = "running";
-    expect(listed()).toEqual(["t-think"]);
+    remoteRow("t-hosting").status = "exited";
+    expect(listed()).toEqual(["t-relay", "t-hosting", "t-think"]);
     closeProject(THERE);
     expect(listed()).toEqual(["t-relay", "t-hosting", "t-think"]);
   });
 
-  it("keeps a session whose row of the opened project has stopped", async () => {
+  it("does not list the project opened for a session alone, until it is the user's own to see", () => {
     synced();
+    host(THERE);
     remoteRow("t-relay").status = "running";
-    remoteRow("t-hosting").status = "exited";
-    expect(sessions.all.map((session) => session.token).sort()).toEqual(["t-hosting", "t-relay"]);
+    expect(isHosted(THERE)).toBe(true);
+    expect(elsewhereFor(THERE)).toEqual([]);
+    // A session with no row under a project of this machine has no other
+    // place to be seen.
+    remoteRow("t-unknown").status = "running";
+    expect(isHosted(THERE)).toBe(false);
+    close(sessions.all.find((session) => session.token === "t-unknown")!.key);
+    expect(isHosted(THERE)).toBe(true);
+    unhost(THERE);
+    expect(isHosted(THERE)).toBe(false);
     expect(listed()).toEqual(["t-hosting", "t-think"]);
   });
 });
