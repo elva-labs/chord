@@ -1,7 +1,11 @@
-//! Probes of the phone's stores, in debug builds only, for the check that
-//! runs the app on an emulator. One wraps a key and finds it again after
-//! the app restarts; the other makes a TLS connection checked against the
-//! trust store. The probe's key is made for the probe and is no secret.
+//! Probes for the checks that run the app on an emulator and a simulator,
+//! in debug builds only. One wraps a key and finds it again after the app
+//! restarts, and one makes a TLS connection checked against the trust
+//! store. The probe's key is made for the probe and is no secret. The last
+//! enters a pairing code, on a simulator, where nothing can type.
+//!
+//! The release's check of the APK looks for [`CODE`] in the library, so a
+//! release that held this module would not go out.
 
 use std::fs;
 use std::path::Path;
@@ -48,6 +52,17 @@ pub fn key(platform: &dyn Platform, folder: &Path) -> Result<KeyProbe, PlatformE
     }
 }
 
+/// Names the pairing code to enter, in the environment the app is launched
+/// with.
+pub const CODE: &str = "CHORD_PROBE_CODE";
+
+/// What the page runs to enter the code named by [`CODE`], or none when the
+/// app was launched without one.
+pub fn code_script(code: Option<String>) -> Option<String> {
+    let code = serde_json::Value::from(code?);
+    Some(format!("({})({code})", include_str!("probe_code.js")))
+}
+
 /// Makes a TLS 1.3 connection to `host` at `port`, checked against the
 /// trust store, and answers whether it was verified or, if not, why.
 #[cfg(target_os = "android")]
@@ -86,6 +101,13 @@ mod tests {
     use super::*;
     use crate::platform::StandIn;
     use chord_link::scratch::Scratch;
+
+    #[test]
+    fn a_code_is_entered_only_when_the_launch_names_one() {
+        assert_eq!(code_script(None), None);
+        let script = code_script(Some("HX4F\"9KQ2".into())).unwrap();
+        assert!(script.ends_with(r#")("HX4F\"9KQ2")"#), "{script}");
+    }
 
     #[test]
     fn a_kept_key_is_found_again_and_a_forgotten_one_is_lost() {

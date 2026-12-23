@@ -38,7 +38,7 @@ rustup target add aarch64-apple-ios-sim
 scripts/iphone-simulator.sh /tmp/chord-iphone.png
 ```
 
-The check builds the debug app (`com.elvalabs.chord.dev`), creates an iPhone and gives it a simulated face. It checks that Chord starts locked, stays closed on a face that is not recognised and on a prompt put away, opens on one that matches, and locks when it leaves the screen, showing nothing of its page on the way back. The check saves the opened screen at the path you give it and deletes the simulator. Omit the path to run without saving a picture.
+The check builds the debug app (`com.elvalabs.chord.dev`), creates an iPhone and gives it a simulated face. It checks that Chord starts locked, stays closed on a face that is not recognised and on a prompt put away, opens on one that matches, and locks when it leaves the screen, showing nothing of its page on the way back. Last it enters a pairing code, which the app refuses because this build talks to no account service. A simulator has no camera and takes no typing from a script, so a debug build launched with `CHORD_PROBE_CODE` in its environment enters that code itself. A release build has no such way in. The check saves the opened screen at the path you give it and deletes the simulator. Omit the path to run without saving a picture.
 
 Run `scripts/iphone-storage.sh` from the repository root to test storage
 on a fresh simulator. The tests check the keychain class, service deletion

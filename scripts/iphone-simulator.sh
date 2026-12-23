@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build the phone's debug app and check its lock on a fresh iPhone, with a
-# simulated face answering the prompt.
+# Build the phone's debug app and check its lock and its pairing on
+# a fresh iPhone, with a simulated face answering the prompt.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -133,3 +133,10 @@ answer match "$open"
 if [ -n "${1:-}" ]; then
   cp "$screen/page.png" "$1"
 fi
+
+echo "A pairing code reaches the app, which refuses it as it talks to no account."
+# Nothing can type on a simulator, so the app's debug build enters the code.
+xcrun simctl terminate "$device" "$bundle"
+SIMCTL_CHILD_CHORD_PROBE_CODE=HX4F9KQ2 xcrun simctl launch "$device" "$bundle"
+check_screen "$prompt" "$open"
+answer match "Refused: This build of Chord talks to no account"
