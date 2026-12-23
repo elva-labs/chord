@@ -18,7 +18,7 @@ import type {
   ReviewTarget,
 } from "$lib/core";
 import { SvelteSet } from "svelte/reactivity";
-import { asks, phraseText } from "$lib/thread";
+import { asks, mcpName, phraseText } from "$lib/thread";
 
 /**
  * One integrated session's conversation, built from the core's events and
@@ -179,13 +179,38 @@ export interface Task extends Timed {
   thread: string | null;
 }
 
+/** An automatic start is consumed once, even if the row is drawn again. */
+export class AppView {
+  token = $state<string | null>(null);
+  failed = $state(false);
+
+  title = $state<string | null>(null);
+  private automatic: boolean;
+
+  constructor(readonly server: string, readonly tool: string, token: string | null, readonly presented = false, title?: string | null) {
+    this.token = token;
+    this.automatic = presented;
+    this.title = title ?? null;
+  }
+
+  get name() {
+    return this.title || (this.presented ? "App" : this.tool);
+  }
+
+  takeAutomaticStart() {
+    const start = this.automatic && this.token !== null;
+    this.automatic = false;
+    return start;
+  }
+}
+
 type Decision = PermissionDecision & { modeLabel: string };
 export interface ToolCall extends Timed {
   decisions?: Decision[];
   kind: "tool";
   call: string;
   parent: string | null;
-  app?: { token: string; server: string };
+  app?: AppView;
   /** The agent's own name for the tool. */
   name: string;
   tool: IntegratedToolKind;
@@ -948,7 +973,14 @@ export class Conversation {
       this.settings = copy(from.settings);
       this.agentSettings = copy(from.agentSettings);
     }
-    this.entries = [...copy(taken), ...this.entries];
+    const inherited = copy(taken);
+    for (const entry of inherited) {
+      if (entry.kind !== "agent") continue;
+      for (const part of entry.parts) {
+        if (part.kind === "tool" && part.app) part.app = new AppView(part.app.server, part.app.tool, null);
+      }
+    }
+    this.entries = [...inherited, ...this.entries];
     for (const id of said) {
       const message = from.messages[id];
       if (message !== undefined) this.messages[id] = { ...copy(message), conversationId: message.conversationId ?? from.sessionId };
@@ -1029,9 +1061,15 @@ export class Conversation {
     return left;
   }
 
+  /** A handle belongs only to the live run that issued it. */
+  retireApps() {
+    for (const call of this.#calls.values()) if (call.app) call.app.token = null;
+  }
+
   /** The session starts again after it ended: what ended it is over, and
       the thread goes on under it. */
   resumed() {
+    this.retireApps();
     this.#changed();
     this.ended = null;
     this.notLoggedIn = false;
@@ -1324,8 +1362,10 @@ export class Conversation {
       }
       case "mcpApp": {
         const call = this.#calls.get(event.call);
-        if (call?.tool === "mcp" && call.done && !call.error && !call.parent)
-          call.app = { token: event.token, server: event.server };
+        if (call?.tool === "mcp" && call.done && !call.error && !call.parent && !call.app) {
+          const tool = event.tool ?? mcpName(call.name)?.tool ?? call.name;
+          call.app = new AppView(event.server, tool, this.#laying ? null : event.token, event.autoOpen === true, event.title);
+        }
         break;
       }
       case "toolFinished": {
@@ -1349,6 +1389,9 @@ export class Conversation {
         call.changes = event.changes;
         call.gap = false;
         call.until = now;
+        // A transcript holds the presentation's text, never a live handle.
+        if (this.#laying && !call.error && !call.parent && call.tool === "mcp" && call.name === "mcp__chord__present_app")
+          call.app = new AppView("chord", "present_app", null);
         // A call that never said its input whole has what streamed of it,
         // and a subagent's blocks end with the call that started it.
         if (!call.inputDone) call.inputDone = true;
@@ -1589,6 +1632,7 @@ export class Conversation {
    * with it, and one from after it is newer.
    */
   restore(snapshot: IntegratedSnapshot, heard: readonly IntegratedEventBody[] = []) {
+    this.retireApps();
     this.#changed();
     const now = this.#clock();
     this.late = true;

@@ -60,6 +60,20 @@ for (const scheme of ["light", "dark"] as const) {
 
 const box = async (page: Page, testid: string) => (await page.getByTestId(testid).boundingBox())!;
 
+const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+const photo = { name: "photo.png", mimeType: "image/png", buffer: Buffer.from(PIXEL, "base64") };
+
+async function openPicker(page: Page) {
+  const choosing = page.waitForEvent("filechooser");
+  await page.getByTestId("attach").click();
+  return choosing;
+}
+
+async function pick(page: Page, file: typeof photo) {
+  const chooser = await openPicker(page);
+  await chooser.setFiles(file);
+}
+
 const sent = async (page: Page) => (await heard(page)).calls.filter((call) => call.method === "integrated_send");
 
 for (const scheme of ["light", "dark"] as const) {
@@ -126,7 +140,7 @@ test("an image picked with the paperclip is scaled down before it is sent", asyn
     drawing.fillRect(0, 0, 3200, 2400);
     return canvas.toDataURL("image/png").replace(/^data:[^,]*,/, "");
   });
-  await page.getByTestId("attach-input").setInputFiles({ name: "shot.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
+  await pick(page, { name: "shot.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
   await expect(page.getByTestId("composer-images").locator("img")).toHaveCount(1);
   await page.getByTestId("send").click();
   const [call] = await sent(page);
@@ -406,8 +420,7 @@ test("every control takes presses over 48 pixels", async ({ page }) => {
   for (const control of ["back", "attach", "composer-controls", "stop", "send-now", "take-back"])
     expect(await takesPresses(page, control), control).toEqual([]);
 
-  const pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
-  await page.getByTestId("attach-input").setInputFiles({ name: "a.png", mimeType: "image/png", buffer: Buffer.from(pixel, "base64") });
+  await pick(page, photo);
   const drop = await page.getByTestId("remove-image").evaluate((element) => {
     const area = getComputedStyle(element, "::after");
     return { width: parseFloat(area.width), height: parseFloat(area.height) };
@@ -550,12 +563,17 @@ test("a long command scrolls with the permission heading and choices in reach", 
 test("pairing leaving an account clears its draft despite an old sessions list", async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() });
   await page.getByTestId("composer-field").fill("Private draft from the first account");
+  const chooser = await openPicker(page);
+  await page.clock.runFor(300);
+  await expect.poll(async () => (await heard(page)).outgoing).toContain("Private draft");
   await setPairing(page, { state: "unpaired", ended: "removed" });
   await expect(page.getByTestId("welcome")).toBeVisible();
   await setPairing(page, { state: "paired", login: "second-account", account: 2 });
   await expect(page.getByTestId("sessions")).toBeVisible();
   await page.locator(`[data-testid="session-row"][data-token="${RELAY}"]`).click();
   await expect(page.getByTestId("composer-field")).toHaveValue("");
+  await chooser.setFiles(photo);
+  await expect(page.getByTestId("composer-images")).toHaveCount(0);
   await expect(page.getByTestId("send")).toHaveCount(0);
   await expect(page.getByTestId("stop")).toBeVisible();
 });
@@ -652,6 +670,20 @@ test("secret answers clear on lock and leaving the page", async ({ page }) => {
   await expect(page.getByTestId("question-secret")).toHaveValue("");
 });
 
+test("live MCP apps name the view and point to the computer", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() });
+  for (const [server, tool, title] of [["chord", "present_app", "Delivery estimate"], ["demo", "plot", "Sales"]]) {
+    const call = server;
+    await tellEvent(page, { type: "toolStarted", parent: null, call, kind: "mcp", name: `mcp__${server}__${tool}` });
+    await tellEvent(page, { type: "toolFinished", parent: null, call, output: "Ready", error: false, changes: [], truncated: false });
+    await tellEvent(page, { type: "mcpApp", call, token: call, server, tool, title, autoOpen: server === "chord" });
+  }
+  await expect(page.getByTestId("app-text")).toHaveText([
+    "Delivery estimate · Open it on your computer", "Sales · demo · Open it on your computer",
+  ]);
+  await shoot(page, "phone-inline");
+});
+
 test("an MCP app step keeps its text without desktop controls", async ({ page }) => {
   const history = relayDone();
   history.items.push(
@@ -660,6 +692,8 @@ test("an MCP app step keeps its text without desktop controls", async ({ page })
     { at: NOW + 2, event: { type: "mcpApp", call: "app", token: "view", server: "demo" } },
   );
   await openConversation(page, { snapshot: null, history }, { sessions: list({ running: false, live: false }) });
+  await expect(page.getByTestId("app-text")).toHaveText("This app is no longer running.");
+  await expect(page.getByTestId("app-open")).toHaveCount(0);
   const step = page.getByTestId("step-row").filter({ hasText: /view/ });
   // Work and tool steps are folded independently.
   for (const fold of await page.getByTestId("work-line").all()) await fold.click();
@@ -942,7 +976,6 @@ test("compact during a turn says it waits and preserves the draft", async ({ pag
   await expect(page.getByTestId("composer-field")).toHaveValue("Keep this draft");
 });
 
-const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 function imageConversation(): FakeConversation {
   const history = relayDone();
   history.items.push({ at: NOW, event: { type: "message", message: "photo", state: "sent", error: null, text: "See this photo", images: [{ mediaType: "image/png", data: "", ref: "photo/0" }] } });
@@ -979,11 +1012,11 @@ test("an image read interrupted by the computer going away recovers on its retur
 test("a failed first image pick explains the failure and keeps the words until retry", async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
   await page.getByTestId("composer-field").fill("Keep these words");
-  await page.getByTestId("attach-input").setInputFiles({ name: "broken.png", mimeType: "image/png", buffer: Buffer.from("not an image") });
+  await pick(page, { name: "broken.png", mimeType: "image/png", buffer: Buffer.from("not an image") });
   await expect(page.getByTestId("attach-error")).toBeVisible();
   await expect(page.getByTestId("send")).toBeDisabled();
   await expect(page.getByTestId("composer-field")).toHaveValue("Keep these words");
-  await page.getByTestId("attach-input").setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: Buffer.from(PIXEL, "base64") });
+  await pick(page, photo);
   await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
   await expect(page.getByTestId("attach-error")).toHaveCount(0);
   await page.getByTestId("send").click();
@@ -993,7 +1026,7 @@ test("a failed first image pick explains the failure and keeps the words until r
 test("the first picked image decodes even without a MIME type or the bitmap decoder", async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
   await page.evaluate(() => { window.createImageBitmap = async () => { throw new Error("Decoder unavailable"); }; });
-  await page.getByTestId("attach-input").setInputFiles({ name: "photo", mimeType: "", buffer: Buffer.from(PIXEL, "base64") });
+  await pick(page, { name: "photo", mimeType: "", buffer: Buffer.from(PIXEL, "base64") });
   await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
   await page.getByTestId("send").click();
   expect((await sent(page))[0].params.images).toHaveLength(1);
@@ -1007,6 +1040,77 @@ test("a transient image read failure retries while the computer remains connecte
   await expect(page.getByRole("log").locator("img")).toBeVisible();
 });
 
+test("the first photo chosen across a composer remount reaches the message", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
+  await page.getByTestId("composer-field").fill("Keep the photo");
+  const chooser = await openPicker(page);
+  await tellGate(page, { state: "locked", ask: false });
+  await expect(page.getByTestId("composer")).toHaveCount(0);
+  await tellGate(page, { state: "open", ask: false });
+  await expect(page.getByTestId("composer-field")).toHaveValue("Keep the photo");
+  await chooser.setFiles(photo);
+  await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
+  await page.getByTestId("send").click();
+  expect((await sent(page))[0].params.images).toHaveLength(1);
+});
+
+test("a photo goes to the draft that opened the picker while another session is shown", async ({ page }) => {
+  const sessions = list();
+  sessions.sessions.push(session("other", "Another session", { projectName: "chord" }));
+  await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() }, {
+    sessions,
+    others: { other: { snapshot: relaySnapshot(false), history: { items: [], cut: false } } },
+  });
+  const chooser = await openPicker(page);
+  await page.getByTestId("back").click();
+  await row(page, "other").click();
+  await expect(page.getByTestId("composer")).toBeVisible();
+  await chooser.setFiles(photo);
+  await expect(page.getByTestId("composer-images")).toHaveCount(0);
+  await page.getByTestId("back").click();
+  await row(page, RELAY).click();
+  await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
+  await page.getByTestId("send").click();
+  expect((await sent(page))[0]).toMatchObject({ token: RELAY, params: { images: [expect.anything()] } });
+});
+
+test("a missing picker result holds Send until the late photo arrives", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
+  await page.getByTestId("composer-field").fill("Wait for the photo");
+  const chooser = await openPicker(page);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.getByTestId("send")).toBeDisabled();
+  await page.clock.fastForward(1000);
+  await expect(page.getByTestId("attach-error")).toBeVisible();
+  await expect(page.getByTestId("send")).toBeDisabled();
+  await chooser.setFiles(photo);
+  await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
+  await expect(page.getByTestId("attach-error")).toHaveCount(0);
+  await expect(page.getByTestId("send")).toBeEnabled();
+});
+
+test("a fresh page asks for an interrupted pick before sending restored words", async ({ page, context }) => {
+  const conversation = { snapshot: relaySnapshot(false), history: relayDone() };
+  await openConversation(page, conversation);
+  await page.getByTestId("composer-field").fill("Include the photo");
+  await openPicker(page);
+  await page.clock.runFor(300);
+  await expect.poll(async () => (await heard(page)).outgoing).toContain('"missingImages":true');
+  const outgoing = (await heard(page)).outgoing!;
+  await page.close();
+
+  const reopened = await context.newPage();
+  await installFakePhone(reopened, { sessions: list(), outgoing, conversations: { [RELAY]: conversation } });
+  await reopened.goto("/");
+  await row(reopened, RELAY).click();
+  await expect(reopened.getByTestId("composer-field")).toHaveValue("Include the photo");
+  await expect(reopened.getByTestId("attach-error")).toBeVisible();
+  await expect(reopened.getByTestId("send")).toBeDisabled();
+  await reopened.getByRole("button", { name: "continue without it" }).click();
+  await expect(reopened.getByTestId("send")).toBeEnabled();
+  await reopened.close();
+});
+
 test("a pending attachment survives locking and remounting the conversation", async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
   await page.getByTestId("composer-field").fill("Keep the photo");
@@ -1016,7 +1120,7 @@ test("a pending attachment survives locking and remounting the conversation", as
       (window as unknown as { __FINISH_PHOTO__: () => void }).__FINISH_PHOTO__ = () => { void decode(blob).then(resolve, reject); };
     });
   });
-  await page.getByTestId("attach-input").setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: Buffer.from(PIXEL, "base64") });
+  await pick(page, photo);
   await expect(page.getByTestId("send")).toBeDisabled();
   await tellGate(page, { state: "locked", ask: false });
   await expect(page.getByTestId("composer")).toHaveCount(0);

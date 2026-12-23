@@ -748,6 +748,15 @@ export type IntegratedTrustOptions = Pick<
   "agent" | "project" | "cwd" | "configDir"
 >;
 
+export interface IntegratedTrustStatus {
+  trusted: boolean;
+  resolved: string;
+  foreign: string[] | null;
+  target?: string;
+  /** Present for a repository grant, null for a folder, absent on older hosts. */
+  worktree?: { inside: boolean; scope: string } | null;
+}
+
 /** What `signIn` runs: the agent's own sign-in for the account whose
     directory is given, the agent's own with none, under an id the window
     chose, which `signInCancel` names. */
@@ -1140,7 +1149,7 @@ export type IntegratedEventBody =
       input: unknown;
       truncated: boolean;
     }
-  | { type: "mcpApp"; call: string; token: string; server: string }
+  | { type: "mcpApp"; call: string; token: string; server: string; tool?: string; title?: string | null; autoOpen?: boolean }
   | { type: "toolOutput"; call: string; parent: string | null; delta: string }
   /** A call the turn ended without finishing finishes as an error with no
       output. */
@@ -3645,6 +3654,7 @@ export interface SessionSyncRow {
 /** A session the window holds, as it tells the core: what the account's
     sync writes, and what another device that follows it is told. */
 export interface SessionHereRow extends SessionSyncRow {
+  detached?: boolean;
   seenTurn?: number;
   /** The id of its run while one is up: the pty's, or the integrated
       session's. */
@@ -4083,7 +4093,9 @@ export interface SessionContinuation {
 }
 
 export interface SessionStoreData {
-  desktop?: { rows: unknown; waiting: unknown; models?: unknown };
+  /** Conversations identified by the serving core's usage logs. */
+  usageStarters?: string[];
+  desktop?: { rows: unknown; waiting: unknown; models?: unknown; starters?: Record<string, string>; detached?: Record<string, string> };
   continuations?: Record<string, SessionContinuation>;
   sessionLogins?: Record<string, SessionLogin>;
   version?: number;
@@ -4418,9 +4430,9 @@ export interface Core {
       not trust. */
   integratedStart(options: IntegratedStartOptions): Promise<IntegratedStarted>;
   /** Reads trust and resolves the folder on the project machine. */
-  integratedTrustStatus(options: IntegratedTrustOptions): Promise<{ trusted: boolean; resolved: string; foreign: string[] | null }>;
-  /** Records that the user trusts the folder a session would run in. */
-  integratedTrust(options: IntegratedTrustOptions): Promise<void>;
+  integratedTrustStatus(options: IntegratedTrustOptions): Promise<IntegratedTrustStatus>;
+  /** Confirms the target shown on the card. Older hosts only know the working folder. */
+  integratedTrust(options: IntegratedTrustOptions & { expected?: string }): Promise<void>;
   /** Runs the agent's own sign-in for an account on this machine, which
       opens the browser, and resolves once it has ended and the agent has
       said whether the account is signed in. */
@@ -4591,6 +4603,8 @@ export interface Core {
       Answers how it ended where it ended while nothing here heard it, and
       null while it runs. Fails where the machine runs no such terminal. */
   ptyReattach(id: string, onOutput: (bytes: Uint8Array) => void): Promise<PtyEnd | null>;
+  /** Release this window's output channel without stopping the agent. */
+  ptyDetach(id: string): Promise<void>;
   write(id: string, data: string): Promise<void>;
   /** Tells a pty the size its terminal is drawn at. `active` says it was
       typed in or clicked here, which on a machine other computers reach
@@ -5043,6 +5057,10 @@ export interface Core {
   /** Tells the core the sessions `tokens` were archived or pruned off the
       list; their records leave the account. */
   accountSessionsGone(tokens: string[]): Promise<void>;
+  /** The rows held by the machine, including the run each window follows. */
+  sessionsHeld(host: string): Promise<{ rows: SessionHereRow[] }>;
+  /** Asks the machine to start a held conversation only if it has no run. */
+  sessionsHeldResume(project: string, token: string): Promise<IntegratedStarted>;
   /** Marks the session `token` of `project` read as of its turn at
       `turn` on the machine that holds it. */
   sessionsHeldRead(project: string, token: string, turn: number | null): Promise<void>;

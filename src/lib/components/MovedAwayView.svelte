@@ -66,7 +66,7 @@
       {/if}
       <button
         class="btn"
-        onclick={() => showElsewhere(moved.token)}
+        onclick={() => showElsewhere(moved.token, "card")}
         disabled={!bringable}
         title={bringable ? undefined : "The account does not list it on another machine just now."}
         data-testid="moved-bring-back">Bring it back here</button

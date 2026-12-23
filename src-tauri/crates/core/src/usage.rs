@@ -7,7 +7,7 @@
 //! reads the turn's tokens from its transcript.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
@@ -38,6 +38,43 @@ fn file(home: &Path, token: &str) -> Option<PathBuf> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     fits.then(|| folder(home).join(format!("{token}.jsonl")))
+}
+
+pub(crate) struct Start {
+    pub owner: String,
+    pub id: Option<String>,
+}
+
+/// A start names its caller even after the child has been put away and
+/// its conversation binding pruned. Read only this token's two generations.
+pub(crate) fn start(home: &Path, token: &str) -> std::io::Result<Option<Start>> {
+    let Some(path) = file(home, token) else {
+        return Ok(None);
+    };
+    for path in [path.with_extension("1.jsonl"), path] {
+        let metadata = match std::fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            result => result?,
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        let input = std::fs::File::open(path)?;
+        for line in BufReader::new(input.take(MOST)).split(b'\n') {
+            let Ok(event) = serde_json::from_slice::<Value>(&line?) else {
+                continue;
+            };
+            if event["kind"] == "start" {
+                if let Some(owner) = event["starter"].as_str().filter(|s| !s.is_empty()) {
+                    return Ok(Some(Start {
+                        owner: owner.to_owned(),
+                        id: event["id"].as_str().map(str::to_owned),
+                    }));
+                }
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Conversation ids seen under exactly one token across both log generations.

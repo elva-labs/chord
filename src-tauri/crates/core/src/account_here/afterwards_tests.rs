@@ -236,6 +236,7 @@ impl Moved {
             running,
             cwd: None,
             starter: None,
+            detached: None,
         }
     }
 
@@ -283,6 +284,7 @@ impl Moved {
                 running: false,
                 work: Some(work_id.clone()),
                 starter: None,
+                detached: None,
             })
             .collect();
         engine
@@ -372,6 +374,7 @@ impl Moved {
                     running: false,
                     work: Some(work_id.clone()),
                     starter: None,
+                    detached: None,
                 }],
                 &[],
                 &[WorkHere {
@@ -1288,6 +1291,7 @@ fn this_machine_no_longer_writes_a_session_that_went_on_elsewhere() {
                 running: true,
                 work: None,
                 starter: None,
+                detached: None,
             }],
             &[],
             &[],

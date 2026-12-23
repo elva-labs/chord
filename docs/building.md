@@ -15,6 +15,8 @@ Linux needs the WebKitGTK development packages Tauri asks for, plus `libxdo-dev`
 
 ## The phone app
 
+### Android
+
 The phone app builds for Android with the Android SDK, JDK 21 and NDK 30, with `NDK_HOME` naming the NDK. From the repository's root:
 
 ```
@@ -24,6 +26,24 @@ npm run phone:tauri -- android build --apk --target aarch64   # unsigned
 ```
 
 A debug build installs as Chord Dev beside the release app and talks to the account service's development stage, whose address it takes from `CHORD_ACCOUNT_ISSUER` when it is built. Built without it, it talks to no account service and Welcome says so. A release build always talks to production.
+
+### iPhone simulator
+
+The iPhone app targets iOS 18 and later. The simulator check runs on an Apple silicon Mac with Xcode 27 and the simulator runtime of the same version installed. It needs no Apple account. From the repository root, after `npm install`, run
+
+```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+brew install xcodegen cocoapods libimobiledevice
+rustup target add aarch64-apple-ios-sim
+scripts/iphone-simulator.sh /tmp/chord-iphone.png
+```
+
+The check builds the debug app (`com.elvalabs.chord.dev`), creates an iPhone, opens Chord, switches to Settings and returns. Chord says it cannot open secure storage and stays closed. The check saves the returned screen at the path you give it and deletes the simulator. Omit the path to run without saving a picture.
+
+Run `scripts/iphone-storage.sh` from the repository root to test storage
+on a fresh simulator. The tests check the keychain class, service deletion
+and the data folder's backup exclusion after a save. They use temporary
+keychain services. The check deletes the simulator when it finishes.
 
 ## Verifying it
 

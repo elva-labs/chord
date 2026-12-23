@@ -7,7 +7,7 @@ A session is one agent at work in one project. Open a folder as a project and st
 - Every new session starts in the command palette, <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>P</kbd>. A project's New session and the + open it there with the project chosen. One line says what the session starts on, such as `Claude Code · Work`, and <kbd>Enter</kbd> starts it. Change picks another harness, account or, while agents and teams are off, workflow, and for Codex a [profile](reference/sessions.md#codex-profiles) where the account has any. With agents on, a session in Chord starts as the agent last picked in the project, and As picks another agent or a team for it to lead.
 - <kbd>Cmd</kbd><kbd>P</kbd> goes to any session or project.
 - New session in Chord or New session in a terminal, in the project's ⋯ menu and the palette, starts one the other way from the setting.
-- The × on a row moves the session into its project's Earlier fold, where it stays until it is active again or you open it. Nothing is stopped or deleted. Stop in the row's menu keeps the stopped session in the project's past sessions. A session another started goes into Earlier when its row closes. Closing a project stops everything running in it.
+- The × on a row moves the session into its project's Earlier fold, where it stays until it is active again or you open it. Nothing is stopped or deleted. Stop in the row's menu keeps the stopped session in the project's past sessions. A session another started goes into Earlier when its row closes. Closing a project stops local sessions and leaves remote sessions started by another window or device running. To stop one for everyone, use Stop in its row’s menu.
 - Closing asks first when it would lose unsaved edits or stop a shell that is still running something.
 
 ## What a row says
@@ -40,7 +40,7 @@ A project you have not used for a week folds under Inactive at the foot of the p
 
 ## Past sessions
 
-Under the live sessions sit the ones you ran in the project lately. Click one to resume it. Finished sessions another started stay in Earlier. Resuming one puts it under its starter if the starter is open. When a fresh run left no transcript, you can open the earlier conversation from Earlier as a session of your own. A session not active for more than 14 days folds there at once, unless it is unread or running, or one it started is. Once a project has more than three rows with nothing running, the rest fold into a quiet line at its end, such as `Earlier · 8`, which counts the older sessions too, including ones run from a plain terminal. A row that is unread stays out of the fold until you read it. Opened, it shows the folded rows and a row that opens a searchable list of the older ones. See [past sessions](reference/sessions.md#past-sessions).
+Under the live sessions sit the ones you ran in the project lately. Click one to resume it. Finished sessions another started stay in Earlier, including in projects opened through the relay. Resuming one puts it under its starter if the starter is open. When a fresh run left no transcript, you can open the earlier conversation from Earlier as a session of your own. A session not active for more than 14 days folds there at once, unless it is unread or running, or one it started is. Once a project has more than three rows with nothing running, the rest fold into a quiet line at its end, such as `Earlier · 8`, which counts the older sessions too, including ones run from a plain terminal. A row that is unread stays out of the fold until you read it. Opened, it shows the folded rows and a row that opens a searchable list of the older ones. See [past sessions](reference/sessions.md#past-sessions).
 
 When the app starts again, the sessions that were open come back as rows with the time they had, and the one on screen resumes. Each session on this machine that was running when the app quit or stopped unexpectedly resumes by itself, with a line in its thread saying it was stopped for the restart. When Chord was quit with a newer version already installed, as after `brew upgrade`, a turn the agent was at work on goes on by itself: Chord sends the agent one message asking it to, and the row says `Went on after the update`. A question or permission a session waited on comes back on its card, with what was picked and typed; its answer then goes to the agent as your message. A session another session started comes back under its starter, and a line sent to it starts it. See [after a restart](reference/sessions.md#after-a-restart).
 
@@ -66,7 +66,7 @@ In Chord, the agent's questions dock over the composer. A permission offers Allo
 
 When an agent works through a list, press [the line above the message box](reference/sessions.md#the-agents-steps) to see all its steps. Once the line leaves, the list opens in the conversation.
 
-In Claude Code, Antigravity CLI and Codex, a tool step with an [MCP app](reference/sessions.md#mcp-apps) has an Open app button. The app runs inside the step. Views fetched through Codex can ask to call another tool.
+In Claude Code, Antigravity CLI and Codex, [MCP apps](reference/sessions.md#mcp-apps) appear below the folded work. Chord's own `present_app` starts the app automatically. Choose Open to run an app from another server. Views fetched through Codex can ask to call another tool.
 
 A conversation at rest can be forked into a new session that goes on from it while the original stays as it was: from its end with Fork in the row's menu or the palette, and for Claude Code and Codex from before one of your messages with Fork from here. The fork opens at the top of the project under the same name with a fork glyph, and each thread says where the other goes on. See [the reference](reference/sessions.md#sessions-in-chord) and [forking](integrated.md#forking).
 
@@ -110,25 +110,27 @@ Once a conversation has begun, Goal under the composer's plus, or `/goal` with t
 
 A file dropped on a terminal types its path there. Dropped on a session in Chord, an image goes with the next message and any other file appears as a card for its path. A drop anywhere in the quick chats window goes to the chat shown there. The list and bubble ignore drops. See [dropping files](reference/sessions.md#dropping-files).
 
-For projects switched on for sync, the machine's Sessions switch also
+## Sessions on other machines
+
+For projects switched on for sync, the machine's Sessions switch
 uploads Claude Code, Codex and Antigravity CLI conversations, encrypted,
 alongside work snapshots.
 See [conversations in the account](reference/sessions.md#conversations-in-the-account).
 
-A Claude Code, Codex or Antigravity CLI session from another machine
-shows in its project under On other machines, a session another session
-started there only through its starter, and its card continues it
-here, an Antigravity CLI one only where the project is in the same
-folder on both machines: the conversation and its work are placed in
-this checkout or a new worktree, and it opens in Chord with one line
-told to the agent ahead of your first message. A question or permission
-it waited on there comes back on its card, as after a restart of Chord.
-Where that machine lets
-other machines open it and is there, the card leads with Open on that
-machine instead, which opens the session live there; see [opening a
-session on its machine](reference/sessions.md#opening-a-session-on-its-machine).
-A run of continuing that
-waits on you and has no project in use to show under sits in a fold
-named Waits on you at the foot of the sessions pane, above the chat bubble.
-See
+Select a session under On other machines to [open its live
+conversation](reference/sessions.md#opening-a-session-on-its-machine)
+where it runs. Both windows can follow and answer the same turn.
+When the machine cannot be reached or opened, the session's card
+appears. The list shows only main sessions, never one an agent started.
+
+To continue here, choose Take over here… in the row's menu.
+The card can bring a Claude Code, Codex or Antigravity CLI conversation
+and its work into this checkout or a new worktree. Antigravity CLI
+needs the same folder on both machines. The session opens in Chord with
+one line told to the agent ahead of your first message. A question or
+permission it waited on there comes back on its card, as after a restart
+of Chord. Selecting a session being moved or waiting on you opens its card.
+
+A move waiting on you with no project in use appears under Waits on you
+at the foot of the sessions pane, above the chat bubble. See
 [continuing a session here](reference/sessions.md#continuing-a-session-here).

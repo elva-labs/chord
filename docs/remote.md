@@ -219,10 +219,12 @@ macOS, the thread's execution state on Windows, and an idle inhibitor lock
 through `systemd-inhibit` on Linux where there is one. It is let go when the
 last machine leaves, and never stops a sleep the person asks for.
 
-A session of such a desktop that another machine lists under On other
-machines opens live from its card there, with Open on the desktop's name,
-as [opening a session on its
-machine](reference/sessions.md#opening-a-session-on-its-machine) says.
+Selecting a session under On other machines [opens its live
+conversation](reference/sessions.md#opening-a-session-on-its-machine).
+Like the phone, the desktop looks up the session by token in
+`sessions_held`. It follows the run by its id even when the machine's
+own window started it. Only an integrated session without a run needs
+`sessions_held_resume`.
 
 ### The sessions a machine holds
 
@@ -258,7 +260,7 @@ connected it looks every two seconds whether what it holds changed, as long
 as something runs, ran at the last look, or its session store or settings
 were written since.
 
-A session that no longer runs is started again from its conversation with
+An integrated session that ended can start again from its conversation with
 `sessions_held_resume` and its token, as its row says it: the same harness,
 account, folder, model, mode, effort and Codex profile, reading only if it
 did. A session that ended on a machine with no window keeps no effort or
@@ -328,8 +330,10 @@ A phone can report only the conversation it follows on that machine.
   answer null.
 * `sessions_held_seen` carries `token`, optionally `turn` and a list of
   `requests`. The turn is the host's `eventTurn` in milliseconds. It covers
-  that turn and earlier ones. Each request id covers only that request in
-  the conversation where the person answers it.
+  that turn and earlier ones. The host accepts a request id from the
+  asking session or its starter. When the same id belongs to more than
+  one request in the reported conversation, the host marks none of them
+  seen.
 
 A held row can include `requests`, the ids waiting there, `seenRequests`,
 those of them the person has seen, and `seenEventTurn`, the latest event turn
@@ -785,6 +789,13 @@ machine at once, and both act on the same sessions. Each says who it is in its
 hello: an id it keeps across its runs, and the computer's name. The name is
 for saying who did what, not for trust, which is in the account's keys.
 
+The machine reserves a session's token while it starts. A second start
+of a live session gets the id of the run to follow. The window sends
+any pending first prompt and outstanding messages to that run once.
+A window restarting its own run waits for the machine to accept the
+stop before starting again. Other windows follow the new run by the
+same token, even when the conversation changes after /clear.
+
 Every event goes to every computer, and a request from any is taken. A session
 or shell started on one shows on the other, under each project it has open on
 that machine, as an ordinary row that is unread until opened; nothing opens a
@@ -817,8 +828,11 @@ it, so the other shows the run's sessions but not its board. Only a desktop
 whose hello says it conducts is chosen; a call made while none such is
 connected goes to every computer there.
 
-**Stopping and quitting.** A session is the machine's, so stopping it stops it
-for both. The project's menu says which other computers are connected, and the
+**Stopping and quitting.** Closing a row or project stops its local runs.
+For a run another device started on a remote machine, the row's menu
+offers Close here and a separate Stop action that names the machine.
+Stopping a run stops it for everyone. The project's menu says which
+other computers are connected, and the
 Stop sessions and quit questions say that they are following the sessions too.
 
 ## Secrets

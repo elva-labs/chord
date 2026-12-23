@@ -15,7 +15,7 @@ mod search;
 mod shell;
 #[cfg(test)]
 pub(crate) mod tests;
-pub const PROFILE_VERSION: u32 = 32;
+pub const PROFILE_VERSION: u32 = 33;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
     Gnu,
@@ -392,11 +392,31 @@ struct Scan<'a> {
     hash: Sha256,
     paths: LinePaths,
     budget: usize,
+    walk: search::WalkBudget,
     git_metadata: bool,
     probe_depth: Option<usize>,
     source: String,
 }
 pub fn analyze(host: &Host, input: Input<'_>) -> Analysis {
+    analyze_with_budget(host, input, search::WalkBudget::new())
+}
+
+fn analyze_with_budget(host: &Host, input: Input<'_>, walk: search::WalkBudget) -> Analysis {
+    let report = scan(host, input.clone(), walk);
+    if report.search_limited() {
+        // A partial walk depends on timing. Keep every search root and all
+        // non-search effects, regardless of which walk exhausted the budget.
+        analyze_search_roots(host, input)
+    } else {
+        report
+    }
+}
+
+pub(crate) fn analyze_search_roots(host: &Host, input: Input<'_>) -> Analysis {
+    scan(host, input, search::WalkBudget::roots_only())
+}
+
+fn scan(host: &Host, input: Input<'_>, walk: search::WalkBudget) -> Analysis {
     let mut a = Scan {
         host,
         programs: Default::default(),
@@ -406,6 +426,7 @@ pub fn analyze(host: &Host, input: Input<'_>) -> Analysis {
         hash: Sha256::new(),
         paths: LinePaths::default(),
         budget: 4096,
+        walk,
         git_metadata: false,
         probe_depth: None,
         source: "cwd".into(),

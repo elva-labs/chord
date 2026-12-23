@@ -1,4 +1,4 @@
-# Chord on Android
+# Chord on the phone
 
 ## Android preview
 
@@ -99,17 +99,28 @@ through a lock. Signing out, removal or a different account clears it.
 
 ## Privacy
 
-Chord keeps its device secrets in app-private storage, encrypted with a key
-held by Android Keystore. That key cannot be moved to another phone. Cloud
+On Android, Chord encrypts its device secrets in app-private storage with a
+key held by Android Keystore. That key cannot be moved to another phone. Cloud
 backup and phone-to-phone transfer of app data are disabled. The app asks
-for fingerprint, face or the phone's screen lock through Android; it does
+for fingerprint, face or the phone's screen lock through Android. It does
 not receive biometric data or the phone's PIN.
+
+On iPhone, Chord keeps device secrets in the [iPhone keychain](https://developer.apple.com/documentation/security/ksecattraccessiblewhenunlockedthisdeviceonly).
+They are available only while the phone is unlocked. They do not sync with
+iCloud or move to another phone when a backup is restored. Chord excludes
+its data folder in Application Support from backup.
+
+Keychain items can survive deletion of the iPhone app. When the data
+folder has no installation marker, Chord clears its entire keychain
+service before reading any item. It creates the marker only after the
+wipe succeeds and the keychain accepts a write. A failure keeps Chord
+closed. An interrupted launch without a marker repeats the wipe.
 
 When a phone follows an account, local account data includes device identity,
 tokens and encrypted copies of synced records. Records are opened in memory.
 Drafts, untaken words and read conversation text are sealed in app-private
-storage excluded from backup. An independent random key lives in
-Android's Keystore-backed keychain. Conversation history uses a separate envelope
+storage excluded from backup. An independent random key lives in the
+phone's keychain. Conversation history uses a separate envelope
 bound to the account and purpose, under the same key as outgoing words.
 Images are never saved there. The app deletes that key before clearing
 saved words and history when it leaves the account, is removed, or the
@@ -331,6 +342,10 @@ its retry delay to one second after the immediate attempt.
 
 ## Reading parts of a conversation
 
+The phone shows the [MCP app](sessions.md#mcp-apps) name and says
+to open it on the computer. Apps from other servers also show the
+server name. A past app is marked as no longer running.
+
 A desktop advertising `historyParts` accepts a `part` on its history read.
 An empty part asks for the tail; `before` and `after` name an item's opaque
 cursor. Each answer includes the cursors of its items, whether there is
@@ -455,10 +470,18 @@ its permission pill shows the harness's mode, and its ellipsis opens the
 composer controls. Model, effort and context details are in that sheet.
 Every control has a touch target of at least 48 pixels.
 
-A picked image shows a thumbnail before it can be sent. A failed attachment
-keeps the draft and asks for another pick or a choice to continue without
-that image. Pending reads stay with the draft when the conversation screen
-closes. Images are scaled before sending.
+The picker and the images it reads stay with the draft that opened it,
+even through a lock or a switch to another conversation. Signing out
+discards the pick. Send waits for the picker and for the images to load.
+Cancelling leaves the draft alone. Each image shows a thumbnail and is
+scaled before sending.
+
+When an image cannot be read, the composer asks the writer to pick again
+or continue without it. The same warning appears one second after a return
+without a result or cancellation. A photo that arrives before the writer
+chooses either option attaches and clears the warning. A draft saved while
+the picker is open or an image is loading records that it needs an image.
+After a restart the composer offers the same choice.
 
 Sent images are read from the computer's transcript when needed again.
 They are not kept on the phone between app starts. While the computer is
@@ -525,9 +548,10 @@ the registration. An offline sign-out can require
 
 The push carries an event id. Chord fetches and decrypts the details
 on the phone. The lock screen shows only “A session needs you”.
-Open takes you through App lock to the conversation. A tap does not
-answer a request or mark it read. The machine must still have the
-request open to accept an answer.
+Open takes you through App lock to the conversation. For a permission
+or question, it opens the session that asked, even when another session
+started it. A tap does not answer a request or mark it read. The machine
+must still have the request open to accept an answer.
 
 While App lock is open and the conversation is in front and connected,
 the phone [reports it open](../remote.md#notification-reports). Once
@@ -547,8 +571,7 @@ that arrives while the page is still catching up can appear.
 The machine that runs a session keeps track of each question or permission
 waiting for a person and each turn the person started or answered. It does
 so with or without a window. An automatic answer or a turn another session
-answers for needs no notification. A permission passed to the person
-belongs in the conversation where they answer it.
+answers for needs no notification.
 
 The host creates an event only when the account service offers notifications,
 the project shares its sessions and a phone wants the event. Computer input
@@ -564,10 +587,11 @@ from the phone inbox.
 
 With a current
 [open report](../remote.md#notification-reports), the host waits up to five
-seconds for the person to see the request or turn. Closing the last open
-conversation ends the delay. Nothing is sent for a wait that ended or was
-seen in that time. A restart during those five seconds drops the pending
-notification.
+seconds for the person to see the request or turn. For a request, both
+the asking session and its starter's desktop dock count. Closing the
+last open conversation ends the delay. Nothing is sent for a wait that
+ended or was seen in that time. A restart during those five seconds
+drops the pending notification.
 
 The host checks the service once an hour after an answer and after a minute
 when the check fails. While the first answer or device list is missing, it

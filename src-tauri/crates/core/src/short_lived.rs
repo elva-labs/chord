@@ -433,6 +433,10 @@ pub(crate) mod testing {
         READERS.with_borrow_mut(|readers| {
             if let Some(readers) = readers {
                 let (reader, writer) = UnixStream::pair().unwrap();
+                // macOS refuses a timeout once the other end is closed.
+                reader
+                    .set_read_timeout(Some(Duration::from_secs(30)))
+                    .unwrap();
                 command.stderr(OwnedFd::from(writer));
                 readers.push(reader);
             }
@@ -446,9 +450,6 @@ pub(crate) mod testing {
         let readers = READERS.take().unwrap();
         assert!(!readers.is_empty(), "the read started no process");
         for mut reader in readers {
-            reader
-                .set_read_timeout(Some(Duration::from_secs(30)))
-                .unwrap();
             std::io::copy(&mut reader, &mut std::io::sink())
                 .expect("a stand-in or its child outlived the read");
         }
