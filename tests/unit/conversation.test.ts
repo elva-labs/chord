@@ -9,6 +9,20 @@ const M1 = "11111111-1111-4111-8111-111111111111";
 const M2 = "22222222-2222-4222-8222-222222222222";
 const M3 = "33333333-3333-4333-8333-333333333333";
 
+it("retrying a dropped picture removes its old entry without removing a taken message", () => {
+  const conversation = new Conversation();
+  for (const [message, state] of [[M1, "taken"], [M2, "dropped"]] as const) {
+    conversation.apply({ type: "message", message, text: "", images: [{ mediaType: "image/png", data: "AAAA" }], state, error: null });
+  }
+  conversation.forget(M2);
+  expect(conversation.messages[M2]).toBeDefined();
+  conversation.forget(M2, true);
+  conversation.forget(M1, true);
+  expect(conversation.order).toEqual([M1]);
+  expect(Object.keys(conversation.messages)).toEqual([M1]);
+  expect(outline(conversation.entries)).toEqual([`you:${M1}`]);
+});
+
 /** A scripted session whose every event goes to a conversation, as the
     window plays them, with a clock the test moves. */
 function played(options: FakeIntegratedOptions = {}, agent: "claude-code" | "codex" = "claude-code") {

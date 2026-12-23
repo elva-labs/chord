@@ -416,13 +416,21 @@ it is reachable wait two seconds before trying again, without a retry
 limit. Messages go in the order written. A machine or agent refusal is
 marked as not sent; a lost connection or unanswered call keeps waiting.
 
+Waiting messages show their saved thumbnails even without a caption.
+Reopening the app or unlocking the phone resumes delivery when the
+computer is reachable. A refusal keeps the words and images together.
+**Try again** sends that message without changing the current draft.
+For an older message saved without its image, **Try again** opens the
+picker so the writer can supply the missing image.
+
 Every attempt uses the same message id. After an unanswered attempt the
 phone checks the run's receipts, then history, before sending again, also
 when the run ended or the desktop restarted. A receipt or a matching
 history entry prevents another send. A text match from a harness that
 renumbers messages counts only when the phone knew the earlier number of
-matches. Missing or truncated history, or an unknown earlier count, asks the
-person to put the message back and send it explicitly. An already-sent
+matches. Image messages also need the same number of attachments.
+Missing or truncated history, or an unknown earlier count, can require
+the writer to confirm another attempt. An already-sent
 reply triggers a fresh read to find whether the agent took the message.
 
 Drafts and untaken messages survive process death. Writes follow a

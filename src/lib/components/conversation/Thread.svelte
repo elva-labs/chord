@@ -63,6 +63,8 @@
     models?: boolean;
     /** A message that failed to send is taken back into the composer. */
     onPutBack?: (message: Message) => void;
+    /** A local image message that can be tried again from the thread. */
+    imageFailure?: (message: Message) => { reason: string; retry: () => void } | null;
     /** The session that sent a message, or null for the user. */
     sender?: (message: Message) => Sender | null;
     /** What opens a file a message mentions, or null for one the viewer
@@ -154,6 +156,7 @@
     agent,
     models = true,
     onPutBack,
+    imageFailure,
     sender,
     opener,
     onImage,
@@ -1672,6 +1675,7 @@
   {@const putBack = from?.workbench ? undefined : onPutBack}
   {@const place = from === null ? elsewhere(said.by) : null}
   {@const images = ownImages(said.text, said.images)}
+  {@const failedImage = from === null && (said.state === "dropped" || said.state === "failed") ? imageFailure?.(said) : null}
   <article
     class="msg you"
     class:from={from !== null}
@@ -1683,7 +1687,7 @@
     data-from={from?.workbench ? "workbench" : from?.plugin ? "plugin" : from?.id}
     data-copy-host="message"
   >
-    {#if words.text.trim() !== "" || images.length > 0}
+    {#if words.text.trim() !== "" || images.length > 0 || failedImage}
     <header class="who" title={at === null ? undefined : exactTime(at)}>
       {#if at !== null}<time class="said-at" datetime={new Date(at).toISOString()}>{exactTime(at)}</time>{/if}
       {#if from === null}
@@ -1725,6 +1729,7 @@
       {/if}
     </header>
     <div class="bubble">
+      {#if failedImage && !images.length && !words.text.trim()}<span>Image unavailable</span>{/if}
       {#if images.length > 0}<SentImages {images} onOpen={from === null ? onImage : undefined} />{/if}
       {#if words.text !== "" && from === null}<Sent text={words.text} mentions={mentionsOf(said.id)} find={said.id} {opener} />{:else if words.text !== ""}<p data-find={said.id}
           >{#each sentParts(words.text, mentionsOf(said.id)) as part, at (at)}{#if part.path === undefined}<Plain text={part.text} />{:else}{@const open =
@@ -1873,6 +1878,11 @@
       </p>
     {:else if said.state === "sending"}
       <p class="state">Sending</p>
+    {:else if failedImage}
+      <p class="state bad" data-testid="image-failure">
+        {failedImage.reason}
+        <button class="link" data-thread-item onclick={failedImage.retry} data-testid="retry-image">Try again</button>
+      </p>
     {:else if said.state === "dropped"}
       <p class="state bad">
         {#if said.error === "Not confirmed by the agent. It may still arrive."}

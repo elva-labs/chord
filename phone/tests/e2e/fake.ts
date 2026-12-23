@@ -18,6 +18,8 @@ export interface FakeConversation {
   historyError?: string;
   /** The machine never answers a send, so the message stays sending. */
   holdSends?: boolean;
+  /** The link disappears before a send is acknowledged. */
+  loseReply?: boolean;
   /** Why the machine refuses a send, where it does. */
   sendError?: string;
   /** The session starts again only once the spec says so. */
@@ -177,6 +179,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         case "integrated_send": {
           if (followed.snapshot === null) throw notRunning;
           if (followed.holdSends) return new Promise(() => {});
+          if (followed.loseReply) throw { message: "The connection closed.", unsure: true };
           if (followed.sendError !== undefined) throw { message: followed.sendError };
           if (!told) return null;
           const queued = followed.snapshot.turn;

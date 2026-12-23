@@ -368,8 +368,11 @@ export class Talk {
   #apply(conversation: Conversation, event: FollowedEvent) {
     // What it says of a message counts also where the snapshot has it.
     const { id: _run, ...body } = event;
-    const local = body.type === "message" && this.#outbox.unsent.some((message) => message.id === body.message && message.state === "waiting");
-    if (local && body.type === "message" && this.conversation.messages[body.message]) this.conversation.messages[body.message].state = "sending";
+    if (body.type === "message") {
+      const local = this.#outbox.unsent.find(message => message.id === body.message);
+      if (local?.state === "waiting" && conversation.messages[body.message]) conversation.messages[body.message].state = "sending";
+      if (local?.images.length && !body.images.length) body.images = local.images;
+    }
     const gotThere = this.#outbox.heard(body);
     const seq = seqOf(event);
     // The snapshot laid holds it already.
@@ -602,8 +605,10 @@ export class Talk {
     for (const { id, text, images, state, error, at } of this.#outbox.unsent) {
       const known = conversation.messages[id];
       if (known !== undefined) {
-        // Let go of in an event that does not repeat its words.
-        if (known.text === "" && known.images.length === 0) Object.assign(known, { text, images });
+        // A receipt can omit the attachments independently of its text.
+        if (!known.text) known.text = text;
+        if (images.length) known.images = images;
+        if (state === "waiting" && !known.placed) known.state = "queued";
         if (at !== undefined && !known.placed) known.at = at;
         continue;
       }
@@ -828,18 +833,38 @@ export class Talk {
 
   /** Sends a message, starting the session again first where it runs no
       process. */
-  async send(text: string, images: IntegratedImage[] = []) {
-    const id = this.#outbox.idFor(text, images);
+  async send(text: string, images: IntegratedImage[] = [], id = this.#outbox.idFor(text, images)) {
     const cursor = (this.#history?.part?.cursor ?? this.#history?.part?.ids.at(-1));
     if (cursor) this.#sentAfterCursor.set(id, cursor);
     const alike = this.phase !== "open" || this.catchingUp || this.#history?.cut || this.#history?.part?.shortened ? -1 : Object.values(this.conversation.messages).filter(
-      (message) => message.placed && message.text.trim() === text.trim(),
+      (message) => message.placed && message.text.trim() === text.trim() && (!images.length || images.length === message.images.length),
     ).length;
     this.markRead(this.#marked, true);
     this.conversation.sending(id, text, images);
     const sending = this.#outbox.send(this.#phone, id, text, images, alike);
     this.#showUnsent(this.conversation);
     await sending;
+  }
+
+  /** A dropped receipt consumes the id in the run. A refused or
+      unconfirmed attempt keeps its id so it cannot arrive twice. */
+  retryImage(id: string) {
+    const pending = this.#outbox.unsent.find(message => message.id === id);
+    if (!pending || (pending.state !== "dropped" && pending.state !== "failed")) return;
+    const message = this.conversation.messages[id];
+    if (!message) return;
+    if (pending.missingImages) {
+      this.#outbox.putBack(message);
+      this.conversation.forget(id, true);
+      this.#outbox.attachments.failed = true;
+      this.#outbox.attachments.openPicker();
+      return;
+    }
+    if (!pending.images.length) return;
+    this.#outbox.settle(id);
+    this.conversation.forget(id, true);
+    const used = pending.state === "dropped" && !pending.doubtful;
+    void this.send(pending.text, pending.images, used ? crypto.randomUUID() : id);
   }
 
   /** Puts a message that was not sent, or not answered, back into the

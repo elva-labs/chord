@@ -26,7 +26,7 @@
   import SessionMenu from "../components/SessionMenu.svelte";
   import Picture from "../components/Picture.svelte";
   import Composer from "../components/Composer.svelte";
-  import { outboxOf, outgoing } from "../outbox.svelte";
+  import { NO_IMAGE, outboxOf, outgoing } from "../outbox.svelte";
   import { phone } from "../phone";
   import { back } from "../route.svelte";
   import { delayedNotice } from "../recovery.svelte";
@@ -130,6 +130,17 @@
   /** What is written to this session and not sent, kept apart from the
       screen so a lock or a way back to the list loses none of it. */
   const outbox = $derived(outboxOf(machine, token));
+
+  function imageFailure(message: Message) {
+    const pending = outbox.unsent.find(item => item.id === message.id);
+    if (!pending || (!pending.images.length && !pending.missingImages)) return null;
+    const reason = pending.missingImages ? NO_IMAGE
+      : pending.asked || (pending.state === "dropped" && pending.doubtful) ? "The computer didn’t confirm delivery. This message may still arrive."
+      : /too large|too big/i.test(pending.error ?? "") ? "This message is too large to send."
+      : pending.state === "dropped" ? "The agent didn’t take this message."
+      : pending.images.length === 1 ? "The computer couldn’t accept the image." : "The computer couldn’t accept the images.";
+    return { reason, retry: () => talk?.retryImage(message.id) };
+  }
 
   const queued = $derived(conversation?.waiting.filter((message) => message.state === "queued") ?? []);
   const agentWaitLine = $derived(conversation !== null && conversation.open.length > 0
@@ -268,6 +279,7 @@
           intro={null}
           {agent}
           onPutBack={(message) => talk?.putBack(message)}
+          {imageFailure}
           {waiting}
         />
       {/if}

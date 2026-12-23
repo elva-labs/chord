@@ -857,6 +857,141 @@ for (const takeBack of [true, false]) {
   });
 }
 
+const icon = { ...photo, buffer: readFileSync("../docs/app-icon.png") };
+const board = { ...photo, buffer: readFileSync("../docs/orchestrator-board.png") };
+
+async function sendPhoto(page: Page, file: typeof photo, text = "") {
+  await pick(page, file);
+  await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
+  await page.getByTestId("composer-field").fill(text);
+  await page.getByTestId("send").click();
+}
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`two image messages survive a lost reply, process death and lock, ${scheme}`, async ({ page, context }) => {
+    const conversation = { snapshot: { ...relaySnapshot(false), instance: "boot" }, history: relayDone() };
+    const away = list({ held: false, live: false }, { state: "asleep", follows: "synced" });
+    await openConversation(page, { ...conversation, loseReply: true }, { scheme });
+    await sendPhoto(page, icon, "Here’s the app icon.");
+    await expect(page.getByTestId("message-waiting")).toBeVisible();
+    await setSessions(page, away);
+    await sendPhoto(page, board);
+    await expect(page.getByTestId("message-waiting")).toHaveCount(2);
+    const saved = async () => JSON.parse((await heard(page)).outgoing ?? "{}").boxes?.[0]?.unsent ?? [];
+    await expect.poll(async () => (await saved()).map((item: { state: string }) => item.state)).toEqual(["waiting", "waiting"]);
+    const outgoing = (await heard(page)).outgoing!;
+    const ids = (await saved()).map((item: { id: string }) => item.id);
+    expect(ids[0]).toBe((await sent(page))[0].params.message);
+    await page.close();
+
+    const next = await context.newPage();
+    await next.clock.install({ time: NOW });
+    await next.emulateMedia({ colorScheme: scheme });
+    await installFakePhone(next, { sessions: away, outgoing, conversations: { [RELAY]: conversation } });
+    await next.goto("/");
+    await row(next, RELAY).click();
+    const waiting = next.locator('[data-testid="user-message"][data-state="queued"]');
+    const assertPhotos = async () => {
+      await expect(waiting).toHaveCount(2);
+      await expect(waiting.first()).toContainText("Here’s the app icon.");
+      for (const [index, file] of [icon, board].entries()) {
+        const image = waiting.nth(index).getByTestId("sent-image").locator("img");
+        await expect(image).toBeVisible();
+        await expect.poll(async () => (await image.boundingBox())!.width).toBeGreaterThan(80);
+        await expect(image).toHaveAttribute("src", `data:image/png;base64,${file.buffer.toString("base64")}`);
+      }
+      await expect(next.getByText(/Attach the images again|Not answered/)).toHaveCount(0);
+    };
+    await assertPhotos();
+    await shoot(next, `waiting-${scheme}`);
+    await tellGate(next, { state: "locked", ask: false });
+    await expect(next.getByTestId("locked")).toBeVisible();
+    await setSessions(next, list());
+    await next.clock.runFor(3000);
+    expect(await sent(next)).toHaveLength(0);
+    await tellGate(next, { state: "open", ask: false });
+    await assertPhotos();
+    await next.clock.runFor(2000);
+    await expect.poll(async () => (await sent(next)).map(call => call.params.message)).toEqual(ids);
+    const calls = await sent(next);
+    expect(calls.map(call => call.params.text)).toEqual(["Here’s the app icon.", ""]);
+    expect(calls.map(call => call.params.images)).toEqual([icon, board].map(file => [
+      { mediaType: "image/png", data: file.buffer.toString("base64") },
+    ]));
+    await next.close();
+  });
+}
+
+test("a legacy image-only message without its bytes offers the picker instead of sending empty words", async ({ page }) => {
+  const unsent = [{ id: "old", state: "waiting", text: "", images: [], missingImages: true, error: null, alike: 0, doubtful: false, asked: false }];
+  const outgoing = JSON.stringify({ version: 1, boxes: [{ machine: STUDIO, token: RELAY, text: "", images: [], unsent, doubts: [] }] });
+  await installFakePhone(page, { sessions: list(), outgoing, conversations: { [RELAY]: { snapshot: relaySnapshot(false), history: relayDone() } } });
+  await page.goto("/");
+  await row(page, RELAY).click();
+  const failed = page.locator('[data-testid="user-message"][data-state="dropped"]');
+  await expect(failed.getByText("Image unavailable")).toBeVisible();
+  await expect(failed.getByTestId("image-failure")).toContainText("wasn’t saved");
+  expect(await sent(page)).toHaveLength(0);
+  const picker = page.waitForEvent("filechooser");
+  await failed.getByRole("button", { name: "Try again" }).click();
+  await (await picker).setFiles(icon);
+  await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
+  await expect(failed).toHaveCount(0);
+  await expect(page.getByTestId("send")).toBeEnabled();
+  expect(await sent(page)).toHaveLength(0);
+});
+
+test("a refused image message retries in place without touching another draft", async ({ page }) => {
+  const conversation = { snapshot: relaySnapshot(false), history: relayDone() };
+  await openConversation(page, { ...conversation, sendError: "image rejected" });
+  await sendPhoto(page, icon, "Please review.");
+  const failed = page.locator('[data-testid="user-message"][data-state="failed"]');
+  await expect(failed.getByTestId("sent-image").locator("img")).toBeVisible();
+  await expect(failed).toContainText("Please review.");
+  await expect(failed.getByTestId("image-failure")).toContainText("couldn’t accept");
+  await expect(failed.getByTestId("put-back")).toHaveCount(0);
+  await page.getByTestId("composer-field").fill("Separate draft");
+  await setConversation(page, RELAY, conversation);
+  await failed.getByRole("button", { name: "Try again" }).click();
+  await expect.poll(async () => (await sent(page)).length).toBe(2);
+  const [before, after] = await sent(page);
+  expect(after.params).toEqual(before.params);
+  await expect(failed).toHaveCount(0);
+  await expect(page.getByTestId("composer-field")).toHaveValue("Separate draft");
+});
+
+test("a dropped image can be sent again after a receipt without its bytes", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() });
+  await sendPhoto(page, icon);
+  await expect.poll(async () => (await sent(page)).length).toBe(1);
+  const id = (await sent(page))[0].params.message as string;
+  await tellEvent(page, { type: "message", message: id, state: "dropped", text: "", images: [], error: "rejected" });
+  const failed = page.locator('[data-testid="user-message"][data-state="dropped"]');
+  await expect(failed.getByTestId("sent-image").locator("img")).toBeVisible();
+  await failed.getByRole("button", { name: "Try again" }).click();
+  await expect.poll(async () => (await sent(page)).length).toBe(2);
+  const [before, after] = await sent(page);
+  expect(after.params.message).not.toBe(id);
+  expect(after.params.images).toEqual(before.params.images);
+  await expect(failed).toHaveCount(0);
+  await expect(page.getByTestId("sent-image")).toHaveCount(1);
+});
+
+test("a queued receipt without images keeps the captioned thumbnail after a fresh read", async ({ page }) => {
+  const conversation = { snapshot: relaySnapshot(), history: relayHistory() };
+  await openConversation(page, conversation);
+  await sendPhoto(page, icon, "Here’s the app icon.");
+  await expect.poll(async () => (await sent(page)).length).toBe(1);
+  const { message, text } = (await sent(page))[0].params;
+  conversation.snapshot.messages.push({ type: "message", message: message as string, text: text as string, images: [], state: "queued", error: null });
+  await setConversation(page, RELAY, conversation);
+  await tellAgain(page);
+  await expect.poll(async () => (await heard(page)).calls.filter(call => call.method === "integrated_history").length).toBeGreaterThan(1);
+  const waiting = page.locator('[data-testid="user-message"][data-state="queued"]');
+  await expect(waiting).toContainText("Here’s the app icon.");
+  await expect(waiting.getByTestId("sent-image").locator("img")).toBeVisible();
+});
+
 for (const queued of [false, true]) {
   test(`sealed ${queued ? "waiting messages" : "drafts"} restore in a fresh page`, async ({ page, context }) => {
     const away = list({ held: false, live: false }, { state: "asleep", follows: "synced" });
