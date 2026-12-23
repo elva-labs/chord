@@ -25,7 +25,7 @@ use chord_link::account_signin::Client;
 
 use crate::caller::{acting, By};
 use crate::integrated::now_millis;
-use crate::taken::{Body, Mailed, Row, Sender, Signed, State, Taken};
+use crate::taken::{Body, Mailed, Row, Sender, Signed, State, Taken, Vouched, Waits};
 use crate::Core;
 
 /// How often the mailbox is read without being told to.
@@ -44,6 +44,9 @@ const OFF: Duration = Duration::from_secs(60 * 60);
 
 /// How old an answer about a phone may be as its message is handed over.
 const FRESH: Duration = Duration::from_secs(10);
+
+/// How long a message in a run waits for such an answer.
+const ASKED: Duration = Duration::from_secs(10);
 
 /// The least time between two such questions, however often a hint comes.
 const OFF_LEAST: Duration = Duration::from_secs(5 * 60);
@@ -187,6 +190,11 @@ pub struct Mailbox {
     wake: Condvar,
     /// What the account last said of its mailbox, and when.
     known: Mutex<Option<(MessagesState, Instant)>>,
+    /// Whether it last said that it has one, which an account that is not
+    /// reached now does not change.
+    collects: Mutex<Option<bool>>,
+    /// The phones the account said were not removed, and as of when.
+    vouched: Mutex<HashMap<String, Instant>>,
     /// What the device list was last left saying of this machine, by the
     /// device it was then, and when.
     marked: Mutex<Option<(Id, bool, Instant)>>,
@@ -212,6 +220,8 @@ impl Mailbox {
             told: Mutex::new(true),
             wake: Condvar::new(),
             known: Mutex::default(),
+            collects: Mutex::default(),
+            vouched: Mutex::default(),
             marked: Mutex::default(),
             fed: Mutex::default(),
             not_started: Mutex::default(),
@@ -293,6 +303,52 @@ impl Mailbox {
         *told = false;
     }
 
+    /// Whether the account has a mailbox, as far as it ever said.
+    pub(crate) fn collects(&self) -> Option<bool> {
+        *lock(&self.collects)
+    }
+
+    /// Whether the account said just now that `phone` was not removed.
+    pub(crate) fn vouched(&self, phone: &str) -> bool {
+        lock(&self.vouched)
+            .get(phone)
+            .is_some_and(|at| at.elapsed() < FRESH)
+    }
+
+    /// The account said that `phone` was not removed, as of `since`.
+    fn vouch(&self, phone: &Id, since: Instant) {
+        let mut vouched = lock(&self.vouched);
+        vouched.retain(|_, at| at.elapsed() < FRESH);
+        vouched.insert(phone.to_string(), since);
+    }
+
+    /// Asks the account whether `phone` was removed, and waits for the
+    /// answer no longer than [`ASKED`].
+    pub(crate) fn ask(self: &Arc<Self>, phone: &str) -> Vouched {
+        if !self.is_open() {
+            return Vouched::Unknown(Waits::Closed);
+        }
+        let Ok(phone) = phone.parse::<Id>() else {
+            return Vouched::Unknown(Waits::Account);
+        };
+        let (of, since) = (Arc::clone(self), Instant::now());
+        let (send, answer) = mpsc::channel();
+        let asked = std::thread::Builder::new()
+            .name("phone".into())
+            .spawn(move || {
+                let said = of.post.open().and_then(|opened| opened.phone(&phone));
+                if matches!(said, Ok(Phone::Allowed(_))) {
+                    of.vouch(&phone, since);
+                }
+                let _ = send.send(said);
+            });
+        match asked.ok().and_then(|_| answer.recv_timeout(ASKED).ok()) {
+            Some(Ok(Phone::Allowed(_))) => Vouched::Yes,
+            Some(Ok(Phone::Gone)) => Vouched::Removed,
+            _ => Vouched::Unknown(Waits::Account),
+        }
+    }
+
     /// Whether the account has a mailbox to read, asked again only after a
     /// while where it had none.
     fn has_mail(&self, opened: &dyn Opened) -> Result<bool, String> {
@@ -304,6 +360,7 @@ impl Mailbox {
         }
         let state = opened.state()?;
         *known = Some((state, Instant::now()));
+        *lock(&self.collects) = Some(state != MessagesState::Off);
         Ok(state != MessagesState::Off)
     }
 
@@ -512,6 +569,12 @@ impl Mailbox {
         from: &Id,
     ) -> Result<Step, String> {
         if taken.is_open(&row.message) {
+            // A run has it, and its agent may take it at any moment.
+            if matches!(opened.phone(from)?, Phone::Gone) {
+                if let Some(run) = core.live_run(&row.session) {
+                    crate::integrated::drop_removed(&core.integrated, &run, &row.message);
+                }
+            }
             return Ok(Step::Stays);
         }
         // One an earlier process was handing over waits only where the
@@ -553,13 +616,14 @@ impl Mailbox {
         message: &str,
         from: &Id,
     ) -> Result<Step, String> {
-        let phone = if opened.since.elapsed() < FRESH {
-            opened.phone(from)
+        let (since, phone) = if opened.since.elapsed() < FRESH {
+            (opened.since, opened.phone(from))
         } else {
-            self.post.open().and_then(|now| now.phone(from))
+            let now = Instant::now();
+            (now, self.post.open().and_then(|now| now.phone(from)))
         };
         match asked(core, taken, message, phone)? {
-            Phone::Allowed(_) => {}
+            Phone::Allowed(_) => self.vouch(from, since),
             Phone::Gone => {
                 if let Some(row) = taken.row(message)? {
                     core.drop_removed(taken, &row);
@@ -670,11 +734,22 @@ impl Core {
         open: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Arc<Mailbox> {
         let made = Arc::new(Mailbox::new(Arc::new(client), Box::new(open)));
-        let mailbox = Arc::clone(self.mailbox.get_or_init(|| Arc::clone(&made)));
+        let mailbox = self.has_mailbox(&made);
         if Arc::ptr_eq(&made, &mailbox) {
             if let Ok(account) = self.account() {
                 let of = Arc::clone(&mailbox);
-                account.on_feed_read(move |mail| of.feed_read(mail));
+                let core = Arc::downgrade(self);
+                account.on_feed_read(move |mail| {
+                    of.feed_read(mail);
+                    // The feed tells of a change of the devices too, and a
+                    // phone removed has nothing more given to an agent.
+                    let taken = core
+                        .upgrade()
+                        .and_then(|core| core.integrated.taken.clone());
+                    if taken.is_some_and(|taken| taken.waits_in_a_run()) {
+                        of.hint();
+                    }
+                });
             }
             let (core, of) = (Arc::downgrade(self), Arc::clone(&mailbox));
             let thread = std::thread::Builder::new()
@@ -713,6 +788,15 @@ impl Core {
         };
         let waited = Duration::from_millis(now_millis().saturating_sub(row.taken));
         Ok(most.checked_sub(waited).filter(|left| !left.is_zero()))
+    }
+
+    /// Makes `made` the mailbox, where there is none, and answers which is.
+    pub(crate) fn has_mailbox(&self, made: &Arc<Mailbox>) -> Arc<Mailbox> {
+        let mailbox = Arc::clone(self.mailbox.get_or_init(|| Arc::clone(made)));
+        if let Some(taken) = &self.integrated.taken {
+            taken.asks_by(&mailbox);
+        }
+        mailbox
     }
 
     /// Has the mailbox read soon, where it is.

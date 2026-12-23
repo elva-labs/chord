@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use crate::caller::By;
-use crate::taken::{State, Taken};
+use crate::taken::{State, Taken, Vouched};
 
 use crate::events::{self, Sink};
 use crate::user_command::{self, Decoder, ForAgent, Shell};
@@ -3241,6 +3241,12 @@ struct Running {
 #[path = "integrated_move.rs"]
 pub(crate) mod moving;
 
+/// What waits for the account to say whether a phone was removed.
+struct Checking {
+    /// The messages held go on into the running turn, not after it.
+    steers: bool,
+}
+
 struct Machine {
     arm: Option<moving::Arm>,
     frozen: bool,
@@ -3257,6 +3263,9 @@ struct Machine {
     /// place of an answer, by the message: settled once the agent takes
     /// the message, and left open where it does not.
     replying: HashMap<String, Vec<String>>,
+    /// The account is being asked whether the phone of a message held here
+    /// was removed. Nothing more is handed over before it is known.
+    checking: Option<Checking>,
     /// The message last handed over to such an agent, until the agent
     /// names it in a turn or drops it, or the core gives up on it. Nothing
     /// more is handed over before.
@@ -3404,6 +3413,7 @@ impl Machine {
             held: VecDeque::new(),
             steered: Vec::new(),
             replying: HashMap::new(),
+            checking: None,
             handed: None,
             handovers: None,
             quiet_since: Instant::now(),
@@ -3769,9 +3779,17 @@ impl Live {
             .iter()
             .map(|held| held.message.clone())
             .collect();
+        // A reply behind one whose phone is asked about is steered after.
+        let checked: Vec<String> = match &machine.checking {
+            Some(Checking { steers: true }) => {
+                let held = machine.held.iter();
+                held.map(|held| held.message.clone()).collect()
+            }
+            _ => vec![],
+        };
         machine
             .replying
-            .retain(|message, _| steered.contains(message));
+            .retain(|message, _| steered.contains(message) || checked.contains(message));
         if let Some((kind, message)) = reading.fatal {
             // Said once, as `abandon` does, and ended as `stop` ends it:
             // stdin closes once what is queued has gone, and an agent still
@@ -3804,9 +3822,19 @@ impl Live {
 
     /// Steers every held message into the running turn, in the order sent,
     /// and hands back where to hear the last of their lines went. One the
-    /// driver cannot make a line of stays held, with those after it.
-    fn steer(&self, machine: &mut Machine) -> Result<Receiver<Result<(), String>>, String> {
+    /// driver cannot make a line of stays held, with those after it. So
+    /// does one whose phone the account is asked about first, unless it is
+    /// `new`, which came just now: they go once it answered.
+    fn steer(
+        &self,
+        machine: &mut Machine,
+        new: Option<&str>,
+    ) -> Result<Option<Receiver<Result<(), String>>>, String> {
         let mut went = None;
+        if let Some(checking) = &mut machine.checking {
+            checking.steers = true;
+            return Ok(None);
+        }
         while let Some(held) = machine.held.pop_front() {
             if held.command {
                 machine.held.push_front(held);
@@ -3814,6 +3842,13 @@ impl Live {
             }
             if !machine.tracker.pending.contains(&held.message) {
                 continue;
+            }
+            if new != Some(held.message.as_str()) {
+                if let Some(phone) = self.asks_first(&held.message) {
+                    machine.held.push_front(held);
+                    self.check(machine, phone, true);
+                    return Ok(went);
+                }
             }
             let handed = machine.handing(&held.message, &held.text);
             let line = handed.and_then(|text| {
@@ -3846,7 +3881,116 @@ impl Live {
                 }
             }
         }
-        went.ok_or_else(|| "no message waits".to_string())
+        went.map(Some).ok_or_else(|| "no message waits".to_string())
+    }
+
+    /// The phone of a message that waited here, where the account must say
+    /// that it was not removed before the message goes.
+    fn asks_first(&self, message: &str) -> Option<String> {
+        self.taken.as_ref()?.asks_first(message)
+    }
+
+    /// Asks the account about `phone` on a thread of its own, after which
+    /// what is held goes on, into the running turn where it `steers`.
+    fn check(&self, machine: &mut Machine, phone: String, steers: bool) {
+        let (Some(live), Some(taken)) = (self.me.upgrade(), self.taken.clone()) else {
+            return;
+        };
+        machine.checking = Some(Checking { steers });
+        let asked = std::thread::Builder::new()
+            .name("phone".into())
+            .spawn(move || {
+                let said = taken.ask(&phone);
+                live.checked(&taken, &phone, said);
+            });
+        if let Err(error) = asked {
+            eprintln!("chord: a phone is not asked about: {error}");
+            machine.checking = None;
+        }
+    }
+
+    /// The account was asked about `phone`. Where it was removed its held
+    /// messages are dropped, and where that is not known they wait outside
+    /// the run, so that they hold up nothing.
+    fn checked(&self, taken: &Taken, phone: &str, said: Vouched) {
+        let mut machine = self.machine.lock().expect("machine lock");
+        let machine = &mut *machine;
+        let Some(checking) = machine.checking.take() else {
+            return;
+        };
+        if machine.arm.is_some() {
+            return;
+        }
+        let mut out = Vec::new();
+        let mut waiting = Vec::new();
+        if said != Vouched::Yes {
+            let (of_phone, others) = std::mem::take(&mut machine.held)
+                .into_iter()
+                .partition(|held| !held.command && taken.is_from(&held.message, phone));
+            machine.held = others;
+            let of_phone: VecDeque<Held> = of_phone;
+            for Held { message, .. } in of_phone {
+                machine.replying.remove(&message);
+                let Vouched::Unknown(why) = said else {
+                    let why = crate::api::REMOVED.to_string();
+                    machine.tracker.observe(
+                        Event::message(&message, MessageState::Dropped, Some(why)),
+                        &mut out,
+                    );
+                    continue;
+                };
+                let mut told = machine.tracker.told.get(&message).cloned();
+                if let Some(Event::Message { state, waits, .. }) = &mut told {
+                    (*state, *waits) = (MessageState::Queued, Some(why));
+                }
+                machine.tracker.refused(&message);
+                machine.tracker.past.took_back(&message);
+                machine.wrote.remove(&message);
+                taken.leave(&message);
+                if let Some(told) = told {
+                    machine.tracker.late_messages.insert(message, told.clone());
+                    waiting.push(told);
+                }
+            }
+        }
+        if checking.steers && machine.tracker.turn {
+            // One that cannot be steered stays held for the turn's end.
+            let _ = self.steer(machine, None);
+        } else {
+            self.release(machine, &mut out);
+        }
+        machine.tracker.push_state(&mut out);
+        self.emit(&out);
+        self.tell(&waiting);
+        if !waiting.is_empty() {
+            taken.waits_outside();
+        }
+    }
+
+    /// Drops a message held here whose phone was removed. False where it is
+    /// not held.
+    fn drop_removed(&self, message: &str) -> bool {
+        let mut machine = self.machine.lock().expect("machine lock");
+        let machine = &mut *machine;
+        let of = |held: &Held| !held.command && held.message == message;
+        let Some(at) = machine.held.iter().position(of) else {
+            return false;
+        };
+        machine.held.remove(at);
+        machine.replying.remove(message);
+        let mut out = Vec::new();
+        machine.tracker.observe(
+            Event::message(
+                message,
+                MessageState::Dropped,
+                Some(crate::api::REMOVED.into()),
+            ),
+            &mut out,
+        );
+        self.release(machine, &mut out);
+        machine.tracker.push_state(&mut out);
+        self.emit(&out);
+        true
     }
 
     /// Holds again the steered messages the agent did not take, ahead of
@@ -3909,8 +4053,11 @@ impl Live {
     /// an agent that takes none while a turn runs, for the same as a
     /// command. One the driver cannot make a line of is dropped, and the
     /// next one goes.
+    ///
+    /// A phone's message waited here, so it goes only once the account said
+    /// that the phone was not removed meanwhile.
     fn release(&self, machine: &mut Machine, out: &mut Vec<Event>) {
-        if machine.arm.is_some() {
+        if machine.arm.is_some() || machine.checking.is_some() {
             return;
         }
         if let Some(message) = &machine.handed {
@@ -3952,6 +4099,10 @@ impl Live {
                 continue;
             }
             if machine.driver.awaiting_hold() || machine.driver.recording() || (holding && busy) {
+                return;
+            }
+            if let Some(phone) = self.asks_first(&front.message) {
+                self.check(machine, phone, false);
                 return;
             }
             let held = machine.held.pop_front().expect("held");
@@ -5511,6 +5662,19 @@ pub(crate) fn resumed_at(sessions: &Sessions, id: &str) -> Option<u64> {
     machine.tracker.resumed_at
 }
 
+/// Drops a message the run `id` has whose phone was removed, where its
+/// agent has not taken it.
+pub(crate) fn drop_removed(sessions: &Sessions, id: &str, message: &str) {
+    if !sessions
+        .get(id)
+        .is_ok_and(|live| live.drop_removed(message))
+    {
+        // One in the agent's own queue. An agent that has it by now, or
+        // gives none back, keeps it.
+        let _ = control(sessions, id, &Control::Withdraw(message.to_string()));
+    }
+}
+
 /// Tells the windows of a message an earlier run left behind which is not
 /// handed over again, with `error` saying why.
 pub(crate) fn left_behind(
@@ -5861,8 +6025,10 @@ fn deliver_as(
             // questions takes the message there; the questions are settled
             // once it says it took it.
             if machine.arm.is_none() && holding && machine.steers_reply(replying) {
-                let went = live.steer(&mut machine).ok();
-                if machine.steered.iter().any(|held| held.message == message) {
+                let went = live.steer(&mut machine, Some(message)).ok().flatten();
+                if machine.checking.is_some()
+                    || machine.steered.iter().any(|held| held.message == message)
+                {
                     machine
                         .replying
                         .insert(message.to_string(), replying.to_vec());
@@ -6575,13 +6741,13 @@ fn asked(
                 } else {
                     // Steered here rather than by the driver, since the
                     // messages are held here.
-                    let went = live.steer(&mut machine)?;
+                    let went = live.steer(&mut machine, None)?;
                     let mut out = Vec::new();
                     machine.tracker.push_state(&mut out);
                     live.emit(&out);
                     drop(machine);
-                    return live
-                        .written(went)
+                    return went
+                        .map_or(Ok(()), |went| live.written(went))
                         .map(|()| serde_json::json!({ "sendNow": "delivering" }))
                         .map_err(Unanswered::unknown);
                 }
@@ -7868,6 +8034,15 @@ pub(crate) mod tests {
         fake()
     }
 
+    /// The same, for an agent that queues messages itself while a turn
+    /// runs, and gives them back.
+    #[cfg(unix)]
+    pub(crate) fn queueing_driver() -> Box<dyn Driver> {
+        let mut driver = fake();
+        driver.busy = true;
+        driver
+    }
+
     fn fake() -> Box<Fake> {
         Box::new(Fake {
             awaiting_hold: false,
@@ -8168,6 +8343,12 @@ pub(crate) mod tests {
                     return Ok(Sending::Local {
                         reply: Value::Null,
                         events: vec![],
+                    })
+                }
+                Control::Withdraw(message) if self.busy => {
+                    return Ok(Sending::Local {
+                        reply: Value::Null,
+                        events: vec![Event::message(message, MessageState::Withdrawn, None)],
                     })
                 }
                 Control::Interrupt
@@ -9771,6 +9952,31 @@ pub(crate) mod tests {
         let answered = answered(&bench);
         assert_eq!(answered.len(), 1);
         assert_eq!(answered[0]["inChat"], M2);
+    }
+
+    #[test]
+    fn a_reply_behind_a_message_whose_phone_is_asked_about_still_settles_its_question() {
+        let bench = steering(&["q1"]);
+        bench.live.machine.lock().unwrap().checking = Some(Checking { steers: false });
+        reply_in_chat(
+            &bench.sessions,
+            "int-bench",
+            &["q1".to_string()],
+            M2,
+            "use the default",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(bench.next(), None, "nothing goes before the answer");
+        bench.live.take("question q2");
+        let taken = Taken::new(None);
+        bench.live.checked(&taken, "phone", Vouched::Yes);
+        assert_eq!(
+            bench.next().as_deref(),
+            Some(format!("steer {M2} use the default").as_str())
+        );
+        bench.live.take(&format!("took {M2}"));
+        assert_eq!(bench.next().as_deref(), Some("chat q1"));
     }
 
     #[test]

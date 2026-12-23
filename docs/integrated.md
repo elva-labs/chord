@@ -1084,7 +1084,9 @@ that one still on its way is refused.
 
 A message names the one the same phone wrote before it to the session. It
 waits for that one for at most two minutes where the machine does not know
-of it, and at most 24 hours where it is here and still waits.
+of it, and at most 24 hours where it is here and still waits. A message sent
+directly names the one before it too where the agent is not known to have
+that one, so neither way overtakes the other.
 
 A message for a session the machine has not had for ten minutes is refused,
 and the phone says that the session was deleted. Where a session can't be
@@ -1096,6 +1098,13 @@ message over. This holds for one that came directly and was left waiting
 too, but not for one from a device that came by no account. The message of a
 phone removed meanwhile is dropped. Where the account does not answer, the
 message waits and the conversation says that it waits for the account.
+
+The same holds for a phone's message that waits for a turn to end, as the
+turn ends and as the user sends it now. Where the account does not answer
+within ten seconds, the message leaves the session's queue, so that those
+behind it go, and is given once the account answers. A message in the
+agent's own queue is asked back from the agent when the machine hears that
+its phone was removed. An agent that has read it keeps it.
 
 What the account service can see of a message is described under
 [privacy on the phone](reference/phone.md#privacy).

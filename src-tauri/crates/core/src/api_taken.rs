@@ -10,14 +10,14 @@ use crate::caller::By;
 use crate::integrated::{Event, Image, MessageSender};
 use crate::late::Before;
 use crate::mailbox::Checked;
-use crate::taken::{Body, Found, Incoming, Row, Signed, State, Taken, Waits};
+use crate::taken::{Body, Found, Incoming, Row, Signed, State, Taken, Vouched, Waits};
 
 /// Why a message the agent may have read is not handed over again. A phone
 /// knows this answer by its words.
 pub(crate) const UNKNOWN: &str = "Chord can't tell whether the agent read the message";
 
 /// Why a message of a phone that was removed is given to no agent.
-const REMOVED: &str = "the phone it came from was removed";
+pub(crate) const REMOVED: &str = "the phone it came from was removed";
 
 /// Why a message that says another device signed it is not taken.
 const NOT_ITS_OWN: &str = "the message was signed by another device than the one connected";
@@ -325,6 +325,25 @@ impl Core {
         taken.settle(&row.message, State::Passed);
         if let Some(id) = self.live_run(&row.session) {
             self.tell_left(&id, row, REMOVED);
+        }
+    }
+
+    /// Drops the messages of removed phones that the run `id` has and its
+    /// agent has not taken, where the account answers.
+    pub(crate) fn drop_removed_open(&self, id: &str) {
+        let (Some(taken), Some(token)) = (
+            &self.integrated.taken,
+            crate::integrated::token(&self.integrated, id),
+        ) else {
+            return;
+        };
+        for row in taken.in_the_mail().unwrap_or_default() {
+            let phone = Some(&row)
+                .filter(|row| row.session == token)
+                .and_then(|row| taken.asks_first(&row.message));
+            if phone.is_some_and(|phone| taken.ask(&phone) == Vouched::Removed) {
+                crate::integrated::drop_removed(&self.integrated, id, &row.message);
+            }
         }
     }
 

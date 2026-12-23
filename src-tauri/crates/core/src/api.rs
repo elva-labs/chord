@@ -30,6 +30,7 @@ mod moving;
 mod review;
 #[path = "api_taken.rs"]
 mod taken_in;
+pub(crate) use taken_in::REMOVED;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -4375,6 +4376,7 @@ impl Core {
     /// fails saying why they cannot go now. The answer's `sendNow` says how
     /// they went: `stopped`, `delivering` or `nothingWaiting`.
     pub fn integrated_send_now(&self, id: &str) -> Result<serde_json::Value, String> {
+        self.drop_removed_open(id);
         crate::integrated::control(&self.integrated, id, &crate::integrated::Control::SendNow)
     }
 

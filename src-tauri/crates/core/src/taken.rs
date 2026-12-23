@@ -36,7 +36,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use rusqlite::{params, Connection, OptionalExtension, Row as SqlRow};
@@ -44,6 +44,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::caller::By;
 use crate::integrated::{now_millis, Image};
+use crate::mailbox::Mailbox;
 
 /// How long a row is kept, which is longer than a message may wait.
 pub(crate) const KEEP: Duration = Duration::from_secs(60 * 24 * 60 * 60);
@@ -125,6 +126,16 @@ pub enum Waits {
     /// The same, and it is not asked while other devices may not open this
     /// machine.
     Closed,
+}
+
+/// What the account says of a phone whose message waited in a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Vouched {
+    /// It was not removed.
+    Yes,
+    Removed,
+    /// It gave no answer, for this.
+    Unknown(Waits),
 }
 
 /// Whether a message was claimed in the account's mailbox.
@@ -246,6 +257,8 @@ pub struct Taken {
     /// The messages a run of this process let go of, which its agent may
     /// still say it took.
     let_go: Mutex<HashSet<String>>,
+    /// What asks the account about phones.
+    mailbox: OnceLock<Weak<Mailbox>>,
     /// Where a test ends the process.
     #[cfg(test)]
     dies: Mutex<Option<(Point, bool)>>,
@@ -334,6 +347,50 @@ impl Taken {
 
     fn open(&self) -> std::sync::MutexGuard<'_, HashMap<String, Option<u64>>> {
         self.open.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Has the account asked about phones by way of `mailbox`.
+    pub(crate) fn asks_by(&self, mailbox: &Arc<Mailbox>) {
+        let _ = self.mailbox.set(Arc::downgrade(mailbox));
+    }
+
+    /// The phone of a message a run has, where the account must say that it
+    /// was not removed before the message goes, and has not just said so.
+    pub(crate) fn asks_first(&self, message: &str) -> Option<String> {
+        let mailbox = self.mailbox.get()?.upgrade()?;
+        let row = self.row(message).ok()?.filter(|_| self.is_open(message))?;
+        let Sender::Device(phone) = row.sender else {
+            return None;
+        };
+        let collects = mailbox.collects().unwrap_or(row.claim.is_some());
+        (collects && !mailbox.vouched(&phone)).then_some(phone)
+    }
+
+    /// Asks the account about `phone`.
+    pub(crate) fn ask(&self, phone: &str) -> Vouched {
+        match self.mailbox.get().and_then(Weak::upgrade) {
+            Some(mailbox) => mailbox.ask(phone),
+            None => Vouched::Unknown(Waits::Account),
+        }
+    }
+
+    pub(crate) fn is_from(&self, message: &str, phone: &str) -> bool {
+        let row = self.row(message).ok().flatten();
+        row.is_some_and(|row| row.sender == Sender::Device(phone.to_string()))
+    }
+
+    /// Whether a run has a message of a phone's that its agent has not
+    /// taken.
+    pub(crate) fn waits_in_a_run(&self) -> bool {
+        let rows = self.in_the_mail().unwrap_or_default();
+        rows.iter().any(|row| self.is_open(&row.message))
+    }
+
+    /// Messages went from a run to wait for the account.
+    pub(crate) fn waits_outside(&self) {
+        if let Some(mailbox) = self.mailbox.get().and_then(Weak::upgrade) {
+            mailbox.hint();
+        }
     }
 
     /// Whether a run of this process has the message.

@@ -243,9 +243,18 @@ impl Opened for Account {
 
 /// A core that collects from `account`, visited only by the test.
 fn collecting(place: &Place, account: &Account) -> Core {
-    let core = place.core();
+    collecting_telling(place, account, Default::default())
+}
+
+/// The same, with what it tells kept in `sink`.
+fn collecting_telling(
+    place: &Place,
+    account: &Account,
+    sink: Arc<crate::events::testing::Recorder>,
+) -> Core {
+    let core = place.core_telling(sink, "c-1");
     let mailbox = Mailbox::new(Arc::new(account.clone()), Box::new(|| true));
-    assert!(core.mailbox.set(Arc::new(mailbox)).is_ok());
+    core.has_mailbox(&Arc::new(mailbox));
     core
 }
 
@@ -985,6 +994,129 @@ fn a_message_the_mailbox_does_not_know_of_a_phone_removed_since_is_never_given()
     assert_eq!(state(&core, M1), Some(State::Passed));
     assert_eq!(seen(&core, &id, M1).unwrap()["error"], REMOVED);
     assert!(place.given(0).is_empty());
+    end(core);
+}
+
+/// Whether the windows were told that `message` was dropped as its phone
+/// was removed.
+fn told_removed(sink: &crate::events::testing::Recorder, message: &str) -> bool {
+    let events = sink.events.lock().unwrap();
+    let mut told = events.iter().map(|(_, event)| event.to_string());
+    told.any(|event| event.contains(message) && event.contains(REMOVED))
+}
+
+/// A run in a turn that has the direct message [`M2`] waiting for its end.
+fn waits_behind_a_turn(
+    place: &Place,
+    account: &Account,
+    sink: Arc<crate::events::testing::Recorder>,
+) -> (Core, String) {
+    let core = collecting_telling(place, account, sink);
+    visit(&core);
+    place.keeps_busy();
+    let id = start(&core);
+    let first = account.deposit(M1, "Open a PR", None);
+    direct(&core, &id, M1, &first).unwrap();
+    assert!(until(|| works(&core, &id)));
+    let second = account.deposit(M2, "Open a PR", None);
+    direct(&core, &id, M2, &second).unwrap();
+    let waits = [Some(State::Held), Some(State::Handing)];
+    assert!(waits.contains(&state(&core, M2)));
+    (core, id)
+}
+
+#[test]
+fn a_message_waiting_behind_a_turn_is_dropped_where_its_phone_was_removed_meanwhile() {
+    type Ends = fn(&Place, &Core, &str);
+    let ends: [(&str, Ends); 3] = [
+        ("turn", |place, _, _| place.rests()),
+        ("now", |_, core, id| {
+            let _ = core.integrated_send_now(id);
+        }),
+        ("visit", |_, core, _| {
+            visit(core);
+        }),
+    ];
+    for (name, ends) in ends {
+        let place = Place::new(&format!("mail-queued-removed-{name}"));
+        let account = Account::new();
+        let sink = Arc::new(crate::events::testing::Recorder::default());
+        let (core, id) = waits_behind_a_turn(&place, &account, Arc::clone(&sink));
+        account.now().removed.push(PHONE);
+        ends(&place, &core, &id);
+        assert!(until(|| state(&core, M2) == Some(State::Passed)), "{name}");
+        assert!(until(|| told_removed(&sink, M2)));
+        place.rests();
+        // One of the computer's own goes on after it.
+        core.integrated_send(&id, M3, "Go on", &[], &[]).unwrap();
+        let given = place.given(2);
+        assert_eq!(given.len(), 2, "{name}: {given:?}");
+        assert!(given[1].contains(M3), "{name}: {given:?}");
+        end(core);
+    }
+}
+
+#[test]
+fn a_message_in_the_agents_own_queue_is_taken_back_where_its_phone_was_removed() {
+    for now in [false, true] {
+        let place = Place::new(&format!("mail-own-queue-{now}"));
+        std::fs::write(place.project.join("queues"), "").unwrap();
+        let account = Account::new();
+        let (core, id) = waits_behind_a_turn(&place, &account, Default::default());
+        account.now().removed.push(PHONE);
+        if now {
+            let _ = core.integrated_send_now(&id);
+        } else {
+            visit(&core);
+        }
+        assert!(until(|| state(&core, M2) == Some(State::Passed)), "{now}");
+        place.rests();
+        end(core);
+    }
+}
+
+#[test]
+fn a_message_waiting_behind_a_turn_goes_once_the_account_vouches_for_its_phone() {
+    let place = Place::new("mail-queued-kept");
+    let account = Account::new();
+    let (core, _) = waits_behind_a_turn(&place, &account, Default::default());
+    place.rests();
+    assert_eq!(place.given(2).len(), 2);
+    end(core);
+
+    // One that gives no answer holds up nothing else.
+    let place = Place::new("mail-queued-away");
+    let account = Account::new();
+    let (core, run) = waits_behind_a_turn(&place, &account, Default::default());
+    core.integrated_send(&run, M3, "Go on", &[], &[]).unwrap();
+    account.now().down = true;
+    place.rests();
+    let given = place.given(2);
+    assert!(given[1].contains(M3), "{given:?}");
+    assert_eq!(state(&core, M2), Some(State::Held));
+    assert_eq!(seen(&core, &run, M2).unwrap()["waits"], "account");
+    account.now().down = false;
+    visit(&core);
+    let given = place.given(3);
+    assert!(given[2].contains(M2), "{given:?}");
+    end(core);
+}
+
+#[test]
+fn a_message_behind_a_turn_asks_nothing_of_an_account_without_a_mailbox() {
+    let place = Place::new("mail-queued-off");
+    let account = Account::new();
+    account.now().mailbox = MessagesState::Off;
+    let core = collecting(&place, &account);
+    visit(&core);
+    place.keeps_busy();
+    let id = start(&core);
+    over(Some(PHONE), &core, &id, M1, None).unwrap();
+    assert!(until(|| works(&core, &id)));
+    over(Some(PHONE), &core, &id, M2, None).unwrap();
+    account.now().down = true;
+    place.rests();
+    assert_eq!(place.given(2).len(), 2);
     end(core);
 }
 

@@ -15,7 +15,8 @@ const MINUTE: u64 = 60_000;
 /// A harness whose agent writes each line it is given to `given` in the
 /// project's folder, and says it took a message where `takes` is there. Where
 /// `busy` is there too the message begins a turn that lasts, with nothing
-/// read, until that is gone. Its history is what the test wrote to
+/// read, until that is gone. Where `queues` is there as it starts, it queues
+/// what it is sent meanwhile and gives it back when asked. Its history is what the test wrote to
 /// `history.json` there, or to one named after the conversation: `[id, text,
 /// at]` each, null where it is cut, and unreadable where the file is absent.
 struct Keeper;
@@ -54,7 +55,10 @@ impl crate::integrated::Protocol for Keeper {
             files: vec![],
         })
     }
-    fn driver(&self, _: &crate::integrated::Launch) -> Box<dyn crate::integrated::Driver> {
+    fn driver(&self, launch: &crate::integrated::Launch) -> Box<dyn crate::integrated::Driver> {
+        if launch.project.join("queues").exists() {
+            return crate::integrated::tests::queueing_driver();
+        }
         crate::integrated::tests::fake_driver()
     }
     fn trusted(&self, _: &Path, _: Option<&Path>, _: &HashMap<String, String>, _: &Path) -> bool {
