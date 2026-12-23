@@ -84,12 +84,28 @@ pub(crate) fn freeze(
         std::thread::spawn(move || expire(weak, claim));
     }
     let snap = machine.tracker.snapshot();
+    // A turn that waits on the user moves with what it asks. A request put
+    // back after a restart holds no turn up.
     let waiting = snap.requests.iter().any(|e| {
         matches!(
             e,
-            Event::PermissionAsked { .. } | Event::QuestionAsked { .. }
+            Event::PermissionAsked {
+                before_restart: false,
+                ..
+            } | Event::QuestionAsked {
+                before_restart: false,
+                ..
+            }
         )
     });
+    // A message the agent has and did not name yet is about to start a
+    // turn, and would run in both places if it was queued as well.
+    let handed = !snap.turn
+        && machine
+            .tracker
+            .pending
+            .iter()
+            .any(|message| !machine.held.iter().any(|held| held.message == *message));
     if machine.held.iter().any(|message| message.command) {
         return Err("A queued command needs to finish before the session can move.".into());
     }
@@ -97,6 +113,7 @@ pub(crate) fn freeze(
         || machine.running.is_some()
         || !snap.commands.is_empty()
         || !machine.answering.is_empty()
+        || handed
         || (!waiting && (snap.turn || machine.tracker.compacting || !snap.tasks.is_empty()))
     {
         let arm = machine.arm.as_mut().expect("armed");
@@ -107,9 +124,12 @@ pub(crate) fn freeze(
         }
         return Ok(false);
     }
-    let queue = snap
-        .messages
+    // Those marked late went to the agent, so they are not sent again.
+    let queue = machine
+        .tracker
+        .pending
         .iter()
+        .filter_map(|message| machine.tracker.told.get(message))
         .map(|message| serde_json::to_value(message).map_err(|e| e.to_string()))
         .collect::<Result<_, _>>()?;
     save(queue, &snap.requests)?;

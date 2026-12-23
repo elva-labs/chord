@@ -9117,6 +9117,62 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_message_the_agent_has_and_did_not_take_yet_keeps_the_session_from_moving() {
+        let bench = Bench::new(fake());
+        bench.send(M1, "next");
+        assert!(bench.next().is_some(), "it went to the agent");
+        assert!(!bench.live.machine.lock().unwrap().tracker.turn);
+        let poll = || {
+            moving::freeze(
+                &bench.sessions,
+                "int-bench",
+                "claim",
+                false,
+                false,
+                |_, _| panic!("the message would go to both"),
+            )
+            .unwrap()
+        };
+        assert!(!poll());
+        // Nor does a request put back after a restart let a turn be cut.
+        bench.live.take("permission build");
+        {
+            let mut machine = bench.live.machine.lock().unwrap();
+            let Event::PermissionAsked { before_restart, .. } = &mut machine.tracker.asking[0]
+            else {
+                panic!("permission")
+            };
+            *before_restart = true;
+        }
+        assert!(!poll());
+        bench.live.take(&format!("start {M1}"));
+        assert!(!poll());
+    }
+
+    #[test]
+    fn a_message_given_up_on_as_late_does_not_go_along_with_a_move() {
+        let bench = Bench::new(fake());
+        bench.live.take("permission build");
+        {
+            let mut machine = bench.live.machine.lock().unwrap();
+            let late = Event::message(M1, MessageState::Dropped, None);
+            machine.tracker.late_messages.insert(M1.into(), late);
+        }
+        let stopped = moving::freeze(
+            &bench.sessions,
+            "int-bench",
+            "claim",
+            false,
+            false,
+            |queue, _| {
+                assert!(queue.is_empty(), "{queue:?}");
+                Err("seen".into())
+            },
+        );
+        assert_eq!(stopped.unwrap_err(), "seen");
+    }
+
+    #[test]
     fn a_message_held_behind_a_running_turn_leaves_the_question_open() {
         let mut driver = fake();
         driver.chats = true;
