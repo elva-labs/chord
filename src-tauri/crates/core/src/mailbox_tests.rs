@@ -1313,8 +1313,8 @@ fn the_device_list_says_whether_messages_are_collected_here() {
     visit(&core);
     assert_eq!(account.now().marks, [true]);
     // Closed to other devices, and open again.
-    mailbox.rests();
-    mailbox.rests();
+    mailbox.rests(&core, taken(&core));
+    mailbox.rests(&core, taken(&core));
     visit(&core);
     assert_eq!(account.now().marks, [true, false, true]);
     // Signed in again, it is another device.
@@ -1326,7 +1326,7 @@ fn the_device_list_says_whether_messages_are_collected_here() {
     account.now().mailbox = MessagesState::Off;
     let core = collecting(&Place::new("mail-marks-off"), &account);
     visit(&core);
-    core.mailbox.get().unwrap().rests();
+    core.mailbox.get().unwrap().rests(&core, taken(&core));
     assert!(account.now().marks.is_empty());
 }
 
@@ -1796,6 +1796,25 @@ fn a_message_that_moved_here_goes_only_where_its_phone_was_not_removed() {
     end(core);
 }
 
+/// A core that collects from `account`, which other devices may open only
+/// where it is `open`.
+fn collecting_where(place: &Place, account: &Account, open: bool) -> Core {
+    let core = place.core();
+    let mailbox = Mailbox::new(Arc::new(account.clone()), Box::new(move || open));
+    core.has_mailbox(&Arc::new(mailbox));
+    core
+}
+
+/// What the mailbox's thread does as it is told to look.
+fn looks(core: &Core) {
+    let mailbox = core.mailbox.get().unwrap();
+    if mailbox.is_open() {
+        mailbox.visit(core, taken(core));
+    } else {
+        mailbox.rests(core, taken(core));
+    }
+}
+
 #[test]
 fn a_message_that_moved_here_waits_where_the_account_says_nothing() {
     for open in [true, false] {
@@ -1803,28 +1822,69 @@ fn a_message_that_moved_here_waits_where_the_account_says_nothing() {
         let account = Account::new();
         account.now().down = true;
         queue(&place, &[brought(M1, PHONE)]);
-        let core = || {
-            let core = place.core();
-            let mailbox = Mailbox::new(Arc::new(account.clone()), Box::new(move || open));
-            core.has_mailbox(&Arc::new(mailbox));
-            core
-        };
-        let first = core();
-        start(&first);
-        assert_eq!(state(&first, M1), Some(State::Held));
+        let core = collecting_where(&place, &account, open);
+        start(&core);
+        assert_eq!(state(&core, M1), Some(State::Held));
         assert!(place.given(0).is_empty());
-        // Only the next start asks again where the mailbox rests.
-        assert_eq!(queued(&place), usize::from(!open));
-        account.now().down = false;
-        if open {
-            visit(&first);
-        } else {
-            end(first);
-            start(&core());
-        }
-        assert_eq!(place.given(1).len(), 1, "open: {open}");
+        // The row alone has it now.
         assert_eq!(queued(&place), 0);
+        looks(&core);
+        assert!(place.given(0).is_empty());
+        account.now().down = false;
+        looks(&core);
+        assert_eq!(place.given(1).len(), 1, "open: {open}");
+        end(core);
     }
+}
+
+#[test]
+fn a_message_that_moved_here_is_given_after_a_turn_also_where_the_machine_is_closed() {
+    for down in [false, true] {
+        let place = Place::new(&format!("mail-moved-closed-{down}"));
+        let account = Account::new();
+        place.keeps_busy();
+        queue(&place, &[brought(M1, PHONE), brought(M2, PHONE)]);
+        let core = collecting_where(&place, &account, false);
+        let id = start(&core);
+        assert!(until(|| works(&core, &id)));
+        assert_eq!(state(&core, M2), Some(State::Held));
+        assert!(taken(&core).is_open(M2));
+        // One that came here itself waits for the machine to be opened.
+        claimed(&core, M3, PHONE);
+        account.now().down = down;
+        place.rests();
+        if down {
+            assert!(until(|| !taken(&core).is_open(M2)));
+            assert_eq!(state(&core, M2), Some(State::Held));
+            assert_eq!(place.given(1).len(), 1);
+            account.now().down = false;
+        }
+        looks(&core);
+        let given = place.given(2);
+        assert_eq!(given.len(), 2, "down: {down}: {given:?}");
+        assert!(given[1].contains(M2));
+        assert_eq!(state(&core, M3), Some(State::Held));
+        end(core);
+    }
+}
+
+#[test]
+fn a_message_that_moved_here_and_was_left_by_its_run_is_given_where_the_machine_is_closed() {
+    let place = Place::new("mail-moved-closed-again");
+    place.history(&[]);
+    let account = Account::new();
+    queue(&place, &[brought(M1, PHONE)]);
+    let core = collecting_where(&place, &account, false);
+    taken(&core).dies_at(Point::BeforeHanding);
+    start(&core);
+    assert!(until(|| taken(&core).dead()));
+    end(core);
+    queue(&place, &[]);
+    let core = collecting_where(&place, &account, false);
+    start(&core);
+    looks(&core);
+    assert_eq!(place.given(1).len(), 1);
+    end(core);
 }
 
 #[test]

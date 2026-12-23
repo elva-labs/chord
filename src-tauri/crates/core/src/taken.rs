@@ -199,6 +199,26 @@ pub(crate) struct Row {
     pub sealed: Option<Vec<u8>>,
     pub sender: Sender,
     pub claim: Option<Claim>,
+    /// It came along as its session moved here. The machine it came from
+    /// took it in, so it is given here also while other devices may not
+    /// open this one.
+    pub along: bool,
+}
+
+/// A phone the account is asked about for one message in a run.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Asks {
+    pub phone: String,
+    /// The message came along with its session, see [`Row::along`].
+    pub along: bool,
+}
+
+impl Asks {
+    /// Whether what the account said for this holds for `other` too. One
+    /// that did not come along also needs this machine to be open.
+    pub(crate) fn answers(&self, other: &Asks) -> bool {
+        self.phone == other.phone && (other.along || !self.along)
+    }
 }
 
 /// Where a message is from, as far as its row says.
@@ -289,7 +309,7 @@ pub(crate) enum Point {
 }
 
 const COLUMNS: &str = "message, session, state, written, handed, harness, conversation, agent,
-    body, taken, phone, after, sealed, sender, signed, claimed";
+    body, taken, phone, after, sealed, sender, signed, claimed, along";
 
 fn row(row: &SqlRow) -> rusqlite::Result<Row> {
     let body: Option<String> = row.get(8)?;
@@ -318,6 +338,7 @@ fn row(row: &SqlRow) -> rusqlite::Result<Row> {
             signed: Signed { from, written },
             owed: !claimed,
         }),
+        along: row.get::<_, Option<bool>>(16)?.unwrap_or_default(),
     })
 }
 
@@ -366,14 +387,15 @@ impl Taken {
 
     /// The phone of a message a run has, where the account must say that it
     /// was not removed before the message goes.
-    pub(crate) fn asks_first(&self, message: &str) -> Option<String> {
+    pub(crate) fn asks_first(&self, message: &str) -> Option<Asks> {
         let mailbox = self.mailbox.get()?.upgrade()?;
         let row = self.row(message).ok()?.filter(|_| self.is_open(message))?;
         let Sender::Device(phone) = row.sender else {
             return None;
         };
-        let collects = mailbox.collects().unwrap_or(row.claim.is_some());
-        collects.then_some(phone)
+        let along = row.along;
+        let asks = along || mailbox.collects().unwrap_or(row.claim.is_some());
+        asks.then_some(Asks { phone, along })
     }
 
     /// Asks the account about `phone`, whose message came here with its
@@ -387,17 +409,24 @@ impl Taken {
         }
     }
 
-    /// Asks the account about `phone`.
-    pub(crate) fn ask(&self, phone: &str) -> Vouched {
+    /// Asks the account for a message in a run.
+    pub(crate) fn ask(&self, asks: &Asks) -> Vouched {
+        if asks.along {
+            return self.ask_of_moved(&asks.phone);
+        }
         match self.mailbox.get().and_then(Weak::upgrade) {
-            Some(mailbox) => mailbox.ask(phone),
+            Some(mailbox) => mailbox.ask(&asks.phone),
             None => Vouched::Unknown(Waits::Account),
         }
     }
 
-    pub(crate) fn is_from(&self, message: &str, phone: &str) -> bool {
+    /// Whether `said` of the phone `phone` holds for this message.
+    pub(crate) fn concerns(&self, message: &str, phone: &str, said: Vouched) -> bool {
         let row = self.row(message).ok().flatten();
-        row.is_some_and(|row| row.sender == Sender::Device(phone.to_string()))
+        row.is_some_and(|row| {
+            row.sender == Sender::Device(phone.to_string())
+                && !(row.along && said == Vouched::Unknown(Waits::Closed))
+        })
     }
 
     /// Whether a run has a message of a phone's that its agent has not

@@ -215,11 +215,12 @@ impl Taken {
         self.with((), true, |conn| {
             conn.execute(
                 "INSERT INTO taken_messages
-                    (message, phone, session, state, written, taken, harness, body, sender)
-                 VALUES (?1, ?2, ?3, 'held', ?4, ?5, ?6, ?7, ?8)
+                    (message, phone, session, state, written, taken, harness, body, sender,
+                     along)
+                 VALUES (?1, ?2, ?3, 'held', ?4, ?5, ?6, ?7, ?8, 1)
                  ON CONFLICT(message) DO UPDATE
                  SET state = 'held', session = ?3, taken = ?5, harness = ?6, body = ?7,
-                     sender = ?8, handed = NULL, agent = NULL
+                     sender = ?8, handed = NULL, agent = NULL, along = 1
                  WHERE state = 'moved'",
                 params![
                     message,

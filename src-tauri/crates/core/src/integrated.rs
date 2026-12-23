@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use crate::caller::By;
-use crate::taken::{State, Taken, Vouched};
+use crate::taken::{Asks, State, Taken, Vouched};
 
 use crate::events::{self, Sink};
 use crate::user_command::{self, Decoder, ForAgent, Shell};
@@ -3268,7 +3268,7 @@ struct Machine {
     checking: Option<Checking>,
     /// The phone the account just said was not removed, while what waited
     /// for that is handed over. What stays held is asked about again.
-    vouched: Option<String>,
+    vouched: Option<Asks>,
     /// The message last handed over to such an agent, until the agent
     /// names it in a turn or drops it, or the core gives up on it. Nothing
     /// more is handed over before.
@@ -3848,9 +3848,9 @@ impl Live {
                 continue;
             }
             if new != Some(held.message.as_str()) {
-                if let Some(phone) = self.asks_first(machine, &held.message) {
+                if let Some(asks) = self.asks_first(machine, &held.message) {
                     machine.held.push_front(held);
-                    self.check(machine, phone, true);
+                    self.check(machine, asks, true);
                     return Ok(went);
                 }
             }
@@ -3890,14 +3890,15 @@ impl Live {
 
     /// The phone of a message that waited here, where the account must say
     /// that it was not removed before the message goes.
-    fn asks_first(&self, machine: &Machine, message: &str) -> Option<String> {
-        let phone = self.taken.as_ref()?.asks_first(message)?;
-        (machine.vouched.as_ref() != Some(&phone)).then_some(phone)
+    fn asks_first(&self, machine: &Machine, message: &str) -> Option<Asks> {
+        let asks = self.taken.as_ref()?.asks_first(message)?;
+        let vouched = machine.vouched.as_ref();
+        (!vouched.is_some_and(|said| said.answers(&asks))).then_some(asks)
     }
 
-    /// Asks the account about `phone` on a thread of its own, after which
+    /// Has the account asked what `asks` names on a thread of its own, after which
     /// what is held goes on, into the running turn where it `steers`.
-    fn check(&self, machine: &mut Machine, phone: String, steers: bool) {
+    fn check(&self, machine: &mut Machine, asks: Asks, steers: bool) {
         let (Some(live), Some(taken)) = (self.me.upgrade(), self.taken.clone()) else {
             return;
         };
@@ -3905,8 +3906,8 @@ impl Live {
         let asked = std::thread::Builder::new()
             .name("phone".into())
             .spawn(move || {
-                let said = taken.ask(&phone);
-                live.checked(&taken, &phone, said);
+                let said = taken.ask(&asks);
+                live.checked(&taken, &asks, said);
             });
         if let Err(error) = asked {
             eprintln!("chord: a phone is not asked about: {error}");
@@ -3914,10 +3915,10 @@ impl Live {
         }
     }
 
-    /// The account was asked about `phone`. Where it was removed its held
+    /// The account was asked what `asks` names. Where it was removed its held
     /// messages are dropped, and where that is not known they wait outside
     /// the run, so that they hold up nothing.
-    fn checked(&self, taken: &Taken, phone: &str, said: Vouched) {
+    fn checked(&self, taken: &Taken, asks: &Asks, said: Vouched) {
         let mut machine = self.machine.lock().expect("machine lock");
         let machine = &mut *machine;
         let Some(checking) = machine.checking.take() else {
@@ -3929,9 +3930,12 @@ impl Live {
         let mut out = Vec::new();
         let mut waiting = Vec::new();
         if said != Vouched::Yes {
-            let (of_phone, others) = std::mem::take(&mut machine.held)
-                .into_iter()
-                .partition(|held| !held.command && taken.is_from(&held.message, phone));
+            let (of_phone, others) =
+                std::mem::take(&mut machine.held)
+                    .into_iter()
+                    .partition(|held| {
+                        !held.command && taken.concerns(&held.message, &asks.phone, said)
+                    });
             machine.held = others;
             let of_phone: VecDeque<Held> = of_phone;
             for Held { message, .. } in of_phone {
@@ -3958,7 +3962,7 @@ impl Live {
                 }
             }
         }
-        machine.vouched = (said == Vouched::Yes).then(|| phone.to_string());
+        machine.vouched = (said == Vouched::Yes).then(|| asks.clone());
         if checking.steers && machine.tracker.turn {
             // One that cannot be steered stays held for the turn's end.
             let _ = self.steer(machine, None);
@@ -4108,8 +4112,8 @@ impl Live {
             if machine.driver.awaiting_hold() || machine.driver.recording() || (holding && busy) {
                 return;
             }
-            if let Some(phone) = self.asks_first(machine, &front.message) {
-                self.check(machine, phone, false);
+            if let Some(asks) = self.asks_first(machine, &front.message) {
+                self.check(machine, asks, false);
                 return;
             }
             let held = machine.held.pop_front().expect("held");
@@ -9977,7 +9981,11 @@ pub(crate) mod tests {
         assert_eq!(bench.next(), None, "nothing goes before the answer");
         bench.live.take("question q2");
         let taken = Taken::new(None);
-        bench.live.checked(&taken, "phone", Vouched::Yes);
+        let asks = Asks {
+            phone: "phone".into(),
+            along: false,
+        };
+        bench.live.checked(&taken, &asks, Vouched::Yes);
         assert_eq!(
             bench.next().as_deref(),
             Some(format!("steer {M2} use the default").as_str())

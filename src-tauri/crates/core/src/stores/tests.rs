@@ -82,6 +82,13 @@ const WRITTEN: &[(&str, i64, &str, &str, &str)] = &[
         "eb0c7a658b072eb9",
     ),
     (
+        "runs",
+        10,
+        "messages that moved",
+        "9f6555a9cb822cd4",
+        "602a24ed6f287a05",
+    ),
+    (
         "notifications",
         1,
         "waits",

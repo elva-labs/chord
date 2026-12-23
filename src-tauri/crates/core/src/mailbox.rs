@@ -259,16 +259,21 @@ impl Mailbox {
     }
 
     /// Other devices may not open this machine, so nothing is read and no
-    /// phone is to leave more. Answers when to look again.
-    pub(crate) fn rests(&self) -> Duration {
+    /// phone is to leave more. The messages that came along with a session
+    /// that moved here go on all the same. Answers when to look again.
+    pub(crate) fn rests(&self, core: &Core, taken: &Taken) -> Duration {
+        self.waits.store(false, Ordering::SeqCst);
         let told = self.post.open().and_then(|opened| {
             if self.has_mail(&*opened)? {
                 self.mark(&*opened, false)?;
             }
-            Ok(())
+            self.settle(core, taken, &*opened, |row| row.along)
         });
         match told {
-            Ok(()) => OFF,
+            Ok(soon) => {
+                self.waits.store(soon.is_some(), Ordering::SeqCst);
+                soon.map_or(OFF, |soon| soon.min(OFF))
+            }
             Err(_) => REGULAR,
         }
     }
@@ -367,7 +372,7 @@ impl Mailbox {
             } else {
                 again = OFF;
             }
-            self.settle(core, taken, &*opened)
+            self.settle(core, taken, &*opened, |_| true)
         });
         match visited {
             Ok(soon) => {
@@ -427,19 +432,20 @@ impl Mailbox {
         Ok(())
     }
 
-    /// Goes through the messages that have not come to their end, until
-    /// none goes further.
+    /// Goes through the messages of `which` that have not come to their end,
+    /// until none goes further.
     fn settle(
         &self,
         core: &Core,
         taken: &Taken,
         opened: &dyn Opened,
+        which: impl Fn(&Row) -> bool,
     ) -> Result<Option<Duration>, String> {
         loop {
             let rows = taken.in_the_mail()?;
             lock(&self.missing).retain(|id, _| rows.iter().any(|row| row.message == *id));
             let (mut went, mut soon) = (false, None::<Duration>);
-            for row in rows {
+            for row in rows.into_iter().filter(&which) {
                 // A row before it may have changed this one's.
                 let Some(row) = taken.row(&row.message)? else {
                     continue;
@@ -835,7 +841,7 @@ fn work(core: &Weak<Core>, mailbox: &Mailbox) {
         };
         most = match &core.integrated.taken {
             Some(taken) if mailbox.is_open() => mailbox.visit(&core, taken),
-            Some(_) => mailbox.rests(),
+            Some(taken) => mailbox.rests(&core, taken),
             None => REGULAR,
         };
     }

@@ -438,7 +438,9 @@ impl Core {
             }
             _ => return Ok(()),
         }
-        if self.waits_for(taken, &row)?.is_some() {
+        // Without a mailbox nothing looks again at one that waits.
+        if self.mailbox.get().is_some() && self.waits_for(taken, &row)?.is_some() {
+            self.hand_over(taken, id, &row);
             return Ok(());
         }
         let vouched = match &row.sender {
@@ -450,11 +452,8 @@ impl Core {
         match vouched {
             Vouched::Yes => self.give(taken, id, &row),
             Vouched::Removed => self.drop_removed(taken, &row),
-            // The mailbox's thread asks again, unless it rests.
-            Vouched::Unknown(_) if self.mailbox.get().is_some_and(|mailbox| !mailbox.is_open()) => {
-                return Err("your account did not say whether its phone was removed".into());
-            }
-            Vouched::Unknown(_) => {}
+            // The mailbox's thread asks again.
+            Vouched::Unknown(_) => self.hand_over(taken, id, &row),
         }
         Ok(())
     }
@@ -492,15 +491,13 @@ impl Core {
         };
         let mut said = HashMap::new();
         for row in taken.in_the_mail().unwrap_or_default() {
-            let phone = Some(&row)
+            let asks = Some(&row)
                 .filter(|row| row.session == token)
                 .and_then(|row| taken.asks_first(&row.message));
-            let Some(phone) = phone else {
+            let Some(asks) = asks else {
                 continue;
             };
-            let said = said
-                .entry(phone)
-                .or_insert_with_key(|phone| taken.ask(phone));
+            let said = said.entry(asks).or_insert_with_key(|asks| taken.ask(asks));
             if *said == Vouched::Removed {
                 crate::integrated::drop_removed(&self.integrated, id, &row.message);
             }
@@ -515,7 +512,7 @@ impl Core {
         }
         row.needs_check().then(|| {
             let closed = self.mailbox.get().is_some_and(|mailbox| !mailbox.is_open());
-            if closed {
+            if closed && !row.along {
                 Waits::Closed
             } else {
                 Waits::Account

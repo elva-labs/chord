@@ -1074,7 +1074,9 @@ before it gives it to an agent, and then takes its entry out of the queue. A
 crash in between finds the message by its id and does not give it again. The
 destination asks the account whether the phone was removed, also where other
 devices may not open it, and drops the message of one that was. Where the
-account does not answer, the message waits.
+account does not answer, the message waits there and is asked about again.
+That holds until the agent is given it, also where it first stands behind a
+turn or its run ends.
 
 A destination says that it takes in such entries when it asks for the hold,
 or in its answer to the checks where the source sends the session. An

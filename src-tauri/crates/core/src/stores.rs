@@ -58,6 +58,7 @@ mod runs_0006_starting_checkouts;
 mod runs_0007_push_evidence;
 mod runs_0008_taken_messages;
 mod runs_0009_mailed_messages;
+mod runs_0010_messages_that_moved;
 
 /// The table in a store that says which migrations it has had.
 const RECORD: &str = "migrations";
@@ -150,6 +151,12 @@ pub static RUNS: Store = Store::new(
             name: "mailed messages",
             breaking: false,
             run: runs_0009_mailed_messages::run,
+        },
+        Migration {
+            number: 10,
+            name: "messages that moved",
+            breaking: false,
+            run: runs_0010_messages_that_moved::run,
         },
     ],
 );
