@@ -5,9 +5,8 @@ use super::Core;
 ))]
 use crate::account_here::holding::{Request, Status};
 use crate::taken::moving::device_of;
-use crate::taken::Vouched;
 use crate::{held_moves, integrated};
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::Path;
 
 impl Core {
@@ -120,9 +119,9 @@ impl Core {
             Err(why) => return warn(why),
         };
         let mut kept: Vec<serde_json::Value> = Vec::new();
-        let mut said = HashMap::new();
+        let mut silent = HashSet::new();
         for (i, event) in queue.iter().enumerate() {
-            if let Err(why) = self.deliver(id, token, event, &mut said) {
+            if let Err(why) = self.deliver(id, token, event, &mut silent) {
                 kept.push(event.clone());
                 let text: String = event["text"]
                     .as_str()
@@ -149,11 +148,11 @@ impl Core {
         id: &str,
         token: &str,
         event: &serde_json::Value,
-        said: &mut HashMap<String, Vouched>,
+        silent: &mut HashSet<String>,
     ) -> Result<(), String> {
         if let (Some(_), Some(taken)) = (device_of(event), &self.integrated.taken) {
             self.goes_on_here(id)?;
-            return self.deliver_moved(taken, id, token, event, said);
+            return self.deliver_moved(taken, id, token, event, silent);
         }
         let message = event["message"].as_str().ok_or("it has no id")?;
         let text = event["text"].as_str().ok_or("it has no text")?;

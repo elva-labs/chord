@@ -1796,6 +1796,22 @@ fn a_message_that_moved_here_goes_only_where_its_phone_was_not_removed() {
     end(core);
 }
 
+#[test]
+fn a_phone_removed_as_its_first_message_that_moved_here_goes_has_no_other_given() {
+    let place = Place::new("mail-moved-leaving");
+    // The agent takes messages at any time, so none waits in the run.
+    std::fs::write(place.project.join("queues"), "").unwrap();
+    let account = Account::new();
+    account.now().leaving.push(PHONE);
+    queue(&place, &[brought(M1, PHONE), brought(M2, PHONE)]);
+    let core = collecting(&place, &account);
+    start(&core);
+    let given = place.given(1);
+    assert!(given.len() == 1 && given[0].contains(M1), "{given:?}");
+    assert_eq!(state(&core, M2), Some(State::Passed));
+    end(core);
+}
+
 /// A core that collects from `account`, which other devices may open only
 /// where it is `open`.
 fn collecting_where(place: &Place, account: &Account, open: bool) -> Core {

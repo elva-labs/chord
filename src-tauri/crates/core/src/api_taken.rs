@@ -413,8 +413,9 @@ impl Core {
 
     /// Hands the run `id` the message of `entry`, which came with the
     /// session `token` as that moved here. It is written down first, and
-    /// from then on it goes as any other that waits here. `said` keeps what
-    /// the account said of each phone. An error says why the entry is still
+    /// from then on it goes as any other that waits here. The account is
+    /// asked about its phone for each message anew. The phones it gave no
+    /// answer for are in `silent`, whose other messages wait unasked. An error says why the entry is still
     /// needed.
     pub(super) fn deliver_moved(
         &self,
@@ -422,7 +423,7 @@ impl Core {
         id: &str,
         token: &str,
         entry: &serde_json::Value,
-        said: &mut HashMap<String, Vouched>,
+        silent: &mut HashSet<String>,
     ) -> Result<(), String> {
         let row = taken
             .arrived(token, &self.harness_of(id), entry)?
@@ -444,9 +445,14 @@ impl Core {
             return Ok(());
         }
         let vouched = match &row.sender {
-            Sender::Device(phone) => *said
-                .entry(phone.clone())
-                .or_insert_with_key(|phone| taken.ask_of_moved(phone)),
+            Sender::Device(phone) if silent.contains(phone) => Vouched::Unknown(Waits::Account),
+            Sender::Device(phone) => {
+                let vouched = taken.ask_of_moved(phone);
+                if matches!(vouched, Vouched::Unknown(_)) {
+                    silent.insert(phone.clone());
+                }
+                vouched
+            }
             _ => Vouched::Yes,
         };
         match vouched {
