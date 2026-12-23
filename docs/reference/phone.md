@@ -138,7 +138,10 @@ sign-out, device removal or removal of the screen lock.
 A message left in the account is also kept as the sealed and signed request
 that carries it, in a file of its own in the same storage. The file is
 encrypted with the account's keys and needs no key to be sent, so that it
-can go while the phone is locked. It is deleted once the message has ended,
+can go while the phone is locked. Where the message could not be saved with
+the others, the phone reads it back from this file when it next starts, and
+it goes on under the same id. The file is deleted once the message has
+ended, or once the message is 35 days old and no computer takes it any more,
 and with everything else on sign-out, device removal or removal of the
 screen lock. Beside it the phone keeps the ids of the computers that
 collect messages.

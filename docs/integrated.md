@@ -1055,7 +1055,9 @@ an hour.
 
 Each message is checked before it is used. It must carry the signature of a
 phone of the account that has not been removed, be addressed to this machine
-and have been written in the last 35 days. The core then goes on in this
+and have been written in the last 35 days. Where the account's key or the
+phone's certificate changed while the machine read its messages, the message
+is left for the next time and not dropped. The core then goes on in this
 order, so that a crash at any point loses nothing and gives nothing twice:
 
 1. It writes the sealed message to its database.

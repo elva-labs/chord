@@ -455,6 +455,10 @@ whatever the device list says, closing its sessions at once. When another
 device says it holds a removal the server does not give this machine, or a
 different one at the same place in the log, the machine accepts no session
 until the log it reads holds what that device holds, also after a restart.
+A machine that collects messages from the account reads the removals for that
+too, and keeps them in `~/.chord/remote/mail-removals.json` before it takes
+any message. A removal it has read once stands, also when the server leaves
+it out later.
 
 A device that removes another, or signs itself out, signs a removal that
 continues the log it holds. It keeps the signed removal before sending it,
