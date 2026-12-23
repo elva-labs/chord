@@ -1148,7 +1148,7 @@ export type IntegratedEventBody =
       input: unknown;
       truncated: boolean;
     }
-  | { type: "mcpApp"; call: string; token: string; server: string }
+  | { type: "mcpApp"; call: string; token: string; server: string; tool?: string; title?: string | null; autoOpen?: boolean }
   | { type: "toolOutput"; call: string; parent: string | null; delta: string }
   /** A call the turn ended without finishing finishes as an error with no
       output. */

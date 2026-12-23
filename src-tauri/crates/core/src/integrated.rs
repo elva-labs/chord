@@ -163,6 +163,9 @@ const OUTBOX_FULL: usize = 64;
 )]
 pub enum Event {
     McpApp {
+        title: Option<String>,
+        tool: String,
+        auto_open: bool,
         call: String,
         token: String,
         server: String,

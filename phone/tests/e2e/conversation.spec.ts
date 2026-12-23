@@ -670,6 +670,20 @@ test("secret answers clear on lock and leaving the page", async ({ page }) => {
   await expect(page.getByTestId("question-secret")).toHaveValue("");
 });
 
+test("live MCP apps name the view and point to the computer", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() });
+  for (const [server, tool, title] of [["chord", "present_app", "Delivery estimate"], ["demo", "plot", "Sales"]]) {
+    const call = server;
+    await tellEvent(page, { type: "toolStarted", parent: null, call, kind: "mcp", name: `mcp__${server}__${tool}` });
+    await tellEvent(page, { type: "toolFinished", parent: null, call, output: "Ready", error: false, changes: [], truncated: false });
+    await tellEvent(page, { type: "mcpApp", call, token: call, server, tool, title, autoOpen: server === "chord" });
+  }
+  await expect(page.getByTestId("app-text")).toHaveText([
+    "Delivery estimate · Open it on your computer", "Sales · demo · Open it on your computer",
+  ]);
+  await shoot(page, "phone-inline");
+});
+
 test("an MCP app step keeps its text without desktop controls", async ({ page }) => {
   const history = relayDone();
   history.items.push(
@@ -678,6 +692,8 @@ test("an MCP app step keeps its text without desktop controls", async ({ page })
     { at: NOW + 2, event: { type: "mcpApp", call: "app", token: "view", server: "demo" } },
   );
   await openConversation(page, { snapshot: null, history }, { sessions: list({ running: false, live: false }) });
+  await expect(page.getByTestId("app-text")).toHaveText("This app is no longer running.");
+  await expect(page.getByTestId("app-open")).toHaveCount(0);
   const step = page.getByTestId("step-row").filter({ hasText: /view/ });
   // Work and tool steps are folded independently.
   for (const fold of await page.getByTestId("work-line").all()) await fold.click();

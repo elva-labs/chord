@@ -373,7 +373,7 @@ pub const RUN_UNASKED: &[&str] = &[
 /// Named so that a tool added to the server is never left off either list
 /// by accident.
 pub const ASK_AS_POLICY_SAYS: &[&str] = &[
-    // Carries a self-contained view for the user to open.
+    // Shows a self-contained view in the conversation.
     "present_app",
     // Types a command into a terminal for the user to run, and moves the
     // keyboard there.
