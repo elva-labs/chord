@@ -725,9 +725,12 @@
   let sessionMenu = $state<{ id: string; up: boolean } | null>(null);
   let sessionMenuAt = $state(0);
   /** The submenu of the item the cursor is on is open, and the item its
-      keyboard cursor is on: -1 while the keyboard is still in the menu. */
+      keyboard cursor is on, by its id, so that it stays on the same one
+      when the others change: null while the keyboard is still in the menu. */
   let sessionSubOpen = $state(false);
-  let sessionSubAt = $state(-1);
+  let sessionSubId = $state<string | null>(null);
+  /** The machines Move to lists, by device, in the order it opened with. */
+  let targetOrder = $state<string[]>([]);
   /** The row whose menu offers its notes: one that keeps any, found as
       the menu opens. */
   let sessionMenuNotes = $state<string | null>(null);
@@ -833,7 +836,7 @@
               label: "Move to",
               title: "Go on with it on another of your machines",
               disabled: false,
-              children: targetsFor(session.token).map((target) => ({
+              children: targetsFor(session.token, targetOrder).map((target) => ({
                 id: `session-menu-move-to-${target.device}`,
                 label: target.name,
                 ...(target.why === null ? {} : { detail: target.why }),
@@ -951,10 +954,13 @@
     sessionMenu = { id, up };
     sessionMenuAt = 0;
     sessionSubOpen = false;
-    sessionSubAt = -1;
+    sessionSubId = null;
     sessionMenuNotes = null;
     const session = menuSession(id);
-    if (session !== null && sendable(session)) askTargets(session);
+    if (session !== null && sendable(session)) {
+      askTargets(session);
+      targetOrder = targetsFor(session.token).map((target) => target.device);
+    }
     if (session !== null)
       void hasNotes(session).then((kept) => {
         if (kept && sessionMenu?.id === id) sessionMenuNotes = session.key;
@@ -972,7 +978,7 @@
       const at = sessionItems.indexOf(item);
       if (at !== -1) sessionMenuAt = at;
       sessionSubOpen = true;
-      sessionSubAt = keys ? 0 : -1;
+      sessionSubId = keys ? (item.children[0]?.id ?? null) : null;
       return;
     }
     sessionMenu = null;
@@ -985,11 +991,11 @@
   function pointSessionItem(item: MenuItem, index: number) {
     if (item.children === undefined) {
       sessionSubOpen = false;
-      sessionSubAt = -1;
+      sessionSubId = null;
       return;
     }
     sessionMenuAt = index;
-    if (!sessionSubOpen) sessionSubAt = -1;
+    if (!sessionSubOpen) sessionSubId = null;
     sessionSubOpen = true;
   }
 
@@ -2043,22 +2049,23 @@
     const children = item?.children;
     // Inside a submenu the arrows walk its items, Enter runs one, and Left
     // or Escape go back to the item it opens from.
-    if (sessionSubOpen && sessionSubAt >= 0 && children !== undefined) {
+    const at = children?.findIndex((child) => child.id === sessionSubId) ?? -1;
+    if (sessionSubOpen && at >= 0 && children !== undefined) {
       switch (e.key) {
         case "ArrowDown":
-          sessionSubAt = Math.min(sessionSubAt + 1, children.length - 1);
+          sessionSubId = children[Math.min(at + 1, children.length - 1)].id;
           return true;
         case "ArrowUp":
-          sessionSubAt = Math.max(sessionSubAt - 1, 0);
+          sessionSubId = children[Math.max(at - 1, 0)].id;
           return true;
         case "Enter":
         case " ":
-          fromSessionMenu(children[sessionSubAt]);
+          fromSessionMenu(children[at]);
           return true;
         case "ArrowLeft":
         case "Escape":
           sessionSubOpen = false;
-          sessionSubAt = -1;
+          sessionSubId = null;
           e.stopPropagation();
           return true;
         default:
@@ -2690,7 +2697,7 @@
         <button
           role="menuitem"
           tabindex="-1"
-          class:at={sessionMenuAt === index && (item.children === undefined || sessionSubAt < 0)}
+          class:at={sessionMenuAt === index && (item.children === undefined || !item.children.some((child) => child.id === sessionSubId))}
           class:open={opened}
           class:destructive={item.destructive}
           onclick={() => fromSessionMenu(item)}
@@ -2720,16 +2727,16 @@
             aria-label={item.label}
             data-testid="session-submenu"
           >
-            {#each item.children as child, at (child.id)}
+            {#each item.children as child (child.id)}
               <button
                 role="menuitem"
                 tabindex="-1"
-                class:at={sessionSubAt === at}
+                class:at={sessionSubId === child.id}
                 class:told={child.detail !== undefined}
                 aria-label={child.detail === undefined ? undefined : child.label}
                 aria-describedby={child.detail === undefined ? undefined : `${child.id}-detail`}
                 onclick={() => fromSessionMenu(child)}
-                onpointerenter={() => (sessionSubAt = at)}
+                onpointerenter={() => (sessionSubId = child.id)}
                 disabled={child.disabled}
                 title={child.title}
                 data-testid={child.id}

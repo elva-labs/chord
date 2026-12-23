@@ -154,8 +154,8 @@ test("Move to names each machine, greys the ones that cannot take it, and says w
   await expect(page.getByTestId("session-menu-move-to-d-attic-detail")).toHaveText("Claude Code is not installed there");
   await expect(machines).toHaveText([
     "Juniper",
-    /^Willow\s*Asleep since /,
     /^Attic\s*Claude Code is not installed there$/,
+    /^Willow\s*Asleep since /,
     /^Fern\s*Needs a newer Chord$/,
   ]);
   await expect(machines.first()).toBeEnabled();
@@ -175,6 +175,7 @@ test("the keyboard walks the machines and sends it, past those that cannot take 
   for (let i = 0; i < at; i++) await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowRight");
   await expect(page.getByTestId("session-menu-move-to-d-juniper")).toHaveClass(/\bat\b/);
+  await expect(page.getByTestId("session-menu-move-to-d-attic")).toBeDisabled();
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   expect(await calls(page, "sessionHold")).toEqual([]);
@@ -182,6 +183,27 @@ test("the keyboard walks the machines and sends it, past those that cannot take 
   await page.keyboard.press("Enter");
   await expect(went(page)).toBeVisible();
   expect((await calls(page, "sessionHold"))[0]).toMatchObject(["sessionHold", HARBOR, { token, target: `id-${HOST}` }]);
+});
+
+test("a machine that turns out unable keeps its place, and Enter does not send to the next one", async ({ page }) => {
+  await setup(page);
+  await set(page, { __checksWait: true, __takeIn: { [HOST]: { state: "older" } } });
+  await row(page).click({ button: "right" });
+  const items = page.getByTestId("session-menu").locator("> [role=menuitem]");
+  const at = (await items.allInnerTexts()).findIndex((text) => text.startsWith("Move to"));
+  for (let i = 0; i < at; i++) await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowRight");
+  const juniper = page.getByTestId("session-menu-move-to-d-juniper");
+  await expect(juniper).toHaveClass(/\bat\b/);
+  await expect(juniper).toBeEnabled();
+  const before = await juniper.boundingBox();
+  await set(page, { __checksWait: false });
+  await expect(juniper).toBeDisabled();
+  await expect(juniper).toHaveClass(/\bat\b/);
+  expect((await juniper.boundingBox())!.y).toBe(before!.y);
+  await page.keyboard.press("Enter");
+  await expect(juniper).toBeVisible();
+  expect(await calls(page, "sessionHold")).toEqual([]);
 });
 
 test("what is written while the turn ends goes along unsent, and comes back with Undo", async ({ page }) => {

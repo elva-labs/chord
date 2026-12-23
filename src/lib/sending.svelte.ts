@@ -70,8 +70,8 @@ function readSent(): Record<string, Sent> {
 export const sending = $state({
   /** The sessions that went from here, by token. */
   sent: readSent(),
-  /** Why a machine cannot take a session, by both, as it last answered;
-      null where it can. */
+  /** Why a machine cannot take a session, by both, as it answered since the
+      menu opened; null where it can. */
   cannot: {} as Record<string, string | null>,
 });
 
@@ -154,16 +154,21 @@ function whyNot(machine: RelayMachine, token: string, now: number): string | nul
   }
 }
 
-/** The machines the session `token` can be sent to, those that can take it
+/** The machines the session `token` can be sent to: in the `order` of
+    device they were listed in before, and else those that can take it
     first. */
-export function targetsFor(token: string, now = Date.now()): Target[] {
+export function targetsFor(token: string, order: readonly string[] = [], now = Date.now()): Target[] {
+  const place = (one: Target) => {
+    const at = order.indexOf(one.device);
+    return at === -1 ? order.length + Number(one.why !== null) : at;
+  };
   return relay.machines
     .map((machine) => ({
       device: machine.device,
       name: machine.name === null ? "Another machine" : atStart(apart(machine.name)),
       why: whyNot(machine, token, now),
     }))
-    .sort((a, b) => Number(a.why !== null) - Number(b.why !== null));
+    .sort((a, b) => place(a) - place(b));
 }
 
 /** What a session of this machine reads as where the words are of one the
@@ -177,16 +182,23 @@ const asListed = (row: Session) =>
     notes: { brief: null, notes: [], items: [] },
   }) as unknown as ElsewhereSession;
 
+/** Which asking of the machines is the latest. */
+let asked = 0;
+
 /** Asks each machine that is there whether it can take the session of
-    `row`, for the menu. A machine that does not answer stays offered:
+    `row`, for the menu that opens. What they answered for an earlier one
+    does not count, also where it comes in later. A machine that does not answer stays offered:
     sending it there says why it could not. */
 export function askTargets(row: Session) {
+  const ask = ++asked;
+  sending.cannot = {};
   for (const machine of relay.machines) {
     if (machine.state !== "online" || !machine.choosable) continue;
     const key = `${machine.device} ${row.token}`;
     void (async () => {
       const { host } = await core().relayOpen(machine.device);
       const answer = await core().sessionTakeIn(host, { token: row.token });
+      if (ask !== asked) return;
       if (answer.state === "older") sending.cannot[key] = "Needs a newer Chord";
       else if (answer.state === "server") sending.cannot[key] = "A server cannot take sessions yet";
       else if (answer.state === "checks")

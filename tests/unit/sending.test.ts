@@ -347,7 +347,7 @@ describe("the machines a session can go to", () => {
     );
     askTargets(row);
     await settled();
-    const targets = targetsFor(token, at + 3_600_000);
+    const targets = targetsFor(token, [], at + 3_600_000);
     expect(targets.map(({ name, why }) => [name, why?.replace(/\d\d.\d\d( [AP]M)?/, "13:05") ?? null])).toEqual([
       ["Juniper", null],
       ["Willow", "Asleep since 13:05"],
@@ -355,6 +355,38 @@ describe("the machines a session can go to", () => {
       ["Fern", "Needs a newer Chord"],
       ["Oak", "Not open to your other machines"],
     ]);
+  });
+});
+
+describe("the machines while the menu is open", () => {
+  beforeEach(() => {
+    relay.machines = [machine({ device: "a", name: "Attic" }), machine({ device: "b", name: "Birch" })];
+    fake.relayOpen.mockImplementation((async (device: string) => ({ host: device })) as never);
+  });
+
+  it("keep their places when one turns out unable", async () => {
+    fake.sessionTakeIn.mockImplementation(async (host) => (host === "a" ? { state: "older" } : asked()));
+    askTargets(row);
+    const order = targetsFor(token).map((one) => one.device);
+    await settled();
+    expect(targetsFor(token, order).map(({ device, why }) => [device, why])).toEqual([["a", "Needs a newer Chord"], ["b", null]]);
+  });
+
+  it("are not judged by what they answered for an earlier menu", async () => {
+    fake.sessionTakeIn.mockResolvedValueOnce({ state: "older" }).mockResolvedValueOnce(asked());
+    askTargets(row);
+    await settled();
+    expect(sending.cannot[`a ${token}`]).not.toBeUndefined();
+    let late: (answer: TakenIn) => void = () => {};
+    fake.sessionTakeIn.mockImplementation(() => new Promise((resolve) => (late = resolve)));
+    askTargets(row);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(targetsFor(token).every((one) => one.why === null)).toBe(true);
+    fake.sessionTakeIn.mockRejectedValue(new Error("closed"));
+    askTargets(row);
+    late({ state: "older" });
+    await settled();
+    expect(targetsFor(token).every((one) => one.why === null)).toBe(true);
   });
 });
 
