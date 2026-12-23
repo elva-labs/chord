@@ -5,7 +5,7 @@ use crate::{
     Core,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use image::{codecs::jpeg::JpegEncoder, ImageReader};
+use image::{codecs::jpeg::JpegEncoder, ImageDecoder, ImageReader};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -48,26 +48,31 @@ impl Image {
     }
 }
 
-fn dimensions(data: &str) -> Option<(u32, u32)> {
-    let bytes = STANDARD.decode(data).ok()?;
-    ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?
-        .into_dimensions()
-        .ok()
-}
-
-fn thumbnail(data: &str) -> Option<String> {
+// The decoder may inflate embedded profiles before reporting dimensions.
+fn decoder(data: &str) -> Option<impl ImageDecoder + 'static> {
     let bytes = STANDARD.decode(data).ok()?;
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
     let mut limits = image::Limits::default();
-    limits.max_alloc = Some(128 * 1024 * 1024);
+    limits.max_alloc = Some(4 * 1024 * 1024);
     limits.max_image_width = Some(16384);
     limits.max_image_height = Some(16384);
     reader.limits(limits);
-    let mut picture = reader.decode().ok()?;
+    reader.into_decoder().ok()
+}
+
+fn dimensions(data: &str) -> Option<(u32, u32)> {
+    Some(decoder(data)?.dimensions())
+}
+
+fn thumbnail(data: &str) -> Option<String> {
+    let mut decoder = decoder(data)?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    limits.reserve(decoder.total_bytes()).ok()?;
+    decoder.set_limits(limits).ok()?;
+    let mut picture = image::DynamicImage::from_decoder(decoder).ok()?;
     for side in [320, 200, 128] {
         if picture.width().max(picture.height()) > side {
             picture = picture.thumbnail(side, side);
@@ -250,4 +255,23 @@ fn part(image: &Image, offset: usize) -> Result<Value, String> {
         .filter(|s| !s.is_empty())
         .ok_or("Invalid image offset.")?;
     Ok(json!({"mediaType":image.media_type, "data":data, "total":total}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{codecs::png::PngEncoder, ExtendedColorType, ImageEncoder};
+
+    #[test]
+    fn picture_headers_do_not_expand_large_colour_profiles() {
+        let mut bytes = vec![];
+        let mut png = PngEncoder::new(&mut bytes);
+        png.set_icc_profile(vec![1; 5 * 1024 * 1024]).unwrap();
+        png.write_image(&[1, 2, 3], 1, 1, ExtendedColorType::Rgb8)
+            .unwrap();
+        let data = STANDARD.encode(bytes);
+        assert!(decoder(&data)
+            .and_then(|mut d| d.icc_profile().ok().flatten())
+            .is_none());
+    }
 }
