@@ -80,8 +80,13 @@ impl Window {
 
 impl Watch {
     pub fn power(&self, asleep: bool) {
+        self.power_event(asleep, cfg!(target_os = "macos"));
+    }
+
+    fn power_event(&self, asleep: bool, paired_wake: bool) {
         let mut state = self.0.lock().unwrap();
-        state.asleep = asleep;
+        // Clock-based wake detection can miss short suspends.
+        state.asleep = asleep && paired_wake;
         state.clock.reset();
     }
 
@@ -277,6 +282,18 @@ mod tests {
             assert!(!clock.sample(start + SAMPLE * n, true));
         }
         assert!(clock.sample(start + SAMPLE * 216, true));
+    }
+
+    #[test]
+    fn short_suspend_without_a_wake_notification_starts_a_fresh_wait() {
+        let watch = Watch::default();
+        for paired in [true, false] {
+            watch.power_event(true, paired);
+            let state = watch.0.lock().unwrap();
+            assert_eq!(state.asleep, paired);
+            assert!(state.clock.previous.is_none());
+            assert_eq!(state.clock.silence, Duration::ZERO);
+        }
     }
 
     #[test]
