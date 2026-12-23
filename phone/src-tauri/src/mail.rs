@@ -171,11 +171,11 @@ impl Mail {
 
     /// Keeps the files in the no-backup folder `within` from here on, and
     /// has what still waits there handed over: an app may end just before it
-    /// asks for that.
-    pub fn open(&self, within: &Path) {
+    /// asks for that. `now` is the phone's time in milliseconds.
+    pub fn open(&self, within: &Path, now: u64) {
         let folder = folder(within);
         *self.folder() = Some(Arc::clone(&folder));
-        if self.later.get().is_some() && folder.waits(now_millis()) {
+        if self.later.get().is_some() && folder.waits(now) {
             self.later();
         }
     }

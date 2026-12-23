@@ -35,7 +35,7 @@ impl Writer {
     fn without_a_mailbox() -> Self {
         let (desk, phone) = paired();
         let mail = Mail::default();
-        mail.open(phone.home.path());
+        mail.open(phone.home.path(), NOW);
         let account = phone.pairing.seen().account.unwrap();
         Writer {
             desk,
@@ -105,7 +105,7 @@ fn a_message_is_sealed_once_and_left_in_the_account_with_the_same_bytes() {
     }
     // The app was closed and the words are asked for again.
     let mail = Mail::default();
-    mail.open(writer.phone.home.path());
+    mail.open(writer.phone.home.path(), NOW);
     let writer = Writer { mail, ..writer };
     assert_eq!(writer.seals(M1, "Open a private PR"), signed);
     for _ in 0..2 {
@@ -466,3 +466,6 @@ fn words_sent_on_are_never_found_as_the_message_they_were_in() {
     assert_eq!(writer.files(), 1);
     assert_eq!(writer.sends("deposit", M2), json!("waiting"));
 }
+
+#[path = "handover_tests.rs"]
+mod handover_tests;

@@ -593,6 +593,14 @@ pub(crate) mod ends {
         }
     }
 
+    /// Runs `what` to its end within a run that ends at a step.
+    pub fn without<T>(what: impl FnOnce() -> T) -> T {
+        let left = LEFT.take();
+        let done = what();
+        LEFT.set(left);
+        done
+    }
+
     /// Runs `what` until its step `at`. Answers whether it got to its end.
     pub fn at(at: usize, what: impl FnOnce()) -> bool {
         LEFT.set(Some(at));
@@ -602,6 +610,24 @@ pub(crate) mod ends {
             Ok(()) => true,
             Err(why) if why.is::<Ended>() => false,
             Err(why) => resume_unwind(why),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Stood::{self, *};
+
+    #[test]
+    fn what_the_account_said_only_goes_on() {
+        assert_eq!(Taken.after(Some(Waiting)), Taken);
+        assert_eq!(Waiting.after(Some(Taken)), Taken);
+        assert_eq!(TakenBack.after(Some(Taken)), TakenBack);
+        assert_eq!(Waiting.after(Some(Unfit)), Waiting);
+        for ended in [TakenBack, Refused, Expired, ComputerGone] {
+            for said in [Waiting, Taken, Unfit, Refused] {
+                assert_eq!(Stood::after(said, Some(ended)), ended);
+            }
         }
     }
 }
