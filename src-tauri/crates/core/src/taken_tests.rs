@@ -9,6 +9,7 @@ fn new<'a>(message: &'a str, written: Option<u64>) -> Incoming<'a> {
         written,
         again: false,
         signed: None,
+        device: None,
         body: Body {
             text: "Open a PR".into(),
             images: vec![],

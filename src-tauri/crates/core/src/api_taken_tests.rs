@@ -425,6 +425,7 @@ fn a_message_whose_agent_still_ends_waits_until_it_did() {
         written: None,
         again: false,
         signed: None,
+        device: None,
         body: Body {
             text: String::new(),
             images: vec![],
@@ -545,6 +546,7 @@ fn messages_left_go_in_the_order_written_and_say_they_are_late() {
             written: Some(at),
             again: false,
             signed: None,
+            device: None,
             body: Body {
                 text: message.into(),
                 images: vec![],

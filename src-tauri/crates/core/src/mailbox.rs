@@ -24,7 +24,7 @@ use chord_link::account_signin::Client;
 
 use crate::caller::{acting, By};
 use crate::integrated::now_millis;
-use crate::taken::{Body, Mailed, Row, Signed, State, Taken};
+use crate::taken::{Body, Mailed, Row, Sender, Signed, State, Taken};
 use crate::Core;
 
 /// How often the mailbox is read without being told to.
@@ -342,7 +342,15 @@ impl Mailbox {
 
     fn step(&self, core: &Core, taken: &Taken, opened: &Visit, row: &Row) -> Result<Step, String> {
         let Some(claim) = &row.claim else {
-            return Ok(Step::Stays);
+            let Sender::Device(from) = &row.sender else {
+                return Ok(Step::Stays);
+            };
+            // Its phone reached this machine, and starts the session itself.
+            let live = core.live_run(&row.session).is_some();
+            return match from.parse() {
+                Ok(from) if live => self.left(core, taken, opened, row, &from),
+                _ => Ok(Step::Stays),
+            };
         };
         let (Some(id), Some(from)) = (mail_id(&row.message), from(&claim.signed)) else {
             taken.claimed(&row.message, "", None)?;
@@ -358,31 +366,7 @@ impl Mailbox {
                 taken.claimed(&row.message, "", None)?;
                 return Ok(Step::Went);
             }
-            if taken.is_open(&row.message) {
-                return Ok(Step::Stays);
-            }
-            // One an earlier process was handing over waits only where the
-            // agent does not have it. The session's next run tells of one
-            // that may have been read.
-            match core.fate_of(row) {
-                State::Held => {}
-                State::Handing => return Ok(Step::Waits(REGULAR)),
-                _ => return Ok(Step::Stays),
-            }
-            // Nothing is started for a phone that is gone.
-            match asked(core, taken, &row.message, opened.phone(&from))? {
-                Phone::Allowed(_) => {}
-                Phone::Gone => {
-                    core.drop_removed(taken, row);
-                    return Ok(Step::Went);
-                }
-                Phone::Withheld => return Ok(Step::Waits(REGULAR)),
-            }
-            let by = row.body.as_ref().map(|body| body.by.clone());
-            let Some(run) = self.run(core, &row.session, by) else {
-                return Ok(Step::Waits(NOT_STARTED));
-            };
-            return self.give(core, taken, opened, &run, &row.message, &from);
+            return self.left(core, taken, opened, row, &from);
         }
         let gone = |message: &str| {
             taken.settle(message, State::Passed);
@@ -436,6 +420,43 @@ impl Mailbox {
         };
         taken.claimed(&row.message, &core.harness_of(&run), Some(&body))?;
         self.give(core, taken, opened, &run, &row.message, &from)
+    }
+
+    /// Hands over a message of the device `from` that waits here with its
+    /// words.
+    fn left(
+        &self,
+        core: &Core,
+        taken: &Taken,
+        opened: &Visit,
+        row: &Row,
+        from: &Id,
+    ) -> Result<Step, String> {
+        if taken.is_open(&row.message) {
+            return Ok(Step::Stays);
+        }
+        // One an earlier process was handing over waits only where the
+        // agent does not have it. The session's next run tells of one that
+        // may have been read.
+        match core.fate_of(row) {
+            State::Held => {}
+            State::Handing => return Ok(Step::Waits(REGULAR)),
+            _ => return Ok(Step::Stays),
+        }
+        // Nothing is started for a phone that is gone.
+        match asked(core, taken, &row.message, opened.phone(from))? {
+            Phone::Allowed(_) => {}
+            Phone::Gone => {
+                core.drop_removed(taken, row);
+                return Ok(Step::Went);
+            }
+            Phone::Withheld => return Ok(Step::Waits(REGULAR)),
+        }
+        let by = row.body.as_ref().map(|body| body.by.clone());
+        let Some(run) = self.run(core, &row.session, by) else {
+            return Ok(Step::Waits(NOT_STARTED));
+        };
+        self.give(core, taken, opened, &run, &row.message, from)
     }
 
     /// Hands the run `run` the one message `message`, where its phone is

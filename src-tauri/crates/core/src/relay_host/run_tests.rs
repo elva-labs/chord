@@ -428,6 +428,38 @@ fn a_device_of_the_account_opens_the_host_and_the_daemon_answers_its_hello() {
 }
 
 #[test]
+fn a_message_signed_by_another_device_than_the_one_connected_is_refused() {
+    let (hosting, handle) = hosting(false);
+    let mut session = hosting.opened(id(0x5e));
+    // What the hello says of the client counts for nothing.
+    hosting.hello_with(
+        &mut session,
+        json!({
+            "protocol": [PROTOCOL_OLDEST, PROTOCOL],
+            "client": id(0x02),
+            "device": id(0x02),
+        }),
+    );
+    let send = |request: u64, from: Id| {
+        json!({ "id": request, "method": "integrated_send", "params": {
+            "id": "int-none",
+            "message": "0b5e6f0a-6a53-4b1c-9a8e-111111111111",
+            "text": "Go on",
+            "written": 1_800_000_000_000_u64,
+            "signed": { "from": from, "written": 1_800_000_000 },
+        }})
+    };
+    let refused = hosting.call(&mut session, send(2, id(0x02)));
+    let error = refused["error"].to_string();
+    assert!(error.contains("signed by another device"), "{refused}");
+    let own = hosting.call(&mut session, send(3, hosting.client.id));
+    let error = own["error"].to_string();
+    assert!(!error.contains("signed by another device"), "{own}");
+    stop(handle);
+    hosting.connection.disconnect();
+}
+
+#[test]
 fn the_mailbox_is_read_once_connected_and_when_the_account_says_so() {
     let (hosting, handle) = hosting(false);
     hosting.mail.recv_timeout(PATIENCE).expect("once connected");

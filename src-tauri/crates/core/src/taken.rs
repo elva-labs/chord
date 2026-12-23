@@ -25,6 +25,11 @@
 //! kept in its envelope and goes to no agent until the claim is answered:
 //! the phone may still take it back.
 //!
+//! Every row says which device of the account its message is from, by the
+//! connection it came over or the signature in the mailbox. One that waits
+//! is given to an agent only once the account says that device was not
+//! removed. A row that does not say is `unknown`.
+//!
 //! The words are kept only while the row is `held` or `handing`. Rows go
 //! [`KEEP`] after they were written, and a message older than that is not
 //! taken.
@@ -142,6 +147,9 @@ pub(crate) struct Incoming<'a> {
     pub again: bool,
     /// The device leaves it in the account's mailbox too.
     pub signed: Option<&'a Signed>,
+    /// The device of the account whose own connection it came over. None
+    /// for a client that did not come by the account.
+    pub device: Option<&'a str>,
     pub body: Body,
 }
 
@@ -166,7 +174,30 @@ pub(crate) struct Row {
     pub after: Option<String>,
     /// Its envelope, until its words are kept or have gone.
     pub sealed: Option<Vec<u8>>,
+    pub sender: Sender,
     pub claim: Option<Claim>,
+}
+
+/// Where a message is from, as far as its row says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Sender {
+    /// A device of the account, by its id.
+    Device(String),
+    /// A client that did not come by the account, such as a computer over
+    /// SSH, whose access the account has no say in.
+    NoAccount,
+    /// The row does not say.
+    NotKept,
+}
+
+impl Sender {
+    fn read(kept: Option<String>) -> Sender {
+        match kept {
+            None => Sender::NotKept,
+            Some(id) if id.is_empty() => Sender::NoAccount,
+            Some(id) => Sender::Device(id),
+        }
+    }
 }
 
 impl Row {
@@ -174,7 +205,13 @@ impl Row {
     /// the agent is given the message, once it waits here. As it comes over
     /// its phone's own live connection it is given without.
     pub(crate) fn needs_check(&self) -> bool {
-        self.claim.is_some()
+        self.sender != Sender::NoAccount
+    }
+
+    /// Whether it waits with its words and nothing says whose they are, so
+    /// nothing can be asked about it.
+    pub(crate) fn of_nobody(&self) -> bool {
+        self.state == State::Held && self.body.is_some() && self.sender == Sender::NotKept
     }
 
     /// Whether it waits for the mailbox to say it is this machine's.
@@ -236,7 +273,7 @@ fn row(row: &SqlRow) -> rusqlite::Result<Row> {
     };
     let (sender, signed): (Option<String>, _) = (row.get(13)?, number(14)?);
     let claimed: Option<bool> = row.get(15)?;
-    let claim = sender.zip(signed).zip(claimed);
+    let claim = sender.clone().zip(signed).zip(claimed);
     Ok(Row {
         message: row.get(0)?,
         session: row.get(1)?,
@@ -251,6 +288,7 @@ fn row(row: &SqlRow) -> rusqlite::Result<Row> {
         label: row.get(10)?,
         after: row.get(11)?,
         sealed: row.get(12)?,
+        sender: Sender::read(sender),
         claim: claim.map(|((from, written), claimed)| Claim {
             signed: Signed { from, written },
             owed: !claimed,
@@ -353,6 +391,7 @@ impl Taken {
         let body = new
             .written
             .and_then(|_| serde_json::to_string(&new.body).ok());
+        let sender = new.device.unwrap_or_default();
         self.with(Found::Ours, true, |conn| {
             conn.execute(
                 "DELETE FROM taken_messages WHERE taken < ?1",
@@ -363,7 +402,7 @@ impl Taken {
                     (message, phone, session, state, written, taken, harness, body,
                      sender, signed, claimed)
                  VALUES (?1, ?2, ?3, 'held', ?4, ?5, ?6, ?7, ?8, ?9,
-                     CASE WHEN ?8 IS NOT NULL THEN 0 END)",
+                     CASE WHEN ?9 IS NOT NULL THEN 0 END)",
                 params![
                     new.message,
                     new.body.by.client,
@@ -372,25 +411,33 @@ impl Taken {
                     now as i64,
                     new.harness,
                     body,
-                    new.signed.map(|signed| &signed.from),
+                    sender,
                     new.signed.map(|signed| signed.written as i64),
                 ],
             )?;
             if made == 1 {
                 return Ok(Found::Ours);
             }
-            let state = conn.query_row(
-                "SELECT state FROM taken_messages WHERE message = ?1",
-                [new.message],
-                |row| Ok(State::read(&row.get::<_, String>(0)?)),
+            let (state, others) = conn.query_row(
+                "SELECT state, signed IS NOT NULL AND sender <> ?2
+                 FROM taken_messages WHERE message = ?1",
+                [new.message, sender],
+                |row| Ok((State::read(&row.get::<_, String>(0)?), row.get(1)?)),
             )?;
             if state == State::Held {
-                // One the mailbox gave first has no words here yet.
+                if others {
+                    // The mailbox has it from another device, which signed it.
+                    return Ok(Found::Known(state));
+                }
+                // One the mailbox gave first has no words here yet. Words
+                // that wait here are of the device the row names, so where
+                // that changes they change with it.
                 conn.execute(
-                    "UPDATE taken_messages SET body = ?2, harness = ?3
-                     WHERE message = ?1 AND state = 'held' AND body IS NULL
-                       AND sealed IS NOT NULL AND session = ?4",
-                    params![new.message, body, new.harness, new.session],
+                    "UPDATE taken_messages
+                     SET body = CASE WHEN sender IS ?5 THEN COALESCE(body, ?2) ELSE ?2 END,
+                         harness = ?3, sender = ?5
+                     WHERE message = ?1 AND state = 'held' AND session = ?4",
+                    params![new.message, body, new.harness, new.session, sender],
                 )?;
                 return Ok(Found::Left);
             }
@@ -402,7 +449,8 @@ impl Taken {
             let taken = conn.execute(
                 "UPDATE taken_messages
                  SET state = 'held', session = ?2, harness = ?3, written = ?4, body = ?5,
-                     taken = ?6, handed = NULL, agent = NULL
+                     taken = ?6, handed = NULL, agent = NULL,
+                     sender = CASE WHEN signed IS NULL THEN ?8 ELSE sender END
                  WHERE message = ?1 AND state = ?7",
                 params![
                     new.message,
@@ -411,7 +459,8 @@ impl Taken {
                     new.written.map(|at| at as i64),
                     body,
                     now as i64,
-                    state.name()
+                    state.name(),
+                    sender
                 ],
             )?;
             Ok(if taken == 1 {
@@ -424,7 +473,8 @@ impl Taken {
 
     /// Writes down a message found in the mailbox, before it is claimed
     /// there. One that is known here already only owes the claim, whatever
-    /// became of it. False where another phone's message has the id.
+    /// became of it, but words that wait here and are not known to be this
+    /// phone's give way to its envelope. False where another phone's message has the id.
     pub(crate) fn mailed(&self, mail: &Mailed) -> Result<bool, String> {
         let now = now_millis();
         let kept = self.with(false, true, |conn| {
@@ -446,9 +496,17 @@ impl Taken {
                 ],
             )?;
             conn.execute(
-                "UPDATE taken_messages SET sender = ?2, signed = ?3, claimed = 0
+                "UPDATE taken_messages
+                 SET sender = ?2, signed = ?3, claimed = 0,
+                     body = CASE WHEN state = 'held' AND sender IS NULL THEN NULL ELSE body END,
+                     sealed = CASE WHEN state = 'held' AND sender IS NULL THEN ?4 ELSE sealed END
                  WHERE message = ?1 AND (sender IS NULL OR sender = ?2)",
-                params![mail.message, mail.signed.from, mail.signed.written as i64],
+                params![
+                    mail.message,
+                    mail.signed.from,
+                    mail.signed.written as i64,
+                    mail.sealed
+                ],
             )
             .map(|own| own == 1)
         });
@@ -484,14 +542,14 @@ impl Taken {
         Ok(())
     }
 
-    /// The messages the mailbox has a part in that are not at their end
-    /// there or here, in the order written.
+    /// The messages that owe a claim in the mailbox, and those that wait
+    /// here for what the account says of their device, in the order written.
     pub(crate) fn in_the_mail(&self) -> Result<Vec<Row>, String> {
         self.with(vec![], false, |conn| {
             conn.prepare(&format!(
                 "SELECT {COLUMNS} FROM taken_messages
                  WHERE claimed = 0
-                    OR (claimed = 1 AND state IN ('held', 'handing') AND body IS NOT NULL)
+                    OR (sender <> '' AND state IN ('held', 'handing') AND body IS NOT NULL)
                  ORDER BY written, rowid"
             ))?
             .query_map([], row)?
@@ -694,6 +752,18 @@ impl Taken {
             conn.execute(
                 "UPDATE taken_messages SET taken = taken - ?2 WHERE message = ?1",
                 params![message, by.as_millis() as i64],
+            )
+        })
+        .unwrap();
+    }
+
+    /// Has the row not say whose message it is.
+    #[cfg(test)]
+    pub(crate) fn forget_sender(&self, message: &str) {
+        self.with(0, false, |conn| {
+            conn.execute(
+                "UPDATE taken_messages SET sender = NULL WHERE message = ?1",
+                [message],
             )
         })
         .unwrap();

@@ -279,6 +279,18 @@ impl Served {
         writer: Box<dyn Write + Send>,
         closer: Option<Closer>,
     ) -> Option<ClientId> {
+        self.client_of(reader, writer, closer, None)
+    }
+
+    /// Serves one client as [`Served::client`] does, whose connection was
+    /// accepted for the account's device `device`.
+    pub(crate) fn client_of(
+        self: &Arc<Self>,
+        reader: impl BufRead,
+        writer: Box<dyn Write + Send>,
+        closer: Option<Closer>,
+        device: Option<String>,
+    ) -> Option<ClientId> {
         let mut requests = reader.lines().map_while(Result::ok).filter_map(|line| {
             if line.trim().is_empty() {
                 return None;
@@ -308,7 +320,7 @@ impl Served {
             return None;
         }
         let client = if first.method == "hello" {
-            match self.greet(first, writer, closer) {
+            match self.greet(first, writer, closer, device) {
                 Ok(client) => client,
                 Err(refused) => {
                     // Refused: the answer says why, and nothing more is
@@ -318,7 +330,16 @@ impl Served {
                 }
             }
         } else {
-            let (client, _) = self.hub.connect(writer, closer, self.fresh_start());
+            let (client, _) = self.hub.join(
+                writer,
+                closer,
+                self.fresh_start(),
+                Hello {
+                    device,
+                    ..Hello::default()
+                },
+                |_| None,
+            );
             self.run(client, first);
             client
         };
@@ -340,6 +361,7 @@ impl Served {
         hello: Request,
         writer: Box<dyn Write + Send>,
         closer: Option<Closer>,
+        device: Option<String>,
     ) -> Result<ClientId, ClientId> {
         let phone_list = hello.params["phoneList"] == true;
         let params: HelloParams = serde_json::from_value(hello.params.clone()).unwrap_or_default();
@@ -412,6 +434,7 @@ impl Served {
                 protocol,
                 who,
                 conducts: params.conducts,
+                device,
             },
             |joined| {
                 let resumed = wanted.is_some() && matches!(joined.replay, Replay::Tail { .. });

@@ -11,6 +11,7 @@ use chord_link::account_crypto::wire::{
 use chord_link::account_mail::{Letter, Mail, Phone};
 
 const PHONE: Id = chord_link::account_crypto::wire::Fixed([7; 16]);
+const OTHER: Id = chord_link::account_crypto::wire::Fixed([8; 16]);
 
 fn id(message: &str) -> Id {
     (*uuid::Uuid::parse_str(message).unwrap().as_bytes()).into()
@@ -219,18 +220,31 @@ fn end(core: Core) {
 }
 
 fn direct(core: &Core, id: &str, message: &str, signed: &Signed) -> Result<(), String> {
-    let written = signed.written * 1_000;
-    acting(phone(), || {
-        core.integrated_take_in(
-            id,
-            message,
-            "Open a PR",
-            &[],
-            &[],
-            None,
-            Some(written),
-            Some(signed),
-        )
+    over(Some(PHONE), core, id, message, Some(signed))
+}
+
+/// Sends `message` over a connection of the account's device `device`.
+fn over(
+    device: Option<Id>,
+    core: &Core,
+    id: &str,
+    message: &str,
+    signed: Option<&Signed>,
+) -> Result<(), String> {
+    let written = signed.map_or_else(now, |signed| signed.written * 1_000);
+    crate::caller::from_device(device.map(|device| device.to_string()), || {
+        acting(phone(), || {
+            core.integrated_take_in(
+                id,
+                message,
+                "Open a PR",
+                &[],
+                &[],
+                None,
+                Some(written),
+                signed,
+            )
+        })
     })
 }
 
@@ -656,7 +670,6 @@ fn a_session_started_by_hand_is_not_given_the_claimed_message_of_a_removed_phone
 
 #[test]
 fn of_two_phones_with_messages_in_a_session_only_the_one_not_removed_has_its_given() {
-    const OTHER: Id = chord_link::account_crypto::wire::Fixed([8; 16]);
     for (first, second) in [(PHONE, OTHER), (OTHER, PHONE)] {
         let place = Place::new(&format!("mail-two-phones-{}", first == PHONE));
         let account = Account::new();
@@ -760,5 +773,156 @@ fn a_direct_message_left_waiting_is_checked_once_its_phone_is_gone() {
     visit(&core);
     assert_eq!(state(&core, M1), Some(State::Passed));
     assert!(place.given(0).is_empty());
+    end(core);
+}
+
+#[test]
+fn a_message_another_device_signed_is_refused_over_the_connection_of_this_one() {
+    let place = Place::new("mail-not-its-own");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    let id = start(&core);
+    let signed = account.deposit(M1, "Open a PR", None);
+    for connected in [Some(OTHER), None] {
+        let sent = over(connected, &core, &id, M1, Some(&signed));
+        assert_eq!(sent, Err(NOT_ITS_OWN.into()));
+    }
+    assert!(taken(&core).row(M1).unwrap().is_none());
+    assert_eq!(account.stands(M1), Some(Stands::Waiting));
+    assert!(place.given(0).is_empty());
+    direct(&core, &id, M1, &signed).unwrap();
+    assert_eq!(place.given(1).len(), 1);
+    end(core);
+}
+
+/// A process that ended as a message the mailbox knows nothing of came in
+/// over a connection of `device`.
+fn ended_unsigned(place: &Place, account: &Account, device: Option<Id>) {
+    let core = collecting(place, account);
+    let id = start(&core);
+    taken(&core).dies_at(Point::BeforeHanding);
+    let _ = over(device, &core, &id, M1, None);
+    assert!(until(|| taken(&core).dead()));
+    end(core);
+    place.forget_given();
+}
+
+#[test]
+fn a_message_the_mailbox_does_not_know_is_checked_as_any_other_after_a_crash() {
+    for mailbox in [MessagesState::On, MessagesState::Off] {
+        let place = Place::new(&format!("mail-unsigned-{mailbox:?}"));
+        let account = Account::new();
+        account.now().mailbox = mailbox;
+        ended_unsigned(&place, &account, Some(PHONE));
+
+        // Nothing is started for it: its phone starts the session itself.
+        let core = collecting(&place, &account);
+        visit(&core);
+        assert_eq!(core.live_run("t-1"), None);
+        account.now().down = true;
+        let id = start(&core);
+        visit(&core);
+        assert_eq!(waits(&core, M1), Some(Waits::Account));
+        assert_eq!(seen(&core, &id, M1).unwrap()["waits"], "account");
+        assert!(place.given(0).is_empty());
+
+        account.now().down = false;
+        visit(&core);
+        assert_eq!(place.given(1).len(), 1);
+        end(core);
+    }
+}
+
+#[test]
+fn a_message_the_mailbox_does_not_know_of_a_phone_removed_since_is_never_given() {
+    let place = Place::new("mail-unsigned-removed");
+    let account = Account::new();
+    ended_unsigned(&place, &account, Some(PHONE));
+    let core = collecting(&place, &account);
+    account.now().removed.push(PHONE);
+    let id = start(&core);
+    visit(&core);
+    assert_eq!(state(&core, M1), Some(State::Passed));
+    assert_eq!(seen(&core, &id, M1).unwrap()["error"], REMOVED);
+    assert!(place.given(0).is_empty());
+    end(core);
+}
+
+#[test]
+fn a_message_that_came_by_no_account_is_handed_over_without_asking_it() {
+    let place = Place::new("mail-no-account");
+    let account = Account::new();
+    ended_unsigned(&place, &account, None);
+    let core = collecting(&place, &account);
+    account.now().down = true;
+    start(&core);
+    assert_eq!(place.given(1).len(), 1);
+    end(core);
+}
+
+#[test]
+fn a_message_kept_without_its_sender_is_not_known_and_never_given() {
+    // Whether the session starts first or its phone asks first.
+    for starts in [true, false] {
+        let place = Place::new(&format!("mail-of-nobody-{starts}"));
+        let account = Account::new();
+        ended_unsigned(&place, &account, Some(PHONE));
+        let core = collecting(&place, &account);
+        taken(&core).forget_sender(M1);
+        if starts {
+            let id = start(&core);
+            let told = seen(&core, &id, M1).unwrap();
+            assert_eq!(
+                (&told["state"], &told["error"]),
+                (&"dropped".into(), &OF_NOBODY.into())
+            );
+        }
+        assert_eq!(state(&core, M1), Some(State::Unknown));
+        if !starts {
+            start(&core);
+        }
+        visit(&core);
+        assert!(place.given(0).is_empty());
+        end(core);
+    }
+}
+
+#[test]
+fn a_message_kept_without_its_sender_is_its_phones_once_that_sends_it_again() {
+    let place = Place::new("mail-of-nobody-again");
+    let account = Account::new();
+    ended_unsigned(&place, &account, Some(PHONE));
+    let core = collecting(&place, &account);
+    taken(&core).forget_sender(M1);
+    account.deposit(M1, "Open a PR", None);
+    visit(&core);
+    // The words are those the mailbox had, which its phone signed.
+    assert_eq!(place.given(1).len(), 1);
+    assert_eq!(account.stands(M1), Some(Stands::Taken));
+    end(core);
+}
+
+#[test]
+fn the_words_that_wait_are_always_of_the_device_the_row_names() {
+    let place = Place::new("mail-other-device");
+    let account = Account::new();
+    ended_unsigned(&place, &account, Some(OTHER));
+    let core = collecting(&place, &account);
+    let id = start(&core);
+    // The phone signed in again since, as another device of the account.
+    taken(&core).dies_at(Point::BeforeHanding);
+    let _ = over(Some(PHONE), &core, &id, M1, None);
+    end(core);
+    place.forget_given();
+    let core = collecting(&place, &account);
+    account.now().removed.push(OTHER);
+    start(&core);
+    visit(&core);
+    assert_eq!(place.given(1).len(), 1);
+
+    // One the mailbox has is of the device that signed it.
+    claimed(&core, M2, OTHER);
+    let id = core.live_run("t-1").unwrap();
+    assert_eq!(over(Some(PHONE), &core, &id, M2, None), Err(ALREADY.into()));
     end(core);
 }

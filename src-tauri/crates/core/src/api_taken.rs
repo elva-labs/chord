@@ -19,6 +19,12 @@ pub(crate) const UNKNOWN: &str = "Chord can't tell whether the agent read the me
 /// Why a message of a phone that was removed is given to no agent.
 const REMOVED: &str = "the phone it came from was removed";
 
+/// Why a message that says another device signed it is not taken.
+const NOT_ITS_OWN: &str = "the message was signed by another device than the one connected";
+
+/// Why a message kept without the device it is from is given to no agent.
+const OF_NOBODY: &str = "Chord can't tell which device the message came from";
+
 const ALREADY: &str = "that message was sent already";
 
 const LET_GO: &str = "the session let go of that message before the agent took it";
@@ -97,6 +103,15 @@ fn commands(text: &str) -> bool {
         .is_some_and(|name| !name.contains('/'))
 }
 
+/// Why what became of the message of `row` is not known.
+fn unknown(row: &Row) -> &'static str {
+    if row.of_nobody() {
+        OF_NOBODY
+    } else {
+        UNKNOWN
+    }
+}
+
 fn holds(history: &crate::integrated::History, message: &str) -> bool {
     history
         .items
@@ -168,6 +183,10 @@ impl Core {
         let (Some(by), Some(taken)) = (crate::caller::current(), &self.integrated.taken) else {
             return self.integrated_send_as(id, message, text, images, answering, sender);
         };
+        let device = crate::caller::device();
+        if signed.is_some_and(|signed| device.as_ref() != Some(&signed.from)) {
+            return Err(NOT_ITS_OWN.into());
+        }
         let token = crate::integrated::token(&self.integrated, id);
         let signed = signed.filter(|signed| {
             written.is_some() && images.is_empty() && crate::mailbox::names(message, signed)
@@ -193,6 +212,7 @@ impl Core {
             written,
             again,
             signed,
+            device: device.as_deref(),
             body: Body {
                 text: text.to_string(),
                 images: images.to_vec(),
@@ -260,7 +280,7 @@ impl Core {
         match taken.row(checked.message()) {
             Ok(Some(row)) => match self.settle_left(taken, &row) {
                 (State::Held, _) => self.give(taken, id, &row),
-                (State::Unknown, true) => self.tell_left(id, &row, UNKNOWN),
+                (State::Unknown, true) => self.tell_left(id, &row, unknown(&row)),
                 _ => {}
             },
             Ok(None) => {}
@@ -418,7 +438,7 @@ impl Core {
         for row in rows {
             match self.settle_left(taken, &row) {
                 (State::Held, _) => self.hand_over(taken, id, &row),
-                (State::Unknown, true) => self.tell_left(id, &row, UNKNOWN),
+                (State::Unknown, true) => self.tell_left(id, &row, unknown(&row)),
                 (State::Handing, _) => old.extend(row.agent),
                 _ => {}
             }
@@ -547,8 +567,17 @@ impl Core {
 
     /// The state of a message no run of this process has, with one found on
     /// its way to the agent held against the harness's own history first,
-    /// and whether it was this call that settled it.
+    /// and whether it was this call that settled it. One that waits and
+    /// does not say whose it is can be asked about nowhere, so it is not
+    /// given and its phone is told that it is not known.
     fn settle_left(&self, taken: &Taken, row: &Row) -> (State, bool) {
+        if row.of_nobody() {
+            if !taken.claim(&row.message) {
+                return (row.state, false);
+            }
+            taken.settle(&row.message, State::Unknown);
+            return (State::Unknown, true);
+        }
         if row.state != State::Handing {
             return (row.state, false);
         }

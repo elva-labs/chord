@@ -202,9 +202,9 @@ impl Hosts for Desktop {
     fn apply(&mut self, out: Out) -> Hosted {
         match out {
             Out::Publish { to, frame } => Hosted::Publish { to, frame },
-            Out::Attach { session, .. } => {
+            Out::Attach { session, peer } => {
                 if let Some(hosting) = &mut self.hosting {
-                    hosting.link.attach(session);
+                    hosting.link.attach(session, peer);
                 }
                 Hosted::Attached
             }

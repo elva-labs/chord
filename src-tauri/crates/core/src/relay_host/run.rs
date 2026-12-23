@@ -822,8 +822,8 @@ impl Running {
                         let _ = up.connection.publish(to, frame);
                     }
                 }
-                Out::Attach { session, .. } => {
-                    self.link.attach(session);
+                Out::Attach { session, peer } => {
+                    self.link.attach(session, peer);
                     attached_changed = true;
                 }
                 Out::Lines { session, lines } => match self.link.lines(session, lines) {
