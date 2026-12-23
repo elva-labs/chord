@@ -42,6 +42,11 @@ struct Kept {
 }
 
 impl Sent {
+    /// A requested frame precedes new traffic and is already in the session cache.
+    pub fn retry(&mut self) {
+        self.again += 1;
+    }
+
     /// Notes `frame`, published to `to` at `now`, unless it goes again.
     pub fn sent(&mut self, now: Instant, to: Id, frame: &[u8]) {
         if self.again > 0 {

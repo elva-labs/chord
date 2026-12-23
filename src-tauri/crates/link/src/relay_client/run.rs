@@ -1034,6 +1034,10 @@ impl<H: Hosts> Running<H> {
     /// device's, may have lost them.
     fn send_again(&mut self, to: Option<Id>, now: Instant) {
         let again = self.sent.again(now, to);
+        self.prepend(again);
+    }
+
+    fn prepend(&mut self, again: Vec<(Id, Vec<u8>)>) {
         let count = again.len() as u64;
         for frame in again.into_iter().rev() {
             self.outbox.push_front(frame);
@@ -1216,6 +1220,10 @@ impl<H: Hosts> Running<H> {
         for incoming in received.incoming {
             let _ = held.lines.send(incoming_line(incoming));
         }
+        if let Some(frame) = received.retry {
+            self.sent.retry();
+            self.prepend(vec![(from, frame)]);
+        }
         if received.opened {
             self.peer_lives(from);
         }
@@ -1355,6 +1363,11 @@ impl<H: Hosts> Running<H> {
                 Some(Side::Client) => {
                     let (to, frame) = self.outbox.pop_front().expect("there is a front");
                     self.published += 1;
+                    if let Ok((header, _)) = FrameHeader::parse(&frame) {
+                        if let Some(held) = self.sessions.get_mut(&header.session) {
+                            held.session.published(&header, &frame, now);
+                        }
+                    }
                     self.sent.sent(now, to, &frame);
                     let _ = self.publish(now, Some(to), frame);
                 }

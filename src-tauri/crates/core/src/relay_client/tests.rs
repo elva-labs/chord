@@ -1209,6 +1209,50 @@ mod through_the_broker {
     }
 
     #[test]
+    fn large_phone_list_repairs_a_lost_frame_and_survives_a_network_switch() {
+        for lost in [true, false] {
+            let world = large_list();
+            world.host();
+            let connection = Connection::unopened(Box::new(|_, _| {}));
+            connection.reopen_carried(world.opening.open(world.here.id).unwrap());
+            let greeting = connection
+                .hello(
+                    json!({"label":"Phone","protocol":[RANGE.oldest,RANGE.newest],
+                "phoneList":true,"can":["frameRepair"]}),
+                    PATIENCE,
+                )
+                .unwrap();
+            assert!(greeting.get("sessions").is_none());
+            if lost {
+                world._broker.fault_frame(world.there.id, 4, false);
+            } else {
+                // A suspended receiver leaves its frames at the broker.
+                world._broker.keep(world.there.id);
+            }
+            let start = Instant::now();
+            let reading = std::thread::spawn({
+                let connection = Arc::clone(&connection);
+                move || connection.call_within("sessions_held", json!({"phoneList":true}), PATIENCE)
+            });
+            if !lost {
+                until("part of the list waits at the broker", || {
+                    world._broker.held(world.there.id).len() >= 2
+                });
+                world.opening.network_changed();
+                until("the new phone network is subscribed", || {
+                    world._broker.kept_and_replaced(world.there.id)
+                });
+                world._broker.release(world.there.id);
+                world.opening.check();
+            }
+            let answer = reading.join().unwrap().unwrap();
+            assert_eq!(answer["rows"].as_array().unwrap().len(), 1166);
+            eprintln!("list lost={lost} took {:?}", start.elapsed());
+            connection.call("ping", Value::Null).unwrap();
+        }
+    }
+
+    #[test]
     fn a_slow_four_mb_answer_survives_check_probe_renewal_and_a_waiting_call() {
         let world = desktops();
         world.host();

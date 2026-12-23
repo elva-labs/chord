@@ -549,6 +549,10 @@ impl Host {
             return Vec::new();
         }
         let received = held.session.receive(header, body, now);
+        if let Some(frame) = received.retry {
+            self.sent.retry();
+            self.outbox.push_front((Some(from), frame));
+        }
         let mut out = Vec::new();
         let lines: Vec<String> = received.incoming.into_iter().map(incoming_line).collect();
         if !lines.is_empty() {
@@ -605,6 +609,11 @@ impl Host {
     pub fn take_waiting(&mut self, now: Instant) -> Option<(Option<Id>, Vec<u8>)> {
         let (to, frame) = self.outbox.pop_front()?;
         if let Some(to) = to {
+            if let Ok((header, _)) = FrameHeader::parse(&frame) {
+                if let Some(held) = self.sessions.get_mut(&header.session) {
+                    held.session.published(&header, &frame, now);
+                }
+            }
             self.sent.sent(now, to, &frame);
         }
         Some((to, frame))

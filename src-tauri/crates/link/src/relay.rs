@@ -21,6 +21,7 @@ pub mod mqtt;
 pub mod order;
 pub mod pace;
 pub mod records;
+mod repair;
 pub mod resend;
 pub mod session;
 

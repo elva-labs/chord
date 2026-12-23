@@ -389,3 +389,104 @@ fn a_reader_that_publishes_a_second_of_frames_is_not_stuck_behind_a_full_receive
         "publish and read wait for each other"
     );
 }
+
+fn phone_rows() -> String {
+    use serde_json::json;
+    let mut seed = 1029u64;
+    let mut id = || {
+        (0..4)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                format!("{:08x}", seed as u32)
+            })
+            .collect::<String>()
+    };
+    let parent = id();
+    let rows = (0..1166).map(|i|json!({
+        "token":if i==1000 {parent.clone()} else {id()}, "starter":(i>1000).then_some(&parent),
+        "title":format!("Fix list issue {}",id()), "project":"/work/project","harness":"codex",
+        "conversation":id(), "cwd":format!("/work/project/.worktrees/{}",id()),
+        "lastTurn":1798000000000u64+i*12345, "run":(i==1000).then_some("live")
+    })).collect::<Vec<_>>();
+    json!({"id":2,"result":{"rows":rows}}).to_string()
+}
+
+#[test]
+fn an_interrupted_list_needs_a_later_frame_to_expose_a_gap() {
+    for tail in [false, true] {
+        let mut t = Transfer::new();
+        let frames = t
+            .host
+            .send(&Outgoing::Message(phone_rows()), t.now)
+            .unwrap();
+        let count = frames.len();
+        assert!(count >= 3);
+        let lost = if tail { count } else { count / 2 + 1 };
+        t.broker.fault_frame(id(0xc1), lost as u64, false);
+        for frame in frames {
+            t.sender.publish(Some(id(0xc1)), frame).unwrap();
+        }
+        for _ in 1..count {
+            assert!(t.take(t.now).is_empty());
+        }
+        if tail {
+            assert_eq!(t.client.poll(t.now + Duration::from_secs(180)), Ok(vec![]));
+        } else {
+            assert_eq!(
+                t.client.poll(t.now + HOLD_TIME),
+                Err(End::Close(CloseReason::Gap))
+            );
+        }
+    }
+}
+
+#[test]
+fn a_missing_tail_is_requested_only_with_a_fresh_authenticated_control() {
+    fn deliver(to: &mut Session, frame: &[u8], now: Instant) -> super::session::Received {
+        let (header, body) = FrameHeader::parse(frame).unwrap();
+        to.receive(&header, body, now)
+    }
+    let now = Instant::now();
+    let (client, host) = super::tests::session_keys();
+    let mut client = Session::new(client, now);
+    let mut host = Session::new(host, now);
+    let offer = Outgoing::Message(r#"{"method":"hello","params":{"can":["frameRepair"]}}"#.into());
+    let accept = Outgoing::Message(r#"{"result":{"protocol":4,"can":["frameRepair"]}}"#.into());
+    deliver(&mut host, &client.send(&offer, now).unwrap()[0], now);
+    deliver(&mut client, &host.send(&accept, now).unwrap()[0], now);
+    let rows = phone_rows();
+    let frames = host.send(&Outgoing::Message(rows.clone()), now).unwrap();
+    let (tail, front) = frames.split_last().unwrap();
+    for frame in &frames {
+        let (header, _) = FrameHeader::parse(frame).unwrap();
+        host.published(&header, frame, now);
+    }
+    for frame in front {
+        assert!(deliver(&mut client, frame, now).incoming.is_empty());
+    }
+    let at = now + Duration::from_millis(500);
+    let check = host.poll(at).unwrap().pop().unwrap();
+    deliver(&mut client, &check, at);
+    let at = at + Duration::from_millis(50);
+    let request = client.poll(at).unwrap().pop().unwrap();
+    let mut corrupt = request.clone();
+    *corrupt.last_mut().unwrap() ^= 1;
+    assert!(deliver(&mut host, &corrupt, at).retry.is_none());
+    let retry = deliver(&mut host, &request, at).retry.unwrap();
+    assert_eq!(&retry, tail);
+    assert_eq!(
+        deliver(&mut client, &retry, at).incoming,
+        vec![Incoming::Line(rows)]
+    );
+    assert!(deliver(&mut client, tail, at).incoming.is_empty());
+    let later = at + Duration::from_millis(300);
+    assert!(deliver(&mut host, &request, later).retry.is_none());
+    let ack = client.poll(later).unwrap().pop().unwrap();
+    deliver(&mut host, &ack, later);
+    assert!(host
+        .poll(later + Duration::from_secs(2))
+        .unwrap()
+        .is_empty());
+}

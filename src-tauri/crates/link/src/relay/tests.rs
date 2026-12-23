@@ -829,6 +829,7 @@ fn a_close_ends_the_session_after_what_came_before_it() {
         p.host.receive(&header, body, p.t0),
         Received {
             opened: true,
+            retry: None,
             incoming: vec![Incoming::Line("last".into())],
             end: Some(End::Closed(CloseReason::Done)),
         }
