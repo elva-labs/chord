@@ -5,10 +5,10 @@ use super::*;
 use crate::mailbox::{Mailbox, Opened, Post};
 use crate::taken::{Signed, Waits};
 use chord_link::account_crypto::wire::{
-    Bytes, Id, MessageContent, MessageKind, MessageState as Stands, MessagesState, RefusalReason,
-    MESSAGE_CONTENT_VERSION,
+    Bytes, Id, MessageAnswer, MessageContent, MessageKind, MessageState as Stands, MessagesState,
+    RefusalReason, MESSAGE_CONTENT_VERSION,
 };
-use chord_link::account_mail::{Claimed, Letter, Mail, Phone};
+use chord_link::account_mail::{Claimed, Letter, Mail, Phone, Reply};
 
 const PHONE: Id = chord_link::account_crypto::wire::Fixed([7; 16]);
 const OTHER: Id = chord_link::account_crypto::wire::Fixed([8; 16]);
@@ -19,6 +19,8 @@ fn id(message: &str) -> Id {
 
 struct Held {
     letter: Letter,
+    /// It is this answer and no letter.
+    answer: Option<MessageAnswer>,
     stands: Stands,
     asked_back: bool,
     /// A claim said that it was asked back.
@@ -44,6 +46,8 @@ struct State_ {
     removed: Vec<Id>,
     /// Those removed right after the account next answered about a phone.
     leaving: Vec<Id>,
+    /// What it says of its phones is withheld after it is next asked.
+    withheld_next: bool,
     down: bool,
     slow: Duration,
     /// The claims asked for, answered or not.
@@ -86,6 +90,7 @@ impl Account {
             phone: Phone::Allowed("Pixel".into()),
             removed: vec![],
             leaving: vec![],
+            withheld_next: false,
             down: false,
             slow: Duration::ZERO,
             asking: 0,
@@ -117,6 +122,7 @@ impl Account {
             text: text.into(),
             at: String::new(),
             after: after.map(id),
+            answer: None,
         };
         self.now().held.push(Held {
             letter: Letter {
@@ -126,6 +132,7 @@ impl Account {
                 sealed: Bytes(serde_json::to_vec(&content).unwrap()),
                 content,
             },
+            answer: None,
             stands: Stands::Waiting,
             asked_back: false,
             told_back: false,
@@ -192,7 +199,17 @@ impl Opened for Open {
         state.listed += 1;
         for held in &state.held {
             if held.stands == Stands::Waiting {
-                take(Mail::Letter(Box::new(held.letter.clone())));
+                let letter = held.letter.clone();
+                take(match &held.answer {
+                    None => Mail::Letter(Box::new(letter)),
+                    Some(answer) => Mail::Reply(Box::new(Reply {
+                        id: letter.id,
+                        from: letter.from,
+                        written: letter.written,
+                        session: letter.content.session,
+                        answer: answer.clone(),
+                    })),
+                });
             } else if held.asked_back && !held.told_back {
                 take(Mail::AskedBack {
                     id: held.letter.id,
@@ -210,6 +227,9 @@ impl Opened for Open {
             let read = (state.removed.clone(), state.phone.clone());
             let leaving = std::mem::take(&mut state.leaving);
             state.removed.extend(leaving);
+            if std::mem::take(&mut state.withheld_next) {
+                state.phone = Phone::Withheld;
+            }
             read
         });
         Ok(match removed.contains(from) {
@@ -2239,3 +2259,6 @@ fn a_message_that_comes_directly_as_it_is_refused_is_left_to_that() {
     visit(&core);
     assert_eq!(account.now().refused.len(), 1);
 }
+
+#[path = "answers_tests.rs"]
+mod answers;

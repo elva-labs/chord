@@ -16,7 +16,9 @@ const MINUTE: u64 = 60_000;
 /// project's folder, and says it took a message where `takes` is there. Where
 /// `busy` is there too the message begins a turn that lasts, with nothing
 /// read, until that is gone. Where `queues` is there as it starts, it queues
-/// what it is sent meanwhile and gives it back when asked. Its history is what the test wrote to
+/// what it is sent meanwhile and gives it back when asked. It says what is in
+/// `asks` as it starts, and what is in `next` once a permission is answered.
+/// Its history is what the test wrote to
 /// `history.json` there, or to one named after the conversation: `[id, text,
 /// at]` each, null where it is cut, and unreadable where the file is absent.
 struct Keeper;
@@ -40,6 +42,7 @@ impl crate::integrated::Protocol for Keeper {
         command.current_dir(launch.project).args([
             "-c",
             r#"echo "ready c-1"
+            [ -f asks ] && cat asks
             while read -r line; do
                 printf '%s\n' "$line" >> given
                 set -- $line
@@ -47,7 +50,8 @@ impl crate::integrated::Protocol for Keeper {
                     echo "start $2"
                     while [ -f busy ]; do sleep 0.02; done
                     echo end
-                elif [ "$1" = send ] && [ -f takes ]; then echo "took $2"; fi
+                elif [ "$1" = send ] && [ -f takes ]; then echo "took $2"
+                elif [ "$1" = answer ] && [ -f next ]; then cat next; rm next; fi
             done"#,
         ]);
         Ok(Prepared {

@@ -389,7 +389,8 @@ pub enum Event {
     /// `before_restart` marks a request an earlier run of the conversation
     /// made and the restart cut off: no harness waits on it, so its answer
     /// goes to the agent as the user's message, and an allow lets the
-    /// agent make the same call again without asking.
+    /// agent make the same call again without asking. `mark` is of this one
+    /// time the request is put, for an answer that comes later to name.
     PermissionAsked {
         #[serde(skip_serializing_if = "Option::is_none")]
         review: Option<Box<crate::conversation_policy::Review>>,
@@ -409,6 +410,8 @@ pub enum Event {
         page: Option<String>,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         before_restart: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mark: Option<String>,
     },
     /// The agent asks the user something, answered with `reply`: each
     /// question with options to pick from, and, where it says so, room for
@@ -422,6 +425,8 @@ pub enum Event {
         questions: Vec<Question>,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         before_restart: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mark: Option<String>,
     },
     /// A permission request or a question was answered, from this window
     /// or another: with `choice` for a permission, and for a question with
@@ -2656,6 +2661,10 @@ impl Tracker {
                 if !before_restart {
                     self.keep(&event);
                 }
+                stamp(&mut event);
+                if let Some(asked) = self.asking.last_mut() {
+                    *asked = event.clone();
+                }
             }
             Event::Withdrawn { request } | Event::Answered { request, .. } => {
                 let open = self
@@ -2770,7 +2779,8 @@ impl Tracker {
             let _ = crate::kept_asks::forget_all(&file, &conversation);
             return;
         }
-        for asked in crate::kept_asks::restore(&file, &conversation) {
+        for mut asked in crate::kept_asks::restore(&file, &conversation) {
+            stamp(&mut asked);
             let Some(request) = asked_by(&asked).map(str::to_string) else {
                 continue;
             };
@@ -2783,6 +2793,45 @@ impl Tracker {
             }
             self.asking.push(asked.clone());
             out.push(asked);
+        }
+    }
+
+    /// Whether the request is still open as `put` names it and takes what
+    /// was given.
+    fn still_put(&self, request: &str, given: &Given, put: &Put) -> Result<(), Unused> {
+        let asked = self
+            .asking
+            .iter()
+            .find(|asked| asked_by(asked) == Some(request))
+            .ok_or(Unused::Over)?;
+        let (Event::PermissionAsked { mark, .. } | Event::QuestionAsked { mark, .. }) = asked
+        else {
+            return Err(Unused::Over);
+        };
+        if mark.as_deref() != Some(put.mark) {
+            return Err(Unused::Over);
+        }
+        let refused = |why: &str| Err(Unused::Refused(why.into()));
+        match (asked, given) {
+            (Event::PermissionAsked { page: Some(_), .. }, _) => {
+                refused("that page is opened on the machine that shows it")
+            }
+            (Event::PermissionAsked { choices, .. }, Given::Choice(choice, _)) => {
+                if choices.iter().any(|offer| offer.choice == *choice) {
+                    Ok(())
+                } else {
+                    refused("that choice was not offered for this request")
+                }
+            }
+            (Event::QuestionAsked { questions, .. }, Given::Answers(answers)) => {
+                let secret = questions.iter().any(|question| question.secret);
+                if put.mailed && secret && answers.is_some() {
+                    refused("an answer to a secret question is never taken from the account")
+                } else {
+                    Ok(())
+                }
+            }
+            _ => refused("that request is answered in another way"),
         }
     }
 
@@ -3095,6 +3144,15 @@ fn settled_together(event: &Event, events: &[Event]) -> bool {
 }
 
 /// The request a permission request or a question goes by.
+/// Gives a request the mark of this one time it is put to the user. An
+/// answer that names a mark is used only while the request with it is open:
+/// ids are used again after a restart, marks never.
+fn stamp(asked: &mut Event) {
+    if let Event::PermissionAsked { mark, .. } | Event::QuestionAsked { mark, .. } = asked {
+        *mark = Some(uuid::Uuid::new_v4().simple().to_string());
+    }
+}
+
 fn asked_by(event: &Event) -> Option<&str> {
     match event {
         Event::PermissionAsked { request, .. } | Event::QuestionAsked { request, .. } => {
@@ -6289,28 +6347,13 @@ pub fn answer(
     choice: Choice,
     message: Option<&str>,
 ) -> Result<(), String> {
-    let live = sessions.get(id)?;
-    if let Some(answered) =
-        answer_restored(sessions, id, &live, request, Given::Choice(choice, message))
-    {
-        return answered;
-    }
-    let said = message
-        .map(str::trim)
-        .filter(|said| !said.is_empty() && matches!(choice, Choice::Deny | Choice::Cancel));
-    let answered = Event::Answered {
-        request: request.to_string(),
-        choice,
-        answers: None,
-        message: said.map(str::to_string),
-        in_chat: None,
-        by: crate::caller::current(),
-    };
-    settle(
-        &live,
-        |_| Ok(answered),
-        |driver| driver.answer_or_refuse(request, choice, message),
-    )
+    Ok(give(
+        sessions,
+        id,
+        request,
+        Given::Choice(choice, message),
+        None,
+    )?)
 }
 
 /// Answers a question the agent asked: for each question, the labels the
@@ -6323,60 +6366,159 @@ pub fn reply(
     request: &str,
     answers: Option<&[Vec<String>]>,
 ) -> Result<(), String> {
+    Ok(give(sessions, id, request, Given::Answers(answers), None)?)
+}
+
+/// The one time a request was put to the user that an answer is for.
+pub(crate) struct Put<'a> {
+    pub mark: &'a str,
+    /// The answer came by the account's mailbox.
+    pub mailed: bool,
+}
+
+/// Why an answer was not used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unused {
+    /// The request it is for is no longer open.
+    Over,
+    /// Not now, and the request is still open.
+    Busy(String),
+    /// Never, and the request is still open.
+    Refused(String),
+}
+
+/// What an answer to a request that is no longer open is told.
+pub(crate) const OVER: &str = "the agent is not waiting on that request any more";
+
+impl From<String> for Unused {
+    fn from(why: String) -> Self {
+        Unused::Refused(why)
+    }
+}
+
+impl From<Unused> for String {
+    fn from(unused: Unused) -> Self {
+        match unused {
+            Unused::Over => OVER.into(),
+            Unused::Busy(why) | Unused::Refused(why) => why,
+        }
+    }
+}
+
+/// Whether an answer to `put` could be used now.
+pub(crate) fn still_put(
+    sessions: &Sessions,
+    id: &str,
+    request: &str,
+    given: &Given,
+    put: &Put,
+) -> Result<(), Unused> {
+    let live = sessions.get(id).map_err(|_| Unused::Over)?;
+    let machine = live.machine.lock().expect("machine lock");
+    if machine.moving() {
+        return Err(Unused::Busy(moving::MOVING.into()));
+    }
+    machine.tracker.still_put(request, given, put)
+}
+
+/// Gives the request what the user gave it. With `put` only the request put
+/// that one time takes it, held to be open in the same moment it is settled.
+pub(crate) fn give(
+    sessions: &Sessions,
+    id: &str,
+    request: &str,
+    given: Given,
+    put: Option<&Put>,
+) -> Result<(), Unused> {
     let live = sessions.get(id)?;
-    if let Some(answered) = answer_restored(sessions, id, &live, request, Given::Answers(answers)) {
+    if let Some(answered) = answer_restored(sessions, id, &live, request, given, put) {
         return answered;
     }
-    let answered = |tracker: &Tracker| {
-        let questions = tracker.questions(request).unwrap_or_default();
-        if let Some(answers) = answers {
-            for (question, answer) in questions.iter().zip(answers) {
-                if question.other {
-                    continue;
-                }
-                let labels: Vec<&str> = question.options.iter().map(|o| o.label.as_str()).collect();
-                if let Some(own) = answer
-                    .iter()
-                    .map(|picked| picked.trim())
-                    .find(|picked| !picked.is_empty() && !labels.contains(picked))
-                {
-                    return Err(format!(
-                        "{own:?} is not one of the options of {:?}",
-                        question.question
-                    ));
-                }
+    let open =
+        |tracker: &Tracker| put.map_or(Ok(()), |put| tracker.still_put(request, &given, put));
+    match given {
+        Given::Choice(choice, message) => {
+            let said = message
+                .map(str::trim)
+                .filter(|said| !said.is_empty() && matches!(choice, Choice::Deny | Choice::Cancel));
+            let answered = Event::Answered {
+                request: request.to_string(),
+                choice,
+                answers: None,
+                message: said.map(str::to_string),
+                in_chat: None,
+                by: crate::caller::current(),
+            };
+            settle(
+                &live,
+                |tracker| open(tracker).map(|()| answered),
+                |driver| driver.answer_or_refuse(request, choice, message),
+            )
+        }
+        Given::Answers(answers) => settle(
+            &live,
+            |tracker| {
+                open(tracker)?;
+                Ok(replied(tracker, request, answers)?)
+            },
+            |driver| driver.reply(request, answers).map(|line| (line, None)),
+        ),
+    }
+}
+
+/// The event that tells the answers to a question, but those to a secret
+/// one. Fails where one is not among what its question takes.
+fn replied(
+    tracker: &Tracker,
+    request: &str,
+    answers: Option<&[Vec<String>]>,
+) -> Result<Event, String> {
+    let questions = tracker.questions(request).unwrap_or_default();
+    if let Some(answers) = answers {
+        for (question, answer) in questions.iter().zip(answers) {
+            if question.other {
+                continue;
+            }
+            let labels: Vec<&str> = question.options.iter().map(|o| o.label.as_str()).collect();
+            if let Some(own) = answer
+                .iter()
+                .map(|picked| picked.trim())
+                .find(|picked| !picked.is_empty() && !labels.contains(picked))
+            {
+                return Err(format!(
+                    "{own:?} is not one of the options of {:?}",
+                    question.question
+                ));
             }
         }
-        Ok(Event::Answered {
-            request: request.to_string(),
-            choice: if answers.is_some() {
-                Choice::Allow
-            } else {
-                Choice::Deny
-            },
-            answers: answers.map(|answers| {
-                answers
-                    .iter()
-                    .enumerate()
-                    .map(|(at, answer)| {
-                        let secret = questions.get(at).is_some_and(|question| question.secret);
-                        (!secret).then(|| answer.clone())
-                    })
-                    .collect()
-            }),
-            message: None,
-            in_chat: None,
-            by: crate::caller::current(),
-        })
-    };
-    settle(&live, answered, |driver| {
-        driver.reply(request, answers).map(|line| (line, None))
+    }
+    Ok(Event::Answered {
+        request: request.to_string(),
+        choice: if answers.is_some() {
+            Choice::Allow
+        } else {
+            Choice::Deny
+        },
+        answers: answers.map(|answers| {
+            answers
+                .iter()
+                .enumerate()
+                .map(|(at, answer)| {
+                    let secret = questions.get(at).is_some_and(|question| question.secret);
+                    (!secret).then(|| answer.clone())
+                })
+                .collect()
+        }),
+        message: None,
+        in_chat: None,
+        by: crate::caller::current(),
     })
 }
 
 /// What the user gave a request: a choice for a permission, answers for a
 /// question.
-enum Given<'a> {
+#[derive(Clone, Copy)]
+pub(crate) enum Given<'a> {
     Choice(Choice, Option<&'a str>),
     Answers(Option<&'a [Vec<String>]>),
 }
@@ -6393,20 +6535,26 @@ fn answer_restored(
     live: &Live,
     request: &str,
     given: Given,
-) -> Option<Result<(), String>> {
+    put: Option<&Put>,
+) -> Option<Result<(), Unused>> {
     let (asked, said) = {
         let mut machine = live.machine.lock().expect("machine lock");
         if machine.moving() {
-            return Some(Err(moving::MOVING.into()));
+            return Some(Err(Unused::Busy(moving::MOVING.into())));
+        }
+        if let Some(put) = put {
+            if let Err(unused) = machine.tracker.still_put(request, &given, put) {
+                return Some(Err(unused));
+            }
         }
         let Some(asked) = machine.tracker.restored(request).cloned() else {
             // A restored id no harness knows: the request was settled.
             return request
                 .starts_with(crate::kept_asks::RESTORED)
-                .then(|| Err("that request was already answered".into()));
+                .then(|| Err(Unused::Refused("that request was already answered".into())));
         };
         if machine.answering.iter().any(|on| on == request) {
-            return Some(Err("that request is being answered".into()));
+            return Some(Err(Unused::Busy("that request is being answered".into())));
         }
         if machine.tracker.went_elsewhere(request) {
             let mut out = Vec::new();
@@ -6417,16 +6565,19 @@ fn answer_restored(
                 &mut out,
             );
             live.emit(&out);
-            return Some(Err(
-                "that request is answered on the machine the conversation went on on".into(),
-            ));
+            return Some(Err(match put {
+                Some(_) => Unused::Over,
+                None => Unused::Refused(
+                    "that request is answered on the machine the conversation went on on".into(),
+                ),
+            }));
         }
         match restored_answer(&asked, &given) {
             Ok(said) => {
                 machine.answering.push(request.to_string());
                 (asked, said)
             }
-            Err(error) => return Some(Err(error)),
+            Err(error) => return Some(Err(error.into())),
         }
     };
     let (answered, text, allowed) = said;
@@ -6440,7 +6591,7 @@ fn answer_restored(
     let mut machine = live.machine.lock().expect("machine lock");
     machine.answering.retain(|on| on != request);
     if let Err(error) = delivered {
-        return Some(Err(error));
+        return Some(Err(error.into()));
     }
     if machine.tracker.restored(request).is_none() {
         return Some(Ok(()));
@@ -6618,13 +6769,13 @@ fn call_named(input: &Value, description: Option<&str>) -> String {
 /// says it was answered, as `answered` tells it from what was asked.
 fn settle(
     live: &Live,
-    answered: impl FnOnce(&Tracker) -> Result<Event, String>,
+    answered: impl FnOnce(&Tracker) -> Result<Event, Unused>,
     line: impl FnOnce(&mut dyn Driver) -> Result<(String, Option<String>), String>,
-) -> Result<(), String> {
+) -> Result<(), Unused> {
     let went = {
         let mut machine = live.machine.lock().expect("machine lock");
         if machine.moving() {
-            return Err(moving::MOVING.into());
+            return Err(Unused::Busy(moving::MOVING.into()));
         }
         let mut answered = answered(&machine.tracker)?;
         let mut out = Vec::new();
@@ -6642,7 +6793,7 @@ fn settle(
         live.emit(&out);
         went
     };
-    live.written(went)
+    Ok(live.written(went)?)
 }
 
 /// Sends a control request and waits for the agent's reply.
@@ -7542,6 +7693,7 @@ pub(crate) mod tests {
             page: None,
             review: None,
             before_restart: false,
+            mark: None,
         }
     }
 
@@ -7646,6 +7798,7 @@ pub(crate) mod tests {
                 parent: None,
                 questions: vec![],
                 before_restart: false,
+                mark: None,
             },
             Event::Withdrawn {
                 request: "q".into(),
@@ -8168,6 +8321,30 @@ pub(crate) mod tests {
                     page: None,
                     review: None,
                     before_restart: false,
+                    mark: None,
+                }],
+                (Some("asks"), Some(request)) => vec![Event::PermissionAsked {
+                    request: request.to_string(),
+                    call: None,
+                    parent: None,
+                    tool: "Bash".into(),
+                    requested: None,
+                    input: serde_json::json!({ "command": "cargo test" }),
+                    truncated: false,
+                    description: None,
+                    path: None,
+                    reads_only: false,
+                    choices: [Choice::Allow, Choice::Deny]
+                        .map(|choice| Offer {
+                            choice,
+                            remembers: None,
+                            message: choice == Choice::Deny,
+                        })
+                        .into(),
+                    page: None,
+                    review: None,
+                    before_restart: false,
+                    mark: None,
                 }],
                 (Some("question"), Some(request)) => vec![Event::QuestionAsked {
                     request: request.to_string(),
@@ -8199,6 +8376,7 @@ pub(crate) mod tests {
                         },
                     ],
                     before_restart: false,
+                    mark: None,
                 }],
                 (Some("answer"), Some(key)) => {
                     return Reading {
@@ -8329,8 +8507,8 @@ pub(crate) mod tests {
             Ok(format!("steer {message} {text}"))
         }
 
-        fn answer(&mut self, _: &str, _: Choice, _: Option<&str>) -> Result<String, String> {
-            Err("nothing asked".into())
+        fn answer(&mut self, of: &str, choice: Choice, _: Option<&str>) -> Result<String, String> {
+            Ok(format!("answer {of} {choice:?}"))
         }
 
         fn reply(&mut self, request: &str, _: Option<&[Vec<String>]>) -> Result<String, String> {

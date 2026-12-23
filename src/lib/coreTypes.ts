@@ -1201,6 +1201,9 @@ export type IntegratedEventBody =
       /** A web page an MCP server asks the user to open, the server being
           `tool`: allowing it opens the page in the browser. */
       page?: string;
+      /** Of this one time it is put, for an answer that comes later to name.
+          Absent from a core that knows no such answers. */
+      mark?: string;
       /** An earlier run of the conversation asked it and Chord's restart
           cut it off: the answer goes to the agent as the user's message,
           and allowing lets the agent make the same call again without
@@ -1214,6 +1217,8 @@ export type IntegratedEventBody =
       call: string | null;
       parent: string | null;
       questions: IntegratedQuestion[];
+      /** As on a permission request. */
+      mark?: string;
       /** An earlier run of the conversation asked it and Chord's restart
           cut it off: the answer goes to the agent as the user's message,
           naming the question. */

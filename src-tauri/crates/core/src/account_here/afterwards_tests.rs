@@ -574,6 +574,7 @@ fn what_the_conversation_waited_on_here_is_let_go_at_once_it_went_on_there() {
             optional: false,
         }],
         before_restart: false,
+        mark: None,
     };
     crate::kept_asks::keep(&file, "c0ffee", &asked("q1")).unwrap();
     crate::kept_asks::keep(&file, "another", &asked("q2")).unwrap();

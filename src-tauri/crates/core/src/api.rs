@@ -22,6 +22,8 @@ use crate::pty::Sessions;
 use crate::watch::Watchers;
 use crate::{activity, env, git, hook, project, pty, shell, transcripts, watch};
 
+#[path = "api_answers.rs"]
+pub(crate) mod answers;
 #[path = "api_goal_seat.rs"]
 mod goal_seat;
 #[path = "api_moving.rs"]
@@ -171,6 +173,8 @@ pub struct Core {
     old_agents: Arc<taken_in::OldAgents>,
     /// What collects the messages phones leave in the account.
     pub(crate) mailbox: std::sync::OnceLock<Arc<crate::mailbox::Mailbox>>,
+    /// The ids this process is served by, see [`Core::serves_as`].
+    instances: Mutex<std::collections::HashSet<String>>,
     pub watchers: Arc<Watchers>,
     pub sink: Arc<dyn Sink>,
     home: Option<PathBuf>,
@@ -760,6 +764,7 @@ impl Core {
             runs,
             old_agents: Arc::default(),
             mailbox: Default::default(),
+            instances: Default::default(),
             held: Arc::new(crate::rewind::Held::new(home.as_deref())),
             sign_ins: Arc::default(),
             running: Arc::default(),
@@ -7805,6 +7810,7 @@ pub(crate) mod tests {
             runs,
             old_agents: Arc::default(),
             mailbox: Default::default(),
+            instances: Default::default(),
             held: Arc::new(crate::rewind::Held::new(Some(home))),
             sign_ins: Arc::default(),
             running: Arc::default(),
@@ -17415,6 +17421,7 @@ pub(crate) mod tests {
                     optional: false,
                 }],
                 before_restart: false,
+                mark: None,
             };
         }
         let offer = |choice| Offer {
@@ -17437,6 +17444,7 @@ pub(crate) mod tests {
             page: None,
             review: None,
             before_restart: false,
+            mark: None,
         }
     }
 

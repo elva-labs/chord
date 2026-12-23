@@ -4609,6 +4609,7 @@ impl AppServer {
                     parent: child.clone(),
                     questions,
                     before_restart: false,
+                    mark: None,
                 });
                 self.asked.insert(
                     key,
@@ -4711,6 +4712,7 @@ impl AppServer {
                     page: None,
                     review: None,
                     before_restart: false,
+                    mark: None,
                 });
                 self.asked.insert(key, asked);
                 return;
@@ -4723,6 +4725,7 @@ impl AppServer {
                         parent: child.clone(),
                         questions,
                         before_restart: false,
+                        mark: None,
                     });
                     self.asked.insert(
                         key,
@@ -4761,6 +4764,7 @@ impl AppServer {
                         choices: asked.offers(),
                         page: Some(url),
                         before_restart: false,
+                        mark: None,
                     });
                     self.asked.insert(key, asked);
                     return;
@@ -4808,6 +4812,7 @@ impl AppServer {
             page: None,
             review: None,
             before_restart: false,
+            mark: None,
         });
         self.asked.insert(key, asked);
     }

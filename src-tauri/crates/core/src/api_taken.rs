@@ -584,7 +584,15 @@ impl Core {
         let Some(taken) = &self.integrated.taken else {
             return self.integrated_withdraw(id, message);
         };
+        // An answer that comes meanwhile finds what was written of it here.
+        let hold = taken
+            .hold_answer(message)
+            .ok_or("that answer is being given")?;
+        if let Some(answer) = self.take_back_answer(taken, message) {
+            return answer;
+        }
         taken.never(message, token, signed)?;
+        drop(hold);
         self.one_may_follow();
         match taken.row(message)?.map(|row| row.state) {
             Some(State::Passed | State::Refused) => Ok(()),
@@ -641,6 +649,12 @@ impl Core {
         let live = self.live_run(token);
         let mut came = None;
         for message in messages {
+            if let Some(answer) = taken.answer(message)? {
+                if answer.session == token {
+                    said.states.insert(message.clone(), answer.state);
+                }
+                continue;
+            }
             let row = taken.row(message)?.filter(|row| row.session == token);
             // One that came along with the session has its row here only
             // once the next run is started.
