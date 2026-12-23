@@ -142,7 +142,8 @@ async function open(page: Page, fake: Fake = {}, one: Record<string, unknown> = 
       elsewhere: [one],
     },
   );
-  await page.getByTestId("elsewhere-row").first().click();
+  await page.getByTestId("elsewhere-row").first().click({ button: "right" });
+  await page.getByTestId("session-menu-move-here").click();
   await expect(page.getByTestId("elsewhere-card")).toBeVisible();
 }
 
@@ -248,11 +249,25 @@ test("continuing shows its steps with Cancel, and a cancel says what was undone"
     __continueOutcome: { "away-1": { outcome: "cancelled", step: "commits", left: null } },
   });
   await page.evaluate(() => {
+    (window as unknown as { __setRelay: (read: unknown) => void }).__setRelay({
+      relay: { state: "connected" },
+      machines: [{
+        machine: "d2", device: "mini", name: "Mac mini", platform: "macos",
+        state: "online", choosable: true, chordVersion: "1.0.0", lastSeen: 0,
+      }],
+    });
+  });
+  await expect(page.getByTestId("open-on")).toBeEnabled();
+  await page.evaluate(() => {
     const w = window as unknown as { __continueHold: Promise<void>; __continueLetGo: () => void };
     w.__continueHold = new Promise((go) => (w.__continueLetGo = go));
   });
   const card = page.getByTestId("elsewhere-card");
   await card.getByTestId("continue-here").click();
+  await expect(card.getByTestId("continue-steps")).toBeVisible();
+  await page.getByTestId("project-head").click();
+  await expect(card).toHaveCount(0);
+  await page.getByTestId("elsewhere-row").click();
   await expect(card.getByTestId("continue-steps")).toBeVisible();
   await expect(card.getByTestId("continue-here")).toHaveCount(0);
   await expect(card.locator("[data-testid='continue-step'][data-step='conversation']")).toHaveAttribute(

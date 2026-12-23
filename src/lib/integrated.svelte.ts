@@ -104,7 +104,6 @@ import {
 import { readRun } from "$lib/runs.svelte";
 import { logUsage } from "$lib/usageLog";
 import {
-  askWhole,
   briefingBack,
   briefingFor,
   briefingGone,
@@ -137,6 +136,7 @@ import {
   carriedFor,
   failed,
   followsAgain,
+  followTerminal,
   keepRanOn,
   keepToken,
   renewToken,
@@ -172,6 +172,7 @@ import {
   originOf,
   rowName,
   starterTokenOf,
+  prepareWholeResume,
   NAME_LENGTH,
   type Carried,
   type Session,
@@ -181,7 +182,7 @@ import {
 import { orchestratorPrompt, startsOnly } from "$lib/workflowInstructions";
 import { workflowNamed } from "$lib/workflows.svelte";
 import { trustPlace, type TrustPlace } from "$lib/trust";
-import { launchWithTrust } from "$lib/delegatedStart";
+import { launchWithTrust, LiveRun } from "$lib/delegatedStart";
 import type { AgentSetting, AgentValues, HarnessId } from "$lib/core";
 import { onAgentsSwitched, switches } from "$lib/switches.svelte";
 import { figureChanged, heardRanWith, type RanWith } from "$lib/compactAt.svelte";
@@ -315,7 +316,7 @@ export class Link {
       that place is in the snapshot already. */
   laid: { handle: string; seq: number } | null = null;
   /** An attach on its way, for a start to wait on. */
-  attaching: Promise<boolean> | null = null;
+  attaching: Promise<Reattached> | null = null;
   /** The run of the session another device or computer started, while
       the row is taking it up. */
   takingUp: string | null = null;
@@ -1044,7 +1045,7 @@ export async function launch(key: string): Promise<void> {
   const session = byKey(key);
   if (session === null || session.kind !== "integrated") return;
   const link = linkFor(key);
-  if (link.attaching !== null && (await link.attaching)) return;
+  if (link.attaching !== null && (await link.attaching) === "up") return;
   if (link.handle !== null || link.busy) return;
   if (kept.has(key) && (await tookUpKept(key))) return;
   if (link.handle !== null || link.busy) return;
@@ -1131,7 +1132,7 @@ function runOfStart(
 
 /** Asks the core to start the agent behind a row, as the row is now and
     told what it is told, and takes the run up once it is. */
-async function begin(key: string, link: Link, starting: Session, told: Told) {
+async function begin(key: string, link: Link, starting: Session, told: Told, stopping?: Promise<void>) {
   if (starting.team !== null && !switches.agents) startedWithout(link, starting.team, "off");
   const runsAs = runsAsOf(starting);
   link.ranOn = {
@@ -1212,7 +1213,12 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     ...(Object.keys(agentSettings).length === 0 ? {} : { agentSettings }),
     ...(fork === null ? {} : { fork }),
     ...(forked === null ? {} : { forked }),
-  }, (options) => core().integratedStart(options));
+  }, async (options) => {
+    // Capture this pick before a second one changes the row, but let
+    // the core accept the stop before claiming the token again.
+    if (stopping) await stopping;
+    return core().integratedStart(options);
+  });
   // Another device or computer started the session again as this start was
   // on its way, and the row follows that run: this one is let go, so the
   // session never runs twice.
@@ -1222,7 +1228,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     // was not reached ("failed"), the row keeps this one, so it never stops
     // the only run it knows works.
     const began = link.beganIt;
-    const up = link.handle !== null || (link.attaching !== null && (await link.attaching));
+    const up = link.handle !== null || (link.attaching !== null && (await link.attaching) === "up");
     if (up && link.handle !== started.id) {
       letGo(started.id);
       return;
@@ -1244,6 +1250,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
       .catch(() => {});
     return;
   }
+  row.following = false;
   link.handle = started.id;
   link.laid = null;
   // A fork that could not be made again goes on as a fresh conversation,
@@ -1287,6 +1294,12 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
   // started on, which a reload goes on with; an agent that makes its own
   // id is kept once ready names it.
   rememberWorkflow(row);
+  sendWaiting(row, link);
+}
+
+/** Work addressed to this row goes to whichever run won its start. */
+function sendWaiting(row: Session, link: Link) {
+  const key = row.key;
   if (row.prompt !== null && !link.prompted && link.handle !== null) {
     link.prompted = true;
     link.promptMessage = send(key, row.prompt, [], starterOf(key) ?? pluginMarkFor(key));
@@ -1354,14 +1367,26 @@ const STARTED_ELSEWHERE = "being started again on another device";
 
 async function startFailed(key: string, link: Link, error: unknown) {
   link.busy = false;
+  // A window can win the start without sending a started event.
+  const row = byKey(key);
+  if (error instanceof LiveRun && row) {
+    if (error.terminal) {
+      followTerminal(row, error.handle);
+      return;
+    }
+    if (await reattach(key, error.handle, true, { following: true }) === "up") {
+      sendWaiting(row, link);
+      return;
+    }
+  }
   // The core tells of the other device's run before it lets the start
   // that lost go: a row already taking that run up follows it, and fails
   // only where the run it took up was gone.
   if (message(error).includes(STARTED_ELSEWHERE) && (link.takingUp !== null || link.handle !== null)) {
     const attaching = link.handle === null ? link.attaching : null;
     if (attaching !== null)
-      void attaching.then((up) => {
-        if (!up && link.handle === null && byKey(key) !== null) failed(key, message(error));
+      void attaching.then((how) => {
+        if (how !== "up" && link.handle === null && byKey(key) !== null) failed(key, message(error));
       });
     return;
   }
@@ -1594,8 +1619,8 @@ export async function leadFromHere(key: string, name: string | null, held: numbe
   try {
     // The core keeps the run of a lead it still runs, so the end waits
     // for the stop.
+    await stopping;
     if (left !== null) {
-      await stopping;
       try {
         await core().runEnd(session.project, session.token);
       } catch (error) {
@@ -1693,7 +1718,7 @@ async function restart(key: string, session: Session, link: Link) {
       await stopping;
       await core().runEnd(session.project, session.token);
     }
-    await begin(key, link, session, toldFor(session));
+    await begin(key, link, session, toldFor(session), stopping);
   } catch (error) {
     await startFailed(key, link, error);
     link.after = null;
@@ -2018,9 +2043,7 @@ export async function startAgain(key: string): Promise<void> {
     link.conversation.letGo();
     byHandle.delete(handle);
     stopped.add(handle);
-    core()
-      .integratedStop(handle)
-      .catch(() => {});
+    await core().integratedStop(handle).catch(() => {});
   }
   await resume(key);
 }
@@ -2097,16 +2120,20 @@ function again(session: Session) {
     for a passing reason and may still run it. */
 export type Reattached = "up" | "gone" | "failed";
 
+/** A change of conversation or ownership takes effect with the snapshot.
+    Reading the same run again keeps its ownership. */
+type Attachment = { conversation?: string; following?: boolean };
+
 /** Rows on another machine whose session could not be taken up because
     the machine was out of reach, by row key: the handle it may still run
     under there, kept in the record and tried again once the machine is
     back. No run starts for such a row while its session may still run. */
-const kept = new SvelteMap<string, { handle: string; spoken: boolean }>();
+const kept = new SvelteMap<string, { handle: string; spoken: boolean; attachment: Attachment }>();
 
-function keepToTakeUp(key: string, handle: string, spoken: boolean) {
+function keepToTakeUp(key: string, handle: string, spoken: boolean, attachment: Attachment) {
   const session = byKey(key);
   if (session === null || hostOf(session.project) === null) return;
-  kept.set(key, { handle, spoken });
+  kept.set(key, { handle, spoken, attachment });
 }
 
 /** The handle a row's session may still run under on a machine that was
@@ -2124,7 +2151,7 @@ export function dropKept(key: string) {
 /** Tries again to take up each session on `host` that could not be
     taken up while it was out of reach. */
 export function retakeConversations(host: string) {
-  for (const [key, { handle, spoken }] of [...kept]) {
+  for (const [key, { handle, spoken, attachment }] of [...kept]) {
     const session = byKey(key);
     if (session === null) {
       kept.delete(key);
@@ -2133,7 +2160,7 @@ export function retakeConversations(host: string) {
     if (hostOf(session.project) !== host || linkFor(key).busy || handleOf(key) !== null) continue;
     // A row that was to start while it waited starts once the machine
     // says it runs the session no longer.
-    void reattach(key, handle, spoken).then((how) => {
+    void reattach(key, handle, spoken, attachment).then((how) => {
       if (how === "gone" && byKey(key)?.status === "starting") void launch(key);
     });
   }
@@ -2147,7 +2174,7 @@ export function retakeConversations(host: string) {
 async function tookUpKept(key: string): Promise<boolean> {
   const waiting = kept.get(key);
   if (waiting === undefined) return false;
-  const how = await reattach(key, waiting.handle, waiting.spoken);
+  const how = await reattach(key, waiting.handle, waiting.spoken, waiting.attachment);
   return how !== "gone";
 }
 
@@ -2157,6 +2184,13 @@ const NO_SUCH_SESSION = "no such session";
     session is another conversation than the row's. */
 const ANOTHER_SESSION = "another session";
 
+function freshConversation(was: Conversation): Conversation {
+  const fresh = new Conversation(clock);
+  fresh.keptTeamLines = was.keptTeamLines;
+  fresh.settings = was.settings;
+  return fresh;
+}
+
 /**
  * Takes up a session the core may still be running from before the window
  * was reloaded. The snapshot says what no event will say again; the events
@@ -2164,8 +2198,12 @@ const ANOTHER_SESSION = "another session";
  * there and is the row's; "gone" when the core runs nothing under the
  * handle, or runs another session under it, or the agent ended.
  */
-export function reattach(key: string, handle: string, spoken = true): Promise<Reattached> {
+export function reattach(key: string, handle: string, spoken = true, attachment: Attachment = {}): Promise<Reattached> {
+  const { conversation, following } = attachment;
   const link = linkFor(key);
+  // A session pick and the project's running list can find the same run
+  // together. Only one reader owns the events around its snapshot.
+  if (link.takingUp === handle && link.attaching !== null) return link.attaching;
   const attempt = (async (): Promise<Reattached> => {
     if (link.handle !== null) return "up";
     link.busy = true;
@@ -2182,19 +2220,24 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
       const snapshotting = core().integratedSnapshot(handle);
       // What it said before goes above what is heard meanwhile; for a fork
       // nothing was said in, what it goes on from.
-      const row = byKey(key);
-      const again = forks.again(key);
+      const current = byKey(key);
+      const moved = conversation !== undefined && current !== null && current.id !== conversation;
+      const row = moved ? { ...current, id: conversation, resumedFrom: conversation } : current;
+      const again = moved ? null : forks.again(key);
+      // Another window may have continued the conversation since the run
+      // we saw end. Keep the old thread until the new run is confirmed.
+      const thread = !moved && link.conversation.ended === null ? link.conversation : freshConversation(link.conversation);
       const earlier =
-        row === null || link.conversation.earlier !== null || link.conversation.entries.length > 0
+        row === null || thread.earlier !== null || thread.entries.length > 0
           ? null
           : again === null
-            ? layEarlier(row, link.conversation, runFrom(snapshotting), undefined, spoken)
-            : layEarlier({ ...row, resumedFrom: again.from }, link.conversation, runFrom(snapshotting), undefined, true, again);
+            ? layEarlier(row, thread, runFrom(snapshotting), undefined, spoken)
+            : layEarlier({ ...row, resumedFrom: again.from }, thread, runFrom(snapshotting), undefined, true, again);
       const snapshot = await snapshotting;
       const session = byKey(key);
       if (
         session === null ||
-        (snapshot.ready !== null && session.id !== null && snapshot.ready.sessionId !== session.id) ||
+        (snapshot.ready !== null && row?.id != null && snapshot.ready.sessionId !== row.id) ||
         // A row named by its id takes up only a run that has said that id:
         // one that has not may be a newer session the core numbered the
         // same, and the row would be a running session named by an id no
@@ -2203,6 +2246,14 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
       )
         throw new Error(ANOTHER_SESSION);
       await earlier;
+      if (byKey(key) !== session) throw new Error(ANOTHER_SESSION);
+      if (moved) identify(session, conversation);
+      if (thread !== link.conversation) {
+        clearStop(link);
+        link.conversation = thread;
+        session.exitCode = null;
+        session.error = null;
+      }
       const heard = link.held ?? [];
       link.held = null;
       // A core that marks the snapshot's place in its events has those
@@ -2212,6 +2263,7 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
       const { before, after, marked } = aroundSnapshot(heard, snapshot);
       const at = snapshot.seq;
       link.handle = handle;
+      if (following !== undefined) session.following = following && hostOf(session.project) !== null;
       link.laid = at === undefined ? null : { handle, seq: at };
       link.ranWith = { compactAt: snapshot.compactAt, compactsAsSet: snapshot.compactsAsSet };
       heardRanWith(hostOf(session.project), link.ranWith);
@@ -2262,22 +2314,19 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
       const said = message(error);
       const gone = said === ANOTHER_SESSION || said.includes(NO_SUCH_SESSION) || said === "the agent ended";
       if (gone) kept.delete(key);
-      else keepToTakeUp(key, handle, spoken);
+      else keepToTakeUp(key, handle, spoken, attachment);
       return gone ? "gone" : "failed";
     } finally {
       link.busy = false;
       if (link.takingUp === handle) link.takingUp = null;
     }
   })();
-  const attaching = attempt.then((how) => how === "up");
-  link.attaching = attaching;
+  link.attaching = attempt;
   // The run's context is not known until a turn ends, so one taken up at
   // rest is weighed by what its transcript says.
-  void attaching.then((up) => {
-    if (up) void weighFigure(key, true);
-  });
-  void attaching.finally(() => {
-    if (link.attaching === attaching) link.attaching = null;
+  void attempt.then((how) => {
+    if (link.attaching === attempt) link.attaching = null;
+    if (how === "up") void weighFigure(key, true);
   });
   return attempt;
 }
@@ -2301,12 +2350,23 @@ export async function readAgain(key: string, handle: string, line: string | null
  */
 export async function followElsewhere(key: string, handle: string): Promise<Reattached> {
   const had = linkFor(key).handle;
-  const how = await layAgain(key, handle, null, true);
+  const how = await layAgain(key, handle, null, true, { following: true });
   if (how === "up" && had !== null && had !== handle) letGo(had);
   return how;
 }
 
-async function layAgain(key: string, handle: string, line: string | null, keeps: boolean): Promise<Reattached> {
+/** The host's own window reports a restart or /clear through the session
+    it holds. Only a row already following the token takes up the change. */
+export function followHeldRun(row: Session, handle: string, conversation: string | null, following = true): Promise<Reattached> {
+  const link = linkFor(row.key);
+  if (link.takingUp === handle && link.attaching !== null) return link.attaching;
+  const attachment = { conversation: conversation ?? undefined, following: link.handle === handle ? undefined : following };
+  if (link.handle === null) return reattach(row.key, handle, conversation !== null, attachment);
+  if (link.handle === handle && (conversation === null || row.id === conversation)) return Promise.resolve("up");
+  return layAgain(row.key, handle, null, true, attachment);
+}
+
+async function layAgain(key: string, handle: string, line: string | null, keeps: boolean, attachment?: Attachment): Promise<Reattached> {
   const link = linkFor(key);
   const had = link.handle;
   const beganIt = link.beganIt;
@@ -2315,12 +2375,10 @@ async function layAgain(key: string, handle: string, line: string | null, keeps:
   link.handle = null;
   const was = link.conversation;
   const said = was.entries.filter((entry) => entry.kind === "user").length;
-  const fresh = new Conversation(clock);
-  fresh.keptTeamLines = was.keptTeamLines;
-  fresh.settings = was.settings;
+  const fresh = freshConversation(was);
   clearStop(link);
   link.conversation = fresh;
-  const how = await reattach(key, handle);
+  const how = await reattach(key, handle, true, attachment);
   if (how === "up" && line !== null) fresh.readAgainAt(said, line);
   if (how !== "up" && keeps && had !== null && link.handle === null) {
     link.handle = had;
@@ -3148,10 +3206,8 @@ async function startFresh(
   link.conversation.letGo();
   byHandle.delete(handle);
   stopped.add(handle);
-  core()
-    .integratedStop(handle)
-    .catch(() => {});
   link.busy = true;
+  await core().integratedStop(handle).catch(() => {});
   link.prompted = true;
   try {
     await begin(key, link, row, toldFor(row));
@@ -3388,8 +3444,7 @@ export async function resumeWhole(key: string): Promise<boolean> {
   if (session === null || went === null) return false;
   // A row left from the last quit resumes it whole once it starts.
   if (session.status === "dormant") {
-    askWhole(key);
-    session.resumedFrom = went.from;
+    prepareWholeResume(session, went.from);
     earlierIdChanged(key, session.id, went.from);
     session.id = went.from;
     return true;
@@ -3398,8 +3453,7 @@ export async function resumeWhole(key: string): Promise<boolean> {
   // Not while the agent waits on the user: the request would go with the
   // run left.
   if (link.busy || link.handle === null || session.working || link.conversation.open.length > 0) return false;
-  askWhole(key);
-  session.resumedFrom = went.from;
+  prepareWholeResume(session, went.from);
   link.conversation.wentOn = false;
   link.conversation.afterLimit = null;
   link.conversation.beganHere(Date.now());
@@ -3408,10 +3462,8 @@ export async function resumeWhole(key: string): Promise<boolean> {
   link.conversation.letGo();
   byHandle.delete(handle);
   stopped.add(handle);
-  core()
-    .integratedStop(handle)
-    .catch(() => {});
   link.busy = true;
+  await core().integratedStop(handle).catch(() => {});
   try {
     await begin(key, link, session, toldFor(session));
   } catch (error) {
@@ -4376,8 +4428,8 @@ onAgentsSwitched((on) => {
   }
 });
 
-/** The row is closed: its agent is stopped, and its last words let go.
-    Settles once the core has the stop, or could not be asked. */
+/** Closing detaches a follower. Only the window that started the run
+    stops it on close, unless the user explicitly chose Stop. */
 async function stop(session: Session): Promise<void> {
   const link = links.get(session.key);
   cancelSignIn(session.key);
@@ -4392,6 +4444,7 @@ async function stop(session: Session): Promise<void> {
   if (link?.handle === null || link === undefined) return;
   const handle = link.handle;
   byHandle.delete(handle);
+  if (session.following) return;
   stopped.add(handle);
   await core()
     .integratedStop(handle)

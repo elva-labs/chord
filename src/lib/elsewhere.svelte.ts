@@ -4,12 +4,10 @@
  * which and when, and the account overview carries the other machines'
  * sessions back. The window tells the core of every session it holds,
  * draws the other machines' under each project in a fold of their own
- * below Earlier, and shows one picked there as a card in the
- * conversation's place.
+ * below Earlier, and opens a picked session on its machine when possible.
  *
- * A session of another machine is read only here. Its card offers to go on
- * from its notes: a fresh session of the same harness in this project,
- * briefed with what its notes said as they reached the account.
+ * Its card offers to continue here or start a fresh session of the
+ * same harness in this project, briefed with its notes.
  */
 import { goOnFromElsewhere } from "$lib/goingOn.svelte";
 import { apart } from "$lib/relay.svelte";
@@ -55,12 +53,14 @@ export const TICK_MS = 30_000;
 /** The most commits not pushed the core counts; more read as this many. */
 export const UNPUSHED_MOST = 999;
 
+type Mode = "pick" | "opening" | "card";
+
 export const elsewhere = $state({
   /** The token of the other machine's session on screen, if any. */
   open: null as string | null,
   /** The session and project in front when it was put on screen; the
-      card gives way once either changes. */
-  at: null as { session: string | null; project: string | null } | null,
+      selection gives way once either changes. */
+  at: null as { session: string | null; project: string | null; mode: Mode } | null,
   /** The token whose briefing is being fetched to go on from its notes. */
   going: null as string | null,
   /** Why going on from its notes failed, by token. */
@@ -212,9 +212,15 @@ export function openElsewhere(): { session: ElsewhereSession; project: string } 
   return null;
 }
 
-export function showElsewhere(token: string) {
+export function showElsewhere(token: string, mode: Mode = "pick") {
+  if (elsewhere.open === token && elsewhere.at && elsewhere.at.mode !== "card" && mode !== "card") {
+    // Discovery and connecting share one pick, including its deadline.
+    if (mode === "opening") elsewhere.at.mode = mode;
+    return;
+  }
   elsewhere.open = token;
-  elsewhere.at = { session: sessions.active, project: workspace.active };
+  elsewhere.at = { session: sessions.active, project: workspace.active, mode };
+  elsewhere.asking = null;
 }
 
 export function closeElsewhere() {
@@ -223,7 +229,7 @@ export function closeElsewhere() {
   elsewhere.asking = null;
 }
 
-/** Closes the card once the session or project in front is no longer the
+/** Closes the selection once the session or project in front is no longer the
     one it was put on screen over. */
 export function closeElsewhereIfMoved() {
   const at = elsewhere.at;

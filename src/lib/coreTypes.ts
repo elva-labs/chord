@@ -3652,6 +3652,7 @@ export interface SessionSyncRow {
 /** A session the window holds, as it tells the core: what the account's
     sync writes, and what another device that follows it is told. */
 export interface SessionHereRow extends SessionSyncRow {
+  detached?: boolean;
   seenTurn?: number;
   /** The id of its run while one is up: the pty's, or the integrated
       session's. */
@@ -4090,7 +4091,9 @@ export interface SessionContinuation {
 }
 
 export interface SessionStoreData {
-  desktop?: { rows: unknown; waiting: unknown; models?: unknown };
+  /** Conversations identified by the serving core's usage logs. */
+  usageStarters?: string[];
+  desktop?: { rows: unknown; waiting: unknown; models?: unknown; starters?: Record<string, string>; detached?: Record<string, string> };
   continuations?: Record<string, SessionContinuation>;
   sessionLogins?: Record<string, SessionLogin>;
   version?: number;
@@ -4598,6 +4601,8 @@ export interface Core {
       Answers how it ended where it ended while nothing here heard it, and
       null while it runs. Fails where the machine runs no such terminal. */
   ptyReattach(id: string, onOutput: (bytes: Uint8Array) => void): Promise<PtyEnd | null>;
+  /** Release this window's output channel without stopping the agent. */
+  ptyDetach(id: string): Promise<void>;
   write(id: string, data: string): Promise<void>;
   /** Tells a pty the size its terminal is drawn at. `active` says it was
       typed in or clicked here, which on a machine other computers reach
@@ -5050,6 +5055,10 @@ export interface Core {
   /** Tells the core the sessions `tokens` were archived or pruned off the
       list; their records leave the account. */
   accountSessionsGone(tokens: string[]): Promise<void>;
+  /** The rows held by the machine, including the run each window follows. */
+  sessionsHeld(host: string): Promise<{ rows: SessionHereRow[] }>;
+  /** Asks the machine to start a held conversation only if it has no run. */
+  sessionsHeldResume(project: string, token: string): Promise<IntegratedStarted>;
   /** Marks the session `token` of `project` read as of its turn at
       `turn` on the machine that holds it. */
   sessionsHeldRead(project: string, token: string, turn: number | null): Promise<void>;

@@ -277,6 +277,7 @@ const tauriCore: Core = {
     channel.onmessage = (message) => onOutput(toBytes(message));
     return invoke<string>("pty_shell", { ...options, onOutput: channel });
   },
+  ptyDetach: (id) => invoke<void>("pty_detach", { id }),
   async ptyReattach(id, onOutput) {
     const channel = new Channel<unknown>();
     channel.onmessage = (message) => onOutput(toBytes(message));
@@ -673,6 +674,8 @@ const tauriCore: Core = {
   accountSwitch: (part, on) => invoke<AccountOverview>("account_switch", { part, on }),
   accountSessionsHere: (rows) => invoke<void>("account_sessions_here", { rows }),
   notificationPresent: (project) => invoke<boolean | null>("notification_present", { project }),
+  sessionsHeld: (host) => invoke("sessions_held", { host }),
+  sessionsHeldResume: (project, token) => invoke("sessions_held_resume", { project, token }),
   sessionsHeldOpen: (project, token, open) => invoke("sessions_held_open", { project, token, open }),
   sessionsHeldSeen: (project, token, turn, requests) => invoke<void>("sessions_held_seen", { project, token, turn, requests }),
   sessionsHeldRead: (project, token, turn) => invoke<void>("sessions_held_read", { project, token, turn }),
@@ -997,6 +1000,7 @@ const detachedCore: Core = {
   async spawnShell() {
     throw new Error("not connected to Chord's core");
   },
+  async ptyDetach() {},
   async ptyReattach() {
     throw new Error("not connected to Chord's core");
   },
@@ -1437,6 +1441,8 @@ const detachedCore: Core = {
   async accountSessionsHere() {},
   async accountSessionsGone() {},
   async notificationPresent() { return null; },
+  async sessionsHeld() { return { rows: [] }; },
+  async sessionsHeldResume() { throw new Error("not connected to Chord's core"); },
   async sessionsHeldOpen() { return null; },
   async sessionsHeldSeen() {},
   async sessionsHeldRead() {},

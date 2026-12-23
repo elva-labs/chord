@@ -1800,14 +1800,24 @@ fn run(
             core.capture_session_logins(&accounts)?;
             Ok(Value::Null)
         }
-        "session_store_get" => value(core.session_store_get()?),
+        "session_store_get" => {
+            let mut stored = core.session_store_get()?;
+            core.session_store()?.relay_history(&mut stored.data, true);
+            value(stored)
+        }
         "session_store_hand_over" => {
             let p: SessionStoreHandOverParams = parse(params)?;
-            value(core.session_store_hand_over(p.held)?)
+            let mut stored = core.session_store_hand_over(p.held)?;
+            core.session_store()?.relay_history(&mut stored.data, true);
+            value(stored)
         }
         "session_store_update" => {
             let p: SessionStoreUpdateParams = parse(params)?;
-            value(core.session_store_update(&p.change, p.base_version)?)
+            let mut outcome = core.session_store_update(&p.change, p.base_version)?;
+            if let Some(data) = &mut outcome.data {
+                core.session_store()?.relay_history(data, true);
+            }
+            value(outcome)
         }
         "goal_set" => {
             let p: GoalParams = parse(params)?;
@@ -4293,6 +4303,10 @@ mod tests {
         core.sessions_held_here(vec![
             row("t-runs", Some("int-1"), Some("c-1")),
             row("t-fresh", None, None),
+            crate::sessions_held::HeldRow {
+                terminal: true,
+                ..row("t-terminal", None, Some("c-terminal"))
+            },
         ]);
         let resume = |token: &str| {
             dispatch(
@@ -4305,7 +4319,88 @@ mod tests {
         };
         assert!(resume("t-runs").contains("runs already"));
         assert!(resume("t-fresh").contains("no conversation"));
+        assert!(resume("t-terminal").contains("terminal session"));
         assert!(resume("t-gone").contains("no session held"));
+    }
+
+    #[test]
+    fn relay_history_follows_logged_starts_forward_across_continuations() {
+        let home = crate::scratch::Scratch::new("relay-continuations");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.path().to_path_buf());
+        core.usage_log(
+            "kid",
+            json!({"kind":"start","id":"first","starter":"lead"})
+                .as_object()
+                .unwrap()
+                .clone(),
+            None,
+        )
+        .unwrap();
+        let data = json!({
+            "tokens":{
+                "first":{"token":"kid","project":"/work"},
+                "fresh":{"token":"kid","project":"/work"},
+                "replacement":{"token":"new","project":"/work"},
+                "unrelated":{"token":"kid","project":"/work"}
+            },
+            "continuations":{
+                "fresh":{"from":"first"},
+                "replacement":{"back":"fresh"},
+                "first":{"back":"replacement"}
+            }
+        });
+        std::fs::write(
+            crate::session_store::store_path(home.path()),
+            data.to_string(),
+        )
+        .unwrap();
+        let result = dispatch(&core, "session_store_get", Value::Null, no_output).unwrap();
+        assert_eq!(
+            result["data"]["usageStarters"],
+            json!(["first", "fresh", "replacement"])
+        );
+    }
+
+    #[test]
+    fn relay_history_supplements_the_desktop_and_respects_explicit_detachments() {
+        let home = crate::scratch::Scratch::new("relay-starters");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.path().to_path_buf());
+        let path = crate::session_store::store_path(home.path());
+        let mut data = json!({"tokens":{
+            "first":{"token":"kid","project":"/work"},
+            "main":{"token":"kid","project":"/work"},
+            "second":{"token":"other","project":"/work"},
+            "unknown":{"token":"uncertain","project":"/work"}
+        }, "quarantined":["unknown"]});
+        for (token, id) in [("kid", Some("first")), ("other", None), ("uncertain", None)] {
+            core.usage_log(
+                token,
+                json!({"kind":"start","id":id,"starter":"lead"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                None,
+            )
+            .unwrap();
+        }
+        let get = || {
+            dispatch(&core, "session_store_get", Value::Null, no_output).unwrap()["data"].clone()
+        };
+        for desktop in [None, Some(json!({"rows":{}, "waiting":{}}))] {
+            if let Some(desktop) = desktop {
+                data["desktop"] = desktop;
+            }
+            std::fs::write(&path, data.to_string()).unwrap();
+            assert_eq!(get()["usageStarters"], json!(["first", "second"]));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), data.to_string());
+        }
+        data["desktop"]["starters"] = json!({"local":"parent"});
+        data["desktop"]["detached"] = json!({"first":"kid"});
+        std::fs::write(&path, data.to_string()).unwrap();
+        assert_eq!(get()["usageStarters"], json!(["second"]));
+        data["desktop"]["detached"] = json!({"first":"old-binding"});
+        std::fs::write(&path, data.to_string()).unwrap();
+        assert_eq!(get()["usageStarters"], json!(["first", "second"]));
     }
 
     #[test]

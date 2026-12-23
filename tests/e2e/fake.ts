@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
+import type { SessionHereRow } from "../../src/lib/core";
 import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
 import { installNoopCore } from "./noopCore";
 
@@ -359,6 +360,7 @@ export async function installFakeCore(
   page: Page,
   options: {
     open?: string[];
+    keepWorkspace?: boolean;
     opened?: string[];
     fixture?: GitFixture;
     /** A settings file already on the machine. */
@@ -467,7 +469,7 @@ export async function installFakeCore(
 
   await installNoopCore(page);
   await page.addInitScript(
-    ({ open, opened, fixture, settings, settingsFile, styles, stylesFile, sessionStoreFile, transcripts, agents, integrable, active, used, held, buildAndReview, direct, orchestratorFolder, orchestratorTranscripts, chatsFolder, chatsForeign, chatsError, chatTranscripts, projectIdentities, accountHomes }) => {
+    ({ open, keepWorkspace, opened, fixture, settings, settingsFile, styles, stylesFile, sessionStoreFile, transcripts, agents, integrable, active, used, held, buildAndReview, direct, orchestratorFolder, orchestratorTranscripts, chatsFolder, chatsForeign, chatsError, chatTranscripts, projectIdentities, accountHomes }) => {
       const state = { fixture, changed: null as unknown, opened };
       (window as unknown as Record<string, unknown>).__fixture = state;
       const hostFromProject = (project: string): string | null => /^chord:\/\/[^/#]*/.exec(project)?.[0] ?? null;
@@ -482,6 +484,12 @@ export async function installFakeCore(
         if (!id.startsWith("chord://")) return;
         const kept: string[] = JSON.parse(localStorage.getItem("fake.remotePtys") ?? "[]");
         localStorage.setItem("fake.remotePtys", JSON.stringify([...kept, id]));
+      };
+      const heldRows = () => (window as unknown as { __heldRows?: SessionHereRow[] }).__heldRows;
+      const guardTerminal = (token?: string) => {
+        if (!token) return;
+        const held = heldRows()?.find(row => row.terminal && row.token === token);
+        if (held?.run) throw new Error("session already running: " + held.run.split("#").at(-1));
       };
       const remoteCalls = () =>
         ((window as unknown as { __remoteCalls?: string[] }).__remoteCalls ??= []);
@@ -533,13 +541,12 @@ export async function installFakeCore(
         return news.reason;
       };
 
-      if (open.length > 0) {
-        localStorage.setItem(
-          "chord.workspace",
-          JSON.stringify({ open, active: active ?? open[0] }),
-        );
-      } else {
-        localStorage.removeItem("chord.workspace");
+      if (!keepWorkspace || localStorage.getItem("chord.workspace") === null) {
+        if (open.length > 0) {
+          localStorage.setItem("chord.workspace", JSON.stringify({ open, active: active ?? open[0] }));
+        } else {
+          localStorage.removeItem("chord.workspace");
+        }
       }
       // The projects on record were in use a moment ago, so none of them
       // starts folded under Inactive unless a test says when it was used.
@@ -557,6 +564,7 @@ export async function installFakeCore(
         );
       }
       const answers = new Map<string, () => void>();
+      (window as unknown as Record<string, unknown>).__describing = (path: string) => answers.has(path);
       (window as unknown as Record<string, unknown>).__describe = (path: string) => {
         answers.get(path)?.();
         answers.delete(path);
@@ -1834,6 +1842,7 @@ export async function installFakeCore(
             __startGate?: Promise<void>;
             __resumingElsewhere?: string[];
           };
+          guardTerminal(options.token);
           if (w.__startHeld) return new Promise<never>(() => {});
           if (w.__startGate !== undefined) await w.__startGate;
           if (options.token !== undefined && w.__resumingElsewhere?.includes(options.token))
@@ -2045,6 +2054,7 @@ export async function installFakeCore(
           spawnOptions: { delegated?: boolean; cwd?: string; agent?: string; project?: string; session?: string; token?: string; bringBack?: boolean },
           onOutput: (bytes: Uint8Array) => void,
         ) => {
+          guardTerminal(spawnOptions.token);
           const folder = spawnOptions.cwd ?? spawnOptions.project;
           if (spawnOptions.delegated && folder && integrated().untrusted.has(folder))
             throw new Error(`untrusted: ${folder} has not been trusted yet`);
@@ -2072,6 +2082,10 @@ export async function installFakeCore(
           w.__say ??= (id, text) =>
             w.__outputs?.[id]?.(new TextEncoder().encode(text));
           return { ptyId, sessionId: minted ? null : sessionId };
+        },
+        ptyDetach: async (id: string) => {
+          const w = window as unknown as { __outputs?: Record<string, unknown> };
+          delete w.__outputs?.[id];
         },
         // A pty on another machine runs on there across a reload, in
         // `fake.remotePtys`, and is taken up again with what its ring
@@ -4236,6 +4250,24 @@ export async function installFakeCore(
           (w.__sessionsHere ??= []).push(rows);
         },
         notificationPresent: async (_project: string) => true,
+        sessionsHeld: async (host: string) => {
+          remoteCalls().push(`sessions_held ${host}`);
+          const rows = heldRows();
+          if (!rows) throw new Error("no such method: sessions_held");
+          return { rows: structuredClone(rows.filter((one) => hostFromProject(one.project) === host)) };
+        },
+        sessionsHeldResume: async (project: string, token: string) => {
+          remoteCalls().push(`sessions_held_resume ${token}`);
+          const row = heldRows()?.find((one) => one.project === project && one.token === token);
+          if (!row?.conversation || row.run) throw new Error("no stopped conversation");
+          const started = integrated().start(
+            { project, token, agent: row.harness, session: row.conversation },
+            hostFromProject(project) ?? undefined,
+          );
+          row.run = started.id;
+          row.terminal = false;
+          return started;
+        },
         sessionsHeldOpen: async (_project: string, token: string, open: boolean) => {
           const w = window as unknown as { __presence?: unknown[]; __wait?: unknown };
           (w.__presence ??= []).push({ token, open });
@@ -5185,6 +5217,7 @@ export async function installFakeCore(
     },
     {
       open: options.open ?? [PROJECT],
+      keepWorkspace: options.keepWorkspace,
       opened: options.opened ?? [],
       fixture: options.fixture ?? DEFAULT_FIXTURE,
       settings: options.settings ?? null,
