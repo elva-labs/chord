@@ -1316,8 +1316,16 @@ impl<H: Hosts> Running<H> {
             let _ = held.lines.send(incoming_line(incoming));
         }
         if let Some(frame) = received.retry {
-            self.sent.retry();
-            self.prepend(vec![(from, frame)]);
+            if self.sent.retry(from, &frame) {
+                self.prepend(vec![(from, frame)]);
+            } else if let Some(i) = self
+                .outbox
+                .iter()
+                .position(|(to, f)| *to == from && f == &frame)
+            {
+                let requested = self.outbox.remove(i).unwrap();
+                self.outbox.push_front(requested);
+            }
         }
         if received.opened {
             self.peer_lives(from);

@@ -772,6 +772,10 @@ before the middle. This covers short subscription gaps before the
 receiver times out and keeps each part in order. The receiver delivers
 each frame once in counter order.
 
+Replays and requests for missing frames share a queue of at most 800
+frames and 4,096,000 bytes per sender. Repeated reconnects skip copies
+already waiting. A request for a queued frame moves it to the front.
+
 The client ends an upload batch as soon as its frames total at least
 64 KiB. It checks the broker once the batch leaves the socket writer. It subscribes again
 to its own topic and waits for the broker's reply before draining more of

@@ -556,15 +556,13 @@ impl Host {
             .collect();
         let mut out = Vec::new();
         for old in previous {
-            let mut position = 0;
             self.outbox.retain(|(to, frame)| {
                 if *to == Some(from)
                     && FrameHeader::parse(frame).is_ok_and(|(header, _)| header.session == old)
                 {
-                    self.sent.discard_queued(position);
+                    self.sent.discard_queued(from, frame);
                     false
                 } else {
-                    position += 1;
                     true
                 }
             });
@@ -598,8 +596,16 @@ impl Host {
         }
         let received = held.session.receive(header, body, now);
         if let Some(frame) = received.retry {
-            self.sent.retry();
-            self.outbox.push_front((Some(from), frame));
+            if self.sent.retry(from, &frame) {
+                self.outbox.push_front((Some(from), frame));
+            } else if let Some(i) = self
+                .outbox
+                .iter()
+                .position(|(to, f)| *to == Some(from) && f == &frame)
+            {
+                let requested = self.outbox.remove(i).unwrap();
+                self.outbox.push_front(requested);
+            }
         }
         let mut out = Vec::new();
         let lines: Vec<String> = received.incoming.into_iter().map(incoming_line).collect();
