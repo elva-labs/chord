@@ -1,0 +1,138 @@
+//! The transition from an armed move to a stopped process runs under the
+//! lock used to admit messages, answer requests and hand over queued work.
+use super::*;
+
+pub(super) const MOVING: &str = "This session is moving.";
+
+pub(super) struct Arm {
+    id: String,
+    until: Instant,
+    interrupted: bool,
+}
+
+impl Machine {
+    pub(super) fn moving(&self) -> bool {
+        self.arm.is_some() && self.frozen
+    }
+}
+
+pub(crate) fn disarm(sessions: &Sessions, id: &str, claim: &str) {
+    if let Ok(live) = sessions.get(id) {
+        let mut machine = live.machine.lock().expect("machine lock");
+        if !machine.frozen && machine.arm.as_ref().is_some_and(|arm| arm.id == claim) {
+            machine.arm = None;
+            let mut out = vec![];
+            live.release(&mut machine, &mut out);
+            live.emit(&out);
+        }
+    }
+}
+
+fn expire(live: std::sync::Weak<Live>, claim: String) {
+    loop {
+        let until = {
+            let Some(live) = live.upgrade() else { return };
+            let mut machine = live.machine.lock().expect("machine lock");
+            let Some(arm) = &machine.arm else { return };
+            if machine.frozen || arm.id != claim {
+                return;
+            }
+            if arm.until <= Instant::now() {
+                machine.arm = None;
+                let mut out = vec![];
+                live.release(&mut machine, &mut out);
+                live.emit(&out);
+                return;
+            }
+            arm.until
+        };
+        std::thread::sleep(until.saturating_duration_since(Instant::now()));
+    }
+}
+
+/// Each poll renews the arm. A frozen run never expires on a timer.
+pub(crate) fn freeze(
+    sessions: &Sessions,
+    id: &str,
+    claim: &str,
+    now: bool,
+    children_busy: bool,
+    save: impl FnOnce(Vec<Value>, &[Event]) -> Result<(), String>,
+) -> Result<bool, String> {
+    let live = sessions.get(id)?;
+    let mut machine = live.machine.lock().expect("machine lock");
+    if machine.frozen || machine.ended || machine.going_back || live.stopping.load(Ordering::SeqCst)
+    {
+        return Err("The session is stopping or moving.".into());
+    }
+    let until = Instant::now() + Duration::from_secs(30);
+    if let Some(arm) = &mut machine.arm {
+        if arm.id != claim {
+            return Err(MOVING.into());
+        }
+        arm.until = until;
+    } else {
+        machine.arm = Some(Arm {
+            id: claim.into(),
+            until,
+            interrupted: false,
+        });
+        let weak = Arc::downgrade(&live);
+        let claim = claim.to_owned();
+        std::thread::spawn(move || expire(weak, claim));
+    }
+    let snap = machine.tracker.snapshot();
+    let waiting = snap.requests.iter().any(|e| {
+        matches!(
+            e,
+            Event::PermissionAsked { .. } | Event::QuestionAsked { .. }
+        )
+    });
+    if machine.held.iter().any(|message| message.command) {
+        return Err("A queued command needs to finish before the session can move.".into());
+    }
+    if children_busy
+        || machine.running.is_some()
+        || !snap.commands.is_empty()
+        || !machine.answering.is_empty()
+        || (!waiting && (snap.turn || machine.tracker.compacting || !snap.tasks.is_empty()))
+    {
+        let arm = machine.arm.as_mut().expect("armed");
+        if now && snap.turn && !waiting && !arm.interrupted {
+            arm.interrupted = true;
+            drop(machine);
+            control(sessions, id, &Control::Interrupt)?;
+        }
+        return Ok(false);
+    }
+    let queue = snap
+        .messages
+        .iter()
+        .map(|message| serde_json::to_value(message).map_err(|e| e.to_string()))
+        .collect::<Result<_, _>>()?;
+    save(queue, &snap.requests)?;
+    machine.frozen = true;
+    if let Some(keeping) = &mut machine.tracker.keeping {
+        keeping.leaving = true;
+    }
+    live.stopping.store(true, Ordering::SeqCst);
+    live.writer.lock().expect("writer lock").take();
+    drop(machine);
+    live.kill();
+    if !live.wait_gone(Instant::now() + live.deadlines.stop_grace + Duration::from_secs(10)) {
+        return Err("Could not confirm that the session stopped.".into());
+    }
+    Ok(true)
+}
+
+/// Replaying a queued message is not a reply to a restored request.
+pub(crate) fn replay(
+    sessions: &Sessions,
+    id: &str,
+    message: &str,
+    text: &str,
+    images: &[Image],
+    sender: Option<MessageSender>,
+) -> Result<(), String> {
+    deliver_as(sessions, id, message, text, images, &[], None, sender)
+}

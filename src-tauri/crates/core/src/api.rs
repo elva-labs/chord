@@ -24,6 +24,12 @@ use crate::{activity, env, git, hook, project, pty, shell, transcripts, watch};
 
 #[path = "api_goal_seat.rs"]
 mod goal_seat;
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows", target_os = "linux"),
+    not(target_env = "musl")
+))]
+#[path = "api_moving.rs"]
+mod moving;
 #[path = "api_review.rs"]
 mod review;
 
@@ -211,6 +217,7 @@ pub struct Core {
     /// lead's run no end asked meanwhile ends, and no other start of the
     /// session begins.
     leading: Arc<std::sync::Mutex<Vec<String>>>,
+    move_gate: std::sync::RwLock<()>,
     /// The sessions held, as other devices are told of them.
     sessions_held: Arc<crate::sessions_held::Kept>,
 }
@@ -748,6 +755,7 @@ impl Core {
             running: Arc::default(),
             passes: Arc::default(),
             leading: Arc::default(),
+            move_gate: Default::default(),
             sessions_held: Arc::default(),
             home,
         }
@@ -2366,6 +2374,8 @@ impl Core {
         output: impl FnOnce(&str) -> Output,
     ) -> Result<Spawned, String> {
         let _leading = self.claim_start(token)?;
+        let _gate = self.move_gate.read().map_err(|e| e.to_string())?;
+        self.check_move(token, session.as_deref())?;
         let _ = self.reload_harnesses();
         let (_reservation, registry) = self.reserve_harness(agent);
         let login = if token.is_some() && self.home().is_some() {
@@ -2893,6 +2903,36 @@ impl Core {
         starting || self.live_run(token).is_some()
     }
 
+    fn check_move(&self, token: Option<&str>, _session: Option<&str>) -> Result<(), String> {
+        #[cfg(all(
+            any(target_os = "macos", target_os = "windows", target_os = "linux"),
+            not(target_env = "musl")
+        ))]
+        if let (Some(home), Some(session)) = (self.home(), _session) {
+            crate::account_here::holding::check_conversation(home, session)?;
+        }
+        if let Some(token) = token.map(str::trim) {
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows", target_os = "linux"),
+                not(target_env = "musl")
+            ))]
+            if let Some(home) = self.home() {
+                crate::account_here::holding::check(home, token)?;
+                if self
+                    .account
+                    .as_ref()
+                    .is_some_and(|account| account.awaiting_claim(token))
+                {
+                    return Err("The move is waiting for the account.".into());
+                }
+            }
+            if let Some(machine) = self.continues_on(token) {
+                return Err(format!("The session continues on {machine}."));
+            }
+        }
+        Ok(())
+    }
+
     fn claim_start(&self, token: Option<&str>) -> Result<Leading<'_>, String> {
         Leading::claim(&self.leading, token, |token| {
             if let Some(id) = self
@@ -3248,6 +3288,8 @@ impl Core {
         mut run: Run,
         at: Option<String>,
     ) -> Result<crate::integrated::Started, String> {
+        let _gate = self.move_gate.read().map_err(|e| e.to_string())?;
+        self.check_move(run.token.as_deref(), run.session.as_deref())?;
         let _ = self.reload_harnesses();
         let (_reservation, registry) = self.reserve_harness(&run.agent);
         self.review_start_context(&mut run)?;
@@ -3594,6 +3636,19 @@ impl Core {
                 }
             }),
         )
+        .inspect(|started| {
+            #[cfg(all(
+                any(target_os = "macos", target_os = "linux", target_os = "windows"),
+                not(target_env = "musl")
+            ))]
+            if let (Some(home), Some(token)) = (self.home(), token) {
+                if let Err(error) =
+                    crate::account_here::holding::deliver(self, home, token, &started.id)
+                {
+                    eprintln!("Could not restore the session queue: {error}");
+                }
+            }
+        })
         .map(|started| crate::integrated::Started {
             compaction: Some(compaction),
             ..started
@@ -7660,6 +7715,7 @@ pub(crate) mod tests {
             running: Arc::default(),
             passes: Arc::default(),
             leading: Arc::default(),
+            move_gate: Default::default(),
             sessions_held: Arc::default(),
         }
     }
@@ -12134,6 +12190,54 @@ pub(crate) mod tests {
         assert_eq!(sent["by"]["client"], "c-phone");
         assert_eq!(sent.get("sender"), None);
         crate::integrated::stop(&core.integrated, &id).unwrap();
+    }
+
+    #[test]
+    #[cfg(all(unix, not(target_env = "musl")))]
+    fn taking_a_move_back_sends_the_queue_with_its_existing_author() {
+        let (core, _recorder, home, project) = held_by_a_window("take-back-queue");
+        let sender = crate::integrated::MessageSender::Chord;
+        let msg = "00000000-0000-4000-8000-000000000003";
+        core.authors.reserve(msg, Some(&sender)).unwrap();
+        let event =
+            serde_json::json!({"message":msg, "text":"keep going", "images":[], "sender":sender});
+        crate::account_here::holding::save_queue(&home, "t-held", &[event]).unwrap();
+        let started = window_starts_it(&core, &project).unwrap();
+        assert!(crate::integrated::given(&core.integrated, &started.id, msg));
+        assert_eq!(core.authors.get(msg), Some(sender));
+        assert_eq!(runs_of_held(&core), std::slice::from_ref(&started.id));
+        crate::integrated::stop(&core.integrated, &started.id).unwrap();
+    }
+
+    #[test]
+    #[cfg(all(unix, not(target_env = "musl")))]
+    fn moving_mark_refuses_the_window_and_phone_after_a_restart() {
+        let (core, _recorder, home, project) = held_by_a_window("held-move");
+        crate::account_here::holding::mark_for_test(&home, "t-held");
+        assert!(core.check_move(None, Some("held-conversation")).is_err());
+        assert!(window_starts_it(&core, &project)
+            .unwrap_err()
+            .contains("moving"));
+        drop(core);
+        let mut registry = crate::adapter::Registry::default();
+        registry
+            .register(Arc::new(Reforking(&REFORKING_HARNESS)))
+            .unwrap();
+        let core = Core::at_home_with_registry(
+            Arc::new(Recorder::default()),
+            Some(home.to_path_buf()),
+            registry,
+        );
+        core.sessions_held_here(vec![held_row(&project, None)]);
+        let result = crate::protocol::dispatch_by(
+            &core,
+            "sessions_held_resume",
+            serde_json::json!({"token":"t-held"}),
+            Some(phone()),
+            |_| -> Output { Box::new(|_| true) },
+        );
+        assert!(result.unwrap_err().contains("moving"));
+        assert!(!core.token_live("t-held"));
     }
 
     /// The phone's calls, as its app shapes them from the row it follows,

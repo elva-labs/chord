@@ -1,0 +1,117 @@
+use super::Core;
+use crate::account_here::holding::{Request, Status};
+use crate::integrated;
+
+impl Core {
+    /// An authored message can come back with its reservation when a move
+    /// is cancelled. Only the same author can reuse it.
+    pub(crate) fn replay_message(
+        &self,
+        id: &str,
+        message: &str,
+        text: &str,
+        images: &[integrated::Image],
+        sender: Option<integrated::MessageSender>,
+    ) -> Result<(), String> {
+        let sender = sender.map(integrated::MessageSender::clean);
+        let reservation = match self.authors.get(message) {
+            Some(known) if sender.as_ref() == Some(&known) => None,
+            _ => Some(self.authors.reserve(message, sender.as_ref())?),
+        };
+        let result =
+            integrated::moving::replay(&self.integrated, id, message, text, images, sender);
+        if result.is_err() && !integrated::given(&self.integrated, id, message) {
+            if let Some(reservation) = reservation {
+                self.authors.forget(message, reservation);
+            }
+            return result;
+        }
+        self.fork_said(id);
+        Ok(())
+    }
+
+    pub fn session_hold(&self, req: &Request) -> Result<Status, String> {
+        let rows = self.sessions_held();
+        let row = rows
+            .iter()
+            .find(|r| r.token == req.token)
+            .ok_or("The session is not listed on its machine.")?;
+        let account = self.account()?;
+        if req.cancel {
+            if let Some(id) = self.live_run(&req.token) {
+                integrated::moving::disarm(&self.integrated, &id, &req.claim)
+            }
+        }
+        account.hold(req, row, |save| {
+            let _gate = self.move_gate.write().map_err(|e| e.to_string())?;
+            if self
+                .leading
+                .lock()
+                .map_err(|e| e.to_string())?
+                .contains(&req.token)
+            {
+                return Ok(false);
+            }
+            let mut family = std::collections::HashSet::from([req.token.as_str()]);
+            loop {
+                let count = family.len();
+                for child in &rows {
+                    if child.starter.as_deref().is_some_and(|s| family.contains(s)) {
+                        family.insert(&child.token);
+                    }
+                }
+                if family.len() == count {
+                    break;
+                }
+            }
+            let children_busy = rows.iter().any(|r| {
+                r.token != req.token
+                    && family.contains(r.token.as_str())
+                    && (r.running == Some(true)
+                        || self
+                            .live_run(&r.token)
+                            .is_some_and(|id| self.integrated_snapshot(&id).is_ok_and(|s| s.turn)))
+            });
+            let run = self
+                .runs
+                .lock()
+                .map_err(|e| e.to_string())?
+                .iter()
+                .find(|(id, r)| {
+                    r.token.as_deref().map(str::trim) == Some(req.token.as_str())
+                        && self.integrated.holds(id)
+                })
+                .map(|(id, _)| id.clone());
+            if let Some(id) = run {
+                return integrated::moving::freeze(
+                    &self.integrated,
+                    &id,
+                    &req.claim,
+                    req.now,
+                    children_busy,
+                    save,
+                );
+            }
+            if children_busy {
+                return Ok(false);
+            }
+            if let Some(id) = self.sessions.holding(&req.token) {
+                if row.running != Some(false) && !req.now {
+                    return Ok(false);
+                }
+                self.sessions.freeze(&id, || save(vec![], &[]))?;
+                crate::pty::end(
+                    &self.sessions,
+                    std::slice::from_ref(&id),
+                    std::time::Duration::from_secs(5),
+                );
+                if self.sessions.holds(&id) {
+                    return Err("Could not confirm that the terminal stopped.".into());
+                }
+            } else {
+                save(vec![], &[])?;
+            }
+            Ok(true)
+        })
+    }
+}

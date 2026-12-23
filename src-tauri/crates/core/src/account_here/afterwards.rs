@@ -245,6 +245,21 @@ fn write_moves(path: &Path, entries: &BTreeMap<String, Move>) {
 }
 
 impl Inner {
+    /// The new home can start the session as soon as the claim succeeds.
+    pub(super) fn brought_back(&self, token: &str) {
+        let mut slot = self.moves();
+        if slot.moves.entries.remove(token).is_some() {
+            self.write_moves(&slot.moves.entries);
+        }
+    }
+
+    pub(super) fn move_saved(&self, token: &str, to: &str) -> bool {
+        let slot = self.moves();
+        slot.moves.entries.get(token).is_some_and(|entry| {
+            entry.to == to && read_moves(&self.moved_path()).get(token) == Some(entry)
+        })
+    }
+
     fn moved_path(&self) -> PathBuf {
         crate::home::dir(&self.home).join(MOVED_FILE)
     }

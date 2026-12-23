@@ -3429,7 +3429,9 @@ Chord](../integrated.md#across-a-restart) has the rules.
 
 When the account's answer on the home cannot be read, it is not known
 whether the session moved here. The run then waits on its row, with the
-conversation and the work in place, and offers Claim it again or Undo. An
+conversation and the work in place. Claim it again checks the home. A
+move with a [hold](#holding-a-session-for-a-move) needs that check before
+its placement can be undone. Without a hold you can also choose Undo. An
 undo that stops partway offers Undo again or Keep it as it is. A run that
 waits is saved, so it is still there after a restart, on its row. Before
 any undo removes anything, the work is read again, ignored files included.
@@ -3453,6 +3455,46 @@ whose project is opened moves to that project. Claiming a run of a
 project that is not open opens the project first, with the continued
 session under it; when the project cannot be opened, nothing is claimed
 and the card says why.
+
+### Holding a session for a move
+
+When both desktops support a hold and can reach each other, the desktop
+taking a session asks its current machine to stop it first. You can leave
+the turn to finish, choose Move now to interrupt it or Cancel. The move
+also waits for running sessions this one started. A question or permission
+ends the wait. Chord saves the request and ends the process without
+answering it.
+
+The source records the session, the destination, the claim and queued
+messages on disk. A held session takes no messages and cannot start
+again, including after a restart or from a phone. After the process
+exits, the source uploads the conversation, requests, queue and work.
+It gives the destination the exact versions it published. A different
+destination or a different copy cannot use that claim. The destination
+records where it placed the session before it asks the account to make
+it the home. Only the new home can resume the placed session. A request
+or queue too large to fit in the account record stops the move.
+
+Take back on the source cancels a hold. Cancel and Take back each write
+to the same version of the account record as the claim. Only one write
+can succeed. A lost connection leaves the session held until the account
+answers. After a restart or when the destination stops renewing the hold,
+the source checks the home and cancels any outstanding claim before it
+allows a new start. The destination renews the hold every 30 seconds.
+After 90 seconds without renewal the source tries to cancel it. A timeout
+alone never releases the session. Queued messages wait for the next start
+on the machine that kept the session. They leave any pending question or
+permission open.
+
+An older source has no hold. An idle session can move from it. For a
+running or waiting turn Chord asks the source to stop the run and checks
+that it ended. A failure to confirm the stop blocks the move. An older
+source can start another turn before it learns of the move.
+
+A machine asleep or out of reach cannot be held. Continuing from the
+account uses the last uploaded copy. The old machine may still run the
+session until its next sync, even while the new machine runs it. See
+[what happens to later work](#after-a-session-goes-on-on-another-machine).
 
 ### Opening a session on its machine
 

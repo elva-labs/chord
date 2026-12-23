@@ -479,6 +479,8 @@ pub struct Overview {
     pub elsewhere: Vec<elsewhere::ElsewhereView>,
     /// This machine's sessions that went on on another machine.
     pub moved_away: Vec<afterwards::MovedAwayView>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub moving: Vec<String>,
     /// The account's Sessions storage usage, once read.
     pub storage: Option<snapshots::StorageView>,
     pub switches: Switches,
@@ -537,6 +539,7 @@ impl Overview {
             projects: Vec::new(),
             elsewhere: Vec::new(),
             moved_away: Vec::new(),
+            moving: Vec::new(),
             storage: None,
             switches: Switches::default(),
             signed_out_everywhere: None,
@@ -696,6 +699,9 @@ struct Inner {
     /// Told of each conversation seen to go on on another machine, so that
     /// what its sessions here wait on the user for is withdrawn.
     went_elsewhere: OnceLock<WentElsewhere>,
+    moves_lock: Mutex<()>,
+    offers: Mutex<HashMap<String, (sync::moving::Transfer, u64)>>,
+    last_recovery: Mutex<Option<u64>>,
 }
 
 /// What is told of a conversation that went on on another machine.
@@ -895,6 +901,9 @@ impl AccountHere {
                 life: Mutex::new(()),
                 seq: Mutex::new(0),
                 went_elsewhere: OnceLock::new(),
+                moves_lock: Default::default(),
+                offers: Default::default(),
+                last_recovery: Default::default(),
             }),
         }
     }
@@ -1942,6 +1951,7 @@ impl Inner {
                     inner.announce_version_if_due();
                     inner.write_sessions_if_due();
                     inner.act_on_moves_if_due();
+                    inner.recover_moves();
                     inner.run_snapshots_if_due();
                     inner.refresh_storage_if_moved();
                     let slot = inner.slot();
@@ -2229,6 +2239,7 @@ impl Inner {
             projects: Vec::new(),
             elsewhere: Vec::new(),
             moved_away: Vec::new(),
+            moving: Vec::new(),
             storage,
             switches,
             signed_out_everywhere,
@@ -2292,6 +2303,7 @@ impl Inner {
                 .collect();
             overview.elsewhere = self.elsewhere();
             overview.moved_away = self.moved_away_views();
+            overview.moving = holding::tokens(&self.home).unwrap_or_default();
             overview.projects = engine
                 .projects()
                 .unwrap_or_default()
@@ -2439,6 +2451,7 @@ mod conversations;
 mod elsewhere;
 #[path = "account_here/export.rs"]
 mod export;
+pub mod holding;
 #[path = "account_here/leaving.rs"]
 mod leaving;
 #[path = "account_here/phones.rs"]

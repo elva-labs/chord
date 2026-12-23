@@ -3140,7 +3140,12 @@ struct Running {
     _timer: Sender<()>,
 }
 
+#[path = "integrated_move.rs"]
+pub(crate) mod moving;
+
 struct Machine {
+    arm: Option<moving::Arm>,
+    frozen: bool,
     driver: Box<dyn Driver>,
     tracker: Tracker,
     /// Messages held for an agent that takes none while a turn runs, in
@@ -3237,6 +3242,8 @@ impl Machine {
             ready,
             ended: false,
             said: None,
+            arm: None,
+            frozen: false,
             going_back: false,
             holds: 0,
             running: None,
@@ -3672,6 +3679,9 @@ impl Live {
     /// command. One the driver cannot make a line of is dropped, and the
     /// next one goes.
     fn release(&self, machine: &mut Machine, out: &mut Vec<Event>) {
+        if machine.arm.is_some() {
+            return;
+        }
         if let Some(message) = &machine.handed {
             if !machine.tracker.pending.contains(message) {
                 machine.handed = None;
@@ -5393,6 +5403,9 @@ fn deliver_as(
     }
     let went = {
         let mut machine = live.machine.lock().expect("machine lock");
+        if machine.moving() {
+            return Err(moving::MOVING.into());
+        }
         if machine.going_back {
             return Err(GOING_BACK.into());
         }
@@ -5421,7 +5434,8 @@ fn deliver_as(
         // Any message waits for the user's command before it, and for its
         // record.
         let holding = !machine.driver.takes_while_busy();
-        let hold = machine.running.is_some()
+        let hold = machine.arm.is_some()
+            || machine.running.is_some()
             || !machine.held.is_empty()
             || machine.driver.awaiting_hold()
             || machine.driver.recording()
@@ -5434,7 +5448,7 @@ fn deliver_as(
             // An agent that steers a reply into the turn waiting on the
             // questions takes the message there; the questions are settled
             // once it says it took it.
-            if holding && machine.steers_reply(replying) {
+            if machine.arm.is_none() && holding && machine.steers_reply(replying) {
                 let went = live.steer(&mut machine).ok();
                 if machine.steered.iter().any(|held| held.message == message) {
                     machine
@@ -5566,6 +5580,9 @@ pub fn run(
         return Err("the session is stopping".into());
     }
     let mut machine = live.machine.lock().expect("machine lock");
+    if machine.arm.is_some() {
+        return Err(moving::MOVING.into());
+    }
     if machine.ended {
         return Err("the session ended".into());
     }
@@ -5768,6 +5785,9 @@ fn answer_restored(
 ) -> Option<Result<(), String>> {
     let (asked, said) = {
         let mut machine = live.machine.lock().expect("machine lock");
+        if machine.moving() {
+            return Some(Err(moving::MOVING.into()));
+        }
         let Some(asked) = machine.tracker.restored(request).cloned() else {
             // A restored id no harness knows: the request was settled.
             return request
@@ -5992,6 +6012,9 @@ fn settle(
 ) -> Result<(), String> {
     let went = {
         let mut machine = live.machine.lock().expect("machine lock");
+        if machine.moving() {
+            return Err(moving::MOVING.into());
+        }
         let mut answered = answered(&machine.tracker)?;
         let mut out = Vec::new();
         let (line, held) = line(machine.driver.as_mut())?;
@@ -6094,6 +6117,9 @@ fn asked(
     }
     let (went, waiting) = {
         let mut machine = live.machine.lock().expect("machine lock");
+        if machine.moving() {
+            return Err(moving::MOVING.into());
+        }
         if machine.going_back && matches!(control, Control::Compact { .. } | Control::Review { .. })
         {
             return Err(GOING_BACK.into());
@@ -9005,6 +9031,86 @@ pub(crate) mod tests {
             .all(|event| event["type"] != "answered"));
         reply(&bench.sessions, "int-bench", "q1", None).unwrap();
         assert_eq!(bench.next().as_deref(), Some("reply q1"));
+    }
+
+    #[test]
+    fn moving_now_interrupts_the_parent_and_keeps_its_queue_while_a_child_runs() {
+        let bench = Bench::new(fake());
+        bench.live.take("start");
+        let mut resting = fake();
+        resting.rests = true;
+        bench.live.machine.lock().unwrap().driver = resting;
+        let poll = |now| {
+            moving::freeze(&bench.sessions, "int-bench", "claim", now, true, |_, _| {
+                panic!("child still running")
+            })
+            .unwrap()
+        };
+        assert!(!poll(false));
+        bench.send(M1, "next");
+        assert!(!poll(true));
+        let machine = bench.live.machine.lock().unwrap();
+        assert!(!machine.tracker.turn);
+        assert!(machine.holds_message());
+        drop(machine);
+        moving::disarm(&bench.sessions, "int-bench", "claim");
+        assert_eq!(
+            bench.written.recv_timeout(Duration::from_secs(30)).unwrap(),
+            format!("send {M1} next on haiku")
+        );
+    }
+
+    #[test]
+    fn moving_replays_a_message_without_dismissing_a_restored_permission() {
+        let bench = Bench::new(fake());
+        bench.live.take("permission build");
+        {
+            let mut machine = bench.live.machine.lock().unwrap();
+            let Event::PermissionAsked { before_restart, .. } = &mut machine.tracker.asking[0]
+            else {
+                panic!("permission")
+            };
+            *before_restart = true;
+        }
+        moving::replay(&bench.sessions, "int-bench", M1, "next", &[], None).unwrap();
+        let machine = bench.live.machine.lock().unwrap();
+        assert!(machine.tracker.restored("p-build").is_some());
+    }
+
+    #[test]
+    fn moving_freezes_the_queue_and_stops_without_answering_a_waiting_permission() {
+        let bench = Bench::new(fake());
+        let sessions = &bench.sessions;
+        bench.send(M1, "start");
+        bench.live.take(&format!("start {M1}"));
+        assert!(
+            !moving::freeze(sessions, "int-bench", "claim", false, false, |_, _| panic!(
+                "turn runs"
+            ))
+            .unwrap()
+        );
+        bench.send(M2, "do this next");
+        bench.live.take("permission build");
+        let (marked, seen) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let stopped = scope.spawn(|| {
+                moving::freeze(sessions, "int-bench", "claim", true, false, |queue, requests| {
+                    assert_eq!(queue.len(), 1);
+                    assert_eq!(queue[0]["text"], "do this next");
+                    assert!(matches!(requests, [Event::PermissionAsked {request, ..}] if request == "p-build"));
+                    marked.send(()).unwrap();
+                    Ok(())
+                })
+            });
+            seen.recv_timeout(Duration::from_secs(30)).unwrap();
+            assert!(send(sessions, "int-bench", M3, "late", &[]).is_err());
+            assert!(answer(sessions, "int-bench", "p-build", Choice::Deny, None).is_err());
+            assert!(!sessions.running("int-bench"));
+            *bench.live.over.lock().unwrap() = true;
+            bench.live.gone.notify_all();
+            assert!(stopped.join().unwrap().unwrap());
+        });
+        assert!(answered(&bench).is_empty());
     }
 
     #[test]

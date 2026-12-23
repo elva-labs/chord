@@ -184,8 +184,19 @@ impl Carry for Carrier {
         };
         refusal.map_or(Ok(()), Err)
     }
-    fn take_out(&self, _: &CarryCtx, _: &Conversation) -> Result<TakenOut, CarryError> {
-        Err(CarryError::NotFound("nothing here".into()))
+    fn take_out(&self, ctx: &CarryCtx, _: &Conversation) -> Result<TakenOut, CarryError> {
+        let root = ctx.state_dir.parent().unwrap().join("conversation");
+        if !root.join("session.jsonl").exists() {
+            return Err(CarryError::NotFound("nothing here".into()));
+        }
+        Ok(TakenOut {
+            root,
+            entries: vec![Entry {
+                path: RelativePath::new("session.jsonl").unwrap(),
+                growth: Growth::Append,
+                content: Content::File,
+            }],
+        })
     }
     fn place(
         &self,
@@ -347,7 +358,7 @@ struct Two {
     here: AccountHere,
     carrier: Arc<Carrier>,
     codex: Arc<CodexCarrier>,
-    a: Engine,
+    a: Arc<Engine>,
     a_repo: PathBuf,
     repo: PathBuf,
     remote: PathBuf,
@@ -551,7 +562,7 @@ impl Two {
             here,
             carrier,
             codex,
-            a,
+            a: Arc::new(a),
             a_repo,
             repo,
             remote,
@@ -744,6 +755,7 @@ impl Two {
 
     fn choice(&self) -> ContinueChoice {
         ContinueChoice {
+            transfer: None,
             token: TOKEN.into(),
             folders: self.folders(),
             into: None,
@@ -2755,4 +2767,160 @@ fn a_record_that_carries_no_requests_leaves_none_waiting_here() {
     assert!(!crate::kept_asks::holds(&here, "resumed"));
     // The record has no field for them at all, as an older version writes it.
     assert!(two.engine().carried_asks(TOKEN).unwrap().is_empty());
+}
+
+impl Two {
+    fn source(&self) -> AccountHere {
+        let home = self._a_home.path();
+        let mut registry = crate::adapter::Registry::default();
+        registry.register(self.carrier.clone()).unwrap();
+        let sink = Arc::new(Recorder::default());
+        let settings = Arc::new(settings::Store::with_registry(home, sink.clone(), registry));
+        let source = AccountHere::with_time(
+            home,
+            settings,
+            None,
+            sink,
+            Arc::new(Clock(AtomicU64::new(T0 + 50_000))),
+        );
+        source.inner().slot().engine = Some(self.a.clone());
+        source
+    }
+}
+
+#[test]
+fn moving_recovers_on_the_source_after_a_crash_at_each_boundary() {
+    use crate::account_here::holding::{self, Request, Status};
+    for phase in ["mark", "upload", "claim", "lost reply"] {
+        let two = Two::new(phase);
+        two.publish(true);
+        let source = two.source();
+        let row = serde_json::from_value(json!({
+            "token":TOKEN,"harness":HARNESS,"project":two.a_repo,
+            "cwd":two.a_repo.join("src"),"conversation":"c0ffee","running":false
+        }))
+        .unwrap();
+        let req = Request {
+            token: TOKEN.into(),
+            claim: uuid::Uuid::new_v4().to_string(),
+            target: two.engine().this_device().unwrap().to_string(),
+            now: false,
+            cancel: false,
+            renew: false,
+        };
+        let answer = source.hold(&req, &row, |save| {
+            save(
+                vec![json!({"message":"q","text":"next","images":[]})],
+                &[waiting_question("q1", "toolu_1")],
+            )?;
+            if phase == "mark" {
+                return Err("crash".into());
+            }
+            Ok(true)
+        });
+        let home = two._a_home.path();
+        assert!(holding::check(home, TOKEN).is_err());
+        let transfer = if phase == "mark" {
+            assert_eq!(answer.unwrap_err(), "crash");
+            None
+        } else {
+            let Status::Held { transfer } = answer.unwrap() else {
+                panic!("not held")
+            };
+            assert_eq!(transfer.queue[0]["text"], "next");
+            assert_eq!(transfer.asks[0]["asked"]["request"], "q1");
+            Some(*transfer)
+        };
+        let claimed = matches!(phase, "claim" | "lost reply");
+        if claimed {
+            two.engine().pull(T0 + 60_000).unwrap();
+            let choice = ContinueChoice {
+                transfer: transfer.clone(),
+                ..two.choice()
+            };
+            let outcome = two
+                .here
+                .continue_here(
+                    &choice,
+                    |progress| {
+                        if phase == "lost reply" && progress.step == Step::Home {
+                            two.server.state().offline = true;
+                        }
+                    },
+                    &Cancel::new(),
+                )
+                .unwrap();
+            let outcome = if phase == "lost reply" {
+                assert!(
+                    matches!(outcome, ContinueOutcome::Unsure { .. }),
+                    "{outcome:?}"
+                );
+                two.server.state().offline = false;
+                let from = two.a.this_device().unwrap();
+                assert_eq!(
+                    two.engine()
+                        .change_home(
+                            TOKEN,
+                            from,
+                            Change::Take(transfer.as_ref(), None),
+                            T0 + 61_000
+                        )
+                        .unwrap(),
+                    Claim::Claimed
+                );
+                two.reread();
+                assert!(two.here.awaiting_claim(TOKEN));
+                assert!(two.here.continue_undo(TOKEN).is_err());
+                let recovered = two.here.continue_claim(TOKEN).unwrap();
+                assert!(!two.here.awaiting_claim(TOKEN));
+                recovered
+            } else {
+                outcome
+            };
+            assert!(
+                matches!(outcome, ContinueOutcome::Continued(_)),
+                "{outcome:?}"
+            );
+        }
+        drop(source);
+        two.server.state().offline = true;
+        two.source().inner().recover_moves();
+        assert!(holding::check(home, TOKEN).is_err());
+        two.server.state().offline = false;
+        let restarted = two.source();
+        assert!(holding::check(home, TOKEN).is_err());
+        restarted.inner().recover_moves();
+        let here = two
+            .engine()
+            .homed_here()
+            .unwrap()
+            .contains(&TOKEN.to_owned());
+        let there = two.a.homed_here().unwrap().contains(&TOKEN.to_owned());
+        assert_ne!(here, there);
+        assert_eq!(here, claimed);
+        assert_eq!(holding::check(home, TOKEN).is_ok(), there);
+        let owner = if here { two._home._home.path() } else { home };
+        let session = if here { "resumed" } else { "c0ffee" };
+        let asks = crate::kept_asks::kept(&crate::kept_asks::path(owner), session);
+        assert_eq!(asked_by_all(&asks), ["q1"]);
+        assert_eq!(holding::queued_for_test(owner, TOKEN)[0]["text"], "next");
+        if there {
+            let renewal = Request { renew: true, ..req };
+            assert!(restarted
+                .hold(&renewal, &row, |_| panic!("late renewal"))
+                .is_err());
+        }
+        if let Some(ticket) = transfer {
+            let retry = two
+                .engine()
+                .change_home(
+                    TOKEN,
+                    two.a.this_device().unwrap(),
+                    Change::Take(Some(&ticket), None),
+                    T0 + 70_000,
+                )
+                .unwrap();
+            assert_eq!(retry == Claim::Claimed, here);
+        }
+    }
 }

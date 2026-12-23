@@ -648,7 +648,7 @@ fn view(
 /// the engine takes them. With `cached`, a checkout read within
 /// [`FULL_READ_EVERY_MS`] whose git files did not move since is taken
 /// from `read` instead of git; every checkout read is kept there.
-fn gather(
+pub(super) fn gather(
     engine: &Engine,
     home: &Path,
     rows: &[SessionRow],
