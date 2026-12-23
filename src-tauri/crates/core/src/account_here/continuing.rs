@@ -882,7 +882,7 @@ impl Inner {
                         format!("{name} cannot carry a conversation to another machine. Go on from its notes instead."),
                     )),
                     Some(carry) => {
-                        let account = account.map(str::to_string).or(carrying.harness_account.clone());
+                        let account = account_of(account, &carrying);
                         let named = account.as_ref().and_then(|name| settings.accounts.list.get(name));
                         if let (Some(account), None) = (&account, named) {
                             lines.push(line(
@@ -1212,9 +1212,7 @@ impl Inner {
             machine_id: view.machine_id.clone(),
             machine,
             harness: carrying.harness.clone(),
-            harness_account: account
-                .map(str::to_string)
-                .or(carrying.harness_account.clone()),
+            harness_account: account_of(account, &carrying),
             project: project.as_ref().map(|p| p.to_string_lossy().to_string()),
             into: chosen,
             places: places
@@ -1366,6 +1364,7 @@ impl Inner {
             laid: None,
             placed: None,
             account_dir,
+            account: account_of(choice.account.as_deref(), &carrying),
             warnings: choice.warnings.clone(),
         };
         run.go(carrying, view, project, plan)
@@ -2154,8 +2153,24 @@ struct Run<'a> {
     laid: Option<Laid>,
     placed: Option<(String, Placed)>,
     account_dir: PathBuf,
+    /// The harness account it goes on under here; none for the agent's own.
+    account: Option<String>,
     /// The ids of the warnings the user went on past.
     warnings: Vec<String>,
+}
+
+/// What the agents' own login goes by where an account is named, which no
+/// account of the user's can be called.
+const OWN_ACCOUNT: &str = "Default";
+
+/// The harness account a session goes on under here: the one `chosen`, or
+/// else the one it ran under. None is the agent's own login.
+fn account_of(chosen: Option<&str>, carrying: &Carrying) -> Option<String> {
+    match chosen {
+        Some(own) if own.eq_ignore_ascii_case(OWN_ACCOUNT) => None,
+        Some(name) => Some(name.to_string()),
+        None => carrying.harness_account.clone(),
+    }
 }
 
 /// How a step ended short of done.
@@ -2559,7 +2574,7 @@ impl Run<'_> {
             transfer_found: self.transfer.is_some() && self.transfer_found,
             token: self.token.clone(),
             harness: harness_id,
-            harness_account: carrying.harness_account.clone(),
+            harness_account: self.account.clone(),
             placed: placed.clone(),
             folder: folder.to_string_lossy().to_string(),
             project: project_root.to_string_lossy().to_string(),
