@@ -14,7 +14,7 @@
 //! leaves none for a machine that is not marked so. An account without a mailbox is asked about one now
 //! and then and nothing else happens.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
@@ -196,6 +196,8 @@ pub struct Mailbox {
     not_started: Mutex<HashMap<String, Instant>>,
     /// The messages whose session is not here, and since when.
     missing: Mutex<HashMap<String, Instant>>,
+    /// The messages the account last listed as not claimed.
+    listed: Mutex<HashSet<String>>,
     /// The last visit left a message for its session.
     waits: AtomicBool,
 }
@@ -217,6 +219,7 @@ impl Mailbox {
             fed: Mutex::default(),
             not_started: Mutex::default(),
             missing: Mutex::default(),
+            listed: Mutex::default(),
             waits: AtomicBool::new(false),
         }
     }
@@ -379,9 +382,15 @@ impl Mailbox {
 
     /// Keeps what the mailbox holds for this machine, before any of it is
     /// claimed.
-    fn write_down(&self, core: &Core, taken: &Taken, opened: &dyn Opened) -> Result<(), String> {
+    pub(crate) fn write_down(
+        &self,
+        core: &Core,
+        taken: &Taken,
+        opened: &dyn Opened,
+    ) -> Result<(), String> {
         let mut mail = vec![];
         opened.read(&mut |one| mail.push(one))?;
+        *lock(&self.listed) = letters(&mail);
         for one in mail {
             match one {
                 Mail::Letter(letter) if timely(letter.written) => {
@@ -449,24 +458,107 @@ impl Mailbox {
         }
     }
 
-    /// Has the claims `rows` still owe answered, as their session is about
-    /// to leave this machine: the account knows them as this machine's.
+    /// Has the claims the messages of `session` still owe answered, as it is
+    /// about to leave this machine: the account knows them as this
+    /// machine's. One the account still lists is not, and stays there.
     pub(crate) fn claims_owed(
         &self,
         core: &Core,
         taken: &Taken,
-        rows: &[Row],
+        session: &str,
     ) -> Result<(), String> {
-        let owed = |row: &&Row| row.claim.as_ref().is_some_and(|claim| claim.owed);
-        let mut rows = rows.iter().filter(owed).peekable();
-        if rows.peek().is_none() {
+        let mut rows = taken.in_the_mail()?;
+        rows.retain(|row| {
+            row.session == session && row.claim.as_ref().is_some_and(|claim| claim.owed)
+        });
+        rows.retain(|row| row.unclaimed() || row.body.is_some());
+        if rows.is_empty() {
             return Ok(());
         }
         let opened = self.post.open()?;
-        for row in rows.filter(|row| !row.unclaimed()) {
-            self.step(core, taken, &*opened, row)?;
+        if rows.iter().any(Row::unclaimed) {
+            let mut mail = vec![];
+            opened.read(&mut |one| mail.push(one))?;
+            let listed = letters(&mail);
+            rows.retain(|row| !row.unclaimed() || !listed.contains(&row.message));
+        }
+        for row in &rows {
+            if row.unclaimed() {
+                self.claimed_before(core, taken, &*opened, row)?;
+            } else {
+                self.step(core, taken, &*opened, row)?;
+            }
         }
         Ok(())
+    }
+
+    /// Keeps the words of a message the account gave this machine as it
+    /// ended before it wrote that down. No run is handed it here. An error
+    /// says that it still can't be told.
+    fn claimed_before(
+        &self,
+        core: &Core,
+        taken: &Taken,
+        opened: &dyn Opened,
+        row: &Row,
+    ) -> Result<(), String> {
+        const NOT_YET: &str = "Your account did not say yet what a message from a phone holds.";
+        let known = row
+            .claim
+            .as_ref()
+            .and_then(|claim| Some((mail_id(&row.message)?, from(&claim.signed)?, claim)));
+        let Some((id, from, claim)) = known else {
+            return taken.claimed(&row.message, "", None);
+        };
+        let sealed = row.sealed.as_deref().unwrap_or_default();
+        let kept = match opened.phone(&from)? {
+            Phone::Withheld => return Err(NOT_YET.into()),
+            Phone::Gone => None,
+            Phone::Allowed(label) => {
+                let content = opened.content(&id, &from, sealed);
+                content.map_err(|_| NOT_YET)?.map(|content| Body {
+                    text: content.text,
+                    images: vec![],
+                    answering: vec![],
+                    by: By {
+                        client: String::new(),
+                        label,
+                    },
+                })
+            }
+        };
+        let claimed = opened.claim(&id, &from, claim.signed.written)?;
+        if claimed == Claimed::NoMailbox {
+            return Err(NOT_YET.into());
+        }
+        let kept = kept.filter(|_| !stops(claimed));
+        if kept.is_none() {
+            taken.settle(&row.message, State::Passed);
+        }
+        let held = core.sessions_held();
+        let held = held.into_iter().find(|held| held.token == row.session);
+        let harness = held.map(|held| held.harness).unwrap_or_default();
+        taken.claimed(&row.message, &harness, kept.as_ref())
+    }
+
+    /// Refuses a message the account gave this machine whose session went
+    /// on elsewhere before its words were kept, so that its phone hears of
+    /// it here.
+    pub(crate) fn refuse_left(
+        &self,
+        taken: &Taken,
+        opened: &dyn Opened,
+        row: &Row,
+        (id, from, written): (&Id, &Id, u64),
+    ) -> Result<Step, String> {
+        let state = match opened.claim(id, from, written)? {
+            Claimed::NoMailbox => return Ok(Step::Waits(REGULAR)),
+            claimed if stops(claimed) => State::Passed,
+            _ => State::Refused,
+        };
+        taken.settle(&row.message, state);
+        taken.claimed(&row.message, "", None)?;
+        Ok(Step::Went)
     }
 
     fn step(
@@ -541,6 +633,11 @@ impl Mailbox {
             return Ok(Step::Went);
         }
         lock(&self.missing).remove(&row.message);
+        let left =
+            core.continues_on(&row.session).is_some() && core.held_for_move(&row.session).is_none();
+        if left && !lock(&self.listed).contains(&row.message) {
+            return self.refuse_left(taken, opened, row, (&id, &from, claim.signed.written));
+        }
         let by = By {
             client: String::new(),
             label,
@@ -690,7 +787,7 @@ impl Checked {
     }
 }
 
-enum Step {
+pub(crate) enum Step {
     /// It came further, so another may too.
     Went,
     Stays,
@@ -710,6 +807,15 @@ fn asked(
         core.mail_waits(taken, message);
     }
     phone
+}
+
+/// The messages of `mail` that no machine claimed.
+fn letters(mail: &[Mail]) -> HashSet<String> {
+    let letter = |one: &Mail| match one {
+        Mail::Letter(letter) => Some(message_id(&letter.id)),
+        _ => None,
+    };
+    mail.iter().filter_map(letter).collect()
 }
 
 /// Whether the answer to its claim keeps the message from every agent.

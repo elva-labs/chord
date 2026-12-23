@@ -392,7 +392,7 @@ impl Core {
             return Ok(true);
         };
         if let Some(mailbox) = self.mailbox.get() {
-            mailbox.claims_owed(self, taken, &taken.waiting(token)?)?;
+            mailbox.claims_owed(self, taken, token)?;
         }
         let mut settled = true;
         for row in taken.left(token)? {

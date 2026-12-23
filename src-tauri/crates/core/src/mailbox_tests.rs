@@ -1635,6 +1635,61 @@ fn a_message_is_refused_once_the_last_session_is_deleted_and_not_where_the_windo
     );
 }
 
+#[test]
+fn a_message_claimed_as_chord_ended_goes_along_and_one_still_in_the_account_stays() {
+    let place = Place::new("mail-claimed-move");
+    let account = Account::new();
+    account.deposit(M1, "Open a PR", None);
+    let core = collecting(&place, &account);
+    taken(&core).dies_at(Point::AfterClaim);
+    visit(&core);
+    assert!(taken(&core).dead());
+    end(core);
+    assert_eq!(account.stands(M1), Some(Stands::Taken));
+
+    let core = collecting(&place, &account);
+    account.deposit(M2, "And merge it", None);
+    let mailbox = core.mailbox.get().unwrap();
+    let opened = Post::open(&account).unwrap();
+    mailbox.write_down(&core, taken(&core), &*opened).unwrap();
+    assert!(taken(&core).row(M1).unwrap().unwrap().unclaimed());
+    // Nothing moves while the account does not say.
+    account.now().down = true;
+    assert!(core.settle_before_move("t-1", true).is_err());
+    account.now().down = false;
+    account.now().keys_behind = true;
+    assert!(core.settle_before_move("t-1", true).is_err());
+    account.now().keys_behind = false;
+    assert_eq!(core.settle_before_move("t-1", false), Ok(true));
+    let queue = taken(&core).joins("t-1", vec![]).unwrap().unwrap();
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0]["message"], M1);
+    assert_eq!(queue[0]["text"], "Open a PR");
+    assert_eq!(account.stands(M2), Some(Stands::Waiting));
+    assert_eq!(core.live_run("t-1"), None);
+}
+
+#[test]
+fn a_message_claimed_as_chord_ended_is_refused_once_its_session_is_gone() {
+    let place = Place::new("mail-claimed-gone");
+    let account = Account::new();
+    let signed = account.deposit(M1, "Open a PR", None);
+    let core = collecting(&place, &account);
+    taken(&core).dies_at(Point::AfterClaim);
+    visit(&core);
+    end(core);
+    let core = collecting(&place, &account);
+    let row = taken(&core).row(M1).unwrap().unwrap();
+    let opened = Post::open(&account).unwrap();
+    let mailbox = core.mailbox.get().unwrap();
+    let known = (&id(M1), &PHONE, signed.written);
+    mailbox
+        .refuse_left(taken(&core), &*opened, &row, known)
+        .unwrap();
+    assert_eq!(state(&core, M1), Some(State::Refused));
+    assert!(!taken(&core).row(M1).unwrap().unwrap().claim.unwrap().owed);
+}
+
 /// The entry a move brings of the message `message` of the phone `from`,
 /// as the machine it waited on makes it.
 fn brought(message: &str, from: Id) -> serde_json::Value {

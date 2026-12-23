@@ -1054,7 +1054,9 @@ A message that is `held` goes along when its session is
 stands in the queue of the move among the messages of the session's run, in
 the order written, and its entry names the device it is from. Before the
 session is frozen, a claim the message still owes in the account is
-answered, and one in `handing` is settled. The move waits while an old agent
+answered, and one in `handing` is settled. Where Chord ended after the
+account gave it a message and before it kept the words, the words are kept
+now, and the session does not leave before the account answers. The move waits while an old agent
 may still read a message, or while one is just being handed over. Move now
 does not wait for an old agent: the message it has becomes `unknown`.
 
@@ -1084,7 +1086,8 @@ machine becomes `refused`, so that its phone says that it was not sent. This
 happens to one that came after the session was frozen, to those left behind
 for a destination that does not take them in, and to those of a session that
 was continued elsewhere without asking the source. Where the machine that took the session deleted its record, the messages that went
-along become `unknown`. A message the source has not claimed in the account
+along become `unknown`. A message the account gave the source as Chord
+ended there becomes `refused` likewise. One the source has not claimed in the account
 yet stays there until it expires or its phone takes it back.
 
 ### Messages left in the account
