@@ -517,7 +517,8 @@ the writer to confirm another attempt. An already-sent
 reply triggers a fresh read to find whether the agent took the message.
 
 A computer that keeps what it has taken is asked first what became of a
-message, and its answer counts over the history. A message it holds for a
+message, and its answer counts over the history, except where the history
+names the message by its id: then the agent has it. A message it holds for a
 session that does not run has the session started again. One it let go of
 is marked as not taken, with its words kept. When the computer stopped at
 the very moment it handed a message over and its harness's history does

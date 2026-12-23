@@ -987,21 +987,36 @@ A message sent in the window of the machine itself does not go this way.
 | `given` | The agent took the message. |
 | `passed` | It was taken back, or its run ended without taking it. |
 | `refused` | The harness would not take it. |
-| `unknown` | Chord ended as the message was handed over, and nothing tells whether the agent read it. |
+| `unknown` | Chord ended as the message was handed over, or the agent never confirmed it, and nothing tells whether the agent read it. |
 
 The words are kept with the id only while the message is `held` or
 `handing`, and only for a message that says when it was written. A sender
-that does not say sends such a message again itself. An id is kept for 60
+that does not say sends such a message again itself, under the same id. The
+answer about what became of messages leaves out one that is `held` without
+its words, and one that is `passed`, `refused` or `unknown` is taken again
+from such a sender. One that is `given` never is. An id is kept for 60
 days, and a message written longer ago than that is refused.
 
+A message the agent does not confirm in time becomes `unknown`, and no
+later run is handed it. Where the agent says after all that it took the
+message, it becomes `given`.
+
 The next run of the session is handed what an ended core left, in the order
-written. A `held` message goes as it is. One in `handing` is held against
-the harness's history of the conversation it was handed over in. Where the
-history has it, it was given. Where the whole history lacks both its id and
-its words since then, it is handed over again. While the harness's process
-from before still runs, it is left alone. Otherwise it becomes `unknown`:
-it is never handed over again, and the conversation shows it as not taken,
-saying why. A message left `held` can be taken back while no run is up.
+written. A `held` message goes unless the history has its id. One in
+`handing` is held against the harness's history of the conversation it was
+handed over in, and of the one the session is in now where that is another.
+Where a history has it, it was given. Where each whole history lacks both
+its id and its words since then, it is handed over again. Otherwise it
+becomes `unknown`: it is never handed over again, and the conversation
+shows it as not taken, saying why. So does a slash command that no history
+has, since a harness may write a command down as something else. A message
+left `held` can be taken back while no run is up. One stays `held` where
+the run ends while it is being handed over.
+
+While the harness's process from before still runs, a message in `handing`
+is left alone. The core looks in the background for the end of that
+process, at most five seconds apart, and then settles the message as above.
+It stops looking when Chord ends.
 
 A message is late when the agent gets it five minutes or more after it was
 written, or after a newer message of the user's in the same session. The
@@ -1012,7 +1027,11 @@ how many turns have ended since, how many newer messages the agent was given
 already, and which newer ones are still to come. It asks the agent to read
 the message as said at that time. The conversation leaves the note out and
 shows the time beside **You**. A message that is a command to the harness
-gets no note, since the harness would no longer read it as a command.
+gets no note, since the harness would no longer read it as a command. Nor
+does one sent in time to an agent that takes messages while it works, as
+Claude Code does, and read only once a long turn ends: the message is with
+the harness by then, and nothing can be put ahead of it. The conversation
+leaves out only a note that is word for word one Chord writes.
 
 ### Across a restart
 
