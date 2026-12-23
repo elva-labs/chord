@@ -33,7 +33,7 @@ const ON_THE_RUN: &[(&str, &[&str])] = &[
     ("integrated_snapshot", &[]),
     (
         "integrated_send",
-        &["message", "text", "images", "written", "signed"],
+        &["message", "text", "images", "written", "signed", "after"],
     ),
     ("integrated_send_now", &[]),
     ("integrated_withdraw", &["message", "signed"]),

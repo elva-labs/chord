@@ -150,6 +150,8 @@ pub(crate) struct Incoming<'a> {
     /// The device of the account whose own connection it came over. None
     /// for a client that did not come by the account.
     pub device: Option<&'a str>,
+    /// The message its phone wrote before it.
+    pub after: Option<&'a str>,
     pub body: Body,
 }
 
@@ -400,9 +402,9 @@ impl Taken {
             let made = conn.execute(
                 "INSERT OR IGNORE INTO taken_messages
                     (message, phone, session, state, written, taken, harness, body,
-                     sender, signed, claimed)
+                     sender, signed, claimed, after)
                  VALUES (?1, ?2, ?3, 'held', ?4, ?5, ?6, ?7, ?8, ?9,
-                     CASE WHEN ?9 IS NOT NULL THEN 0 END)",
+                     CASE WHEN ?9 IS NOT NULL THEN 0 END, ?10)",
                 params![
                     new.message,
                     new.body.by.client,
@@ -413,6 +415,7 @@ impl Taken {
                     body,
                     sender,
                     new.signed.map(|signed| signed.written as i64),
+                    new.after,
                 ],
             )?;
             if made == 1 {
@@ -435,9 +438,16 @@ impl Taken {
                 conn.execute(
                     "UPDATE taken_messages
                      SET body = CASE WHEN sender IS ?5 THEN COALESCE(body, ?2) ELSE ?2 END,
-                         harness = ?3, sender = ?5
+                         harness = ?3, sender = ?5, after = COALESCE(after, ?6)
                      WHERE message = ?1 AND state = 'held' AND session = ?4",
-                    params![new.message, body, new.harness, new.session, sender],
+                    params![
+                        new.message,
+                        body,
+                        new.harness,
+                        new.session,
+                        sender,
+                        new.after
+                    ],
                 )?;
                 return Ok(Found::Left);
             }

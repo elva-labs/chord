@@ -167,7 +167,8 @@ impl Core {
     /// where this process or an earlier one ended partway. `written` is
     /// when the device says it was written, in milliseconds, and `signed`
     /// what the account knows it by, for one its phone leaves in the
-    /// mailbox too.
+    /// mailbox too. `after` is the message the phone wrote before it: while
+    /// that waits here or in the mailbox, this one waits behind it.
     #[allow(clippy::too_many_arguments)]
     pub fn integrated_take_in(
         &self,
@@ -179,6 +180,7 @@ impl Core {
         sender: Option<MessageSender>,
         written: Option<u64>,
         signed: Option<&Signed>,
+        after: Option<&str>,
     ) -> Result<(), String> {
         let (Some(by), Some(taken)) = (crate::caller::current(), &self.integrated.taken) else {
             return self.integrated_send_as(id, message, text, images, answering, sender);
@@ -213,6 +215,7 @@ impl Core {
             again,
             signed,
             device: device.as_deref(),
+            after: after.filter(|_| written.is_some() && device.is_some()),
             body: Body {
                 text: text.to_string(),
                 images: images.to_vec(),
@@ -244,6 +247,9 @@ impl Core {
         if signed.is_some_and(|signed| !self.claims(message, signed)) {
             return Err(LET_GO.into());
         }
+        if self.waits_behind(taken, message)? {
+            return Ok(());
+        }
         let sent = self.send_taken(id, message, &incoming.body, sender, written);
         if let Err(error) = &sent {
             if crate::integrated::given(&self.integrated, id, message) {
@@ -258,7 +264,33 @@ impl Core {
                 taken.settle(message, State::Refused);
             }
         }
+        self.one_may_follow();
         sent
+    }
+
+    /// Leaves a message that just came to the mailbox's thread where the
+    /// one its phone wrote before it still waits. False where it goes now.
+    fn waits_behind(&self, taken: &Taken, message: &str) -> Result<bool, String> {
+        if self.mailbox.get().is_none() {
+            return Ok(false);
+        }
+        let Some(row) = taken.row(message)? else {
+            return Ok(false);
+        };
+        if self.waits_for(taken, &row)?.is_none() {
+            return Ok(false);
+        }
+        taken.leave(message);
+        self.mail_waits(taken, message);
+        self.mail_may_wait();
+        Ok(true)
+    }
+
+    /// A message went, or goes to no agent: the one written after it may go.
+    fn one_may_follow(&self) {
+        if let Some(mailbox) = self.mailbox.get() {
+            mailbox.sessions_changed();
+        }
     }
 
     /// Whether a message that did not go waits for the session's next run,
@@ -365,6 +397,7 @@ impl Core {
             return self.integrated_withdraw(id, message);
         };
         taken.never(message, token, signed)?;
+        self.one_may_follow();
         match taken.row(message)?.map(|row| row.state) {
             Some(State::Passed | State::Refused) => Ok(()),
             _ => self.integrated_withdraw(id, message),
@@ -496,6 +529,7 @@ impl Core {
             if let Some(id) = row.and_then(|row| self.live_run(&row.session)) {
                 crate::integrated::left_taken_back(&self.integrated, &id, message);
             }
+            self.one_may_follow();
         }
         left
     }

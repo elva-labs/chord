@@ -42,6 +42,8 @@ struct State_ {
     removed: Vec<Id>,
     down: bool,
     slow: Duration,
+    /// The claims asked for, answered or not.
+    asking: usize,
     /// The envelopes open with the keys this machine has.
     opens: bool,
 }
@@ -64,6 +66,7 @@ impl Account {
             removed: vec![],
             down: false,
             slow: Duration::ZERO,
+            asking: 0,
             opens: true,
         })))
     }
@@ -189,7 +192,11 @@ impl Opened for Account {
     }
 
     fn claim(&self, message: &Id, from: &Id, written: u64) -> Result<Claimed, String> {
-        let slow = self.now().slow;
+        let slow = {
+            let mut state = self.now();
+            state.asking += 1;
+            state.slow
+        };
         std::thread::sleep(slow);
         let mut state = self.now();
         state.claims += 1;
@@ -256,6 +263,17 @@ fn direct(core: &Core, id: &str, message: &str, signed: &Signed) -> Result<(), S
     over(Some(PHONE), core, id, message, Some(signed))
 }
 
+/// Sends `message` directly as one written after `after`.
+fn direct_after(
+    core: &Core,
+    id: &str,
+    message: &str,
+    signed: &Signed,
+    after: &str,
+) -> Result<(), String> {
+    over_after(Some(PHONE), core, id, message, Some(signed), Some(after))
+}
+
 /// Sends `message` over a connection of the account's device `device`.
 fn over(
     device: Option<Id>,
@@ -263,6 +281,17 @@ fn over(
     id: &str,
     message: &str,
     signed: Option<&Signed>,
+) -> Result<(), String> {
+    over_after(device, core, id, message, signed, None)
+}
+
+fn over_after(
+    device: Option<Id>,
+    core: &Core,
+    id: &str,
+    message: &str,
+    signed: Option<&Signed>,
+    after: Option<&str>,
 ) -> Result<(), String> {
     let written = signed.map_or_else(now, |signed| signed.written * 1_000);
     crate::caller::from_device(device.map(|device| device.to_string()), || {
@@ -276,6 +305,7 @@ fn over(
                 None,
                 Some(written),
                 signed,
+                after,
             )
         })
     })
@@ -317,6 +347,76 @@ fn a_message_that_comes_both_ways_goes_once_whichever_is_first() {
     visit(&core);
     assert_eq!(direct(&core, &id, M2, &second), Err(ALREADY.into()));
     assert_eq!(place.given(2).len(), 2);
+    end(core);
+}
+
+#[test]
+fn a_direct_message_waits_behind_the_one_written_before_it() {
+    let place = Place::new("mail-overtake");
+    let account = Account::new();
+    account.deposit(M1, "Open a PR", None);
+    let core = collecting(&place, &account);
+    taken(&core).dies_at(Point::AfterClaim);
+    visit(&core);
+    end(core);
+    assert_eq!(account.stands(M1), Some(Stands::Taken));
+    assert!(place.given(0).is_empty());
+
+    let second = account.deposit(M2, "Open a PR", Some(M1));
+    let core = collecting(&place, &account);
+    let id = start(&core);
+    direct_after(&core, &id, M2, &second, M1).unwrap();
+    assert!(place.given(0).is_empty(), "the second went first");
+    assert_eq!(state(&core, M2), Some(State::Held));
+    visit(&core);
+    let given = place.given(2);
+    assert_eq!(given.len(), 2);
+    assert!(given[0].contains(M1) && given[1].contains(M2), "{given:?}");
+    end(core);
+}
+
+#[test]
+fn a_direct_message_waits_behind_one_whose_claim_is_asked_for() {
+    let place = Place::new("mail-claiming");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    let id = start(&core);
+    let first = account.deposit(M1, "Open a PR", None);
+    let second = account.deposit(M2, "Open a PR", Some(M1));
+    account.now().slow = Duration::from_secs(1);
+    std::thread::scope(|threads| {
+        let one = threads.spawn(|| direct(&core, &id, M1, &first));
+        assert!(until(|| account.now().asking == 1));
+        account.now().slow = Duration::ZERO;
+        direct_after(&core, &id, M2, &second, M1).unwrap();
+        one.join().unwrap().unwrap();
+    });
+    visit(&core);
+    let given = place.given(2);
+    assert_eq!(given.len(), 2);
+    assert!(given[0].contains(M1) && given[1].contains(M2), "{given:?}");
+    end(core);
+}
+
+#[test]
+fn a_direct_message_goes_once_the_one_before_it_is_taken_back() {
+    let place = Place::new("mail-behind-back");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    let id = start(&core);
+    let first = signed(now() / 1_000);
+    let second = account.deposit(M2, "Open a PR", Some(M1));
+    direct_after(&core, &id, M2, &second, M1).unwrap();
+    assert!(matches!(visit(&core), wait if wait <= Duration::from_secs(120)));
+    assert!(place.given(0).is_empty());
+    crate::caller::from_device(Some(PHONE.to_string()), || {
+        acting(phone(), || {
+            core.integrated_take_back(&id, "t-1", M1, &first)
+        })
+    })
+    .unwrap();
+    visit(&core);
+    assert_eq!(place.given(1).len(), 1);
     end(core);
 }
 

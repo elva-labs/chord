@@ -1110,6 +1110,14 @@ export class Outbox {
     return last;
   }
 
+  /** The message before this one that its agent is not known to have, for
+      the computer to give them in that order. It keeps them so by itself
+      where none was left in the account. */
+  #behind(message: Unsent): string | undefined {
+    const before = this.#unsent.slice(0, this.#unsent.indexOf(message)).filter((item) => (goes(item) || item.state === "held") && !item.mail?.back);
+    return [...before, message].some(({ mail }) => mail !== undefined) ? before.at(-1)?.id : undefined;
+  }
+
   async #deliver(phone: Phone, message: Unsent) {
     const waits = () => goes(message) && this.#unsent.includes(message);
     // A start that failed before it failed it too.
@@ -1142,7 +1150,8 @@ export class Outbox {
           return;
         }
         const { from, written } = message.mail ?? {};
-        const params = { message: id, text, images, ...(message.at === undefined ? {} : { written: message.at }), ...(from === undefined ? {} : { signed: { from, written } }) };
+        const after = this.#behind(message);
+        const params = { message: id, text, images, ...(message.at === undefined ? {} : { written: message.at }), ...(from === undefined ? {} : { signed: { from, written } }), ...(after === undefined ? {} : { after }) };
         if (message.run === undefined) {
           const snapshot = await this.#call<IntegratedSnapshot>(phone, "integrated_snapshot").catch(() => null);
           if (!waits()) return;

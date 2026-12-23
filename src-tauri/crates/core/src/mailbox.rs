@@ -452,7 +452,7 @@ impl Mailbox {
         if old && ask()? != (Claimed::Taken { asked_back: false }) {
             return gone(&row.message);
         }
-        if let Some(wait) = waits_for(taken, row)? {
+        if let Some(wait) = self.behind(core, taken, row)? {
             return Ok(Step::Waits(wait));
         }
         if core.lacks_session(&row.session) {
@@ -491,6 +491,16 @@ impl Mailbox {
         self.give(core, taken, opened, &run, &row.message, &from)
     }
 
+    /// How long the message of `row` still waits for the one before it.
+    fn behind(&self, core: &Core, taken: &Taken, row: &Row) -> Result<Option<Duration>, String> {
+        if row.after.is_some() {
+            // Said before it is looked at, so that one that goes meanwhile
+            // has the mailbox visited again.
+            self.waits.store(true, Ordering::SeqCst);
+        }
+        core.waits_for(taken, row)
+    }
+
     /// Hands over a message of the device `from` that waits here with its
     /// words.
     fn left(
@@ -511,6 +521,9 @@ impl Mailbox {
             State::Held => {}
             State::Handing => return Ok(Step::Waits(REGULAR)),
             _ => return Ok(Step::Stays),
+        }
+        if let Some(wait) = self.behind(core, taken, row)? {
+            return Ok(Step::Waits(wait));
         }
         // Nothing is started for a phone that is gone.
         match asked(core, taken, &row.message, opened.phone(from))? {
@@ -632,20 +645,6 @@ fn stops(claimed: Claimed) -> bool {
     )
 }
 
-/// How long the message still waits for the one its phone wrote before it.
-fn waits_for(taken: &Taken, row: &Row) -> Result<Option<Duration>, String> {
-    let Some(after) = &row.after else {
-        return Ok(None);
-    };
-    let most = match taken.row(after)? {
-        Some(before) if before.state != State::Held || taken.is_open(after) => return Ok(None),
-        Some(_) => KNOWN_BEFORE,
-        None => UNKNOWN_BEFORE,
-    };
-    let waited = Duration::from_millis(now_millis().saturating_sub(row.taken));
-    Ok(most.checked_sub(waited).filter(|left| !left.is_zero()))
-}
-
 fn work(core: &Weak<Core>, mailbox: &Mailbox) {
     let mut most = Duration::ZERO;
     loop {
@@ -686,6 +685,34 @@ impl Core {
             }
         }
         mailbox
+    }
+
+    /// How long the message of `row` still waits for the one its phone
+    /// wrote before it. That one waits itself until a run has it, also
+    /// while its claim is asked for.
+    pub(crate) fn waits_for(&self, taken: &Taken, row: &Row) -> Result<Option<Duration>, String> {
+        let Some(after) = &row.after else {
+            return Ok(None);
+        };
+        let most = match taken.row(after)? {
+            Some(before) => {
+                let waits = if taken.is_open(after) {
+                    before.state == State::Held
+                        && !self.live_run(&before.session).is_some_and(|run| {
+                            crate::integrated::given(&self.integrated, &run, after)
+                        })
+                } else {
+                    matches!(self.fate_of(&before), State::Held | State::Handing)
+                };
+                if !waits {
+                    return Ok(None);
+                }
+                KNOWN_BEFORE
+            }
+            None => UNKNOWN_BEFORE,
+        };
+        let waited = Duration::from_millis(now_millis().saturating_sub(row.taken));
+        Ok(most.checked_sub(waited).filter(|left| !left.is_zero()))
     }
 
     /// Has the mailbox read soon, where it is.

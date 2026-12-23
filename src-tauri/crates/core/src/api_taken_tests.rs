@@ -313,7 +313,17 @@ fn phone() -> Option<By> {
 
 fn sends(core: &Core, id: &str, message: &str, written: Option<u64>) -> Result<(), String> {
     acting(phone(), || {
-        core.integrated_take_in(id, message, "Open a PR", &[], &[], None, written, None)
+        core.integrated_take_in(
+            id,
+            message,
+            "Open a PR",
+            &[],
+            &[],
+            None,
+            written,
+            None,
+            None,
+        )
     })
 }
 
@@ -335,7 +345,7 @@ fn ended_saying(place: &Place, point: Point, text: &str, written: Option<u64>) {
     let id = start(&core);
     taken(&core).dies_at(point);
     let _ = acting(phone(), || {
-        core.integrated_take_in(&id, M1, text, &[], &[], None, written, None)
+        core.integrated_take_in(&id, M1, text, &[], &[], None, written, None, None)
     });
     assert!(until(|| taken(&core).dead()), "{point:?} is never reached");
     stop(&core, &id);
@@ -448,6 +458,7 @@ fn a_message_whose_agent_still_ends_waits_until_it_did() {
         again: false,
         signed: None,
         device: None,
+        after: None,
         body: Body {
             text: String::new(),
             images: vec![],
@@ -524,7 +535,7 @@ fn a_refused_message_may_come_again_and_one_the_session_let_go_may_not() {
     let id = start(&core);
     let bad = || {
         acting(phone(), || {
-            core.integrated_take_in(&id, M1, "bad", &[], &[], None, Some(now()), None)
+            core.integrated_take_in(&id, M1, "bad", &[], &[], None, Some(now()), None, None)
         })
     };
     assert!(bad().unwrap_err().contains("not a message"));
@@ -569,6 +580,7 @@ fn messages_left_go_in_the_order_written_and_say_they_are_late() {
             again: false,
             signed: None,
             device: None,
+            after: None,
             body: Body {
                 text: message.into(),
                 images: vec![],
@@ -633,7 +645,7 @@ fn the_machine_s_own_window_sends_as_before() {
     let place = Place::new("taken-window");
     let core = place.core();
     let id = start(&core);
-    core.integrated_take_in(&id, M1, "Go on", &[], &[], None, None, None)
+    core.integrated_take_in(&id, M1, "Go on", &[], &[], None, None, None, None)
         .unwrap();
     assert_eq!(taken(&core).row(M1), Ok(None));
     assert_eq!(place.given(1).len(), 1);

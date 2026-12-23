@@ -134,6 +134,37 @@ test("it goes straight to the computer too, saying what it is known by", async (
   expect(at(A)).toBe("computer");
 });
 
+test("one sent directly names the message before it that the agent is not known to have", async () => {
+  const it = await account();
+  send(it, A);
+  send(it, B);
+  await settle();
+  it.held[A] = "taken";
+  await outboxOf("m", "s").look();
+  it.fake.setSessions(HERE);
+  await settle(3000);
+  expect(it.sent.map(({ message, after }) => [message, after])).toEqual([[B, A]]);
+  // The agent has both, and an image is not left in the account.
+  outboxOf("m", "s").settle(A);
+  outboxOf("m", "s").settle(B);
+  send(it, C);
+  await settle();
+  expect(it.sent.at(-1)).not.toHaveProperty("after");
+  void outboxOf("m", "s").send(it.fake.phone, A, "", [{ mediaType: "image/png", data: "" }], 0);
+  await settle();
+  expect(it.sent.at(-1)).toMatchObject({ message: A, after: C });
+});
+
+test("with the mailbox off none names another", async () => {
+  const it = await account(HERE);
+  it.on = false;
+  send(it, A);
+  await settle();
+  send(it, B);
+  await settle();
+  expect(it.sent.map((params) => params.after)).toEqual([undefined, undefined]);
+});
+
 test("with the mailbox off it goes as it does without one", async () => {
   const it = await account(HERE);
   it.on = false;

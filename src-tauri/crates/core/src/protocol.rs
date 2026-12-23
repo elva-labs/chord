@@ -458,6 +458,10 @@ struct IntegratedSendParams {
     /// the account's mailbox too.
     #[serde(default)]
     signed: Option<crate::taken::Signed>,
+    /// The message the phone wrote before it, where that may still wait on
+    /// its way to the agent.
+    #[serde(default)]
+    after: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1371,6 +1375,7 @@ fn run(
                 crate::integrated::MessageSender::read(p.sender),
                 p.written,
                 p.signed.as_ref(),
+                p.after.as_deref(),
             )?;
             Ok(Value::Null)
         }
