@@ -56,7 +56,6 @@
     reopenOtherWay,
     historyFor,
     rowStarter,
-    mainOrActive,
     historyLabel,
     hasName,
     rowName,
@@ -1105,23 +1104,22 @@
     return entry.kind === "session" && entry.session.status !== "dormant";
   }
 
-  /** A child on screen or with a failed run keeps its place until the
-      user leaves it or handles the failure. */
+  /** A read failure stays listed but lets its row and starter fold. */
+  function staysVisible(session: Session): boolean {
+    if (session.unread || session.needs !== null || isAsking(session)) return true;
+    if (session.status === "failed" || session.status === "crashed") return false;
+    return rowStarter(session) !== null && (isLive(session) || session.key === sessions.active);
+  }
+
   function wantsAttention(entry: Entry): boolean {
-    if (entry.kind !== "session") return false;
-    const { session } = entry;
-    return session.unread || session.needs !== null || isAsking(session) ||
-      (rowStarter(session) !== null && mainOrActive(session));
+    return entry.kind === "session" && staysVisible(entry.session);
   }
 
   /** Whether an entry is a session with a session it started that is live,
       asking or waiting to be read: its rail stands under it, and goes with
       the row if the row folds. */
   function holdsOne(entry: Entry): boolean {
-    return (
-      entry.kind === "session" &&
-      childrenOf(entry.session).some((kid) => mainOrActive(kid) || isAsking(kid))
-    );
+    return entry.kind === "session" && childrenOf(entry.session).some(staysVisible);
   }
 
   /** What stands under a project's name: its sessions with something

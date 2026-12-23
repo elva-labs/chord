@@ -3073,7 +3073,8 @@ list, the Earlier count and the unfiltered dialog. This holds even when
 the starter is closed, put away or on another machine. A child that still
 runs, asks or is unread stays under its starter or stands in its own
 project while the starter is absent. A failed start or a crash keeps
-the row visible. A child that finishes on screen stays visible until
+the row listed. Once read, it lets its starter fold and you can move
+either row into Earlier with ×. A child that finishes on screen stays visible until
 you leave it. A start by an agent outside Chord follows the same rule
 as one whose starter is absent. Closing a row keeps its transcript.
 

@@ -1511,6 +1511,48 @@ describe("SessionsPane", () => {
     expect(sessions.all.map((session) => session.key)).toContain(one.key);
   });
 
+  it.each([
+    ["failed", "child"], ["failed", "starter"],
+    ["crashed", "child"], ["crashed", "starter"],
+  ] as const)("lets × move a read %s session's %s row into Earlier", async (status, target) => {
+    workspace.open.push(repo("/repo", "repo"));
+    workspace.active = "/repo";
+    const starter = create("/repo");
+    started(starter.key, "pty-1", "lead");
+    const kid = create("/repo");
+    started(kid.key, "pty-2", "child");
+    conductor.startedBy[kid.key] = target === "child" ? "gone" : starter.token;
+    kid.status = status;
+    kid.unread = false;
+    render(SessionsPane);
+    const key = target === "child" ? kid.key : starter.key;
+    const row = () => document.querySelector<HTMLElement>(`[data-row="session:${key}"]`);
+    await fireEvent.click(within(row()!).getByTestId("close-session"));
+    await tick();
+    expect(row()).toBeNull();
+    expect(screen.getByTestId("earlier-fold")).toHaveTextContent("Earlier · 1");
+  });
+
+  it("lets an old starter fold once its crashed child has been read", async () => {
+    workspace.open.push(repo("/repo", "repo"));
+    workspace.active = "/repo";
+    const starter = create("/repo");
+    started(starter.key, "pty-1", "lead");
+    starter.status = "dormant";
+    starter.activeAt = Date.now() - 20 * 24 * 3600 * 1000;
+    const kid = create("/repo");
+    started(kid.key, "pty-2", "child");
+    conductor.startedBy[kid.key] = starter.token;
+    kid.status = "crashed";
+    kid.unread = true;
+    sessions.active = null;
+    render(SessionsPane);
+    expect(screen.getByTestId("started-session")).toBeInTheDocument();
+    kid.unread = false;
+    await tick();
+    expect(screen.getByTestId("earlier-fold")).toHaveTextContent("Earlier · 1");
+  });
+
   // A moved row that needs the user stands out of Earlier while it does,
   // and goes back once that is over unless it was active since the move.
   it("keeps a moved row visible while it needs attention or a child runs or asks", async () => {
