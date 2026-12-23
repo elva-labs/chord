@@ -5,6 +5,8 @@ use crate::account_records::tests::Bench;
 
 const NOW: &str = "2027-01-15T09:00:00+01:00";
 
+const OURS: Claimed = Claimed::Taken { asked_back: false };
+
 fn bench() -> Bench {
     let bench = Bench::new();
     bench.desk.server.state().mailbox.state = Some(MessagesState::On);
@@ -75,7 +77,7 @@ fn a_deposited_message_is_read_claimed_once_and_gone() {
     for _ in 0..2 {
         assert_eq!(
             letters.claim(&letter.id, &letter.from, letter.written),
-            Ok(Claimed::Taken)
+            Ok(OURS)
         );
     }
     assert!(read(&bench).is_empty());
@@ -104,7 +106,7 @@ fn of_a_claim_and_a_take_back_one_wins() {
     // The computer had it directly, before the deposit came.
     assert_eq!(
         letters.claim(&id(10), &bench.device, second.deposit.written),
-        Ok(Claimed::Taken)
+        Ok(OURS)
     );
     let late = api.deposit_message(&second.deposit).unwrap();
     assert_eq!(late.state, MessageState::Taken);
@@ -372,8 +374,24 @@ fn a_claim_says_whether_the_message_ended_or_there_is_no_mailbox() {
     );
 
     bench.desk.server.state().mailbox.state = Some(MessagesState::Paused);
-    assert_eq!(claim(12, at), Ok(Claimed::Taken));
+    assert_eq!(claim(12, at), Ok(OURS));
     assert_eq!(claim(14, at), Ok(Claimed::NoMailbox));
     bench.desk.server.state().mailbox.state = None;
     assert_eq!(claim(14, at), Ok(Claimed::NoMailbox));
+}
+
+#[test]
+fn a_claim_made_again_still_says_that_the_message_was_asked_back() {
+    let bench = bench();
+    let api = phone(&bench);
+    let ready = write(&bench, 9, "one", None);
+    api.deposit_message(&ready.deposit).unwrap();
+    let letters = Letters::open(&bench.desk.world.client).unwrap();
+    let claim = || letters.claim(&id(9), &bench.device, ready.deposit.written);
+    assert_eq!(claim(), Ok(OURS));
+    // The answer was lost, and the phone asks for the message back.
+    api.take_back_message(&id(9), &ready.take_back).unwrap();
+    for _ in 0..2 {
+        assert_eq!(claim(), Ok(Claimed::Taken { asked_back: true }));
+    }
 }

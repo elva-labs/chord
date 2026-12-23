@@ -21,6 +21,8 @@ struct Held {
     letter: Letter,
     stands: Stands,
     asked_back: bool,
+    /// A claim said that it was asked back.
+    told_back: bool,
 }
 
 /// What the account holds and how it answers.
@@ -100,6 +102,7 @@ impl Account {
             },
             stands: Stands::Waiting,
             asked_back: false,
+            told_back: false,
         });
         signed(written)
     }
@@ -161,7 +164,7 @@ impl Opened for Account {
         for held in &state.held {
             if held.stands == Stands::Waiting {
                 take(Mail::Letter(Box::new(held.letter.clone())));
-            } else if held.asked_back {
+            } else if held.asked_back && !held.told_back {
                 take(Mail::AskedBack {
                     id: held.letter.id,
                     from: PHONE,
@@ -198,7 +201,7 @@ impl Opened for Account {
         let Some(held) = held.find(|held| held.letter.id == *message) else {
             // It is written down as taken, so a deposit finds it so.
             return Ok(if on {
-                Claimed::Taken
+                Claimed::Taken { asked_back: false }
             } else {
                 Claimed::NoMailbox
             });
@@ -209,9 +212,11 @@ impl Opened for Account {
         if held.stands == Stands::Waiting {
             held.stands = Stands::Taken;
         }
-        held.asked_back = false;
         Ok(if held.stands == Stands::Taken {
-            Claimed::Taken
+            held.told_back |= held.asked_back;
+            Claimed::Taken {
+                asked_back: held.asked_back,
+            }
         } else {
             Claimed::Ended
         })
@@ -592,7 +597,7 @@ fn a_message_asked_back_after_it_was_taken_is_taken_from_the_queue() {
     visit(&core);
     assert_eq!(state(&core, M1), Some(State::Passed));
     assert!(place.given(0).is_empty());
-    assert!(!account.now().held[0].asked_back);
+    assert!(account.now().held[0].told_back);
 }
 
 #[test]
@@ -1133,4 +1138,33 @@ fn a_message_written_down_waits_while_the_mailbox_is_off() {
     visit(&core);
     assert_eq!(place.given(1).len(), 1);
     end(core);
+}
+
+#[test]
+fn a_message_asked_back_before_its_claim_is_made_again_goes_to_no_agent() {
+    // Whether the message came by the mailbox, or directly as well.
+    for direct_ in [false, true] {
+        let place = Place::new(&format!("mail-claim-again-{direct_}"));
+        let account = Account::new();
+        let signed = account.deposit(M1, "Open a PR", None);
+        let core = collecting(&place, &account);
+        taken(&core).dies_at(Point::AfterClaim);
+        visit(&core);
+        end(core);
+        assert_eq!(account.stands(M1), Some(Stands::Taken));
+
+        let core = collecting(&place, &account);
+        account.take_back(M1);
+        // The phone asked after this visit's listing, which the service
+        // shows as one it was told of.
+        account.now().held[0].told_back = true;
+        if direct_ {
+            let id = start(&core);
+            assert_eq!(direct(&core, &id, M1, &signed), Err(LET_GO.into()));
+        }
+        visit(&core);
+        assert_eq!(state(&core, M1), Some(State::Passed));
+        assert!(place.given(0).is_empty());
+        end(core);
+    }
 }

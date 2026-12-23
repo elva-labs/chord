@@ -174,8 +174,10 @@ pub enum Mail {
 /// What the account answered a claim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Claimed {
-    /// The message is this computer's.
-    Taken,
+    /// The message is this computer's. Its phone may have asked for it back
+    /// since, which the listing says no more once a claim was answered: the
+    /// caller sees to that before it does anything else with the message.
+    Taken { asked_back: bool },
     /// It came to its end there, taken back, expired or refused, or can be
     /// no message to this computer. No agent is given it, however it came.
     Ended,
@@ -380,7 +382,9 @@ impl Letters {
             written,
         };
         match self.api.claim_message(id, &claim) {
-            Ok(message) if message.state == MessageState::Taken => Ok(Claimed::Taken),
+            Ok(message) if message.state == MessageState::Taken => Ok(Claimed::Taken {
+                asked_back: message.take_back,
+            }),
             Ok(_) | Err(Error::RecipientGone | Error::BadRequest) => Ok(Claimed::Ended),
             // One that takes messages has none only of a phone it removed.
             Err(Error::NotFound) => Ok(match self.state()? {

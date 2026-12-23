@@ -424,7 +424,7 @@ impl Mailbox {
         let ask = || opened.claim(&id, &from, claim.signed.written);
         if !row.unclaimed() {
             if claim.owed {
-                if ask()? == Claimed::Ended {
+                if stops(ask()?) {
                     core.take_back_mailed(taken, &row.message);
                 }
                 taken.claimed(&row.message, "", None)?;
@@ -474,8 +474,8 @@ impl Mailbox {
             return Ok(Step::Waits(NOT_STARTED));
         };
         match ask()? {
-            Claimed::Taken => {}
-            Claimed::Ended => return gone(&row.message),
+            Claimed::Taken { asked_back: false } => {}
+            Claimed::Taken { asked_back: true } | Claimed::Ended => return gone(&row.message),
             Claimed::NoMailbox => return Ok(Step::Waits(REGULAR)),
         }
         let body = Body {
@@ -621,6 +621,14 @@ fn asked(
     phone
 }
 
+/// Whether the answer to its claim keeps the message from every agent.
+fn stops(claimed: Claimed) -> bool {
+    matches!(
+        claimed,
+        Claimed::Ended | Claimed::Taken { asked_back: true }
+    )
+}
+
 /// How long the message still waits for the one its phone wrote before it.
 fn waits_for(taken: &Taken, row: &Row) -> Result<Option<Duration>, String> {
     let Some(after) = &row.after else {
@@ -685,9 +693,9 @@ impl Core {
     }
 
     /// Claims a message that came directly and is in the mailbox too. False
-    /// where it came to its end there, and it is settled so. Where the
-    /// account does not answer in time the message goes on, and the claim
-    /// stays owed.
+    /// where it came to its end there or its phone asked for it back, and it
+    /// is settled so. Where the account does not answer in time the message
+    /// goes on, and the claim stays owed.
     pub(crate) fn claims(&self, message: &str, signed: &Signed) -> bool {
         let (Some(mailbox), Some(taken)) = (self.mailbox.get(), &self.integrated.taken) else {
             return true;
@@ -706,28 +714,28 @@ impl Core {
                     .post
                     .open()
                     .and_then(|opened| opened.claim(&id, &from, written));
-                let ended = answer == Ok(Claimed::Ended);
-                if answer.is_ok() && !ended {
+                let stopped = answer.as_ref().is_ok_and(|claimed| stops(*claimed));
+                if answer.is_ok() && !stopped {
                     if let Err(error) = of.claimed(&had, "", None) {
                         eprintln!("chord: {error}");
                     }
                 }
                 // Too late to hold the message up: the claim stays owed, and
                 // the next visit takes the message back where it still can.
-                if send.send(ended).is_err() && ended {
+                if send.send(stopped).is_err() && stopped {
                     mailbox.hint();
                 }
             });
         if asked.is_err() {
             return true;
         }
-        let ended = answer.recv_timeout(CLAIM_WAIT) == Ok(true);
-        if ended {
+        let stopped = answer.recv_timeout(CLAIM_WAIT) == Ok(true);
+        if stopped {
             taken.settle(&message, State::Passed);
             if let Err(error) = taken.claimed(&message, "", None) {
                 eprintln!("chord: {error}");
             }
         }
-        !ended
+        !stopped
     }
 }

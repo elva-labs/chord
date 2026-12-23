@@ -2,7 +2,7 @@
 //! about a message" describes. A test shapes it with the fields of
 //! [`Mailbox`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::server::{json, query_value, refuse, State};
 use super::{Method, Scripted, Sent};
@@ -21,6 +21,9 @@ pub struct Mailbox {
     pub state: Option<MessagesState>,
     /// The messages held. One that waits has its envelope and signature.
     pub held: BTreeMap<Id, Message>,
+    /// Those asked back whose computer was told so, which are listed no
+    /// more.
+    pub told_back: BTreeSet<Id>,
     /// The next this many deposits are refused by a limit.
     pub full: u32,
     /// Whether a read of the change feed says that something waits.
@@ -223,8 +226,9 @@ impl State {
             }
             _ => bare(message),
         };
-        // It leaves the listing once the computer was told.
-        message.take_back = false;
+        if message.take_back {
+            self.mailbox.told_back.insert(id);
+        }
         json(200, &answer)
     }
 
@@ -278,7 +282,10 @@ impl State {
             .values()
             .filter(|message| message.to == did && message.id.to_string() > after)
             .filter(|message| self.devices.contains_key(&message.from))
-            .filter(|message| message.state == MessageState::Waiting || message.take_back)
+            .filter(|message| {
+                let asked_back = message.take_back && !self.mailbox.told_back.contains(&message.id);
+                message.state == MessageState::Waiting || asked_back
+            })
             .cloned()
             .collect();
         messages.sort_by_key(|message| message.id.to_string());
