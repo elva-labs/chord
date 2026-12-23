@@ -114,6 +114,19 @@ export function onReattach(given: typeof reattach) {
   reattach = given;
 }
 
+/** What a composer holds that was not sent, handed in likewise: taken out
+    of the row `key`, and put into the one that takes its place. */
+type Drafts<T = unknown> = { take: (key: string) => T; put: (key: string, drafts: T[]) => void };
+let drafts: Drafts = { take: () => null, put: () => {} };
+export function onDrafts<T>(given: Drafts<T>) {
+  drafts = given as Drafts;
+}
+
+/** Puts what is not sent yet in the rows `from` into the row `to`. */
+export function moveDrafts(from: string[], to: string) {
+  drafts.put(to, from.map((key) => drafts.take(key)));
+}
+
 /** How the user answers a question: go on past it, give the move up, or
     move under another account. */
 export type Answer = "go" | "cancel" | { account: string };
@@ -412,6 +425,7 @@ function resume(project: string, title: string | null, continued: Continued): Se
   const live = sessions.all.find((one) => one.token === token && hostOf(one.project) !== null);
   const held = rowHere(token) ?? live;
   const at = held === undefined || held === live ? -1 : sessions.all.indexOf(held);
+  const unsent = [...new Set([held, live])].flatMap((row) => (row === undefined ? [] : [drafts.take(row.key)]));
   if (held !== undefined) close(held.key, held !== live);
   if (live !== undefined && held !== live) close(live.key);
   broughtBack(token);
@@ -431,6 +445,7 @@ function resume(project: string, title: string | null, continued: Continued): Se
     undefined,
     integrated ? "integrated" : undefined,
   );
+  if (integrated) drafts.put(session.key, unsent);
   if (held !== undefined && at >= 0) {
     placeAt(session.key, at);
     handOver(held.key, { project, session: session.key });

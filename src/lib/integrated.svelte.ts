@@ -6,7 +6,8 @@ import { earlierIdChanged } from "$lib/earlier.svelte";
 import { dropDraft, keepDraft, keptDraft } from "$lib/askDrafts";
 import type { QuestionDraft } from "$lib/requestAsk";
 import { lineBack, lineDelivered, takeLine } from "$lib/continuedLines";
-import { onResumeRun, stayHere } from "$lib/continuing.svelte";
+import { moveDrafts, onDrafts, onResumeRun, rowHere, stayHere } from "$lib/continuing.svelte";
+import { movedAwayOf } from "$lib/movedAway.svelte";
 import { wentOnThere } from "$lib/sending.svelte";
 import { tick } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
@@ -2557,6 +2558,54 @@ export function userWriting(key: string): boolean {
   const link = links.get(key);
   if (link === undefined) return false;
   return link.draft.trim() !== "" || link.images.length > 0 || userWaiting(key);
+}
+
+/** What a composer holds that was not sent. */
+type Unsent = Pick<Link, "draft" | "images" | "mentions" | "files">;
+
+function takeDraft(key: string): Unsent {
+  const link = links.get(key);
+  if (link === undefined) return { draft: "", images: [], mentions: [], files: [] };
+  const { draft, images, mentions, files } = link;
+  Object.assign(link, { draft: "", images: [], mentions: [], files: [] });
+  return { draft, images, mentions, files };
+}
+
+/** Adds `drafts` to what the row's composer holds, still not sent. */
+function putDraft(key: string, drafts: Unsent[]) {
+  const all = drafts.filter((one) => one.draft !== "" || one.images.length > 0 || one.mentions.length > 0 || one.files.length > 0);
+  if (all.length === 0) return;
+  const link = linkFor(key);
+  const files = [...link.files, ...all.flatMap((one) => one.files)];
+  link.draft = [link.draft, ...all.map((one) => one.draft)].filter((words) => words.trim() !== "").join("\n\n");
+  link.images = [...link.images, ...all.flatMap((one) => one.images)];
+  link.mentions = [...new Set([...link.mentions, ...all.flatMap((one) => one.mentions)])];
+  link.files = files.filter((file, at) => files.findIndex((other) => other.path === file.path) === at);
+}
+
+onDrafts({ take: takeDraft, put: putDraft });
+
+/** The files a composer said stay here, by its row and their path. */
+const toldStays = new Set<string>();
+
+/** Brings what was being written in the row the session kept on this
+    machine to `session`, which is the same one open live on the machine it
+    went on on. A file outside the project stays with the row here, since an
+    agent on another machine cannot read it, and the composer says so. */
+export function bringUnsent(session: Session) {
+  const here = hostOf(session.project) === null ? undefined : rowHere(session.token);
+  const link = here === undefined ? undefined : links.get(here.key);
+  if (here === undefined || link === undefined || movedAwayOf(session.token) === null) return;
+  const stay = link.files.filter((file) => file.from !== null);
+  const untold = stay.filter((file) => !toldStays.has(`${session.key} ${file.path}`));
+  const goes = link.draft !== "" || link.images.length > 0 || link.mentions.length > 0 || link.files.length > stay.length;
+  if (!goes && untold.length === 0) return;
+  link.files = link.files.filter((file) => file.from === null);
+  moveDrafts([here.key], session.key);
+  link.files = stay;
+  if (untold.length === 0) return;
+  for (const file of untold) toldStays.add(`${session.key} ${file.path}`);
+  linkFor(session.key).backSaid = `Not brought along: ${untold.map((file) => file.name).join(", ")}. An agent on another machine cannot read files of this one from outside the project.`;
 }
 
 /** Sends the workbench's own message to an idle session, which the thread

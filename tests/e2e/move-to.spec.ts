@@ -184,6 +184,24 @@ test("the keyboard walks the machines and sends it, past those that cannot take 
   expect((await calls(page, "sessionHold"))[0]).toMatchObject(["sessionHold", HARBOR, { token, target: `id-${HOST}` }]);
 });
 
+test("what is written while the turn ends goes along unsent, and comes back with Undo", async ({ page }) => {
+  await setup(page, "running");
+  await set(page, { __waitForMove: true });
+  await moveToJuniper(page);
+  await expect(says(page)).toHaveText("Moves to Juniper when this turn ends.");
+  await composer(page).fill("And by its dock");
+  await set(page, { __waitForMove: false });
+  await expect(went(page)).toBeVisible();
+  await expect(composer(page)).toHaveValue("And by its dock");
+  await composer(page).fill("And by its dock, please");
+  await page.getByTestId("moved-here-undo").click();
+  await expect(row(page).getByTestId("session-moved")).toHaveCount(0);
+  await expect(composer(page)).toHaveValue("And by its dock, please");
+  const sent = await page.evaluate(() =>
+    (window as unknown as { __integrated: FakeIntegrated }).__integrated.calls.filter((one) => one.method === "send").length);
+  expect(sent).toBe(1);
+});
+
 test("it is sent with nothing asked, stays in its row, and opens live there until Undo", async ({ page }) => {
   const token = await setup(page);
   await set(page, {

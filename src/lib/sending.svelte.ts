@@ -22,6 +22,7 @@ import {
   cancelled,
   continuing,
   leftWords,
+  moveDrafts,
   moving,
   nameOf,
   onScreen,
@@ -536,6 +537,7 @@ function comesBack(token: string) {
   const shown = onScreen(token);
   const live = sessions.all.find((one) => one.token === token && hostOf(one.project) !== null);
   const row = rowHere(token);
+  if (live !== undefined && row !== undefined) moveDrafts([live.key], row.key);
   if (live !== undefined) close(live.key);
   if (row !== undefined && shown) {
     closeElsewhere();

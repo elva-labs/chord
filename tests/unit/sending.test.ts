@@ -15,6 +15,7 @@ import { chordAccount } from "$lib/chordAccount.svelte";
 import { answerMove, cancelMove, continuing, moveHere, moveNow, onItsWay, onResumeRun, refreshArrived, resetContinuing, stayHere } from "$lib/continuing.svelte";
 import { closeElsewhere, isHosted, projectShowing, rowParts } from "$lib/elsewhere.svelte";
 import { harnesses } from "$lib/harness.svelte";
+import { bringUnsent, linkFor } from "$lib/integrated.svelte";
 import { relay } from "$lib/relay.svelte";
 import { askTargets, moveTo, opensThere, resetSending, sending, sendingAway, sentOf, targetsFor, undoSent, wentOnThere } from "$lib/sending.svelte";
 import { close, create, reset as resetSessions, sessions, type Session } from "$lib/sessions.svelte";
@@ -439,6 +440,34 @@ describe("a session that went", () => {
     fake.sessionMoveBack.mockReset();
   });
 
+  it("brings along what was being written, and back again on Undo", async () => {
+    const image = { mediaType: "image/png", data: "AAAA" };
+    const file = (path: string, from: string | null) => ({ path, name: path.split("/").at(-1)!, size: 1, dir: false, from });
+    Object.assign(linkFor(row.key), {
+      draft: "keep @a.ts",
+      images: [image],
+      mentions: ["a.ts"],
+      files: [file("notes.md", null), file("/u/sam/plan.pdf", "sam")],
+    });
+    const live = create("chord://m2/u/jo/chord", "conv", "claude-code", null, null, null, null, undefined, "integrated");
+    live.token = token;
+    bringUnsent(live);
+    const there = linkFor(live.key);
+    expect(there).toMatchObject({ draft: "keep @a.ts", images: [image], mentions: ["a.ts"], files: [{ path: "notes.md" }] });
+    expect(there.backSaid).toContain("Not brought along: plan.pdf.");
+    expect(linkFor(row.key)).toMatchObject({ draft: "", images: [], files: [{ path: "/u/sam/plan.pdf" }] });
+    there.draft = "keep @a.ts, and more";
+    fake.sessionMoveBack.mockImplementation(async () => {
+      chordAccount.overview.movedAway = [];
+      return { outcome: "back", machine: null, left: null, conversation: false, files: false };
+    });
+    void undoSent(token);
+    await settled();
+    expect(sessions.all).toEqual([row]);
+    expect(linkFor(row.key)).toMatchObject({ draft: "keep @a.ts, and more", images: [image], mentions: ["a.ts"] });
+    expect(linkFor(row.key).files.map((one) => one.path)).toEqual(["/u/sam/plan.pdf", "notes.md"]);
+  });
+
   describe("and is sent back here", () => {
     const back = async (claim: string, at = T0 + 1000, undo = true) => {
       chordAccount.overview.movedAway = [];
@@ -451,10 +480,12 @@ describe("a session that went", () => {
 
     it("starts where its work was placed, in place of the row it kept", async () => {
       row.status = "exited";
+      linkFor(row.key).draft = "half a thought";
       continuing.moves[token] = { phase: "failed", text: "", tip: null, again: false };
       await back("c1");
       expect(sessions.all.map((one) => [one.startIn, one.token])).toEqual([["/wt", token]]);
       expect(move()).toBeUndefined();
+      expect(linkFor(sessions.all[0].key).draft).toBe("half a thought");
       // Once for each claim, also after a reload and once the user closed it.
       const { key } = sessions.all[0];
       await back("c1");

@@ -15,6 +15,7 @@
   import { openSignInTerminal, signInCommandOf } from "$lib/signInTerminal.svelte";
   import {
     aloneOn,
+    bringUnsent,
     linkFor,
     onTheirWay,
     restore,
@@ -486,6 +487,10 @@
   let arrived = $derived(hostOf(session.project) === null ? (continuing.arrived[session.token] ?? null) : null);
   /** It went there from here, and is open live. */
   let sent = $derived(hostOf(session.project) === null ? null : sentOf(session.token));
+  // What was being written here while it waited to go is written on there.
+  $effect(() => {
+    if (sent !== null) untrack(() => bringUnsent(session));
+  });
   $effect(() => {
     if (sent !== null && sent.undo === null) untrack(() => void hearUndo(session.token));
   });
