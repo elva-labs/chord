@@ -1609,3 +1609,14 @@ it("recovers the selected session, unsent words and local terminals without star
   expect(spawned.length).toBe(runs);
   resetShells();
 });
+
+it("keeps an ended terminal in front without making it eligible for automatic wake", () => {
+  const row = live(A, "done");
+  select(row.key);
+  ended({ id: "pty-done", code: 0, clean: true });
+  row.unread = false;
+  const snapshot = recoverySnapshot();
+  resetSessions();
+  stop = reopen(new Map(), null, null, snapshot);
+  expect(activeSession()).toMatchObject({ id: "done", status: "exited", exitCode: 0 });
+});

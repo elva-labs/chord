@@ -303,7 +303,10 @@ function record(session: Session): Open {
   };
 }
 
+type EndedRow = Pick<Session, "status" | "exitCode" | "error">;
+
 interface Recovery {
+  ended: [string, EndedRow][];
   open: Open[];
   front: string | null;
   drafts: [string, Pick<Link, "draft" | "images" | "mentions" | "files">][];
@@ -316,6 +319,7 @@ interface Recovery {
     local pty ids and unsent words never enter the restart record. */
 export function recoverySnapshot(): string {
   const saved: Recovery = {
+    ended: [],
     open: [],
     front: activeSession()?.token ?? null,
     drafts: [],
@@ -324,6 +328,9 @@ export function recoverySnapshot(): string {
     media: files.media,
   };
   for (const session of sessions.all) {
+    const { status, exitCode, error } = session;
+    if (status === "exited" || status === "crashed" || status === "failed")
+      saved.ended.push([session.token, { status, exitCode, error }]);
     if (session.kind === "integrated") {
       const { draft, images, mentions, files } = linkFor(session.key);
       if (draft || images.length || files.length || mentions.length)
@@ -608,6 +615,7 @@ export function reopen(
   const frontRow = recovery?.open.find(row => row.token === recovery.front);
   const unsent = new Map(recovery?.drafts);
   const ptys = new Map(recovery?.terminals);
+  const ended = new Map(recovery?.ended);
   if (recovery) recovery.drafts = [];
   const active = recovery ? frontRow?.id ?? null : last;
   const open = recovery?.open ?? saved;
@@ -787,6 +795,11 @@ export function reopen(
     // A window reloaded while the core still runs the session takes it up
     // where it is; after a restart there is nothing to take up, and the
     // row waits to be resumed like any other.
+    const end = ended.get(row.token);
+    if (end) {
+      Object.assign(row, end);
+      return;
+    }
     const attached =
       row.kind === "integrated" && entry.handle ? reattach(row.key, entry.handle, entry.spoken ?? true) : null;
     const pty = ptys.get(row.token) ?? entry.pty;
