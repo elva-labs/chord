@@ -237,11 +237,11 @@ impl Relay for AccountRelay {
         rows
     }
 
-    fn open(&self, device: &str) -> Result<Carried, String> {
+    fn open(&self, device: &str, wait: Duration) -> Result<Carried, String> {
         let device: Id = device
             .parse()
             .map_err(|_| format!("{device} is not a machine's id"))?;
-        self.relay.open_within(device, super::machine::STAGE_WAIT)
+        self.relay.open_within(device, wait)
     }
 
     fn journal(&self) -> Option<chord_link::relay::journal::Journal> {

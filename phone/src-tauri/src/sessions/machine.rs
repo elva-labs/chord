@@ -128,7 +128,7 @@ impl Machine {
         heard: OnHeard,
         said: OnSaid,
     ) -> Result<Arc<Machine>, String> {
-        Self::open_recording(carried, label, heard, said, None)
+        Self::open_recording(carried, label, heard, said, None, STAGE_WAIT)
     }
 
     pub(super) fn open_recording(
@@ -137,6 +137,7 @@ impl Machine {
         heard: OnHeard,
         said: OnSaid,
         journal: Option<Journal>,
+        wait: Duration,
     ) -> Result<Arc<Machine>, String> {
         let told = Arc::new(Mutex::new(Standing {
             told: Told::Asking(0),
@@ -178,7 +179,7 @@ impl Machine {
             composer: AtomicBool::new(false),
             composer_harnesses: Mutex::new(Value::Null),
         });
-        machine.start(carried, label)?;
+        machine.start(carried, label, wait)?;
         Ok(machine)
     }
 
@@ -186,11 +187,20 @@ impl Machine {
     /// dropped, naming where it was in the machine's events. It blocks as
     /// [`Machine::open`] does.
     pub fn reopen(&self, carried: Carried, label: &str) -> Result<(), String> {
+        self.reopen_within(carried, label, STAGE_WAIT)
+    }
+
+    pub(super) fn reopen_within(
+        &self,
+        carried: Carried,
+        label: &str,
+        wait: Duration,
+    ) -> Result<(), String> {
         {
             let mut standing = lock(&self.told);
             standing.announced = false;
         }
-        self.start(carried, label)
+        self.start(carried, label, wait)
     }
 
     /// Says that the machine can be asked, with its rows as they stand and
@@ -289,12 +299,12 @@ impl Machine {
     }
 
     /// Says hello over `carried` and asks the sessions.
-    fn start(&self, carried: Carried, label: &str) -> Result<(), String> {
+    fn start(&self, carried: Carried, label: &str, wait: Duration) -> Result<(), String> {
         let previous = self.instance();
         self.connection.reopen_carried(carried);
         let hello = self.connection.hello(
             json!({ "label": label, "phoneList": true, "can": [chord_link::protocol::FRAME_REPAIR], "protocol": [PROTOCOL_OLDEST, PROTOCOL] }),
-            STAGE_WAIT,
+            wait,
         );
         let replay = hello.as_ref().is_ok_and(|answer| {
             answer["resumed"] == true
@@ -335,7 +345,7 @@ impl Machine {
             }
             return self
                 .connection
-                .call_within("ping", Value::Null, STAGE_WAIT)
+                .call_within("ping", Value::Null, wait)
                 .map(|_| ())
                 .inspect_err(|_| self.connection.close());
         }
@@ -348,7 +358,7 @@ impl Machine {
             match self.connection.call_within(
                 SESSIONS_HELD,
                 json!({"phoneList":true}),
-                STAGE_WAIT.saturating_sub(since.elapsed()),
+                wait.saturating_sub(since.elapsed()),
             ) {
                 Ok(answer) => {
                     let mut standing = lock(&self.told);

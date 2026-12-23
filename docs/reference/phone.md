@@ -183,7 +183,8 @@ incompatible version and an explicit sleep report take effect immediately.
 Each call needs an authorized live session throughout.
 
 The phone waits up to five seconds each for a relay session, the greeting
-and the list or replay. It retries an online computer after one second,
+and the list or replay on the first attempt. Each failure doubles these
+limits up to twenty seconds. A working connection resets them. It retries an online computer after one second,
 then two, then four seconds between attempts. A successful replay from the
 same running computer updates the previous list in memory. The phone waits
 for a ping reply queued behind those events before using any run. Without
