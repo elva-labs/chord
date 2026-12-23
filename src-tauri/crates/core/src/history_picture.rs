@@ -5,7 +5,7 @@ use crate::{
     Core,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use image::{codecs::jpeg::JpegEncoder, ImageDecoder, ImageReader};
+use image::{codecs::jpeg::JpegEncoder, metadata::Orientation, ImageDecoder, ImageReader};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -63,7 +63,14 @@ fn decoder(data: &str) -> Option<impl ImageDecoder + 'static> {
 }
 
 fn dimensions(data: &str) -> Option<(u32, u32)> {
-    Some(decoder(data)?.dimensions())
+    let mut decoder = decoder(data)?;
+    let (width, height) = decoder.dimensions();
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    Some(if orientation.to_exif() >= 5 {
+        (height, width)
+    } else {
+        (width, height)
+    })
 }
 
 fn thumbnail(data: &str) -> Option<String> {
@@ -72,7 +79,18 @@ fn thumbnail(data: &str) -> Option<String> {
     limits.max_alloc = Some(128 * 1024 * 1024);
     limits.reserve(decoder.total_bytes()).ok()?;
     decoder.set_limits(limits).ok()?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let mut picture = image::DynamicImage::from_decoder(decoder).ok()?;
+    if picture.width().max(picture.height()) > 320 {
+        picture = picture.thumbnail(320, 320);
+    }
+    picture.apply_orientation(orientation);
+    if picture.color().has_alpha() {
+        let mut white =
+            image::RgbaImage::from_pixel(picture.width(), picture.height(), image::Rgba([255; 4]));
+        image::imageops::overlay(&mut white, &picture.to_rgba8(), 0, 0);
+        picture = image::DynamicImage::ImageRgba8(white);
+    }
     for side in [320, 200, 128] {
         if picture.width().max(picture.height()) > side {
             picture = picture.thumbnail(side, side);
@@ -278,5 +296,41 @@ mod tests {
         assert!(decoder(&data)
             .and_then(|mut d| d.icc_profile().ok().flatten())
             .is_none());
+    }
+
+    fn preview(data: &str) -> image::RgbImage {
+        let jpeg = STANDARD.decode(thumbnail(data).unwrap()).unwrap();
+        image::load_from_memory(&jpeg).unwrap().to_rgb8()
+    }
+
+    #[test]
+    fn transparent_paper_keeps_dark_ink_visible() {
+        let mut bytes = vec![];
+        let mut pixels = [0; 16 * 4];
+        for i in 0..8 {
+            pixels[i * 4 + 3] = 255;
+        }
+        PngEncoder::new(&mut bytes)
+            .write_image(&pixels, 16, 1, ExtendedColorType::Rgba8)
+            .unwrap();
+        let image = preview(&STANDARD.encode(bytes));
+        assert!(image.get_pixel(0, 0)[0] < 16);
+        assert!(image.get_pixel(15, 0)[0] > 240);
+    }
+
+    #[test]
+    fn rotated_photos_reserve_their_display_dimensions() {
+        let mut bytes = vec![];
+        let mut jpeg = JpegEncoder::new(&mut bytes);
+        // Little-endian TIFF with a single orientation entry, 90 degrees clockwise.
+        jpeg.set_exif_metadata(
+            b"II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0".to_vec(),
+        )
+        .unwrap();
+        jpeg.write_image(&[72; 18], 3, 2, ExtendedColorType::Rgb8)
+            .unwrap();
+        let data = STANDARD.encode(bytes);
+        assert_eq!(dimensions(&data), Some((2, 3)));
+        assert_eq!(preview(&data).dimensions(), (2, 3));
     }
 }
