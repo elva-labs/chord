@@ -402,6 +402,14 @@ are shortened oldest first before splitting; spoken words are shortened
 only when one item cannot fit. A page reports shortening explicitly. Images come as
 references. The readers' own retained-history limit still applies.
 
+A part that starts after the agent made its current list of steps carries
+that list as `plan`, with the user’s messages the work answers and when
+the list last changed. It is left out where the part holds a list, where
+the user has written since, and where the list is a subagent’s. The
+snapshot of a running session carries the same field, from what the agent
+said in that run. Both hold at most 256 steps and 16 KiB of their words;
+a longer list is left out whole. The desktop does not use the field.
+
 A relay reply can carry at most 16 MiB before compression, including its
 record header. A larger reply reports the size limit while keeping the
 connection available. A transcript's file size can differ from the history
@@ -464,10 +472,22 @@ stays open through a reconnect. Reading earlier messages does not change
 it. A list that was finished before you opened the conversation shows only
 as “Planned 6 steps, all done” in the thread.
 
-Codex keeps no list in its records. Opening its conversation for the first
-time while it works shows the line at its next step. So does a very long
-turn whose list was made before the part the phone has read. A computer
-whose Chord sends no steps shows no line.
+A conversation opened in the middle of a very long turn, or a Codex one,
+shows the line at once. The computer tells the current list beside what
+the phone reads: from the running session, or from its records where the
+list was made before the part read. A list the phone has read itself
+counts first. A subagent’s list is never told.
+
+In these cases the line waits for the agent’s next update:
+
+- The computer or the phone has a Chord that does not tell the list.
+- Chord was restarted on the computer after the list was made, and the
+  agent keeps no list in its records, as Codex does not.
+- The list has more than 256 steps. Very long step names are cut short.
+- The session has ended and its records hold no list, or the list was made
+  before the start of what Chord reads of a very long record.
+
+A computer whose Chord sends no steps shows no line.
 
 A screen reader reads the line as a button that says whether the list is
 open. Each step says whether it is done, under way or not started. Opened
