@@ -1063,13 +1063,24 @@ order, so that a crash at any point loses nothing and gives nothing twice:
    is up.
 3. It claims the message in the account. From then on the phone can no
    longer take it back there, and the account deletes its copy. Where the
-   phone took it back first, the message goes no further.
+   message ended there first, taken back, refused or expired, it goes no
+   further.
 4. It keeps the words as `held` and hands the message over as any other from
    another device.
 
-A message the phone sent directly has the same id and is claimed too. Where
-the account does not answer within two seconds the message goes to the
-agent, and it is claimed later.
+A claim whose answer was lost in a crash is made again, whatever the age of
+the message by then. Where the answer says that the phone has asked for the
+message back since, the message goes no further either.
+
+A message the phone sent directly has the same id and is claimed too, and
+the same answers keep it from the agent. Where the account does not answer
+within two seconds the message goes to the agent, and it is claimed later.
+
+So a message taken back in the account may still reach the agent if it was
+also sent directly. The phone therefore asks the machine as well. The
+machine answers that the message is taken back only where no agent has it or
+will be given it. It writes down one it has not seen yet as `passed`, so
+that one still on its way is refused.
 
 A message names the one the same phone wrote before it to the session. It
 waits for that one for at most two minutes where the machine does not know

@@ -470,6 +470,12 @@ struct IntegratedTakenParams {
 struct IntegratedWithdrawParams {
     id: String,
     message: String,
+    /// The message's session and what the account knows the message by, for
+    /// one its phone leaves in the account's mailbox too.
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    signed: Option<crate::taken::Signed>,
 }
 
 #[derive(Deserialize)]
@@ -1383,7 +1389,12 @@ fn run(
         }
         "integrated_withdraw" => {
             let p: IntegratedWithdrawParams = parse(params)?;
-            core.integrated_withdraw(&p.id, &p.message)?;
+            match (&p.token, &p.signed) {
+                (Some(token), Some(signed)) => {
+                    core.integrated_take_back(&p.id, token, &p.message, signed)?;
+                }
+                _ => core.integrated_withdraw(&p.id, &p.message)?,
+            }
             Ok(Value::Null)
         }
         "integrated_run" => {

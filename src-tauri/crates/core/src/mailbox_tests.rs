@@ -1202,3 +1202,55 @@ fn a_message_claimed_before_a_crash_is_given_however_old_it_is_by_then() {
         end(core);
     }
 }
+
+/// Asks as the phone does whether `message` is kept from every agent.
+fn take_back(core: &Core, run: &str, message: &str, signed: &Signed) -> Result<(), String> {
+    crate::caller::from_device(Some(PHONE.to_string()), || {
+        acting(phone(), || {
+            core.integrated_take_back(run, "t-1", message, signed)
+        })
+    })
+}
+
+#[test]
+fn a_message_taken_back_before_it_came_directly_is_refused_when_it_does() {
+    let place = Place::new("mail-back-first");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    let signed = account.deposit(M1, "Open a PR", None);
+    account.take_back(M1);
+    // No run is up, and the phone may ask again.
+    for _ in 0..2 {
+        assert_eq!(take_back(&core, "", M1, &signed), Ok(()));
+    }
+    let id = start(&core);
+    // The account is too slow to be waited for.
+    account.now().down = true;
+    assert_eq!(direct(&core, &id, M1, &signed), Err(LET_GO.into()));
+    assert!(place.given(0).is_empty());
+
+    let other = Signed {
+        from: OTHER.to_string(),
+        ..signed
+    };
+    let answer = take_back(&core, &id, M2, &other);
+    assert_eq!(answer, Err(NOT_ITS_OWN.into()));
+    assert!(taken(&core).row(M2).unwrap().is_none());
+    end(core);
+}
+
+#[test]
+fn a_message_the_agent_was_given_is_never_said_to_be_taken_back() {
+    let place = Place::new("mail-back-given");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    let id = start(&core);
+    let signed = account.deposit(M1, "Open a PR", None);
+    account.take_back(M1);
+    account.now().slow = Duration::from_secs(3);
+    direct(&core, &id, M1, &signed).unwrap();
+    assert_eq!(place.given(1).len(), 1);
+    assert!(until(|| state(&core, M1) == Some(State::Given)));
+    assert!(take_back(&core, &id, M1, &signed).is_err());
+    end(core);
+}

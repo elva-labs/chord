@@ -36,7 +36,7 @@ const ON_THE_RUN: &[(&str, &[&str])] = &[
         &["message", "text", "images", "written", "signed"],
     ),
     ("integrated_send_now", &[]),
-    ("integrated_withdraw", &["message"]),
+    ("integrated_withdraw", &["message", "signed"]),
     ("integrated_configure", &["model", "effort", "mode"]),
     ("integrated_compact", &[]),
     ("integrated_answer", &["request", "choice", "message"]),
@@ -117,6 +117,10 @@ pub fn shape(
         }
         let mut params = taken(keys);
         params.insert("id".into(), json!(run));
+        // One the machine never saw is taken back too, of this session.
+        if method == "integrated_withdraw" && params.contains_key("signed") {
+            params.insert("token".into(), json!(followed.token));
+        }
         return Ok(Value::Object(params));
     }
     let row = row.ok_or_else(|| Failure::new("That session is no longer on the machine."))?;
@@ -593,6 +597,16 @@ mod tests {
                 Some(&row(None)),
             ),
             Ok(json!({ "id": "", "message": "m-1" }))
+        );
+        let signed = json!({ "from": "phone", "written": 1 });
+        assert_eq!(
+            shape(
+                "integrated_withdraw",
+                &json!({ "message": "m-1", "signed": signed, "token": "t-9" }),
+                &followed(Some("int-1")),
+                Some(&row(Some("int-1"))),
+            ),
+            Ok(json!({ "id": "int-1", "message": "m-1", "signed": signed, "token": "t-1" }))
         );
     }
 

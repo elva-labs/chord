@@ -557,6 +557,34 @@ impl Taken {
         })
     }
 
+    /// Writes down that a message never seen here goes to no agent, should
+    /// it still come. One that is known stays as it is.
+    pub(crate) fn never(
+        &self,
+        message: &str,
+        session: &str,
+        signed: &Signed,
+    ) -> Result<(), String> {
+        let now = now_millis() as i64;
+        self.with((), true, |conn| {
+            conn.execute(
+                "INSERT OR IGNORE INTO taken_messages
+                    (message, phone, session, state, written, taken, harness,
+                     sender, signed, claimed)
+                 VALUES (?1, '', ?2, 'passed', ?3, ?4, '', ?5, ?6, 1)",
+                params![
+                    message,
+                    session,
+                    signed.written.saturating_mul(1_000).min(now as u64) as i64,
+                    now,
+                    signed.from,
+                    signed.written as i64,
+                ],
+            )
+            .map(|_| ())
+        })
+    }
+
     /// Takes a held message an earlier process left for this one to hand
     /// over. False where another caller has it.
     pub(crate) fn claim(&self, message: &str) -> bool {

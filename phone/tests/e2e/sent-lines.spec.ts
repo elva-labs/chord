@@ -193,6 +193,17 @@ test("a message taken back too late stays, filled, and says that it was read", a
   await shoot(page, "late");
 });
 
+test("a message the computer may still give to the agent says that this is not known", async ({ page }) => {
+  await open(page, { ...busy(), withdrawError: "no such message" });
+  await send(page);
+  await expect(line(page)).toContainText("On studio");
+  await page.getByTestId("take-back").click();
+  await expect(line(page)).toHaveText("Not known if it was stopped");
+  await fits(page);
+  await expect(field(page)).toHaveValue("");
+  await shoot(page, "unsure");
+});
+
 for (const [waits, words] of [["account", "On studio, waits for your account"], ["closed", "On studio, closed to other devices"]] as const) {
   test(`a message the computer holds says why it waits: ${waits}`, async ({ page }) => {
     await open(page, { ...idle(), holdSends: true });

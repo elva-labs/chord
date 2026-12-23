@@ -97,13 +97,18 @@ export interface Mail {
   offline?: boolean;
   /** The account answered, but does not take it for now. */
   slow?: boolean;
+  /** It went to the computer directly, or may have. */
+  direct?: boolean;
   /** The user takes it back. */
   back?: boolean;
+  /** The account gives it to no one any more, and the computer, which may
+      have it directly, has not said that it does not either. */
+  gone?: boolean;
 }
 
 /** Where a message left in the account is, for its line. */
 export interface Standing {
-  at: "sending" | "offline" | "account" | "away" | "computer" | "back" | "late";
+  at: "sending" | "offline" | "account" | "away" | "computer" | "back" | "unsure" | "late";
   /** It can be taken back. */
   take: boolean;
 }
@@ -204,6 +209,10 @@ export function localTime(at: number): string {
 /** Whether the message still goes to the computer from here. */
 const goes = (message: Unsent) => (message.state === "sending" || message.state === "waiting") && !message.mail?.back;
 
+/** Whether the computer may have the message, by the direct way or as one it
+    said it holds. */
+const mightHave = (message: Unsent) => message.mail?.direct === true || message.doubtful || message.state === "held";
+
 /** Why neither the run nor history can establish the delivery. */
 const UNSEEN = "whether the agent took it is not known";
 
@@ -262,6 +271,11 @@ export function deliveryDecision(message: Unsent, { waiting, history, partial, c
   if (sameRun) return "retry";
   return history === null || history.cut ? "ask" : "retry";
 }
+
+/** Whether the computer itself says that no agent gets the message, which a
+    history without it does not. */
+const letGo = ({ id }: Unsent, { waiting, taken }: Pick<Read, "waiting" | "taken">) =>
+  ["passed", "refused"].includes(taken?.[id] ?? "") || waiting.some((receipt) => receipt.message === id && receipt.state === "dropped");
 
 const same = (message: Unsent, text: string, images: readonly IntegratedImage[]) =>
   message.text.trim() === text.trim() && (message.missingImages === true || JSON.stringify(message.images) === JSON.stringify(images));
@@ -344,7 +358,7 @@ export class Outbox {
     const at = this.#unsent.findIndex((message) => message.id === id);
     const { mail, state } = this.#unsent[at] ?? {};
     if (mail === undefined || state === "failed" || state === "dropped" || (mail.from === undefined && !this.leaves)) return null;
-    if (mail.back) return { at: "back", take: false };
+    if (mail.back) return { at: mail.gone ? "unsure" : "back", take: false };
     if (mail.reached !== "phone") return { at: mail.reached, take: true };
     // It goes once those before it went, which only the computer takes.
     if (this.#unsent.slice(0, at).some((before) => goes(before) && before.mail === undefined)) return null;
@@ -505,6 +519,13 @@ export class Outbox {
         return;
       case "offline": case "busy":
         return;
+      case "taken-back":
+        // Taken back by an app that ended before it kept that.
+        if (!mightHave(message)) break;
+        mail.back = true;
+        void this.#save();
+        void this.#bringBack(message);
+        return;
     }
     message.mail = undefined;
     message.spent = true;
@@ -585,7 +606,7 @@ export class Outbox {
     if (message?.mail === undefined) return false;
     if (message.mail.back) return true;
     this.#phone = accountPhone(phone);
-    if (!message.mail.tried && !message.doubtful && message.state !== "held") {
+    if (!message.mail.tried && !mightHave(message)) {
       this.#cameBack(message);
       return true;
     }
@@ -605,8 +626,9 @@ export class Outbox {
     void this.#save();
   }
 
-  /** Asks the account, and where the computer has the message already the
-      computer, until one of them answered. */
+  /** Takes the message back in the account, and where the computer has it or
+      may have it directly also there. The words are the user's again only
+      once no agent can be given them. */
   async #bringBack(message: Unsent) {
     const { id } = message;
     const phone = this.#phone!;
@@ -618,11 +640,17 @@ export class Outbox {
         const state = await this.#asked({ ask: "takeBack", message: id });
         if (!going()) return;
         if (state === "taken" || state === "unfit") atComputer = true;
-        else if (state !== "offline" && state !== "busy" && state !== "waiting") return this.#cameBack(message);
+        else if (state !== "offline" && state !== "busy" && state !== "waiting") {
+          if (state === "refused" || !mightHave(message)) return this.#cameBack(message);
+          if (state === "computer-gone") return this.#uncertain(message);
+          atComputer = true;
+          message.mail!.gone = true;
+          void this.#save();
+        }
       }
       if (atComputer) {
         try {
-          await this.#call(phone, "integrated_withdraw", { message: id });
+          await this.#withdraw(phone, message);
           if (going()) this.#cameBack(message);
           return;
         } catch (error) {
@@ -636,18 +664,27 @@ export class Outbox {
               this.shown?.readAgain();
               return;
             }
-            if (fate === "dropped" || fate === "absent") return this.#cameBack(message);
-            if (fate === "unknown") {
-              this.#cantTell(message);
-              this.shown?.uncertain?.(id, message.error!);
-              return;
-            }
+            // One it does not know may still be on its way there.
+            if (fate === "dropped" || (fate === "absent" && message.mail?.from === undefined)) return this.#cameBack(message);
+            if (fate === "unknown") return this.#uncertain(message);
           }
         }
       }
       await this.#pause(wait);
       wait = Math.min(wait * 2, TRIES[1]);
     }
+  }
+
+  #uncertain(message: Unsent) {
+    this.#cantTell(message);
+    this.shown?.uncertain?.(message.id, message.error!);
+  }
+
+  /** Asks the computer to give the message to no agent, also one that has
+      not got there yet where the computer knows it by its signature. */
+  #withdraw(phone: Phone, { id, mail }: Unsent) {
+    const signed = mail?.from === undefined ? {} : { signed: { from: mail.from, written: mail.written } };
+    return this.#call(phone, "integrated_withdraw", { message: id, ...signed });
   }
 
   /** The messages not taken, in the order written. */
@@ -690,7 +727,7 @@ export class Outbox {
       const asking = this.#removing.delete(id);
       this.remove(id);
       // The computer may be back since it was last asked.
-      if (!asking) await this.#call(scoped, "integrated_withdraw", { message: id }).catch(() => {});
+      if (!asking) await this.#withdraw(scoped, message).catch(() => {});
       return;
     }
     if (!(message.state === "waiting" && message.doubtful)) {
@@ -703,7 +740,7 @@ export class Outbox {
     this.#wake?.(id);
     void persistNow?.().catch(() => {});
     try {
-      await this.#call(scoped, "integrated_withdraw", { message: id });
+      await this.#withdraw(scoped, message);
       if (this.#unsent.includes(message)) this.withdrawn(id);
     } catch (error) {
       const fate = completed(error) ? "dropped"
@@ -737,7 +774,9 @@ export class Outbox {
       throw error;
     });
     const sameRun = snapshot?.run != null && snapshot.instance != null && snapshot.run === message.run && snapshot.instance === message.instance;
-    const next = deliveryDecision(message, { waiting: snapshot?.messages ?? [], history, taken }, sameRun, this.#ahead(message), this.#unclear(message));
+    const read = { waiting: snapshot?.messages ?? [], history, taken };
+    const next = deliveryDecision(message, read, sameRun, this.#ahead(message), this.#unclear(message));
+    if (next === "dropped" && message.mail?.from !== undefined && !letGo(message, read)) return "absent";
     return next === "ask" || next === "unknown" ? "unknown" : next === "retry" ? "absent" : next;
   }
 
@@ -1019,13 +1058,17 @@ export class Outbox {
           break;
         case "unknown": this.#cantTell(message); break;
         case "dropped":
-          if (message.mail?.back) { this.#cameBack(message); break; }
+          if (message.mail?.back) {
+            if (letGo(message, read)) this.#cameBack(message);
+            break;
+          }
           this.#ended(message);
           message.state = "dropped";
           message.error = receipt?.error ?? NOT_TAKEN;
           message.doubtful = false;
           break;
         case "ask":
+          if (message.mail?.back) break;
           this.#ended(message);
           message.state = "dropped";
           message.error = UNSEEN;
@@ -1107,24 +1150,33 @@ export class Outbox {
           message.instance = snapshot?.instance ?? null;
         }
         const previouslyDoubtful = message.doubtful;
-        message.doubtful = true;
+        const previouslyDirect = message.mail?.direct;
+        const neverLeft = () => {
+          message.doubtful = previouslyDoubtful;
+          if (message.mail) message.mail.direct = previouslyDirect;
+        };
+        const leaves = () => {
+          message.doubtful = true;
+          if (message.mail) message.mail.direct = true;
+        };
+        leaves();
         try { await persistNow?.(); }
         catch { /* The in-memory delivery remains available when sealing fails. */ }
         if (!waits()) return;
         message.state = "sending";
         this.shown?.sending?.(id);
         try {
-          await this.#call(phone, "integrated_send", params).catch((error) => { if (outOfReach(error) && !previouslyDoubtful) message.doubtful = false; throw error; });
+          await this.#call(phone, "integrated_send", params).catch((error) => { if (outOfReach(error) && !previouslyDoubtful) neverLeft(); throw error; });
         } catch (error) {
           if (words(error) !== NOT_RUNNING) throw error;
-          message.doubtful = previouslyDoubtful;
+          neverLeft();
           await this.#startAgain(phone);
           if (!waits()) return;
           const snapshot = await this.#call<IntegratedSnapshot>(phone, "integrated_snapshot").catch(() => null);
           if (!waits()) return;
           message.run = snapshot?.run ?? null;
           message.instance = snapshot?.instance ?? null;
-          message.doubtful = true;
+          leaves();
           try { await persistNow?.(); } catch { /* Sending remains available when a save fails. */ }
           if (!waits()) return;
           await this.#call(phone, "integrated_send", params);
@@ -1334,7 +1386,7 @@ export class Outbox {
     for (const message of this.#unsent) {
       void message.state; void message.error; void message.doubtful; void message.asked;
       const mail = message.mail;
-      void mail?.from; void mail?.reached; void mail?.tried; void mail?.offline; void mail?.back;
+      void mail?.from; void mail?.reached; void mail?.tried; void mail?.offline; void mail?.back; void mail?.direct; void mail?.gone;
     }
     void this.#cancels.length;
   }

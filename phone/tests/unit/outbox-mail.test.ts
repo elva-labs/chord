@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { COMPUTER_GONE, EXPIRED, NOT_ACCEPTED, Outbox, SESSION_GONE, clearOutboxes, followOutgoing, localTime, outboxOf, savedOutboxes } from "../../src/outbox.svelte";
+import { CANT_TELL, COMPUTER_GONE, EXPIRED, NOT_ACCEPTED, Outbox, SESSION_GONE, clearOutboxes, followOutgoing, localTime, outboxOf, savedOutboxes } from "../../src/outbox.svelte";
 import { lock } from "../../src/gate.svelte";
 import { Talk } from "../../src/talk.svelte";
 import { AWAY, type MailAsk, type MailStand, type MailState, type SessionsList } from "../../src/phone";
@@ -518,4 +518,69 @@ test("an outbox that is cleared leaves nothing more", async () => {
   await settle(120_000);
   expect(it.deposits().length).toBe(before);
   expect(new Outbox("m", "s").standing(A)).toBeNull();
+});
+
+test("one the account gives out no more comes back only once the computer says so too, where it went there", async () => {
+  const it = await account(HERE);
+  send(it, A);
+  await settle();
+  expect([at(A), it.held[A]]).toEqual(["computer", "waiting"]);
+  const asked: unknown[] = [];
+  let reached = false;
+  it.fake.answerCall("integrated_withdraw", (params) => { if (!reached) throw { message: AWAY }; asked.push(params); });
+  const box = outboxOf("m", "s");
+  box.takeBackMailed(it.fake.phone, A);
+  await settle(5000);
+  expect(it.held[A]).toBe("taken-back");
+  expect(box.standing(A)).toEqual({ at: "unsure", take: false });
+  expect(box.text).toBe("");
+  await it.reopen();
+  await settle(5000);
+  expect(at(A)).toBe("unsure");
+  reached = true;
+  await settle(60_000);
+  expect(asked).toEqual([{ message: A, signed: { from: "phone", written: NOW / 1000 } }]);
+  expect(outboxOf("m", "s").text).toBe("Message 1");
+  expect(outboxOf("m", "s").unsent).toEqual([]);
+});
+
+test("one whose answer from the computer was lost is not said to be taken back", async () => {
+  const it = await account(HERE);
+  it.fake.answerCall("integrated_send", () => { throw { message: "lost", unsure: true }; });
+  it.fake.answerCall("integrated_withdraw", () => { throw { message: "no such message", refused: true }; });
+  send(it, A);
+  await settle(100);
+  const box = outboxOf("m", "s");
+  box.takeBackMailed(it.fake.phone, A);
+  await settle(10_000);
+  expect(at(A)).toBe("unsure");
+  // The computer gave it to the agent after its short wait for the account.
+  it.fake.answerCall("integrated_taken", () => ({ states: { [A]: "given" } }));
+  await settle(60_000);
+  expect(box.standing(A)).toEqual({ at: "late", take: false });
+  expect(box.text).toBe("");
+});
+
+test("one whose computer left the account before it answered can't be told", async () => {
+  const it = await account(HERE);
+  send(it, A);
+  await settle();
+  it.held[A] = "computer-gone";
+  const box = outboxOf("m", "s");
+  box.takeBackMailed(it.fake.phone, A);
+  await settle();
+  expect(box.unsent).toMatchObject([{ id: A, state: "dropped", error: CANT_TELL }]);
+  expect(box.text).toBe("");
+});
+
+test("one taken back by an app that ended before it kept that is asked of the computer", async () => {
+  const it = await account(HERE);
+  it.held[A] = "taken-back";
+  it.files.add(A);
+  it.fake.answerCall("integrated_withdraw", () => { throw { message: AWAY }; });
+  it.fake.setSessions(GONE);
+  const saved = { version: 1, boxes: [{ machine: "m", token: "s", text: "", images: [], missingImages: false, doubts: [], unsent: [{ id: A, text: "Message 1", images: [], state: "waiting", error: null, alike: 0, doubtful: true, asked: false, at: NOW, mail: { reached: "account", tried: true, direct: true, from: "phone", written: 1 } }] }] };
+  await it.crash(JSON.stringify(saved));
+  await settle(20_000);
+  expect(at(A)).toBe("unsure");
 });

@@ -346,6 +346,30 @@ impl Core {
             && self.continues_on(token).is_none()
     }
 
+    /// Takes back a message of the session `token`, run by `id` where it
+    /// runs, for the device that signed it. An answer says that no agent is
+    /// given it, by whichever way it still comes: one never seen here is
+    /// refused from now on. An error says nothing of the kind.
+    pub fn integrated_take_back(
+        &self,
+        id: &str,
+        token: &str,
+        message: &str,
+        signed: &Signed,
+    ) -> Result<(), String> {
+        if crate::caller::device().as_ref() != Some(&signed.from) {
+            return Err(NOT_ITS_OWN.into());
+        }
+        let Some(taken) = &self.integrated.taken else {
+            return self.integrated_withdraw(id, message);
+        };
+        taken.never(message, token, signed)?;
+        match taken.row(message)?.map(|row| row.state) {
+            Some(State::Passed | State::Refused) => Ok(()),
+            _ => self.integrated_withdraw(id, message),
+        }
+    }
+
     /// What became of a message no run of this process has, as far as can
     /// be told now.
     pub(crate) fn fate_of(&self, row: &Row) -> State {

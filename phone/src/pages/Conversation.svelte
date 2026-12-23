@@ -206,6 +206,7 @@
       case "away": return { icon: "check", text: `Sent, waits for ${place}`, take, send: false };
       case "computer": return { icon: "checks", text: onComputer(waits), take, send: waits === undefined && !away && conversation?.turn != null && !conversation.open.length };
       case "back": return { icon: "ring", text: "Taking back", take, send: false };
+      case "unsure": return { icon: "ring", text: "Not known if it was stopped", take, send: false };
       case "late": return { icon: "checks", text: `${agent} had already read it`, take, send: false, read: true };
     }
   }

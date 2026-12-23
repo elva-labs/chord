@@ -695,6 +695,7 @@ One line under the message says how far it has come:
 | On studio | The computer has it, and the agent has not read it. |
 | No line | The agent has read it. |
 | Taking back | The account or the computer has not yet answered whether it could be taken back. |
+| Not known if it was stopped | The account gives it to no computer any more, but it was also sent to the computer directly, and the computer has not said whether its agent gets it. |
 | Claude had already read it | It was taken back too late and stays in the conversation. |
 
 The line never goes back to an earlier one of Sending, Sent and On studio,
@@ -717,10 +718,11 @@ the page is shown it asks every 20 seconds how the messages in the account
 stand.
 
 **Take back** asks the account first. If the computer has not collected the
-message, the account ends it and the words return to the composer. If it
-has, the phone asks the computer to withdraw it. The message says Taking
-back until one of them has answered, also when the app is closed in
-between.
+message, the account ends it. The words return to the composer at once if
+the message never went to the computer directly. Otherwise the phone asks
+the computer too, and the words return once the computer has said that no
+agent gets the message, however it comes. The message stays until then,
+also when the app is closed in between.
 
 A message the account or the computer ends is marked in red:
 
