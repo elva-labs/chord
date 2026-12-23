@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { LAB, NOW, STUDIO, machine, session } from "../lists";
-import { installFakePhone, setSessions } from "./fake";
+import { relayDone } from "../conversations";
+import { heard, installFakePhone, setSessions } from "./fake";
 import type { SessionsList } from "../../src/phone";
 
 function fixture(asking = false): SessionsList {
@@ -252,4 +253,24 @@ test("a large branch keeps its three running children visible and its done child
   await expect(done).toHaveAttribute("aria-expanded", "false");
   await done.click();
   await expect(page.getByTestId("session-row")).toHaveCount(168);
+});
+
+test("reading a finished child hides its list row and leaves its history and resume available", async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  const list = fixture();
+  const child = session("relay", "Review limits", { live: false, running: false, starter: "absent", unread: true });
+  list.sessions = [child];
+  await installFakePhone(page, { sessions: list, conversations: { relay: { snapshot: null, history: relayDone() } } });
+  await page.goto("/");
+  await page.getByTestId("session-row").click();
+  await expect.poll(async () => (await heard(page)).calls.map(call => call.method)).toContain("sessions_held_read");
+  await setSessions(page, { ...list, sessions: [{ ...child, unread: false }] });
+  await page.clock.fastForward(5001);
+  await expect(page.getByText("Both sides are capped and the relay tests pass.")).toBeVisible();
+  await page.getByTestId("composer-field").fill("Please continue");
+  await page.getByTestId("send").click();
+  await expect.poll(async () => (await heard(page)).calls.map(call => call.method)).toContain("sessions_held_resume");
+  await page.getByTestId("back").click();
+  await expect(page.getByTestId("sessions")).toBeVisible();
+  await expect(page.getByTestId("session-row")).toHaveCount(0);
 });

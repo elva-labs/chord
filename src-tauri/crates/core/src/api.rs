@@ -5332,11 +5332,6 @@ impl Core {
         self.sessions_held.with_marks(rows)
     }
 
-    /// Apply read marks before deciding which rows other devices need.
-    pub(crate) fn listed_sessions(&self) -> Vec<crate::sessions_held::HeldRow> {
-        self.sessions_held.listed(self.sessions_held())
-    }
-
     /// A snapshot exists only after the account advertises the capability.
     /// No reports or background inventory checks are needed without an
     /// enabled phone.
@@ -5588,7 +5583,7 @@ impl Core {
     /// [`crate::sessions_held::CHECK_EVERY_MS`].
     pub fn tell_sessions_held(&self) {
         self.sessions_held.tell(
-            || self.listed_sessions(),
+            || self.sessions_held(),
             |changes| {
                 self.sink.emit(
                     crate::sessions_held::SESSIONS_HELD,

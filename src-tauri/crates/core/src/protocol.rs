@@ -1506,7 +1506,7 @@ fn run(
             Ok(Value::Null)
         }
         "running" => Ok(json!(core.running())),
-        "sessions_held" => Ok(json!({ "rows": core.listed_sessions() })),
+        "sessions_held" => Ok(json!({ "rows": core.sessions_held() })),
         "sessions_held_resume" => {
             let p: TokenParams = parse(params)?;
             value(core.sessions_held_resume(&p.token)?)

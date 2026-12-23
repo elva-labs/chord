@@ -21,7 +21,7 @@
 //! of a project on another machine sends that machine the mark, and marks
 //! one read that machine's [`SESSIONS_HELD`] says was read there.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::thread::ThreadId;
 use std::time::SystemTime;
@@ -82,9 +82,8 @@ pub struct HeldRow {
     pub running: Option<bool>,
     /// The folder it works in, when it is not the project's.
     pub cwd: Option<String>,
-    /// The token of the session that started it, for one another session
-    /// started.
-    #[serde(default)]
+    /// The starter token, empty for an outside caller with no Chord row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starter: Option<String>,
     /// True for a manual reopen, false when the child resumes whole.
     /// A row without a decision leaves the stored link alone.
@@ -97,7 +96,7 @@ pub struct HeldRow {
     #[serde(default)]
     pub model: Option<String>,
     /// The permission mode it runs in, where it is known.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
     #[serde(default)]
     pub unread: bool,
@@ -116,14 +115,14 @@ pub struct HeldRow {
     )]
     pub waits_for: Option<WaitLine>,
     /// The effort it runs at, where it is known.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     /// The Codex profile it runs under.
     #[serde(default)]
     pub profile: Option<String>,
     /// Whether it starts reading only; null leaves it to the core, which
     /// keeps a member of a team's run that reads only reading only.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reads_only: Option<bool>,
 }
 
@@ -461,43 +460,6 @@ impl Kept {
         }
     }
 
-    /// A window reports remote starters too. A headless host can only
-    /// rule out a local starter, since another machine may hold its row.
-    pub(crate) fn listed(&self, mut rows: Vec<HeldRow>) -> Vec<HeldRow> {
-        let window = self.window.lock().expect("held lock");
-        let known: BTreeSet<_> = window
-            .as_ref()
-            .unwrap_or(&rows)
-            .iter()
-            .map(|row| row.token.clone())
-            .collect();
-        let local: BTreeSet<_> = if window.is_none() {
-            self.stored
-                .lock()
-                .expect("held lock")
-                .as_ref()
-                .into_iter()
-                .flat_map(|(_, (store, _))| {
-                    store.tokens.values().map(|binding| binding.token.clone())
-                })
-                .collect()
-        } else {
-            BTreeSet::new()
-        };
-        rows.retain(|row| {
-            row.detached == Some(true)
-                || row.run.is_some()
-                || row.running == Some(true)
-                || row.waits.is_some()
-                || row.unread
-                || row.starter.as_ref().is_none_or(|owner| {
-                    known.contains(owner)
-                        || (window.is_none() && !local.contains(owner) && !owner.is_empty())
-                })
-        });
-        rows
-    }
-
     /// Takes the rows the window holds.
     pub fn window(&self, rows: Vec<HeldRow>) {
         let mut marks = self.marks.lock().expect("marks lock");
@@ -633,7 +595,7 @@ mod tests {
     }
 
     #[test]
-    fn large_project_list_omits_finished_children_of_an_absent_starter() {
+    fn large_project_snapshot_keeps_every_token_and_omits_absent_options() {
         let rows: Vec<_> = (0..1165)
             .map(|i| {
                 let mut item = row(&format!("session-{i:04}"), "/work/store");
@@ -644,63 +606,13 @@ mod tests {
                 item
             })
             .collect();
-        let bytes = |items: &[HeldRow]| {
-            serde_json::to_vec(&serde_json::json!({"rows":items}))
-                .unwrap()
-                .len()
-        };
-        let before = bytes(&rows);
-        let kept = Kept::default();
-        kept.window(rows.clone());
-        let listed = kept.listed(rows);
-        assert_eq!(listed.len(), 1000);
-        let after = bytes(&listed);
-        assert!(after < before);
-        eprintln!("sessions_held JSON bytes: {before} -> {after}");
-    }
-
-    #[test]
-    fn the_list_tracks_starters_and_attention_without_dropping_held_rows() {
-        let kept = Kept::default();
-        let mut child = row("kid", "/work");
-        child.starter = Some("parent".into());
-        let list = |rows| {
-            kept.window(rows);
-            kept.listed(kept.with_marks(kept.told_by_window().unwrap()))
-        };
-        let together = list(vec![child.clone(), row("parent", "chord://lab/work")]);
-        assert_eq!(together, [child.clone()]);
-        let alone = list(vec![child.clone()]);
-        assert!(alone.is_empty());
-        assert_eq!(Changes::between(&together, &alone).gone, ["kid"]);
-        assert_eq!(kept.told_by_window().unwrap(), together);
-        kept.mark_unread("kid");
-        assert!(kept.listed(kept.with_marks(together))[0].unread);
-        kept.mark_read("kid", None);
-        for keep in [
-            HeldRow {
-                run: Some("r".into()),
-                ..child.clone()
-            },
-            HeldRow {
-                running: Some(true),
-                ..child.clone()
-            },
-            HeldRow {
-                waits: Some(Waits::Question),
-                ..child.clone()
-            },
-            HeldRow {
-                unread: true,
-                ..child.clone()
-            },
-            HeldRow {
-                detached: Some(true),
-                ..child
-            },
-        ] {
-            assert_eq!(list(vec![keep]).len(), 1);
-        }
+        let wire = serde_json::json!({"rows":rows});
+        assert_eq!(wire["rows"].as_array().unwrap().len(), 1165);
+        assert!(wire["rows"][0].get("effort").is_none());
+        let bytes = serde_json::to_vec(&wire).unwrap().len();
+        let restored: Vec<HeldRow> = serde_json::from_value(wire["rows"].clone()).unwrap();
+        assert_eq!(restored, rows);
+        eprintln!("sessions_held JSON bytes: {bytes}");
     }
 
     fn store() -> SessionData {
