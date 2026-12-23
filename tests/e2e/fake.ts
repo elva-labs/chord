@@ -4520,8 +4520,8 @@ export async function installFakeCore(
         },
         // It gives the session back unless `__givesBack` says how else that
         // ends.
-        sessionMoveBack: async (host: string, token: string) => {
-          accountCalls.push(["sentBack", host, token]);
+        sessionMoveBack: async (host: string, token: string, claim: string) => {
+          accountCalls.push(["sentBack", host, token, claim]);
           const answer = (window as unknown as { __givesBack?: { outcome: string } }).__givesBack ?? {
             outcome: "back", machine: null, left: null, conversation: false, files: false,
           };

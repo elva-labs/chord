@@ -1594,7 +1594,7 @@ mod through_the_broker {
         assert!(connection.about().is_none());
         for method in ["session_take_in", "session_move_back"] {
             let refused = connection
-                .call(method, json!({ "token": "t-none" }))
+                .call(method, json!({ "token": "t-none", "claim": "c-none" }))
                 .unwrap_err();
             assert!(!refused.contains("unknown"), "{refused}");
         }

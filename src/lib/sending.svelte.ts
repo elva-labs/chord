@@ -47,6 +47,9 @@ export interface Sent extends Omit<Arrived, "checkout"> {
   /** Where its work is there; none when that was not heard. */
   checkout: string | null;
   device: string;
+  /** The claim it was sent under, and the device id it was offered to. */
+  claim: string;
+  target: string;
 }
 
 const KEY = "chord.sent";
@@ -301,14 +304,13 @@ function whyStopped(outcome: Exclude<ContinueOutcome, { outcome: "refused" }>, n
 }
 
 /** Keeps where the session `token` went, for its line and its Undo. */
-function keepSent(token: string, device: string, name: string, outcome: ContinueOutcome | null) {
+function keepSent(token: string, sent: Pick<Sent, "device" | "machine" | "claim" | "target">, outcome: ContinueOutcome | null) {
   const at = movedAwayOf(token)?.at;
   if (at === undefined) return;
   const there = outcome?.outcome === "continued" ? outcome : null;
   const queued = (there?.transfer?.queue.length ?? 0) > 0;
   sending.sent[token] = {
-    device,
-    machine: name,
+    ...sent,
     at,
     checkout: there?.checkout ?? null,
     worktree: there?.worktree ?? false,
@@ -342,6 +344,7 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
     let outcome: ContinueOutcome | null = null;
     let trouble: string | null = null;
     let held = false;
+    let offered = { claim: "", target: "" };
     try {
       const { host } = await core().relayOpen(device);
       const first = await core().sessionTakeIn(host, { token, account });
@@ -352,6 +355,7 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
       if (question === null && !cancelled(token)) {
         const claim = await holdOn(token, row.project, first.device, () => cancelled(token));
         held = claim !== undefined;
+        offered = { claim: claim ?? "", target: first.device };
         if (claim !== undefined && !cancelled(token)) {
           const checks = await checksThere(host, name, token, account);
           question = ways(checks.lines, "held");
@@ -373,7 +377,7 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
       const move = continuing.moves[token];
       if (move?.phase === "moving") Object.assign(move, { late: true, count: null, total: null, reason: undefined });
       await until(() => movedAwayOf(token)?.stage === "done", 20_000);
-      keepSent(token, device, name, outcome);
+      keepSent(token, { device, machine: name, ...offered }, outcome);
       delete continuing.moves[token];
       delete continuing.to[token];
       return true;
@@ -431,7 +435,7 @@ const GIVE_BACK_TRIES = 3;
 export async function undoSent(token: string): Promise<void> {
   const one = sentOf(token);
   if (one?.undo !== true || moving(token)) return;
-  const { device, machine: name } = one;
+  const { device, machine: name, claim } = one;
   delete continuing.to[token];
   continuing.moves[token] = { phase: "moving", count: null, total: null, cancelling: false, late: true };
   const failed = (text: string, tip: string | null) => {
@@ -441,7 +445,7 @@ export async function undoSent(token: string): Promise<void> {
   for (let tries = 1; ; tries++) {
     try {
       const { host } = await core().relayOpen(device);
-      back = await core().sessionMoveBack(host, token);
+      back = await core().sessionMoveBack(host, token, claim);
     } catch (error) {
       if (tries < GIVE_BACK_TRIES) {
         await pause(ASK_AGAIN[0] * 1000);

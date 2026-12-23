@@ -5207,7 +5207,7 @@ export interface Core {
       it is. */
   sessionTakeIn(host: string, request: TakeInRequest): Promise<TakenIn>;
   /** Has the machine `host` give back the session `token` sent there. */
-  sessionMoveBack(host: string, token: string): Promise<MovedBack>;
+  sessionMoveBack(host: string, token: string, claim: string): Promise<MovedBack>;
   sessionTakeBack(token: string): Promise<{ state: "released" | "moved" }>;
   /** Frees the session `token` here, which shows as gone to a machine that
       deleted its record, or was going back to one when this machine was

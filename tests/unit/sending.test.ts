@@ -349,7 +349,7 @@ describe("a session that went", () => {
     expect(move()).toMatchObject({ phase: "moving", late: true });
     await settled();
     await undone;
-    expect(fake.sessionMoveBack).toHaveBeenCalledWith("chord://m2", token);
+    expect(fake.sessionMoveBack).toHaveBeenCalledWith("chord://m2", token, claimed()[0].claim);
     expect(sessions.all.map((one) => one.key)).toEqual([row.key]);
     expect(sessions.active).toBe(row.key);
     expect(resumed).toHaveBeenCalledWith(row.key);

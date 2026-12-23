@@ -4103,18 +4103,20 @@ async fn session_take_in(
 }
 
 /// Has the machine `host` give back the session `token` that was sent
-/// there.
+/// there under `claim`.
 #[tauri::command]
 async fn session_move_back(
     remotes: State<'_, Arc<Remotes>>,
     host: String,
     token: String,
+    claim: String,
 ) -> Result<Value, String> {
     let remotes = Arc::clone(&remotes);
     blocking(move || {
-        remotes
-            .connection(&host)?
-            .call("session_move_back", json!({ "token": token }))
+        remotes.connection(&host)?.call(
+            "session_move_back",
+            json!({ "token": token, "claim": claim }),
+        )
     })
     .await
 }

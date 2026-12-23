@@ -111,6 +111,12 @@ pub(crate) const MOVED_HERE: &str = "moved-here.json";
 /// which are not undone.
 pub(crate) const STAYS_HERE: &str = "stays-here.json";
 
+/// The claim an entry of [`MOVED_HERE`] moved here under, where its machine
+/// offered it under one.
+pub(crate) fn claim_of(entry: &Value) -> Option<&str> {
+    entry["continued"]["transfer"]["id"].as_str()
+}
+
 /// Whether an entry of [`MOVED_HERE`] is of a session on its way back to
 /// the machine it came from, or back there with no window told yet.
 pub(crate) fn returning(entry: &Value) -> bool {

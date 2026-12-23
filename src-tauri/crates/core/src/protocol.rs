@@ -831,6 +831,17 @@ struct TokenParams {
     token: String,
 }
 
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows", target_os = "linux"),
+    not(target_env = "musl")
+))]
+#[derive(Deserialize)]
+struct MoveBackParams {
+    token: String,
+    /// The claim it was sent under.
+    claim: String,
+}
+
 #[derive(Deserialize)]
 struct SeenParams {
     token: String,
@@ -1589,8 +1600,8 @@ fn run(
                 not(target_env = "musl")
             ))]
             {
-                let p: TokenParams = parse(params)?;
-                return value(core.move_back(&p.token)?);
+                let p: MoveBackParams = parse(params)?;
+                return value(core.move_back_of(&p.token, &p.claim)?);
             }
             #[allow(unreachable_code)]
             Err("This machine takes no sessions in.".into())

@@ -4722,6 +4722,27 @@ fn a_damaged_record_of_the_moves_here_does_not_hide_a_new_one() {
 }
 
 #[test]
+fn an_undo_that_comes_late_leaves_a_newer_move_alone() {
+    let two = Two::new("undo-late");
+    let (_source, asked, _) = two.sent(Vec::new());
+    assert!(continued(&two.taken(&asked)));
+    let claim = asked.claim.as_deref().unwrap();
+    let stopped = std::cell::Cell::new(false);
+    let back = |claim: &str| {
+        two.here.move_back_of(TOKEN, claim, || {
+            stopped.set(true);
+            Ok(())
+        })
+    };
+    assert!(back("an earlier one").is_err());
+    assert!(!stopped.get(), "its run here goes on");
+    assert!(two.here.moved_here()[0].undo);
+    assert_eq!(two.home_now(), two.engine().this_device().unwrap());
+    assert_eq!(back(claim).unwrap(), GONE_BACK);
+    assert!(stopped.get());
+}
+
+#[test]
 fn an_earlier_version_is_offered_no_undo_of_a_session_that_brought_messages() {
     let two = Two::new("undo-downgrade");
     let (_source, asked, _) = two.sent(vec![message("next")]);

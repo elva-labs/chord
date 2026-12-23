@@ -567,7 +567,18 @@ impl super::AccountHere {
         token: &str,
         stop: impl FnOnce() -> Result<(), String>,
     ) -> Result<MovedBack, String> {
-        self.inner.move_back(token, stop)
+        self.inner.move_back(token, None, stop)
+    }
+
+    /// The same for the machine that sent the session here under `claim`.
+    /// An arrival under another claim is another move, and stays.
+    pub fn move_back_of(
+        &self,
+        token: &str,
+        claim: &str,
+        stop: impl FnOnce() -> Result<(), String>,
+    ) -> Result<MovedBack, String> {
+        self.inner.move_back(token, Some(claim), stop)
     }
 
     /// A window was told how moving the session `token` back ended, and
@@ -2186,13 +2197,14 @@ impl Inner {
     fn move_back(
         &self,
         token: &str,
+        claim: Option<&str>,
         stop: impl FnOnce() -> Result<(), String>,
     ) -> Result<MovedBack, String> {
         // None begins while those under way are settled for a sign-out.
         let _starting = self.moves.starting.read().map_err(|e| e.to_string())?;
         let lock = self.moves.session(token);
         let _guard = super::holding::held(&lock);
-        self.give_back(token, stop)
+        self.give_back(token, claim, stop)
     }
 
     /// The account the session of `entry` moved in, to be asked about it.
@@ -2229,6 +2241,7 @@ impl Inner {
     fn give_back(
         &self,
         token: &str,
+        claim: Option<&str>,
         stop: impl FnOnce() -> Result<(), String>,
     ) -> Result<MovedBack, String> {
         const NO_LONGER: &str = "This session can no longer be moved back this way.";
@@ -2245,6 +2258,9 @@ impl Inner {
                 None => Err(NO_LONGER.into()),
             };
         };
+        if claim.is_some() && claim != crate::held_moves::claim_of(&entry) {
+            return Err("It moved here again since. That move is another one.".into());
+        }
         if crate::held_moves::stays(&entry) {
             return Err(NO_LONGER.into());
         }
@@ -2350,7 +2366,12 @@ impl Inner {
             &one.continued.placed.session,
         );
         let _ = self.moves_here(|all| {
-            if let Some(entry) = all.get_mut(token) {
+            let ticket = one.continued.transfer.as_ref().map(|t| t.id.as_str());
+            // It can have moved here anew since it went back.
+            if let Some(entry) = all
+                .get_mut(token)
+                .filter(|entry| crate::held_moves::claim_of(entry) == ticket)
+            {
                 entry["went"] = serde_json::to_value(&back).unwrap_or_default();
             }
         });
@@ -2404,7 +2425,7 @@ impl Inner {
             }
             // Its run ended before the write was sent. One that errs is
             // still here, and settled so.
-            if let Ok(MovedBack::Unsure { reason, .. }) = self.give_back(&token, || Ok(())) {
+            if let Ok(MovedBack::Unsure { reason, .. }) = self.give_back(&token, None, || Ok(())) {
                 settled = settled.and(Err(reason));
             }
         }

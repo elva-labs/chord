@@ -36,6 +36,22 @@ impl Core {
         self.account()?.move_back(token, || self.end_runs_of(token))
     }
 
+    /// Gives the session `token` back to the machine that sent it here under
+    /// `claim`.
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows", target_os = "linux"),
+        not(target_env = "musl")
+    ))]
+    pub(crate) fn move_back_of(
+        &self,
+        token: &str,
+        claim: &str,
+    ) -> Result<crate::account_here::MovedBack, String> {
+        let token = token.trim();
+        self.account()?
+            .move_back_of(token, claim, || self.end_runs_of(token))
+    }
+
     /// Ends the runs of the session `token`, which starts none any more.
     #[cfg(all(
         any(target_os = "macos", target_os = "windows", target_os = "linux"),

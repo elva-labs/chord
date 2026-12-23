@@ -217,7 +217,7 @@ test("it is sent with nothing asked, stays in its row, and opens live there unti
   await expect(line(page)).toHaveCount(0);
   await expect(composer(page)).toBeEditable();
   await expect(row(page)).toHaveCount(1);
-  expect(await calls(page, "sentBack")).toEqual([["sentBack", HOST, token]]);
+  expect(await calls(page, "sentBack")).toEqual([["sentBack", HOST, token, (await calls(page, "sessionHold")).map(([, , request]) => (request as { claim: string }).claim)[0]]]);
 });
 
 test("its first message there ends Undo, and it opens there again from its row", async ({ page }) => {
