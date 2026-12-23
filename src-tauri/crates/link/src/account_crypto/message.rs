@@ -129,15 +129,24 @@ fn versioned(json: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
+/// Why a computer refuses a message, as [`seal_reason`] seals it.
+pub fn refusal(reason: RefusalReason, moved_to: Option<Id>) -> RefusalContent {
+    RefusalContent {
+        version: MESSAGE_CONTENT_VERSION,
+        reason,
+        moved_to,
+    }
+}
+
 /// Seals why this computer refuses a message.
 pub fn seal_reason(
     keys: &EpochKeys,
     account: &Id,
     message: &Id,
     computer: &Id,
-    reason: RefusalReason,
+    refusal: &RefusalContent,
 ) -> Result<Vec<u8>, Error> {
-    seal_reason_with(&mut rng::os(), keys, account, message, computer, reason)
+    seal_reason_with(&mut rng::os(), keys, account, message, computer, refusal)
 }
 
 fn seal_reason_with(
@@ -146,29 +155,24 @@ fn seal_reason_with(
     account: &Id,
     message: &Id,
     computer: &Id,
-    reason: RefusalReason,
+    refusal: &RefusalContent,
 ) -> Result<Vec<u8>, Error> {
-    let json = serde_json::to_vec(&RefusalContent {
-        version: MESSAGE_CONTENT_VERSION,
-        reason,
-    })
-    .map_err(|_| Error::Malformed("refusal"))?;
+    let json = serde_json::to_vec(refusal).map_err(|_| Error::Malformed("refusal"))?;
     seal_refusal_with(rng, keys, account, message, computer, &json)
 }
 
-/// Opens why `computer` refused a message.
+/// Opens why `computer` refused a message. Any device of the account can
+/// have sealed it, so the machine it names is only where to look.
 pub fn open_reason(
     keys: &EpochKeys,
     account: &Id,
     message: &Id,
     computer: &Id,
     envelope: &[u8],
-) -> Result<RefusalReason, Error> {
+) -> Result<RefusalContent, Error> {
     let json = open_refusal(keys, account, message, computer, envelope)?;
     versioned(&json)?;
-    let refusal: RefusalContent =
-        serde_json::from_slice(&json).map_err(|_| Error::Malformed("refusal"))?;
-    Ok(refusal.reason)
+    serde_json::from_slice(&json).map_err(|_| Error::Malformed("refusal"))
 }
 
 #[cfg(test)]

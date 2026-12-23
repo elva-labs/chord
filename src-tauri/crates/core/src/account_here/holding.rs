@@ -646,11 +646,7 @@ impl Inner {
 
     fn release(&self, mark: &Mark, carried: bool) -> Result<(), String> {
         self.settle_queue(mark, carried.then_some(&mark.target))?;
-        self.unmark(&mark.token)?;
-        if let Some(taken) = self.taken.get() {
-            taken.waits_outside();
-        }
-        Ok(())
+        self.unmark(&mark.token)
     }
 
     /// Deletes the records that stayed only for a held session, or for a
@@ -749,6 +745,10 @@ impl Inner {
     fn unmark(&self, token: &str) -> Result<(), String> {
         held_moves::remove(&self.home, token)?;
         held(&self.moves.active).remove(token);
+        // What waits in the account goes to the session or is refused now.
+        if let Some(taken) = self.taken.get() {
+            taken.waits_outside();
+        }
         self.poke();
         Ok(())
     }

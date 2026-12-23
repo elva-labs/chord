@@ -1109,7 +1109,13 @@ for a destination that does not take them in, and to those of a session that
 was continued elsewhere without asking the source. Where the machine that took the session deleted its record, the messages that went
 along become `unknown`. A message the account gave the source as Chord
 ended there becomes `refused` likewise. One the source has not claimed in the account
-yet stays there until it expires or its phone takes it back.
+yet is no part of the move. It waits in the account while the session is held
+or a move back here is not answered, so a move that is undone changes nothing
+for it. Once the account says that the session is on another machine, the
+source refuses it with that reason and the machine the session went to, and
+[its phone sends it there](reference/phone.md#when-the-session-moved). The
+source looks as soon as it sees the move. It gives the message to no agent
+from then on, also where it still comes directly.
 
 ### Messages left in the account
 
@@ -1161,7 +1167,9 @@ of it, and at most 24 hours where it is here and still waits. A message sent
 directly names the one before it too where the agent is not known to have
 that one, so neither way overtakes the other.
 
-A message for a session the machine has not had for ten minutes is refused,
+A message for a session that went on on another machine is refused as
+[described above](#when-the-session-moves). One for a session the machine has
+not had for ten minutes, and that is not known to be elsewhere, is refused too,
 and the phone says that the session was deleted. Where a session can't be
 started, the message waits in the account and is tried again after half an
 hour.

@@ -129,18 +129,27 @@ fn a_message_seals_and_signs_as_the_service_s_vector_does() {
 fn a_refusal_seals_as_the_service_s_vector_does() {
     let vector = vector();
     let ids = Ids::of(&vector);
-    let sealed = seal_reason_with(
-        &mut rng::Fixed::new(&bytes(&vector["refusal"]["nonce"])),
-        &keys(),
-        &ids.account,
-        &ids.message,
-        &ids.to,
-        RefusalReason::SessionGone,
-    )
-    .unwrap();
-    assert_eq!(sealed, bytes(&vector["refusal"]["envelope"]));
-    let opened = open_reason(&keys(), &ids.account, &ids.message, &ids.to, &sealed);
-    assert_eq!(opened, Ok(RefusalReason::SessionGone));
+    let to = Id::from([0x51; 16]);
+    for (name, refusal) in [
+        ("refusal", refusal(RefusalReason::SessionGone, None)),
+        (
+            "refusal_moved",
+            refusal(RefusalReason::SessionMoved, Some(to)),
+        ),
+    ] {
+        let sealed = seal_reason_with(
+            &mut rng::Fixed::new(&bytes(&vector[name]["nonce"])),
+            &keys(),
+            &ids.account,
+            &ids.message,
+            &ids.to,
+            &refusal,
+        )
+        .unwrap();
+        assert_eq!(sealed, bytes(&vector[name]["envelope"]), "{name}");
+        let opened = open_reason(&keys(), &ids.account, &ids.message, &ids.to, &sealed);
+        assert_eq!(opened, Ok(refusal));
+    }
 }
 
 #[test]

@@ -427,7 +427,7 @@ impl Mail {
             return serde_json::Value::Null;
         };
         let told = stands.iter().filter_map(|stand| {
-            let gone = stand.reason == Some(RefusalReason::SessionGone);
+            let gone = (stand.reason).is_some_and(|why| why.reason == RefusalReason::SessionGone);
             Some((
                 *ids.get(&stand.id)?,
                 serde_json::json!({ "state": Stood::from(stand.state), "sessionGone": gone }),
