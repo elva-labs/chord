@@ -114,9 +114,9 @@ const ASK_AGAIN =
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 function renumbered(event: IntegratedEventBody, message: Unsent) {
+  // A transcript may retain the words but omit any or all attachments.
   return event.type === "message" && !UUID.test(event.message) &&
-    event.text?.trim() === message.text.trim() &&
-    (!message.images.length || event.images.length === message.images.length);
+    event.text?.trim() === message.text.trim();
 }
 
 /** Whether the history says the agent took `message`: under its id, or,

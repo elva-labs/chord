@@ -21,6 +21,23 @@ afterEach(() => { for (const b of boxes.splice(0)) b.clear(); closeTalk(); clear
 const sends = (fake: ReturnType<typeof fakePhone>) => fake.calls.filter((c) => c.method === "integrated_send").length;
 const empty = { cut: false, items: [] };
 
+test("a lost image reply followed by a new run and text-only history does not send twice", async () => {
+  const fake = fakePhone();
+  fake.setSessions(UP);
+  await fake.phone.conversationFollow("m", "s");
+  fake.answerCall("integrated_snapshot", () => ({ run: sends(fake) ? "new" : "old", instance: "boot", messages: [] }));
+  fake.answerCall("integrated_send", () => { if (sends(fake) === 1) throw { message: "lost", unsure: true }; });
+  fake.answerCall("integrated_history", () => ({ cut: false, items: [{ at: 1, event: {
+    type: "message", message: "item-1", text: "Check this", images: [], state: "sent", error: null,
+  } }] }));
+  const b = box();
+  const delivery = b.send(fake.phone, ID, "Check this", [{ mediaType: "image/png", data: "AAAA" }], 0);
+  await vi.advanceTimersByTimeAsync(2000);
+  await delivery;
+  expect(sends(fake)).toBe(1);
+  expect(b.unsent).toEqual([]);
+});
+
 test("beta.35 drops the empty image record and removes the caption before Undo expires", async () => {
   const fake = fakePhone();
   fake.setSessions(UP);
