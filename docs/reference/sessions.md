@@ -1948,9 +1948,9 @@ after a restart, when it waits to be resumed like any other.
 
 ### The agent's steps
 
-When the agent starts work on a list of two or more steps, the desktop
-shows one line above the message box. It gives the first step under way
-in the agent’s words. “3 of 6” counts the two finished steps and one
+When the agent starts work on a list of two or more steps, one line above
+the message box, here and [on the phone](phone.md#the-agents-steps-on-the-phone),
+gives the first step under way in the agent’s words. “3 of 6” counts the two finished steps and one
 under way, wherever they come in the list. A step the agent marks done
 without announcing its start counts too. The words stay between steps.
 When Claude Code adds a task after finishing every step, a new list starts.
@@ -1972,7 +1972,9 @@ While a subagent or a command still runs in the background, the line
 stays as it was.
 
 “All 6 steps done” stays through the answer and for about a second and
-a half after the turn ends. The line waits for you to close the list and
+a half after the turn ends. It stays away through a turn the agent
+begins by itself, as when a command ends, unless the agent takes up the
+list again. The line waits for you to close the list and
 move the pointer away. Closing the finished list with the keyboard puts
 focus back in the message box. With reduced motion the words change and
 the line leaves without a fade.

@@ -1038,6 +1038,40 @@ fn task_results_name_the_steps_later_updates_change() {
     assert_eq!(plans[1][0].status, crate::integrated::StepStatus::Active);
 }
 
+/// A part read from the middle of a turn tells the list made before it.
+#[test]
+fn a_part_of_the_record_tells_the_list_made_before_it() {
+    let mut entries = vec![
+        json!({"type":"user","uuid":"u1","timestamp":"2026-12-08T10:00:00.000Z","message":{"role":"user","content":"Fix it"}}),
+        json!({"type":"assistant","uuid":"a1","parentUuid":"u1","timestamp":"2026-12-08T10:00:01.000Z","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"TodoWrite","input":{"todos":[
+            {"content":"Read","status":"completed"},{"content":"Write","status":"in_progress"}]}}]}}),
+    ];
+    let mut noise = 42u64;
+    for at in 0..60 {
+        let words: String = (0..4000)
+            .map(|_| {
+                noise ^= noise << 13;
+                noise ^= noise >> 7;
+                noise ^= noise << 17;
+                (b'a' + (noise % 26) as u8) as char
+            })
+            .collect();
+        let parent = if at == 0 {
+            "a1".into()
+        } else {
+            format!("w{}", at - 1)
+        };
+        entries.push(json!({"type":"assistant","uuid":format!("w{at}"),"parentUuid":parent,"timestamp":"2026-12-08T10:00:02.000Z","message":{"id":format!("n{at}"),"content":[{"type":"text","text":words}]}}));
+    }
+    let body: String = entries.iter().map(|entry| format!("{entry}\n")).collect();
+    let (_home, path) = transcript("part-steps", PROJECT, &body);
+    let part = crate::history_part::read(read(&path), Default::default()).unwrap();
+    assert_eq!(part["part"]["before"], true);
+    assert_eq!(part["plan"]["steps"][1]["text"], "Write");
+    assert_eq!(part["plan"]["steps"][1]["status"], "active");
+    assert_eq!(part["plan"]["messages"], json!(["u1"]));
+}
+
 #[test]
 fn session_steps_from_saved_results() {
     let (_home, path) = crate::claude_steps::tests::session();
@@ -1049,4 +1083,32 @@ fn session_steps_from_saved_results() {
         include_str!("../fixtures/claude-steps/fork-history.jsonl"),
     );
     crate::claude_steps::tests::check_fork(read(&path).items.into_iter().map(|item| item.event));
+}
+
+/// A fork copies the turns before it, and leaves the transcripts of the
+/// subagents in them with the conversation it names as its source.
+#[test]
+fn a_fork_reads_what_its_sources_subagents_did() {
+    use crate::claude_steps::tests::{check, session};
+    let source = "d2485d5e-c7e8-48a0-9986-37e3d1649909";
+    let (home, original) = session();
+    let copied = std::fs::read_to_string(&original).unwrap();
+    let derived = json!({"type":"derived-from","v":1,"sessions":[
+        {"type":"claude_code_session","id":"../session","via":"fork"},
+        {"type":"claude_code_session","id":source,"via":"fork"},
+    ]});
+    // The source is beside the fork, or in the folder of another checkout.
+    for (at, folder) in ["here", "elsewhere"].into_iter().enumerate() {
+        let projects = home.join(format!("projects-{at}"));
+        let fork = projects.join("here").join("fork.jsonl");
+        std::fs::create_dir_all(fork.parent().unwrap()).unwrap();
+        std::fs::write(&fork, format!("{derived}\n{copied}")).unwrap();
+        let children = projects.join(folder).join(source).join("subagents");
+        std::fs::create_dir_all(&children).unwrap();
+        for name in ["agent-child.jsonl", "agent-child.meta.json"] {
+            let from = original.with_extension("").join("subagents").join(name);
+            std::fs::copy(from, children.join(name)).unwrap();
+        }
+        check(read(&fork).items.into_iter().map(|item| item.event));
+    }
 }

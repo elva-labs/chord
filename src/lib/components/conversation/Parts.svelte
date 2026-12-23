@@ -1,6 +1,6 @@
 <script lang="ts">
   import { getContext } from "svelte";
-  import { desktopSteps, type Steps } from "$lib/steps.svelte";
+  import { shownSteps, type Steps } from "$lib/steps.svelte";
   import { openFolds, toggle } from "$lib/folds";
   import StepList from "./StepList.svelte";
   import Plain from "./Plain.svelte";
@@ -38,7 +38,7 @@
 
   let drawn = $derived(segments(parts, over));
 
-  const steps = getContext<Steps | undefined>(desktopSteps);
+  const steps = getContext<Steps | undefined>(shownSteps);
   const folds = openFolds();
   const STEP = { done: "check", active: "chev", pending: "" } as const;
 </script>
