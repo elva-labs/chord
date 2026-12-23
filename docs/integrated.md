@@ -1087,7 +1087,9 @@ machine it went to, and from then on asks that one, also before the phone
 lists the session there. The destination answers `held` for a message that
 stands in the queue it took in and has no record of its own yet. It takes
 in the queue just after the session, so the phone keeps the message until
-the destination knows it. An earlier version of the phone app does not ask
+the destination knows it. Where the session moves on before a run was
+started on the destination, that machine writes down where the message went
+and answers with it. An earlier version of the phone app does not ask
 on. It says that the computer can't tell whether the agent read the message,
 and sends it again only where the user does.
 

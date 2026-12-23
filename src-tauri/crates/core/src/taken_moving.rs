@@ -189,27 +189,63 @@ impl Taken {
 
     /// The messages of `queue` went with their session to the machine of the
     /// device `to`, which says from now on what becomes of them.
-    pub(crate) fn moved(&self, queue: &[Value], to: &str) -> Result<(), String> {
-        self.with((), false, |conn| {
-            let mut moved = conn.prepare(
-                "UPDATE taken_messages SET state = 'moved', went = ?2, body = NULL,
-                     sealed = NULL
-                 WHERE message = ?1 AND state IN ('held', 'handing')",
-            )?;
-            for message in queue.iter().filter_map(id_of) {
-                moved.execute([message, to])?;
-            }
-            Ok(())
-        })?;
+    pub(crate) fn moved(&self, session: &str, queue: &[Value], to: &str) -> Result<(), String> {
+        self.gone(session, queue, State::Moved, Some(to))?;
         for message in queue.iter().filter_map(id_of) {
             self.leave(message);
         }
         Ok(())
     }
 
+    /// Writes down that the messages of `queue` left with their session. One
+    /// that only passed through, with no run of the session here, has no row
+    /// yet or one of an earlier move, and a phone asks here for it too.
+    fn gone(
+        &self,
+        session: &str,
+        queue: &[Value],
+        state: State,
+        to: Option<&str>,
+    ) -> Result<(), String> {
+        let now = now_millis();
+        let phones = queue.iter().any(|entry| device_of(entry).is_some());
+        self.with((), phones, |conn| {
+            let mut gone = conn.prepare(
+                "UPDATE taken_messages SET state = ?2, went = ?3, body = NULL, sealed = NULL
+                 WHERE message = ?1 AND state IN ('held', 'handing', 'moved')",
+            )?;
+            let mut passed_through = conn.prepare(
+                "INSERT OR IGNORE INTO taken_messages
+                    (message, phone, session, state, written, taken, harness, sender, went)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, '', ?7, ?8)",
+            )?;
+            for entry in queue {
+                let Some(message) = id_of(entry) else {
+                    continue;
+                };
+                gone.execute(params![message, state.name(), to])?;
+                let Some(device) = device_of(entry) else {
+                    continue;
+                };
+                passed_through.execute(params![
+                    message,
+                    entry["by"]["client"].as_str().unwrap_or_default(),
+                    session,
+                    state.name(),
+                    entry["written"].as_u64().unwrap_or(now).min(now) as i64,
+                    now as i64,
+                    device,
+                    to
+                ])?;
+            }
+            Ok(())
+        })
+    }
+
     /// The machine the messages of `queue` went to with their session has
     /// that no more, so nothing tells whether an agent read them.
-    pub(crate) fn lost(&self, queue: &[Value]) {
+    pub(crate) fn lost(&self, session: &str, queue: &[Value]) {
+        self.said(self.gone(session, queue, State::Unknown, None));
         for message in queue.iter().filter_map(id_of) {
             self.settle(message, State::Unknown);
         }

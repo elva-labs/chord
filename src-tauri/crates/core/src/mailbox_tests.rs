@@ -1800,7 +1800,7 @@ fn a_message_that_moved_here_is_held_before_the_next_run_and_told_of_where_it_we
 
     let gone = brought(M2, PHONE);
     taken(&core).arrived("t-1", "keeper", &gone).unwrap();
-    taken(&core).moved(&[gone], "juniper").unwrap();
+    taken(&core).moved("t-1", &[gone], "juniper").unwrap();
     let said = serde_json::to_value(asked()).unwrap();
     assert_eq!(
         said["states"],

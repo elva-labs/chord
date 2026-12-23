@@ -497,7 +497,7 @@ impl Inner {
     /// `carried` names the machine the queue went to, where it did.
     fn settle_queue(&self, mark: &Mark, carried: Option<&str>) -> Result<(), String> {
         if let (Some(taken), Some(to)) = (self.taken.get(), carried) {
-            taken.moved(&mark.queue, to)?;
+            taken.moved(&mark.token, &mark.queue, to)?;
         }
         held_moves::settle_queue(&self.home, mark, carried.is_some())
     }
@@ -559,7 +559,7 @@ impl Inner {
                 // may have given its agent what phones sent, and their
                 // users are told that nothing tells.
                 if let Some(taken) = self.taken.get() {
-                    taken.lost(&mark.queue);
+                    taken.lost(&mark.token, &mark.queue);
                     taken.stays_behind(&mark.token)?;
                 }
                 held_moves::settle_queue(&self.home, mark, true)?;

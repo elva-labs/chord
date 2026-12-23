@@ -4980,7 +4980,7 @@ fn messages_no_agent_has_go_along_in_the_order_written() {
     drop((source, taken));
     let (source, taken) = two.source_with();
     let there = two.engine().this_device().unwrap().to_string();
-    taken.moved(&[entry], &there).unwrap();
+    taken.moved(TOKEN, &[entry], &there).unwrap();
     drop((source, taken));
     let (source, taken) = two.source_with();
     assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Moved));
@@ -5004,7 +5004,7 @@ fn a_message_that_comes_back_with_its_session_is_taken_in_again() {
     let taken = messages_of(two._a_home.path());
     waits_in(&taken, ONE, 1_000);
     let queue = taken.joins(TOKEN, vec![]).unwrap().unwrap();
-    taken.moved(&queue, &id(9).to_string()).unwrap();
+    taken.moved(TOKEN, &queue, &id(9).to_string()).unwrap();
     // It goes on to a third machine as it came where no run had it.
     let there = messages_of(two._home._home.path());
     assert_eq!(there.joins(TOKEN, queue.clone()).unwrap().unwrap(), queue);
@@ -5064,6 +5064,39 @@ fn messages_that_name_each_other_all_go_along() {
         .collect();
     ids.sort_unstable();
     assert_eq!(ids, [ONE, TWO, THREE]);
+}
+
+#[test]
+fn a_machine_a_message_only_passed_through_says_where_it_went() {
+    let two = Two::new("phone-through");
+    two.publish(true);
+    // It came here with an earlier move, and no run was started since.
+    let first = messages_of(two._home._home.path());
+    waits_in(&first, ONE, 2_000);
+    waits_in(&first, TWO, 1_000);
+    let queue = first.joins(TOKEN, vec![]).unwrap().unwrap();
+    crate::held_moves::save_queue(two._a_home.path(), TOKEN, &queue).unwrap();
+    let (source, taken) = two.source_with();
+    // The second had been here and gone before that.
+    taken.moved(TOKEN, &queue[1..], &id(8).to_string()).unwrap();
+    two.moves(&source, vec![]);
+    assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Moved));
+    let there = two.engine().this_device().unwrap().to_string();
+    for message in [ONE, TWO] {
+        let row = taken.row(message).unwrap().unwrap();
+        assert_eq!((row.state, row.session.as_str()), (State::Moved, TOKEN));
+        assert_eq!(row.went.as_deref(), Some(there.as_str()));
+    }
+
+    // Back here it is taken in, and after a last move to a machine that lost
+    // it, it names none.
+    let row = taken.arrived(TOKEN, HARNESS, &queue[0]).unwrap().unwrap();
+    assert_eq!((row.state, row.harness.as_str()), (State::Held, HARNESS));
+    taken.lost(TOKEN, &queue);
+    for message in [ONE, TWO] {
+        let row = taken.row(message).unwrap().unwrap();
+        assert_eq!((row.state, row.went), (State::Unknown, None));
+    }
 }
 
 #[test]
