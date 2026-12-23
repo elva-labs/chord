@@ -132,6 +132,14 @@ export async function releaseSource(token: string, cancel: boolean): Promise<voi
   }
 }
 
+/** Asks the account whether the session `token`, sent from `project` under
+    `claim` for the device `target`, is there or here. Fails while the
+    account does not say. */
+export async function askedWhere(token: string, project: string, claim: string, target: string): Promise<"moved" | "released"> {
+  const { state } = await core().sessionHold(project, { token, claim, target, cancel: true });
+  return state === "moved" ? "moved" : "released";
+}
+
 /** Ends the hold of a session this machine sends. Answers how to ask
     whether it went, which fails while the account does not say; null where
     nothing was held. */

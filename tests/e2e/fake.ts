@@ -4498,13 +4498,15 @@ export async function installFakeCore(
         // A machine a session is sent to answers its checks with the lines of
         // `__takeIn`, by its host, or the `state` there; and under a claim with
         // `__taking` while that is set, then `__takenIn`, or that it took it.
-        sessionTakeIn: async (host: string, request: { token: string; claim?: string; cancel?: boolean }) => {
+        sessionTakeIn: async (host: string, request: { token: string; claim?: string; cancel?: boolean; arrival?: boolean }) => {
           accountCalls.push(["takeIn", host, request]);
           const w = window as unknown as {
             __takeIn?: Record<string, { state?: string; lines?: unknown[] }>;
             __taking?: unknown;
             __takenIn?: { outcome: { outcome: string } };
           };
+          if (request.arrival)
+            return { state: "arrival", moved: { undo: true, returning: false, checkout: "/Users/ada/chord", worktree: false, branch: "main", kept: null } };
           const there = w.__takeIn?.[host];
           if (there?.state !== undefined) return { state: there.state };
           if (request.claim === undefined)

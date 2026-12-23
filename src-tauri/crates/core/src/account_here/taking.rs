@@ -5,7 +5,7 @@
 //! machine calls again to hear how far it is. The account alone says where
 //! the session is once the run ended.
 use super::continuing::{
-    ContinueChecks, ContinueChoice, ContinueOutcome, ContinueProgress, Step, StepState,
+    ContinueChecks, ContinueChoice, ContinueOutcome, ContinueProgress, MovedHere, Step, StepState,
 };
 use super::holding::held;
 use super::AccountHere;
@@ -30,6 +30,9 @@ pub struct TakeIn {
     /// Stops the run of `claim` before its next step.
     #[serde(default)]
     pub cancel: bool,
+    /// Asks only what is kept here of the move made under `claim`.
+    #[serde(default)]
+    pub arrival: bool,
 }
 
 /// How far a session is on its way here.
@@ -54,6 +57,11 @@ pub enum TakenIn {
     },
     Ended {
         outcome: Box<ContinueOutcome>,
+    },
+    /// The move made under the claim, as it is kept here until the session
+    /// goes on; none once it did, or went elsewhere.
+    Arrival {
+        moved: Option<Box<MovedHere>>,
     },
     /// It ended on an error, or was cancelled before it began.
     Failed {
@@ -133,6 +141,34 @@ impl AccountHere {
         }
     }
 
+    /// What is kept here of the move of `token` made under `claim`. Fails
+    /// while that is not written yet.
+    fn arrival(&self, token: &str, claim: &str) -> Result<TakenIn, String> {
+        if crate::held_moves::check_claimed(&self.inner.home, token).is_err()
+            || self
+                .continue_waiting()
+                .iter()
+                .any(|run| run.token == token && run.taken_in && !run.waiting.only_forget)
+        {
+            return Err("The move is not finished yet.".into());
+        }
+        // What cannot be read now is not the same as no move kept.
+        self.inner.moves_here(|_| ())?;
+        self.inner
+            .engine_now()?
+            .homed_here()
+            .map_err(|e| e.to_string())?;
+        let moved = self
+            .moved_here()
+            .into_iter()
+            .find(|one| {
+                let ticket = one.continued.transfer.as_ref();
+                one.token == token && ticket.is_some_and(|ticket| ticket.id == claim)
+            })
+            .map(Box::new);
+        Ok(TakenIn::Arrival { moved })
+    }
+
     /// Takes in the session `asked` names into the project of it among
     /// `folders`, or answers how far that is. Asked again under a claim it
     /// knows it starts nothing, and under one this machine forgot when it
@@ -157,6 +193,9 @@ impl AccountHere {
                 .map(Box::new);
             return Ok(TakenIn::Checks { device, checks });
         };
+        if asked.arrival {
+            return self.arrival(&asked.token, claim);
+        }
         let now = self.inner.time.now();
         let cancel = Cancel::new();
         {

@@ -4681,6 +4681,11 @@ fn a_session_sent_here_is_not_lost_when_its_arrival_cannot_be_written() {
         assert!(matches!(retried(&two), ContinueOutcome::Unsure { .. }));
         assert!(two.here.continue_undo(TOKEN).is_err());
         assert!(two.here.continue_forget(TOKEN).is_err());
+        let told = TakeIn {
+            arrival: true,
+            ..asked.clone()
+        };
+        assert!(two.here.take_in(&told, &two.folders()).is_err());
 
         fs::remove_dir_all(&file).unwrap();
         assert!(matches!(retried(&two), ContinueOutcome::Continued(_)));
@@ -4761,4 +4766,31 @@ fn an_earlier_version_is_offered_no_undo_of_a_session_that_brought_messages() {
     assert_eq!((listed.len(), listed[0].undo), (1, false));
     two.here.stay_here(TOKEN).unwrap();
     assert!(!kept_in(&two, crate::held_moves::STAYS_HERE).exists());
+}
+
+#[test]
+fn the_machine_that_sent_a_session_hears_how_its_move_is_kept() {
+    for queue in [vec![message("next")], vec![]] {
+        let two = Two::new("arrival-asked");
+        let undo = queue.is_empty();
+        let (_source, asked, _) = two.sent(queue);
+        assert!(continued(&two.taken(&asked)));
+        // Also once the run is forgotten, and only under its own claim.
+        two.here.inner().moves.taking.lock().unwrap().clear();
+        let kept = |claim: Option<&str>| {
+            let told = TakeIn {
+                arrival: true,
+                claim: claim.map(str::to_string),
+                ..asked.clone()
+            };
+            match two.asks(&told) {
+                TakenIn::Arrival { moved } => moved.map(|one| one.undo),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(kept(asked.claim.as_deref()), Some(undo));
+        assert_eq!(kept(Some("another")), None);
+        two.here.stay_here(TOKEN).unwrap();
+        assert_eq!(kept(asked.claim.as_deref()), None);
+    }
 }

@@ -6,6 +6,7 @@ import type {
   ElsewhereSession,
   MovedAway,
   MovedBack,
+  MovedHere,
   RelayMachine,
   TakeInRequest,
   TakenIn,
@@ -55,15 +56,23 @@ let answers: (TakenIn | Error)[] = [];
 /** How the account answers where the session is once the hold ends. */
 let where: ("moved" | "released" | Error)[] = [];
 let holds: { state: string }[] = [];
+/** How the other machine keeps the move: none once the session went on. */
+let kept: { undo: boolean } | null | Error = { undo: true };
+const arrival = (): TakenIn => {
+  if (kept instanceof Error) throw kept;
+  const moved = kept && { token, checkout: "/u/jo/chord", worktree: false, branch: "berths", kept: null, returning: false, ...kept };
+  return { state: "arrival", moved: moved as MovedHere | null };
+};
 
 const calls = () => fake.sessionTakeIn.mock.calls.map(([, request]) => request);
-const claimed = () => calls().filter((request) => request.claim !== undefined);
+const claimed = () => calls().filter((request) => request.claim !== undefined && !request.arrival);
 const cancels = () => fake.sessionHold.mock.calls.filter(([, request]) => request.cancel);
 
 const fake = {
   relayOpen: vi.fn(async () => ({ host: "chord://m2" })),
   relayMachines: vi.fn(async () => ({ relay: relay.standing, machines: relay.machines })),
   sessionTakeIn: vi.fn(async (_host: string, request: TakeInRequest): Promise<TakenIn> => {
+    if (request.arrival) return arrival();
     if (request.claim === undefined) return asked(lines);
     const next = answers.length > 1 ? answers.shift()! : answers[0];
     if (next instanceof Error) throw next;
@@ -108,11 +117,12 @@ beforeEach(() => {
   answers = [DONE];
   where = ["moved"];
   holds = [];
+  kept = { undo: true };
+  localStorage.clear();
   resetContinuing();
   resetSending();
   resetSessions();
   closeElsewhere();
-  localStorage.clear();
   harnesses.integrable = ["claude-code"];
   onResumeRun(resumed);
   chordAccount.overview.moving = [];
@@ -225,7 +235,28 @@ describe("sending a session to another machine", () => {
     const lost = moveTo(token, "d2");
     await settled();
     expect(await lost).toBe(true);
-    expect(sentOf(token)).toMatchObject({ checkout: null, undo: true });
+    expect(sentOf(token)).toMatchObject({ checkout: "/u/jo/chord", undo: true });
+  });
+
+  it("offers Undo as the other machine keeps the move, once it says so", async () => {
+    // The answer to the claim is lost, and with it that messages came along.
+    answers = [new Error("closed")];
+    kept = new Error("closed");
+    void moveTo(token, "d2");
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(sentOf(token)).toMatchObject({ undo: null, checkout: null });
+    kept = { undo: false };
+    await settled();
+    expect(sentOf(token)).toMatchObject({ undo: false, queued: true, checkout: "/u/jo/chord" });
+    const { claim } = claimed()[0];
+    expect(calls().filter((request) => request.arrival).every((request) => request.claim === claim)).toBe(true);
+  });
+
+  it("offers no Undo of one that went on there before it was asked", async () => {
+    kept = null;
+    void moveTo(token, "d2");
+    await settled();
+    expect(sentOf(token)).toMatchObject({ undo: false, queued: false });
   });
 
   it("asks before it stops anything when work would stay here, and goes on past it", async () => {
@@ -325,7 +356,8 @@ describe("the machines a session can go to", () => {
 describe("a session that went", () => {
   beforeEach(async () => {
     fake.relayOpen.mockImplementation(async () => ({ host: "chord://m2" }));
-    fake.sessionTakeIn.mockImplementation(async (_host, request) => (request.claim === undefined ? asked() : DONE));
+    fake.sessionTakeIn.mockImplementation(async (_host, request) =>
+      request.arrival ? arrival() : request.claim === undefined ? asked() : DONE);
     void moveTo(token, "d2");
     await settled();
     chordAccount.overview.elsewhere = [there()];
@@ -376,6 +408,30 @@ describe("a session that went", () => {
     await settled();
     expect(move()).toMatchObject({ phase: "failed", text: "It could not move back, so it is still on Juniper.", tip: "not reached" });
     expect(resumed).not.toHaveBeenCalled();
+    fake.sessionMoveBack.mockReset();
+  });
+
+  it("is here when it was given back and the answer was lost", async () => {
+    fake.sessionMoveBack.mockImplementation(async () => {
+      chordAccount.overview.movedAway = [];
+      throw new Error("lost");
+    });
+    where = [new Error("offline"), "released"];
+    void undoSent(token);
+    await settled();
+    expect(move()).toBeUndefined();
+    expect(resumed).toHaveBeenCalledWith(row.key);
+    expect(cancels().at(-1)?.[1]).toMatchObject({ claim: claimed()[0].claim, target: "d2-id" });
+    // Asked again, that machine knows only that it left.
+    fake.sessionMoveBack.mockReset();
+  });
+
+  it("is not said to be anywhere until the account answers", async () => {
+    fake.sessionMoveBack.mockRejectedValue(new Error("lost"));
+    where = [new Error("offline")];
+    void undoSent(token);
+    await settled();
+    expect(move()).toMatchObject({ phase: "moving", reason: "offline" });
     fake.sessionMoveBack.mockReset();
   });
 

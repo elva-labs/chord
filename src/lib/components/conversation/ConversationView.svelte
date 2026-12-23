@@ -1,7 +1,7 @@
 <script lang="ts">
   import MoveLine from "$lib/components/MoveLine.svelte";
   import { continuing, onItsWay, undoMove } from "$lib/continuing.svelte";
-  import { sentOf, undoSent, wentOnThere } from "$lib/sending.svelte";
+  import { hearUndo, sentOf, undoSent, wentOnThere } from "$lib/sending.svelte";
   import { arrivedTip } from "$lib/moveWords";
   import { setContext } from "svelte";
   import { appSession, appVisible } from "$lib/mcpApp";
@@ -486,9 +486,12 @@
   let arrived = $derived(hostOf(session.project) === null ? (continuing.arrived[session.token] ?? null) : null);
   /** It went there from here, and is open live. */
   let sent = $derived(hostOf(session.project) === null ? null : sentOf(session.token));
+  $effect(() => {
+    if (sent !== null && sent.undo === null) untrack(() => void hearUndo(session.token));
+  });
   // A turn there, whoever asked for it, ends the way back.
   $effect(() => {
-    if (sent?.undo && session.working) untrack(() => wentOnThere(session.token));
+    if (sent !== null && sent.undo !== false && session.working) untrack(() => wentOnThere(session.token));
   });
 
   /** The machine a session waits for, kept there while it was out of reach. */

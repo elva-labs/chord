@@ -3600,6 +3600,9 @@ export type TakenIn =
   | { state: "working"; progress: ContinueProgress | null; late: boolean }
   | { state: "ended"; outcome: ContinueOutcome }
   | { state: "failed"; reason: string }
+  /** The move under a claim as that machine keeps it until the session goes
+      on there; null once it did, or left. */
+  | { state: "arrival"; moved: MovedHere | null }
   | { state: "older" }
   | { state: "server" };
 
@@ -3610,6 +3613,8 @@ export interface TakeInRequest {
   account?: string | null;
   warnings?: string[];
   cancel?: boolean;
+  /** Asks only what is kept there of the move made under `claim`. */
+  arrival?: boolean;
 }
 
 /** A session that moved here and has not gone on yet, or is on its way

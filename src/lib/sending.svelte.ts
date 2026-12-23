@@ -39,17 +39,20 @@ import { openOnOf } from "$lib/openable";
 import { apart, atStart, readRelay, relay } from "$lib/relay.svelte";
 import { hostOf } from "$lib/remotePath";
 import { byKey, close, isLive, leftToStart, sessions, wake, type Session } from "$lib/sessions.svelte";
-import { endHold, holdOn } from "$lib/sourceHold.svelte";
+import { askedWhere, endHold, holdOn } from "$lib/sourceHold.svelte";
 import { goTo } from "$lib/workspace.svelte";
 
 /** A session sent from here, as the line says where it went. */
-export interface Sent extends Omit<Arrived, "checkout"> {
+export interface Sent extends Omit<Arrived, "checkout" | "undo"> {
   /** Where its work is there; none when that was not heard. */
   checkout: string | null;
   device: string;
   /** The claim it was sent under, and the device id it was offered to. */
   claim: string;
   target: string;
+  /** Whether it can come back, as that machine keeps the move; null until
+      it said so. */
+  undo: boolean | null;
 }
 
 const KEY = "chord.sent";
@@ -93,7 +96,7 @@ export function sentOf(token: string): Sent | null {
 /** The session `token` went on there, so it is not offered to come back. */
 export function wentOnThere(token: string) {
   const one = sending.sent[token];
-  if (one?.undo !== true) return;
+  if (one === undefined || one.undo === false) return;
   one.undo = false;
   save();
 }
@@ -253,8 +256,7 @@ async function takenIn(
 /** Ends the hold and answers where the account says the session is, asked
     again until it does. Null once the session has no row here or its move
     was let go of. */
-async function whereItIs(token: string): Promise<"moved" | "released" | null> {
-  const end = endHold(token);
+async function whereItIs(token: string, end = endHold(token)): Promise<"moved" | "released" | null> {
   if (end === null) return "released";
   for (let tries = 0; ; tries++) {
     try {
@@ -308,7 +310,6 @@ function keepSent(token: string, sent: Pick<Sent, "device" | "machine" | "claim"
   const at = movedAwayOf(token)?.at;
   if (at === undefined) return;
   const there = outcome?.outcome === "continued" ? outcome : null;
-  const queued = (there?.transfer?.queue.length ?? 0) > 0;
   sending.sent[token] = {
     ...sent,
     at,
@@ -316,10 +317,48 @@ function keepSent(token: string, sent: Pick<Sent, "device" | "machine" | "claim"
     worktree: there?.worktree ?? false,
     branch: there?.branch ?? null,
     kept: there?.kept ?? null,
-    queued,
-    undo: !queued,
+    queued: (there?.transfer?.queue.length ?? 0) > 0,
+    undo: null,
   };
   save();
+  void hearUndo(token);
+}
+
+const hearing = new Set<string>();
+
+/** Asks the machine the session `token` went to how it keeps the move,
+    until it answers or for a few minutes at most. Only it knows whether
+    messages came along or the session went on there. */
+export async function hearUndo(token: string): Promise<void> {
+  const one = sentOf(token);
+  if (one === null || one.undo !== null || hearing.has(token)) return;
+  const { device, claim } = one;
+  const waits = () => sentOf(token) === one && one.undo === null;
+  hearing.add(token);
+  try {
+    for (let tries = 0; waits(); tries++) {
+      try {
+        const { host } = await core().relayOpen(device);
+        const answer = await core().sessionTakeIn(host, { token, claim, arrival: true });
+        if (!waits()) return;
+        if (answer.state === "arrival") {
+          const { moved } = answer;
+          one.undo = moved?.undo ?? false;
+          if (moved !== null) {
+            const { checkout, worktree, branch, kept } = moved;
+            Object.assign(one, { checkout, worktree, branch, kept, queued: !moved.undo && !moved.returning });
+          }
+          return save();
+        }
+      } catch {
+        // It is asked again.
+      }
+      if (tries >= ASK_AGAIN.length) return;
+      await pause(ASK_AGAIN[tries] * 1000);
+    }
+  } finally {
+    hearing.delete(token);
+  }
 }
 
 /** Sends the session `token` of this machine to the one of `device`.
@@ -435,7 +474,13 @@ const GIVE_BACK_TRIES = 3;
 export async function undoSent(token: string): Promise<void> {
   const one = sentOf(token);
   if (one?.undo !== true || moving(token)) return;
-  const { device, machine: name, claim } = one;
+  const { device, machine: name, claim, target } = one;
+  /** Where the account says that the session is. */
+  const askWhere = () => {
+    const row = rowHere(token);
+    return whereItIs(token, row === undefined ? null : () => askedWhere(token, row.project, claim, target));
+  };
+  const plain: MovedBack = { outcome: "back", machine: null, left: null, conversation: false, files: false };
   delete continuing.to[token];
   continuing.moves[token] = { phase: "moving", count: null, total: null, cancelling: false, late: true };
   const failed = (text: string, tip: string | null) => {
@@ -452,7 +497,15 @@ export async function undoSent(token: string): Promise<void> {
         continue;
       }
       void readRelay();
-      return failed(`It could not move back, so it is still on ${name}.`, words(error));
+      // It may have given it back all the same, with its answer lost.
+      const where = await askWhere();
+      if (where === null) return;
+      if (where === "moved") {
+        const at = movedAwayOf(token)?.machine;
+        return failed(`It could not move back, so it is still on ${at === undefined ? name : nameOf(at)}.`, words(error));
+      }
+      back = plain;
+      break;
     }
     if (back.outcome !== "unsure") break;
     const move = continuing.moves[token];
@@ -461,6 +514,12 @@ export async function undoSent(token: string): Promise<void> {
     await pause(ASK_AGAIN[Math.min(tries, ASK_AGAIN.length) - 1] * 1000);
   }
   if (back.outcome === "gone") return failed("It is no longer in your account.", null);
+  // Asked again after a lost answer it only knows that the session left.
+  if (back.machine !== null) {
+    const where = await askWhere();
+    if (where === null) return;
+    if (where === "released") back = plain;
+  }
   const said = backWords(name, back);
   if (back.machine === null) await until(() => movedAwayOf(token) === null, 60_000);
   if (movedAwayOf(token) === null) {
@@ -490,4 +549,5 @@ function comesBack(token: string) {
 export function resetSending() {
   sending.sent = {};
   sending.cannot = {};
+  hearing.clear();
 }

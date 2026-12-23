@@ -2054,7 +2054,7 @@ impl Inner {
     /// Edits what is kept of the moves here, in the state folder, until
     /// the first message sent here. Answers what
     /// `edit` does. Entries that do not read are left as they are.
-    fn moves_here<T>(
+    pub(super) fn moves_here<T>(
         &self,
         edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> T,
     ) -> Result<T, String> {
