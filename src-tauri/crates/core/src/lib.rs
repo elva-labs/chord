@@ -148,6 +148,7 @@ pub mod protocol;
 pub mod pty;
 pub mod records;
 pub mod reviewer;
+mod trust;
 pub use chord_link::relay;
 pub mod push_hook;
 #[cfg(all(

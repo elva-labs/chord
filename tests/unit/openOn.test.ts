@@ -1,25 +1,25 @@
+import { fakeIntegrated } from "../fakeIntegrated";
 import { withLoginCore } from "../fakeLogins";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ElsewhereSession, RelayMachine, RelayStanding } from "$lib/core";
+import type { ElsewhereSession, RelayMachine, RelayStanding, SessionHereRow } from "$lib/core";
 
 const STUDIO = "chord://m-studio";
 const THERE = `${STUDIO}/Users/sam/chord`;
 
+import { adopt } from "$lib/clients.svelte";
+import { stopStarted } from "$lib/conductor.svelte";
+import { followReadMarks } from "$lib/sessionsHeld.svelte";
+import type { SessionsHeldChanges } from "$lib/core";
+
+let heldChanged: (changes: SessionsHeldChanges) => void;
+
 const fake = {
   calls: [] as string[],
-  /** What the machine's session store holds, by conversation id. */
-  store: {} as Record<string, { token: string; project: string }>,
-  /** The tokens of the sessions another computer runs there, taken up
-      as rows once the window asks. */
-  running: [] as string[],
-  /** The tokens of rows of that machine's sessions whose run has stopped. */
-  stopped: [] as string[],
+  agent: fakeIntegrated(),
   refuse: null as string | null,
-  /** The conversations the machine's history lists, by id with when each
-      was last written. */
-  history: {} as Record<string, number>,
-  /** What the machine's core lists as running, as its `running` says. */
-  hostRuns: [] as unknown[],
+  rows: [] as SessionHereRow[],
+  snapshotGate: null as Promise<void> | null,
+  resumeError: null as string | null,
 };
 
 vi.mock("$lib/core", async (actual) => ({
@@ -30,64 +30,52 @@ vi.mock("$lib/core", async (actual) => ({
       if (fake.refuse !== null) throw new Error(fake.refuse);
       return { host: STUDIO, version: "1.0.0" };
     },
-    relayMachines: async () => ({ relay: { state: "connected" }, machines: [] }),
+    relayMachines: async () => ({ relay: { state: "connected" }, machines: [machine()] }),
     setWindowTitle: async () => {},
-    remoteRunning: async () => fake.hostRuns,
+    onSessionsHeldRead: async () => () => {},
+    onSessionsHeldUnread: async () => () => {},
+    onSessionsHeld: async (listener: typeof heldChanged) => {
+      heldChanged = listener;
+      return () => {};
+    },
+    onRemoteState: async () => () => {},
+    sessionsHeld: async (host: string) => {
+      fake.calls.push(`held ${host}`);
+      return { rows: fake.rows };
+    },
+    sessionsHeldResume: async (project: string, token: string) => {
+      fake.calls.push(`resume ${project} ${token}`);
+      if (fake.resumeError) throw new Error(fake.resumeError);
+      return fake.agent.start({ project, agent: "claude-code", token, session: "conv-relay" }, STUDIO);
+    },
+    ptyReattach: async (id: string) => { fake.calls.push("attached " + id); return null; },
+    resize: async () => {},
+    integratedStop: async (id: string) => fake.agent.stop(id),
+    runEnd: async () => { fake.calls.push("end run"); },
+    integratedSnapshot: async (id: string) => {
+      fake.calls.push(`snapshot ${id}`);
+      if (fake.snapshotGate) await fake.snapshotGate;
+      return fake.agent.snapshot(id);
+    },
+    integratedHistory: async (options: Parameters<typeof fake.agent.history>[0]) => fake.agent.history(options),
     projectInfo: async (path: string) => ({ path, name: path.split("/").pop(), repository: path, isGit: true }),
   }),
 }));
 
 vi.mock("$lib/sessionStore", async (actual) => ({
   ...(await actual<typeof import("$lib/sessionStore")>()),
-  ensureSessionStore: async (project: string) => {
-    fake.calls.push(`store ${project}`);
-    const { sessions } = await import("$lib/sessions.svelte");
-    Object.assign(sessions.tokens, fake.store);
-  },
+  ensureSessionStore: async () => {},
 }));
 
-vi.mock("$lib/sessions.svelte", async (actual) => {
-  const real = await actual<typeof import("$lib/sessions.svelte")>();
-  return {
-    ...real,
-    loadHistory: async (project: string) => {
-      fake.calls.push(`history ${project}`);
-      real.sessions.history[project] = Object.entries(fake.history).map(
-        ([id, modified]) => ({ id, modified, agent: "claude-code", account: null }) as never,
-      );
-    },
-  };
-});
-
-vi.mock("$lib/palette.svelte", async () => {
-  const { create } = await import("$lib/sessions.svelte");
-  return {
-    resumePast: (path: string, entry: { id: string }) => {
-      fake.calls.push(`resume ${entry.id}`);
-      return create(path, entry.id, "claude-code", null, null, null, null);
-    },
-  };
-});
-
-vi.mock("$lib/clients.svelte", () => ({
-  adoptFrom: async (host: string) => {
-    fake.calls.push(`adopt ${host}`);
-    const { reopened } = await import("$lib/sessions.svelte");
-    // A run another computer started there is live in its row; a row
-    // whose run has stopped stays, stopped.
-    for (const token of [...fake.running, ...fake.stopped]) {
-      const row = reopened(THERE, `conv-${token}`, "claude-code", null, null, null, "integrated", null, true, token);
-      if (fake.running.includes(token)) row.status = "running";
-    }
-  },
-}));
-
+import { conversationOf, handleOf, heard, reattach, resetIntegrated } from "$lib/integrated.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
 import { closeElsewhere, elsewhere, elsewhereFor, showElsewhere } from "$lib/elsewhere.svelte";
-import { folderOn, openOn, openOnFor, openOnMachine, resetOpenOn } from "$lib/openOn.svelte";
+import { continuing } from "$lib/continuing.svelte";
+import { actionFor, openOn, openOnFor, openOnMachine, openOnOf, resetOpenOn } from "$lib/openOn.svelte";
 import { relay, resetRelay } from "$lib/relay.svelte";
-import { closeProject, reset as resetSessions, sessions } from "$lib/sessions.svelte";
-import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
+import { close, closeProject, launch, takingUpPty, reopened, reset as resetSessions, sessions } from "$lib/sessions.svelte";
+import { reset as resetWorkflows } from "$lib/workflows.svelte";
+import { openProject, reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
 
 const NOW = new Date(2026, 11, 15, 15, 0, 0).getTime();
 const SEEN = Math.floor(new Date(2026, 11, 15, 14, 2, 0).getTime() / 1000);
@@ -128,14 +116,31 @@ function machine(fields: Partial<RelayMachine> = {}): RelayMachine {
   };
 }
 
+function held(over: Partial<SessionHereRow> = {}): SessionHereRow {
+  return {
+    token: "t-relay", project: THERE, title: "Relay frame queue limits", harness: "claude-code",
+    conversation: "conv-relay", harnessAccount: null, started: NOW, lastTurn: NOW,
+    running: false, cwd: null, starter: null, run: null, model: null, mode: null, unread: false,
+    terminal: false, waits: null, effort: null, profile: null, readsOnly: false, ...over,
+  };
+}
+
+function running() {
+  const agent = fake.agent.start({ project: THERE, agent: "claude-code", token: "t-relay", session: "conv-relay" }, STUDIO);
+  fake.rows = [held({ token: "another" }), held({ run: agent.id })];
+  return agent.id;
+}
+
 beforeEach(() => {
   fake.calls.length = 0;
-  fake.store = {};
-  fake.running = [];
-  fake.stopped = [];
+  fake.agent = fakeIntegrated();
+  fake.rows = [held()];
   fake.refuse = null;
-  fake.history = {};
-  fake.hostRuns = [];
+  fake.snapshotGate = null;
+  fake.resumeError = null;
+  continuing.runs = {};
+  resetWorkflows();
+  resetIntegrated();
   resetOpenOn();
   resetRelay();
   resetSessions();
@@ -191,8 +196,9 @@ describe("what the card offers of opening a session on its machine", () => {
     expect(openOnFor(one(), { state: "upgrade" }, [], NOW)).toMatchObject({ kind: "off", line: expect.stringContaining("too old") });
   });
 
-  it("offers nothing while nothing is known of the machine", () => {
-    expect(openOnFor(one(), { state: "starting" }, [], NOW)).toBeNull();
+  it("distinguishes discovery from a machine missing from the list", () => {
+    expect(openOnFor(one(), { state: "starting" }, [], NOW)?.kind).toBe("looking");
+    expect(openOnFor(one(), CONNECTED, [machine({ machine: null, state: "looking" })], NOW)?.kind).toBe("looking");
     expect(openOnFor(one(), CONNECTED, [], NOW)).toBeNull();
     expect(openOnFor(one(), CONNECTED, [machine({ machine: "m-other" })], NOW)).toBeNull();
     expect(openOnFor(one({ machineId: "" }), CONNECTED, [machine()], NOW)).toBeNull();
@@ -205,76 +211,242 @@ describe("opening a session on its machine", () => {
     relay.machines = [machine()];
   });
 
-  it("finds the session's folder in the machine's session store by its token", () => {
-    sessions.tokens = { c1: { token: "t-relay", project: THERE }, c2: { token: "t-other", project: `${STUDIO}/elsewhere` } };
-    expect(folderOn(STUDIO, "t-relay")).toEqual({ project: THERE, conversations: ["c1"] });
-    expect(folderOn("chord://m-other", "t-relay")).toBeNull();
-    expect(folderOn(STUDIO, "t-none")).toBeNull();
+  it("waits for discovery, then uses the answer for the picked machine", () => {
+    relay.standing = { state: "connecting" };
+    expect(actionFor(one())).toBe("wait");
+    relay.standing = CONNECTED;
+    relay.machines = [machine({ state: "offline", looking: true, choosable: false })];
+    expect(actionFor(one())).toBe("wait");
+    expect(openOnOf(one())?.kind).toBe("looking");
+    relay.machines = [machine({ state: "offline", choosable: false })];
+    expect(actionFor(one())).toBe("card");
+    relay.machines = [machine()];
+    expect(actionFor(one())).toBe("open");
+    expect(actionFor(one({ machineId: "absent" }))).toBe("card");
   });
 
-  it("opens the machine, its project and selects the session's live row", async () => {
-    fake.store = { "conv-t-relay": { token: "t-relay", project: THERE } };
-    fake.running = ["t-relay"];
-    showElsewhere("t-relay");
-    const row = await openOnMachine(one());
-    expect(fake.calls).toEqual(["open d-studio", `store ${STUDIO}/`, `store ${THERE}`, `adopt ${STUDIO}`]);
-    expect(workspace.open.map((project) => project.path)).toEqual([THERE]);
-    expect(row?.token).toBe("t-relay");
-    expect(sessions.active).toBe(row?.key);
+  it("keeps a run waiting for an answer on its card even when the machine is online", () => {
+    continuing.runs["t-relay"] = {
+      phase: "unsure", acting: null, left: null, reason: "offline", checkout: "/here",
+      kept: null, whole: true, onlyForget: false, worktree: false, backOn: null,
+    };
+    expect(actionFor(one())).toBe("card");
+  });
+
+  it("leaves a later selection in front when the snapshot arrives", async () => {
+    const run = running();
+    let release!: () => void;
+    fake.snapshotGate = new Promise((resolve) => { release = resolve; });
+    workspace.active = "/local";
+    const opening = openOnMachine(one());
+    await vi.waitFor(() => expect(fake.calls).toContain(`snapshot ${run}`));
+    expect(workspace.active).toBe("/local");
+    sessions.active = "other";
+    release();
+    expect(await opening).toBeNull();
+    expect(sessions.active).toBe("other");
     expect(elsewhere.open).toBeNull();
-    expect(openOn.opening).toBeNull();
   });
 
-  it("takes up a session no other machine runs there from that machine's history", async () => {
-    fake.store = { "conv-t-relay": { token: "t-relay", project: THERE } };
-    fake.history = { "conv-t-relay": 100 };
-    const row = await openOnMachine(one());
-    expect(fake.calls.slice(-2)).toEqual([`history ${THERE}`, "resume conv-t-relay"]);
-    expect(row?.token).toBe("t-relay");
-    expect(sessions.active).toBe(row?.key);
+  it("keeps the original pick through discovery and ignores repeated presses", async () => {
+    showElsewhere("t-relay");
+    const pick = elsewhere.at;
+    const opening = openOnMachine(one());
+    showElsewhere("t-relay");
+    expect(elsewhere.at).toBe(pick);
+    expect(elsewhere.at?.mode).toBe("opening");
+    closeElsewhere();
+    expect(await opening).toBeNull();
+    expect(fake.calls).toEqual(["open d-studio"]);
   });
 
-  it("takes up the newest of the conversations its token holds, after a /clear or a resume", async () => {
-    // The ids sort the older one first.
-    fake.store = {
-      "a-before-clear": { token: "t-relay", project: THERE },
-      "b-after-clear": { token: "t-relay", project: THERE },
-    };
-    fake.history = { "a-before-clear": 100, "b-after-clear": 200 };
+  it("does not put a failure over a later pick of the same session", async () => {
+    fake.refuse = "disconnected";
+    const opening = openOnMachine(one());
+    showElsewhere("t-relay", "card");
+    expect(await opening).toBeNull();
+    expect(elsewhere.at?.mode).toBe("card");
+    expect(openOn.failed["t-relay"]).toBeUndefined();
+  });
+
+  it.each(["idle", "running"] as const)("follows the host window's %s run by token without starting again", async (turn) => {
+    const run = running();
+    if (turn === "running") fake.agent.startTurn(run);
+    const row = await openOnMachine(one({ turn }));
+    expect(fake.calls).toEqual(["open d-studio", `held ${STUDIO}`, `snapshot ${run}`]);
+    expect(row).toMatchObject({ token: "t-relay", id: "conv-relay", kind: "integrated", status: "running" });
+    expect(handleOf(row!.key)).toBe(run);
+    expect(sessions.active).toBe(row!.key);
+    expect(elsewhere.at).toBeNull();
+    expect(workspace.active).toBe(THERE);
+  });
+
+  it.each(["row", "project"])("stops a local session resumed by another device on %s close", async (what) => {
+    const project = "/here";
+    await openProject(project);
+    const row = reopened(project, "conv-relay", "claude-code", null, null, null, "integrated", null, true, "t-relay");
+    const { id } = fake.agent.start({ project, agent: row.agent, token: row.token, session: row.id! });
+    expect(adopt({
+      id, kind: "integrated", sessionId: row.id, startedBy: { client: "phone", label: "Phone" },
+      about: { project, token: row.token, kind: "integrated", agent: row.agent },
+    })).toBe("adopted");
+    await vi.waitFor(() => expect(handleOf(row.key)).toBe(id));
+    if (what === "row") close(row.key);
+    else closeProject(project);
+    expect(fake.agent.calls).toContainEqual({ method: "stop", id });
+    await vi.waitFor(() => expect(fake.calls).toContain("end run"));
+  });
+
+  it("the agent's stop ends even a followed remote session", async () => {
+    const id = running();
+    const row = (await openOnMachine(one()))!;
+    stopStarted(row.key);
+    expect(fake.agent.calls).toContainEqual({ method: "stop", id });
+  });
+
+  it("a failed held restart leaves this window in charge of the original run", async () => {
+    const stop = await followReadMarks();
+    const row = (await openOnMachine(one()))!;
+    const id = handleOf(row.key);
+    const other = `${STUDIO}#int-99`;
+    heldChanged({ host: STUDIO, rows: [held({ run: other })], gone: [] });
+    await vi.waitFor(() => expect(handleOf(row.key)).toBe(id));
+    expect(fake.calls).toContain(`snapshot ${other}`);
+    close(row.key);
+    expect(fake.agent.calls).toContainEqual({ method: "stop", id });
+    stop();
+  });
+
+  it("closing the project detaches from a turn started on the host", async () => {
+    const run = running();
+    fake.agent.startTurn(run);
     await openOnMachine(one());
-    expect(fake.calls).toContain("resume b-after-clear");
-    expect(fake.calls).not.toContain("resume a-before-clear");
+    closeProject(THERE);
+    await Promise.resolve();
+    expect(fake.agent.calls.filter(c => c.method === "stop")).toEqual([]);
+    expect(fake.calls).not.toContain("end run");
+    expect(fake.agent.snapshot(run).turn).toBe(true);
   });
 
-  it("keeps the card and says so when the machine lists the session but draws no row of it", async () => {
-    fake.store = { "conv-t-relay": { token: "t-relay", project: THERE } };
+  it("shares the attachment already underway for the same project and run", async () => {
+    const run = running();
+    const row = reopened(THERE, "conv-relay", "claude-code", null, null, null, "integrated", null, true, "t-relay");
+    let release!: () => void;
+    fake.snapshotGate = new Promise((resolve) => { release = resolve; });
+    const first = reattach(row.key, run);
+    const again = reattach(row.key, run);
+    release();
+    expect(await Promise.all([first, again])).toEqual(["up", "up"]);
+    expect((await openOnMachine(one()))?.key).toBe(row.key);
+    expect(fake.calls.filter(call => call.startsWith("snapshot"))).toEqual([`snapshot ${run}`]);
+    expect(sessions.all).toHaveLength(1);
+  });
+
+  it("asks the host to resume by token only for a held conversation without a run", async () => {
+    const row = await openOnMachine(one());
+    expect(fake.calls).toEqual(["open d-studio", `held ${STUDIO}`, `resume ${THERE} t-relay`, `snapshot ${STUDIO}#int-1`]);
+    expect(handleOf(row!.key)).toBe(`${STUDIO}#int-1`);
+    expect(sessions.active).toBe(row!.key);
+  });
+
+  it("reads the live thread again when the row here saw an earlier run end", async () => {
+    const first = running();
+    const row = (await openOnMachine(one()))!;
+    const stop = fake.agent.subscribe(heard);
+    fake.agent.end(first, true);
+    stop();
+    expect(conversationOf(row.key).ended).not.toBeNull();
+    const next = running();
+    fake.agent.startTurn(next);
+    expect((await openOnMachine(one()))?.key).toBe(row.key);
+    expect(handleOf(row.key)).toBe(next);
+    expect(conversationOf(row.key).ended).toBeNull();
+    expect(sessions.all).toHaveLength(1);
+  });
+
+  it("follows a host window restart announced only through held sessions", async () => {
+    const stop = await followReadMarks();
+    const first = running();
+    const row = (await openOnMachine(one()))!;
+    const off = fake.agent.subscribe(heard);
+    fake.agent.end(first, true);
+    const next = running();
+    heldChanged({ host: STUDIO, rows: [held({ run: next })], gone: [] });
+    await vi.waitFor(() => expect(handleOf(row.key)).toBe(next));
+    expect(row.status).toBe("running");
+    off();
+    stop();
+  });
+
+  it("moves an existing row to its new conversation after /clear", async () => {
+    const before = reopened(THERE, "before-clear", "claude-code", null, null, null, "integrated", null, true, "t-relay");
+    before.status = "exited";
+    const run = running();
+    const row = await openOnMachine(one());
+    expect(row?.key).toBe(before.key);
+    expect(row?.id).toBe("conv-relay");
+    expect(handleOf(before.key)).toBe(run);
+    expect(sessions.all).toHaveLength(1);
+  });
+
+  it.each(["dormant", "exited", "failed"] as const)("takes up a held terminal on its %s row by project and token", async (status) => {
+    const run = STUDIO + "#pty-8";
+    const row = reopened(THERE, "conv-relay", "claude-code", null, null, null, "terminal", null, true, "t-relay");
+    row.status = status;
+    fake.rows = [held({ terminal: true, run })];
+    const opening = openOnMachine(one());
+    await vi.waitFor(() => expect(sessions.all.some(s => takingUpPty(s.key) === run)).toBe(true));
+    const pending = sessions.all.find(s => takingUpPty(s.key) === run)!;
+    await launch(pending.key, 80, 24, () => {});
+    expect((await opening)?.key).toBe(row.key);
+    expect(sessions.all).toHaveLength(1);
+    expect(row.ptyId).toBe(run);
+  });
+
+  it("never resumes a stopped terminal as an integrated conversation", async () => {
+    fake.rows = [held({ terminal: true })];
     expect(await openOnMachine(one())).toBeNull();
-    expect(workspace.open.map((project) => project.path)).toEqual([THERE]);
-    expect(elsewhere.open).toBe("t-relay");
-    expect(openOn.failed["t-relay"]).toBe("Studio's project is open here, but this session is not among its sessions.");
+    expect(openOn.failed["t-relay"]).toContain("terminal session");
+    expect(fake.calls).toEqual(["open d-studio", `held ${STUDIO}`]);
+    expect(elsewhere.at?.mode).toBe("card");
   });
 
-  it("does not take up a session that machine's own window holds open, idle or running", async () => {
-    fake.store = {
-      "a-before-clear": { token: "t-relay", project: THERE },
-      "b-after-clear": { token: "t-relay", project: THERE },
-    };
-    fake.history = { "a-before-clear": 100, "b-after-clear": 200 };
-    // The machine's own window started it, so its start said nothing of it.
-    fake.hostRuns = [{ id: "int-7", kind: "integrated", about: null, sessionId: "b-after-clear" }];
-    for (const turn of ["idle", "running"] as const) {
-      expect(await openOnMachine(one({ turn }))).toBeNull();
-      expect(fake.calls.some((call) => call.startsWith("resume"))).toBe(false);
-      expect(openOn.failed["t-relay"]).toContain("open in Studio's own window");
-      expect(elsewhere.open).toBe("t-relay");
-    }
+  it("waits for the host's start to appear and follows it without resuming twice", async () => {
+    const stop = await followReadMarks();
+    fake.resumeError = "the session t-relay runs already";
+    const opening = openOnMachine(one());
+    await vi.waitFor(() => expect(fake.calls).toContain(`resume ${THERE} t-relay`));
+    expect(elsewhere.at?.mode).toBe("opening");
+    const run = running();
+    heldChanged({ host: STUDIO, rows: fake.rows, gone: [] });
+    const row = await opening;
+    expect(handleOf(row!.key)).toBe(run);
+    expect(row?.following).toBe(true);
+    expect(fake.calls.filter(c => c.startsWith("resume"))).toHaveLength(1);
+    stop();
   });
 
-  it("takes up a session whose conversation that machine runs for no one", async () => {
-    fake.store = { "conv-t-relay": { token: "t-relay", project: THERE } };
-    fake.history = { "conv-t-relay": 100 };
-    fake.hostRuns = [{ id: "int-8", kind: "integrated", about: null, sessionId: "conv-other" }];
-    expect((await openOnMachine(one()))?.token).toBe("t-relay");
+  it("leaves a refused resume on the card without starting a second run", async () => {
+    fake.resumeError = "account unavailable";
+    expect(await openOnMachine(one())).toBeNull();
+    expect(openOn.failed["t-relay"]).toContain("account unavailable");
+    expect(elsewhere.at?.mode).toBe("card");
+    expect(sessions.all).toEqual([]);
+  });
+
+  it("never resumes an unlisted session from history", async () => {
+    fake.rows = [];
+    expect(await openOnMachine(one())).toBeNull();
+    expect(openOn.failed["t-relay"]).toContain("no longer lists");
+    expect(fake.calls).toEqual(["open d-studio", `held ${STUDIO}`]);
+  });
+
+  it("rejects a snapshot from another conversation and leaves no row to wake", async () => {
+    running();
+    fake.rows[1].conversation = "old";
+    expect(await openOnMachine(one())).toBeNull();
+    expect(elsewhere.at?.mode).toBe("card");
+    expect(sessions.all).toEqual([]);
   });
 
   it("says why when the machine cannot be opened, and opens nothing", async () => {
@@ -312,12 +484,15 @@ describe("the fold once the machine's project is open", () => {
   }
   const listed = () => elsewhereFor(CHORD).map((session) => session.token);
 
+  function remoteRow(token: string) {
+    return reopened(THERE, `conv-${token}`, "claude-code", null, null, null, "integrated", null, true, token);
+  }
+
   it("drops the sessions shown as live rows of the opened project, and lists them again once it closes", async () => {
     synced();
     expect(listed()).toEqual(["t-relay", "t-hosting", "t-think"]);
-    fake.running = ["t-relay", "t-hosting"];
-    const { adoptFrom } = await import("$lib/clients.svelte");
-    await adoptFrom(STUDIO);
+    remoteRow("t-relay").status = "running";
+    remoteRow("t-hosting").status = "running";
     expect(listed()).toEqual(["t-think"]);
     closeProject(THERE);
     expect(listed()).toEqual(["t-relay", "t-hosting", "t-think"]);
@@ -325,10 +500,8 @@ describe("the fold once the machine's project is open", () => {
 
   it("keeps a session whose row of the opened project has stopped", async () => {
     synced();
-    fake.running = ["t-relay"];
-    fake.stopped = ["t-hosting"];
-    const { adoptFrom } = await import("$lib/clients.svelte");
-    await adoptFrom(STUDIO);
+    remoteRow("t-relay").status = "running";
+    remoteRow("t-hosting").status = "exited";
     expect(sessions.all.map((session) => session.token).sort()).toEqual(["t-hosting", "t-relay"]);
     expect(listed()).toEqual(["t-hosting", "t-think"]);
   });

@@ -62,7 +62,7 @@ import {
   byKey,
   turnAt,
   otherWay,
-  create,
+  openPast,
   everyPast,
   pickedForStart,
   loadMissingHistories,
@@ -611,7 +611,7 @@ function pastItems(query: string, now: number): PaletteItem[] {
 export function resumePast(path: string, transcript: HistoryEntry): Session | null {
   if (isChatsFolder(path)) return resumeChat(transcript);
   touch(path);
-  const session = create(path, transcript.id, transcript.agent, transcript.cwd ?? null, null, null, transcript.account);
+  const session = openPast(path, transcript);
   session.madeTree = treeMadeFor(transcript.id, transcript.cwd ?? null);
   return session;
 }

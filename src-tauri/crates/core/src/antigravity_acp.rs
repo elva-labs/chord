@@ -34,8 +34,8 @@ use crate::acp::{Acp, Busy, Meta, OwnTools, Profile, ReadsOnly, Trust, Uses};
 /// In ACP it never asks whether the folder is trusted, and runs the
 /// folder's own `.agents` hooks and servers regardless, so a session
 /// starts only in a folder the user's own settings for it trust, or whose
-/// project they do, and trusting one from Chord adds it there, as its own
-/// question in a terminal does.
+/// project they do. For a linked worktree Chord offers to add the main
+/// checkout to those settings.
 ///
 /// Under an account, which is a home of its own, it runs under that home,
 /// and reads its mode from the settings there. A conversation is not
@@ -76,11 +76,14 @@ pub static ANTIGRAVITY: Profile = Profile {
         },
         approves: crate::antigravity_install::approves_in_conversation,
         names_call: Some(crate::antigravity_history::mcp_call),
+        server_tool: crate::antigravity_install::server_tool,
+        own_server: crate::antigravity_install::own_server,
         names_asked: Some(crate::antigravity_history::asked_call),
     }),
     trust: Some(Trust {
+        project: crate::antigravity::trust_project,
         trusted: crate::antigravity::user_trusts,
-        trust: crate::antigravity::trust_folder,
+        record: crate::antigravity::record_folder,
     }),
     compact: Some("/compact"),
     account_home: Some(crate::antigravity::conversation_signed_in),

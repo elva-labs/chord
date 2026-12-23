@@ -3,8 +3,7 @@ use crate::integrated::{Event, Sending};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 
-const PRESENT: &str = "mcp__chord__present_app";
-const READY: &str = "MCP app ready. Open the tool step to use it.";
+const READY: &str = "MCP app ready in the conversation.";
 pub(crate) const MIME: &str = "text/html;profile=mcp-app";
 
 /// Measures JSON without retaining a serialized copy. Rejects deep values first.
@@ -55,7 +54,7 @@ pub(crate) fn fits(value: &Value, limit: usize) -> bool {
 pub(crate) fn tool() -> Value {
     json!({
         "name":"present_app",
-        "description":"Show an offline MCP App in this conversation. Supply authorized, self-contained HTML using the MCP Apps handshake; no secrets or server calls. Optionally pass its tool arguments and structured result.",
+        "description":"Show an offline MCP App that starts by itself in the conversation. The page's title is its heading. Supply authorized, self-contained HTML using the MCP Apps handshake. No secrets or server calls. Optionally pass its tool arguments and structured result.",
         "inputSchema":{"type":"object","required":["resource"],"additionalProperties":false,"properties":{
             "resource":{"type":"object","required":["uri","mimeType","text"],"properties":{
                 "uri":{"type":"string","pattern":"^ui://.+"},
@@ -107,11 +106,75 @@ fn presentation(input: &Value) -> Option<Value> {
     view(doc, &args, result)
 }
 
+/// The first title in the document head, with character references decoded.
+/// Stop at body content so an SVG icon cannot name the app.
+pub(crate) fn page_title(html: &str) -> Option<String> {
+    use html5ever::tokenizer::{
+        states::RawKind, BufferQueue, CharacterTokens, StartTag, TagToken, Token, TokenSink,
+        TokenSinkResult, Tokenizer,
+    };
+    use std::cell::{Cell, RefCell};
+
+    #[derive(Default)]
+    struct Heading {
+        in_title: Cell<bool>,
+        text: RefCell<String>,
+    }
+    impl TokenSink for Heading {
+        type Handle = ();
+        fn process_token(&self, token: Token, _: u64) -> TokenSinkResult<()> {
+            use TokenSinkResult::{Continue, RawData, Script};
+            match token {
+                TagToken(tag) if tag.kind == StartTag => match &*tag.name {
+                    "title" => {
+                        self.in_title.set(true);
+                        RawData(RawKind::Rcdata)
+                    }
+                    "script" => RawData(RawKind::ScriptData),
+                    "style" | "noscript" | "noframes" => RawData(RawKind::Rawtext),
+                    "html" | "head" | "base" | "link" | "meta" => Continue,
+                    _ => Script(()),
+                },
+                TagToken(tag) if matches!(&*tag.name, "title" | "head") => Script(()),
+                CharacterTokens(text) if self.in_title.get() => {
+                    let mut heading = self.text.borrow_mut();
+                    for c in text.chars() {
+                        if heading.chars().count() == 80 {
+                            break;
+                        }
+                        if c.is_whitespace() {
+                            if !heading.is_empty() && !heading.ends_with(' ') {
+                                heading.push(' ');
+                            }
+                        } else if !c.is_control() {
+                            heading.push(c);
+                        }
+                    }
+                    Continue
+                }
+                _ => Continue,
+            }
+        }
+    }
+    let input = BufferQueue::default();
+    input.push_back(html.into());
+    let tokenizer = Tokenizer::new(Heading::default(), Default::default());
+    let _ = tokenizer.feed(&input);
+    let title = tokenizer.sink.text.into_inner();
+    (!title.is_empty()).then(|| title.trim_end().to_owned())
+}
+
 fn view(doc: &str, args: &Value, result: Value) -> Option<Value> {
     if !args.is_object() || !fits(args, 65536) || !fits(&result, 256 * 1024) {
         return None;
     }
     Some(json!({"html":doc,"input":args,"result":result,"tools":[]}))
+}
+
+pub(crate) enum Source<'a> {
+    Server(&'a str, &'a str),
+    /// Antigravity can give a combined name with no server boundary.
+    Direct(&'a str),
 }
 
 #[derive(Default, Debug)]
@@ -132,31 +195,37 @@ impl Embedded {
     pub(crate) fn capture(
         &mut self,
         call: &str,
-        name: &str,
+        source: Source,
+        own_server: bool,
         input: &Value,
         result: &Value,
     ) -> Option<Event> {
         if !fits(input, 384 * 1024) || !fits(result, 512 * 1024) {
             return None;
         }
-        let (server, tool) = name.strip_prefix("mcp__")?.split_once("__")?;
+        let (server, tool) = match source {
+            Source::Server(server, tool) => (server, tool),
+            Source::Direct(name) => ("Unknown server", name),
+        };
         if server.is_empty() || tool.is_empty() || server.len() > 256 || result["isError"] == true {
             return None;
         }
-        let data = if name == PRESENT {
-            let acknowledged = result["content"]
-                .as_array()?
-                .iter()
-                .any(|block| block["type"] == "text" && block["text"] == READY);
-            if !acknowledged {
-                return None;
-            }
+        let presentation_call = server == crate::adapter::SERVER_NAME && tool == "present_app";
+        let auto_open = own_server && presentation_call;
+        let blocks = result["content"].as_array()?;
+        let acknowledged = blocks
+            .iter()
+            .any(|block| block["type"] == "text" && block["text"] == READY);
+        let data = if acknowledged
+            && (presentation_call || matches!(source, Source::Direct("mcp_chord_present_app")))
+        {
             presentation(input)?
+        } else if auto_open {
+            return None;
         } else {
             if !fits(input, 65536) {
                 return None;
             }
-            let blocks = result["content"].as_array()?;
             let mut resources = blocks
                 .iter()
                 .filter(|b| b["type"] == "resource" && html(&b["resource"]).is_some());
@@ -174,6 +243,7 @@ impl Embedded {
             }
             view(html(resource)?, input, data)?
         };
+        let title = page_title(data["html"].as_str()?);
         let token = format!("embedded-{}", uuid::Uuid::new_v4());
         if self.0.len() >= 8 {
             self.0.pop_front();
@@ -182,6 +252,9 @@ impl Embedded {
         Some(Event::McpApp {
             call: call.into(),
             server: server.into(),
+            tool: tool.into(),
+            auto_open,
+            title,
             token,
         })
     }
@@ -190,6 +263,81 @@ impl Embedded {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_chords_presentation_opens_itself() {
+        let mut apps = Embedded::default();
+        let resource =
+            json!({"uri":"ui://demo/app","mimeType":MIME,"text":"<button>View</button>"});
+        let input = json!({"resource":resource});
+        let ack = present(&input).unwrap();
+        let own = Source::Server(crate::adapter::SERVER_NAME, "present_app");
+        assert!(matches!(
+            apps.capture("a", own, true, &input, &ack),
+            Some(Event::McpApp {
+                auto_open: true,
+                ..
+            })
+        ));
+        assert!(matches!(
+            apps.capture(
+                "direct",
+                Source::Direct("mcp_chord_present_app"),
+                false,
+                &input,
+                &ack
+            ),
+            Some(Event::McpApp {
+                auto_open: false,
+                ..
+            })
+        ));
+        for (server, tool) in [
+            ("demo", "present_app"),
+            ("demo", "mcp__chord__present_app"),
+            ("chord", "plot"),
+        ] {
+            assert!(apps
+                .capture("b", Source::Server(server, tool), true, &input, &ack)
+                .is_none());
+            let result = json!({"content":[{"type":"resource","resource":resource},{"type":"text","text":READY}]});
+            assert!(matches!(
+                apps.capture("c", Source::Server(server, tool), true, &input, &result),
+                Some(Event::McpApp {
+                    auto_open: false,
+                    ..
+                })
+            ));
+        }
+    }
+
+    #[test]
+    fn mcp_app_heading_is_bounded_plain_text_from_the_page() {
+        let heading = |html: &str| {
+            let input = json!({"resource":{"uri":"ui://demo/app","mimeType":MIME,"text":html}});
+            let event = Embedded::default()
+                .capture(
+                    "a",
+                    Source::Server("chord", "present_app"),
+                    true,
+                    &input,
+                    &present(&input).unwrap(),
+                )
+                .unwrap();
+            serde_json::to_value(event).unwrap()["title"].clone()
+        };
+        assert_eq!(heading("<!-- <title>ignore</title> --><script>'<title>skip</title>'</script><TITLE> Sales &amp;   costs </TITLE>"), "Sales & costs");
+        assert!(heading("<title>  </title>").is_null());
+        assert!(heading("<svg><title>icon</title></svg>").is_null());
+        assert_eq!(
+            heading(&format!("<title>{}</title>", "ä".repeat(300)))
+                .as_str()
+                .unwrap()
+                .chars()
+                .count(),
+            80
+        );
+    }
+
     #[test]
     fn bounds_json_before_copying_it() {
         let escaped = json!({"text":"\\".repeat(100)});

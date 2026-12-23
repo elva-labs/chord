@@ -373,7 +373,7 @@ pub const RUN_UNASKED: &[&str] = &[
 /// Named so that a tool added to the server is never left off either list
 /// by accident.
 pub const ASK_AS_POLICY_SAYS: &[&str] = &[
-    // Carries a self-contained view for the user to open.
+    // Shows a self-contained view in the conversation.
     "present_app",
     // Types a command into a terminal for the user to run, and moves the
     // keyboard there.
@@ -3550,6 +3550,10 @@ pub(crate) fn gates_text(state: &crate::run::State) -> String {
                 place.folder.display(),
                 match &place.base {
                     Some(base) => match &place.by {
+                        Some(crate::run::CountedBy::Recorded) =>
+                            format!("the commit {base} checked out when the run began"),
+                        Some(crate::run::CountedBy::Unchanged) =>
+                            format!("the start of the run at {base}, with the checkout unchanged"),
                         Some(crate::run::CountedBy::Branch(branch)) =>
                             format!("the commit {base}, by {branch}"),
                         Some(crate::run::CountedBy::Joining) => format!(

@@ -53,7 +53,12 @@ mod mqtt_tests;
 
 #[cfg(all(
     any(test, feature = "test-support"),
-    any(target_os = "macos", target_os = "windows", target_os = "linux")
+    any(
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "ios"
+    )
 ))]
 #[path = "relay/fake_broker.rs"]
 pub mod fake_broker;

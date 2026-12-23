@@ -170,7 +170,7 @@ impl Scan<'_> {
                 self.opaque("extended pattern with ambiguous leading dot")
             }
             let star = opts.globstar && part == "**";
-            if opts.globstar && part.contains("**") && !star {
+            if part.contains("**") && !star {
                 self.opaque("unsupported globstar placement")
             }
             let Some(re) = matcher(part, opts) else {

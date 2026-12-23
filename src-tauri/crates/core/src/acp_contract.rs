@@ -490,8 +490,15 @@ impl Driver for Checked {
         line
     }
 
-    fn approval_held(&self, request: &str) -> Option<String> {
-        self.inner.approval_held(request)
+    fn answer_or_refuse(
+        &mut self,
+        request: &str,
+        choice: Choice,
+        message: Option<&str>,
+    ) -> Result<(String, Option<String>), String> {
+        let (line, held) = self.inner.answer_or_refuse(request, choice, message)?;
+        self.sent(&line);
+        Ok((line, held))
     }
 
     fn answer(

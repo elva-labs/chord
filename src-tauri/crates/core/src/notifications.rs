@@ -103,9 +103,14 @@ struct Quiet {
     pending: Vec<Pending>,
 }
 impl Quiet {
-    fn open(&mut self, token: &str, now: u64) -> bool {
-        self.open.retain(|_, expiry| *expiry > now);
-        self.open.keys().any(|(session, _)| session == token)
+    /// A request can appear in the session itself and in its starter's dock.
+    fn open_until(&self, wait: &Wait) -> u64 {
+        self.open
+            .iter()
+            .filter(|((token, _), _)| token == &wait.session.token || token == wait.conversation())
+            .map(|(_, expiry)| *expiry)
+            .max()
+            .unwrap_or_default()
     }
 }
 
@@ -204,7 +209,8 @@ impl Host {
         let conversation = wait.conversation();
         let mut quiet = self.quiet.lock().unwrap();
         let account = self.account.lock().unwrap().clone();
-        let delayed = quiet.open(conversation, now);
+        quiet.open.retain(|_, expiry| *expiry > now);
+        let delayed = quiet.open_until(&wait) > now;
         self.write(|tx| {
             let turn = if wait.kind == NotificationKind::Finished {
                 Self::end(tx, token, None)?;
@@ -362,12 +368,10 @@ impl Host {
                 index += 1;
                 continue;
             };
-            let token = pending.wait.conversation().to_owned();
-            if now < pending.due && quiet.open(&token, now) {
+            if now < pending.due && quiet.open_until(&pending.wait) > now {
                 index += 1;
                 continue;
             }
-            let pending = &quiet.pending[index];
             self.write(|tx| self.create(tx, &account, &pending.wait, pending.turn, now))?;
             quiet.pending.swap_remove(index);
         }
@@ -405,13 +409,17 @@ impl Host {
                     params![turn, token],
                 )?;
             }
+            // A seen report names a page and request id. If two sessions
+            // on that page use the same id, neither can be inferred.
             let mut stmt = tx.prepare(
-                "UPDATE waits SET seen=1 WHERE conversation=? AND seen=0 AND
-                 ((turn IS NOT NULL AND turn<=? AND turn=(SELECT last FROM turns WHERE token=? AND seen=last))
-                 OR (turn IS NULL AND request=?)) RETURNING event",
+                "UPDATE waits SET seen=1 WHERE seen=0 AND
+                 ((conversation=?1 AND turn<=?2 AND turn=(SELECT last FROM turns WHERE token=?1 AND seen=last))
+                 OR (turn IS NULL AND request=?3 AND (session=?1 OR conversation=?1)
+                     AND 1=(SELECT count(*) FROM waits WHERE turn IS NULL AND request=?3
+                            AND (session=?1 OR conversation=?1)))) RETURNING event",
             )?;
             for request in std::iter::once(None).chain(requests.iter().map(Some)) {
-                let events = stmt.query_map(params![token, turn, token, request], |r| {
+                let events = stmt.query_map(params![token, turn, request], |r| {
                     r.get::<_, Option<String>>(0)
                 })?;
                 for event in events {
@@ -428,8 +436,10 @@ impl Host {
     /// session so a dock showing one child never reads another child's ask.
     pub(crate) fn unseen(&self, token: &str) -> Result<serde_json::Value> {
         let db = self.db.lock().unwrap();
-        let mut query =
-            db.prepare("SELECT session, request, turn FROM waits WHERE conversation=? AND seen=0 ORDER BY rowid")?;
+        let mut query = db.prepare(
+            "SELECT session, request, turn FROM waits
+             WHERE (conversation=?1 OR session=?1) AND seen=0 ORDER BY rowid",
+        )?;
         let mut rows = query.query([token])?;
         let mut turn = None;
         let mut requests = Vec::new();
