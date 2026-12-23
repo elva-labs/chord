@@ -320,7 +320,7 @@ impl Served {
             return None;
         }
         let client = if first.method == "hello" {
-            match self.greet(first, writer, closer, device) {
+            match self.greet(first, writer, closer) {
                 Ok(client) => client,
                 Err(refused) => {
                     // Refused: the answer says why, and nothing more is
@@ -330,21 +330,12 @@ impl Served {
                 }
             }
         } else {
-            let (client, _) = self.hub.join(
-                writer,
-                closer,
-                self.fresh_start(),
-                Hello {
-                    device,
-                    ..Hello::default()
-                },
-                |_| None,
-            );
-            self.run(client, first);
+            let (client, _) = self.hub.connect(writer, closer, self.fresh_start());
+            self.run(client, &device, first);
             client
         };
         for request in requests {
-            self.run(client, request);
+            self.run(client, &device, request);
         }
         Some(client)
     }
@@ -361,7 +352,6 @@ impl Served {
         hello: Request,
         writer: Box<dyn Write + Send>,
         closer: Option<Closer>,
-        device: Option<String>,
     ) -> Result<ClientId, ClientId> {
         let phone_list = hello.params["phoneList"] == true;
         let params: HelloParams = serde_json::from_value(hello.params.clone()).unwrap_or_default();
@@ -434,7 +424,6 @@ impl Served {
                 protocol,
                 who,
                 conducts: params.conducts,
-                device,
             },
             |joined| {
                 let resumed = wanted.is_some() && matches!(joined.replay, Replay::Tail { .. });
@@ -481,8 +470,8 @@ impl Served {
 
     /// Runs one request of a client's on a thread of its own, so a slow
     /// `git status` never holds up a keystroke bound for a pty.
-    fn run(self: &Arc<Self>, client: ClientId, request: Request) {
-        let served = Arc::clone(self);
+    fn run(self: &Arc<Self>, client: ClientId, device: &Option<String>, request: Request) {
+        let (served, device) = (Arc::clone(self), device.clone());
         std::thread::spawn(move || {
             #[cfg(unix)]
             if served.daemon && crate::daemon::own_request(&request.method) {
@@ -494,7 +483,11 @@ impl Served {
                 }
                 return;
             }
-            served.hub.serve(&served.core, client, request);
+            // The connection's own, not looked up: the client may have left
+            // by now, and its request is still that device's.
+            crate::caller::from_device(device, || {
+                served.hub.serve(&served.core, client, request);
+            });
         });
     }
 }

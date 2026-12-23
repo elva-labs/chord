@@ -189,9 +189,6 @@ pub struct Hello {
     pub who: By,
     /// Whether it carries out only the calls that name it conductor.
     pub conducts: bool,
-    /// The account's device its connection was accepted for, whatever the
-    /// hello said. None for a client that did not come by the account.
-    pub device: Option<String>,
 }
 
 /// A client that is there, by the id its hello gave: the name of its
@@ -354,8 +351,6 @@ struct Client {
     /// conductor. One that did not is never named, and while a call names
     /// a conductor it is not told of it, since it would carry it out too.
     conducts: bool,
-    /// The account's device its connection was accepted for.
-    device: Option<String>,
     /// When it joined, in milliseconds since the Unix epoch.
     since: u64,
     /// The hub's number for it.
@@ -842,7 +837,6 @@ impl Hub {
             protocol,
             who,
             conducts,
-            device,
         } = hello;
         let queue = Arc::new(Queue::default());
         let mut state = self.lock();
@@ -872,7 +866,6 @@ impl Hub {
                 protocol,
                 who,
                 conducts,
-                device,
                 since: now_ms(),
                 id,
             },
@@ -1035,11 +1028,6 @@ impl Hub {
             .unwrap_or_default()
     }
 
-    /// The account's device `client`'s connection was accepted for.
-    fn device(&self, client: ClientId) -> Option<String> {
-        self.lock().clients.get(&client)?.device.clone()
-    }
-
     /// How many clients are attached.
     pub fn attached(&self) -> usize {
         self.lock().clients.len()
@@ -1123,15 +1111,13 @@ impl Hub {
                 self.who(client)
             };
             let named = who.clone();
-            let result = crate::caller::from_device(self.device(client), || {
-                dispatch_by(
-                    core,
-                    &request.method,
-                    request.params,
-                    Some(who),
-                    make_output,
-                )
-            });
+            let result = dispatch_by(
+                core,
+                &request.method,
+                request.params,
+                Some(who),
+                make_output,
+            );
             if request.method == "sessions_held_open" {
                 self.track_reports(core, client, named.client);
             } else if let Some(picked) = agreed(&request.method, &result) {
@@ -2375,7 +2361,6 @@ mod tests {
                 protocol: 1,
                 who: named(label),
                 conducts: true,
-                ..Hello::default()
             },
             |joined| {
                 told = joined.clients.iter().map(|c| c.label.clone()).collect();
@@ -2578,7 +2563,6 @@ mod tests {
                 protocol: 1,
                 who: named("old"),
                 conducts: false,
-                ..Hello::default()
             },
             |_| None,
         );
@@ -2619,7 +2603,6 @@ mod tests {
                 protocol: 1,
                 who: named("old"),
                 conducts: false,
-                ..Hello::default()
             },
             |_| None,
         );
@@ -2692,7 +2675,6 @@ mod tests {
                 protocol: 1,
                 who: named("laptop"),
                 conducts: true,
-                ..Hello::default()
             },
             |_| None,
         );
@@ -3559,7 +3541,6 @@ mod tests {
                     protocol: 1,
                     who,
                     conducts: true,
-                    ..Hello::default()
                 },
                 |_| None,
             )
