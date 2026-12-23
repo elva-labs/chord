@@ -2,7 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use chord_link::account_crypto::wire::{MessageState, MessagesState};
+use chord_link::account_crypto::wire::{MessageState, MessagesState, RefusalReason};
+use chord_link::account_mail::Letters;
 use serde_json::{json, Value};
 
 use super::*;
@@ -217,7 +218,7 @@ fn a_sealed_message_the_page_does_not_know_is_answered_with_its_words() {
     let told = |message: &str, text: &str, written: u64| {
         json!({
             "machine": id(2).to_string(), "token": "t-1", "message": message,
-            "text": text, "from": phone, "written": written / 1000,
+            "text": text, "from": phone, "written": written / 1000, "was": null,
         })
     };
     let first = told(M2, "The first", NOW - 9_000);
@@ -312,4 +313,109 @@ fn another_account_answers_nothing_of_this_ones() {
         .answer(&writer.phone.pairing, writer.account + 1, ask, NOW);
     assert!(answer.is_err());
     assert!(writer.holds().is_empty());
+}
+
+/// Lists the computer `n` in the account, as one that collects messages or
+/// not.
+fn lists(writer: &Writer, n: u8, collects: bool) {
+    let mut computer = writer.desk.world.device(n, "Juniper");
+    computer.collects_messages = collects;
+    writer
+        .desk
+        .server
+        .state()
+        .devices
+        .insert(computer.id, computer);
+}
+
+#[test]
+fn a_message_refused_since_its_session_moved_says_where_to() {
+    let writer = Writer::new();
+    for message in [M1, M2] {
+        writer.seals(message, "words");
+        writer.sends("deposit", message);
+    }
+    let letters = Letters::open(&writer.desk.world.client).unwrap();
+    let ids: Vec<Id> = {
+        let state = writer.desk.server.state();
+        state.mailbox.held.keys().copied().collect()
+    };
+    assert_eq!(ids.len(), 2);
+    for (message, to) in ids.iter().zip([Some(id(5)), None]) {
+        let refused = letters.refuse(message, RefusalReason::SessionMoved, to);
+        assert_eq!(refused, Ok(MessageState::Refused));
+    }
+    assert_eq!(
+        writer.ask(json!({ "ask": "stands", "messages": [M1, M2] })),
+        json!({
+            M1: { "state": "refused", "sessionGone": false, "moved": { "to": id(5).to_string() } },
+            M2: { "state": "refused", "sessionGone": false, "moved": { "to": null } },
+        })
+    );
+}
+
+#[test]
+fn a_message_goes_on_only_to_a_computer_of_the_account_that_collects() {
+    let writer = Writer::new();
+    let onward = |to: &str| writer.ask(json!({ "ask": "onward", "machine": to }));
+    let there = id(5).to_string();
+    assert_eq!(onward("juniper"), json!("gone"));
+    assert_eq!(onward(&there), json!("gone"));
+    lists(&writer, 5, false);
+    assert_eq!(onward(&there), json!("collects-none"));
+    lists(&writer, 5, true);
+    writer.desk.server.state().offline = true;
+    assert_eq!(onward(&there), json!("later"));
+    writer.desk.server.state().offline = false;
+    let leaves = json!({ "ask": "leaves", "machine": there });
+    assert_eq!(writer.ask(leaves.clone()), json!(false));
+    assert_eq!(onward(&there), json!("collects"));
+    // A message to it is left in the account from now on.
+    assert_eq!(writer.ask(leaves), json!(true));
+
+    // The account lists it under a certificate that is another's.
+    let other = writer.desk.world.device(6, "Another").certificate;
+    (writer.desk.server.state().devices)
+        .get_mut(&id(5))
+        .unwrap()
+        .certificate = other;
+    assert_eq!(onward(&there), json!("later"));
+    let ask: Ask = serde_json::from_value(json!({ "ask": "onward", "machine": "x" })).unwrap();
+    assert!(!ask.while_locked());
+}
+
+#[test]
+fn words_sent_on_are_never_found_as_the_message_they_were_in() {
+    let writer = Writer::new();
+    writer.seals(M1, "words");
+    let kept = writer
+        .phone
+        .home
+        .path()
+        .join("mail")
+        .join(M1.replace('-', ""));
+    let before = std::fs::read(&kept).unwrap();
+    lists(&writer, 5, true);
+    let there = id(5).to_string();
+    writer.ask(json!({ "ask": "onward", "machine": there }));
+    let seals = || {
+        writer.ask(json!({
+            "ask": "seal", "machine": there, "token": "t-1", "message": M2, "text": "words",
+            "written": NOW - 5_000, "at": "2026-12-23T10:00:00+01:00", "after": null, "was": M1,
+        }))
+    };
+    let signed = seals();
+    assert!(signed.is_object());
+    assert_eq!(writer.files(), 1);
+    assert_eq!(seals(), signed);
+
+    // The app ended before the first one was deleted.
+    std::fs::write(&kept, before).unwrap();
+    let found = writer.ask(json!({ "ask": "orphans", "messages": [], "gone": [] }));
+    assert_eq!(found.as_array().unwrap().len(), 1);
+    assert_eq!(found[0]["message"], M2);
+    assert_eq!(found[0]["was"], M1);
+    assert_eq!(found[0]["machine"], there);
+    assert_eq!(writer.files(), 1);
+    assert_eq!(writer.sends("deposit", M2), json!("waiting"));
 }
