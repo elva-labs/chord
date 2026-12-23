@@ -774,6 +774,11 @@ A message the account or the computer ends is marked in red:
 
 A message that ends on the phone, by **Remove** or because the computer
 refused it, is taken back in the account too, so it does not arrive later.
+After **Undo**, a message that may be in the account waits until the account
+has answered that. If it ended the message, the words go out as a new
+message. If the computer had already collected it, it is on the computer
+like any other. Should the computer let go of it all the same, because it was
+asked back, the words stay on the phone, marked as not taken.
 Signing out or removing the phone ends every message of its that no computer
 has taken: the account gives them to no one.
 
