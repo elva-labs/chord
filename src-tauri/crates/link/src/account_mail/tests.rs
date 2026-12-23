@@ -250,7 +250,7 @@ fn no_message_is_taken_while_a_removal_is_withheld() {
     };
     let allowed = || {
         let letters = Letters::open(&bench.desk.world.client).unwrap();
-        letters.allows(&bench.device).unwrap()
+        letters.phone(&bench.device).unwrap()
     };
     // The phone said it holds a removal the account's log does not give.
     let head = RemovalHead {
@@ -259,8 +259,29 @@ fn no_message_is_taken_while_a_removal_is_withheld() {
     };
     keep([(bench.device, head)].into());
     assert!(read(&bench).is_empty());
-    assert!(!allowed());
+    assert_eq!(allowed(), Phone::Withheld);
     keep(Default::default());
     assert_eq!(texts(&read(&bench)), ["words"]);
-    assert!(allowed());
+    assert!(matches!(allowed(), Phone::Allowed(_)));
+}
+
+#[test]
+fn a_removal_kept_under_a_key_that_leads_nowhere_still_counts() {
+    use crate::account_crypto::removals::RemovalLog;
+    use crate::relay_client::{removals_path, save_removals, KeptRemovals};
+
+    let bench = bench();
+    let ready = write(&bench, 20, "words", None);
+    phone(&bench).deposit_message(&ready.deposit).unwrap();
+    let held = keys::held(&bench.client).unwrap();
+    let other = held.device_keys().unwrap().dsk_public();
+    let kept = KeptRemovals {
+        log: RemovalLog::from_parts(vec![[7; 32].into()], vec![bench.device]),
+        device: id(2),
+        aspks: vec![other],
+        wanted: Default::default(),
+    };
+    let desk = &bench.desk.world.client;
+    save_removals(&removals_path(desk.store().folder()), &id(1), &kept).unwrap();
+    assert!(read(&bench).is_empty());
 }

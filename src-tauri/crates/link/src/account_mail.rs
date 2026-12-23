@@ -7,13 +7,14 @@
 //! [`Letters`] verified. The API holds no word of a message in clear, and
 //! nothing here puts one in an error.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
 use crate::account_api::{Api, Error};
-use crate::account_crypto::envelope::MessagePlace;
+use crate::account_crypto::envelope::{open_label, MessagePlace};
 use crate::account_crypto::message::{
     open_content, seal_message, seal_reason, sign_take_back, verify_message,
 };
@@ -26,7 +27,7 @@ use crate::account_keys::held_removals::{self, Reader};
 use crate::account_phone::keys;
 use crate::account_signin::Client;
 use crate::account_store::Account;
-use crate::relay_client::Peers;
+use crate::relay_client::{host_removals_path, load_removals, removals_path, Peers};
 
 /// What the account says of its mailbox. A service without one and a state
 /// this Chord does not know are off.
@@ -137,6 +138,21 @@ pub enum Mail {
     },
 }
 
+/// How a phone stands with this computer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Phone {
+    /// With its name, empty where that can't be read.
+    Allowed(String),
+    Gone,
+    /// The server withholds a removal, which may be of any phone.
+    Withheld,
+}
+
+struct Phones {
+    peers: Peers,
+    names: HashMap<Id, String>,
+}
+
 /// The computer's side of the mailbox, as one sign-in. It holds the keys it
 /// was opened with, so it is opened again for each visit.
 pub struct Letters {
@@ -144,7 +160,7 @@ pub struct Letters {
     api: Api,
     device: Id,
     folder: PathBuf,
-    peers: OnceLock<Option<Peers>>,
+    phones: OnceLock<Option<Phones>>,
 }
 
 impl Letters {
@@ -159,7 +175,7 @@ impl Letters {
             api: api.asking_once(),
             device,
             folder: client.store().folder().to_path_buf(),
-            peers: OnceLock::new(),
+            phones: OnceLock::new(),
         })
     }
 
@@ -183,11 +199,11 @@ impl Letters {
         loop {
             let page = self.api.messages(after.as_ref())?;
             if !page.messages.is_empty() {
-                let Some(peers) = self.peers()? else {
+                let Some(phones) = self.phones()? else {
                     return Ok(());
                 };
                 for message in page.messages {
-                    if let Some(mail) = self.verified(peers, message) {
+                    if let Some(mail) = self.verified(&phones.peers, message) {
                         take(mail);
                     }
                 }
@@ -202,19 +218,25 @@ impl Letters {
         }
     }
 
-    /// Whether messages of the phone `from` are taken now. One the account
-    /// no longer lists, or a removal names, has none taken.
-    pub fn allows(&self, from: &Id) -> Result<bool, Error> {
-        let peers = self.peers()?;
-        Ok(peers.is_some_and(|peers| peers.allowed(from).is_ok()))
+    /// The name of the phone `from` where its messages are taken now, and
+    /// `Phone::Gone` for one the account no longer lists or a removal
+    /// names.
+    pub fn phone(&self, from: &Id) -> Result<Phone, Error> {
+        Ok(match self.phones()? {
+            None => Phone::Withheld,
+            Some(phones) if phones.peers.allowed(from).is_ok() => {
+                Phone::Allowed(phones.names.get(from).cloned().unwrap_or_default())
+            }
+            Some(_) => Phone::Gone,
+        })
     }
 
     /// The devices whose messages are read: those that may open this
     /// computer. `None` while the server withholds a removal, since any
     /// phone may be the one removed.
-    fn peers(&self) -> Result<Option<&Peers>, Error> {
-        if let Some(peers) = self.peers.get() {
-            return Ok(peers.as_ref());
+    fn phones(&self) -> Result<Option<&Phones>, Error> {
+        if let Some(phones) = self.phones.get() {
+            return Ok(phones.as_ref());
         }
         let devices = self.api.devices()?;
         let trusted = self.account.trusted().ok_or(Error::NotSignedIn)?;
@@ -223,23 +245,28 @@ impl Letters {
             device: self.device,
             aspk: trusted.aspk.clone(),
             removed_here: self.account.removed().iter().copied().collect(),
-            own: self
-                .account
-                .signed_removals()
-                .taken(&self.device)
-                .cloned(),
+            own: self.account.signed_removals().taken(&self.device).cloned(),
         };
+        // A removal kept here counts also where the key it was kept under
+        // no longer leads to the one trusted.
+        let kept = [removals_path, host_removals_path]
+            .into_iter()
+            .filter_map(|path| load_removals(&path(&self.folder), &reader.account));
+        let mut gone = reader.removed_here.clone();
+        gone.extend(kept.flat_map(|kept| kept.log.removed().copied().collect::<Vec<_>>()));
         let log = held_removals::read(&self.api, &self.folder, &reader, &devices)?;
-        let peers = log.map(|log| {
-            Peers::new(
-                &reader.account,
-                &reader.aspk,
-                &devices,
-                log,
-                reader.removed_here,
-            )
+        let peers = log.map(|log| Peers::new(&reader.account, &reader.aspk, &devices, log, gone));
+        let keys = self.account.epoch_keys();
+        let names = devices.devices.iter().filter_map(|device| {
+            let label = device.label.as_slice();
+            let name = open_label(keys?, self.account.id(), &device.id, label).ok()?;
+            Some((device.id, name))
         });
-        Ok(self.peers.get_or_init(|| peers).as_ref())
+        let phones = peers.map(|peers| Phones {
+            peers,
+            names: names.collect(),
+        });
+        Ok(self.phones.get_or_init(|| phones).as_ref())
     }
 
     fn verified(&self, peers: &Peers, message: Message) -> Option<Mail> {
