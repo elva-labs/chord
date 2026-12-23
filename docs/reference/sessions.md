@@ -3591,6 +3591,20 @@ included. When it changed since it was laid, or the saved move cannot be
 proved, nothing is removed, and the line offers only Keep it as it is,
 which keeps everything and forgets the move.
 
+The saved move also stands until the session is written down as one that
+moved here, which is what gives it its row where another machine sent it.
+Where that cannot be written, Chord tries again in the same way, opening
+the session's project if it has to, and the session is not lost meanwhile.
+A list of the moves here that is damaged is set aside under another name
+beside it, and a new one is begun. Sessions that brought queued messages
+are listed apart, so an earlier version of Chord does not offer to undo
+their moves.
+
+A session that is sent here while it still has a row here, since it went
+from this machine before, starts where its work was placed now, and that
+row gives its place to it. Each arrival gives a session its row once. One
+you close stays closed until the session comes here again.
+
 A move that waits for the account has its row in its own project, under On
 other machines, while that project is open and in use, or else in the
 project in use its checkout lies in. Any other, one whose project is not
@@ -3612,19 +3626,24 @@ that you started yourself and that has a conversation to go on with, in a
 project whose sessions sync, once your account has another machine. A
 session in a terminal can be sent as well.
 
-A machine that can take the session is listed first. One that cannot is
-grey, with the reason under its name, such as since when it is asleep or
+A machine that can take the session is listed first when the menu opens,
+and the order stays while it is open. One that cannot is grey, with the reason under its name, such as since when it is asleep or
 offline, that it is not open to your other machines, that it is a server or
-needs a newer Chord, or that the agent or the project is not there. Chord asks each machine that is online when the menu
-opens. One that has not answered can still be picked, and the line says
+needs a newer Chord, or that the agent or the project is not there. Chord
+asks each machine that is online each time the menu opens. One that turns
+out unable goes grey in its place, and the keyboard stays on the machine it
+was on. One that has not answered can still be picked, and the line says
 why if it could not take the session.
 
 A move this way is the same move as [one made from the other
 machine](#moving-a-session-here), and the line above the composer says how
 it stands in the same way. A running turn finishes first, and so do the
 sessions this one started, unless you choose Move now. You can go on
-writing until then. Queued messages go along and are sent there. The line
-asks before the move goes on when:
+writing until then. What stands in the composer by then goes along, not
+sent, with its pictures, its mentions and the files of the project, and
+comes back with Undo. A file from outside the project stays here, since an
+agent on another machine cannot read it, and the composer names it. Queued
+messages go along and are sent there. The line asks before the move goes on when:
 
 - files cannot move, or the work is not carried at all. Move without it
   leaves them on this machine;
@@ -3657,9 +3676,16 @@ asks the other machine to give the session back, by the rules an [Undo
 there](#moving-a-session-here) has: files and a conversation changed there
 since stay on that machine, and the line says so. It is offered, after a
 restart too, until the first message sent there, and not for a session that
-took queued messages along. When the session went on there in another way,
-that machine refuses. A machine that cannot be reached cannot give the
-session back, and the line says that the session is still there. Move here
+took queued messages along. The other machine says whether it can be
+undone, so Undo appears once that machine has answered. When the session
+went on there in another way, that machine refuses.
+
+Undo names the move it is for. One that reaches the other machine late, when
+the session has moved there again since, leaves the newer move alone. When
+no answer to Undo comes back, Chord asks the account where the session is,
+and until that is known the line goes on saying that it moves. A session
+that did come back goes on here. For one that did not, as when the other
+machine cannot be reached, the line says that it is still there. Move here
 then goes on from the copy in the account.
 
 ### Holding a session for a move

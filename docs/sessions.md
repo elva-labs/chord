@@ -138,7 +138,8 @@ it waited on comes back on its card.
 
 To send a session to another machine, choose Move to in its row's menu and
 pick the machine. One that cannot take it is grey and says why. The same
-line follows the move, and queued messages go along. The row stays where it
+line follows the move, and queued messages go along, as do words not sent
+yet. The row stays where it
 was, with the machine's name, and opens the session live there. Undo brings
 it back until your first message there. See [moving a session to another
 machine](reference/sessions.md#moving-a-session-to-another-machine).
