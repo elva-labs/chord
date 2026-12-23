@@ -520,10 +520,10 @@ A computer that keeps what it has taken is asked first what became of a
 message, and its answer counts over the history, except where the history
 names the message by its id: then the agent has it. A message it holds for a
 session that does not run has the session started again. One it let go of
-is marked as not taken, with its words kept. When the computer stopped at
-the very moment it handed a message over and its harness's history does
-not settle it, the phone says so and offers **Send again**, which sends
-the words as a new message. Nothing sends them by itself. A computer that
+is marked as not taken, with its words kept. When the computer can't tell
+whether the agent read a message, and its harness's history does not settle
+it, the phone says so and offers **Send again**, which sends the words as a
+new message. Nothing sends them by itself. A computer that
 does not keep this is read by its receipts and history alone.
 
 A message removed while the computer refuses to withdraw it, and which

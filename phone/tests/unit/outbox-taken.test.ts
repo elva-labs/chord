@@ -102,6 +102,11 @@ test.each(["passed", "refused", "unknown"] as const)("a message the history has 
   expect(b.unsent).toEqual([]);
 });
 
+// The core answers with these exact words.
+test("the computer's words for a message it can't tell of do not say that it stopped", () => {
+  expect(CANT_TELL).toBe("Chord can't tell whether the agent read the message");
+});
+
 test("a message the computer can't tell of is sent again only by the user, as another message", async () => {
   const { fake, sent } = await computer({ [ID]: "unknown" });
   const talk = new Talk(fake.phone, "m", "s");

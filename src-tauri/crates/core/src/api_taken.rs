@@ -10,9 +10,9 @@ use crate::integrated::{Event, Image, MessageSender};
 use crate::late::Before;
 use crate::taken::{Body, Found, Incoming, Row, State, Taken};
 
-/// Why a message an ended process left is not handed over again.
-pub(crate) const UNKNOWN: &str =
-    "Chord stopped just as the message was handed over, and can't tell whether the agent read it";
+/// Why a message the agent may have read is not handed over again. A phone
+/// knows this answer by its words.
+pub(crate) const UNKNOWN: &str = "Chord can't tell whether the agent read the message";
 
 const ALREADY: &str = "that message was sent already";
 

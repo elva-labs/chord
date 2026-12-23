@@ -735,6 +735,15 @@ fn an_older_phone_s_message_the_history_has_is_not_taken_again() {
     stop(&core, &id);
 }
 
+/// The phone knows this answer by its exact words.
+#[test]
+fn the_answer_about_an_unknown_message_does_not_say_that_chord_stopped() {
+    assert_eq!(
+        UNKNOWN,
+        "Chord can't tell whether the agent read the message"
+    );
+}
+
 #[test]
 fn a_recovery_that_comes_late_does_not_undo_another() {
     let place = Place::new("taken-two-recoveries");

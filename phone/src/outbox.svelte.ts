@@ -123,9 +123,9 @@ const NOT_TAKEN = "the agent did not take it";
 export const MAY_ARRIVE = "The computer didn’t confirm removal. This message may still arrive.";
 export const NO_IMAGE = "The image wasn’t saved on this phone.";
 
-/** Why a message is marked that the computer was handing over as it
-    stopped, in the computer's words. */
-export const CANT_TELL = "Chord stopped just as the message was handed over, and can't tell whether the agent read it";
+/** Why a message is marked that the agent may have read, in the computer's
+    words. */
+export const CANT_TELL = "Chord can't tell whether the agent read the message";
 
 /** What the computer answers a message with that it had and let go of. */
 const LET_GO = "the session let go of that message before the agent took it";
