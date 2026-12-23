@@ -112,6 +112,8 @@ import {
   onGiven,
   onDirected,
   onStartedHistory,
+  localStarts,
+  rememberStart,
   onForgotten,
   onMoved,
   onTurn,
@@ -381,7 +383,7 @@ export const PUT_AWAY_AFTER = 5 * 60_000;
 /** The rows on their way to being put away, by key. */
 const puttingAway = new Map<string, ReturnType<typeof setTimeout>>();
 
-/** Closes a started session's row and files it with the earlier sessions,
+/** Closes a started session's row,
     keeping it on its starter's list: the starter did not say it was done
     with it. The list says the workbench put it away. */
 function putAway(key: string) {
@@ -1168,6 +1170,7 @@ function placed(caller: string, id: string): Place | null {
     caller's own id, whose kept token two rows of it running at once leave
     to neither. */
 function forget(caller: string, project: string, id: string) {
+  rememberStart(project, id, caller);
   // Remove the stopped session from the project's list before its
   // starter forgets it. A separately reopened row is its own.
   for (const earlier of wholeLineageOf(id, project)) {
@@ -5184,11 +5187,16 @@ function quotedLine(note: string | null): string | null {
   return `"${chars.length > LINE_CAP ? `${chars.slice(0, LINE_CAP - 1).join("")}…` : line}"`;
 }
 
-/** The id of the session that started this one, when one did: the row's
-    own link, else the one remembered by the row's session id. */
+/** The row's own link, else the caller remembered for this conversation
+    on the machine that runs it. The caller itself may be elsewhere. */
 export function startedFor(key: string | null): string | null {
   if (key === null) return null;
-  return conductor.startedBy[key] ?? ownerOf(byKey(key)?.id ?? null);
+  const direct = conductor.startedBy[key];
+  if (direct !== undefined) return direct;
+  const row = byKey(key);
+  if (!row?.id) return null;
+  const known = owners.get(row.id);
+  return known && hostOf(known.entry.project) === hostOf(row.project) ? known.owner : null;
 }
 
 // A session a caller started answers to the caller: the rows do not call
@@ -5203,7 +5211,9 @@ export function desktopStarters(): Record<string, string> {
     if (hostOf(project) === null)
       for (const row of rows) history.add(row.id);
   const starts = new Map<string, string>();
-  for (const [id, owner] of historyOwners.get(null) ?? []) {
+  const known = new Map(localStarts());
+  for (const [id, owner] of historyOwners.get(null) ?? []) known.set(id, owner);
+  for (const [id, owner] of known) {
     const kept = sessions.tokens[id];
     if ((kept !== undefined && hostOf(kept.project) === null) || history.has(id))
       starts.set(id, byFolder(owner) || outsideFolder(owner) !== null ? "" : owner);
@@ -5212,7 +5222,7 @@ export function desktopStarters(): Record<string, string> {
 }
 
 /** A fresh run may have left no transcript. Its earlier conversations
-    stay in Earlier, but resuming one by hand gives it a row of its own. */
+    belong to it until opened by hand as independent rows. */
 const historyOwners = $derived.by(() => {
   const machines = new Map<string | null, Map<string, string>>();
   for (const { owner, entry } of owners.values()) {
@@ -5229,7 +5239,7 @@ function historyStarter(project: string, id: string): string | null {
   return historyOwners.get(hostOf(project))?.get(id) ?? null;
 }
 
-onStartedHistory((project, id) => historyStarter(project, id) !== null);
+onStartedHistory(historyStarter);
 
 /** What a person knows a session by, by its id: its row's name, and once
     the row has gone the name its caller gave it, or the one it was known

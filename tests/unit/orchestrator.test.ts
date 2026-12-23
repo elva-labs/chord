@@ -204,6 +204,32 @@ describe("a project's sessions", () => {
     }
   });
 
+  it("keeps a main row whose id also names a child on a different machine", () => {
+    const main = live(A, "pty-1", "same");
+    main.status = "dormant";
+    main.unread = false;
+    conductor.started.gone = [
+      { id: "same", project: "chord://lab" + A, worktree: null, agent: "claude-code", name: null, left: "done" },
+    ];
+    expect(keys(ownFor(A))).toEqual([main.key]);
+  });
+
+  it("hides finished children of a missing starter unless they need attention or were detached", () => {
+    const child = live(A, "pty-1", "sid-1");
+    conductor.startedBy[child.key] = "gone";
+    child.status = "dormant";
+    child.unread = false;
+    expect(ownFor(A)).toEqual([]);
+    child.unread = true;
+    expect(keys(ownFor(A))).toEqual([child.key]);
+    child.unread = false;
+    child.needs = "permission";
+    expect(keys(ownFor(A))).toEqual([child.key]);
+    child.needs = null;
+    child.detached = true;
+    expect(keys(ownFor(A))).toEqual([child.key]);
+  });
+
   it("stands a session whose starter is gone in its own project", () => {
     const session = live(A, "pty-1", "sid-1");
     conductor.startedBy[session.key] = "sid-gone";

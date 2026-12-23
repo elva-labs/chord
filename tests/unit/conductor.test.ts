@@ -146,7 +146,7 @@ import { defaultWorkflow, describeWorkflow, reset as resetWorkflows, stepFacts }
 import { instructionLines } from "$lib/workflowInstructions";
 import { BOUNDED, BOUNDED_TYPED, FORGED } from "../forgedName";
 import type { Workflow } from "$lib/core";
-import { pickResume, resume } from "$lib/resume.svelte";
+import { offered, pickResume, resume } from "$lib/resume.svelte";
 import { AGENT_READS_ONLY, agentNote, OUTCOME_ASK, UNANSWERED_END, UNANSWERED_HEAD } from "$lib/instructions";
 import { describeHarnesses, harnessDescriptor, harnesses } from "$lib/harness.svelte";
 import { resetSessionKinds, sessionKinds } from "$lib/sessionKind.svelte";
@@ -546,7 +546,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("keeps finished starts in Earlier even when the project still claims their transcripts", () => {
+it("excludes finished starts from Earlier even when the project still claims their transcripts", () => {
   const ids = ["ended", "done", "closed", "ordinary"];
   sessions.mine[A] = ids;
   sessions.history[A] = ids.map((id) => ({
@@ -558,7 +558,7 @@ it("keeps finished starts in Earlier even when the project still claims their tr
     account: left === "closed" ? null : "Work",
   }));
   expect(historyFor(A).map((entry) => entry.id)).toEqual(["ordinary"]);
-  expect(outsideFor(A).map((entry) => entry.id)).toEqual(["ended", "done", "closed"]);
+  expect(outsideFor(A)).toEqual([]);
 });
 
 it("shares put-away local starts without requiring the starter to be open or sharing outside paths", () => {
@@ -639,11 +639,11 @@ it("supplements desktop starts with the serving core's usage logs", async () => 
   for (const desktop of [undefined, { rows: {}, waiting: {} }]) {
     takeRemoteStarts(host, { ...data, desktop });
     expect(historyFor(project).map(row => row.id)).toEqual(["main"]);
-    expect(outsideFor(project).map(row => row.id)).toEqual(["child"]);
+    expect(outsideFor(project)).toEqual([]);
   }
   takeRemoteStarts(host, { ...data, desktop: { rows: {}, waiting: {}, starters: { main: "local" } } });
   expect(historyFor(project)).toEqual([]);
-  expect(outsideFor(project).map(row => row.id)).toEqual(ids);
+  expect(outsideFor(project)).toEqual([]);
 });
 
 it("keeps a desktop detachment visible even through a logged successor", async () => {
@@ -670,7 +670,7 @@ it("keeps a desktop detachment visible even through a logged successor", async (
   }));
   takeRemoteStarts(host, data);
   expect(historyFor(project).map(row => row.id)).toEqual(["first"]);
-  expect(outsideFor(project).map(row => row.id)).toEqual(["fresh"]);
+  expect(outsideFor(project)).toEqual([]);
   data.desktop.detached.first = "unrelated";
   takeRemoteStarts(host, data);
   expect(historyFor(project)).toEqual([]);
@@ -725,7 +725,7 @@ it("folds a host's started history by lineage but keeps unrelated main rows shar
   }
   takeRemoteStarts(host, data);
   expect(historyFor(project).map(row => row.id)).toEqual(["same-token", "ambiguous", "ordinary"]);
-  expect(outsideFor(project).map(row => row.id)).toEqual(["first"]);
+  expect(outsideFor(project)).toEqual([]);
   expect(historyFor(A).map(row => row.id)).toEqual(ids);
   expect(conductor.started).toEqual({});
   takeRemoteStarts(host, emptySessionStore());
@@ -8070,7 +8070,7 @@ describe("a session the user closed or the app lost", () => {
     expect(sessions.mine[A]).toContain("sid-1");
     await handle(call("stop", { session: "sid-1" }, as));
     expect(historyFor(A)).toEqual([]);
-    expect(outsideFor(A).map((entry) => entry.id)).toEqual(["sid-1"]);
+    expect(outsideFor(A)).toEqual([]);
     expect(last().content).toBe(
       "Session sid-1 was not running: the user closed it. It is off your list now, and not offered to resume.",
     );
@@ -8842,7 +8842,7 @@ describe("a session whose work is over", () => {
     return row;
   }
 
-  it.each(["ended", "done"] as const)("keeps the previous transcript in Earlier when a fresh start is %s without a transcript", async (left) => {
+  it.each(["ended", "done"] as const)("can find the previous transcript by id when a fresh start is %s without a transcript", async (left) => {
     const { goOnAtFigure, resetGoingOn } = await import("$lib/goingOn.svelte");
     resetGoingOn();
     onTestFinished(() => {
@@ -8870,17 +8870,20 @@ describe("a session whose work is over", () => {
     expect(conductor.started[tok(ME)]).toContainEqual(expect.objectContaining({ id: "fresh", left }));
     expect(sessions.mine[A]).toContain("sid-1");
     expect(historyFor(A)).toEqual([]);
-    expect(outsideFor(A).map((entry) => entry.id)).toEqual(["sid-1"]);
+    expect(outsideFor(A)).toEqual([]);
 
     await handle(call("stop", { session: "fresh" }));
     expect(last().error).toBeNull();
     expect(conductor.started[tok(ME)]).toBeUndefined();
     expect(historyFor(A)).toEqual([]);
-    expect(outsideFor(A).map((entry) => entry.id)).toEqual(["sid-1"]);
+    expect(outsideFor(A)).toEqual([]);
 
     const { heldRowOf } = await import("$lib/sessionsHeld.svelte");
     resume.project = A;
-    pickResume(outsideFor(A)[0]);
+    resume.query = "sid-1";
+    expect(offered().map(row => row.id)).toEqual(["sid-1"]);
+    pickResume(offered()[0]);
+    resume.query = "";
     expect(heldRowOf(byKey(sessions.active!)!)).toMatchObject({
       token: row.token, conversation: "sid-1", starter: null, detached: true,
     });
@@ -8901,7 +8904,7 @@ describe("a session whose work is over", () => {
     expect(sessions.mine[A]).not.toContain("sid-1");
   });
 
-  it("keeps an exited start in Earlier after a restart before its row closed", async () => {
+  it("omits an exited start from Earlier after a restart before its row closed", async () => {
     await rested();
     past[A] = [{ id: "sid-1", title: "Finished", modified: Date.now() / 1000, size: 100, cwd: null }];
     ended({ id: "pty-1", code: 0, clean: true });
@@ -8912,7 +8915,7 @@ describe("a session whose work is over", () => {
     expect(conductor.started[caller].find((entry) => entry.id === "sid-1")).not.toHaveProperty("left");
     expect(sessions.mine[A]).toContain("sid-1");
     expect(historyFor(A)).toEqual([]);
-    expect(outsideFor(A).map((entry) => entry.id)).toEqual(["sid-1"]);
+    expect(outsideFor(A)).toEqual([]);
   });
 
   it("keeps a row when a restarted starter has lost the report it heard", async () => {

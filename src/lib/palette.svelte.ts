@@ -64,6 +64,8 @@ import {
   otherWay,
   openPast,
   everyPast,
+  pastStarter,
+  mainOrActive,
   pickedForStart,
   loadMissingHistories,
   rowName,
@@ -584,7 +586,7 @@ function pastItems(query: string, now: number): PaletteItem[] {
     .map((project) => project.path)
     .filter((path) => !isChatsFolder(path))
     .flatMap((path) =>
-      everyPast(path).map((transcript) => ({
+      everyPast(path).filter(row => pastStarter(path, row.id) === null).map((transcript) => ({
         at: turnAt(transcript),
         item: {
           kind: "past",
@@ -629,7 +631,7 @@ export function readPastForGoTo() {
 export function goToItems(query: string): PaletteItem[] {
   const now = Date.now();
   const rows = sessions.all
-    .filter((session) => !isChat(session))
+    .filter((session) => !isChat(session) && mainOrActive(session))
     .sort((a, b) => lastChanged(b) - lastChanged(a))
     .map((session): PaletteItem => ({
       kind: "session",

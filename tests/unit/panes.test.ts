@@ -1413,6 +1413,25 @@ describe("SessionsPane", () => {
     expect(labels()).toEqual(shown);
   });
 
+  it("opens a dormant child from its past starter without creating another row", async () => {
+    workspace.open.push(repo("/repo", "repo"));
+    workspace.active = "/repo";
+    fake.transcripts = ["lead", "child"].map(id => ({
+      id, title: id, modified: Math.floor(Date.now() / 1000), size: 1,
+    }));
+    sessions.mine["/repo"] = ["lead", "child"];
+    sessions.tokens.lead = { project: "/repo", token: "lead-token" };
+    const child = reopened("/repo", "child", "claude-code", null, null, null);
+    conductor.startedBy[child.key] = "lead-token";
+    child.unread = false;
+    render(SessionsPane);
+    await fireEvent.click(await screen.findByTestId("finished-fold"));
+    expect(screen.queryByTestId("earlier-fold")).toBeNull();
+    await fireEvent.click(screen.getByTestId("finished-session"));
+    expect(sessions.active).toBe(child.key);
+    expect(sessions.all).toHaveLength(1);
+  });
+
   // A past session is over, so it stands after every row left open at
   // the last quit, however lately it changed, and the fold takes it
   // before any of those.
@@ -1492,7 +1511,7 @@ describe("SessionsPane", () => {
 
   // A moved row that needs the user stands out of Earlier while it does,
   // and goes back once that is over unless it was active since the move.
-  it("stands a moved row out of Earlier while it asks, is unread, or its started one asks", async () => {
+  it("keeps a moved row visible while it needs attention or a child runs or asks", async () => {
     workspace.open.push(repo("/repo", "repo"));
     workspace.active = "/repo";
     const one = create("/repo", null, "claude-code");
@@ -1517,13 +1536,15 @@ describe("SessionsPane", () => {
     byKey(one.key)!.unread = false;
     await waitFor(() => expect(fold()).toHaveTextContent("Earlier · 1"));
 
-    // A session it started that asks holds it out too.
+    // A running child holds its starter out of Earlier, as does a pending request.
     const kid = create("/repo", null, "claude-code");
     conductor.startedBy[kid.key] = one.token;
     started(kid.key, "pty-3", "session-3");
-    await waitFor(() => expect(fold()).toHaveTextContent("Earlier · 1"));
-    byKey(kid.key)!.needs = "permission";
     await waitFor(() => expect(fold()).toBeNull());
+    byKey(kid.key)!.needs = "permission";
+    byKey(kid.key)!.status = "dormant";
+    await tick();
+    expect(fold()).toBeNull();
     byKey(kid.key)!.needs = null;
     await waitFor(() => expect(fold()).toHaveTextContent("Earlier · 1"));
 

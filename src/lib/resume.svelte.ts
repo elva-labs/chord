@@ -16,7 +16,14 @@ import { touch } from "$lib/projects.svelte";
 import {
   openPast,
   historyLabel,
+  hasName,
+  forProject,
+  select,
   outsideFor,
+  pastStarter,
+  byToken,
+  shownName,
+  sessions,
   type HistoryEntry,
 } from "$lib/sessions.svelte";
 
@@ -52,16 +59,18 @@ function queryWords(): string[] {
     every agent's, newest first, narrowed to the ones holding every word of the query in
     their name, their id or the worktree they ran in. */
 export function offered(): HistoryEntry[] {
-  if (resume.project === null) return [];
-  const all = outsideFor(resume.project, resume.agent);
+  const project = resume.project;
+  if (project === null) return [];
   const words = queryWords();
+  const all = outsideFor(project, resume.agent, words.length > 0);
   if (words.length === 0) return all;
   return all.filter((entry) => {
+    const child = pastStarter(project, entry.id) !== null;
     const text = [
-      historyLabel(entry),
+      !child || hasName(entry) ? historyLabel(entry) : "",
       entry.title ?? "",
       entry.id,
-      entry.cwd ? lastSegment(entry.cwd) : "",
+      entry.cwd && !child ? lastSegment(entry.cwd) : "",
     ]
       .join(" ")
       .toLowerCase();
@@ -69,12 +78,27 @@ export function offered(): HistoryEntry[] {
   });
 }
 
+/** Prefer the starter's current name, then its saved name or conversation id. */
+export function startedBy(entry: HistoryEntry): string | null {
+  if (resume.project === null) return null;
+  const owner = pastStarter(resume.project, entry.id);
+  if (owner === null) return null;
+  const row = byToken(owner);
+  if (row) return shownName(row);
+  const id = Object.keys(sessions.tokens).find(id => sessions.tokens[id].token === owner);
+  return id ? sessions.names[id] ?? id : "another session";
+}
+
 /** Starts the session as a live one and closes. */
 export function pickResume(entry: HistoryEntry) {
   if (resume.project === null) return;
   touch(resume.project);
-  const session = openPast(resume.project, entry);
-  session.madeTree = treeMadeFor(entry.id, entry.cwd ?? null);
+  const held = forProject(resume.project).find(row => row.id === entry.id);
+  if (held) select(held.key);
+  else {
+    const session = openPast(resume.project, entry);
+    session.madeTree = treeMadeFor(entry.id, entry.cwd ?? null);
+  }
   closeResume();
   focusPane("agent");
 }

@@ -32,7 +32,7 @@ import {
 import { linkFor, send as sendIntegrated, takesMessage } from "$lib/integrated.svelte";
 import { lastSegment } from "$lib/paths";
 import { isChatsFolder } from "$lib/chats.svelte";
-import { activeShown, isLive, shownName, sessions, since, statusLabel, type Session } from "$lib/sessions.svelte";
+import { activeShown, isLive, mainOrActive, rowStarter, shownName, sessions, since, statusLabel, type Session } from "$lib/sessions.svelte";
 import { shown } from "$lib/unseen";
 import { projectLabel, workspace } from "$lib/workspace.svelte";
 import { drawnWith } from "$lib/projects.svelte";
@@ -73,10 +73,13 @@ const tree = $derived.by(() => {
       if (list === undefined) started.set(id, [session]);
       else list.push(session);
     }
-    let parent = id === null ? null : starterOf(session, id);
+    const owner = rowStarter(session);
+    let parent = owner ? starterOf(session, owner) : null;
     if (parent !== null && isChatsFolder(parent.project) && !isChatsFolder(session.project)) {
-      chats.set(session.key, parent);
-      parent = null;
+      if (mainOrActive(session)) {
+        chats.set(session.key, parent);
+        parent = null;
+      }
     }
     if (parent === null) {
       const list = own.get(session.project);
@@ -173,8 +176,7 @@ export function summaryLine(session: Session): string | null {
 }
 
 /** The row of the session that started this one, while the window has
-    it. A session whose starter is gone has no parent here and stands in
-    its own project like any other. */
+    it. A session whose starter is gone has no parent here. */
 export function parentOf(session: Session): Session | null {
   return tree.parents.get(session.key) ?? null;
 }
@@ -185,11 +187,13 @@ export function childrenOf(session: Session): Session[] {
   return tree.children.get(session.key) ?? [];
 }
 
-/** The sessions drawn under a project's name: its own, and any whose
+/** The sessions drawn under a project's name: its own, and active children whose
     starter the window no longer has. A session started by one still here
     hangs under that one instead, whichever project it runs in. */
 export function ownFor(project: string): Session[] {
-  return tree.own.get(project) ?? [];
+  return (tree.own.get(project) ?? []).filter(row =>
+    mainOrActive(row) || isAsking(row) || childrenOf(row).some(child => mainOrActive(child) || isAsking(child)),
+  );
 }
 
 /** The chat that started a session drawn in its own project, while the
