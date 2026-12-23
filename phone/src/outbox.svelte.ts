@@ -51,7 +51,9 @@
  * limit until the account answers. One the user takes back is taken back
  * in the account first, and stays, said to be taken back, until the account
  * or the computer answered. One that ends here otherwise is taken back
- * there too, so nothing said to be not sent arrives later.
+ * there too, so nothing said to be not sent arrives later. It goes to the
+ * computer only once the phone kept that it does: after a restart, one not
+ * kept so is given back on the account's word alone.
  *
  * Drafts and untaken words are sealed in an account-bound no-backup file.
  * Its independent random key is held by the platform keychain. Request
@@ -97,7 +99,8 @@ export interface Mail {
   offline?: boolean;
   /** The account answered, but does not take it for now. */
   slow?: boolean;
-  /** It went to the computer directly, or may have. */
+  /** It went to the computer directly, or may have. It goes only once this
+      is on the phone's disk. */
   direct?: boolean;
   /** The user takes it back. */
   back?: boolean;
@@ -399,6 +402,17 @@ export class Outbox {
 
   async #save() {
     try { await persistNow?.(); } catch { /* It goes on from memory when a save fails. */ }
+  }
+
+  /** Keeps that the message goes to the computer now. Answers whether it
+      may: one the account may have too does not where that was not kept. */
+  async #keptGoing(message: Unsent): Promise<boolean> {
+    try {
+      // Before the saved words are read, none of them say otherwise.
+      if (persistNow) await persistNow();
+      else if (loaded) return message.mail === undefined;
+      return true;
+    } catch (error) { return message.mail === undefined || completed(error); }
   }
 
   #forget(id: string) {
@@ -1170,13 +1184,19 @@ export class Outbox {
           message.doubtful = previouslyDoubtful;
           if (message.mail) message.mail.direct = previouslyDirect;
         };
-        const leaves = () => {
+        /** Answers whether it may go now. Tried again after a while. */
+        const leaves = async () => {
           message.doubtful = true;
           if (message.mail) message.mail.direct = true;
+          if (await this.#keptGoing(message)) return true;
+          neverLeft();
+          if (!waits()) return false;
+          message.state = "waiting";
+          this.shown?.waiting?.(id);
+          await this.#whenBack(phone, message);
+          return false;
         };
-        leaves();
-        try { await persistNow?.(); }
-        catch { /* The in-memory delivery remains available when sealing fails. */ }
+        if (!await leaves()) continue;
         if (!waits()) return;
         message.state = "sending";
         this.shown?.sending?.(id);
@@ -1191,8 +1211,7 @@ export class Outbox {
           if (!waits()) return;
           message.run = snapshot?.run ?? null;
           message.instance = snapshot?.instance ?? null;
-          leaves();
-          try { await persistNow?.(); } catch { /* Sending remains available when a save fails. */ }
+          if (!await leaves()) continue;
           if (!waits()) return;
           await this.#call(phone, "integrated_send", params);
         }

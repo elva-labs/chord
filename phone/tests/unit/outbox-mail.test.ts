@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { CANT_TELL, COMPUTER_GONE, EXPIRED, NOT_ACCEPTED, Outbox, SESSION_GONE, clearOutboxes, followOutgoing, localTime, outboxOf, savedOutboxes } from "../../src/outbox.svelte";
 import { lock } from "../../src/gate.svelte";
 import { Talk } from "../../src/talk.svelte";
-import { AWAY, type MailAsk, type MailOrphan, type MailStand, type MailState, type SessionsList } from "../../src/phone";
+import { AWAY, NOT_RUNNING, type MailAsk, type MailOrphan, type MailStand, type MailState, type SessionsList } from "../../src/phone";
 import { fakePhone } from "./fakePhone";
 
 const HERE: SessionsList = { inAccount: true, relay: { state: "connected" }, sessions: [], machines: [{ device: "m", name: "Studio", platform: "linux", state: "online", lastSeen: 0, follows: "held" }] };
@@ -691,4 +691,63 @@ test("one taken back by an app that ended before it kept that is asked of the co
   await it.crash(JSON.stringify(saved));
   await settle(20_000);
   expect(at(A)).toBe("unsure");
+});
+
+test("a message goes to the computer only once the phone kept that it does", async () => {
+  const it = await account();
+  send(it, A);
+  await settle(500);
+  const before = it.words();
+  const write = it.fake.phone.outgoing!;
+  it.fake.phone.outgoing = async () => { throw Error("disk"); };
+  it.fake.setSessions(HERE);
+  await settle(10_000);
+  expect(it.sent).toEqual([]);
+  expect([at(A), it.held[A]]).toEqual(["account", "waiting"]);
+  // Nothing went there, so the words come back with no word from it.
+  it.fake.phone.outgoing = write;
+  it.fake.setSessions(GONE);
+  await it.crash(before);
+  await settle();
+  outboxOf("m", "s").takeBackMailed(it.fake.phone, A);
+  await settle();
+  expect(outboxOf("m", "s").text).toBe("Message 1");
+});
+
+test("a message whose way could not be kept goes once it can, and is then the computer's to give back", async () => {
+  const it = await account();
+  send(it, A);
+  await settle(500);
+  const write = it.fake.phone.outgoing!;
+  it.fake.phone.outgoing = async () => { throw Error("disk"); };
+  it.fake.setSessions(HERE);
+  await settle(10_000);
+  let kept: string | null = null;
+  it.fake.answerCall("integrated_send", (params) => { kept ??= it.words(); it.sent.push(params); });
+  it.fake.phone.outgoing = write;
+  await settle(4000);
+  expect(it.sent.map(({ message }) => message)).toEqual([A]);
+  it.fake.setSessions(GONE);
+  it.fake.answerCall("integrated_withdraw", () => { throw { message: AWAY }; });
+  await it.crash(kept);
+  await settle();
+  outboxOf("m", "s").takeBackMailed(it.fake.phone, A);
+  await settle(5000);
+  expect(at(A)).toBe("unsure");
+  expect(outboxOf("m", "s").text).toBe("");
+});
+
+test("a message for a session that is started again goes there only once the phone kept that it does", async () => {
+  const it = await account(HERE);
+  const write = it.fake.phone.outgoing!;
+  let runs = false;
+  it.fake.answerCall("sessions_held_resume", () => { runs = true; it.fake.phone.outgoing = async () => { throw Error("disk"); }; return { machine: "m", token: "s" }; });
+  it.fake.answerCall("integrated_send", (params) => { if (!runs) throw { message: NOT_RUNNING }; it.sent.push(params); });
+  send(it, A);
+  await settle(10_000);
+  expect(runs).toBe(true);
+  expect(it.sent).toEqual([]);
+  it.fake.phone.outgoing = write;
+  await settle(4000);
+  expect(it.sent.map(({ message }) => message)).toEqual([A]);
 });

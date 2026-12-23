@@ -684,7 +684,10 @@ Send seals the message and signs it with the phone's device key, once. The
 sealed copy is written to a file on the phone and then sent. Every later
 try sends the same bytes, also after the app was closed or the phone
 restarted. The words themselves are kept with the
-[drafts and untaken messages](#privacy). A lock right after Send does not
+[drafts and untaken messages](#privacy). The phone also keeps with them that
+a message goes straight to the computer, before it does. Where that can't be
+saved, the message goes only by way of the account, and the phone tries
+again to save it every two seconds while the computer is connected. A lock right after Send does not
 stop a message that is already sealed, for as long as the system lets the
 app run. One not sealed yet is sealed after the next unlock.
 
