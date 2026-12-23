@@ -1948,8 +1948,9 @@ after a restart, when it waits to be resumed like any other.
 
 ### When the session already runs in a terminal
 
-A conversation can be asked for while its session already runs in a
-terminal, on this machine or another. The row then shows that terminal.
+A session can be asked for, as a conversation or in a terminal, while it
+already runs in a terminal, on this machine or another. The row then shows
+the terminal that runs.
 A first prompt and the messages waiting for the run are typed into it, one
 at a time, each once the agent has ended a turn, asks nothing and has none
 of the user's words half written on its line. A line typed sooner could

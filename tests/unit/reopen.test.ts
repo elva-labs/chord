@@ -52,6 +52,7 @@ import {
 } from "$lib/terminals.svelte";
 import { adoptWorkflows, defaultWorkflow, reset as resetWorkflows } from "$lib/workflows.svelte";
 import { resetSwitches, switches } from "$lib/switches.svelte";
+import { dropWaiting, resetTerminalWork, waitingFor } from "$lib/terminalWork.svelte";
 
 /** The answer a host gives for a project on it, held until released. */
 const host = vi.hoisted(() => ({
@@ -490,6 +491,55 @@ describe("terminals on another machine", () => {
     expect(row.following).toBe(true);
     close(row.key);
     expect(takenUp.detached).toContain(PTY);
+  });
+
+  describe("with a first prompt", () => {
+    afterEach(resetTerminalWork);
+    const asked = () => {
+      takenUp.conflict = "pty-7";
+      return create(R, "conv-7", "claude-code", null, "Count the files", null, null, undefined, "terminal");
+    };
+
+    it("holds the prompt for the live terminal it is shown instead of the one it was to start", async () => {
+      const row = asked();
+      expect(await launch(row.key, 80, 24, () => {})).toBe(true);
+      expect(row.ptyId).toBe(PTY);
+      expect(waitingFor(row.key)).toEqual(["Count the files"]);
+      // Held once: a later start of the row does not give it again.
+      expect(row.prompt).toBeNull();
+    });
+
+    it("holds it while the machine is out of reach, and not again once the terminal is shown", async () => {
+      const row = asked();
+      takenUp.away.add(PTY);
+      expect(await launch(row.key, 80, 24, () => {})).toBe(false);
+      expect(waitingFor(row.key)).toEqual(["Count the files"]);
+      takenUp.away.clear();
+      retakeTerminals("chord://lab");
+      expect(await launch(row.key, 80, 24, () => {})).toBe(true);
+      expect(waitingFor(row.key)).toEqual(["Count the files"]);
+    });
+
+    it("holds it where the terminal ended before it could be shown", async () => {
+      const row = asked();
+      takenUp.ended.set(PTY, { code: 0, clean: true });
+      expect(await launch(row.key, 80, 24, () => {})).toBe(false);
+      expect(row.status).toBe("exited");
+      expect(waitingFor(row.key)).toEqual(["Count the files"]);
+    });
+
+    it("gives it to the run the row starts where a terminal here has gone", async () => {
+      takenUp.conflict = "pty-7";
+      takenUp.gone.add("pty-7");
+      const row = create(A, "conv-7", "claude-code", null, "Count the files", null, null, undefined, "terminal");
+      expect(await launch(row.key, 80, 24, () => {})).toBe(false);
+      expect(row.status).toBe("dormant");
+      expect(waitingFor(row.key)).toEqual([]);
+      takenUp.conflict = null;
+      wake(row.key);
+      expect(await launch(row.key, 80, 24, () => {})).toBe(true);
+      expect(spawned.at(-1)?.prompt).toBe("Count the files");
+    });
   });
 
   it("keeps a run id out of a terminal error when the live run is integrated", async () => {

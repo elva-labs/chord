@@ -178,6 +178,7 @@ import {
   type Session,
   type Told,
   onWaitingCheck,
+  unsentTo,
 } from "$lib/sessions.svelte";
 import { orchestratorPrompt, startsOnly } from "$lib/workflowInstructions";
 import { workflowNamed } from "$lib/workflows.svelte";
@@ -1375,14 +1376,6 @@ export function onForks(hooks: ForkHooks) {
     device is starting again at that moment. */
 const STARTED_ELSEWHERE = "being started again on another device";
 
-let terminalRun: (key: string, words: string[]) => void = () => {};
-
-/** Who takes what a row had to say to its run, where that run turns out
-    to be a terminal. */
-export function onTerminalRun(how: (key: string, words: string[]) => void) {
-  terminalRun = how;
-}
-
 /** Takes the first prompt not sent yet and the messages waiting for the
     run off a row, in the order they were to go. A terminal is typed words
     alone, so images left out are named. */
@@ -1407,7 +1400,7 @@ async function startFailed(key: string, link: Link, error: unknown) {
     if (error.terminal) {
       const unsent = takeUnsent(row, link, error);
       followTerminal(row, error.handle);
-      if (unsent.length > 0) terminalRun(key, unsent);
+      if (unsent.length > 0) unsentTo(key, unsent);
       return;
     }
     if (await reattach(key, error.handle, true, { following: true }) === "up") {

@@ -10,8 +10,8 @@
  */
 import { SvelteMap } from "svelte/reactivity";
 import { idle, oneLine, runsShell, slashLed, typeLine } from "$lib/conductor.svelte";
-import { onTerminalRun, send as sendIntegrated } from "$lib/integrated.svelte";
-import { byKey, drafting, type Session } from "$lib/sessions.svelte";
+import { send as sendIntegrated } from "$lib/integrated.svelte";
+import { byKey, drafting, onTerminalRun, type Session } from "$lib/sessions.svelte";
 
 /** The words that wait, oldest first, by the row's key. */
 const waiting = new SvelteMap<string, string[]>();

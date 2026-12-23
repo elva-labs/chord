@@ -3195,6 +3195,19 @@ export function followTerminal(row: Session, ptyId: string) {
   takeUpTerminal(row.key, ptyId);
 }
 
+let terminalRun: (key: string, words: string[]) => void = () => {};
+
+/** Who takes what a row had to say to its run, where that run turns out
+    to be a terminal that already runs. */
+export function onTerminalRun(how: (key: string, words: string[]) => void) {
+  terminalRun = how;
+}
+
+/** Hands on what a row had to say to a terminal it did not start. */
+export function unsentTo(key: string, words: string[]) {
+  terminalRun(key, words);
+}
+
 /** Shows again each terminal row on `host` that waited for it to be
     reached. */
 export function retakeTerminals(host: string) {
@@ -3736,7 +3749,16 @@ export async function launch(
       }
       if (byKey(key) !== session) return false;
       session.following = hostOf(session.project) !== null;
-      return (await tookUp(key, error.handle, false, cols, rows, onOutput)) === true;
+      const shown = await tookUp(key, error.handle, false, cols, rows, onOutput);
+      // The live terminal was not started with the prompt. A row left to
+      // start a run of its own gives it to that run.
+      const startsOwn = session.status === "dormant" && !takingUp.has(key);
+      if (byKey(key) === session && session.prompt !== null && !startsOwn) {
+        const unsent = session.prompt;
+        session.prompt = null;
+        if (unsent.trim() !== "") unsentTo(key, [unsent]);
+      }
+      return shown === true;
     }
     // A conversation held where it went back is not resumed in a terminal
     // without the user's say: the row says so, and offers to open it as a
