@@ -450,9 +450,10 @@ On to begin with. Chord asks Claude Code to give newer models the tools
 to keep [a list of steps](sessions.md#the-agents-steps). Using them takes
 time and tokens. Off leaves the choice to Claude Code. Lists it sends
 either way still show. The choice applies when a conversation in Chord
-starts or resumes, on this machine or a remote one. Only the user can
-change it. A settings file without `stepTools` reads as on. Versions
-that do not know the field keep it when saving.
+starts or resumes, on this machine or a remote one. A start or resume
+from the phone uses the preference saved on the computer running the
+agent. Only the user can change it. A settings file without `stepTools`
+reads as on. Versions that do not know the field keep it when saving.
 
 ### Agents and teams
 

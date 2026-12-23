@@ -1896,7 +1896,10 @@ after a restart, when it waits to be resumed like any other.
 When the agent starts work on a list of two or more steps, the desktop
 shows one line above the message box. It gives the first step under way
 in the agent’s words. “3 of 6” counts the two finished steps and one
-under way, wherever they come in the list. The words stay between steps.
+under way, wherever they come in the list. A step the agent marks done
+without announcing its start counts too. The words stay between steps.
+When Claude Code adds a task after finishing every step, a new list starts.
+
 Press the line to open the list upward at the current step. Long names
 wrap there and the list scrolls. A question closes the list until you
 answer and sits between the line and the message box.
@@ -1909,13 +1912,15 @@ A subagent’s list stays in its own run.
 Stopping leaves the line grey with “Stopped at 3 of 6” and marks work
 under way “Not finished”. A turn that ends with work left says how many
 steps remain. The line stays until your next message and returns when
-the agent takes up the list again. While the agent waits for background
-work the line stays as it was.
+the agent takes up the list again. A refused message leaves it in place.
+While the agent waits for a subagent to report, the line stays as it was.
+A server left running in the background does not keep the turn open.
 
 “All 6 steps done” stays through the answer and for about a second and
 a half after the turn ends. The line waits for you to close the list and
-move the pointer away. With reduced motion the words change and the line
-leaves without a fade.
+move the pointer away. Closing the finished list with the keyboard puts
+focus back in the message box. With reduced motion the words change and
+the line leaves without a fade.
 
 “Planned 6 steps” stands where the agent made the list. Once the line
 leaves, press those words to see the final list. A plan the agent writes
