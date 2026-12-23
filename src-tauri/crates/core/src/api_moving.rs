@@ -8,6 +8,61 @@ use crate::{held_moves, integrated};
 use std::path::Path;
 
 impl Core {
+    /// Work starts in the run `id`: a session that moved here goes on here
+    /// from now on, whichever device asked for it, and is not moved back.
+    /// Refuses where it is on its way back already.
+    pub(super) fn goes_on_here(&self, id: &str) -> Result<(), String> {
+        #[cfg(all(
+            any(target_os = "macos", target_os = "windows", target_os = "linux"),
+            not(target_env = "musl")
+        ))]
+        if let (Some(account), Some(token)) =
+            (&self.account, self.run(id).ok().and_then(|run| run.token))
+        {
+            return account.stay_here(token.trim());
+        }
+        let _ = id;
+        Ok(())
+    }
+
+    /// Moves the session `token` back to the machine it came from, ending
+    /// its run here first, also one that is only starting.
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows", target_os = "linux"),
+        not(target_env = "musl")
+    ))]
+    pub fn move_back(&self, token: &str) -> Result<crate::account_here::MovedBack, String> {
+        let token = token.trim();
+        self.account()?.move_back(token, || self.end_runs_of(token))
+    }
+
+    /// Ends the runs of the session `token`, which starts none any more.
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows", target_os = "linux"),
+        not(target_env = "musl")
+    ))]
+    pub(super) fn end_runs_of(&self, token: &str) -> Result<(), String> {
+        // A start under way holds the gate until its run is known.
+        drop(self.move_gate.write().map_err(|e| e.to_string())?);
+        if self.sessions.holding(token).is_some() {
+            return Err("It runs in a terminal here. Close that first.".into());
+        }
+        let runs: Vec<String> = self
+            .runs
+            .lock()
+            .map_err(|e| e.to_string())?
+            .iter()
+            .filter(|(id, run)| {
+                run.token.as_deref().map(str::trim) == Some(token) && self.integrated.holds(id)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in runs {
+            integrated::stop_for_takeover(&self.integrated, &id)?;
+        }
+        Ok(())
+    }
+
     /// An authored message can come back with its reservation when a move
     /// is cancelled. Only the same author can reuse it.
     pub(crate) fn replay_message(
@@ -75,6 +130,7 @@ impl Core {
         let images: Vec<integrated::Image> =
             serde_json::from_value(event["images"].clone()).map_err(|e| e.to_string())?;
         let sender = serde_json::from_value(event["sender"].clone()).map_err(|e| e.to_string())?;
+        self.goes_on_here(id)?;
         self.replay_message(id, message, text, &images, sender)
     }
 

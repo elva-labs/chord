@@ -3573,7 +3573,43 @@ export interface ContinueUndone {
   backOn: string | null;
 }
 
-/** What the window chose on the card. */
+/** Why this machine cannot ask the account a session moved here in: it is
+    signed out of it or does not sync with it, it is signed in to another
+    one, or that one was deleted. */
+export type CannotAsk = "signedOut" | "otherAccount" | "deleted";
+
+/** How moving a session back went. `machine` is where it is now, where
+    that is not the machine it came from; `left` says why something of it
+    stayed here, and the flags what did. Unsure, it goes on nowhere here
+    until the account is asked again and answers, or, where `anyway` says why
+    it cannot be asked, until the user says that it is not there. Gone, it
+    went back and left the account since, and its conversation here stays. */
+export type MovedBack =
+  | { outcome: "back"; machine: string | null; left: string | null; conversation: boolean; files: boolean }
+  | { outcome: "unsure"; reason: string; anyway: CannotAsk | null }
+  | { outcome: "gone" };
+
+/** A session that moved here and can still be moved back, or is on its
+    way back. */
+export interface MovedHere {
+  token: string;
+  machineId: string;
+  machine: string | null;
+  /** When it moved, in milliseconds. */
+  at: number;
+  checkout: string;
+  worktree: boolean;
+  branch: string | null;
+  /** The branch this checkout's own changes were kept on. */
+  kept: string | null;
+  /** On its way back, with the account's answer still out. */
+  returning: boolean;
+  /** Its name when it moved, and what resuming it here needs. */
+  title: string | null;
+  continued: Continued;
+}
+
+/** What the window chose for a move. */
 export interface ContinueChoice {
   /** The claim its machine offered it under, when that machine held it. */
   claim?: string;
@@ -3597,10 +3633,12 @@ export type ContinueStep = "conversation" | "commits" | "files" | "placing" | "h
 export interface ContinueProgress {
   token: string;
   step: ContinueStep;
-  state: "started" | "fetching" | "done" | "failed" | "cancelled" | "undoing" | "undone";
+  state: "started" | "fetching" | "loading" | "done" | "failed" | "cancelled" | "undoing" | "undone";
   /** What the step holds once done: bytes of conversation, commits not
-      pushed, files not committed. */
+      pushed, files not committed. While it loads, the bytes that came. */
   count: number | null;
+  /** The bytes to load in all, while it loads. */
+  total?: number | null;
   /** The remote fetched from. */
   remote: string | null;
 }
@@ -3636,6 +3674,8 @@ export interface Continued {
   workNotCarried: ContinueNotCarried | null;
   fromPlatform: CarryPlatform;
   projectRootThere: string | null;
+  /** What its machine let go of with it: the messages still to be sent. */
+  transfer?: { queue: unknown[] } | null;
 }
 
 /** How continuing ended. `left` names what could not be undone. */
@@ -3937,6 +3977,9 @@ export interface MovedAway {
   /** Taking the newer work is offered, and why in plain words. */
   offer: boolean;
   why: string | null;
+  /** That machine deleted the session's record, so it can only be started
+      here again on the user's word. An older core leaves it out. */
+  deleted?: boolean;
 }
 
 /** The overview of a machine in no account. */
@@ -5096,12 +5139,15 @@ export interface Core {
   accountElsewhereBriefing(token: string): Promise<string>;
   /** The checks of another machine's session, read against the project
       `folders` the window has open, with the work going `into` the
-      place asked for and under the harness `account` named, when given. */
+      place asked for and under the harness `account` named, when given;
+      `now` asks the account what changed first, and puts the work where
+      the checks would. */
   accountContinueChecks(
     token: string,
     folders: string[],
     into: ContinueDestination | null,
     account: string | null,
+    now?: boolean,
   ): Promise<ContinueChecks>;
   /** Continues another machine's session here, telling each step on
       `onAccountContinueProgress`. A step that fails or is cancelled
@@ -5121,11 +5167,23 @@ export interface Core {
   /** Lets go of the run of the session `token` whose claim could not be
       read, keeping the conversation and the work as they are. */
   accountContinueForget(token: string): Promise<void>;
+  /** The sessions that moved here and can still be moved back, and those
+      on their way back. */
+  accountMovedHere(): Promise<MovedHere[]>;
+  /** Moves the session `token` back to the machine it came from, ending
+      its run here first, or asks again whether it went. */
+  accountMoveBack(token: string): Promise<MovedBack>;
+  /** Says that this window was told how moving the session `token` back
+      ended. Until then the core answers the same again. */
+  accountMovedBackTold(token: string): Promise<void>;
+  /** Keeps the move of the session `token` here for good. */
+  accountStayHere(token: string): Promise<void>;
   sessionHold(project: string, request: { token: string; claim: string; now?: boolean; cancel?: boolean; renew?: boolean }):
     Promise<{ state: "held" | "waiting" | "uploading" | "released" | "moved" | "legacy" }>;
   sessionTakeBack(token: string): Promise<{ state: "released" | "moved" }>;
   /** Frees the session `token` here, which shows as gone to a machine that
-      deleted its record, once the user confirmed that it is not there. */
+      deleted its record, or was going back to one when this machine was
+      signed out, once the user confirmed that it is not there. */
   sessionStartHereAnyway(token: string): Promise<{ state: "released" }>;
   /** Takes the newer work of this machine's session `token`, which went
       on on another machine, into its checkout, keeping what it holds

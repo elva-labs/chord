@@ -8,8 +8,9 @@
  * quieter hand. Opened, its conversation reads up to where it left, under a
  * strip that says when and where it went on, names the kept branch, offers
  * the newer work when the core did not take it by itself, and offers to
- * bring it back here, which is continuing it like any other session of
- * another machine. Its composer is off.
+ * move it here, like any other session of another machine. Its composer is
+ * off. One whose record that machine deleted can be started here instead,
+ * once the user confirms it.
  */
 import { apart } from "$lib/relay.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
@@ -21,6 +22,8 @@ export const movedAway = $state({
   /** The token whose newer work is being taken. */
   taking: null as string | null,
   reclaiming: null as string | null,
+  /** The token being started here on the user's word. */
+  starting: null as string | null,
   /** Why taking the newer work failed, by token. */
   failed: {} as Record<string, string>,
 });
@@ -60,7 +63,7 @@ export function broughtBack(token: string): void {
 
 /** Why a held row takes nothing here, for the one asking. */
 export function heldWords(name: string, one: MovedAway): string {
-  return `${name} continues on ${movedMachine(one)}. Bring it back here first.`;
+  return `${name} continues on ${movedMachine(one)}. Move it here first.`;
 }
 
 /** The machine it went on on, by name when the machines were listed. */
@@ -72,6 +75,7 @@ export function movedMachine(one: MovedAway): string {
 export function movedNote(one: MovedAway): string {
   if (one.stage === "turn") return "Its turn here is finishing";
   if (one.stage !== "done") return "Keeping its work here";
+  if (one.deleted) return "No longer in the account";
   if (one.offer) return "Newer work to take";
   if (one.kept !== null) return "Later work kept on a branch";
   if (one.laid) return one.laidThere ? "Newer work is here" : `Matches ${movedMachine(one)}`;
@@ -99,6 +103,7 @@ export function stripTip(one: MovedAway): string {
 
 /** What the composer says in place of a field. */
 export function movedComposer(one: MovedAway): string {
+  if (one.deleted) return "This session is no longer in the account";
   return `This session continues on ${movedMachine(one)}`;
 }
 
@@ -117,6 +122,36 @@ export async function takeNewerWork(token: string): Promise<void> {
     movedAway.failed[token] = String(error).replace(/^Error: /, "");
   } finally {
     movedAway.taking = null;
+  }
+}
+
+/** What starting a session here that its machine deleted may lead to. */
+export function anywayDetail(one: MovedAway): string {
+  return bothDetail(`still on ${movedMachine(one)}`);
+}
+
+/** The same of a session that may be `where`, as "still on" its machine. */
+export function bothDetail(where: string): string {
+  return `The account cannot tell whether it is ${where}. If it is, it can then run on both machines.`;
+}
+
+/** Frees the session `token` here, once the user confirmed that it is not
+    on the machine that deleted it. Whether it may start here now. */
+export async function startHereAnyway(token: string): Promise<boolean> {
+  if (movedAway.starting !== null) return false;
+  movedAway.starting = token;
+  delete movedAway.failed[token];
+  try {
+    await core().sessionStartHereAnyway(token);
+    broughtBack(token);
+    const moving = chordAccount.overview.moving;
+    if (moving?.includes(token)) chordAccount.overview.moving = moving.filter((one) => one !== token);
+    return true;
+  } catch (error) {
+    movedAway.failed[token] = String(error).replace(/^Error: /, "");
+    return false;
+  } finally {
+    movedAway.starting = null;
   }
 }
 

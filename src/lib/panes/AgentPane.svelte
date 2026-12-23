@@ -70,7 +70,12 @@
   import { sizeOf } from "$lib/zoom.svelte";
   import { chats, isChat, isChatsFolder } from "$lib/chats.svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
-  import ElsewhereCard from "$lib/components/ElsewhereCard.svelte";
+  import AwayView from "$lib/components/AwayView.svelte";
+  import MoveLine from "$lib/components/MoveLine.svelte";
+  import { hostOf } from "$lib/remotePath";
+  import { chordAccount } from "$lib/chordAccount.svelte";
+  import { continuing } from "$lib/continuing.svelte";
+  import MoveTag from "$lib/components/MoveTag.svelte";
   import MachineTag from "$lib/components/MachineTag.svelte";
   import { apart } from "$lib/relay.svelte";
   import { actionFor, openOn, openOnMachine } from "$lib/openOn.svelte";
@@ -98,6 +103,12 @@
   /** The session in front went on on another machine: once a turn of it
       that ran here is over, it reads as it was and does not start here. */
   let moved = $derived(current === null ? null : movedAwayOf(current.token));
+  /** The session in front is another machine's, open live on it, as the
+      account lists it. */
+  let live = $derived.by(() => {
+    if (current === null || hostOf(current.project) === null) return null;
+    return (chordAccount.overview.elsewhere ?? []).find((one) => one.token === current.token) ?? null;
+  });
   /** The read-only view stands in its place. */
   let covered = $derived(current !== null && heldAway(current.token));
   $effect(() => {
@@ -105,20 +116,24 @@
     void workspace.active;
     untrack(closeElsewhereIfMoved);
   });
-  // Only a fresh pick follows discovery. A card stays a card when
-  // the relay changes, and an opening runs once.
+  // A fresh pick follows discovery, and one that could not be opened turns
+  // live once its machine is back. An opening that failed waits to be
+  // asked again, and one whose move stands on its line stays with it.
   $effect(() => {
-    if (away === null || elsewhere.at?.mode !== "pick") return;
+    if (away === null || elsewhere.at?.mode === "opening") return;
     const { session } = away;
     const action = actionFor(session);
+    const stays =
+      elsewhere.at?.mode === "still" &&
+      (openOn.failed[session.token] !== undefined || continuing.moves[session.token] !== undefined);
     untrack(() => {
-      if (action === "card") showElsewhere(session.token, "card");
-      if (action === "open") void openOnMachine(session);
+      if (action === "still" && elsewhere.at?.mode === "pick") showElsewhere(session.token, "still");
+      if (action === "open" && !stays) void openOnMachine(session);
     });
   });
   // The pick stays the same while the relay discovers the machine,
   // opens its project and reads the conversation.
-  let pending = $derived(elsewhere.at?.mode === "card" ? null : elsewhere.at);
+  let pending = $derived(elsewhere.at?.mode === "still" ? null : elsewhere.at);
   let showOpening = $state(false);
   $effect(() => {
     const pick = pending;
@@ -128,8 +143,8 @@
     const reveal = setTimeout(() => { showOpening = true; }, 300);
     const deadline = setTimeout(() => {
       if (elsewhere.at !== pick) return;
-      openOn.failed[token] = "Opening the session timed out. Try again, or continue here.";
-      showElsewhere(token, "card");
+      openOn.failed[token] = "Opening the session timed out.";
+      showElsewhere(token, "still");
     }, 20_000);
     return () => {
       clearTimeout(reveal);
@@ -382,6 +397,7 @@
 {/snippet}
 
 {#snippet head()}
+  {#if live !== null && live.machine !== null}<MoveTag name={apart(live.machine)} token={live.token} testid="elsewhere-machine" />{/if}
   {#if chat && current?.kind === "integrated"}<button class="float-chat" onclick={() => current && floatChat(current.key)} data-testid="float-chat"><Icon name="float" size={13}/>Float</button>{/if}
   {#if run !== null && tag !== null}
     <RunChip {run} rules={tag.rules} />
@@ -397,9 +413,10 @@
   {/if}
 {/snippet}
 
-<!-- The machine another machine's session is on, beside its name. -->
+<!-- The machine another machine's session is on, beside its name, with
+     Move here behind it. -->
 {#snippet awayTag()}
-  {#if away !== null && away.session.machine !== null}<MachineTag name={apart(away.session.machine)} testid="elsewhere-machine" />{/if}
+  {#if away !== null && away.session.machine !== null}<MoveTag name={apart(away.session.machine)} token={away.session.token} testid="elsewhere-machine" />{/if}
 {/snippet}
 
 <!-- The machine a session of this machine went on on, dashed. -->
@@ -436,7 +453,7 @@
       ? movedTag
       : subThread !== null
         ? subTag
-        : chat || tag !== null || off !== null
+        : chat || live !== null || tag !== null || off !== null
           ? head
           : undefined}
 >
@@ -519,8 +536,8 @@
     {/each}
 
     {#if away !== null}
-      {#if elsewhere.at?.mode === "card"}
-        <ElsewhereCard session={away.session} project={away.project} />
+      {#if elsewhere.at?.mode === "still"}
+        <AwayView session={away.session} />
       {:else}
         <div class="opening" tabindex="-1" use:focusOpening data-testid="elsewhere-opening">
           {#if showOpening}
@@ -540,6 +557,9 @@
       {#key subThread.thread}<SubagentThreadView session={current} open={subThread} />{/key}
     {:else if current !== null && moved !== null && covered}
       {#key current.key}<MovedAwayView session={current} {moved} />{/key}
+    {:else if current !== null && current.kind === "terminal" && continuing.moves[current.token] !== undefined}
+      <!-- A terminal has no composer: the line stands over its last rows. -->
+      <div class="over-line"><MoveLine token={current.token} /></div>
     {:else if blocked !== null}
       <div class="overlay" data-testid="agent-status">
         <p class="message">{blocked}</p>
@@ -853,6 +873,12 @@
 
   /* Kept beside the title while there is room, and cut short at the
      header's end rather than drawn over the next pane's. */
+  .over-line {
+    position: absolute;
+    inset: auto 14px 6px;
+    z-index: 2;
+  }
+
   .off-head {
     min-width: 0;
     overflow: hidden;

@@ -122,21 +122,26 @@ See [conversations in the account](reference/sessions.md#conversations-in-the-ac
 Select a session under On other machines to [open its live
 conversation](reference/sessions.md#opening-a-session-on-its-machine)
 where it runs. Both windows can follow and answer the same turn.
-When the machine cannot be reached or opened, the session's card
-appears. The list shows only main sessions, never one an agent started.
+When the machine cannot be reached or opened, a line above the composer
+says why. The list shows only main sessions, never one an agent started.
 
-To continue here, choose Take over here… in the row's menu.
-The card can bring a Claude Code, Codex or Antigravity CLI conversation
-and its work into this checkout or a new worktree. Antigravity CLI
-needs the same folder on both machines. The session opens in Chord with
-one line told to the agent ahead of your first message. A question or
-permission it waited on there comes back on its card, as after a restart
-of Chord. Selecting a session being moved or waiting on you opens its card.
+To bring a session to this machine, choose Move here in the menu of the
+tag that names its machine, or in the row's menu. A Claude Code, Codex or
+Antigravity CLI conversation moves with its work, into this checkout or a
+new worktree. Antigravity CLI needs the same folder on both machines. A
+running turn finishes first, unless you choose Move now. One line above the
+composer says how the move stands, and asks only when files would stay
+behind or the agent or its account is missing here. Undo moves the session
+back until work goes on here, such as your first message from any device.
+The agent is told in one line what came along, and a question or permission
+it waited on comes back on its card.
 
 A reachable desktop can [hold the session for the move](reference/sessions.md#holding-a-session-for-a-move).
 Take back on that desktop cancels a pending move. A sleeping or unreachable
 machine can still run the session until it sees the new home.
 
-A move waiting on you with no project in use appears under Waits on you
-at the foot of the sessions pane, above the chat bubble. See
-[continuing a session here](reference/sessions.md#continuing-a-session-here).
+When the account does not answer, Chord goes on asking until it knows
+where the session is. Such a move with no project in use appears under
+Waits on you at the foot of the sessions pane, above the chat bubble. A
+session on its way back takes no message here until the account answers. See
+[moving a session here](reference/sessions.md#moving-a-session-here).

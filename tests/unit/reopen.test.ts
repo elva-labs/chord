@@ -7,7 +7,8 @@ import { conductor, PUT_AWAY_AFTER, resetConductor, startedFor, unheard, watchSt
 import { childrenOf } from "$lib/orchestrator.svelte";
 import { pluginStarted, pluginStartOf, resetPluginStarts } from "$lib/pluginStarts.svelte";
 import { keepFork, resetForkStore, startedForks, takeStoredForks } from "$lib/forkStore.svelte";
-import { recoveryImages, recoverySnapshot, restoreDesktop, appEnding, decided, newerVersion, reopen, settleWhen, startup } from "$lib/reopen.svelte";
+import { recoveryImages, recoverySnapshot, restoreDesktop, appEnding, decided, newerVersion, reopen, settleWhen } from "$lib/reopen.svelte";
+import { startup } from "$lib/startup.svelte";
 import { linkFor, conversationOf, resetIntegrated } from "$lib/integrated.svelte";
 import { relay, resetRelay } from "$lib/relay.svelte";
 import { GO_ON, resetCutTurns } from "$lib/cutTurn.svelte";

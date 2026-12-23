@@ -1,14 +1,14 @@
 /**
- * Picking a session on another machine and choosing Open on from its
- * card both open the machine's project and select the session in it.
+ * Picking a session on another machine opens the machine's project and
+ * selects the session in it.
  *
  * Only the host knows which conversation and run belong to the token.
  * The same host guards a resume against a simultaneous start.
  */
 import { tick } from "svelte";
-import { continuing } from "$lib/continuing.svelte";
+import { onItsWay, onReattach } from "$lib/continuing.svelte";
 import { core, type ElsewhereSession, type SessionHereRow } from "$lib/core";
-import { closeElsewhereIfMoved, elsewhere, showElsewhere } from "$lib/elsewhere.svelte";
+import { closeElsewhereIfMoved, elsewhere, host, leaveHosted, showElsewhere } from "$lib/elsewhere.svelte";
 import { dropKept, followHeldRun, handleOf } from "$lib/integrated.svelte";
 import { openOnOf } from "$lib/openable";
 import { atStart, readRelay } from "$lib/relay.svelte";
@@ -22,14 +22,13 @@ export const openOn = $state({
   failed: {} as Record<string, string>,
 });
 
-/** A pick waits for discovery. A run that needs the user's attention
-    always takes precedence over opening the machine. */
-export function actionFor(one: ElsewhereSession): "wait" | "open" | "card" {
-  const phase = continuing.runs[one.token]?.phase;
-  if (phase === "running" || phase === "unsure") return "card";
+/** A pick waits for discovery. A session on its way here is shown with its
+    line, and one whose machine is out of reach with why. */
+export function actionFor(one: ElsewhereSession): "wait" | "open" | "still" {
+  if (onItsWay(one.token)) return "still";
   const kind = openOnOf(one)?.kind;
   if (kind === "looking") return "wait";
-  return kind === "open" ? "open" : "card";
+  return kind === "open" ? "open" : "still";
 }
 
 /** The terminal view supplies the grid and attaches to the pty while the
@@ -110,6 +109,7 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     return elsewhere.at === at;
   };
   delete openOn.failed[token];
+  let path: string | null = null;
   try {
     const opened = await core().relayOpen(offered.device);
     if (!current()) return null;
@@ -121,7 +121,10 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     if (hostOf(held.project) !== opened.host) throw new Error("the project is on another machine");
     if (held.terminal && held.run === null)
       throw new Error(`this terminal session needs to be started on ${name}`);
-    const path = await openProject(held.project, "background");
+    // The project is opened for this session alone, whose row stays where
+    // it is, unless the user has it open already.
+    if (!isOpen(held.project)) host(held.project);
+    path = await openProject(held.project, "background");
     if (!current()) return null;
     if (path === null) throw new Error(workspace.error ?? `${atStart(name)} couldn't open its project`);
     let run = held.run;
@@ -149,11 +152,35 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     const why = String(error).replace(/^Error: /, "");
     openOn.failed[token] = why.startsWith("no such method")
       ? `${atStart(name)} needs Chord updated before its sessions can be opened from here.`
-      : `Couldn't open ${name}: ${why}. Try again, or continue here.`;
-    showElsewhere(token, "card");
+      : `Couldn't open ${name}: ${why}.`;
+    showElsewhere(token, "still");
     return null;
+  } finally {
+    // A pick given up leaves no project behind that no row leads to; one
+    // that is opening now may be opening the same project.
+    if (elsewhere.at?.mode !== "opening") leaveHosted(path);
   }
 }
+
+/** Picks up a session opened live on its machine again once a move of it
+    here stopped, since the machine ended its run to let it go. */
+export async function reattach(one: ElsewhereSession): Promise<void> {
+  const row = sessions.all.find((session) => session.token === one.token && hostOf(session.project) !== null);
+  const offered = openOnOf(one);
+  if (row === undefined || offered?.kind !== "open") return;
+  try {
+    const opened = await core().relayOpen(offered.device);
+    const held = (await core().sessionsHeld(opened.host)).rows.find((each) => each.token === one.token);
+    if (held === undefined || (held.terminal && held.run === null)) return;
+    const run = held.run ?? (await core().sessionsHeldResume(row.project, one.token)).id;
+    if (byKey(row.key) === row && handleOf(row.key) !== run && row.ptyId !== run) await followHeld(row.project, held, run);
+  } catch {
+    // The row says that its session stopped, and offers to resume it.
+  }
+}
+
+// A move that stops here has the session picked up on its machine again.
+onReattach(reattach);
 
 /** Test seam. */
 export function resetOpenOn() {

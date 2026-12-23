@@ -1181,6 +1181,9 @@ impl Core {
         objective: &str,
         budget: Option<u64>,
     ) -> Result<crate::goals::Goal, String> {
+        if let Some(session) = session {
+            self.goes_on_here(session)?;
+        }
         let registry = self.registry.snapshot();
         let (adapter, target) = self.goal_target(&registry, conversation, harness, session)?;
         let caps = adapter.caps();
@@ -1342,6 +1345,9 @@ impl Core {
         session: Option<&str>,
         generation: &str,
     ) -> Result<crate::goals::Goal, String> {
+        if let Some(session) = session {
+            self.goes_on_here(session)?;
+        }
         let before = self.goal_store()?.goal(conversation)?;
         let kept = self.goal_turn(
             conversation,
@@ -2924,6 +2930,7 @@ impl Core {
         if let Some(home) = self.home() {
             if let Some(session) = session {
                 crate::held_moves::check_conversation(home, session).map_err(say)?;
+                crate::held_moves::check_returning(home, None, Some(session)).map_err(say)?;
                 for row in self.sessions_held() {
                     if row.conversation.as_deref() == Some(session) {
                         crate::held_moves::check(home, &row.token).map_err(say)?;
@@ -2933,6 +2940,7 @@ impl Core {
             if let Some(token) = token.map(str::trim) {
                 crate::held_moves::check(home, token).map_err(say)?;
                 crate::held_moves::check_claimed(home, token)?;
+                crate::held_moves::check_returning(home, Some(token), None).map_err(say)?;
             }
         }
         went.map_or(Ok(()), Err)
@@ -4317,6 +4325,7 @@ impl Core {
         if crate::integrated::given(&self.integrated, id, message) {
             return Err("that message was sent already".into());
         }
+        self.goes_on_here(id)?;
         let reservation = self.authors.reserve(message, sender.as_ref())?;
         if let Err(error) = crate::integrated::send_written(
             &self.integrated,
@@ -4346,6 +4355,7 @@ impl Core {
         images: &[crate::integrated::Image],
         answering: &[String],
     ) -> Result<(), String> {
+        self.goes_on_here(id)?;
         if answering.is_empty() {
             crate::integrated::send(&self.integrated, id, message, text, images)?;
         } else {
@@ -4385,6 +4395,7 @@ impl Core {
         text: &str,
         offered: bool,
     ) -> Result<(), String> {
+        self.goes_on_here(id)?;
         crate::integrated::run(&self.integrated, id, command, text, offered)?;
         self.fork_said(id);
         Ok(())
@@ -4412,6 +4423,7 @@ impl Core {
     /// summary should keep where the agent takes that. Comes back once
     /// asked; the compaction's events follow.
     pub fn integrated_compact(&self, id: &str, instructions: Option<&str>) -> Result<(), String> {
+        self.goes_on_here(id)?;
         let instructions = instructions
             .map(str::trim)
             .filter(|words| !words.is_empty())
@@ -4431,6 +4443,7 @@ impl Core {
         id: &str,
         target: crate::integrated::ReviewTarget,
     ) -> Result<(), String> {
+        self.goes_on_here(id)?;
         crate::integrated::control(
             &self.integrated,
             id,
@@ -4478,6 +4491,7 @@ impl Core {
         choice: crate::integrated::Choice,
         message: Option<&str>,
     ) -> Result<(), String> {
+        self.goes_on_here(id)?;
         crate::integrated::answer(&self.integrated, id, request, choice, message)
     }
 
@@ -4488,6 +4502,7 @@ impl Core {
         request: &str,
         answers: Option<&[Vec<String>]>,
     ) -> Result<(), String> {
+        self.goes_on_here(id)?;
         crate::integrated::reply(&self.integrated, id, request, answers)
     }
 
@@ -5577,7 +5592,7 @@ impl Core {
         }
         if let Some(machine) = self.continues_on(token) {
             return Err(format!(
-                "the session {token} continues on {machine}; bring it back here first"
+                "the session {token} continues on {machine}; move it here first"
             ));
         }
         let conversation = row
@@ -12095,13 +12110,12 @@ pub(crate) mod tests {
         core.integrated_stop(&next.id).unwrap();
     }
 
+    /// Runs `t-held` in a terminal that waits for a line.
     #[cfg(unix)]
-    #[test]
-    fn a_terminal_holds_its_token_against_an_integrated_start() {
-        let (core, _recorder, _home, project) = held_by_a_window("api-held-terminal");
+    fn held_in_a_terminal(core: &Core, project: &Path) -> String {
         let mut command = portable_pty::CommandBuilder::new("/bin/sh");
         command.args(["-c", "read answer"]);
-        command.cwd(&project);
+        command.cwd(project);
         let id = pty::spawn(
             Arc::clone(&core.sink),
             Arc::clone(&core.sessions),
@@ -12112,6 +12126,14 @@ pub(crate) mod tests {
         )
         .unwrap();
         core.sessions.bind_token(&id, "t-held");
+        id
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_holds_its_token_against_an_integrated_start() {
+        let (core, _recorder, _home, project) = held_by_a_window("api-held-terminal");
+        let id = held_in_a_terminal(&core, &project);
         let attempt = window_starts_it(&core, &project);
         core.pty_kill(&id).unwrap();
         assert_eq!(
@@ -12295,6 +12317,139 @@ pub(crate) mod tests {
             .check_move(None, Some(&conversation))
             .unwrap_err()
             .contains("moving"));
+    }
+
+    /// Keeps `t-held` as a session that moved here from Juniper.
+    #[cfg(all(unix, not(target_env = "musl")))]
+    fn moved_here(home: &Path, going_back: bool) -> PathBuf {
+        let file = crate::home::dir(home).join(crate::held_moves::MOVED_HERE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let entry = serde_json::json!({
+            "movedAt": 1, "goingBack": going_back,
+            "continued": {"machine": "Juniper", "placed": {"session": "c-1"}},
+        });
+        std::fs::write(&file, serde_json::json!({ "t-held": entry }).to_string()).unwrap();
+        file
+    }
+
+    #[test]
+    #[cfg(all(unix, not(target_env = "musl")))]
+    fn what_starts_work_in_a_session_that_moved_here_ends_its_way_back() {
+        type Starts = (&'static str, serde_json::Value);
+        let goal = |generation: Option<&str>| {
+            serde_json::json!({
+                "conversation": "c-1", "harness": "reforking", "objective": "Ship it",
+                "generation": generation,
+            })
+        };
+        let ways: [Starts; 8] = [
+            (
+                "integrated_send",
+                serde_json::json!({"message": "00000000-0000-4000-8000-000000000011", "text": "Go on"}),
+            ),
+            (
+                "integrated_answer",
+                serde_json::json!({"request": "none", "choice": "allow"}),
+            ),
+            (
+                "integrated_reply",
+                serde_json::json!({"request": "none", "answers": [["Yes"]]}),
+            ),
+            ("integrated_compact", serde_json::json!({})),
+            (
+                "integrated_run",
+                serde_json::json!({"command": "00000000-0000-4000-8000-000000000012", "text": "ls"}),
+            ),
+            (
+                "integrated_review",
+                serde_json::json!({"target": {"type": "uncommittedChanges"}}),
+            ),
+            ("goal_set", goal(None)),
+            ("goal_resume", goal(Some("g-1"))),
+        ];
+        for (method, mut params) in ways {
+            let (core, _recorder, home, project) = held_by_a_window("moved-here-goes-on");
+            let started = window_starts_it(&core, &project).unwrap();
+            crate::integrated::tests::ready(&core.integrated, &started.id, "c-1");
+            let file = moved_here(&home, false);
+            params["id"] = started.id.clone().into();
+            params["session"] = started.id.clone().into();
+            // What the agent makes of it does not matter: the session went
+            // on here before it was handed over.
+            let _ = crate::protocol::dispatch_by(&core, method, params, Some(phone()), |_| {
+                Box::new(|_: &[u8]| true)
+            });
+            assert!(!file.exists(), "{method}");
+            assert!(core.move_back("t-held").is_err());
+            crate::integrated::stop(&core.integrated, &started.id).unwrap();
+        }
+    }
+
+    #[test]
+    #[cfg(all(unix, not(target_env = "musl")))]
+    fn a_session_going_back_takes_no_start_and_no_message_here() {
+        let (core, _recorder, home, project) = held_by_a_window("going-back");
+        let started = window_starts_it(&core, &project).unwrap();
+        crate::integrated::tests::ready(&core.integrated, &started.id, "c-1");
+        let file = moved_here(&home, true);
+        let why = core
+            .integrated_send(&started.id, "m", "Go on", &[], &[])
+            .unwrap_err();
+        assert!(why.contains("going back to Juniper"), "{why}");
+        assert!(file.exists());
+        crate::integrated::stop_for_takeover(&core.integrated, &started.id).unwrap();
+        for refused in [
+            window_starts_it(&core, &project).map(|_| ()),
+            core.check_move(None, Some("c-1")),
+        ] {
+            assert!(refused.unwrap_err().contains("going back to Juniper"));
+        }
+        assert!(core.check_move(Some("t-other"), Some("c-2")).is_ok());
+    }
+
+    #[test]
+    #[cfg(all(unix, not(target_env = "musl")))]
+    fn a_run_is_over_before_its_session_goes_back() {
+        let (core, _recorder, _home, project) = held_by_a_window("going-back-live");
+        let started = window_starts_it(&core, &project).unwrap();
+        assert!(core.integrated.holds(&started.id));
+        core.end_runs_of("t-held").unwrap();
+        assert!(!core.integrated.holds(&started.id));
+    }
+
+    #[test]
+    #[cfg(all(unix, not(target_env = "musl")))]
+    fn a_session_in_a_terminal_here_does_not_go_back_until_that_is_closed() {
+        let (core, _recorder, _home, project) = held_by_a_window("going-back-terminal");
+        let id = held_in_a_terminal(&core, &project);
+        let why = core.end_runs_of("t-held").unwrap_err();
+        assert!(core.sessions.holds(&id), "the terminal runs on");
+        core.pty_kill(&id).unwrap();
+        assert_eq!(why, "It runs in a terminal here. Close that first.");
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while core.sessions.holding("t-held").is_some() {
+            assert!(std::time::Instant::now() < end, "the terminal never ended");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        core.end_runs_of("t-held").unwrap();
+    }
+
+    #[test]
+    #[cfg(all(unix, not(target_env = "musl")))]
+    fn a_queued_message_sent_here_ends_the_way_back() {
+        let (core, _recorder, home, project) = held_by_a_window("queued-goes-on");
+        let started = window_starts_it(&core, &project).unwrap();
+        crate::integrated::tests::ready(&core.integrated, &started.id, "c-1");
+        let file = moved_here(&home, false);
+        core.deliver_queue(&home, "t-held", &started.id);
+        assert!(file.exists(), "nothing was sent");
+        let waiting = serde_json::json!({
+            "message": "00000000-0000-4000-8000-000000000013", "text": "Go on", "images": []
+        });
+        crate::held_moves::save_queue(&home, "t-held", &[waiting]).unwrap();
+        core.deliver_queue(&home, "t-held", &started.id);
+        assert!(!file.exists());
+        crate::integrated::stop(&core.integrated, &started.id).unwrap();
     }
 
     #[test]

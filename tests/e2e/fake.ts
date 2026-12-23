@@ -4323,8 +4323,9 @@ export async function installFakeCore(
           folders: string[],
           into: string | null,
           account: string | null,
+          now?: boolean,
         ) => {
-          accountCalls.push(["continueChecks", token, folders, into, account]);
+          accountCalls.push(["continueChecks", token, folders, into, account, now === true]);
           // The checks are `__continueChecks`, or by where the work goes in
           // `__continueChecksInto` (`auto` for none asked); a test holds a
           // read in `__continueChecksHold`, by the same key, to answer reads
@@ -4366,6 +4367,9 @@ export async function installFakeCore(
               { project: null, title: null, harness: null, harnessAccount: null, machineId: null, machine: null, ...run, token: choice.token, waiting },
             ]);
           }
+          // `__movesHere` is what a move that ends lists as here.
+          const moves = w as unknown as { __movesHere?: unknown[]; __movedHere?: unknown[] };
+          if (outcome.outcome === "continued" && moves.__movesHere !== undefined) moves.__movedHere = moves.__movesHere;
           return outcome;
         },
         accountContinueCancel: async (attempt: string) => {
@@ -4434,11 +4438,41 @@ export async function installFakeCore(
           accountCalls.push(["continueForget", token]);
           setContinueWaiting(continueWaiting().filter((one) => one.token !== token));
         },
+        // The sessions that moved here and can move back are `__movedHere`;
+        // `__moveBackLeft` is what one leaves here, its files unless
+        // `__moveBackStays` says otherwise, `__moveBackFails` why it could
+        // not go, and `__moveBackUnsure` why the account's answer is out,
+        // with `__moveBackAnyway` why it cannot be asked.
+        accountMovedHere: async () => (window as unknown as { __movedHere?: unknown[] }).__movedHere ?? [],
+        accountMoveBack: async (token: string) => {
+          accountCalls.push(["moveBack", token]);
+          const w = window as unknown as { __movedHere?: { token: string }[]; __moveBackLeft?: string; __moveBackStays?: { files: boolean; conversation: boolean }; __moveBackFails?: string; __moveBackUnsure?: string };
+          if (w.__moveBackFails !== undefined) throw new Error(w.__moveBackFails);
+          if (w.__moveBackUnsure !== undefined) {
+            w.__movedHere = (w.__movedHere ?? []).map((one) => (one.token === token ? { ...one, returning: true } : one));
+            const anyway = (window as unknown as { __moveBackAnyway?: string }).__moveBackAnyway ?? null;
+            return { outcome: "unsure", reason: w.__moveBackUnsure, anyway };
+          }
+          w.__movedHere = (w.__movedHere ?? []).filter((one) => one.token !== token);
+          const left = w.__moveBackLeft ?? null;
+          const stays = w.__moveBackStays ?? { files: left !== null, conversation: false };
+          return { outcome: "back", machine: null, left, ...stays };
+        },
+        accountMovedBackTold: async (token: string) => void accountCalls.push(["movedBackTold", token]),
+        accountStayHere: async (token: string) => {
+          accountCalls.push(["stayHere", token]);
+          const w = window as unknown as { __movedHere?: { token: string }[] };
+          w.__movedHere = (w.__movedHere ?? []).filter((one) => one.token !== token);
+        },
         sessionHold: async (project: string, request: { token: string; claim: string; now?: boolean; cancel?: boolean }) => {
           accountCalls.push(["sessionHold", project, request]);
           if (request.cancel) return { state: "released" };
+          // `__holdLegacy` answers as a Chord that knows no hold does.
+          if ((window as unknown as { __holdLegacy?: boolean }).__holdLegacy) return { state: "legacy" };
           if ((window as unknown as { __waitForMove?: boolean }).__waitForMove && !request.now)
             return { state: "waiting" };
+          // A held session's run there has ended.
+          for (const row of heldRows() ?? []) if (row.token === request.token) row.run = null;
           return { state: "held" };
         },
         sessionTakeBack: async (token: string) => {
@@ -4449,6 +4483,9 @@ export async function installFakeCore(
         },
         sessionStartHereAnyway: async (token: string) => {
           accountCalls.push(["startHereAnyway", token]);
+          // `__startAnywayFails` is why the core refuses it.
+          const refused = (window as unknown as { __startAnywayFails?: string }).__startAnywayFails;
+          if (refused !== undefined) throw new Error(refused);
           const moving = (heldAccount.overview.moving ?? []) as string[];
           const moved = (heldAccount.overview.movedAway ?? []) as { token: string }[];
           heldAccount.set({

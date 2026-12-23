@@ -180,6 +180,9 @@ pub struct MovedAwayView {
     /// Taking the newer work is offered, and why.
     pub offer: bool,
     pub why: Option<String>,
+    /// That machine deleted the session's record, so it can only be started
+    /// here again on the user's word.
+    pub deleted: bool,
 }
 
 /// The work to lay in.
@@ -329,6 +332,7 @@ impl Inner {
     /// The sessions of this machine that went on on another, as their
     /// rows show it.
     pub(super) fn moved_away_views(&self) -> Vec<MovedAwayView> {
+        let marks = crate::held_moves::marks(&self.home);
         let slot = self.moves();
         slot.moves
             .entries
@@ -350,6 +354,7 @@ impl Inner {
                     laid_there: entry.laid_there,
                     offer: entry.offer,
                     why: entry.why.clone(),
+                    deleted: marks.iter().any(|m| m.deleted && &m.token == token),
                 }
             })
             .collect()
@@ -415,6 +420,15 @@ impl Inner {
                         && marks.iter().any(|m| m.deleted && &m.token == token))
                     || (!home.contains(token) && rows.iter().any(|row| &row.token == token))
             });
+            // One moved back takes the requests its record carries again.
+            for token in before.keys().filter(|token| home.contains(token)) {
+                let row = rows.iter().find(|row| &row.token == token);
+                if let Some(conversation) = row.and_then(|row| row.conversation.as_ref()) {
+                    let asks = engine.carried_asks(token).unwrap_or_default();
+                    let path = crate::kept_asks::path(&self.home);
+                    let _ = crate::kept_asks::take_in(&path, conversation, &asks);
+                }
+            }
             let mut todo = Vec::new();
             let mut stopped = Vec::new();
             for one in &away {
@@ -870,7 +884,7 @@ impl Inner {
                     &stream,
                     &head,
                     DEFAULT_MAX_SNAPSHOT_BYTES,
-                    &|| false,
+                    &|_, _| false,
                 );
                 let archives = match fetched {
                     Ok(archives) => archives,

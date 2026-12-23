@@ -50,6 +50,21 @@ const heldSession: SessionHereRow = {
   terminal: false, waits: null, effort: null, profile: null, readsOnly: false,
 };
 
+async function tellOverview(page: Page) {
+  await page.evaluate(
+    (overview) => (window as unknown as { __setAccountOverview: (o: unknown) => void }).__setAccountOverview(overview),
+    {
+      signedIn: true,
+      login: "ada",
+      keys: "held",
+      sync: { state: "running" },
+      lastSynced: Date.now(),
+      projects: [{ id: "p-chord", identity: IDENTITY, name: "chord", sync: true, never: [] }],
+      elsewhere: [relayOn, think],
+    },
+  );
+}
+
 async function setup(page: Page, relay: unknown, held: string[] = []) {
   await installFakeCore(page, {
     open: [CHORD],
@@ -65,44 +80,17 @@ async function setup(page: Page, relay: unknown, held: string[] = []) {
   }, { relay, heldSession });
   await page.goto("/");
   await expect(page.getByTestId("status-bar")).toBeVisible();
-  await page.evaluate(
-    (overview) => (window as unknown as { __setAccountOverview: (o: unknown) => void }).__setAccountOverview(overview),
-    {
-      signedIn: true,
-      login: "ada",
-      keys: "held",
-      sync: { state: "running" },
-      lastSynced: Date.now(),
-      projects: [{ id: "p-chord", identity: IDENTITY, name: "chord", sync: true, never: [] }],
-      elsewhere: [relayOn, think],
-    },
-  );
+  await tellOverview(page);
   await page.getByTestId("elsewhere-fold").click();
   return page.getByTestId("elsewhere-row").filter({ hasText: relayOn.title });
 }
 
-const filled = (page: Page, testid: string) =>
-  page.getByTestId(testid).evaluate((button) => getComputedStyle(button).backgroundColor);
-
-test("Take over here opens the card, which can still open the live session", async ({ page }) => {
-  const row = await setup(page, studio("online", true));
-  await row.click({ button: "right" });
-  const move = page.getByTestId("session-menu-move-here");
-  await expect(move).toHaveText("Take over here…");
-  await move.click();
-  await expect(page.getByTestId("session-menu")).toHaveCount(0);
-  expect(await remoteCalls(page)).not.toContain("relay open d-studio");
-  const ways = page.getByTestId("elsewhere-card").locator(".ways button");
-  await expect(ways).toHaveText(["Open on Studio", "Continue here", "Go on from its notes"]);
-  await expect(page.getByTestId("open-on")).toHaveClass(/\bpri\b/);
-  await expect(page.getByTestId("continue-here")).not.toHaveClass(/\bpri\b/);
-  expect(await filled(page, "open-on")).not.toBe(await filled(page, "continue-here"));
-  await expect(page.getByTestId("open-on-line")).toHaveCount(0);
-
-  await page.getByTestId("open-on").click();
-  await expect(page.getByTestId("composer-input")).toBeFocused();
-  await expect(page.getByTestId("elsewhere-card")).toHaveCount(0);
-});
+/** The projects the window has open, listed or not. */
+const openProjects = (page: Page) =>
+  page.evaluate(async () => {
+    const { workspace } = await import("/src/lib/workspace.svelte.ts" as string);
+    return workspace.open.map((project: { path: string }) => project.path);
+  });
 
 async function noChecks(page: Page) {
   const calls = await page.evaluate(() => (window as unknown as { __accountCalls: unknown[][] }).__accountCalls);
@@ -112,60 +100,48 @@ async function noChecks(page: Page) {
 test("a press opens the picked conversation without continuing checks", async ({ page }) => {
   const pick = await setup(page, studio("online", true));
   await pick.click();
-  // Studio's project is listed as any opened project is, with the session
-  // selected in it.
-  const heads = page.getByTestId("project-head");
-  await expect(heads).toHaveCount(2);
-  await expect(heads.getByTestId("project-host")).toHaveText("Studio");
-  const row = page.getByTestId("session-row").filter({ hasText: "Relay frame queue limits" });
-  await expect(row).toHaveCount(1);
-  await expect(page.locator(".session.on [data-testid=session-row]")).toHaveText(/Relay frame queue limits/);
+  // The session keeps its row, and its machine's project is not listed.
+  await expect(page.getByTestId("project-head")).toHaveCount(1);
+  await expect(page.getByTestId("session-row")).toHaveCount(0);
+  await expect(page.locator(".session.on [data-testid=elsewhere-row]")).toHaveText(/Relay frame queue limits/);
   await expect(page.getByTestId("composer-input")).toBeFocused();
-  await expect(page.getByTestId("elsewhere-card")).toHaveCount(0);
+  await expect(page.getByTestId("away-view")).toHaveCount(0);
   await noChecks(page);
   expect(await remoteCalls(page)).toContain("relay open d-studio");
   expect(await remoteCalls(page)).toContain("sessions_held_resume t-relay");
   expect(await page.evaluate(() => (window as unknown as StudioWindow).__integrated.calls.filter(c => c.method === "start")))
     .toMatchObject([{ options: { project: THERE, session: "conv-relay" } }]);
-  // The fold keeps only what is not on screen as a live row.
-  await expect(page.getByTestId("elsewhere-fold")).toContainText("On other machines · 1");
-  await expect(page.getByTestId("elsewhere-row")).toHaveCount(1);
-  await expect(page.getByTestId("elsewhere-row")).toHaveText(/Linux keyring fallback/);
+  await expect(page.getByTestId("elsewhere-fold")).toContainText("On other machines · 2");
 });
 
-test("a failed opening shows the card and says why", async ({ page }) => {
+test("a failed opening says why on its line, and another press tries again", async ({ page }) => {
   const row = await setup(page, studio("online", true));
   await page.evaluate(() => localStorage.setItem("fake.relayOpenFails", "it stopped answering"));
   await row.click();
-  await expect(page.getByTestId("open-on-failed")).toHaveText(
-    "Couldn't open Studio: it stopped answering. Try again, or continue here.",
-  );
-  await expect(page.getByTestId("elsewhere-card")).toBeVisible();
-  await expect(page.getByTestId("open-on")).toBeEnabled();
+  await expect(page.getByTestId("move-text")).toHaveText("Couldn't open Studio: it stopped answering.");
+  await expect(page.getByTestId("move-here")).toBeEnabled();
   await expect(page.getByTestId("project-head")).toHaveCount(1);
+  await page.evaluate(() => localStorage.removeItem("fake.relayOpenFails"));
+  await row.click();
+  await expect(page.getByTestId("composer-input")).toBeFocused();
 });
 
-test("a machine closed to others has no Open on, only the quiet line", async ({ page }) => {
+test("a machine closed to others says so, with where to change it", async ({ page }) => {
   const row = await setup(page, studio("closed", false));
   await row.click();
-  await expect(page.getByTestId("open-on")).toHaveCount(0);
-  await expect(page.getByTestId("continue-here")).toHaveClass(/\bpri\b/);
-  await expect(page.getByTestId("open-on-line")).toHaveText(
-    "Studio doesn't let other machines open it. To open it from here, turn it on there: Settings › Remote machines › Let your other machines open this one.",
-  );
+  await expect(page.getByTestId("move-text")).toHaveText(/^Studio is not open to your other machines\. Move here uses its copy from .+\.$/);
+  await page.getByTestId("move-info").hover();
+  await expect(page.getByRole("tooltip")).toContainText("Settings › Remote machines › Let your other machines open this one.");
 });
 
-test("an asleep machine keeps Open on off beside Continue here, saying when it was last seen", async ({ page }) => {
+test("a session of a machine that was asleep opens live by itself once it is back", async ({ page }) => {
   const row = await setup(page, studio("asleep", false));
+  await expect(row.getByTestId("elsewhere-row-state")).toHaveText("Asleep");
   await row.click();
-  const ways = page.getByTestId("elsewhere-card").locator(".ways button");
-  await expect(ways).toHaveText(["Continue here", "Open on Studio", "Go on from its notes"]);
-  await expect(page.getByTestId("open-on")).toBeDisabled();
-  await expect(page.getByTestId("continue-here")).toHaveClass(/\bpri\b/);
-  await expect(page.getByTestId("open-on-line")).toHaveText(/^Studio is asleep, last seen .+\. Open on Studio comes back when it wakes\.$/);
-  // The line stands in line with the buttons above it.
-  const left = async (testid: string) => (await page.getByTestId(testid).boundingBox())!.x;
-  expect(await left("open-on-line")).toBe(await left("continue-here"));
+  await expect(page.getByTestId("move-text")).toContainText("Studio is asleep.");
+  await found(page);
+  await expect(page.getByTestId("composer-input")).toBeFocused();
+  await expect(page.getByTestId("away-view")).toHaveCount(0);
 });
 
 function looking() {
@@ -184,7 +160,7 @@ test("a pick waits quietly for discovery and opens when the machine answers", as
   const row = await setup(page, looking());
   await row.click();
   await expect(page.getByTestId("elsewhere-opening").getByRole("status")).toHaveText("Opening on Studio…");
-  await expect(page.getByTestId("elsewhere-card")).toHaveCount(0);
+  await expect(page.getByTestId("away-view")).toHaveCount(0);
   await found(page);
   await expect(page.getByTestId("composer-input")).toBeFocused();
   await noChecks(page);
@@ -211,12 +187,12 @@ test("returning to a local session while the project opens leaves it in front", 
   await expect(page.getByTestId("elsewhere-opening")).toBeVisible();
   await expect(local).toBeHidden();
   await expect(page.getByTestId("elsewhere-opening")).toBeFocused();
-  await expect(page.getByTestId("elsewhere-card")).toHaveCount(0);
+  await expect(page.getByTestId("away-view")).toHaveCount(0);
   await page.getByTestId("session-row").click();
   await expect(page.getByTestId("elsewhere-opening")).toHaveCount(0);
   await page.evaluate((path) => (window as unknown as { __describe: (path: string) => void }).__describe(path), THERE);
-  // The background project has no recent history or active row.
-  await expect(page.getByTestId("inactive-fold")).toContainText("1 project");
+  // The project opened for the session alone goes with the pick.
+  await expect.poll(() => openProjects(page)).toEqual([CHORD]);
   await expect(local).toBeFocused();
   await expect(local).toHaveValue("Keep this draft");
   expect(await remoteCalls(page)).not.toContain("sessions_held_resume t-relay");
@@ -295,22 +271,22 @@ test("a host without sessions_held needs an update and never starts a copy", asy
   const row = await setup(page, studio("online", true));
   await page.evaluate(() => { delete (window as unknown as StudioWindow).__heldRows; });
   await row.click();
-  await expect(page.getByTestId("open-on-failed")).toContainText("Studio needs Chord updated");
-  await expect(page.getByTestId("elsewhere-card")).toBeVisible();
+  await expect(page.getByTestId("move-text")).toContainText("Studio needs Chord updated");
+  await expect(page.getByTestId("away-view")).toBeVisible();
   expect(await remoteCalls(page)).not.toContain("sessions_held_resume t-relay");
   expect(await page.evaluate(() => (window as unknown as StudioWindow).__integrated.calls.some(c => c.method === "start"))).toBe(false);
 });
 
-test("a stopped terminal stays on its card without starting a conversation", async ({ page }) => {
+test("a stopped terminal stays where it is without starting a conversation", async ({ page }) => {
   const row = await setup(page, studio("online", true));
   await page.evaluate(() => { (window as unknown as StudioWindow).__heldRows![0].terminal = true; });
   await row.click();
-  await expect(page.getByTestId("open-on-failed")).toContainText("terminal session");
+  await expect(page.getByTestId("move-text")).toContainText("terminal session");
   expect(await remoteCalls(page)).not.toContain("sessions_held_resume t-relay");
   await expect(page.getByTestId("composer-input")).toHaveCount(0);
 });
 
-test("a missing terminal falls back to the card and retry attaches to the original pty", async ({ page }) => {
+test("a missing terminal says so and another press attaches to the original pty", async ({ page }) => {
   const row = await setup(page, studio("online", true));
   const run = `${STUDIO}#pty-1`;
   await page.evaluate((run) => {
@@ -319,16 +295,16 @@ test("a missing terminal falls back to the card and retry attaches to the origin
     held.run = run;
   }, run);
   await row.click();
-  await expect(page.getByTestId("open-on-failed")).toContainText("the terminal could not be opened");
+  await expect(page.getByTestId("move-text")).toContainText("the terminal could not be opened");
   await page.evaluate((run) => localStorage.setItem("fake.remotePtys", JSON.stringify([run])), run);
-  await page.getByTestId("open-on").click();
+  await page.getByTestId("elsewhere-row").filter({ hasText: relayOn.title }).click();
   await expect(page.getByTestId("elsewhere-opening")).toHaveCount(0);
   await expect(page.getByTestId("terminal").locator(".xterm-rows")).toContainText(`kept on the machine: ${run}`);
   expect(await page.evaluate(() => (window as unknown as { __spawns?: unknown[] }).__spawns ?? [])).toEqual([]);
   expect(await remoteCalls(page)).not.toContain("sessions_held_resume t-relay");
 });
 
-test("Close here leaves a live terminal available in Earlier even with an integrated default", async ({ page }) => {
+test("Close here leaves a live terminal running, and its row opens it again", async ({ page }) => {
   const row = await setup(page, studio("online", true));
   const run = STUDIO + "#pty-7";
   await page.evaluate((run) => {
@@ -336,21 +312,17 @@ test("Close here leaves a live terminal available in Earlier even with an integr
     held.terminal = true;
     held.run = run;
     localStorage.setItem("fake.remotePtys", JSON.stringify([run]));
-    localStorage.setItem("fake.past", JSON.stringify({
-      [held.project]: [{ id: held.conversation, title: held.title, modified: Date.now(), size: 900 }],
-    }));
   }, run);
   await row.click();
   const screen = page.getByTestId("terminal").locator(".xterm-rows");
   await expect(screen).toContainText(run);
-  await page.getByTestId("session-row").click({ button: "right" });
+  await row.click({ button: "right" });
   await page.getByTestId("session-menu-close-here").click();
   await expect(screen).toHaveCount(0);
-  await page.getByTestId("earlier-fold").click();
-  await page.getByTestId("resume-row").or(page.getByTestId("past-session")).first().click();
+  await expect.poll(() => openProjects(page)).toEqual([CHORD]);
+  await row.click();
   await expect(screen).toContainText(run);
-  await expect(page.getByTestId("session-row")).toHaveCount(1);
-  await page.getByTestId("session-row").click({ button: "right" });
+  await row.click({ button: "right" });
   await expect(page.getByTestId("session-menu-close-here")).toBeVisible();
   expect(await page.evaluate(() => (window as unknown as StudioWindow).__integrated.calls.some(c => c.method === "start"))).toBe(false);
 });
@@ -378,6 +350,7 @@ test("after a restart the same run keeps a pending permission and takes one queu
   const dock = page.getByTestId("permission-dock");
   await expect(dock).toContainText("ls src");
   await page.reload();
+  await tellOverview(page);
   await expect(dock).toContainText("ls src");
   await page.getByTestId("choice-allow").click();
   await expect(dock).toHaveCount(0);
@@ -392,9 +365,7 @@ test("after a restart the same run keeps a pending permission and takes one queu
     agent.turn(id, "All done.");
   }, run);
   await expect(waiting).toHaveAttribute("data-state", "taken");
-  await page.getByTestId("session-row").click({ button: "right" });
-  await page.getByTestId("session-menu-close-here").click();
-  await expect(page.getByTestId("session-row")).toHaveCount(0);
+  await expect(page.getByTestId("project-head")).toHaveCount(1);
   const calls = await page.evaluate(() => (window as unknown as StudioWindow).__integrated.calls);
   expect(calls.filter(c => c.method === "answer")).toMatchObject([{ id: run, choice: "allow" }]);
   expect(calls.filter(c => c.method === "send")).toMatchObject([{ id: run, text: "Check tests too" }]);
@@ -404,10 +375,10 @@ test("after a restart the same run keeps a pending permission and takes one queu
 test("stopping a followed session explicitly stops it on Studio", async ({ page }) => {
   const run = await studioTurn(page);
   await expect(page.getByTestId("stop")).toBeVisible();
-  await page.getByTestId("session-row").click({ button: "right" });
+  await page.locator(".away-row.on").getByTestId("elsewhere-row").click({ button: "right" });
   await expect(page.getByTestId("session-menu-stop")).toHaveText("Stop on Studio");
   await page.getByTestId("session-menu-stop").click();
-  await expect(page.getByTestId("session-row")).toHaveCount(0);
+  await expect(page.getByTestId("stop")).toHaveCount(0);
   const calls = await page.evaluate(() => (window as unknown as StudioWindow).__integrated.calls);
   expect(calls.filter(c => c.method === "stop")).toMatchObject([{ id: run }]);
 });
@@ -436,7 +407,8 @@ test("switching panes while opening leaves the keyboard in the other pane", asyn
   await expect(nav).toBeFocused();
   await page.evaluate((path) => (window as unknown as { __describe: (path: string) => void }).__describe(path), THERE);
   await expect(page.getByTestId("elsewhere-opening")).toHaveCount(0);
-  await expect(page.getByTestId("inactive-fold")).toContainText("1 project");
+  // The project opened for the session alone goes with the pick.
+  await expect.poll(() => openProjects(page)).toEqual([CHORD]);
   await expect(nav).toBeFocused();
   expect(await remoteCalls(page)).not.toContain("sessions_held_resume t-relay");
 });
@@ -460,9 +432,10 @@ test("one deadline includes discovery and opening, with no flash on a quick pick
   }).__describing(path), THERE)).toBe(true);
   await noChecks(page);
   await page.clock.fastForward(700);
-  await expect(page.getByTestId("open-on-failed")).toContainText("timed out");
+  await expect(page.getByTestId("move-text")).toContainText("timed out");
   await page.evaluate((path) => (window as unknown as { __describe: (path: string) => void }).__describe(path), THERE);
-  await expect(page.getByTestId("inactive-fold")).toContainText("1 project");
-  await expect(page.getByTestId("elsewhere-card")).toBeVisible();
+  // The project opened for the session alone goes with the pick.
+  await expect.poll(() => openProjects(page)).toEqual([CHORD]);
+  await expect(page.getByTestId("away-view")).toBeVisible();
   expect(await remoteCalls(page)).not.toContain("sessions_held_resume t-relay");
 });

@@ -2446,7 +2446,7 @@ fn fetchable(engine: &Engine, snap: &WorkSnapshot) -> bool {
         &stream_of(snap),
         snap.head.as_deref().unwrap(),
         u64::MAX,
-        &|| false,
+        &|_, _| false,
     )
     .is_ok()
 }

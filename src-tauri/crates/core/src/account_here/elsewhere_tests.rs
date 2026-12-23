@@ -376,6 +376,24 @@ fn a_session_archived_or_pruned_off_the_list_is_forgotten_by_the_next_pass_and_n
 }
 
 #[test]
+fn a_session_the_window_holds_again_is_not_forgotten() {
+    let mut held = Held::default();
+    held.report(vec![row("a", false), row("b", false)], NOW);
+    held.forget(vec!["a".into(), "b".into()], NOW);
+    held.report(vec![], NOW + 1);
+    held.report(vec![row("a", false)], NOW + 2);
+    let pass = held.start(NOW + SETTLE_MS + 2, true).unwrap();
+    assert_eq!(pass.forget, ["b"]);
+    assert_eq!(pass.rows.len(), 1);
+
+    // Nor where it comes back while a pass that could not forget it runs.
+    held.report(vec![row("a", false), row("b", false)], NOW + 5_000);
+    held.forget_later(vec!["b".into()]);
+    held.finish(NOW + 6_000, BTreeMap::new());
+    assert!(held.forget.is_empty());
+}
+
+#[test]
 fn the_window_closing_holds_no_rows_and_ends_the_turns_it_showed() {
     let mut held = Held::default();
     held.report(vec![row("a", true)], NOW);

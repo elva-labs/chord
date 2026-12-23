@@ -103,10 +103,67 @@ pub(crate) fn check_claimed(home: &Path, token: &str) -> Result<(), String> {
     Err("The move is waiting for the account.".into())
 }
 
-/// Whether a claim of the session made here still waits for its answer. The
-/// account may name this machine as its home already, so its record stays.
-/// Runs that cannot be read may hold one.
+/// The file in the state folder of the moves here that can be undone, by
+/// token.
+pub(crate) const MOVED_HERE: &str = "moved-here.json";
+
+/// Whether an entry of [`MOVED_HERE`] is of a session on its way back to
+/// the machine it came from, or back there with no window told yet.
+pub(crate) fn returning(entry: &Value) -> bool {
+    entry["goingBack"] == true
+}
+
+/// Whether the account may have the session of an entry of [`MOVED_HERE`]
+/// back where it came from: the write that says so was sent.
+pub(crate) fn asked_back(entry: &Value) -> bool {
+    entry["asked"] == true
+}
+
+/// How the way back of an entry of [`MOVED_HERE`] ended, kept until a
+/// window was told.
+pub(crate) fn went_back(entry: &Value) -> Option<&Value> {
+    entry.get("went")
+}
+
+/// Why a session on its way back takes no start and no message here.
+pub(crate) fn returning_words(entry: &Value) -> String {
+    let machine = entry["continued"]["machine"]
+        .as_str()
+        .unwrap_or("another machine");
+    format!(
+        "The session is going back to {machine}. It cannot go on here until your account answers."
+    )
+}
+
+/// Refuses a session on its way back to the machine it came from, found by
+/// its token or its conversation. The account may have it there already.
+pub(crate) fn check_returning(
+    home: &Path,
+    token: Option<&str>,
+    conversation: Option<&str>,
+) -> Result<(), String> {
+    let Ok(bytes) = std::fs::read(crate::home::dir(home).join(MOVED_HERE)) else {
+        return Ok(());
+    };
+    let all: serde_json::Map<String, Value> = serde_json::from_slice(&bytes).unwrap_or_default();
+    all.iter()
+        .find(|(held, entry)| {
+            returning(entry)
+                && (token == Some(held.as_str())
+                    || conversation.is_some()
+                        && entry["continued"]["placed"]["session"].as_str() == conversation)
+        })
+        .map_or(Ok(()), |(_, entry)| Err(returning_words(entry)))
+}
+
+/// Whether the account's answer about the session's home is still waited
+/// for: to a claim of it made here, or to giving it back. The account may
+/// name either machine already, so its record stays. Runs that cannot be
+/// read may hold one.
 pub(crate) fn claim_waits(home: &Path, token: &str) -> bool {
+    if check_returning(home, Some(token), None).is_err() {
+        return true;
+    }
     let bytes = match std::fs::read(crate::home::dir(home).join("continuing.json")) {
         Ok(bytes) => bytes,
         Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
