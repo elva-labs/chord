@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use crate::caller::By;
+use crate::taken::{State, Taken};
 
 use crate::events::{self, Sink};
 use crate::user_command::{self, Decoder, ForAgent, Shell};
@@ -247,6 +248,10 @@ pub enum Event {
         /// took it back, on `withdrawn`, where a client of a daemon did.
         #[serde(skip_serializing_if = "Option::is_none")]
         by: Option<By>,
+        /// When a phone's message was written, in milliseconds, where the
+        /// phone said. The words never hold what the agent is told of it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        written: Option<u64>,
     },
     /// Where a command of the user's stands: a line typed with a leading
     /// `!`, run in the session's folder, whose output the agent takes as
@@ -1259,6 +1264,7 @@ impl Event {
             images: vec![],
             goal: false,
             by: None,
+            written: None,
         }
     }
 
@@ -2218,6 +2224,8 @@ struct Tracker {
     /// Where the requests the conversation waits on are kept so that they
     /// outlive the process; None where the core has no home.
     keeping: Option<Keeping>,
+    /// What the session went through, for a message read late.
+    past: crate::late::Past,
 }
 
 /// Where a session keeps the requests its conversation waits on, and
@@ -2525,6 +2533,7 @@ impl Tracker {
                     .collect();
                 self.close(out, |parent| !working.contains(parent));
                 self.turn = false;
+                self.past.turn_ended(now_millis());
                 self.reporting = false;
                 self.compacting = false;
                 if let Event::TurnEnded { activity, .. } = &mut event {
@@ -3203,9 +3212,77 @@ struct Machine {
     /// Requests asked before the restart whose answer is on its way to the
     /// agent, which a second answer leaves alone.
     answering: Vec<String>,
+    /// The user's messages not taken yet, each with when it was written.
+    wrote: HashMap<String, Wrote>,
+    /// Where the messages from other devices are kept.
+    taken: Option<Arc<Taken>>,
+}
+
+/// A message of the user's on its way to the agent.
+#[derive(Clone, Copy)]
+struct Wrote {
+    at: u64,
+    /// Given for a message whose device said when it was written, which the
+    /// agent is told where it reads it late: what the session went through
+    /// between then and this run.
+    phone: Option<crate::late::Before>,
 }
 
 impl Machine {
+    /// What goes to the agent for the user's words `text`, written down as
+    /// on its way. Fails where the message may not go.
+    fn handing(&mut self, message: &str, text: &str) -> Result<String, String> {
+        if let Some(taken) = &self.taken {
+            taken.handing(
+                message,
+                self.tracker.conversation().as_deref(),
+                self.agent.and_then(crate::processes::named).as_deref(),
+            )?;
+        }
+        let Some(wrote) = self.wrote.get(message).copied() else {
+            return Ok(text.to_string());
+        };
+        let note = wrote
+            .phone
+            .filter(|_| !self.is_command(text))
+            .and_then(|before| {
+                let waiting = self
+                    .held
+                    .iter()
+                    .filter(|held| held.message != message)
+                    .filter_map(|held| self.wrote.get(&held.message))
+                    .map(|wrote| wrote.at);
+                self.tracker
+                    .past
+                    .note(wrote.at, now_millis(), before, waiting)
+            });
+        self.tracker.past.gave(message, wrote.at);
+        Ok(match note {
+            Some(note) => crate::late::noted(&note, text),
+            None => text.to_string(),
+        })
+    }
+
+    /// The harness did not take the words it was handed: they wait here.
+    fn unhand(&mut self, message: &str) {
+        self.tracker.past.took_back(message);
+        if let Some(taken) = self.taken.as_ref().filter(|taken| taken.is_open(message)) {
+            if let Err(error) = taken.unhand(message) {
+                eprintln!("chord: {error}");
+            }
+        }
+    }
+
+    /// Whether the harness reads the words as a command, which a line ahead
+    /// of them would make plain words.
+    fn is_command(&self, text: &str) -> bool {
+        let Some(name) = text.trim_start().strip_prefix('/') else {
+            return self.driver.goal_command(text);
+        };
+        let name = name.split_whitespace().next().unwrap_or_default();
+        self.driver.goal_command(text) || self.tracker.offers(name) != Some(false)
+    }
+
     /// Starts another full interval in which the agent may take a queued message.
     fn wait_for_receipt(&mut self, message: &str, now: Instant) {
         let due = now + Duration::from_secs(120);
@@ -3249,6 +3326,8 @@ impl Machine {
             run: None,
             allowed: Vec::new(),
             answering: Vec::new(),
+            wrote: HashMap::new(),
+            taken: None,
         }
     }
 
@@ -3333,6 +3412,8 @@ impl Machine {
 }
 
 struct Live {
+    /// Where the messages from other devices are kept.
+    taken: Option<Arc<Taken>>,
     id: String,
     /// The session itself, for the threads a command of the user's runs
     /// on.
@@ -3369,6 +3450,7 @@ impl Live {
         Arc::new_cyclic(|me| Self {
             id,
             me: me.clone(),
+            taken: machine.taken.clone(),
             deadlines: machine.deadlines,
             machine: Mutex::new(machine),
             outbox,
@@ -3395,7 +3477,37 @@ impl Live {
         true
     }
 
+    /// Tells what happened, and writes down what became of the messages from
+    /// other devices.
     fn emit(&self, events: &[Event]) {
+        for event in events {
+            match event {
+                Event::TurnStarted { messages } => {
+                    for message in messages {
+                        self.settle(message, State::Given);
+                    }
+                }
+                Event::Message { message, state, .. } => match state {
+                    MessageState::Taken => self.settle(message, State::Given),
+                    MessageState::Withdrawn | MessageState::Dropped => {
+                        self.settle(message, State::Passed)
+                    }
+                    MessageState::Sent | MessageState::Queued => {}
+                },
+                _ => {}
+            }
+        }
+        self.tell(events);
+    }
+
+    fn settle(&self, message: &str, state: State) {
+        if let Some(taken) = self.taken.as_ref().filter(|taken| taken.is_open(message)) {
+            taken.settle(message, state);
+        }
+    }
+
+    /// Tells what happened.
+    fn tell(&self, events: &[Event]) {
         for event in events {
             let silent = settled_together(event, events);
             self.put(if silent {
@@ -3587,10 +3699,15 @@ impl Live {
             if !machine.tracker.pending.contains(&held.message) {
                 continue;
             }
-            match machine
-                .driver
-                .steer(&held.message, &held.text, &held.images)
-            {
+            let handed = machine.handing(&held.message, &held.text);
+            let line = handed.and_then(|text| {
+                let line = machine.driver.steer(&held.message, &text, &held.images);
+                if line.is_err() {
+                    machine.unhand(&held.message);
+                }
+                line
+            });
+            match line {
                 Ok(line) => {
                     machine.wake_after_interrupt();
                     went = Some(self.enqueue(line)?);
@@ -3637,6 +3754,7 @@ impl Live {
                         Event::message(&held.message, MessageState::Queued, None),
                         out,
                     );
+                    machine.unhand(&held.message);
                     machine.held.push_front(held);
                     if let Some(said) = said {
                         why.get_or_insert(said);
@@ -3718,9 +3836,8 @@ impl Live {
                 return;
             }
             let held = machine.held.pop_front().expect("held");
-            match machine
-                .driver
-                .message(&held.message, &held.text, &held.images)
+            let handed = machine.handing(&held.message, &held.text);
+            match handed.and_then(|text| machine.driver.message(&held.message, &text, &held.images))
             {
                 Ok(line) => {
                     // A failure to write shows as the session ending.
@@ -3730,10 +3847,15 @@ impl Live {
                     }
                     delivered = true;
                 }
-                Err(error) => machine.tracker.observe(
-                    Event::message(&held.message, MessageState::Dropped, Some(error)),
-                    out,
-                ),
+                Err(error) => {
+                    if let Some(taken) = &machine.taken {
+                        taken.settle(&held.message, State::Refused);
+                    }
+                    machine.tracker.observe(
+                        Event::message(&held.message, MessageState::Dropped, Some(error)),
+                        out,
+                    )
+                }
             }
         }
     }
@@ -4193,7 +4315,9 @@ impl Live {
             );
         }
         self.release(&mut machine, &mut out);
-        self.emit(&out);
+        // The message given up on may still arrive, so what became of it is
+        // left open.
+        self.tell(&out);
     }
 
     /// Says something went wrong, in the stream with everything else.
@@ -4325,6 +4449,7 @@ fn bounded(mut event: Event) -> Event {
 pub struct Sessions {
     pub(crate) projects: Arc<Mutex<Vec<PathBuf>>>,
     pub(crate) notifications: Option<Arc<crate::notifications::Host>>,
+    pub(crate) taken: Option<Arc<Taken>>,
     inner: Mutex<HashMap<String, Arc<Live>>>,
     /// The deadlines each session started here keeps.
     deadlines: Deadlines,
@@ -4343,6 +4468,7 @@ impl Sessions {
             projects: Default::default(),
             inner: Mutex::default(),
             notifications: None,
+            taken: None,
             deadlines,
             last_words: Mutex::default(),
         }
@@ -4502,6 +4628,7 @@ pub fn start(
         .zip(launch.token)
         .map(|(home, token)| (home.to_path_buf(), token.to_string()));
     machine.agent = Some(child.id());
+    machine.taken = sessions.taken.clone();
     machine.shell = (!machine.driver.runs_commands()).then_some(shell);
     let live = Live::new(id.clone(), machine, Arc::clone(&outbox), lines, kill);
     sessions
@@ -5036,7 +5163,25 @@ fn wait(
 fn finish(live: &Live, name: &str, status: Option<std::process::ExitStatus>, said: String) {
     let mut machine = live.machine.lock().expect("machine lock");
     let mut out = Vec::new();
+    // What the core's own end cuts off is kept for the session's next run,
+    // and its sender is not told that it was let go.
+    let mut kept = Vec::new();
+    if let Some(taken) = live.taken.as_ref().filter(|_| machine.tracker.leaving()) {
+        for message in &machine.tracker.pending {
+            let words = taken.row(message).ok().flatten().and_then(|row| row.body);
+            if taken.is_open(message) && words.is_some() {
+                taken.leave(message);
+                kept.push(message.clone());
+            }
+        }
+    }
     machine.tracker.end(&mut out);
+    out.retain(|event| !matches!(event, Event::Message { message, .. } if kept.contains(message)));
+    for event in &out {
+        if let Event::Message { message, .. } = event {
+            live.settle(message, State::Passed);
+        }
+    }
     for (_, waiting) in machine.replies.drain() {
         live.put(Out::Reply(
             waiting,
@@ -5111,6 +5256,22 @@ pub fn send_as(
     answering: &[String],
     sender: Option<MessageSender>,
 ) -> Result<(), String> {
+    send_written(sessions, id, message, text, images, answering, sender, None)
+}
+
+/// Sends a message as [`send_as`] does, with when a phone wrote it and what
+/// the session went through between then and this run.
+#[allow(clippy::too_many_arguments)]
+pub fn send_written(
+    sessions: &Sessions,
+    id: &str,
+    message: &str,
+    text: &str,
+    images: &[Image],
+    answering: &[String],
+    sender: Option<MessageSender>,
+    written: Option<(u64, crate::late::Before)>,
+) -> Result<(), String> {
     deliver_as(
         sessions,
         id,
@@ -5120,6 +5281,7 @@ pub fn send_as(
         answering,
         None,
         sender.and_then(MessageSender::trusted),
+        written,
     )?;
     moved_on(sessions, id, message);
     Ok(())
@@ -5196,6 +5358,57 @@ pub fn given(sessions: &Sessions, id: &str, message: &str) -> bool {
         let machine = live.machine.lock().expect("machine lock");
         machine.tracker.used.contains(message)
     })
+}
+
+/// The token the session was started under, where it was given one.
+pub fn token(sessions: &Sessions, id: &str) -> Option<String> {
+    let live = sessions.get(id).ok()?;
+    let machine = live.machine.lock().expect("machine lock");
+    machine.run.as_ref().map(|(_, token)| token.clone())
+}
+
+/// When this run of the session began, in milliseconds, where it resumed
+/// its conversation.
+pub(crate) fn resumed_at(sessions: &Sessions, id: &str) -> Option<u64> {
+    let live = sessions.get(id).ok()?;
+    let machine = live.machine.lock().expect("machine lock");
+    machine.tracker.resumed_at
+}
+
+/// Tells the windows of a message an earlier run left behind which is not
+/// handed over again, with `error` saying why.
+pub(crate) fn left_behind(
+    sessions: &Sessions,
+    id: &str,
+    message: &str,
+    text: &str,
+    images: &[Image],
+    written: Option<u64>,
+    error: &str,
+) {
+    let Ok(live) = sessions.get(id) else {
+        return;
+    };
+    let mut machine = live.machine.lock().expect("machine lock");
+    let mut told = Event::message(message, MessageState::Dropped, Some(error.to_string()));
+    if let Event::Message {
+        text: words,
+        images: pictures,
+        by,
+        written: at,
+        ..
+    } = &mut told
+    {
+        *words = Some(text.to_string());
+        *pictures = images.to_vec();
+        *by = crate::caller::current();
+        *at = written;
+    }
+    machine
+        .tracker
+        .late_messages
+        .insert(message.to_string(), told.clone());
+    live.tell(&[told]);
 }
 
 /// The session's activity as it stands: moved on by each message or
@@ -5377,7 +5590,11 @@ fn deliver(
     replying: &[String],
     idle_in: Option<(&str, u64)>,
 ) -> Result<(), String> {
-    deliver_as(sessions, id, message, text, images, replying, idle_in, None)
+    // Chord's own line where it goes only while the session rests.
+    let sender = idle_in.is_some().then_some(MessageSender::Chord);
+    deliver_as(
+        sessions, id, message, text, images, replying, idle_in, sender, None,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5390,6 +5607,7 @@ fn deliver_as(
     replying: &[String],
     idle_in: Option<(&str, u64)>,
     sender: Option<MessageSender>,
+    written: Option<(u64, crate::late::Before)>,
 ) -> Result<(), String> {
     let live = sessions.get(id)?;
     if text.trim().is_empty() && images.is_empty() {
@@ -5432,6 +5650,22 @@ fn deliver_as(
             || (holding
                 && (machine.ready.is_some() || machine.tracker.turn || machine.handed.is_some()));
         let queued = machine.tracker.send(message)? || hold;
+        if sender.is_none() {
+            let now = now_millis();
+            machine.wrote.insert(
+                message.to_string(),
+                match written {
+                    Some((at, before)) => Wrote {
+                        at: at.min(now),
+                        phone: Some(before),
+                    },
+                    None => Wrote {
+                        at: now,
+                        phone: None,
+                    },
+                },
+            );
+        }
         let mut answered = Vec::new();
         let went = if hold {
             machine.hold(message, text, images, false);
@@ -5451,8 +5685,8 @@ fn deliver_as(
             }
         } else {
             let sent = machine
-                .driver
-                .message(message, text, images)
+                .handing(message, text)
+                .and_then(|text| machine.driver.message(message, &text, images))
                 .and_then(|line| live.enqueue(line));
             match sent {
                 Ok(went) => {
@@ -5473,6 +5707,8 @@ fn deliver_as(
                 }
                 Err(error) => {
                     machine.tracker.refused(message);
+                    machine.tracker.past.took_back(message);
+                    machine.wrote.remove(message);
                     return Err(error);
                 }
             }
@@ -5492,6 +5728,7 @@ fn deliver_as(
             images: images.to_vec(),
             goal: images.is_empty() && machine.driver.goal_command(text),
             by: crate::caller::current(),
+            written: written.map(|(at, _)| at.min(now_millis())),
         };
         machine
             .tracker

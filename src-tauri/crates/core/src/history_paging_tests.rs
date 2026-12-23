@@ -41,6 +41,7 @@ fn message(id: &str, words: &str) -> Event {
         images: vec![],
         goal: false,
         by: None,
+        written: None,
     }
 }
 struct Noise(u64);

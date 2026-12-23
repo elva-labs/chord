@@ -41,6 +41,28 @@ pub struct Processes {
     system: Mutex<(System, Option<Instant>)>,
 }
 
+/// A process by its id and when it started, which no other process has;
+/// None where none runs under the id.
+pub(crate) fn named(pid: u32) -> Option<String> {
+    let mut system = System::new().ok()?;
+    let pid = Pid::from_u32(pid);
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
+    let started = system.process(pid)?.start_time();
+    Some(format!("{pid}:{started}"))
+}
+
+/// Whether the process [`named`] so still runs.
+pub(crate) fn runs(name: &str) -> bool {
+    name.split_once(':')
+        .and_then(|(pid, _)| pid.parse().ok())
+        .and_then(named)
+        .is_some_and(|now| now == name)
+}
+
 impl Default for Processes {
     fn default() -> Self {
         Self {
