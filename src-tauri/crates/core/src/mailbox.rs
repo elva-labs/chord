@@ -1,0 +1,548 @@
+//! Collects what phones left for this machine in the account's mailbox.
+//!
+//! A message goes from the mailbox to an agent in steps that each leave it
+//! whole in one place at least: its envelope is written down here, it is
+//! claimed in the account, which is what a phone that takes it back loses
+//! to, its words are kept, and it is handed over as any other that waits
+//! for its session. After a crash the next visit goes on from what was
+//! written down. A message that came directly as well owes the same claim.
+//!
+//! One thread visits the mailbox when told something may wait there and
+//! every [`REGULAR`]. An account without a mailbox is asked about one now
+//! and then and nothing else happens.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::time::{Duration, Instant};
+
+use chord_link::account_crypto::wire::{
+    Id, MessageContent, MessageState, MessagesState, RefusalReason,
+};
+use chord_link::account_mail::{Letters, Mail, Phone};
+use chord_link::account_signin::Client;
+
+use crate::caller::{acting, By};
+use crate::integrated::now_millis;
+use crate::taken::{Body, Mailed, Row, Signed, State, Taken};
+use crate::Core;
+
+/// How often the mailbox is read without being told to.
+const REGULAR: Duration = Duration::from_secs(5 * 60);
+
+/// How often an account whose mailbox is off is asked again.
+const OFF: Duration = Duration::from_secs(60 * 60);
+
+/// The least time between two such questions, however often a hint comes.
+const OFF_LEAST: Duration = Duration::from_secs(5 * 60);
+
+/// How long a session that could not be started is left alone.
+const NOT_STARTED: Duration = Duration::from_secs(30 * 60);
+
+/// How long a session must be missing before its message is refused.
+const MISSING: Duration = Duration::from_secs(10 * 60);
+
+/// How long a message waits for the one it names before it, where that is
+/// not known here, and where it is known and waits itself.
+const UNKNOWN_BEFORE: Duration = Duration::from_secs(2 * 60);
+const KNOWN_BEFORE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// How long a message that came directly waits for its claim.
+const CLAIM_WAIT: Duration = Duration::from_secs(2);
+
+/// How old a message may say it is, which is over the 30 days one may wait
+/// in the account, and how far ahead of this machine's clock. Both together
+/// stay well under how long a taken message is remembered, so one that
+/// comes again after it was forgotten is too old.
+const OLDEST: u64 = 35 * 24 * 60 * 60;
+const AHEAD: u64 = 24 * 60 * 60;
+
+/// The account's mailbox as this machine reaches it.
+pub(crate) trait Post: Send + Sync {
+    /// Opens it with the keys the machine holds now.
+    fn open(&self) -> Result<Box<dyn Opened>, String>;
+}
+
+/// The mailbox for one visit.
+pub(crate) trait Opened {
+    fn state(&self) -> Result<MessagesState, String>;
+    fn read(&self, take: &mut dyn FnMut(Mail)) -> Result<(), String>;
+    fn phone(&self, from: &Id) -> Result<Phone, String>;
+    fn content(&self, message: &Id, from: &Id, sealed: &[u8]) -> Option<MessageContent>;
+    /// How the message stands once claimed. `None` where the account has no
+    /// such message for this machine.
+    fn claim(&self, message: &Id, from: &Id, written: u64) -> Result<Option<MessageState>, String>;
+    fn refuse(&self, message: &Id, reason: RefusalReason) -> Result<(), String>;
+}
+
+impl Post for Client {
+    fn open(&self) -> Result<Box<dyn Opened>, String> {
+        let letters = Letters::open(self).map_err(|error| error.to_string())?;
+        Ok(Box::new(letters))
+    }
+}
+
+impl Opened for Letters {
+    fn state(&self) -> Result<MessagesState, String> {
+        Letters::state(self).map_err(|error| error.to_string())
+    }
+
+    fn read(&self, take: &mut dyn FnMut(Mail)) -> Result<(), String> {
+        Letters::read(self, take).map_err(|error| error.to_string())
+    }
+
+    fn phone(&self, from: &Id) -> Result<Phone, String> {
+        Letters::phone(self, from).map_err(|error| error.to_string())
+    }
+
+    fn content(&self, message: &Id, from: &Id, sealed: &[u8]) -> Option<MessageContent> {
+        Letters::content(self, message, from, sealed)
+    }
+
+    fn claim(&self, message: &Id, from: &Id, written: u64) -> Result<Option<MessageState>, String> {
+        use chord_link::account_api::Error;
+        match Letters::claim(self, message, from, written) {
+            Ok(state) => Ok(Some(state)),
+            Err(Error::NotFound | Error::RecipientGone | Error::BadRequest) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn refuse(&self, message: &Id, reason: RefusalReason) -> Result<(), String> {
+        use chord_link::account_api::Error;
+        match Letters::refuse(self, message, reason) {
+            Ok(_) | Err(Error::NotFound) => Ok(()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+}
+
+/// The id a phone gives a message, as the account writes it.
+fn mail_id(message: &str) -> Option<Id> {
+    let id = uuid::Uuid::parse_str(message).ok()?;
+    // Only the form the phone writes names the same row again.
+    (id.to_string() == message).then(|| Id::from(*id.as_bytes()))
+}
+
+fn message_id(id: &Id) -> String {
+    uuid::Uuid::from_bytes(id.0).to_string()
+}
+
+fn from(signed: &Signed) -> Option<Id> {
+    signed.from.parse().ok()
+}
+
+/// Whether the account can know the message by these.
+pub(crate) fn names(message: &str, signed: &Signed) -> bool {
+    mail_id(message).is_some() && from(signed).is_some()
+}
+
+/// Whether a message signed at `written` is of a time it can be of.
+fn timely(written: u64) -> bool {
+    let now = now_millis() / 1_000;
+    written <= now + AHEAD && now.saturating_sub(written) <= OLDEST
+}
+
+/// The collector of a core.
+pub struct Mailbox {
+    post: Arc<dyn Post>,
+    /// Whether other devices may open this machine, whose messages are
+    /// collected only then.
+    open: Box<dyn Fn() -> bool + Send + Sync>,
+    told: Mutex<bool>,
+    wake: Condvar,
+    /// What the account last said of its mailbox, and when.
+    known: Mutex<Option<(MessagesState, Instant)>>,
+    /// The sessions that could not be started, and when.
+    not_started: Mutex<HashMap<String, Instant>>,
+    /// The messages whose session is not here, and since when.
+    missing: Mutex<HashMap<String, Instant>>,
+    /// The last visit left a message for its session.
+    waits: AtomicBool,
+}
+
+fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Mailbox {
+    pub(crate) fn new(post: Arc<dyn Post>, open: Box<dyn Fn() -> bool + Send + Sync>) -> Self {
+        Mailbox {
+            post,
+            open,
+            told: Mutex::new(true),
+            wake: Condvar::new(),
+            known: Mutex::default(),
+            not_started: Mutex::default(),
+            missing: Mutex::default(),
+            waits: AtomicBool::new(false),
+        }
+    }
+
+    /// Something may wait in the mailbox.
+    pub fn hint(&self) {
+        *lock(&self.told) = true;
+        self.wake.notify_one();
+    }
+
+    /// A session may be there now that a message waits for.
+    pub(crate) fn sessions_changed(&self) {
+        if self.waits.load(Ordering::SeqCst) {
+            self.hint();
+        }
+    }
+
+    /// Has the session of `message` have been missing for `by`.
+    #[cfg(test)]
+    pub(crate) fn missing_for(&self, message: &str, by: Duration) {
+        let since = Instant::now().checked_sub(by).expect("a clock past that");
+        lock(&self.missing).insert(message.into(), since);
+    }
+
+    /// Waits for a hint, at most `most`.
+    fn rest(&self, most: Duration) {
+        let told = lock(&self.told);
+        let (mut told, _) = self
+            .wake
+            .wait_timeout_while(told, most, |told| !*told)
+            .unwrap_or_else(|e| e.into_inner());
+        *told = false;
+    }
+
+    /// Whether the account has a mailbox to read, asked again only after a
+    /// while where it had none.
+    fn has_mail(&self, opened: &dyn Opened) -> Result<bool, String> {
+        let mut known = lock(&self.known);
+        if let Some((state, at)) = *known {
+            if state != MessagesState::Off || at.elapsed() < OFF_LEAST {
+                return Ok(state != MessagesState::Off);
+            }
+        }
+        let state = opened.state()?;
+        *known = Some((state, Instant::now()));
+        Ok(state != MessagesState::Off)
+    }
+
+    /// Reads the mailbox and takes every message as far as it can go now.
+    /// Answers when to look again.
+    pub(crate) fn visit(&self, core: &Core, taken: &Taken) -> Duration {
+        self.waits.store(false, Ordering::SeqCst);
+        let mut again = REGULAR;
+        let visited = self.post.open().and_then(|opened| {
+            let mail = self.has_mail(&*opened)?;
+            if mail {
+                self.write_down(core, taken, &*opened)?;
+            } else {
+                again = OFF;
+            }
+            self.settle(core, taken, &*opened)
+        });
+        match visited {
+            Ok(soon) => {
+                self.waits.store(soon.is_some(), Ordering::SeqCst);
+                again = soon.map_or(again, |soon| soon.min(again));
+            }
+            // Signed out, or not to be reached: the next visit does it.
+            Err(_) => *lock(&self.known) = None,
+        }
+        again
+    }
+
+    /// Keeps what the mailbox holds for this machine, before any of it is
+    /// claimed.
+    fn write_down(&self, core: &Core, taken: &Taken, opened: &dyn Opened) -> Result<(), String> {
+        let mut mail = vec![];
+        opened.read(&mut |one| mail.push(one))?;
+        for one in mail {
+            match one {
+                Mail::Letter(letter) if timely(letter.written) => {
+                    let label = match opened.phone(&letter.from)? {
+                        Phone::Allowed(label) => label,
+                        Phone::Gone | Phone::Withheld => continue,
+                    };
+                    taken.mailed(&Mailed {
+                        message: &message_id(&letter.id),
+                        session: &letter.content.session,
+                        signed: &Signed {
+                            from: letter.from.to_string(),
+                            written: letter.written,
+                        },
+                        sealed: letter.sealed.as_slice(),
+                        after: letter.content.after.as_ref().map(message_id).as_deref(),
+                        label: &label,
+                    })?;
+                }
+                // The account ends one that is too old by itself.
+                Mail::Letter(_) => {}
+                Mail::Unreadable { id } => opened.refuse(&id, RefusalReason::Unreadable)?,
+                Mail::AskedBack { id, from, written } => {
+                    core.take_back_mailed(taken, &message_id(&id));
+                    // Claimed again, it is no longer listed.
+                    opened.claim(&id, &from, written)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Goes through the messages that have not come to their end, until
+    /// none goes further.
+    fn settle(
+        &self,
+        core: &Core,
+        taken: &Taken,
+        opened: &dyn Opened,
+    ) -> Result<Option<Duration>, String> {
+        loop {
+            let rows = taken.in_the_mail()?;
+            lock(&self.missing).retain(|id, _| rows.iter().any(|row| row.message == *id));
+            let (mut went, mut soon) = (false, None::<Duration>);
+            for row in rows {
+                // A row before it may have changed this one's.
+                let Some(row) = taken.row(&row.message)? else {
+                    continue;
+                };
+                match self.step(core, taken, opened, &row)? {
+                    Step::Went => went = true,
+                    Step::Stays => {}
+                    Step::Waits(wait) => {
+                        soon = Some(soon.map_or(wait, |soon| soon.min(wait)));
+                    }
+                }
+            }
+            if !went {
+                return Ok(soon);
+            }
+        }
+    }
+
+    fn step(
+        &self,
+        core: &Core,
+        taken: &Taken,
+        opened: &dyn Opened,
+        row: &Row,
+    ) -> Result<Step, String> {
+        let Some(claim) = &row.claim else {
+            return Ok(Step::Stays);
+        };
+        let (Some(id), Some(from)) = (mail_id(&row.message), from(&claim.signed)) else {
+            taken.claimed(&row.message, "", None)?;
+            return Ok(Step::Stays);
+        };
+        let ask = || opened.claim(&id, &from, claim.signed.written);
+        if !row.unclaimed() {
+            if claim.owed {
+                let state = ask()?;
+                if state == Some(MessageState::TakenBack) {
+                    core.take_back_mailed(taken, &row.message);
+                }
+                taken.claimed(&row.message, "", None)?;
+                return Ok(Step::Went);
+            }
+            if taken.is_open(&row.message) {
+                return Ok(Step::Stays);
+            }
+            // One an earlier process was handing over waits only where the
+            // agent does not have it. The session's next run tells of one
+            // that may have been read.
+            match core.fate_of(row) {
+                State::Held => {}
+                State::Handing => return Ok(Step::Waits(REGULAR)),
+                _ => return Ok(Step::Stays),
+            }
+            let by = row.body.as_ref().map(|body| body.by.clone());
+            return Ok(match self.run(core, &row.session, by) {
+                Some(run) => {
+                    core.hand_over_left(&run);
+                    let left = taken.row(&row.message)?;
+                    let moved =
+                        left.is_none_or(|left| !matches!(left.state, State::Held | State::Handing));
+                    match moved || taken.is_open(&row.message) {
+                        true => Step::Went,
+                        false => Step::Waits(REGULAR),
+                    }
+                }
+                None => Step::Waits(NOT_STARTED),
+            });
+        }
+        let gone = |message: &str| {
+            taken.settle(message, State::Passed);
+            taken.claimed(message, "", None).map(|()| Step::Went)
+        };
+        if !timely(claim.signed.written) {
+            return gone(&row.message);
+        }
+        let label = match opened.phone(&from)? {
+            Phone::Allowed(label) => label,
+            Phone::Gone => return gone(&row.message),
+            Phone::Withheld => return Ok(Step::Waits(REGULAR)),
+        };
+        let sealed = row.sealed.as_deref().unwrap_or_default();
+        let Some(content) = opened.content(&id, &from, sealed) else {
+            // Written to who this machine was before it signed in again.
+            return gone(&row.message);
+        };
+        if let Some(wait) = waits_for(taken, row)? {
+            return Ok(Step::Waits(wait));
+        }
+        if core.lacks_session(&row.session) {
+            let since = *lock(&self.missing)
+                .entry(row.message.clone())
+                .or_insert_with(Instant::now);
+            let left = MISSING.saturating_sub(since.elapsed());
+            if !left.is_zero() {
+                return Ok(Step::Waits(left));
+            }
+            opened.refuse(&id, RefusalReason::SessionGone)?;
+            taken.settle(&row.message, State::Refused);
+            taken.claimed(&row.message, "", None)?;
+            return Ok(Step::Went);
+        }
+        lock(&self.missing).remove(&row.message);
+        let by = By {
+            client: String::new(),
+            label,
+        };
+        let Some(run) = self.run(core, &row.session, Some(by.clone())) else {
+            return Ok(Step::Waits(NOT_STARTED));
+        };
+        if ask()? != Some(MessageState::Taken) {
+            return gone(&row.message);
+        }
+        let body = Body {
+            text: content.text,
+            images: vec![],
+            answering: vec![],
+            by,
+        };
+        taken.claimed(&row.message, &core.harness_of(&run), Some(&body))?;
+        core.hand_over_mailed(taken, &run, &row.message);
+        Ok(Step::Went)
+    }
+
+    /// The run of the session, started where it has none. `None` where it
+    /// cannot start now.
+    fn run(&self, core: &Core, session: &str, by: Option<By>) -> Option<String> {
+        if let Some(run) = core.live_run(session) {
+            lock(&self.not_started).remove(session);
+            return Some(run);
+        }
+        if let Some(at) = lock(&self.not_started).get(session) {
+            if at.elapsed() < NOT_STARTED {
+                return None;
+            }
+        }
+        match acting(by, || core.sessions_held_resume(session)) {
+            Ok(started) => {
+                lock(&self.not_started).remove(session);
+                Some(started.id)
+            }
+            Err(error) => {
+                eprintln!("chord: a message waits for a session that did not start: {error}");
+                lock(&self.not_started).insert(session.to_string(), Instant::now());
+                None
+            }
+        }
+    }
+}
+
+enum Step {
+    /// It came further, so another may too.
+    Went,
+    Stays,
+    /// It is looked at again after this.
+    Waits(Duration),
+}
+
+/// How long the message still waits for the one its phone wrote before it.
+fn waits_for(taken: &Taken, row: &Row) -> Result<Option<Duration>, String> {
+    let Some(after) = &row.after else {
+        return Ok(None);
+    };
+    let most = match taken.row(after)? {
+        Some(before) if before.state != State::Held || taken.is_open(after) => return Ok(None),
+        Some(_) => KNOWN_BEFORE,
+        None => UNKNOWN_BEFORE,
+    };
+    let waited = Duration::from_millis(now_millis().saturating_sub(row.taken));
+    Ok(most.checked_sub(waited).filter(|left| !left.is_zero()))
+}
+
+fn work(core: &Weak<Core>, mailbox: &Mailbox) {
+    let mut most = Duration::ZERO;
+    loop {
+        mailbox.rest(most);
+        let Some(core) = core.upgrade() else {
+            return;
+        };
+        most = match &core.integrated.taken {
+            Some(taken) if (mailbox.open)() => mailbox.visit(&core, taken),
+            _ => REGULAR,
+        };
+    }
+}
+
+impl Core {
+    /// Collects the messages phones leave for this machine in the account
+    /// `client` is signed in to, while `open` says other devices may open
+    /// this machine. Answers what is to be told when something may wait.
+    pub fn collect_mail(
+        self: &Arc<Self>,
+        client: Client,
+        open: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Arc<Mailbox> {
+        let made = Arc::new(Mailbox::new(Arc::new(client), Box::new(open)));
+        let mailbox = Arc::clone(self.mailbox.get_or_init(|| Arc::clone(&made)));
+        if Arc::ptr_eq(&made, &mailbox) {
+            let (core, of) = (Arc::downgrade(self), Arc::clone(&mailbox));
+            let thread = std::thread::Builder::new()
+                .name("mailbox".into())
+                .spawn(move || work(&core, &of));
+            if let Err(error) = thread {
+                eprintln!("chord: the mailbox is not read: {error}");
+            }
+        }
+        mailbox
+    }
+
+    /// Whether messages left in the account are collected here.
+    pub fn collects_mail(&self) -> bool {
+        self.mailbox.get().is_some_and(|mailbox| (mailbox.open)())
+    }
+
+    /// Claims a message that came directly and is in the mailbox too. False
+    /// where its phone took it back there. Where the account does not
+    /// answer in time the message goes on, and the claim stays owed.
+    pub(crate) fn claims(&self, message: &str, signed: &Signed) -> bool {
+        let (Some(mailbox), Some(taken)) = (self.mailbox.get(), &self.integrated.taken) else {
+            return true;
+        };
+        let (Some(id), Some(from)) = (mail_id(message), from(signed)) else {
+            return true;
+        };
+        let (post, taken) = (Arc::clone(&mailbox.post), Arc::clone(taken));
+        let (message, written) = (message.to_string(), signed.written);
+        let (send, answer) = mpsc::channel();
+        let asked = std::thread::Builder::new()
+            .name("claim".into())
+            .spawn(move || {
+                let state = post
+                    .open()
+                    .and_then(|opened| opened.claim(&id, &from, written));
+                if state.is_ok() {
+                    if let Err(error) = taken.claimed(&message, "", None) {
+                        eprintln!("chord: {error}");
+                    }
+                }
+                let _ = send.send(state);
+            });
+        if asked.is_err() {
+            return true;
+        }
+        !matches!(
+            answer.recv_timeout(CLAIM_WAIT),
+            Ok(Ok(Some(MessageState::TakenBack)))
+        )
+    }
+}

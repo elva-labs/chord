@@ -72,12 +72,23 @@ fn hello(core: &Core, params: Value) -> Result<Value, String> {
     }
     let version = env!("CARGO_PKG_VERSION");
     let ours = [PROTOCOL_OLDEST, PROTOCOL];
+    let mut can = vec![
+        chord_link::protocol::FRAME_REPAIR,
+        HISTORY_BY_ACCOUNT,
+        HISTORY_PARTS,
+        chord_link::protocol::PHONE_COMPOSER,
+        chord_link::protocol::NOTIFICATIONS,
+        chord_link::protocol::NOTIFICATION_REFRESH,
+    ];
+    if core.collects_mail() {
+        can.push(chord_link::protocol::COLLECTS_MAIL);
+    }
     match pick(ours, p.protocol) {
         Ok(protocol) => Ok(json!({
             "protocol": protocol,
             "version": version,
             "resumed": false,
-            "can": [chord_link::protocol::FRAME_REPAIR, HISTORY_BY_ACCOUNT, HISTORY_PARTS, chord_link::protocol::PHONE_COMPOSER, chord_link::protocol::NOTIFICATIONS, chord_link::protocol::NOTIFICATION_REFRESH],
+            "can": can,
             "composerHarnesses": core.harnesses().iter().map(|h| json!({
                 "id": h.id, "modes": h.modes, "readsOnly": h.reads_only,
                 "compact": h.caps.compacts_when_asked,
@@ -446,6 +457,10 @@ struct IntegratedSendParams {
     /// clock. Absent from one that predates it.
     #[serde(default)]
     written: Option<u64>,
+    /// What the account knows the message by, for one the phone leaves in
+    /// the account's mailbox too.
+    #[serde(default)]
+    signed: Option<crate::taken::Signed>,
 }
 
 #[derive(Deserialize)]
@@ -1352,6 +1367,7 @@ fn run(
                 &p.answering,
                 crate::integrated::MessageSender::read(p.sender),
                 p.written,
+                p.signed.as_ref(),
             )?;
             Ok(Value::Null)
         }

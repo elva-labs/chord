@@ -166,6 +166,8 @@ pub struct Core {
     pub integrated: Arc<crate::integrated::Sessions>,
     /// The agents of earlier processes that still have a message.
     old_agents: Arc<taken_in::OldAgents>,
+    /// What collects the messages phones leave in the account.
+    pub(crate) mailbox: std::sync::OnceLock<Arc<crate::mailbox::Mailbox>>,
     pub watchers: Arc<Watchers>,
     pub sink: Arc<dyn Sink>,
     home: Option<PathBuf>,
@@ -750,6 +752,7 @@ impl Core {
             limits,
             runs,
             old_agents: Arc::default(),
+            mailbox: Default::default(),
             held: Arc::new(crate::rewind::Held::new(home.as_deref())),
             sign_ins: Arc::default(),
             running: Arc::default(),
@@ -2923,7 +2926,7 @@ impl Core {
         })
     }
 
-    fn live_run(&self, token: &str) -> Option<String> {
+    pub(crate) fn live_run(&self, token: &str) -> Option<String> {
         let ids: Vec<String> = self
             .runs
             .lock()
@@ -5347,8 +5350,12 @@ impl Core {
             host.names(&rows);
             let _ = host.reconcile(&crate::sessions_held::here(&rows));
         }
+        let first = self.sessions_held.told_by_window().is_none();
         self.sessions_held.window(rows);
         self.tell_sessions_held();
+        if let Some(mailbox) = self.mailbox.get().filter(|_| first) {
+            mailbox.sessions_changed();
+        }
     }
 
     /// The sessions this machine holds, as other devices are told of them:
@@ -7701,6 +7708,7 @@ pub(crate) mod tests {
             limits,
             runs,
             old_agents: Arc::default(),
+            mailbox: Default::default(),
             held: Arc::new(crate::rewind::Held::new(Some(home))),
             sign_ins: Arc::default(),
             running: Arc::default(),

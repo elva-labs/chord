@@ -1,0 +1,547 @@
+//! Messages left in the account's mailbox, taken by a core whose account
+//! is one in memory.
+
+use super::*;
+use crate::mailbox::{Mailbox, Opened, Post};
+use crate::taken::Signed;
+use chord_link::account_crypto::wire::{
+    Bytes, Id, MessageContent, MessageKind, MessageState as Stands, MessagesState, RefusalReason,
+    MESSAGE_CONTENT_VERSION,
+};
+use chord_link::account_mail::{Letter, Mail, Phone};
+
+const PHONE: Id = chord_link::account_crypto::wire::Fixed([7; 16]);
+
+fn id(message: &str) -> Id {
+    (*uuid::Uuid::parse_str(message).unwrap().as_bytes()).into()
+}
+
+struct Held {
+    letter: Letter,
+    stands: Stands,
+    asked_back: bool,
+}
+
+/// What the account holds and how it answers.
+struct State_ {
+    mailbox: MessagesState,
+    held: Vec<Held>,
+    claims: usize,
+    asked: usize,
+    listed: usize,
+    refused: Vec<(Id, RefusalReason)>,
+    phone: Phone,
+    down: bool,
+    slow: Duration,
+    /// The envelopes open with the keys this machine has.
+    opens: bool,
+}
+
+#[derive(Clone)]
+struct Account(Arc<Mutex<State_>>);
+
+impl Account {
+    fn new() -> Self {
+        Account(Arc::new(Mutex::new(State_ {
+            mailbox: MessagesState::On,
+            held: vec![],
+            claims: 0,
+            asked: 0,
+            listed: 0,
+            refused: vec![],
+            phone: Phone::Allowed("Pixel".into()),
+            down: false,
+            slow: Duration::ZERO,
+            opens: true,
+        })))
+    }
+
+    fn now(&self) -> std::sync::MutexGuard<'_, State_> {
+        self.0.lock().unwrap()
+    }
+
+    fn deposit(&self, message: &str, text: &str, after: Option<&str>) -> Signed {
+        self.deposit_at(message, text, after, now() / 1_000, "t-1")
+    }
+
+    fn deposit_at(
+        &self,
+        message: &str,
+        text: &str,
+        after: Option<&str>,
+        written: u64,
+        session: &str,
+    ) -> Signed {
+        let content = MessageContent {
+            version: MESSAGE_CONTENT_VERSION,
+            kind: MessageKind::Message,
+            session: session.into(),
+            text: text.into(),
+            at: String::new(),
+            after: after.map(id),
+        };
+        self.now().held.push(Held {
+            letter: Letter {
+                id: id(message),
+                from: PHONE,
+                written,
+                sealed: Bytes(serde_json::to_vec(&content).unwrap()),
+                content,
+            },
+            stands: Stands::Waiting,
+            asked_back: false,
+        });
+        signed(written)
+    }
+
+    fn take_back(&self, message: &str) {
+        let mut state = self.now();
+        let held = state.held.iter_mut();
+        for held in held.filter(|held| held.letter.id == id(message)) {
+            match held.stands {
+                Stands::Waiting => held.stands = Stands::TakenBack,
+                _ => held.asked_back = true,
+            }
+        }
+    }
+
+    fn stands(&self, message: &str) -> Option<Stands> {
+        let state = self.now();
+        let mut held = state.held.iter();
+        held.find(|held| held.letter.id == id(message))
+            .map(|held| held.stands)
+    }
+}
+
+fn signed(written: u64) -> Signed {
+    Signed {
+        from: PHONE.to_string(),
+        written,
+    }
+}
+
+impl Post for Account {
+    fn open(&self) -> Result<Box<dyn Opened>, String> {
+        match self.now().down {
+            true => Err("offline".into()),
+            false => Ok(Box::new(self.clone())),
+        }
+    }
+}
+
+impl Opened for Account {
+    fn state(&self) -> Result<MessagesState, String> {
+        let mut state = self.now();
+        state.asked += 1;
+        Ok(state.mailbox)
+    }
+
+    fn read(&self, take: &mut dyn FnMut(Mail)) -> Result<(), String> {
+        let mut state = self.now();
+        state.listed += 1;
+        for held in &state.held {
+            if held.stands == Stands::Waiting {
+                take(Mail::Letter(Box::new(held.letter.clone())));
+            } else if held.asked_back {
+                take(Mail::AskedBack {
+                    id: held.letter.id,
+                    from: PHONE,
+                    written: held.letter.written,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn phone(&self, _: &Id) -> Result<Phone, String> {
+        Ok(self.now().phone.clone())
+    }
+
+    fn content(&self, _: &Id, _: &Id, sealed: &[u8]) -> Option<MessageContent> {
+        let content = serde_json::from_slice(sealed).ok()?;
+        self.now().opens.then_some(content)
+    }
+
+    fn claim(&self, message: &Id, _: &Id, written: u64) -> Result<Option<Stands>, String> {
+        let slow = self.now().slow;
+        std::thread::sleep(slow);
+        let mut state = self.now();
+        state.claims += 1;
+        let mut held = state.held.iter_mut();
+        let Some(held) = held.find(|held| held.letter.id == *message) else {
+            return Ok(None);
+        };
+        if held.letter.written != written {
+            return Ok(None);
+        }
+        if held.stands == Stands::Waiting {
+            held.stands = Stands::Taken;
+        }
+        held.asked_back = false;
+        Ok(Some(held.stands))
+    }
+
+    fn refuse(&self, message: &Id, reason: RefusalReason) -> Result<(), String> {
+        let mut state = self.now();
+        state.refused.push((*message, reason));
+        for held in state.held.iter_mut() {
+            if held.letter.id == *message {
+                held.stands = Stands::Refused;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A core that collects from `account`, visited only by the test.
+fn collecting(place: &Place, account: &Account) -> Core {
+    let core = place.core();
+    let mailbox = Mailbox::new(Arc::new(account.clone()), Box::new(|| true));
+    assert!(core.mailbox.set(Arc::new(mailbox)).is_ok());
+    core
+}
+
+fn visit(core: &Core) -> Duration {
+    core.mailbox.get().unwrap().visit(core, taken(core))
+}
+
+fn end(core: Core) {
+    if let Some(id) = core.live_run("t-1") {
+        stop(&core, &id);
+    }
+}
+
+fn direct(core: &Core, id: &str, message: &str, signed: &Signed) -> Result<(), String> {
+    let written = signed.written * 1_000;
+    acting(phone(), || {
+        core.integrated_take_in(
+            id,
+            message,
+            "Open a PR",
+            &[],
+            &[],
+            None,
+            Some(written),
+            Some(signed),
+        )
+    })
+}
+
+fn row(core: &Core, message: &str) -> crate::taken::Row {
+    taken(core).row(message).unwrap().unwrap()
+}
+
+#[test]
+fn a_message_left_while_the_computer_was_away_starts_its_session_and_goes_once() {
+    let place = Place::new("mail-away");
+    let account = Account::new();
+    account.deposit(M1, "Open a PR", None);
+    let core = collecting(&place, &account);
+    visit(&core);
+    assert_eq!(place.given(1).len(), 1);
+    assert_eq!(account.stands(M1), Some(Stands::Taken));
+    assert!(until(|| state(&core, M1) == Some(State::Given)));
+    assert_eq!(row(&core, M1).sealed, None);
+    visit(&core);
+    assert_eq!(place.given(1).len(), 1);
+    end(core);
+}
+
+#[test]
+fn a_message_that_comes_both_ways_goes_once_whichever_is_first() {
+    let place = Place::new("mail-both");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    let id = start(&core);
+    let first = account.deposit(M1, "Open a PR", None);
+    direct(&core, &id, M1, &first).unwrap();
+    assert_eq!(account.stands(M1), Some(Stands::Taken));
+    visit(&core);
+    assert_eq!(place.given(1).len(), 1);
+
+    let second = account.deposit(M2, "Open a PR", None);
+    visit(&core);
+    assert_eq!(direct(&core, &id, M2, &second), Err(ALREADY.into()));
+    assert_eq!(place.given(2).len(), 2);
+    end(core);
+}
+
+#[test]
+fn a_message_taken_directly_that_still_waits_in_the_account_is_claimed_and_not_given_again() {
+    let place = Place::new("mail-owed");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    let id = start(&core);
+    let signed = account.deposit(M1, "Open a PR", None);
+    account.now().down = true;
+    direct(&core, &id, M1, &signed).unwrap();
+    assert_eq!(place.given(1).len(), 1);
+    assert_eq!(account.stands(M1), Some(Stands::Waiting));
+    account.now().down = false;
+    visit(&core);
+    assert_eq!(account.stands(M1), Some(Stands::Taken));
+    assert_eq!(place.given(1).len(), 1);
+    assert!(!row(&core, M1).claim.unwrap().owed);
+    end(core);
+}
+
+#[test]
+fn a_direct_message_waits_only_so_long_for_the_account() {
+    let place = Place::new("mail-slow");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    let id = start(&core);
+    let signed = account.deposit(M1, "Open a PR", None);
+    account.now().slow = Duration::from_secs(4);
+    direct(&core, &id, M1, &signed).unwrap();
+    assert_eq!(account.stands(M1), Some(Stands::Waiting));
+    assert_eq!(place.given(1).len(), 1);
+    // The claim goes on, and what it answers is kept.
+    assert!(until(|| !row(&core, M1).claim.unwrap().owed));
+    end(core);
+}
+
+#[test]
+fn a_message_taken_back_in_the_account_goes_to_no_agent_by_either_way() {
+    let place = Place::new("mail-back");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    let id = start(&core);
+    let signed = account.deposit(M1, "Open a PR", None);
+    account.take_back(M1);
+    visit(&core);
+    assert_eq!(direct(&core, &id, M1, &signed), Err(LET_GO.into()));
+    assert_eq!(state(&core, M1), Some(State::Passed));
+
+    // Taken back after it was written down and before it was claimed.
+    let account_ = account.clone();
+    account.deposit(M2, "Open a PR", None);
+    taken(&core)
+        .mailed(&crate::taken::Mailed {
+            message: M2,
+            session: "t-1",
+            signed: &signed,
+            sealed: &account_.now().held[1].letter.sealed.0.clone(),
+            after: None,
+            label: "Pixel",
+        })
+        .unwrap();
+    account.take_back(M2);
+    visit(&core);
+    assert_eq!(state(&core, M2), Some(State::Passed));
+    assert!(place.given(0).is_empty());
+    end(core);
+}
+
+#[test]
+fn a_crash_at_any_moment_neither_loses_a_message_nor_gives_it_twice() {
+    for point in [
+        Point::AfterMailed,
+        Point::AfterClaim,
+        Point::AfterClaimed,
+        Point::BeforeHanding,
+        Point::AfterHanding,
+        Point::BeforeGiven,
+        Point::AfterGiven,
+    ] {
+        let place = Place::new(&format!("mail-crash-{point:?}"));
+        let account = Account::new();
+        account.deposit(M1, "Open a PR", None);
+        let core = collecting(&place, &account);
+        taken(&core).dies_at(point);
+        visit(&core);
+        assert!(until(|| taken(&core).dead()), "{point:?} is never reached");
+        let had = place.given(0).len();
+        end(core);
+        // The harness's history has what the agent read.
+        match point {
+            Point::BeforeGiven | Point::AfterGiven => {
+                assert_eq!(had, 1);
+                place.history(&[(M1, "Open a PR", now())]);
+            }
+            _ => place.history(&[]),
+        }
+        place.forget_given();
+
+        let core = collecting(&place, &account);
+        visit(&core);
+        let gave_before = matches!(point, Point::BeforeGiven | Point::AfterGiven);
+        let expected = usize::from(!gave_before);
+        assert_eq!(place.given(expected).len(), expected, "{point:?}");
+        assert!(
+            until(|| state(&core, M1) == Some(State::Given)),
+            "{point:?}"
+        );
+        visit(&core);
+        assert_eq!(place.given(expected).len(), expected, "{point:?}");
+        assert_eq!(account.stands(M1), Some(Stands::Taken));
+        end(core);
+    }
+}
+
+#[test]
+fn messages_go_in_the_order_their_phone_wrote_them_whatever_order_they_are_listed_in() {
+    let place = Place::new("mail-order");
+    let account = Account::new();
+    let at = now() / 1_000;
+    account.deposit_at(M3, "three", Some(M1), at, "t-1");
+    account.deposit_at(M1, "one", Some(M2), at, "t-1");
+    account.deposit_at(M2, "two", None, at, "t-1");
+    let core = collecting(&place, &account);
+    visit(&core);
+    let given = place.given(3);
+    let order: Vec<_> = [M2, M1, M3]
+        .iter()
+        .map(|id| given.iter().position(|line| line.contains(id)).unwrap())
+        .collect();
+    assert_eq!(order, [0, 1, 2], "{given:?}");
+    end(core);
+}
+
+#[test]
+fn a_message_waits_a_little_for_one_before_it_that_never_came() {
+    let place = Place::new("mail-missing");
+    let account = Account::new();
+    account.deposit(M2, "two", Some(M1));
+    let core = collecting(&place, &account);
+    let soon = visit(&core);
+    assert!(soon <= Duration::from_secs(120), "{soon:?}");
+    assert_eq!(account.stands(M2), Some(Stands::Waiting));
+    assert_eq!(state(&core, M2), Some(State::Held));
+    taken(&core).age(M2, Duration::from_secs(121));
+    visit(&core);
+    assert_eq!(place.given(1).len(), 1);
+    end(core);
+}
+
+#[test]
+fn a_message_of_a_removed_phone_or_one_whose_keys_are_gone_is_never_given() {
+    let place = Place::new("mail-removed");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    account.now().phone = Phone::Gone;
+    account.deposit(M1, "Open a PR", None);
+    visit(&core);
+    assert!(taken(&core).row(M1).unwrap().is_none());
+    account.now().held.clear();
+
+    // Removed after its message was written down here.
+    account.now().phone = Phone::Allowed("Pixel".into());
+    account.deposit(M2, "Open a PR", Some(M3));
+    visit(&core);
+    account.now().phone = Phone::Withheld;
+    taken(&core).age(M2, Duration::from_secs(121));
+    visit(&core);
+    assert_eq!(state(&core, M2), Some(State::Held));
+    account.now().phone = Phone::Gone;
+    visit(&core);
+    assert_eq!(state(&core, M2), Some(State::Passed));
+
+    account.now().phone = Phone::Allowed("Pixel".into());
+    account.now().held.clear();
+    account.now().opens = false;
+    account.deposit(M3, "Open a PR", None);
+    visit(&core);
+    assert_eq!(state(&core, M3), Some(State::Passed));
+    assert!(place.given(0).is_empty());
+    assert_eq!(account.now().claims, 0);
+}
+
+#[test]
+fn a_message_of_another_time_or_listed_again_is_not_taken() {
+    let place = Place::new("mail-replay");
+    let account = Account::new();
+    let at = now() / 1_000;
+    let day = 24 * 60 * 60;
+    account.deposit_at(M1, "old", None, at - 36 * day, "t-1");
+    account.deposit_at(M2, "ahead", None, at + 2 * day, "t-1");
+    account.deposit_at(M3, "Open a PR", None, at, "t-1");
+    let core = collecting(&place, &account);
+    visit(&core);
+    assert!(place.given(1)[0].contains(M3));
+    assert!(until(|| state(&core, M3) == Some(State::Given)));
+    // The server lists it as if nobody had taken it.
+    account.now().held[2].stands = Stands::Waiting;
+    visit(&core);
+    assert_eq!(place.given(1).len(), 1);
+    assert_eq!(taken(&core).row(M1), Ok(None));
+    assert_eq!(taken(&core).row(M2), Ok(None));
+    end(core);
+}
+
+#[test]
+fn a_message_to_a_session_that_cannot_start_stays_in_the_account() {
+    let place = Place::new("mail-no-start");
+    let account = Account::new();
+    account.deposit(M1, "Open a PR", None);
+    let core = collecting(&place, &account);
+    std::fs::rename(&place.project, place.home.join("away")).unwrap();
+    visit(&core);
+    assert_eq!(account.stands(M1), Some(Stands::Waiting));
+    assert_eq!(account.now().claims, 0);
+    // Once the session runs, however it was started, it goes there.
+    std::fs::rename(place.home.join("away"), &place.project).unwrap();
+    start(&core);
+    visit(&core);
+    assert_eq!(place.given(1).len(), 1);
+    end(core);
+}
+
+#[test]
+fn a_message_to_a_session_no_longer_here_is_refused_only_after_a_while() {
+    let place = Place::new("mail-gone");
+    let account = Account::new();
+    account.deposit_at(M1, "Open a PR", None, now() / 1_000, "t-9");
+    let core = collecting(&place, &account);
+    visit(&core);
+    assert!(account.now().refused.is_empty());
+    core.mailbox
+        .get()
+        .unwrap()
+        .missing_for(M1, Duration::from_secs(601));
+    visit(&core);
+    assert_eq!(
+        account.now().refused,
+        [(id(M1), RefusalReason::SessionGone)]
+    );
+    assert_eq!(row(&core, M1).state, State::Refused);
+}
+
+#[test]
+fn an_account_without_a_mailbox_is_asked_once_and_nothing_else_is_done() {
+    let place = Place::new("mail-off");
+    let account = Account::new();
+    account.now().mailbox = MessagesState::Off;
+    let core = collecting(&place, &account);
+    for _ in 0..3 {
+        assert_eq!(visit(&core), Duration::from_secs(60 * 60));
+    }
+    let id = start(&core);
+    sends(&core, &id, M1, Some(now())).unwrap();
+    assert_eq!(place.given(1).len(), 1);
+    visit(&core);
+    let state = account.now();
+    assert_eq!((state.asked, state.listed, state.claims), (1, 0, 0));
+    drop(state);
+    end(core);
+}
+
+#[test]
+fn a_message_asked_back_after_it_was_taken_is_taken_from_the_queue() {
+    let place = Place::new("mail-asked");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    let id = start(&core);
+    let signed = account.deposit(M1, "Open a PR", None);
+    // It waits here for a run that ended before it was handed over.
+    taken(&core).dies_at(Point::BeforeHanding);
+    let _ = direct(&core, &id, M1, &signed);
+    end(core);
+    place.forget_given();
+    account.take_back(M1);
+    let core = collecting(&place, &account);
+    visit(&core);
+    assert_eq!(state(&core, M1), Some(State::Passed));
+    assert!(place.given(0).is_empty());
+    assert!(!account.now().held[0].asked_back);
+}

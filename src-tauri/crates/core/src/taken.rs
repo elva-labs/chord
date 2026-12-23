@@ -19,6 +19,12 @@
 //! does not say when it was written sends it again, which it does under the
 //! same id.
 //!
+//! A message may also wait in the account's mailbox. Its row then says so
+//! from before it is claimed there, so that a crash at any moment leaves
+//! either the mailbox or the row with it. One that came only that way is
+//! kept in its envelope and goes to no agent until the claim is answered:
+//! the phone may still take it back.
+//!
 //! The words are kept only while the row is `held` or `handing`. Rows go
 //! [`KEEP`] after they were written, and a message older than that is not
 //! taken.
@@ -86,6 +92,32 @@ pub(crate) struct Body {
     pub by: By,
 }
 
+/// What the account knows a message by: the device id of the phone that
+/// signed it, and when it says it was written, in seconds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Signed {
+    pub from: String,
+    pub written: u64,
+}
+
+/// A message found in the account's mailbox.
+#[derive(Debug, Clone)]
+pub(crate) struct Mailed<'a> {
+    pub message: &'a str,
+    pub session: &'a str,
+    pub signed: &'a Signed,
+    pub sealed: &'a [u8],
+    pub after: Option<&'a str>,
+    pub label: &'a str,
+}
+
+/// Whether a message was claimed in the account's mailbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Claim {
+    pub signed: Signed,
+    pub owed: bool,
+}
+
 /// A message as it comes in.
 pub(crate) struct Incoming<'a> {
     pub message: &'a str,
@@ -97,6 +129,8 @@ pub(crate) struct Incoming<'a> {
     /// The device sends one the agent is not known to have again under its
     /// first id, as one that does not say when it was written does.
     pub again: bool,
+    /// The device leaves it in the account's mailbox too.
+    pub signed: Option<&'a Signed>,
     pub body: Body,
 }
 
@@ -113,6 +147,24 @@ pub(crate) struct Row {
     /// The harness's process it was handed to.
     pub agent: Option<String>,
     pub body: Option<Body>,
+    /// When it came here.
+    pub taken: u64,
+    /// The name of the phone, for a message that came by the mailbox.
+    pub label: String,
+    /// The message before it, by the phone that wrote it.
+    pub after: Option<String>,
+    /// Its envelope, until its words are kept or have gone.
+    pub sealed: Option<Vec<u8>>,
+    pub claim: Option<Claim>,
+}
+
+impl Row {
+    /// Whether it waits for the mailbox to say it is this machine's.
+    pub(crate) fn unclaimed(&self) -> bool {
+        self.state == State::Held
+            && self.body.is_none()
+            && self.claim.as_ref().is_some_and(|claim| claim.owed)
+    }
 }
 
 /// What was known of a message as it came in.
@@ -147,20 +199,26 @@ pub struct Taken {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Point {
     AfterHeld,
+    AfterMailed,
+    AfterClaim,
+    AfterClaimed,
     BeforeHanding,
     AfterHanding,
     BeforeGiven,
     AfterGiven,
 }
 
-const COLUMNS: &str =
-    "message, session, state, written, handed, harness, conversation, agent, body";
+const COLUMNS: &str = "message, session, state, written, handed, harness, conversation, agent,
+    body, taken, phone, after, sealed, sender, signed, claimed";
 
 fn row(row: &SqlRow) -> rusqlite::Result<Row> {
     let body: Option<String> = row.get(8)?;
     let number = |at: usize| -> rusqlite::Result<Option<u64>> {
         Ok(row.get::<_, Option<i64>>(at)?.map(|n| n.max(0) as u64))
     };
+    let (sender, signed): (Option<String>, _) = (row.get(13)?, number(14)?);
+    let claimed: Option<bool> = row.get(15)?;
+    let claim = sender.zip(signed).zip(claimed);
     Ok(Row {
         message: row.get(0)?,
         session: row.get(1)?,
@@ -171,6 +229,14 @@ fn row(row: &SqlRow) -> rusqlite::Result<Row> {
         conversation: row.get(6)?,
         agent: row.get(7)?,
         body: body.and_then(|body| serde_json::from_str(&body).ok()),
+        taken: number(9)?.unwrap_or(0),
+        label: row.get(10)?,
+        after: row.get(11)?,
+        sealed: row.get(12)?,
+        claim: claim.map(|((from, written), claimed)| Claim {
+            signed: Signed { from, written },
+            owed: !claimed,
+        }),
     })
 }
 
@@ -276,8 +342,10 @@ impl Taken {
             )?;
             let made = conn.execute(
                 "INSERT OR IGNORE INTO taken_messages
-                    (message, phone, session, state, written, taken, harness, body)
-                 VALUES (?1, ?2, ?3, 'held', ?4, ?5, ?6, ?7)",
+                    (message, phone, session, state, written, taken, harness, body,
+                     sender, signed, claimed)
+                 VALUES (?1, ?2, ?3, 'held', ?4, ?5, ?6, ?7, ?8, ?9,
+                     CASE WHEN ?8 IS NOT NULL THEN 0 END)",
                 params![
                     new.message,
                     new.body.by.client,
@@ -285,7 +353,9 @@ impl Taken {
                     new.written.map(|at| at as i64),
                     now as i64,
                     new.harness,
-                    body
+                    body,
+                    new.signed.map(|signed| &signed.from),
+                    new.signed.map(|signed| signed.written as i64),
                 ],
             )?;
             if made == 1 {
@@ -297,6 +367,13 @@ impl Taken {
                 |row| Ok(State::read(&row.get::<_, String>(0)?)),
             )?;
             if state == State::Held {
+                // One the mailbox gave first has no words here yet.
+                conn.execute(
+                    "UPDATE taken_messages SET body = ?2, harness = ?3
+                     WHERE message = ?1 AND state = 'held' AND body IS NULL
+                       AND sealed IS NOT NULL AND session = ?4",
+                    params![new.message, body, new.harness, new.session],
+                )?;
                 return Ok(Found::Left);
             }
             let let_go = matches!(state, State::Passed | State::Refused | State::Unknown);
@@ -324,6 +401,83 @@ impl Taken {
             } else {
                 Found::Known(State::Held)
             })
+        })
+    }
+
+    /// Writes down a message found in the mailbox, before it is claimed
+    /// there. One that is known here already only owes the claim, whatever
+    /// became of it. False where another phone's message has the id.
+    pub(crate) fn mailed(&self, mail: &Mailed) -> Result<bool, String> {
+        let now = now_millis();
+        let kept = self.with(false, true, |conn| {
+            conn.execute(
+                "INSERT OR IGNORE INTO taken_messages
+                    (message, phone, session, state, written, taken, harness,
+                     sealed, sender, signed, after, claimed)
+                 VALUES (?1, ?2, ?3, 'held', ?4, ?5, '', ?6, ?7, ?8, ?9, 0)",
+                params![
+                    mail.message,
+                    mail.label,
+                    mail.session,
+                    mail.signed.written.saturating_mul(1_000).min(now) as i64,
+                    now as i64,
+                    mail.sealed,
+                    mail.signed.from,
+                    mail.signed.written as i64,
+                    mail.after,
+                ],
+            )?;
+            conn.execute(
+                "UPDATE taken_messages SET sender = ?2, signed = ?3, claimed = 0
+                 WHERE message = ?1 AND (sender IS NULL OR sender = ?2)",
+                params![mail.message, mail.signed.from, mail.signed.written as i64],
+            )
+            .map(|own| own == 1)
+        });
+        #[cfg(test)]
+        self.reaches(Point::AfterMailed);
+        kept
+    }
+
+    /// The mailbox answered the claim. `body` is what its envelope held,
+    /// for one that waits here in it, and goes to a session of `harness`.
+    pub(crate) fn claimed(
+        &self,
+        message: &str,
+        harness: &str,
+        body: Option<&Body>,
+    ) -> Result<(), String> {
+        #[cfg(test)]
+        self.reaches(Point::AfterClaim);
+        let body = body.and_then(|body| serde_json::to_string(body).ok());
+        self.with((), false, |conn| {
+            conn.execute(
+                "UPDATE taken_messages
+                 SET claimed = 1, sealed = NULL,
+                     harness = CASE WHEN harness = '' THEN ?3 ELSE harness END,
+                     body = CASE WHEN state = 'held' THEN COALESCE(body, ?2) ELSE body END
+                 WHERE message = ?1",
+                params![message, body, harness],
+            )
+            .map(|_| ())
+        })?;
+        #[cfg(test)]
+        self.reaches(Point::AfterClaimed);
+        Ok(())
+    }
+
+    /// The messages the mailbox has a part in that are not at their end
+    /// there or here, in the order written.
+    pub(crate) fn in_the_mail(&self) -> Result<Vec<Row>, String> {
+        self.with(vec![], false, |conn| {
+            conn.prepare(&format!(
+                "SELECT {COLUMNS} FROM taken_messages
+                 WHERE claimed = 0
+                    OR (claimed = 1 AND state IN ('held', 'handing') AND body IS NOT NULL)
+                 ORDER BY written, rowid"
+            ))?
+            .query_map([], row)?
+            .collect()
         })
     }
 
@@ -377,7 +531,8 @@ impl Taken {
         let went = self.with(1, true, |conn| {
             conn.execute(
                 "UPDATE taken_messages
-                 SET state = 'handing', handed = ?2, conversation = ?3, agent = ?4
+                 SET state = 'handing', handed = ?2, conversation = ?3, agent = ?4,
+                     sealed = NULL
                  WHERE message = ?1 AND state = 'held'",
                 params![message, handed as i64, conversation, agent],
             )
@@ -441,7 +596,8 @@ impl Taken {
         self.said(self.with(0, false, |conn| {
             conn.execute(
                 "UPDATE taken_messages
-                 SET state = ?2, body = NULL, given = CASE WHEN ?3 THEN ?4 END
+                 SET state = ?2, body = NULL, sealed = NULL,
+                     given = CASE WHEN ?3 THEN ?4 END
                  WHERE message = ?1
                    AND (state IN ('held', 'handing') OR (?3 AND state <> 'given'))",
                 params![message, state.name(), given, now_millis() as i64],
@@ -511,6 +667,18 @@ impl Taken {
             }
             eprintln!("chord: {error}");
         }
+    }
+
+    /// Has the message have come here `by` earlier.
+    #[cfg(test)]
+    pub(crate) fn age(&self, message: &str, by: Duration) {
+        self.with(0, false, |conn| {
+            conn.execute(
+                "UPDATE taken_messages SET taken = taken - ?2 WHERE message = ?1",
+                params![message, by.as_millis() as i64],
+            )
+        })
+        .unwrap();
     }
 
     /// Ends the process, as far as the store can tell, at `point`.

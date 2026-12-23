@@ -144,6 +144,9 @@ pub const FRAME_REPAIR: &str = "frameRepair";
 pub const NOTIFICATIONS: &str = "notifications";
 pub const NOTIFICATION_REFRESH: &str = "notificationRefresh";
 
+/// The machine collects the messages a phone leaves for it in the account.
+pub const COLLECTS_MAIL: &str = "collectsMail";
+
 /// Says a history and its images are read by the name of their account.
 pub const HISTORY_BY_ACCOUNT: &str = "historyByAccount";
 
