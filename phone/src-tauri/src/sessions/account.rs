@@ -361,6 +361,7 @@ mod tests {
             chord_version: "1.0.0".into(),
             last_seen: 0,
             current: false,
+            collects: false,
         }
     }
 

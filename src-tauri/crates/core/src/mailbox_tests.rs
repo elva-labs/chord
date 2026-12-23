@@ -978,3 +978,85 @@ fn a_feed_that_says_when_something_waits_is_read_in_place_of_the_mailbox() {
     core.mailbox.get().unwrap().feed_read(false);
     assert_eq!(visit(&core), Duration::from_secs(60 * 60));
 }
+
+/// What a phone says over its connection, which is gone from the hub by
+/// the time its last request is read.
+struct Leaving {
+    says: std::collections::VecDeque<String>,
+    hub: Arc<crate::hub::Hub>,
+    now: std::io::Cursor<Vec<u8>>,
+}
+
+impl std::io::Read for Leaving {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        let left = std::io::BufRead::fill_buf(self)?;
+        let count = left.len().min(into.len());
+        into[..count].copy_from_slice(&left[..count]);
+        std::io::BufRead::consume(self, count);
+        Ok(count)
+    }
+}
+
+impl std::io::BufRead for Leaving {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        if self.now.position() == self.now.get_ref().len() as u64 {
+            let next = self.says.pop_front().unwrap_or_default();
+            if self.says.is_empty() {
+                self.hub.leave(1);
+            }
+            self.now = std::io::Cursor::new(next.into_bytes());
+        }
+        self.now.fill_buf()
+    }
+
+    fn consume(&mut self, count: usize) {
+        self.now.consume(count);
+    }
+}
+
+#[test]
+fn a_message_of_a_phone_that_left_as_it_was_read_is_still_that_phones() {
+    let place = Place::new("mail-left-mid-request");
+    let account = Account::new();
+    let core = Arc::new(collecting(&place, &account));
+    let id = start(&core);
+    taken(&core).dies_at(Point::BeforeHanding);
+    let hub = crate::hub::Hub::new(crate::hub::Limits::default());
+    let served = crate::served::Served::desktop(Arc::clone(&core), Arc::clone(&hub));
+    let says = [
+        serde_json::json!({"id": 1, "method": "hello", "params": {
+            "protocol": [1, crate::protocol::PROTOCOL], "client": "p-1", "label": "phone",
+        }}),
+        serde_json::json!({"id": 2, "method": "integrated_send", "params": {
+            "id": id, "message": M1, "text": "Open a PR", "written": now(),
+        }}),
+    ];
+    let phone = Leaving {
+        says: says.iter().map(|said| format!("{said}\n")).collect(),
+        hub: Arc::clone(&hub),
+        now: Default::default(),
+    };
+    let client = served.client_of(
+        phone,
+        Box::new(std::io::sink()),
+        None,
+        Some(PHONE.to_string()),
+    );
+    assert_eq!(client, Some(1));
+    assert_eq!(hub.attached(), 0);
+    assert!(until(|| taken(&core).dead()));
+    stop(&core, &id);
+    place.forget_given();
+
+    let core = collecting(&place, &account);
+    assert_eq!(
+        row(&core, M1).sender,
+        crate::taken::Sender::Device(PHONE.to_string())
+    );
+    account.now().removed.push(PHONE);
+    start(&core);
+    visit(&core);
+    assert_eq!(state(&core, M1), Some(State::Passed));
+    assert!(place.given(0).is_empty());
+    end(core);
+}
