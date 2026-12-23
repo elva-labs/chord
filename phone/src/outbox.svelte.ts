@@ -193,6 +193,10 @@ export class Outbox {
   #asks = new Map<string, AskDraft>();
   /** Messages put back into the composer that may have got there. */
   #doubts: Unsent[] = [];
+  /** A snapshot or cached receipt can repeat a refusal after dismissal.
+      Only its id survives. The last removal can be undone in memory. */
+  #removed = $state<string[]>([]);
+  #undo = $state.raw<{ message: Unsent; index: number; timer: ReturnType<typeof setTimeout> } | null>(null);
   /** The delivery of the last message written. */
   #last: Promise<void> = Promise.resolve();
   #cleared = false;
@@ -210,6 +214,45 @@ export class Outbox {
   /** The messages not taken, in the order written. */
   get unsent(): readonly Unsent[] {
     return this.#unsent;
+  }
+
+  get removed() { return this.#removed; }
+  get undoable() { return this.#undo?.message; }
+
+  #expireUndo() {
+    if (this.#undo) clearTimeout(this.#undo.timer);
+    this.#undo = null;
+  }
+
+  remove(id: string) {
+    const index = this.#unsent.findIndex(message => message.id === id);
+    const message = this.#unsent[index];
+    if (!message || !(message.state === "dropped" || message.state === "failed" ||
+        (message.state === "waiting" && !message.heldBefore))) return false;
+    this.#expireUndo();
+    this.#removed.push(id);
+    this.#withdrawals.delete(id);
+    this.settle(id);
+    this.#undo = { message, index, timer: setTimeout(() => this.#expireUndo(), 5000) };
+    void persistNow?.().catch(() => {});
+    return true;
+  }
+
+  undoRemoval(phone: Phone) {
+    if (!this.#undo) return;
+    const { message, index } = this.#undo;
+    this.#expireUndo();
+    this.#removed = this.#removed.filter(id => id !== message.id);
+    // Give the restored item a new identity. A delivery awaiting the
+    // connection for the removed item must not resume alongside this one.
+    this.#unsent.splice(index, 0, { ...message });
+    const restored = this.#unsent.find(item => item.id === message.id)!;
+    if (restored.state === "waiting") {
+      if (restored.doubtful) this.#doubts.push(restored);
+      const scoped = accountPhone(phone);
+      this.#last = this.#last.then(() => this.#deliver(scoped, restored));
+    }
+    void persistNow?.().catch(() => {});
   }
 
   /** The answer begun to `request`, or none. */
@@ -268,6 +311,7 @@ export class Outbox {
 
   /** The agent took the message, or the user took it back. */
   settle(id: string) {
+    if (this.#undo?.message.id === id) this.#expireUndo();
     this.#unsent = this.#unsent.filter((message) => message.id !== id);
     this.#doubts = this.#doubts.filter((message) => message.id !== id);
     this.#wake?.(id);
@@ -392,6 +436,7 @@ export class Outbox {
     if (!waits()) return;
     const { id, text, images } = message;
     const list = await phone.sessions().catch(() => null);
+    if (!waits()) return;
     if (list?.inAccount && !connected(list, this.machine)) {
       message.state = "waiting";
       this.shown?.waiting?.(id);
@@ -637,10 +682,12 @@ export class Outbox {
       ...message, images: [] as IntegratedImage[], missingImages: message.missingImages || message.images.length > 0,
     }));
     return { machine: this.machine, token: this.token, text: this.text, images: this.images,
+      ...(this.#removed.length ? { removed: this.#removed } : {}),
       missingImages: this.attachments.needsReattachment, unsent: this.#unsent, doubts };
   }
 
   forgetImages() {
+    this.#expireUndo();
     this.attachments.clear();
     this.notice = null;
     this.#withdrawals.clear();
@@ -661,8 +708,14 @@ export class Outbox {
     this.images = [...saved.images, ...this.images];
     for (const image of this.images.slice(0, saved.images.length)) confirmed.add(image);
     if (saved.missingImages) this.attachments.failed = true;
-    this.#doubts = [...saved.doubts.filter((saved) => !this.#doubts.some((live) => live.id === saved.id)), ...this.#doubts];
-    const restored = saved.unsent.filter((saved) => !pending.some((live) => live.id === saved.id)).map((message) => {
+    this.#removed = [...new Set([...(saved.removed ?? []), ...this.#removed])];
+    const omitted = new Set(this.#removed);
+    for (const message of saved.unsent) {
+      if (!message.text.trim() && !message.images.some(image => image.data)) omitted.add(message.id);
+    }
+    this.#doubts = [...saved.doubts.filter(item => !omitted.has(item.id) && !this.#doubts.some(live => live.id === item.id)), ...this.#doubts];
+    const remaining = saved.unsent.filter(item => !omitted.has(item.id));
+    const restored = remaining.filter((saved) => !pending.some((live) => live.id === saved.id)).map((message) => {
       if (message.missingImages && message.state !== "held") return { ...message, state: "dropped" as const, error: NO_IMAGE, doubtful: true };
       if (message.state === "sending" || message.state === "waiting" || message.state === "held") {
         return { ...message, state: "waiting" as const, doubtful: message.doubtful || message.state === "held", heldBefore: message.state === "held" || message.heldBefore };
@@ -670,7 +723,7 @@ export class Outbox {
       return message;
     });
     const merged = new Map([...restored, ...pending].map((message) => [message.id, message]));
-    const order = new Set([...saved.unsent, ...pending].map((message) => message.id));
+    const order = new Set([...remaining, ...pending].map((message) => message.id));
     this.#unsent = [...order].map((id) => merged.get(id)!);
     this.#wake?.();
     const scoped = accountPhone(phone);
@@ -685,6 +738,8 @@ export class Outbox {
 
   /** Forgets all of it. A message on its way is sent no more. */
   clear() {
+    this.#expireUndo();
+    this.#removed = [];
     this.#cleared = true;
     this.#wake?.();
     this.#unsent = [];
@@ -704,7 +759,7 @@ function fits(owner: Outbox, extra: IntegratedImage) {
   let count = 1;
   let bytes = extra.data.length;
   for (const box of new Set([...boxes.values(), owner])) {
-    for (const image of [...box.images, ...box.unsent.flatMap(message => message.images)]) {
+    for (const image of [...box.images, ...box.unsent.flatMap(message => message.images), ...(box.undoable?.images ?? [])]) {
       count++;
       bytes += image.data.length;
     }

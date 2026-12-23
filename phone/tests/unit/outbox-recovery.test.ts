@@ -9,6 +9,7 @@ import { AWAY, LOCKED, NOT_RUNNING, type SessionsList } from "../../src/phone";
 import { resetPairing } from "../../src/pairing.svelte";
 import { resetSessions } from "../../src/sessions.svelte";
 import { fakePhone } from "./fakePhone";
+import beta35 from "../fixtures/outgoing-beta35.json";
 
 const UP: SessionsList = { inAccount: true, relay: { state: "connected" }, sessions: [], machines: [{ device: "m", name: "Studio", platform: "linux", state: "online", lastSeen: 0, follows: "held" }] };
 const DOWN: SessionsList = { ...UP, machines: [{ ...UP.machines[0], state: "asleep", follows: "synced" }] } as SessionsList;
@@ -19,6 +20,56 @@ beforeEach(() => { vi.useFakeTimers(); clearOutboxes(); });
 afterEach(() => { for (const b of boxes.splice(0)) b.clear(); closeTalk(); clearOutboxes(); resetSessions(); resetPairing(); lock.state = "starting"; delete window.__CHORD_PHONE__; vi.useRealTimers(); });
 const sends = (fake: ReturnType<typeof fakePhone>) => fake.calls.filter((c) => c.method === "integrated_send").length;
 const empty = { cut: false, items: [] };
+
+test("beta.35 drops the empty image record and removes the caption before Undo expires", async () => {
+  const fake = fakePhone();
+  fake.setSessions(UP);
+  let sealed = JSON.stringify(beta35);
+  fake.phone.outgoing = async words => {
+    if (words === undefined) return sealed;
+    sealed = words;
+    return null;
+  };
+  const stop = followOutgoing(fake.phone);
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    const saved = beta35.boxes[0];
+    const b = outboxOf(saved.machine, saved.token);
+    expect(b.unsent).toHaveLength(1);
+    expect(b.unsent[0]).toMatchObject({ state: "dropped", id: ID, text: saved.unsent[0].text });
+    expect(b.remove(ID)).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(JSON.parse(sealed).boxes[0].unsent).toEqual([]);
+    expect(sealed).not.toContain(saved.unsent[0].text);
+    expect(b.undoable?.id).toBe(ID);
+    b.undoRemoval(fake.phone);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(JSON.parse(sealed).boxes[0].unsent).toHaveLength(1);
+    expect(b.unsent[0].at).toEqual(saved.unsent[0].at);
+    b.remove(ID);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(b.undoable).toBeUndefined();
+    b.undoRemoval(fake.phone);
+    expect(b.unsent).toHaveLength(0);
+    expect(sends(fake)).toBe(0);
+  } finally { stop(); }
+});
+
+test.each([true, false])("removing a waiting photo stops its delivery, undo=%s", async undo => {
+  const fake = fakePhone();
+  fake.setSessions(DOWN);
+  const b = box();
+  const images = [{ mediaType: "image/png", data: "private" }];
+  void b.send(fake.phone, ID, "", images, 0);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(b.remove(ID)).toBe(true);
+  expect(JSON.stringify(b.saved())).not.toContain("private");
+  if (undo) b.undoRemoval(fake.phone);
+  fake.setSessions(UP);
+  await vi.advanceTimersByTimeAsync(5000);
+  const delivered = fake.calls.filter(call => call.method === "integrated_send");
+  expect(delivered.map(call => call.params.images)).toEqual(undo ? [images] : []);
+});
 
 test.each([true, false])("a restart after losing an image reply respects the receipt (%s) and sends the next photo once", async (received) => {
   const fake = fakePhone();
