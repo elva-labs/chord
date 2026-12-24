@@ -3251,6 +3251,8 @@ mod overlap_tests {
                 "\u{3c3}\u{3b1}\u{3c2}.txt",
                 true,
             ),
+            ("cafe\u{301}.txt", "cafe\u{200d}\u{301}\u{feff}.txt", true),
+            ("notes\u{200d}", "notes/new.txt", true),
             ("caf\u{e9}.txt", "cafe.txt", false),
         ] {
             for approved in [true, false] {

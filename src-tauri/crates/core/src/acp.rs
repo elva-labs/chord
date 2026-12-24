@@ -2738,9 +2738,17 @@ impl AcpDriver {
     // A file system may take names that differ in case or Unicode form for one
     // file, and a file not made yet has no identity to compare. Such names
     // count as one everywhere, so that where this is unknown the user is asked.
+    // So do names of such files that differ in characters a file system may
+    // ignore, such as a zero width joiner.
     fn folded(path: &Path) -> PathBuf {
+        use icu_properties::{props::DefaultIgnorableCodePoint, CodePointSetData};
         let form = icu_normalizer::DecomposingNormalizerBorrowed::new_nfd();
-        let name = form.normalize(&path.to_string_lossy()).to_lowercase();
+        let mut name = path.to_string_lossy().into_owned();
+        if path.symlink_metadata().is_err() {
+            let ignored = CodePointSetData::new::<DefaultIgnorableCodePoint>();
+            name.retain(|c| !ignored.contains(c));
+        }
+        let name = form.normalize(&name).to_lowercase();
         PathBuf::from(form.normalize(&name.to_uppercase()).into_owned())
     }
 
@@ -2768,10 +2776,11 @@ impl AcpDriver {
         candidate: &permissions::Snapshot,
     ) -> (HashSet<String>, bool) {
         // Only direct edits of independent targets may proceed alongside another writer.
-        let conflicts = |other: Option<&Path>| match (candidate.edit_target(), other) {
-            (Some(a), Some(b)) => {
-                let (one, other) = (Self::folded(a), Self::folded(b));
-                one.starts_with(&other) || other.starts_with(&one) || Self::share_file(a, b)
+        let target = candidate.edit_target().map(|a| (a, Self::folded(a)));
+        let conflicts = |other: Option<&Path>| match (&target, other) {
+            (Some((a, one)), Some(b)) => {
+                let other = Self::folded(b);
+                one.starts_with(&other) || other.starts_with(one) || Self::share_file(a, b)
             }
             _ => true,
         };
@@ -2788,7 +2797,7 @@ impl AcpDriver {
             if Some(id) == call.as_ref() || self.requested.contains(id) || open.read_only_tool {
                 continue;
             }
-            if candidate.edit_target().is_some() && open.kind.as_deref() == Some("edit") {
+            if target.is_some() && open.kind.as_deref() == Some("edit") {
                 if let Some(evidence) = &open.evidence {
                     let edit = evidence.inspect_request(self.analysis_host(), false, false, false);
                     if !conflicts(edit.edit_target()) {

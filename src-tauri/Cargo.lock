@@ -729,6 +729,7 @@ dependencies = [
  "hmac 0.13.0",
  "html5ever",
  "icu_normalizer",
+ "icu_properties",
  "if-addrs",
  "ignore",
  "image",
