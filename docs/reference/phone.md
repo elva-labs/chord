@@ -1146,11 +1146,12 @@ every three seconds, at a turn's end and when the page is hidden or closed.
 ## Phone notifications
 
 Settings › This phone › Notifications appears when the account service
-offers notifications. Turn on notifications asks Android for permission
-on Android 13 and later. Questions, permissions and finished turns start
+offers notifications. Turn on notifications asks for permission on iPhone
+and on Android 13 and later. Questions, permissions and finished turns start
 on. Android has a channel for each kind. Open system settings takes you
 to the blocked channel or to the app's notification settings when Android
-blocks the whole app.
+blocks the whole app. On iPhone, Open Settings leads to one switch for
+Chord. Choose the kinds of alerts in Chord itself.
 
 Switching off a machine silences all its projects and keeps their settings.
 Only projects that share sessions can send notifications. Choices belong
@@ -1159,7 +1160,7 @@ identified by the phone's device id. Each field merges independently.
 The [host](#host-notifications) reads those records to decide which events
 to create. After opening an event, the phone checks its own choices again.
 
-Push delivery needs a build configured for Firebase Cloud Messaging,
+On Android, delivery needs a build configured for Firebase Cloud Messaging,
 Google Play services and an account service that can send to that build.
 With Android permission and notifications on, the phone registers its
 push address with the account service. It renews the registration when
@@ -1168,7 +1169,19 @@ Turning notifications off, blocking them in Android or signing out removes
 the registration. An offline sign-out can require
 [removing the phone from a desktop](#signing-out-on-the-phone).
 
-The push carries an event id. Chord fetches and decrypts the details
+On iPhone, Chord checks permission on each return. With permission and
+notifications on, it asks Apple for an address and registers it with the
+account service in the environment the app was signed for. Blocking alerts
+in Settings takes effect at once. Chord removes the registration when it
+next runs, and also when you turn notifications off in Chord or sign out.
+
+The Android push carries an event id. The iPhone push also carries the
+fixed words “A session needs you”. Apple can display the alert while
+Chord is closed. Even on an unlocked iPhone, the alert gives no details
+of the session. An alert answered elsewhere can stay until Chord runs
+and reaches the account. Leaving the account clears all its alerts.
+
+Chord fetches and decrypts the details
 on the phone. The lock screen shows only “A session needs you”.
 Open takes you through App lock to the conversation. For a permission
 or question, it opens the session that asked, even when another session
@@ -1182,8 +1195,8 @@ as seen. This clears the notice on the account's other phones too.
 Leaving the conversation, losing the connection, locking the app,
 going into the background or three minutes without input ends the report.
 
-The phone skips a late alert only while that report is active and the
-page has caught up. The verified event must belong to the machine and
+In the foreground, Chord skips a late alert when that report is active
+and the page has caught up. The verified event must belong to the machine and
 session on screen. For a request, the page must show that request.
 For a finished turn, the page must show the turn as finished. An alert
 that arrives while the page is still catching up can appear.
@@ -1284,7 +1297,8 @@ it does not ask again, and scanning opens the typed code instead, which says
 that the camera was not allowed. It can be allowed later in the app's own page
 in Settings.
 
-**Notifications.** The app does not notify, and Settings has no row for it.
+**Notifications.** [Phone notifications](#phone-notifications) explains what
+Apple delivers and when Chord clears alerts.
 
 **The page.** It keeps clear of the notch or Dynamic Island, the home
 indicator and the keyboard, upright and on its side. On its side, the message
