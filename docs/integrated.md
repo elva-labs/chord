@@ -946,7 +946,7 @@ agent takes silently can bypass these checks in every mode.
 | Plan | Allows verified project reads. Refuses changes and actions it cannot verify as read-only. |
 | Ask first | Sends every ordinary request to the user. This is the default. |
 | Accept edits | Allows project reads and file changes. Asks for commands. |
-| Auto | Also allows commands the rules identify as low risk. Asks about publishing and anything the rules cannot settle. No model reviews the request. |
+| Auto | Also allows commands the rules identify as low risk. Asks about publishing and any known risk. What the rules cannot settle goes to the [reviewer](#the-reviewer-in-auto) where the machine has one, and to you otherwise. |
 | Allow in project | Allows project work including network access and publishing. Asks about outside paths, secrets and uncertain effects. |
 
 Chord remembers an explicit choice per harness except Plan, which lasts
@@ -962,7 +962,9 @@ the whole requested search, including any protected files it may reach.
 
 An automatic answer follows the tool title. Open the row to see the
 effect, project-relative paths where available, time spent and whether a
-model was called. Permission to act says nothing about whether the tool
+model was called. Where a reviewer was asked, the title names its model, and
+the open row gives its reason, harness, account and the tokens it reported.
+Permission to act says nothing about whether the tool
 succeeded. Chord keeps the decision with the conversation and matches it
 to the call id when the agent replays the tool. The local permission
 record survives filing, stopping and putting away a finished child.
@@ -977,6 +979,41 @@ project and branch when known. The card offers the agent's one-time
 answers. A team gate that holds a push or pull request takes precedence
 over every mode. Chord refuses it and shows the reason without offering
 approval.
+
+#### The reviewer in Auto
+
+A machine can have one reviewer: a harness, an account and a model, kept as
+`reviewer` in its settings and set with the core's `reviewer_set` method.
+Without one, Auto asks you about every command the rules cannot settle.
+With one, Auto asks that model about a command only when the rules found no
+known risk and something they could not verify. Publishing, network access,
+secrets, paths outside the project and other known risks always come to
+you, and a team gate still refuses what it holds.
+
+The reviewer is sent the command, its shell and folder, what the rules know
+and do not know about it, and your latest message to the session. A message
+another agent or a plugin sent is never given as yours. The reviewer has no
+tools. Where any of this looks like it holds a secret or is too long to send
+whole, nothing is sent and Chord asks you.
+
+The reviewer can allow the command once or leave it to you with a reason.
+Before Chord passes on an allow, it checks the rules, the gate, the mode and
+the command again. A message from you, a change of mode or a changed command
+has the request judged afresh, and stopping the turn ends the review.
+
+A review has 3 seconds. After 0.4 seconds the row says “Checking command…”.
+A session reviews one command at a time and at most 20 in a turn, and an
+account on the machine at most two at once; Chord asks you about the rest.
+When the reviewer is signed out, offline or fails, Chord says why once and
+asks you. It never turns to another model, account or provider.
+
+An added harness that serves as the reviewer keeps one process running
+between reviews, with a new conversation for each. The process ends after
+ten minutes without a review, when the reviewer, its configuration or its
+login changes, and when Chord quits.
+
+The conversation's record keeps the outcome, the reviewer, its reason, the
+time and the tokens, not the command or your message.
 
 ### Messages from another device
 
