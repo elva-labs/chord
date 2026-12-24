@@ -1886,8 +1886,10 @@ export async function installFakeCore(
           text: string,
           images?: Parameters<FakeIntegrated["send"]>[3],
           answering?: string[],
+          _sender?: unknown,
+          userRequest?: string,
         ) => {
-          const sent = integrated().send(id, message, text, images, answering);
+          const sent = integrated().send(id, message, text, images, answering, userRequest);
           forkSaid(id);
           return sent;
         },

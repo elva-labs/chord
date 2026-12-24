@@ -33,7 +33,15 @@ const ON_THE_RUN: &[(&str, &[&str])] = &[
     ("integrated_snapshot", &[]),
     (
         "integrated_send",
-        &["message", "text", "images", "written", "signed", "after"],
+        &[
+            "message",
+            "text",
+            "userRequest",
+            "images",
+            "written",
+            "signed",
+            "after",
+        ],
     ),
     ("integrated_send_now", &[]),
     ("integrated_withdraw", &["message", "signed"]),
@@ -370,7 +378,7 @@ mod tests {
 
     #[test]
     fn a_method_on_the_run_takes_the_followed_run_and_only_what_is_the_page_s() {
-        let given = json!({ "id": "int-9", "message": "m-1", "text": "hi", "images": [], "answering": ["q"] });
+        let given = json!({ "id": "int-9", "message": "m-1", "text": "hi", "userRequest": "mine", "images": [], "answering": ["q"] });
         assert_eq!(
             shape(
                 "integrated_send",
@@ -378,7 +386,9 @@ mod tests {
                 &followed(Some("int-1")),
                 Some(&row(Some("int-1")))
             ),
-            Ok(json!({ "id": "int-1", "message": "m-1", "text": "hi", "images": [] }))
+            Ok(
+                json!({ "id": "int-1", "message": "m-1", "text": "hi", "userRequest": "mine", "images": [] })
+            )
         );
         assert_eq!(
             shape(

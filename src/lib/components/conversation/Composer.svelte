@@ -1310,7 +1310,7 @@
       [...link.mentions, ...typedPaths(null)],
       link.files.map((file) => file.path),
     );
-    const id = send(sessionKey, sent.text, link.images, null, sent.mentions, true);
+    const id = send(sessionKey, sent.text, link.images, null, sent.mentions, { words: link.mixedDraft ? "" : sent.words });
     if (id === null) return false;
     notice = null;
     link.draft = "";
@@ -1575,6 +1575,7 @@
     const end = field?.selectionEnd ?? at;
     const before = link.draft.slice(0, at);
     const space = before === "" || /\s$/.test(before) ? "" : " ";
+    link.mixedDraft = true;
     link.draft = `${before}${space}${text} ${link.draft.slice(end)}`;
   }
 

@@ -331,6 +331,7 @@ fn sends(core: &Core, id: &str, message: &str, written: Option<u64>) -> Result<(
             written,
             None,
             None,
+            None,
         )
     })
 }
@@ -353,7 +354,7 @@ fn ended_saying(place: &Place, point: Point, text: &str, written: Option<u64>) {
     let id = start(&core);
     taken(&core).dies_at(point);
     let _ = acting(phone(), || {
-        core.integrated_take_in(&id, M1, text, &[], &[], None, written, None, None)
+        core.integrated_take_in(&id, M1, text, &[], &[], None, written, None, None, None)
     });
     assert!(until(|| taken(&core).dead()), "{point:?} is never reached");
     stop(&core, &id);
@@ -468,6 +469,7 @@ fn a_message_whose_agent_still_ends_waits_until_it_did() {
         device: None,
         after: None,
         body: Body {
+            user_request: None,
             text: String::new(),
             images: vec![],
             answering: vec![],
@@ -543,7 +545,18 @@ fn a_refused_message_may_come_again_and_one_the_session_let_go_may_not() {
     let id = start(&core);
     let bad = || {
         acting(phone(), || {
-            core.integrated_take_in(&id, M1, "bad", &[], &[], None, Some(now()), None, None)
+            core.integrated_take_in(
+                &id,
+                M1,
+                "bad",
+                &[],
+                &[],
+                None,
+                Some(now()),
+                None,
+                None,
+                None,
+            )
         })
     };
     assert!(bad().unwrap_err().contains("not a message"));
@@ -590,6 +603,7 @@ fn messages_left_go_in_the_order_written_and_say_they_are_late() {
             device: None,
             after: None,
             body: Body {
+                user_request: None,
                 text: message.into(),
                 images: vec![],
                 answering: vec![],
@@ -653,7 +667,7 @@ fn the_machine_s_own_window_sends_as_before() {
     let place = Place::new("taken-window");
     let core = place.core();
     let id = start(&core);
-    core.integrated_take_in(&id, M1, "Go on", &[], &[], None, None, None, None)
+    core.integrated_take_in(&id, M1, "Go on", &[], &[], None, None, None, None, None)
         .unwrap();
     assert_eq!(taken(&core).row(M1), Ok(None));
     assert_eq!(place.given(1).len(), 1);
@@ -669,7 +683,21 @@ fn a_message_not_taken_as_chord_quits_goes_with_the_next_run() {
     place.history(&[]);
     let core = place.core();
     let id = start(&core);
-    sends(&core, &id, M1, Some(now())).unwrap();
+    acting(phone(), || {
+        core.integrated_take_in(
+            &id,
+            M1,
+            "context: status?",
+            &[],
+            &[],
+            None,
+            Some(now()),
+            None,
+            None,
+            Some("status?"),
+        )
+    })
+    .unwrap();
     assert_eq!(place.given(1).len(), 1);
     crate::integrated::stop_all(&core.integrated);
     assert!(until(
@@ -681,6 +709,9 @@ fn a_message_not_taken_as_chord_quits_goes_with_the_next_run() {
     let id = start(&core);
     assert_eq!(place.given(1).len(), 1);
     assert_eq!(state(&core, M1), Some(State::Handing));
+    let body = taken(&core).row(M1).unwrap().unwrap().body.unwrap();
+    assert_eq!(body.user_request.as_deref(), Some("status?"));
+    assert_eq!(body.text, "context: status?");
     stop(&core, &id);
 }
 

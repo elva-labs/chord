@@ -4364,7 +4364,7 @@ impl Core {
         answering: &[String],
         sender: Option<crate::integrated::MessageSender>,
     ) -> Result<(), String> {
-        self.integrated_send_written(id, message, text, images, answering, sender, None)
+        self.integrated_send_written(id, message, text, images, answering, sender, None, None)
     }
 
     /// Sends a message as [`Core::integrated_send_as`] does, with when a
@@ -4380,8 +4380,9 @@ impl Core {
         answering: &[String],
         sender: Option<crate::integrated::MessageSender>,
         written: Option<(u64, crate::late::Before)>,
+        request: Option<&str>,
     ) -> Result<(), String> {
-        let user = sender.is_none();
+        let request = request.filter(|_| sender.is_none());
         let sender = sender.and_then(crate::integrated::MessageSender::trusted);
         if crate::integrated::given(&self.integrated, id, message) {
             return Err("that message was sent already".into());
@@ -4396,7 +4397,7 @@ impl Core {
             images,
             answering,
             sender,
-            user,
+            request,
             written,
         ) {
             if !crate::integrated::given(&self.integrated, id, message) {

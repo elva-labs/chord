@@ -508,6 +508,7 @@ fn over_written(
                 Some(written),
                 signed,
                 after,
+                None,
             )
         })
     })
@@ -1001,6 +1002,7 @@ fn claimed(core: &Core, message: &str, from: Id) {
     };
     taken(core).mailed(&mail).unwrap();
     let body = crate::taken::Body {
+        user_request: None,
         text: "Open a PR".into(),
         images: vec![],
         answering: vec![],
@@ -1972,6 +1974,7 @@ fn brought(message: &str, from: Id) -> serde_json::Value {
         device: Some(&from.to_string()),
         after: None,
         body: crate::taken::Body {
+            user_request: None,
             text: "Open a PR".into(),
             images: vec![],
             answering: vec![],
@@ -2764,6 +2767,7 @@ fn direct_images(core: &Core, id: &str, message: &str, signed: &Signed) -> Resul
                 None,
                 written,
                 Some(signed),
+                None,
                 None,
             )
         })

@@ -684,6 +684,7 @@ impl Mailbox {
                             Images::Ended | Images::Unreadable => None,
                         };
                         images.map(|images| Body {
+                            user_request: None,
                             text: content.text,
                             images,
                             answering: vec![],
@@ -891,6 +892,7 @@ impl Mailbox {
             Claimed::NoMailbox => return Ok(Step::Waits(REGULAR)),
         }
         let body = Body {
+            user_request: None,
             text: content.text,
             images,
             answering: vec![],

@@ -221,9 +221,13 @@ impl Core {
         written: Option<u64>,
         signed: Option<&Signed>,
         after: Option<&str>,
+        request: Option<&str>,
     ) -> Result<(), String> {
+        let request = request.filter(|_| sender.is_none());
         let (Some(by), Some(taken)) = (crate::caller::current(), &self.integrated.taken) else {
-            return self.integrated_send_as(id, message, text, images, answering, sender);
+            return self.integrated_send_written(
+                id, message, text, images, answering, sender, None, request,
+            );
         };
         let device = crate::caller::device();
         if signed.is_some_and(|signed| device.as_ref() != Some(&signed.from)) {
@@ -259,6 +263,7 @@ impl Core {
             device: device.as_deref(),
             after: after.filter(|_| written.is_some() && device.is_some()),
             body: Body {
+                user_request: request.map(str::to_owned),
                 text: text.to_string(),
                 images: images.to_vec(),
                 answering: answering.to_vec(),
@@ -665,6 +670,7 @@ impl Core {
             &body.answering,
             sender,
             written,
+            body.user_request.as_deref(),
         )
     }
 

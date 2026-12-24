@@ -166,6 +166,7 @@ export interface Unsent {
   at?: number;
   id: string;
   text: string;
+  userRequest?: string;
   images: IntegratedImage[];
   /** On its way; with the machine, for the agent to take; not sent, or
       its answer lost; or let go of by a run that had not taken it. */
@@ -398,7 +399,13 @@ export class Outbox {
   readonly machine: string;
   readonly token: string;
   /** What is written in the composer. */
-  text = $state("");
+  #text = $state("");
+  mixedDraft = false;
+  get text() { return this.#text; }
+  set text(value: string) {
+    this.#text = value;
+    if (!value) this.mixedDraft = false;
+  }
   /** The answers given to what the agent asks. */
   readonly answers: Answers;
   readonly attachments = new Attachments((image) => fits(this, [image]));
@@ -1017,7 +1024,7 @@ export class Outbox {
     this.#doubts = this.#doubts.filter((doubt) => doubt.id !== was);
     this.#gone = [...this.#gone.filter((each) => each !== was), was];
     const kept = outboxOf(to, this.token).#takeOver(this.#phone!, {
-      at, id, was, text, hops, images: message.images, ...(message.missingImages ? { missingImages: true } : {}), state: "waiting", error: null, alike: -1, doubtful: false, asked: false,
+      at, id, was, text, userRequest: message.userRequest, hops, images: message.images, ...(message.missingImages ? { missingImages: true } : {}), state: "waiting", error: null, alike: -1, doubtful: false, asked: false,
       ...(behind === undefined ? {} : { behind }), mail: { reached: "phone" },
     });
     // Until then its sealed file may be all that is left of the words.
@@ -1542,6 +1549,7 @@ export class Outbox {
   /** The same for the words of `message`, which says so where its images are
       not here any more. */
   #intoDraft(text: string, images: readonly IntegratedImage[], message: Unsent | undefined) {
+    if (text.trim() && text.trim() !== message?.userRequest) this.mixedDraft = true;
     this.draft(text, images);
     if (!message?.missingImages || this.#cleared) return;
     this.attachments.failed = true;
@@ -1867,12 +1875,12 @@ export class Outbox {
   /** Delivers a message once those before it were, starting the session
       again first where it runs no process. Resolves once it is sent or
       marked as not sent. */
-  send(phone: Phone, id: string, text: string, images: IntegratedImage[], alike: number, prepare?: () => Promise<unknown>): Promise<void> {
+  send(phone: Phone, id: string, text: string, images: IntegratedImage[], alike: number, prepare?: () => Promise<unknown>, userRequest?: string): Promise<void> {
     const behind = this.#unsent.some(goes);
     const scoped = accountPhone(phone);
     this.#phone = scoped;
     const left = scoped.mail !== undefined && (images.length > 0 || text.trim() !== "");
-    let message: Unsent = { at: Date.now(), id, text, images, state: behind ? "waiting" : "sending", error: null, alike, doubtful: false, asked: false, ...(left ? { mail: { reached: "phone" as const } } : {}) };
+    let message: Unsent = { at: Date.now(), id, text, userRequest, images, state: behind ? "waiting" : "sending", error: null, alike, doubtful: false, asked: false, ...(left ? { mail: { reached: "phone" as const } } : {}) };
     this.#unsent.push(message);
     message = this.#unsent[this.#unsent.length - 1];
     if (behind) this.shown?.waiting?.(id);
@@ -1939,7 +1947,7 @@ export class Outbox {
         }
         const { from, written } = message.mail ?? {};
         const after = this.#behind(message);
-        const params = { message: id, text, images, ...(message.at === undefined ? {} : { written: message.at }), ...(from === undefined ? {} : { signed: { from, written } }), ...(after === undefined ? {} : { after }) };
+        const params = { message: id, text, userRequest: message.userRequest, images, ...(message.at === undefined ? {} : { written: message.at }), ...(from === undefined ? {} : { signed: { from, written } }), ...(after === undefined ? {} : { after }) };
         if (message.run === undefined) {
           const snapshot = await this.#call<IntegratedSnapshot>(phone, "integrated_snapshot").catch((error) => {
             if (this.#awaitsListing(message, error)) throw error;
@@ -2249,6 +2257,7 @@ export class Outbox {
       ...message, images: [] as IntegratedImage[], missingImages: message.missingImages || message.images.length > 0,
     }));
     return { machine: this.machine, token: this.token, text: this.text, images: this.images,
+      ...(this.text && !this.mixedDraft ? { typedDraft: true } : {}),
       ...(this.#removed.length ? { removed: this.#removed } : {}),
       ...(this.#cancels.length ? { cancels: this.#cancels } : {}),
       ...(this.#gone.length ? { gone: this.#gone } : {}),
@@ -2304,6 +2313,7 @@ export class Outbox {
     this.#cancels = [...new Set([...(saved.cancels ?? []), ...this.#cancels])];
     for (const id of this.#cancels) void this.#cancel(id);
     this.answers.restore(saved);
+    if (saved.text && !saved.typedDraft) this.mixedDraft = true;
     this.text = [saved.text, this.text].filter((text) => text !== "").join("\n");
     const pending = [...this.#unsent];
     this.images = [...saved.images, ...this.images];

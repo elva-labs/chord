@@ -146,10 +146,11 @@ export function outgoing(
   draft: string,
   picked: readonly string[],
   attached: readonly string[] = [],
-): { text: string; mentions: Sent[] } {
+): { text: string; mentions: Sent[]; words: string } {
   let text = "";
   let at = 0;
   const mentions: Sent[] = [];
+  let words = "";
   const put = (path: string) => {
     const sent = wire(path);
     mentions.push({ start: text.length, end: text.length + sent.length, path });
@@ -157,19 +158,21 @@ export function outgoing(
   };
   for (const span of mentionSpans(draft, picked)) {
     if (unsafe(span.path) !== null) continue;
+    words += draft.slice(at, span.start);
     text += draft.slice(at, span.start);
     put(span.path);
     at = span.end;
   }
+  words += draft.slice(at);
   text += draft.slice(at);
   const files = attached.filter((path) => unsafe(path) === null);
-  if (files.length === 0) return { text, mentions };
+  if (files.length === 0) return { text, mentions, words };
   text = text.trim() === "" ? "" : `${text.replace(/\s+$/, "")}\n\n`;
   files.forEach((path, index) => {
     if (index > 0) text += " ";
     put(path);
   });
-  return { text, mentions };
+  return { text, mentions, words };
 }
 
 /** A message as it went, cut where the mentions kept with it stand, each

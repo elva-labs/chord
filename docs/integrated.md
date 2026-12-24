@@ -991,14 +991,22 @@ secrets, paths outside the project and other known risks always come to
 you, and a team gate still refuses what it holds.
 
 The reviewer is sent the command, its shell and folder, what the rules know
-and do not know about it, and your latest message to the session. A message
-another agent or a plugin sent is never given as yours. The reviewer has no
-tools. Where any of this looks like it holds a secret or is too long to send
-whole, nothing is sent and Chord asks you.
+and do not know about it, and the words you wrote in the latest message
+handed to the agent. Chord keeps those words separate from quoted lines,
+file mentions, reports, briefings and earlier messages. A queued message
+counts when it goes to the agent, including when it steers a running turn.
+
+Every handoff replaces the previous request. A message from Chord, another
+session or a plugin clears it. A permission card restored after a restart
+counts only the comment you write with your answer. Without separate words,
+including when a client or the mailbox supplies none, Chord asks you about
+unresolved commands. The reviewer has no tools. Where anything looks like
+it holds a secret or is too long to send whole, nothing is sent and Chord
+asks you.
 
 The reviewer can allow the command once or leave it to you with a reason.
 Before Chord passes on an allow, it checks the rules, the gate, the mode and
-the command again. A message from you, a change of mode or a changed command
+the command again. A new message, a change of mode or a changed command
 has the request judged afresh, and stopping the turn ends the review.
 
 A review has 3 seconds. After 0.4 seconds the row says “Checking command…”.

@@ -51,6 +51,9 @@ fn name(entry: &mut Value, row: &Row, body: &Body) -> Result<(), String> {
         Sender::NotKept => return Ok(()),
     };
     entry[DEVICE] = device.into();
+    if let Some(request) = &body.user_request {
+        entry["userRequest"] = request.as_str().into();
+    }
     entry["written"] = row.written.into();
     entry["by"] = serde_json::to_value(&body.by).map_err(|error| error.to_string())?;
     if !body.answering.is_empty() {
@@ -277,6 +280,7 @@ impl Taken {
         };
         let read = |error: serde_json::Error| error.to_string();
         let body = Body {
+            user_request: entry["userRequest"].as_str().map(str::to_owned),
             text: entry["text"].as_str().ok_or("it has no text")?.to_string(),
             images: serde_json::from_value(entry["images"].clone()).map_err(read)?,
             answering: serde_json::from_value(entry[ANSWERING].clone()).unwrap_or_default(),

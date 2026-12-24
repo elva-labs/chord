@@ -69,6 +69,8 @@ export type MessageState =
   | "failed";
 
 export interface Message {
+  /** Kept only in the composing window for a message taken back. */
+  userRequest?: string;
   id: string;
   text: string;
   images: IntegratedImage[];
@@ -768,7 +770,7 @@ export class Conversation {
   }
 
   /** The window is sending a message under an id it chose. */
-  sending(id: string, text: string, images: IntegratedImage[] = []) {
+  sending(id: string, text: string, images: IntegratedImage[] = [], userRequest?: string) {
     this.#changed();
     this.#goneOn();
     if (this.messages[id] !== undefined) return;
@@ -776,6 +778,7 @@ export class Conversation {
       id,
       text,
       images,
+      ...(userRequest === undefined ? {} : { userRequest }),
       state: "sending",
       error: null,
       at: this.#clock(),

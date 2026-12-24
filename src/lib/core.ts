@@ -293,8 +293,8 @@ const tauriCore: Core = {
   integratedTrust: (options) => invoke<void>("integrated_trust", { ...options }),
   signIn: (options) => invoke<SignInOutcome>("sign_in", { ...options }),
   signInCancel: (id) => invoke<boolean>("sign_in_cancel", { id }),
-  integratedSend: (id, message, text, images, answering, sender) =>
-    invoke<void>("integrated_send", { id, message, text, images: images ?? [], answering: answering ?? [], ...(sender === undefined ? {} : { sender }) }),
+  integratedSend: (id, message, text, images, answering, sender, userRequest) =>
+    invoke<void>("integrated_send", { id, message, text, userRequest, images: images ?? [], answering: answering ?? [], ...(sender === undefined ? {} : { sender }) }),
   integratedInterrupt: (id) => invoke<void>("integrated_interrupt", { id }),
   integratedSendNow: (id) => invoke<IntegratedSentNow>("integrated_send_now", { id }),
   integratedWithdraw: (id, message) => invoke<void>("integrated_withdraw", { id, message }),

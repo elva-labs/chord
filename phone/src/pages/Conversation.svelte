@@ -494,7 +494,7 @@
           compactAvailable={talk.controlsAvailable && talk.harnessControls?.compact === true && !talk.compactUnavailable}
           onCompact={() => void talk?.compact()}
           onStop={() => void talk?.stop()}
-          onSend={(said, attached) => void talk?.send(said, attached)}
+          onSend={(said, attached, request) => void talk?.send(said, attached, undefined, outbox.mixedDraft ? undefined : request)}
           onConfigure={(change) => void talk?.configure(change)}
         />
       {/if}

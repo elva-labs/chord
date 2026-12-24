@@ -3663,7 +3663,7 @@ describe("conversations taken up after their machine restarted", () => {
       await wonByTerminal(null);
       const link = linkFor(key);
       link.restarting = true;
-      expect(send(key, "And the tests", [], null, [], true)).not.toBeNull();
+      expect(send(key, "And the tests", [], null, [], { words: "And the tests" })).not.toBeNull();
       link.restarting = false;
       fake.end(handle, true);
       const had = link.queued.length;
@@ -5527,7 +5527,7 @@ describe("a running Claude Code session whose figure to compact at changed", () 
     vi.useFakeTimers();
     try {
       compactAt.own = 400_000;
-      const mine = send(key, "next", [], null, [], true)!;
+      const mine = send(key, "next", [], null, [], { words: "next" })!;
       const theirs = send(key, "from the starter", [], "Starter")!;
       await vi.advanceTimersByTimeAsync(19_000);
       expect(linkFor(key).restarting).toBe(true);
@@ -5640,7 +5640,7 @@ describe("a running Claude Code session whose figure to compact at changed", () 
       throw new Error("resume refused");
     }) as never;
     compactAt.own = 400_000;
-    const mine = send(key, "next", [], null, [], true)!;
+    const mine = send(key, "next", [], null, [], { words: "next" })!;
     const theirs = send(key, "from the starter", [], "Starter")!;
     await vi.waitFor(() => expect(linkFor(key).restarting).toBe(false));
     const conversation = conversationOf(key);

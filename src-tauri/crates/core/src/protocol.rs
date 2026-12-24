@@ -441,6 +441,8 @@ struct IntegratedTrustParams {
 
 #[derive(Deserialize)]
 struct IntegratedSendParams {
+    #[serde(rename = "userRequest")]
+    user_request: Option<String>,
     #[serde(default)]
     sender: Option<Value>,
     id: String,
@@ -1411,6 +1413,7 @@ fn run(
         }
         "integrated_send" => {
             let p: IntegratedSendParams = parse(params)?;
+            let request = p.user_request.as_deref().filter(|_| p.sender.is_none());
             core.integrated_take_in(
                 &p.id,
                 &p.message,
@@ -1421,6 +1424,7 @@ fn run(
                 p.written,
                 p.signed.as_ref(),
                 p.after.as_deref(),
+                request,
             )?;
             Ok(Value::Null)
         }
@@ -2244,6 +2248,7 @@ mod tests {
         let old = serde_json::json!({"id":"run","message":"m","text":"words"});
         let params: IntegratedSendParams = serde_json::from_value(old).unwrap();
         assert_eq!(params.sender, None);
+        assert_eq!(params.user_request, None);
         #[derive(serde::Deserialize)]
         struct OlderMessage {
             message: String,
