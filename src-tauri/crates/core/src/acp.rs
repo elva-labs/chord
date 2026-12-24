@@ -1863,6 +1863,8 @@ impl AcpDriver {
             Err(error) if !turn.started => {
                 // The agent turned the message down before the turn began.
                 let turn = self.turn.take().expect("the turn");
+                self.close_requests(out);
+                self.forget_turn_calls();
                 if error.code == AUTH_REQUIRED {
                     out.events.push(Event::Error {
                         kind: ErrorKind::NotLoggedIn,
@@ -2028,6 +2030,25 @@ impl AcpDriver {
         self.unheld_told = held;
     }
 
+    /// Nothing answers what the agent still asks once its turn is over,
+    /// however it ended.
+    fn close_requests(&mut self, out: &mut Reading) {
+        self.cancel_paused(out);
+        for (request, asked) in std::mem::take(&mut self.asked) {
+            out.writes.push(asked.cancelled());
+            out.events.push(Event::Withdrawn { request });
+        }
+    }
+
+    /// Lets go of what permissions hold of a turn's calls once it is over.
+    fn forget_turn_calls(&mut self) {
+        self.cancel_by = None;
+        self.requested.clear();
+        self.writers.clear();
+        self.finished.clear();
+        self.child_calls.clear();
+    }
+
     fn end_turn(&mut self, out: &mut Reading) {
         let registry = self.registry.current();
         self.begin(out);
@@ -2038,12 +2059,7 @@ impl AcpDriver {
         let Some(turn) = self.turn.take() else {
             return;
         };
-        self.cancel_paused(out);
-        // Nothing answers what the agent still asks once its turn is over.
-        for (request, asked) in std::mem::take(&mut self.asked) {
-            out.writes.push(asked.cancelled());
-            out.events.push(Event::Withdrawn { request });
-        }
+        self.close_requests(out);
         let (outcome, said) = match (&turn.error, turn.stop.as_deref()) {
             (Some(error), _) => (Outcome::Failed, Some(error.clone())),
             (None, Some("end_turn") | None) => (Outcome::Done, None),
@@ -2102,11 +2118,7 @@ impl AcpDriver {
                 self.left.insert(id, call);
             }
         }
-        self.cancel_by = None;
-        self.requested.clear();
-        self.writers.clear();
-        self.finished.clear();
-        self.child_calls.clear();
+        self.forget_turn_calls();
         if turn.compacting {
             out.events.push(match outcome {
                 Outcome::Done => Event::Compacted {

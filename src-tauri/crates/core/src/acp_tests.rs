@@ -2916,6 +2916,41 @@ mod overlap_tests {
     }
 
     #[test]
+    fn a_turn_turned_down_before_it_began_leaves_no_card_or_input() {
+        let root = crate::scratch::Scratch::new("rejected-turn");
+        let mut d = permission_driver(&root, Some(Auto));
+        child_update(
+            &mut d,
+            "child",
+            json!({"sessionUpdate":"tool_call","toolCallId":"x","kind":"execute","rawInput":{"command":"sudo ls"}}),
+        );
+        child_ask(&mut d, "child", json!({"toolCallId":"x"}));
+        let key = card(&d);
+        d.permission(
+            json!(43),
+            &permission_request(
+                json!({"toolCallId":"w","kind":"edit","rawInput":{"filePath":"notes"}}),
+            ),
+            &mut Reading::default(),
+        );
+        let out =
+            d.read(r#"{"jsonrpc":"2.0","error":{"code":-32603,"message":"not taken"},"id":3}"#);
+        assert!(d.turn.is_none() && d.asked.is_empty() && d.waiting.is_empty());
+        assert!(d.writers.is_empty() && d.requested.is_empty());
+        assert!(out
+            .writes
+            .iter()
+            .any(|line| line.contains("\"id\":42") && line.contains("cancelled")));
+        assert!(out
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Withdrawn { request } if *request == key)));
+        d.message("n", "next", &[]).unwrap();
+        let out = child_ask(&mut d, "child", json!({"toolCallId":"x"}));
+        assert_eq!(shown(&out), &json!({}));
+    }
+
+    #[test]
     fn a_subagent_s_added_details_replace_its_card() {
         let root = crate::scratch::Scratch::new("child-details");
         for mode in [AskFirst, Auto, AllowInProject] {
