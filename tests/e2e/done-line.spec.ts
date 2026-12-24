@@ -82,8 +82,12 @@ async function joined(page: Page, owner: Locator) {
     const pieces: [number, number][] = [];
     for (const el of pane.querySelectorAll<HTMLElement>(".rail-in, .rail-on, .rail-pass, .rail-through")) {
       const r = el.getBoundingClientRect();
+      // A corner that shares its column with a line going on draws none of
+      // it, and any other is straight only down to where it turns.
+      if (getComputedStyle(el).clipPath !== "none") continue;
+      const turns = parseFloat(getComputedStyle(el).borderBottomLeftRadius);
       if (r.height > 0 && getComputedStyle(el).visibility === "visible" && Math.abs(r.x + 0.5 - axis) < 1)
-        pieces.push([r.top, r.bottom]);
+        pieces.push([r.top, r.bottom - turns]);
     }
     for (const el of pane.querySelectorAll<HTMLElement>(".session")) {
       const after = getComputedStyle(el, "::after");
@@ -94,8 +98,52 @@ async function joined(page: Page, owner: Locator) {
     let reached = from;
     for (const [top, bottom] of pieces.sort((a, b) => a[0] - b[0])) if (top <= reached + 0.75) reached = Math.max(reached, bottom);
     return to - reached;
-  }, { axis, from: dot.y + dot.height, to: row.y + row.height / 2 });
+  }, { axis, from: dot.y + dot.height, to: row.y + row.height / 2 - (await radius(fold.locator(".rail-in"))) });
   expect(gap).toBeLessThanOrEqual(0.5);
+  await unbroken(page);
+}
+
+const radius = (rail: Locator) => rail.evaluate((el) => parseFloat(getComputedStyle(el).borderBottomLeftRadius));
+
+/** Every line that goes on past a row is one straight line: it runs from
+    where that row's corner starts, and another piece takes it up below. */
+async function unbroken(page: Page) {
+  const breaks = await page.locator(SESSIONS).evaluate((pane) => {
+    const all = [...pane.querySelectorAll<HTMLElement>(".rail-in, .rail-on, .rail-pass")]
+      .filter((el) => getComputedStyle(el).visibility === "visible")
+      .map((el) => ({ el, box: el.getBoundingClientRect() }));
+    return all.filter((on) => on.el.matches(".rail-on")).flatMap(({ el, box }) => {
+      const corner = el.parentElement!.querySelector(":scope > .rail-in")!.getBoundingClientRect();
+      const above = box.top <= corner.top + 0.5;
+      const below = all.some((other) => other.el !== el && Math.abs(other.box.x - box.x) < 1 &&
+        other.box.top <= box.bottom + 0.5 && other.box.bottom > box.bottom);
+      return above && below ? [] : [{ line: el.parentElement!.textContent!.trim(), above, below }];
+    });
+  });
+  expect(breaks).toEqual([]);
+
+  // No two pieces paint the same stretch, which a see-through colour shows.
+  const doubled = await page.locator(SESSIONS).evaluate((pane) => {
+    const straight = [...pane.querySelectorAll<HTMLElement>(".rail-in, .rail-on, .rail-pass")]
+      .filter((el) => getComputedStyle(el).visibility === "visible" && getComputedStyle(el).clipPath === "none")
+      .map((el) => {
+        const r = el.getBoundingClientRect();
+        const turns = parseFloat(getComputedStyle(el).borderBottomLeftRadius);
+        return { x: r.x, top: r.top, end: r.bottom - turns, line: el.parentElement!.textContent!.trim() };
+      });
+    return straight.flatMap((one, index) => straight.slice(index + 1)
+      .filter((two) => Math.abs(one.x - two.x) < 1 && Math.min(one.end, two.end) - Math.max(one.top, two.top) > 0.5)
+      .map((two) => [one.line, two.line]));
+  });
+  expect(doubled).toEqual([]);
+}
+
+/** The keyboard's bar on a Done row or a finished one stands where it does
+    on the session's row, left of every rail. */
+async function barred(page: Page, row: Locator) {
+  await expect(row).toHaveClass(/cursor/);
+  const left = await row.evaluate((el) => el.getBoundingClientRect().x + parseFloat(getComputedStyle(el, "::before").left));
+  expect(left).toBeCloseTo((await box(session(page).locator(".."))).x + 3, 0);
 }
 
 /** The Done row's chevron and words stand in a started session's columns,
@@ -166,11 +214,22 @@ for (const scheme of ["light", "dark"] as const) {
       await columns(page, kids(page).first());
       await shoot(page, "4-running-and-finished-open");
       await page.getByTestId("finished-fold").click();
+      await page.getByTestId("finished-fold").click();
+      await barred(page, page.getByTestId("finished-fold"));
+      await shoot(page, "12-cursor-on-done");
+      await page.keyboard.press("ArrowDown");
+      await barred(page, page.getByTestId("finished-session").first());
+      await shoot(page, "13-cursor-on-finished");
+      // A line colour that is see-through, as over a tinted background.
+      await page.addStyleTag({ content: "* { --rule-strong: rgb(255 0 0 / 0.4) !important; }" });
+      await shoot(page, "14-see-through-line");
+      await page.getByTestId("finished-fold").click();
 
       await subagent(page, "int-1", "Read the old plan");
       await joined(page, session(page));
       await shoot(page, "5-own-subagents-and-running");
       await subagent(page, "int-3", "Find the cache");
+      await subagent(page, "int-1", "Read the new plan");
       await joined(page, session(page));
       await shoot(page, "6-last-kid-has-subagents");
 

@@ -3441,7 +3441,6 @@
       class:from-dot={kids.length === 0 && subs.length === 0}
       class:after-subs={kids.length === 0 && subs.length > 0}
       class:after-kids={kids.length > 0}
-      class:after-deep={kids.length > 0 && subGroups.has(kids[kids.length - 1].key)}
     >
       <button class="fold tail done-fold" tabindex="-1" class:cursor={current === fold} data-row={fold}
         data-testid="finished-fold" aria-expanded={!!opened[fold]} onclick={() => toggle(fold)}>
@@ -5101,9 +5100,16 @@
 
   /* The first of them reaches up to where a dot in the chevron's place
      would end. */
-  .finished .fold.tail.done-child:nth-of-type(2) .rail-in {
+  .finished .fold.tail.done-child:nth-of-type(2) {
     --rail-reach: calc(var(--row-pad-y) + var(--fold-size) * 0.75 - var(--dot) / 2);
+  }
+
+  .finished .fold.tail.done-child:nth-of-type(2) .rail-on,
+  .finished .fold.tail.done-child:nth-of-type(2) .rail-in {
     top: calc(-1 * var(--rail-reach));
+  }
+
+  .finished .fold.tail.done-child:nth-of-type(2) .rail-in {
     height: calc(50% + var(--rail-reach));
   }
 
@@ -5116,11 +5122,6 @@
   .finished.after-kids .done-fold .rail-in {
     top: -3px;
     height: calc(50% + 3px);
-  }
-
-  .finished.after-deep .done-fold .rail-in {
-    top: -4px;
-    height: calc(50% + 4px);
   }
 
   /* With nothing hanging in between, the rail starts in the session's own
@@ -5139,10 +5140,20 @@
     top: calc(var(--row-pad-y) + var(--row-size) * 0.75 + var(--dot) / 2);
   }
 
+  /* The keyboard's bar stands where it does on a session's row, clear of
+     the rails. */
+  .nav:focus-within .finished .fold.tail.cursor::before {
+    left: calc(var(--row-inset) + 3px - var(--indent));
+  }
+
   /* The narrow column hides the count, so no rail leads to it. */
   .nav.folded .into-done,
   .nav.folded .session:has(+ :global(.finished.from-dot))::after {
     display: none;
+  }
+
+  .nav.folded .rail-in:has(+ .into-done) {
+    clip-path: none;
   }
 
   .fold.tail {
@@ -5226,20 +5237,35 @@
     border-bottom-left-radius: var(--radius-sm);
   }
 
+  .kid.first .rail-on,
   .kid.first .rail-in {
     top: calc(-1 * var(--rail-reach));
+  }
+
+  .kid.first .rail-in {
     height: calc(50% + var(--rail-reach));
   }
 
+  /* A line that goes on past a row is straight through the whole of it.
+     Its colour may be see-through, so the corner gives up the column they
+     share. */
   .rail-on {
-    top: 50%;
+    top: 0;
     bottom: 0;
+  }
+
+  .rail-in:has(+ .rail-on) {
+    clip-path: inset(0 0 0 1px);
   }
 
   /* Rows hang right under a session's subagents and carry on the rail
      theirs come down, across the gap below them. */
+  .kids.after-subs .kid.first .rail-on,
   .kids.after-subs .kid.first .rail-in {
     top: -1px;
+  }
+
+  .kids.after-subs .kid.first .rail-in {
     height: calc(50% + 1px);
   }
 
@@ -5258,8 +5284,12 @@
     --rail-reach: calc(3px + var(--fold-size) * 0.75 - var(--dot) / 2);
   }
 
+  .sub.first .rail-on,
   .sub.first .rail-in {
     top: calc(-1 * var(--rail-reach));
+  }
+
+  .sub.first .rail-in {
     height: calc(50% + var(--rail-reach));
   }
 
