@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { CANT_TELL, COMPUTER_GONE, EXPIRED, MAY_ARRIVE, NOT_ACCEPTED, Outbox, SESSION_GONE, SESSION_MOVED, UNREADABLE, clearOutboxes, followOutgoing, localTime, outboxOf, savedOutboxes } from "../../src/outbox.svelte";
+import { CANT_TELL, COMPUTER_GONE, EXPIRED, MAY_ARRIVE, NOT_ACCEPTED, NO_IMAGE, Outbox, SESSION_GONE, SESSION_MOVED, UNREADABLE, clearOutboxes, followOutgoing, localTime, outboxOf, savedOutboxes } from "../../src/outbox.svelte";
 import { followGate, lock } from "../../src/gate.svelte";
 import { Talk } from "../../src/talk.svelte";
 import { AWAY, NOT_RUNNING, type MailAsk, type MailOnward, type MailOrphan, type MailStand, type MailState, type SessionsList } from "../../src/phone";
@@ -2312,6 +2312,57 @@ test("a sealed message the page lost comes back with its images, and without the
     expect(it.held).toEqual({ [A]: "waiting" });
     // It never goes to the computer as words alone.
     if (missingImages) expect(it.sent).toEqual([]);
+    for (const stop of stops.splice(0)) stop();
+    clearOutboxes();
+  }
+});
+
+test("an app that ends as a message is sealed holds its words and images once", async () => {
+  for (const drafted of ["the same", "other words", "another image"]) {
+    const it = await account(GONE, undefined, takesPictures);
+    it.fails = "offline";
+    box().text = drafted === "other words" ? "Look here" : "Look ";
+    box().images = drafted === "another image" ? [PICTURES[0]] : [...PICTURES];
+    await settle(400);
+    const before = it.words();
+    expect(JSON.parse(before!).boxes[0].images).not.toEqual([]);
+    box().text = "";
+    box().images = [];
+    sendPictures(it, A);
+    await settle();
+    expect(it.files.has(A)).toBe(true);
+    await it.crash(before);
+    expect(box().unsent, drafted).toMatchObject([{ id: A, text: "Look", images: PICTURES }]);
+    expect([box().text, box().images.length], drafted).toEqual(drafted === "the same" ? ["", 0] : drafted === "other words" ? ["Look here", 2] : ["Look ", 1]);
+    for (const stop of stops.splice(0)) stop();
+    clearOutboxes();
+  }
+});
+
+test("words whose images are lost say so in the composer", async () => {
+  for (const how of ["put back", "taken back"]) {
+    const it = await account(GONE, undefined, (it) => {
+      takesPictures(it);
+      const mail = it.fake.phone.mail!;
+      it.fake.phone.mail = async (ask) => {
+        const answer = await mail(ask);
+        return ask.ask === "orphans" ? (answer as MailOrphan[]).map((orphan) => ({ ...orphan, images: [], missingImages: true })) : answer;
+      };
+    });
+    it.fake.answerCall("integrated_withdraw", () => null);
+    it.fails = "offline";
+    sendPictures(it, A);
+    await settle();
+    await it.crash(null);
+    expect(box().attachments.needsReattachment, how).toBe(false);
+    it.fails = null;
+    if (how === "taken back") {
+      it.fake.setSessions(HERE);
+      box().takeBackMailed(it.fake.phone, A);
+      await settle(20_000);
+    } else box().putBack({ id: A, text: "Look", images: [] } as unknown as Message);
+    expect(box().text, how).toBe("Look");
+    expect([box().attachments.failed, box().attachments.problem], how).toEqual([true, NO_IMAGE]);
     for (const stop of stops.splice(0)) stop();
     clearOutboxes();
   }

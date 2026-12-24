@@ -1177,7 +1177,7 @@ export class Outbox {
   #cameBack(message: Unsent) {
     this.settle(message.id);
     this.shown?.removed?.(message.id);
-    this.draft(message.text, message.images);
+    this.#intoDraft(message.text, message.images, message);
     void this.#save();
   }
 
@@ -1535,8 +1535,17 @@ export class Outbox {
   putBack(message: Message) {
     const here = this.#unsent.find((unsent) => unsent.id === message.id);
     this.settle(message.id);
-    this.draft(message.text, message.images);
+    this.#intoDraft(message.text, message.images, here);
     if (!here?.spent && (here?.doubtful || here?.asked)) this.#doubts = [...this.#doubts.filter((doubt) => doubt.id !== here.id), here];
+  }
+
+  /** The same for the words of `message`, which says so where its images are
+      not here any more. */
+  #intoDraft(text: string, images: readonly IntegratedImage[], message: Unsent | undefined) {
+    this.draft(text, images);
+    if (!message?.missingImages || this.#cleared) return;
+    this.attachments.failed = true;
+    this.attachments.problem ??= message.released ? MADE_ROOM : NO_IMAGE;
   }
 
   /** The messages of the same words that words in the history may be of
@@ -1645,7 +1654,7 @@ export class Outbox {
     this.#withdrawals.delete(id);
     this.#doubts = this.#doubts.filter((doubt) => doubt.id !== id);
     this.settle(id);
-    if (draft) this.draft(draft.text, draft.images);
+    if (draft) this.#intoDraft(draft.text, draft.images, message);
   }
 
   #held(message: Unsent) {
@@ -2495,6 +2504,9 @@ async function withOrphans(phone: Phone, saved: Saved[]): Promise<Saved[]> {
       box.cancels = [...(box.cancels ?? []), id];
       continue;
     }
+    // The app ended as this was sent, before it kept that the draft is gone.
+    if (!was && !missingImages && !box.missingImages && box.text.trim() === text.trim() && JSON.stringify(box.images) === JSON.stringify(images))
+      Object.assign(box, { text: "", images: [], addedAt: undefined });
     const at = written * 1000;
     const next = box.unsent.findIndex((message) => (message.at ?? 0) > at);
     box.unsent.splice(next < 0 ? box.unsent.length : next, 0,
