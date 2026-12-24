@@ -44,6 +44,7 @@ use std::sync::Arc;
 use chord_core::account::Dirs;
 use chord_core::events::Both;
 use chord_core::hub::Hub;
+use chord_core::reviewer::services::KeyChange;
 use chord_core::served::Served;
 use chord_core::{Core, Output, Sink};
 use serde::Serialize;
@@ -1141,6 +1142,111 @@ async fn reviewer_set(
             .connection(&host)?
             .call("reviewer_set", json!({"pin":pin})),
     })
+    .await
+}
+
+/// The endpoints and bridges configured on the project's machine.
+#[tauri::command]
+async fn reviewer_services(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+) -> Result<Value, String> {
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "reviewer_services",
+        |_| json!({}),
+        |core, _| core.reviewer_services(),
+    )
+    .await
+}
+
+/// Adds an endpoint or a bridge on the project's machine, which alone keeps
+/// the endpoint's key.
+#[tauri::command]
+async fn reviewer_service_add(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    service: Value,
+    key: Option<String>,
+) -> Result<Value, String> {
+    let key = key.map(zeroize::Zeroizing::new);
+    let sent = (service.clone(), key.clone());
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "reviewer_service_add",
+        move |_| json!({ "service": sent.0, "key": sent.1.as_deref().map(String::as_str) }),
+        move |core, _| {
+            let key = key.map_or(KeyChange::Remove, KeyChange::Set);
+            core.reviewer_service_add(service, key)
+        },
+    )
+    .await
+}
+
+/// Replaces an endpoint or a bridge on the project's machine. A `key` is
+/// the endpoint's new one, `remove_key` takes the one it has away, and with
+/// neither it stays.
+#[tauri::command]
+async fn reviewer_service_change(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    id: String,
+    service: Value,
+    key: Option<String>,
+    remove_key: Option<bool>,
+) -> Result<Value, String> {
+    let key = key.map(zeroize::Zeroizing::new);
+    let remove = remove_key.unwrap_or(false);
+    let sent = (id.clone(), service.clone(), key.clone());
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "reviewer_service_change",
+        move |_| {
+            let (id, service, key) = sent;
+            let mut params = json!({ "id": id, "service": service });
+            if key.is_some() || remove {
+                params["key"] = json!(key.as_deref().map(String::as_str));
+            }
+            params
+        },
+        move |core, _| {
+            let key = match key {
+                Some(key) => KeyChange::Set(key),
+                None if remove => KeyChange::Remove,
+                None => KeyChange::Keep,
+            };
+            core.reviewer_service_change(&id, service, key)
+        },
+    )
+    .await
+}
+
+/// Removes an endpoint or a bridge from the project's machine, and its key.
+#[tauri::command]
+async fn reviewer_service_remove(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    id: String,
+) -> Result<Value, String> {
+    let sent = id.clone();
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "reviewer_service_remove",
+        move |_| json!({ "id": sent }),
+        move |core, _| core.reviewer_service_remove(&id),
+    )
     .await
 }
 
@@ -5537,6 +5643,7 @@ pub fn run() {
                 }),
                 registry,
             ));
+            core.keep_reviewer_keys_as_the_app();
             hub.know_core(&core);
             hub.conduct_here(remote::client_by(), Arc::new(SizesToWindow(window)));
             let served = Served::desktop(Arc::clone(&core), Arc::clone(&hub));
@@ -5768,6 +5875,10 @@ pub fn run() {
             reviewer_routes,
             reviewer_get,
             reviewer_set,
+            reviewer_services,
+            reviewer_service_add,
+            reviewer_service_change,
+            reviewer_service_remove,
             harness_models,
             harness_profiles,
             accounts_here,
