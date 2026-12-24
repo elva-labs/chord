@@ -708,6 +708,8 @@ struct PendingPermission {
     incomplete: bool,
     blockers: HashSet<String>,
     refused: std::cell::Cell<bool>,
+    /// Why the card may not show all the input, which rules out approval.
+    doubt: Option<&'static str>,
     evidence: permissions::Evidence,
     call: Option<String>,
     foreign: bool,
@@ -855,10 +857,8 @@ struct AcpDriver {
     finished: HashSet<String>,
     /// The calls still open when their turn ended, whose end may come yet.
     left: HashMap<String, Call>,
-    /// What subagents' calls of the running turn said of their input, by
-    /// session and call. None once a call has finished: a later request under
-    /// its id may be another call.
-    child_calls: HashMap<(String, String), Option<permissions::Evidence>>,
+    /// What subagents' calls of the running turn said of their input.
+    child_calls: permissions::ChildCalls,
     /// The agent's requests turned down without asking in the running
     /// turn.
     refusals: u64,
@@ -965,7 +965,7 @@ impl AcpDriver {
             writers: HashMap::new(),
             finished: HashSet::new(),
             left: HashMap::new(),
-            child_calls: HashMap::new(),
+            child_calls: Default::default(),
             refusals: 0,
             skipped_head: vec![],
             skipped_tail: vec![],
@@ -2046,7 +2046,7 @@ impl AcpDriver {
         self.requested.clear();
         self.writers.clear();
         self.finished.clear();
-        self.child_calls.clear();
+        self.child_calls = Default::default();
     }
 
     fn end_turn(&mut self, out: &mut Reading) {
@@ -2476,17 +2476,9 @@ impl AcpDriver {
         let key = child_key(&params["sessionId"], &update["toolCallId"])
             .filter(|_| foreign && self.policy.is_some() && self.turn.is_some());
         if let Some(key) = &key {
-            let call = self
-                .child_calls
-                .entry(key.clone())
-                .or_insert_with(|| Some(Default::default()));
-            if ended {
-                *call = None;
-            } else if let Some(evidence) = call {
-                evidence.observe(update);
-            }
+            self.child_calls.observe(key, update, ended);
         }
-        let known = key.and_then(|key| self.child_calls.get(&key)?.as_ref());
+        let known = key.and_then(|key| self.child_calls.known(&key));
         let changed: Vec<_> = self
             .asked
             .iter()
@@ -2527,13 +2519,6 @@ impl AcpDriver {
                 self.withdrawn(&json!({"requestId":id}), out);
             }
         }
-    }
-
-    /// What a subagent's call said of its input before its request, where the
-    /// session and the call are certainly the request's.
-    fn child_evidence(&self, params: &Value) -> Option<&permissions::Evidence> {
-        let key = child_key(&params["sessionId"], &params["toolCall"]["toolCallId"])?;
-        self.child_calls.get(&key)?.as_ref()
     }
 
     fn open_call(&self, id: &str) -> Option<&Call> {
@@ -2982,7 +2967,10 @@ impl AcpDriver {
             .as_ref()
             .filter(|_| !foreign)
             .and_then(|id| self.open_call(id));
-        let child = self.child_evidence(params).filter(|_| foreign);
+        let child_key = child_key(&params["sessionId"], &call["toolCallId"]).filter(|_| foreign);
+        let child = child_key
+            .as_ref()
+            .and_then(|key| self.child_calls.known(key));
         let kind = text(&call["kind"])
             .or_else(|| open.and_then(|open| open.kind.clone()))
             .or_else(|| child.and_then(|child| child.kind()).map(str::to_string));
@@ -3135,6 +3123,7 @@ impl AcpDriver {
                 blockers: HashSet::new(),
                 incomplete,
                 refused: Default::default(),
+                doubt: child_key.and_then(|key| self.child_calls.doubt(&key, call, &evidence)),
                 evidence,
                 call: call_id.clone().filter(|_| !foreign),
                 foreign: foreign || call_id.is_none(),
@@ -3240,6 +3229,8 @@ impl AcpDriver {
             }
             let reason = if p.evidence.input_changed {
                 "The tool input changed. Chord cannot approve this request."
+            } else if let Some(doubt) = p.doubt {
+                doubt
             } else if p.evidence.subagent {
                 "Chord will not be asked about what this subagent does."
             } else if options.answer(Choice::Allow).is_none() {
@@ -3948,6 +3939,9 @@ impl AcpDriver {
         if p.evidence.input_changed || p.call.as_ref().is_some_and(|id| self.finished.contains(id))
         {
             return Some("Chord refused the request because the tool input changed while waiting for approval.".into());
+        }
+        if let Some(doubt) = p.doubt {
+            return Some(doubt.into());
         }
         let (decision, current) = self.assess(p);
         if let permissions::Decision::Refuse(reason) = decision {

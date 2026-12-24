@@ -3,7 +3,7 @@ use crate::command_effects::{self as effects, Analysis, Host, Input, Kind, Platf
 use crate::conversation_policy::Policy;
 use effects::{Mode, Verdict};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -19,6 +19,69 @@ pub(super) struct Evidence {
     todo_tool: bool,
     glob: bool,
     pub(super) subagent: bool,
+}
+
+/// What a subagent's call said of its input.
+enum ChildCall {
+    Known(Evidence),
+    /// The call finished. A later request under its id may be another call.
+    Ended,
+    /// The id was used again after its call finished. Whether this is the
+    /// finished call's or another's is not known, so no card shows it.
+    Reused(Evidence),
+}
+
+/// The calls of subagents in one turn, by session and call.
+#[derive(Default)]
+pub(super) struct ChildCalls {
+    calls: HashMap<(String, String), ChildCall>,
+}
+
+impl ChildCalls {
+    pub(super) fn observe(&mut self, key: &(String, String), update: &Value, ended: bool) {
+        let call = self
+            .calls
+            .entry(key.clone())
+            .or_insert_with(|| ChildCall::Known(Default::default()));
+        if ended {
+            *call = ChildCall::Ended;
+            return;
+        }
+        if matches!(call, ChildCall::Ended) {
+            *call = ChildCall::Reused(Default::default());
+        }
+        if let ChildCall::Known(evidence) | ChildCall::Reused(evidence) = call {
+            evidence.observe(update);
+        }
+    }
+
+    /// The input that certainly belongs to a request of the call.
+    pub(super) fn known(&self, key: &(String, String)) -> Option<&Evidence> {
+        match self.calls.get(key)? {
+            ChildCall::Known(evidence) => Some(evidence),
+            _ => None,
+        }
+    }
+
+    /// Why the `card` of a request may leave out or contradict what its call
+    /// said.
+    pub(super) fn doubt(
+        &self,
+        key: &(String, String),
+        request: &Value,
+        card: &Evidence,
+    ) -> Option<&'static str> {
+        match self.calls.get(key)? {
+            ChildCall::Reused(evidence) => {
+                let mut evidence = evidence.clone();
+                evidence.observe(request);
+                (evidence.input_changed || !evidence.matches_child_card(card)).then_some(
+                    "The agent used this tool call ID again with other input. Chord cannot approve this request.",
+                )
+            }
+            _ => None,
+        }
+    }
 }
 
 // JSON integers must not lose precision when compared with floating point defaults.

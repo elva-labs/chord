@@ -3015,6 +3015,34 @@ mod overlap_tests {
     }
 
     #[test]
+    fn a_call_id_used_again_with_other_input_cannot_be_approved() {
+        let root = crate::scratch::Scratch::new("child-again");
+        let (a, b) = (json!({"command":"sudo ls"}), json!({"command":"sudo id"}));
+        for (raw, allowed) in [(json!(null), false), (a.clone(), false), (b.clone(), true)] {
+            let mut d = permission_driver(&root, Some(AskFirst));
+            for (kind, status, raw) in [
+                ("tool_call", "in_progress", &a),
+                ("tool_call_update", "completed", &a),
+                ("tool_call", "pending", &b),
+            ] {
+                child_update(
+                    &mut d,
+                    "child",
+                    json!({"sessionUpdate":kind,"toolCallId":"x","status":status,"kind":"execute","rawInput":raw}),
+                );
+            }
+            let out = child_ask(
+                &mut d,
+                "child",
+                json!({"toolCallId":"x","kind":"execute","rawInput":raw}),
+            );
+            assert_eq!(shown(&out)["command"], raw["command"]);
+            let said = d.answer(&card(&d), Choice::Allow, None);
+            assert_eq!(said.is_ok(), allowed, "{raw} {said:?}");
+        }
+    }
+
+    #[test]
     fn a_subagent_s_added_details_replace_its_card() {
         let root = crate::scratch::Scratch::new("child-details");
         for mode in [AskFirst, Auto, AllowInProject] {
