@@ -8,23 +8,28 @@
 //! nothing here puts one in an error.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use crate::account_api::{Api, Error};
 use crate::account_crypto::envelope::{open_label, MessagePlace};
+use crate::account_crypto::keyring::EpochKeys;
 use crate::account_crypto::message::{
-    open_content, open_reason, refusal, seal_message, seal_reason, sign_take_back, verify_message,
+    check_parts, digest, open_content, open_images, open_reason, refusal, seal_message,
+    seal_reason, sign_take_back, verify_message, Image, Sealed,
 };
 use crate::account_crypto::wire::{
     Bytes, ClaimMessage, CloseReason, DepositMessage, Id, Message, MessageAnswer, MessageContent,
-    MessageKind, MessageState, MessagesState, Platform, RefusalContent, RefusalReason,
-    RefuseMessage, TakeBackMessage, MESSAGE_CONTENT_VERSION, MESSAGE_IDS, MESSAGE_SECONDS,
+    MessageKind, MessageState, MessagesCapability, MessagesState, Platform, RefusalContent,
+    RefusalReason, RefuseMessage, Sha256, TakeBackMessage, MESSAGE_CONTENT_VERSION, MESSAGE_IDS,
+    MESSAGE_SECONDS,
 };
 use crate::account_crypto::{self as crypto};
-use crate::account_devices::mark_collects;
+use crate::account_devices::{mark_collects, Collects};
 use crate::account_keys::{
     self,
     held_removals::{self, Reader},
@@ -39,12 +44,23 @@ use crate::relay_client::{
 /// What the account says of its mailbox. A service without one and a state
 /// this Chord does not know are off.
 pub fn state(api: &Api) -> Result<MessagesState, Error> {
-    Ok(
-        match api.account()?.messages.map(|messages| messages.state) {
-            Some(state @ (MessagesState::On | MessagesState::Paused)) => state,
-            _ => MessagesState::Off,
+    Ok(offers(api)?.state)
+}
+
+/// The same, with whether it takes messages with images.
+pub fn offers(api: &Api) -> Result<MessagesCapability, Error> {
+    Ok(match api.account()?.messages {
+        Some(
+            offers @ MessagesCapability {
+                state: MessagesState::On | MessagesState::Paused,
+                ..
+            },
+        ) => offers,
+        _ => MessagesCapability {
+            state: MessagesState::Off,
+            parts: false,
         },
-    )
+    })
 }
 
 /// What a phone writes to a session.
@@ -65,6 +81,8 @@ pub struct Written<'a> {
     /// The answer it gives a request of the session, which makes it one and
     /// no message to the agent.
     pub answer: Option<&'a MessageAnswer>,
+    /// The images, in the order they were put there. None with an answer.
+    pub images: &'a [Image<'a>],
 }
 
 /// A message ready to be deposited and to be taken back, with nothing left
@@ -89,9 +107,10 @@ fn held(client: &Client) -> Result<Account, Error> {
     keys::held(client).map_err(not_held)
 }
 
-/// Seals and signs `written` as this phone. It asks nothing of the network
-/// on a phone that has read anything of its account.
-pub fn ready(client: &Client, written: &Written) -> Result<Ready, Error> {
+/// Seals and signs `written` as this phone, and answers it with the sealed
+/// parts its images are in. It asks nothing of the network on a phone that
+/// has read anything of its account.
+pub fn ready(client: &Client, written: &Written) -> Result<(Ready, Vec<Vec<u8>>), Error> {
     let held = held(client)?;
     let (Some(epochs), Some(device), Some(from)) =
         (held.epoch_keys(), held.device_keys(), held.device())
@@ -116,17 +135,18 @@ pub fn ready(client: &Client, written: &Written) -> Result<Ready, Error> {
         at: written.at.into(),
         after: written.after,
         answer: written.answer.cloned(),
+        images: Vec::new(),
     };
-    if content.answer.is_some() && !content.text.is_empty() {
-        return Err(Error::NotSent("an answer holds no text of its own"));
+    if content.answer.is_some() && !(content.text.is_empty() && written.images.is_empty()) {
+        return Err(Error::NotSent("an answer holds nothing of its own"));
     }
-    let deposit =
-        seal_message(epochs, device, &place, time, &content).map_err(|error| match error {
-            crypto::Error::Malformed("message length") => Error::TooLarge,
-            _ => Error::NotSent("the message could not be sealed"),
-        })?;
+    let sealed = seal_message(epochs, device, &place, time, &content, written.images);
+    let Sealed { deposit, parts } = sealed.map_err(|error| match error {
+        crypto::Error::Malformed("message length") => Error::TooLarge,
+        _ => Error::NotSent("the message could not be sealed"),
+    })?;
     let take_back = sign_take_back(device, &place, time);
-    Ok(Ready { deposit, take_back })
+    Ok((Ready { deposit, take_back }, parts))
 }
 
 /// What this phone wrote in `ready`. `None` where the keys it was sealed
@@ -147,6 +167,56 @@ pub fn reopen(client: &Client, ready: &Ready) -> Option<MessageContent> {
         to,
     };
     open_content(held.epoch_keys()?, &place, sealed.as_slice()).ok()
+}
+
+/// The images this phone put in `ready`, from the parts it was sealed with.
+/// `None` where one of them is not what was signed.
+pub fn reopen_images(client: &Client, ready: &Ready, parts: &[Vec<u8>]) -> Option<Vec<Opened>> {
+    let deposit = &ready.deposit;
+    let read = parts.iter().map(|part| digest(part));
+    if !read.eq(deposit.parts.iter().copied()) {
+        return None;
+    }
+    let content = reopen(client, ready)?;
+    let held = held(client).ok()?;
+    let place = MessagePlace {
+        account: held.id(),
+        message: &deposit.id,
+        from: &deposit.from,
+        to: &deposit.to,
+    };
+    opened(held.epoch_keys()?, &place, &content, parts).ok()
+}
+
+/// An image of a message, opened.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Opened {
+    /// Its media type, as the phone that wrote it said.
+    pub media_type: String,
+    pub bytes: Zeroizing<Vec<u8>>,
+}
+
+/// Nothing of the image is printed.
+impl fmt::Debug for Opened {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Opened").finish_non_exhaustive()
+    }
+}
+
+fn opened(
+    keys: &EpochKeys,
+    place: &MessagePlace<'_>,
+    content: &MessageContent,
+    parts: &[Vec<u8>],
+) -> Result<Vec<Opened>, crypto::Error> {
+    let images = open_images(keys, place, content, parts)?;
+    let named = content.images.iter().zip(images);
+    Ok(named
+        .map(|(image, bytes)| Opened {
+            media_type: image.media_type.clone(),
+            bytes,
+        })
+        .collect())
 }
 
 /// How a message of this phone's stands in the account, with why the
@@ -232,8 +302,8 @@ impl Why {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Computer {
     /// Its certificate is verified, no removal names it, and it collects
-    /// messages.
-    Collects,
+    /// messages, those with images only where `images` says so.
+    Collects { images: bool },
     /// The same, but it collects none.
     CollectsNone,
     /// It is no computer of the account.
@@ -250,8 +320,10 @@ pub fn computer(client: &Client, computer: &Id) -> Result<Computer, Error> {
     let known = letters.knowing(computer)?;
     Ok(match (known.phone(computer)?, known.phones()?) {
         (Phone::Allowed(_), Some(devices)) => match devices.computers.get(computer) {
-            Some(true) => Computer::Collects,
-            Some(false) => Computer::CollectsNone,
+            Some(Collects::Nothing) => Computer::CollectsNone,
+            Some(collects) => Computer::Collects {
+                images: *collects == Collects::All,
+            },
             None => Computer::Gone,
         },
         (Phone::Gone, _) => Computer::Gone,
@@ -268,6 +340,34 @@ pub struct Letter {
     pub written: u64,
     pub sealed: Bytes,
     pub content: MessageContent,
+    /// The parts its images are in, the first being part 1. They are read
+    /// before the message is claimed.
+    pub parts: Vec<Part>,
+}
+
+/// A sealed part of a message, as its phone signed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Part {
+    pub sha256: Sha256,
+    pub size: u64,
+}
+
+impl Part {
+    /// Whether `sealed` is this part.
+    pub fn is(&self, sealed: &[u8]) -> bool {
+        sealed.len() as u64 == self.size && digest(sealed) == self.sha256
+    }
+}
+
+/// What reading a part of a message came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fetched {
+    /// The envelope the phone signed.
+    Part(Vec<u8>),
+    /// The storage gave something else.
+    Altered,
+    /// The storage has none.
+    Missing,
 }
 
 /// An answer to a request of a session, which is for that request alone and
@@ -331,8 +431,8 @@ struct Phones {
     names: HashMap<Id, String>,
     /// The devices the account lists, whatever their certificates say.
     listed: HashSet<Id>,
-    /// Those that are computers, each with whether it collects messages.
-    computers: HashMap<Id, bool>,
+    /// Those that are computers, each with what it collects.
+    computers: HashMap<Id, Collects>,
 }
 
 impl Phones {
@@ -418,9 +518,13 @@ impl Letters {
         state(&self.api)
     }
 
-    /// Has the account's list say whether this computer collects what is
+    pub fn offers(&self) -> Result<MessagesCapability, Error> {
+        offers(&self.api)
+    }
+
+    /// Has the account's list say what this computer collects of what is
     /// left for it, which is where phones read it.
-    pub fn mark_collects(&self, collects: bool) -> Result<(), Error> {
+    pub fn mark_collects(&self, collects: Collects) -> Result<(), Error> {
         mark_collects(&self.api, &self.device, collects)
     }
 
@@ -507,7 +611,14 @@ impl Letters {
                 .devices
                 .iter()
                 .filter(|device| !matches!(device.platform, Platform::Android | Platform::Ios))
-                .map(|device| (device.id, device.collects_messages))
+                .map(|device| {
+                    let collects = match (device.collects_messages, device.collects_parts) {
+                        (true, true) => Collects::All,
+                        (true, false) => Collects::Words,
+                        (false, _) => Collects::Nothing,
+                    };
+                    (device.id, collects)
+                })
                 .collect(),
         });
         Ok(self.phones.get_or_init(|| phones).as_ref())
@@ -530,13 +641,18 @@ impl Letters {
         let sealed = message.sealed?;
         let place = self.place(&id, &from);
         match open_content(self.account.epoch_keys()?, &place, sealed.as_slice()) {
+            Ok(content) if check_parts(&content, &message.part_sizes).is_err() => {
+                Some(Mail::Unreadable { id })
+            }
             Ok(content) if content.kind == MessageKind::Message => {
+                let parts = message.parts.into_iter().zip(message.part_sizes);
                 Some(Mail::Letter(Box::new(Letter {
                     id,
                     from,
                     written,
                     sealed,
                     content,
+                    parts: parts.map(|(sha256, size)| Part { sha256, size }).collect(),
                 })))
             }
             Ok(MessageContent {
@@ -575,9 +691,38 @@ impl Letters {
         from: &Id,
         sealed: &[u8],
     ) -> Result<Option<MessageContent>, Error> {
+        let content = self.opened(message, from, |keys, place| {
+            open_content(keys, place, sealed)
+        })?;
+        Ok(content.filter(|content| content.kind == MessageKind::Message))
+    }
+
+    /// Opens the images of a message to an agent this computer keeps, from
+    /// the envelopes of all its parts. `None` and an error are as of
+    /// [`Letters::content`].
+    pub fn images(
+        &self,
+        message: &Id,
+        from: &Id,
+        content: &MessageContent,
+        parts: &[Vec<u8>],
+    ) -> Result<Option<Vec<Opened>>, Error> {
+        self.opened(message, from, |keys, place| {
+            opened(keys, place, content, parts)
+        })
+    }
+
+    /// What `open` reads with this account's keys, asking for newer ones
+    /// where it needs them.
+    fn opened<T>(
+        &self,
+        message: &Id,
+        from: &Id,
+        open: impl Fn(&EpochKeys, &MessagePlace<'_>) -> Result<T, crypto::Error>,
+    ) -> Result<Option<T>, Error> {
         let open = |letters: &Letters| {
             let keys = letters.account.epoch_keys()?;
-            let opened = open_content(keys, &letters.place(message, from), sealed);
+            let opened = open(keys, &letters.place(message, from));
             Some((opened, keys.latest().epoch()))
         };
         let newer = |opened: &Option<(Result<_, crypto::Error>, u32)>| matches!(opened, Some((Err(crypto::Error::UnknownEpoch(epoch)), latest)) if epoch > latest);
@@ -588,22 +733,50 @@ impl Letters {
                 return Err(Error::Invalid("a message under a key not taken up yet"));
             }
         }
-        Ok(opened
-            .and_then(|(opened, _)| opened.ok())
-            .filter(|content| content.kind == MessageKind::Message))
+        Ok(opened.and_then(|(opened, _)| opened.ok()))
     }
 
-    /// Takes a message for this computer, before it is given to anyone. An
-    /// error is no answer.
-    pub fn claim(&self, id: &Id, from: &Id, written: u64) -> Result<Claimed, Error> {
+    /// Reads part `number`, from 1, of a message that waits. An error is no
+    /// answer, except [`Error::NotFound`]: the message no longer waits.
+    pub fn part(&self, id: &Id, number: u32, part: &Part) -> Result<Fetched, Error> {
+        let download = self.api.message_part(id, number)?;
+        match self.api.download_part(download, part.size) {
+            Ok(sealed) if part.is(&sealed) => Ok(Fetched::Part(sealed)),
+            Ok(_) | Err(Error::Invalid(_)) => Ok(Fetched::Altered),
+            Err(Error::Storage(403 | 404)) => Ok(Fetched::Missing),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Takes a message for this computer, before it is given to anyone.
+    /// `parts_read` says that this computer has all the parts of the
+    /// message on its disk or needs none of them, and the account deletes
+    /// them: without it a message with parts is not taken. An error is no
+    /// answer.
+    pub fn claim(
+        &self,
+        id: &Id,
+        from: &Id,
+        written: u64,
+        parts_read: bool,
+    ) -> Result<Claimed, Error> {
         let claim = ClaimMessage {
             from: *from,
             written,
+            parts_read,
         };
         match self.api.claim_message(id, &claim) {
             Ok(message) if message.state == MessageState::Taken => Ok(Claimed::Taken {
                 asked_back: message.take_back,
             }),
+            Ok(message)
+                if matches!(
+                    message.state,
+                    MessageState::Arriving | MessageState::Waiting
+                ) =>
+            {
+                Err(Error::Invalid("a claim that did not take the message"))
+            }
             Ok(_) | Err(Error::RecipientGone | Error::BadRequest) => Ok(Claimed::Ended),
             // One that takes messages has none only of a phone it removed.
             Err(Error::NotFound) => Ok(match self.state()? {

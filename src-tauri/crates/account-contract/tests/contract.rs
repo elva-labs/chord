@@ -187,6 +187,7 @@ impl Server {
             chord_version: "1.4.0".into(),
             label: Bytes(vec![6; 64]),
             collects_messages: false,
+            collects_parts: false,
         }
     }
 

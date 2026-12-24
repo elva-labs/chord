@@ -390,6 +390,7 @@ impl State {
             current: false,
             added_by: Some(pairing.opener),
             collects_messages: false,
+            collects_parts: false,
         };
         self.phone_pairings.remove(&id);
         self.devices.insert(device, created.clone());

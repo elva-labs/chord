@@ -1467,6 +1467,7 @@ fn a_fresh_sign_in_can_set_up_after_the_user_retires_a_reset_accounts_keys() {
                     current: true,
                     added_by: None,
                     collects_messages: false,
+                    collects_parts: false,
                 })
                 .unwrap(),
             ))

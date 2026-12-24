@@ -18,10 +18,10 @@ use crate::account_crypto::wire::{
     AccountKeys, AccountSettings, AnswerPairing, BeginSegment, CommitResult, CreateKeys,
     DeclinePairing, Device, DeviceList, Download, ErrorBody, ErrorCode, EvictResult,
     EvictTranscripts, FinishPairing, Id, Limits, Pairing, PairingList, PairingOutcome,
-    PairingState, PutRecord, Record, RecordPage, RegisterDevice, RelayConfig, RemovalHead,
-    RemovalPage, RemovalStatement, RemoveDevice, RotateKeys, SealedAccountKey, Segment,
-    SignOutEverywhere, StartPairing, Transcript, TranscriptPage, UpdateDevice, Upload, Usage,
-    WriteResult, TOMBSTONE_BYTES,
+    PairingState, Platform, PutRecord, Record, RecordPage, RegisterDevice, RelayConfig,
+    RemovalHead, RemovalPage, RemovalStatement, RemoveDevice, RotateKeys, SealedAccountKey,
+    Segment, SignOutEverywhere, StartPairing, Transcript, TranscriptPage, UpdateDevice, Upload,
+    Usage, WriteResult, TOMBSTONE_BYTES,
 };
 use crate::account_signin::http::Method;
 
@@ -473,6 +473,9 @@ impl State {
             return answer;
         }
         let parts: Vec<&str> = path.split('/').collect();
+        if let Some(answer) = self.part_object(sent, &parts, query) {
+            return answer;
+        }
         if let Some(answer) = self.storage_object(sent, &parts) {
             return answer;
         }
@@ -586,12 +589,17 @@ impl State {
                 if let Some(label) = update.label {
                     device.label = label;
                 }
+                if update.chord_version.is_some()
+                    || update.collects_messages.is_some()
+                    || update.collects_parts.is_some()
+                {
+                    let computer = !matches!(device.platform, Platform::Android | Platform::Ios);
+                    let messages = computer && update.collects_messages == Some(true);
+                    device.collects_messages = messages;
+                    device.collects_parts = messages && update.collects_parts == Some(true);
+                }
                 if let Some(version) = update.chord_version {
                     device.chord_version = version;
-                    device.collects_messages = false;
-                }
-                if let Some(collects) = update.collects_messages {
-                    device.collects_messages = collects;
                 }
                 let device = device.clone();
                 if relabelled {
@@ -1318,6 +1326,7 @@ impl State {
             current: true,
             added_by: None,
             collects_messages: request.collects_messages,
+            collects_parts: request.collects_messages && request.collects_parts,
         };
         self.devices.insert(did, device.clone());
         self.devices_version += 1;

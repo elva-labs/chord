@@ -81,6 +81,7 @@ fn registration() -> RegisterDevice {
         chord_version: "1.4.0".into(),
         label: Bytes(vec![6; 64]),
         collects_messages: false,
+        collects_parts: false,
     }
 }
 
@@ -96,6 +97,7 @@ fn device() -> Device {
         current: true,
         added_by: None,
         collects_messages: false,
+        collects_parts: false,
     }
 }
 
@@ -341,6 +343,7 @@ fn the_device_calls_send_their_requests() {
         chord_version: Some("1.5.0".into()),
         label: None,
         collects_messages: None,
+        collects_parts: None,
     };
     s.fake.answer(200, &device());
     s.api.update_this_device(&update).unwrap();
@@ -355,6 +358,7 @@ fn the_device_calls_send_their_requests() {
         chord_version: None,
         label: Some(Bytes::from(vec![7; 4])),
         collects_messages: None,
+        collects_parts: None,
     };
     s.fake.answer(200, &device());
     assert_eq!(s.api.update_device(&id(9), &relabel).unwrap(), device());
