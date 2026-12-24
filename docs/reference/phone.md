@@ -972,16 +972,30 @@ memory. When they are done, it wakes Chord or starts it again for about half a
 minute. In that time Chord reads what the account answered, sends the images
 the account asks for, and gives iOS what is left. An upload given to iOS
 while Chord is off the screen may wait a minute or more, as iOS sees fit, so
-Chord sends images itself as well while it is awake. What failed is given
-again after 30 seconds and then with growing pauses, up to an hour, or after
-the time the account said to wait.
+Chord sends images itself as well while it is awake.
+
+A message written behind one that is not in the account yet is not given to
+iOS. Once Chord knows that the one before is there, it gives it the next time
+it looks at what waits: when iOS tells of an upload that ended, when Chord
+opens or leaves the screen, and when another message is sealed. With the app
+closed, only iOS waking Chord leads to that.
+
+What failed is given to iOS again before Chord makes a try of its own, to
+start after 30 seconds. The pause doubles with each failure up to an hour, as
+long as the same run of the app lasts. An app that iOS ended counts from the
+beginning when it starts again, and gives iOS all that waits to be sent at
+once. Where the account said how long to wait, the upload is set to wait that
+long. iOS may start any of them later than asked.
 
 As on Android, this opens no message and uses no key, sign-in or unlock, and
 the account keeps a message once however often it arrives. The sealed files can
 be read from the first unlock after a restart, so they can leave while the
 iPhone is locked. An address for an image that ran out of time is replaced by
-asking the account again. When the phone leaves the account, iOS is told to
-drop the uploads. One already under way may still arrive.
+asking the account again. An answer that came from another address than the
+one asked, or that is about another message, is not believed. When the phone
+leaves the account, iOS is told to drop the uploads before their files are
+deleted. One already under way may still arrive, and what is answered then
+is not kept.
 
 iOS does not say whether an upload has left. A message given to it is
 therefore taken back in the account, also when it was written without
@@ -995,7 +1009,7 @@ What waits for Chord to be opened:
 - a message not sealed yet, as behind one that goes only straight to the
   computer or after a lock;
 - a message whose app was stopped in the instant between sealing it and
-  iOS having taken the upload.
+  iOS having taken the upload, unless iOS wakes Chord for another.
 
 ### When the session moved
 
