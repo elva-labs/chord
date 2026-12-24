@@ -1219,20 +1219,34 @@ sent from it reaches no agent, also while Chord is closed:
 
 The notification says “Message not sent to chord on studio”, the session's
 title and why, and never the message's words. The lock screen shows “A session
-needs you”, as for the others. It stands for 7 days at most. Opening it leads
+needs you”, as for the others. It stands for 7 days at most from when it was
+first shown, however often the phone is locked and unlocked. Opening it leads
 through App lock to the conversation, at the message.
+
+The phone keeps a small file of what it told and has yet to tell. The file
+holds the ids of messages, times, the reason and the id of the computer a
+session moved to, and no words. A notification counts as shown only once Android
+took it, so one that was cut off is shown at the next look. The file goes when
+the phone leaves the account, and nothing more is told or planned for that
+account.
 
 A message is told of once. Nothing is said of one the user took back, one that
 [goes on to another computer](#when-the-session-moved) by itself, one the
 computer may have, or one whose conversation is in front. Seeing in the
 conversation that it was not sent takes the notification away, and so does
 putting its words back or removing it. A message to a machine or project that
-is switched off is told of only in its conversation. Android's channel
-Messages not sent turns off these alone.
+is switched off is told of only in its conversation. Where the session was
+deleted and its project is no longer known, that holds as soon as any project
+of the machine is switched off. Android's channel Messages not sent turns off
+these alone.
 
-Where a session moved to a computer that messages can go on to, opening Chord
-sends the message on. Until then the phone says nothing, and tells of it once
-its 3 days are over.
+Where a session moved, the phone decides whether the message goes on as it
+does with Chord open. Where it can't go on, the phone tells of it at once: the
+new computer is unknown, not in the account or does not collect such messages,
+an image is missing, or the words were sent on five times already. While the
+account can't say, the phone asks again. Where the message can go on, opening
+Chord sends it. Until then the phone says nothing, and tells of it once its 3
+days are over.
 
 An answer left in the account does not notify when it was not used.
 
@@ -1272,12 +1286,10 @@ again. The daemon also checks every five minutes when it refreshes relay
 peers. This covers missed requests and older phones or hosts. A wait
 that no phone wanted when the host checked it stays silent.
 
-A message from a phone that the host refuses or drops makes an event for that
-phone alone, where its choices take the machine and the project. It names the
-message by its id, with the session and why it was not sent. Input at the
-computer in the last three minutes ends it instead of holding it back, and the
-phone then tells of the message once it has waited for 3 days, unless the user
-saw it before.
+A message from a phone that the host refuses or drops makes an event for the
+account's phones whose choices take the machine and the project. It names the
+message by its id, with the session and why it was not sent. Only the phone
+that sent the message shows it. Input at the computer does not hold it back.
 
 The host seals the session title, the kind of event, the machine and project
 ids and the destination under the account's newest key. A request can include
