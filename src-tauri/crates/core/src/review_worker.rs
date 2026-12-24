@@ -58,6 +58,7 @@ pub(crate) trait Reviewers: Send + Sync {
     fn discover(&self) -> Result<Arc<Catalogue>, String> {
         Err("Reviewer discovery is unavailable.".into())
     }
+    fn signed_in(&self, _route: &str) {}
     /// Reads who is selected anew, and says whether that changed.
     fn refresh(&self) -> bool {
         false
@@ -275,6 +276,11 @@ impl Host {
     /// The user chose a reviewer, the same one it may be.
     pub(crate) fn chosen(&self) {
         open(&self.failed).clear();
+    }
+
+    pub(crate) fn signed_in(self: &Arc<Self>, route: &str) {
+        self.reviewers.signed_in(route);
+        self.refresh_soon();
     }
 
     /// [`Self::refresh`], without the caller waiting.

@@ -252,3 +252,27 @@ fn the_worker_shares_pauses_and_only_rearms_after_a_successful_trial() {
     a.fails(&pin, AskUser::timed_out(), None, later);
     assert_eq!(b.selected(later, None).0.unwrap().route, "second");
 }
+
+#[test]
+fn a_builtin_grant_survives_token_renewal_but_never_a_different_login() {
+    let home = crate::scratch::Scratch::new("automatic-identity");
+    let dir = home.join(".codex");
+    std::fs::create_dir_all(&dir).unwrap();
+    let routes = crate::reviewer::Harnesses {
+        home: home.path(),
+        registry: &crate::adapter::Registry::default(),
+        vars: &HashMap::new(),
+        accounts: &Default::default(),
+        managed: |_| false,
+    };
+    let pin = candidate("codex", None, false, 0).pin;
+    let read = |account: Option<&str>, token: &str| {
+        let login = serde_json::json!({"tokens":{"account_id":account,"access_token":token}});
+        std::fs::write(dir.join("auth.json"), login.to_string()).unwrap();
+        routes.identity(&pin)
+    };
+    assert!(read(None, "unknown").is_none());
+    let first = read(Some("one"), "first").unwrap();
+    assert_eq!(read(Some("one"), "renewed"), Some(first.clone()));
+    assert_ne!(read(Some("two"), "second"), Some(first));
+}

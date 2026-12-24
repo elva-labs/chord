@@ -1088,6 +1088,9 @@ impl Core {
         }
         crate::mcp::publish_harnesses(home, &next)?;
         registry.publish(next);
+        if let Some(reviews) = &integrated.reviews {
+            reviews.refresh_soon();
+        }
         Ok(())
     }
 
@@ -4302,13 +4305,19 @@ impl Core {
         let dir = config_dir
             .filter(|dir| !dir.trim().is_empty())
             .map(|dir| account::expand(home, dir));
-        self.sign_ins.run(
+        let outcome = self.sign_ins.run(
             id,
             adapter.describe(),
             dir.as_deref(),
             home,
             &env::environment().vars,
-        )
+        )?;
+        if outcome == crate::sign_in::Outcome::SignedIn {
+            if let Some(host) = &self.reviews {
+                host.signed_in(agent);
+            }
+        }
+        Ok(outcome)
     }
 
     /// Cancels the sign-in request waiting under the id. False when none

@@ -1034,6 +1034,12 @@ pub trait Harness: Send + Sync {
         serde_json::Value::Null
     }
 
+    /// The login to which the user can grant automatic review. A
+    /// credential file alone need not identify the signed-in account.
+    fn reviewer_account(&self, _ctx: &AccountCtx<'_>) -> Option<serde_json::Value> {
+        None
+    }
+
     fn profiles(&self) -> Option<&dyn crate::profiles::Profiles> {
         None
     }
@@ -1863,12 +1869,27 @@ impl Harness for ClaudeCode {
         let dir = crate::account::harness_dir(&CLAUDE_CODE_HARNESS, ctx.home, None, ctx.vars);
         let state = read_json(&claude_state(ctx.home, ctx.vars));
         let account = &state["oauthAccount"];
-        serde_json::json!([
-            account["accountUuid"],
-            account["organizationUuid"],
-            account["emailAddress"],
-            std::fs::read_to_string(dir.join("settings.json")).ok(),
-        ])
+        serde_json::json!({
+            "account":account["accountUuid"],
+            "organization":account["organizationUuid"],
+            "email":account["emailAddress"],
+            "settings":std::fs::read_to_string(dir.join("settings.json")).ok(),
+        })
+    }
+
+    fn reviewer_account(&self, ctx: &AccountCtx<'_>) -> Option<serde_json::Value> {
+        let login = self.reviewer_login(ctx);
+        let identified = ["account", "email"]
+            .into_iter()
+            .any(|at| login[at].as_str().is_some_and(|id| !id.is_empty()));
+        let supplied = [
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+        ]
+        .iter()
+        .any(|name| ctx.vars.get(*name).is_some_and(|v| !v.is_empty()));
+        (identified || supplied).then_some(login)
     }
 
     fn signed_in(&self, ctx: &AccountCtx<'_>) -> Option<bool> {
@@ -2070,12 +2091,24 @@ impl Harness for Codex {
     fn reviewer_login(&self, ctx: &AccountCtx<'_>) -> serde_json::Value {
         let dir = crate::account::harness_dir(&CODEX_HARNESS, ctx.home, None, ctx.vars);
         let login = read_json(&dir.join("auth.json"));
-        serde_json::json!([
-            login["auth_mode"],
-            login["OPENAI_API_KEY"],
-            login["tokens"]["account_id"],
-            std::fs::read_to_string(dir.join("config.toml")).ok(),
-        ])
+        serde_json::json!({
+            "mode":login["auth_mode"],
+            "key":login["OPENAI_API_KEY"],
+            "account":login["tokens"]["account_id"],
+            "settings":std::fs::read_to_string(dir.join("config.toml")).ok(),
+        })
+    }
+
+    fn reviewer_account(&self, ctx: &AccountCtx<'_>) -> Option<serde_json::Value> {
+        let login = self.reviewer_login(ctx);
+        let identified = ["account", "key"]
+            .into_iter()
+            .any(|at| login[at].as_str().is_some_and(|id| !id.is_empty()));
+        let supplied = self
+            .reviewer_login_vars()
+            .iter()
+            .any(|name| ctx.vars.get(*name).is_some_and(|v| !v.is_empty()));
+        (identified || supplied).then_some(login)
     }
 
     fn signed_in(&self, ctx: &AccountCtx<'_>) -> Option<bool> {

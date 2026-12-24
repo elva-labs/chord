@@ -410,6 +410,36 @@ impl Reviewers for Here {
         Ok(catalogue)
     }
 
+    fn signed_in(&self, route: &str) {
+        let settings = self.machine.settings();
+        let mut grants = settings.reviewer_hosted.clone();
+        grants.retain(|v| {
+            let Ok(g) = serde_json::from_value::<Grant>(v.clone()) else {
+                return true;
+            };
+            if g.route != route {
+                return true;
+            }
+            let group = Pin {
+                route: g.route,
+                account: g.account,
+                model: String::new(),
+                binding: None,
+            };
+            self.machine.identity(&settings, &group).as_ref() == Some(&g.identity)
+        });
+        if grants != settings.reviewer_hosted {
+            // Discovery and the worker also check the identity if a
+            // concurrent settings edit prevents this write.
+            let _ = self.machine.settings.update(&mut |now, _| {
+                if now.reviewer_hosted != settings.reviewer_hosted {
+                    return Ok(serde_json::json!({}));
+                }
+                Ok(serde_json::json!({"reviewerHosted":grants}))
+            });
+        }
+    }
+
     fn refresh(&self) -> bool {
         let changed = self.read();
         // An agent no longer pinned, or pinned under another login, goes.

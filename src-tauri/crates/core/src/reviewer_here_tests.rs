@@ -258,3 +258,33 @@ fn automatic_consent_on_an_added_route_tracks_the_login_across_models() {
     .unwrap();
     assert_ne!(identity(&other), first);
 }
+
+#[test]
+fn signing_in_as_another_removes_consent_even_without_a_recommendation() {
+    let bench = bench("review-other-login", "");
+    let group = pin();
+    let grant = Grant {
+        route: group.route.clone(),
+        account: None,
+        identity: bench
+            .here
+            .machine
+            .identity(&bench.here.machine.settings(), &group)
+            .unwrap(),
+    };
+    bench
+        .settings
+        .set(&json!({"reviewerHosted":[grant]}))
+        .unwrap();
+    bench.here.signed_in(&group.route);
+    assert_eq!(bench.here.machine.settings().reviewer_hosted.len(), 1);
+    let login = bench.dir.join(".local/share/opencode");
+    fs::create_dir_all(&login).unwrap();
+    fs::write(
+        login.join("auth.json"),
+        r#"{"demo":{"type":"api","key":"other"}}"#,
+    )
+    .unwrap();
+    bench.here.signed_in(&group.route);
+    assert!(bench.here.machine.settings().reviewer_hosted.is_empty());
+}

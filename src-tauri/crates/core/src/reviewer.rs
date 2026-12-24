@@ -377,29 +377,7 @@ impl Harnesses<'_> {
         if h.signed_in(&ctx) != Some(true) {
             return None;
         }
-        let login = h.reviewer_login(&ctx);
-        // A credential file alone can say someone is signed in without
-        // identifying the account. Such a login can only be pinned.
-        let named = |at: usize| login[at].as_str().is_some_and(|id| !id.is_empty());
-        let identified = match pin.route.as_str() {
-            "codex" => named(1) || named(2),
-            "claude-code" => named(0) || named(2),
-            _ => !login.is_null(),
-        };
-        let override_key = [
-            "ANTHROPIC_API_KEY",
-            "ANTHROPIC_AUTH_TOKEN",
-            "CLAUDE_CODE_OAUTH_TOKEN",
-            "OPENAI_API_KEY",
-            "CODEX_API_KEY",
-        ]
-        .iter()
-        .any(|key| {
-            h.reviewer_login_vars().contains(key) && vars.get(*key).is_some_and(|v| !v.is_empty())
-        });
-        if !identified && !override_key {
-            return None;
-        }
+        let login = h.reviewer_account(&ctx)?;
         let mut hash = Sha256::new();
         hash.update(format!("{dir:?} {login}"));
         for key in h.reviewer_login_vars() {
