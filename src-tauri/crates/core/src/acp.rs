@@ -768,6 +768,8 @@ struct AcpDriver {
     waiting: Vec<WaitingInput>,
     desk: std::cell::RefCell<crate::review_worker::Desk>,
     settled: std::cell::RefCell<Option<review::Settled>>,
+    /// The calls whose rows say that a reviewer checks them.
+    checking: std::collections::BTreeSet<String>,
     reassert_by: Option<std::time::Instant>,
     /// Validated cards in arrival order. Their requests count against ASKED_KEEP.
     paused: Vec<(String, Event)>,
@@ -917,6 +919,7 @@ impl AcpDriver {
             policy: launch.policy,
             now: Box::new(std::time::Instant::now),
             cancel_by: None,
+            checking: Default::default(),
             waiting: Vec::new(),
             desk: Default::default(),
             settled: Default::default(),
@@ -2538,6 +2541,36 @@ impl AcpDriver {
                     .then(|| (request.clone(), !contradicts))
             })
             .collect();
+        // A request that waits has no card to replace: it is judged again
+        // from the start, by what is known then.
+        let doubted: Vec<_> = self
+            .waiting
+            .iter()
+            .filter(|w| {
+                let of = text(&w.params["sessionId"]);
+                w.params["toolCall"]["toolCallId"] == update["toolCallId"]
+                    && (session.is_none() || of.is_none() || foreign && of == session)
+            })
+            .filter(|w| {
+                let before = match &w.reason {
+                    WaitFor::Review(_, asked) => (**asked).clone(),
+                    _ => {
+                        let mut evidence = text(&update["toolCallId"])
+                            .and_then(|id| self.open_call(&id)?.evidence.as_deref().cloned())
+                            .unwrap_or_default();
+                        evidence.observe(&w.params["toolCall"]);
+                        evidence
+                    }
+                };
+                let mut evidence = before.clone();
+                evidence.observe(update);
+                ended || evidence.input_changed || evidence.input() != before.input()
+            })
+            .map(|w| w.id.clone())
+            .collect();
+        for id in doubted {
+            self.withdrawn(&json!({ "requestId": id }), out);
+        }
         for (request, replace) in changed {
             if replace {
                 self.replace_card(request, out);
@@ -3576,6 +3609,8 @@ impl AcpDriver {
             json!({ "sessionId": session }),
         )];
         lines.extend(self.cancel_asked());
+        // The rows of the reviews that ended are told as the driver looks.
+        self.desk.get_mut().look();
         lines
     }
 
@@ -4184,6 +4219,7 @@ impl Driver for AcpDriver {
         if out.fatal.is_some() {
             self.cancel_paused(&mut out);
         }
+        self.tell_checked(&mut out);
         out
     }
 
@@ -4232,6 +4268,7 @@ impl Driver for AcpDriver {
         if out.fatal.is_some() {
             self.cancel_paused(&mut out);
         }
+        self.tell_checked(&mut out);
         out
     }
 

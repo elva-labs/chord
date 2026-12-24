@@ -221,6 +221,8 @@ fn ask(
 #[derive(Debug)]
 pub(crate) struct Running {
     ticket: u64,
+    /// The turn it was asked in.
+    turn: u64,
     pub pin: Pin,
     pub key: [u8; 32],
     pub since: Instant,
@@ -273,6 +275,8 @@ pub(crate) struct Desk {
     /// The reviews of the running turn.
     used: u32,
     tickets: u64,
+    /// The turns that are over.
+    turns: u64,
 }
 
 impl Default for Desk {
@@ -288,6 +292,7 @@ impl Default for Desk {
             cache: Cache::default(),
             used: 0,
             tickets: 0,
+            turns: 0,
         }
     }
 }
@@ -326,6 +331,11 @@ impl Desk {
     pub(crate) fn turn_over(&mut self) {
         self.cache.clear();
         self.used = 0;
+        self.turns += 1;
+    }
+
+    pub(crate) fn is_of_this_turn(&self, running: &Running) -> bool {
+        running.turn == self.turns
     }
 
     /// Has the driver look again at once.
@@ -413,6 +423,7 @@ impl Desk {
         self.look_at(start + left);
         Consulted::Started(Box::new(Running {
             ticket,
+            turn: self.turns,
             pin,
             key: question.key,
             since: now,

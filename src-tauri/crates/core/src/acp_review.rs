@@ -106,6 +106,11 @@ impl AcpDriver {
                 continue;
             };
             let answer = answers.iter().position(|(ticket, _)| running.is(*ticket));
+            if !self.desk.get_mut().is_of_this_turn(running) {
+                out.writes
+                    .push(acp_rpc::answer(&waiting.id, asks::cancelled()));
+                continue;
+            }
             let check = if running.stale {
                 Check::Reassess(waiting.deadline)
             } else if answer.is_some() || waiting.deadline <= now {
@@ -114,6 +119,7 @@ impl AcpDriver {
                 if !running.shown && now.saturating_duration_since(running.since) >= SHOW_AFTER {
                     running.shown = true;
                     if let Some(call) = text(&waiting.params["toolCall"]["toolCallId"]) {
+                        self.checking.insert(call.clone());
                         out.events.push(Event::PermissionChecking { call });
                     }
                 }
@@ -142,6 +148,28 @@ impl AcpDriver {
             self.judge_permission(waiting.id, &waiting.params, out, check);
             self.settled.take();
         }
+    }
+
+    /// Ends what the rows say of reviews that are over, where neither a
+    /// decision nor a card in `out` does.
+    pub(super) fn tell_checked(&mut self, out: &mut Reading) {
+        let waiting = &self.waiting;
+        self.checking.retain(|call| {
+            let reviewed = waiting.iter().any(|waiting| {
+                matches!(waiting.reason, WaitFor::Review(..))
+                    && waiting.params["toolCall"]["toolCallId"] == **call
+            });
+            let told = out.events.iter().any(|event| match event {
+                Event::PermissionDecision { call: of, .. } => of == call,
+                Event::PermissionAsked { call: of, .. } => of.as_ref() == Some(call),
+                _ => false,
+            });
+            if !reviewed && !told {
+                let call = call.clone();
+                out.events.insert(0, Event::PermissionChecked { call });
+            }
+            reviewed
+        });
     }
 
     /// Asks the reviewer about a command, or reads what it answered. The

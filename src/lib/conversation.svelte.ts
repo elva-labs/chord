@@ -1340,6 +1340,11 @@ export class Conversation {
         if (call !== undefined && !call.done) call.checking = true;
         break;
       }
+      case "permissionChecked": {
+        const call = this.#calls.get(event.call);
+        if (call !== undefined) call.checking = false;
+        break;
+      }
       case "permissionDecision": {
         const call = this.#calls.get(event.call);
         if (call !== undefined) call.checking = false;

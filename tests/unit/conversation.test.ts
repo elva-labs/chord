@@ -1918,6 +1918,7 @@ describe("a call whose command is being checked", () => {
 
   it.each([
     ["the decision", { type: "permissionDecision", call: "run", modeLabel: "Auto", decision: { mode: "auto", outcome: "allowed", rule: "unknown", targets: [], elapsedMs: 640 } }],
+    ["a review given up", { type: "permissionChecked", call: "run" }],
     ["the card", { type: "permissionAsked", request: "r", call: "run", parent: null, tool: "Bash", input: { command: "make" }, truncated: false, description: null, path: null, readsOnly: false, choices: [] }],
     ["the call's end", { type: "toolFinished", call: "run", parent: null, error: true, output: "", truncated: false, changes: [] }],
     ["the turn's end", { type: "turnEnded", outcome: "interrupted", error: null, totalCostUsd: null, durationMs: null, usage: null }],

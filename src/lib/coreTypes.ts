@@ -1025,8 +1025,10 @@ export type MessageSender =
     belong to, or null in the main conversation. */
 export type IntegratedEventBody =
   /** A reviewer is asked about the call's command and has not answered at
-      once. The call's decision or its card ends it. */
+      once. The call's decision or its card ends it, or `permissionChecked`. */
   | { type: "permissionChecking"; call: string }
+  /** No reviewer is asked about the call any more, and nothing was decided. */
+  | { type: "permissionChecked"; call: string }
   | { type: "permissionDecision"; call: string; modeLabel: string; decision: PermissionDecision }
   | { type: "conversationPolicy"; policy: PolicyState }
   /** Sent once, before anything else. `sessionId` is the agent's id for

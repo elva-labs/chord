@@ -277,7 +277,7 @@ fn a_failed_reviewer_is_kept_and_no_other_is_tried() {
 
 #[test]
 fn stopping_or_withdrawing_cancels_the_review_and_the_request() {
-    for how in ["stop", "withdraw", "end", "close"] {
+    for how in ["stop", "withdraw", "end", "reject", "close"] {
         let mut bench = bench("review-stop", Policy::Auto);
         silent(&bench.ask(1, "a", "sample-tool check"));
         bench.fake.asked(0);
@@ -291,10 +291,17 @@ fn stopping_or_withdrawing_cancels_the_review_and_the_request() {
                         r#"{"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":1}}"#,
                     )
                     .writes,
-                _ => {
+                "end" => {
                     bench
                         .driver
                         .read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":3}"#)
+                        .writes
+                }
+                // Turned down before the turn's first update.
+                _ => {
+                    bench
+                        .driver
+                        .read(r#"{"jsonrpc":"2.0","error":{"code":-32000,"message":"no"},"id":3}"#)
                         .writes
                 }
             };
@@ -484,4 +491,111 @@ fn nothing_the_rules_expanded_leaves_the_machine() {
             .withdrawn(&json!({ "requestId": n }), &mut Reading::default());
     }
     assert!(sent > 1, "{sent}");
+}
+
+#[test]
+fn a_review_ends_with_a_turn_that_never_began_and_never_reaches_the_next() {
+    let mut bench = bench("review-rejected", Policy::Auto);
+    silent(&bench.ask(1, "a", "sample-tool check"));
+    bench.fake.asked(0);
+    // One that outlived its turn is of no use to the next.
+    let left = bench.driver.waiting.pop().unwrap();
+    bench
+        .driver
+        .read(r#"{"jsonrpc":"2.0","error":{"code":-32000,"message":"no"},"id":3}"#);
+    bench.driver.message("n", "again", &[]).unwrap();
+    bench.driver.waiting.push(left);
+    bench.fake.answer(0, "allow", "Fine.");
+    let out = bench.settled();
+    assert_eq!(out.writes, [acp_rpc::answer(&json!(1), asks::cancelled())]);
+}
+
+/// What is said of a call by an update that names no session.
+fn unnamed(bench: &mut Bench, update: Value) -> Reading {
+    let line =
+        json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "update": update } });
+    bench.driver.read(&line.to_string())
+}
+
+#[test]
+fn an_update_without_a_session_withdraws_what_it_casts_doubt_on() {
+    let cancelled = acp_rpc::answer(&json!(1), asks::cancelled());
+    for (update, withdrawn) in [
+        (json!({ "status": "completed" }), true),
+        (json!({ "rawInput": { "command": "other" } }), true),
+        (json!({ "rawInput": { "timeout": 1 } }), true),
+        (json!({ "status": "in_progress" }), false),
+        (json!({ "toolCallId": "b", "status": "completed" }), false),
+    ] {
+        let mut bench = bench("review-unnamed", Policy::Auto);
+        silent(&bench.ask(1, "a", "sample-tool check"));
+        bench.fake.asked(0);
+        let mut said = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "a" });
+        for (key, value) in update.as_object().unwrap() {
+            said[key] = value.clone();
+        }
+        let out = unnamed(&mut bench, said);
+        assert_eq!(out.writes.contains(&cancelled), withdrawn, "{update}");
+        if withdrawn {
+            bench.fake.cancelled(0);
+        } else {
+            bench.fake.answer(0, "allow", "Fine.");
+            allowed(&bench.settled(), 1);
+        }
+    }
+    // The same holds of a request that waits for its input.
+    let mut bench = bench("review-unnamed-input", Policy::Auto);
+    bench.driver.read(&json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": "s", "update": { "sessionUpdate": "tool_call", "toolCallId": "a", "kind": "execute", "status": "pending", "rawInput": { "command": "sample-tool check" } } } }).to_string());
+    let params = permission_request(
+        json!({ "toolCallId": "a", "kind": "execute", "rawInput": { "command": "sample-tool check" } }),
+    );
+    let mut out = Reading::default();
+    bench.driver.permission(json!(1), &params, &mut out);
+    assert!(out.writes.is_empty() && out.events.is_empty(), "{out:?}");
+    let out = unnamed(
+        &mut bench,
+        json!({ "sessionUpdate": "tool_call_update", "toolCallId": "a", "rawInput": { "command": "other" } }),
+    );
+    assert_eq!(out.writes, [cancelled]);
+}
+
+#[test]
+fn the_row_stops_saying_it_is_checked_however_the_review_ends() {
+    for how in ["stop", "withdraw", "unnamed", "end", "reject"] {
+        let mut bench = bench("review-row", Policy::Auto);
+        silent(&bench.ask(1, "a", "sample-tool check"));
+        bench.fake.asked(0);
+        bench.pass(SHOW_AFTER);
+        let shown = bench.driver.later();
+        assert!(matches!(
+            shown.events[..],
+            [Event::PermissionChecking { .. }]
+        ));
+        let out = match how {
+            "stop" => {
+                bench.driver.interrupt();
+                bench.settled()
+            }
+            "withdraw" => bench
+                .driver
+                .read(r#"{"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":1}}"#),
+            "unnamed" => unnamed(
+                &mut bench,
+                json!({ "sessionUpdate": "tool_call_update", "toolCallId": "a", "status": "failed" }),
+            ),
+            "end" => bench
+                .driver
+                .read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":3}"#),
+            _ => bench
+                .driver
+                .read(r#"{"jsonrpc":"2.0","error":{"code":-32000,"message":"no"},"id":3}"#),
+        };
+        let ends = |out: &Reading| {
+            let checked =
+                |event: &&Event| matches!(event, Event::PermissionChecked { call } if call == "a");
+            out.events.iter().filter(checked).count()
+        };
+        assert_eq!(ends(&out), 1, "{how}: {out:?}");
+        assert_eq!(ends(&bench.driver.later()), 0, "{how}");
+    }
 }

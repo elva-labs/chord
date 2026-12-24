@@ -319,8 +319,11 @@ pub enum Event {
         done: bool,
     },
     /// A reviewer is asked about the call's command, and has not answered
-    /// at once. The call's decision or its card ends it.
+    /// at once. The call's decision or its card ends it, or else
+    /// [`Event::PermissionChecked`].
     PermissionChecking { call: String },
+    /// No reviewer is asked about the call any more, and nothing was decided.
+    PermissionChecked { call: String },
     PermissionDecision {
         mode_label: &'static str,
         call: String,
