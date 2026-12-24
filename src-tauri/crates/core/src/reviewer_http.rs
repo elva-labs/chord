@@ -6,6 +6,8 @@
 //! which would read the key. What a server writes is never shown: a
 //! failure is told in Chord's own words.
 
+use std::collections::BTreeSet;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -99,13 +101,15 @@ pub(super) struct Api<'a> {
 
 struct Answer {
     status: u16,
+    /// Whether the body is said to be JSON.
+    json: bool,
     body: Vec<u8>,
 }
 
 impl Api<'_> {
     pub fn models(&self, deadline: Instant) -> Result<Models, AskUser> {
         let path = if self.ollama { "api/tags" } else { "models" };
-        let answer = self.call(path, None, deadline, LIST_MOST)?;
+        let (answer, key) = self.call(path, None, deadline, LIST_MOST)?;
         // A server need not list its models. The user names them then.
         if !self.ollama && matches!(answer.status, 404 | 405 | 501) {
             return Ok(Models::default());
@@ -120,26 +124,31 @@ impl Api<'_> {
             .as_array()
             .ok_or_else(|| AskUser::malformed("the endpoint's list of models cannot be read"))?;
         let mut models = Models::default();
+        let mut remote = BTreeSet::new();
         for entry in entries.iter().take(MODELS_MOST) {
             let Some(model) = entry[id].as_str().filter(|model| valid_model(model)) else {
                 continue;
             };
-            if models.all.iter().any(|known| known == model) {
+            // A server may write back what it was sent.
+            if key.as_ref().is_some_and(|key| model.contains(key.as_str())) {
                 continue;
             }
-            models.all.push(model.to_owned());
             // Ollama hands some models on to a server of its own.
             let elsewhere = ["remote_host", "remote_model"]
                 .iter()
                 .any(|field| !entry[field].is_null())
                 || model.ends_with("-cloud")
                 || model.ends_with(":cloud");
-            if !elsewhere {
-                models.local.push(model.to_owned());
+            if elsewhere {
+                remote.insert(model.to_owned());
+            }
+            if !models.all.iter().any(|known| known == model) {
+                models.all.push(model.to_owned());
             }
         }
-        if !models.local.is_empty() && !self.serves_here() {
-            models.local.clear();
+        let here = |model: &&String| !remote.contains(*model);
+        if models.all.iter().any(|model| here(&model)) && self.serves_here() {
+            models.local = models.all.iter().filter(here).cloned().collect();
         }
         Ok(models)
     }
@@ -178,6 +187,7 @@ impl Api<'_> {
         };
         let answer = self
             .call(path, Some(&body), request.deadline, ANSWER_MOST)?
+            .0
             .read(Some(model))?;
         let malformed = || AskUser::malformed("the endpoint's reply cannot be read");
         let actual = answer["model"]
@@ -190,16 +200,24 @@ impl Api<'_> {
                 "the endpoint answered with another model than the one chosen",
             ));
         }
+        // An answer cut short may still hold a verdict, so everything that
+        // says it is whole has to be there.
         let (message, stopped) = if self.ollama {
             if answer["done"] != true {
                 return Err(malformed());
             }
             (&answer["message"], &answer["done_reason"])
         } else {
+            if answer["object"] != "chat.completion" {
+                return Err(malformed());
+            }
             let choices = answer["choices"].as_array().ok_or_else(malformed)?;
             let [choice] = choices.as_slice() else {
                 return Err(malformed());
             };
+            if !choice["error"].is_null() {
+                return Err(malformed());
+            }
             (&choice["message"], &choice["finish_reason"])
         };
         let called = |field: &str| match &message[field] {
@@ -207,7 +225,9 @@ impl Api<'_> {
             Value::Array(calls) => !calls.is_empty(),
             _ => true,
         };
-        if !(stopped.is_null() || stopped == "stop")
+        if stopped != "stop"
+            || message["role"] != "assistant"
+            || !answer["error"].is_null()
             || called("tool_calls")
             || called("function_call")
             || called("refusal")
@@ -240,14 +260,16 @@ impl Api<'_> {
         (!usage.is_empty()).then_some(Value::Object(usage))
     }
 
-    /// One request to the endpoint, with its key where it has one.
+    /// One request to the endpoint, and the key sent with it where it has
+    /// one. The answer is waited for no longer than to the deadline,
+    /// whatever the request is doing by then.
     fn call(
         &self,
         path: &str,
         body: Option<&Value>,
         deadline: Instant,
         most: u64,
-    ) -> Result<Answer, AskUser> {
+    ) -> Result<(Answer, Option<Zeroizing<String>>), AskUser> {
         let base = address(self.endpoint)?;
         let key = self.keys.key_for(self.endpoint, &origin(&base), deadline)?;
         let left = deadline.saturating_duration_since(Instant::now());
@@ -257,6 +279,7 @@ impl Api<'_> {
         let url = format!("{}/{path}", base.as_str().trim_end_matches('/'));
         let agent = agent(&base, left);
         let authorization = key
+            .as_ref()
             .map(|key| -> Result<_, AskUser> {
                 let bearer = Zeroizing::new(format!("Bearer {}", key.as_str()));
                 let mut value = ureq::http::HeaderValue::from_str(&bearer)
@@ -265,32 +288,61 @@ impl Api<'_> {
                 Ok(value)
             })
             .transpose()?;
-        let answered = match body {
-            Some(body) => {
-                let mut request = agent.post(&url).header("Content-Type", "application/json");
-                if let Some(value) = authorization {
-                    request = request.header("Authorization", value);
-                }
-                request.send(body.to_string())
+        let body = body.map(Value::to_string);
+        let (sender, answered) = mpsc::channel();
+        let asking = agent.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(exchange(&asking, &url, body, authorization, most));
+        });
+        let left = deadline.saturating_duration_since(Instant::now());
+        match answered.recv_timeout(left) {
+            Ok(answer) => Ok((answer?, key)),
+            Err(RecvTimeoutError::Timeout) => {
+                // Closes the connection, which ends the thread.
+                agent.shutdown();
+                Err(AskUser::timed_out())
             }
-            None => {
-                let mut request = agent.get(&url);
-                if let Some(value) = authorization {
-                    request = request.header("Authorization", value);
-                }
-                request.call()
-            }
-        };
-        let response = answered.map_err(|error| failed(&error))?;
-        let status = response.status().as_u16();
-        let body = response
-            .into_body()
-            .with_config()
-            .limit(most)
-            .read_to_vec()
-            .map_err(|error| failed(&error))?;
-        Ok(Answer { status, body })
+            Err(RecvTimeoutError::Disconnected) => Err("the endpoint could not be asked".into()),
+        }
     }
+}
+
+fn exchange(
+    agent: &ureq::Agent,
+    url: &str,
+    body: Option<String>,
+    authorization: Option<ureq::http::HeaderValue>,
+    most: u64,
+) -> Result<Answer, AskUser> {
+    let answered = match body {
+        Some(body) => {
+            let mut request = agent.post(url).header("Content-Type", "application/json");
+            if let Some(value) = authorization {
+                request = request.header("Authorization", value);
+            }
+            request.send(body)
+        }
+        None => {
+            let mut request = agent.get(url);
+            if let Some(value) = authorization {
+                request = request.header("Authorization", value);
+            }
+            request.call()
+        }
+    };
+    let response = answered.map_err(|error| failed(&error))?;
+    let status = response.status().as_u16();
+    let json = response
+        .body()
+        .mime_type()
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("application/json"));
+    let body = response
+        .into_body()
+        .with_config()
+        .limit(most)
+        .read_to_vec()
+        .map_err(|error| failed(&error))?;
+    Ok(Answer { status, json, body })
 }
 
 fn agent(url: &Url, timeout: Duration) -> ureq::Agent {
@@ -339,6 +391,11 @@ impl Answer {
             .ok()
             .and_then(|text| document(text).ok());
         if (200..300).contains(&self.status) {
+            if self.status != 200 || !self.json {
+                return Err(AskUser::malformed(
+                    "the endpoint's reply is not a whole one",
+                ));
+            }
             return json.ok_or_else(|| {
                 AskUser::malformed("the endpoint's reply is not one JSON document")
             });
