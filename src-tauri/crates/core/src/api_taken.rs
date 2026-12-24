@@ -33,6 +33,7 @@ const OF_NOBODY: &str = "Chord can't tell which device the message came from";
 
 const ALREADY: &str = "that message was sent already";
 
+const TOO_FAR_AHEAD: &str = "the message says it was written at a time still to come";
 const LET_GO: &str = "the session let go of that message before the agent took it";
 
 /// How long after a session finds an old agent still at work it looks again,
@@ -232,6 +233,9 @@ impl Core {
         let signed = signed.filter(|signed| {
             written.is_some() && images.is_empty() && crate::mailbox::names(message, signed)
         });
+        if signed.is_some_and(|signed| crate::mailbox::too_far_ahead(signed.written)) {
+            return Err(TOO_FAR_AHEAD.into());
+        }
         if signed.is_some() && token.is_none() {
             // The one in the mailbox names the session to start.
             return Err("the session does not run".into());

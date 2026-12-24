@@ -188,7 +188,13 @@ pub(crate) fn names(message: &str, signed: &Signed) -> bool {
 
 /// Whether a message signed at `written` is of a time it can be of.
 pub(crate) fn timely(written: u64) -> bool {
-    written <= now_millis() / 1_000 + AHEAD && !too_old(written)
+    !too_far_ahead(written) && !too_old(written)
+}
+
+/// Whether a message says it was written further ahead of this machine's
+/// clock than any phone's clock is taken to be.
+pub(crate) fn too_far_ahead(written: u64) -> bool {
+    written > now_millis() / 1_000 + AHEAD
 }
 
 /// Whether a message written at `written`, in seconds, is given to no agent

@@ -386,6 +386,18 @@ fn over_after(
     after: Option<&str>,
 ) -> Result<(), String> {
     let written = signed.map_or_else(now, |signed| signed.written * 1_000);
+    over_written(device, core, id, message, written, signed, after)
+}
+
+fn over_written(
+    device: Option<Id>,
+    core: &Core,
+    id: &str,
+    message: &str,
+    written: u64,
+    signed: Option<&Signed>,
+    after: Option<&str>,
+) -> Result<(), String> {
     crate::caller::from_device(device.map(|device| device.to_string()), || {
         acting(phone(), || {
             core.integrated_take_in(
@@ -1638,6 +1650,42 @@ fn a_direct_message_that_waited_on_its_phone_for_three_days_is_not_taken() {
     let nearly = signed(three_days_ago() + 600);
     assert_eq!(direct(&core, &id, M2, &nearly), Ok(()));
     assert!(place.given(1)[0].contains(M2));
+    end(core);
+}
+
+#[test]
+fn a_direct_message_is_as_old_as_the_earlier_of_the_times_it_names() {
+    let place = Place::new("mail-old-ahead");
+    let account = Account::new();
+    let core = collecting(&place, &account);
+    let id = start(&core);
+    account.now().down = true;
+    let send = |message: &str, written: u64, signed: &Signed| {
+        let written = written * 1_000;
+        over_written(
+            Some(PHONE),
+            &core,
+            &id,
+            message,
+            written,
+            Some(signed),
+            None,
+        )
+    };
+    // No phone's clock is taken to be a week ahead.
+    let today = now() / 1_000;
+    let ahead = signed(today + 7 * 24 * 60 * 60);
+    assert!(send(M1, today, &ahead).is_err());
+    assert_eq!(state(&core, M1), None);
+    // Signed a little ahead, and written three days ago.
+    let ahead = signed(today + 60 * 60);
+    assert_eq!(
+        send(M2, three_days_ago(), &ahead),
+        Err("the message is too old to be taken".into())
+    );
+    assert!(place.given(0).is_empty());
+    assert_eq!(send(M3, today, &ahead), Ok(()));
+    assert!(place.given(1)[0].contains(M3));
     end(core);
 }
 

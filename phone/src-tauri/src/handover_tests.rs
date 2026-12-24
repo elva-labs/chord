@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use chord_link::account_api::Api;
 use chord_link::account_crypto::wire::Id;
+use chord_link::account_mail;
 use parking_lot::{Condvar, Mutex};
 
 use super::*;
@@ -344,6 +345,56 @@ fn a_message_that_ended_is_tried_no_more() {
     assert!(!work.runs());
     assert_eq!(writer.asked().len(), before);
     assert!(!writer.phone.home.path().join("mail").exists());
+}
+
+#[test]
+fn a_phone_whose_clock_is_ahead_gives_a_message_no_less_time() {
+    const AHEAD: u64 = 20 * 60 * 60;
+    let mut writer = Writer::new();
+    let now = |seconds: u64| writer.desk.server.state().now = seconds;
+    let time = NOW / 1000;
+    now(time + AHEAD);
+    let account = writer.phone.account(&writer.desk);
+    now(time);
+    // The account says so as it refuses the time of a request.
+    account_mail::stands(&account.client, &[]).unwrap();
+    account
+        .client
+        .account_snapshot()
+        .unwrap()
+        .1
+        .account()
+        .unwrap();
+    assert_eq!(account.client.clock_correction(), -(AHEAD as i64));
+    let online = Network::Online {
+        metered: false,
+        identity: 0,
+    };
+    let before = writer.account;
+    writer
+        .phone
+        .pairing
+        .start(Some(account), PHONE_NAME.into(), online);
+    writer.phone.paired();
+    writer.account = writer.phone.pairing.seen().account.unwrap();
+    assert_ne!(writer.account, before);
+
+    let phone = NOW + AHEAD * 1000;
+    let ask = json!({
+        "ask": "seal", "machine": id(2).to_string(), "token": "t-1", "message": M1,
+        "text": "words", "written": phone, "at": "2026-12-23T10:00:00+01:00", "after": null,
+    });
+    let ask = serde_json::from_value(ask).unwrap();
+    let sealed = writer
+        .mail
+        .answer(&writer.phone.pairing, writer.account, ask, phone);
+    assert_eq!(sealed.unwrap()["written"], json!(time));
+
+    // The work knows only the phone's clock and what is on the disk.
+    let work = Work::of(&writer);
+    let out = phone + 3 * 24 * 60 * 60 * 1000;
+    assert!(work.folder.waits(out - 60_000));
+    assert!(!work.folder.waits(out));
 }
 
 #[test]

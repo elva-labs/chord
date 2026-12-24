@@ -36,7 +36,7 @@ use chord_link::account_signin::Client;
 use serde::{Deserialize, Serialize};
 
 use crate::edge::Failure;
-use crate::handover::{forgotten, name, named, Folder, Stood};
+use crate::handover::{name, named, Folder, Stood};
 use crate::pairing::{Account, Pairing};
 
 /// The folder of the files, in the app's no-backup folder.
@@ -308,7 +308,7 @@ impl Mail {
             let Ok(Some(ready)) = folder.read(&id) else {
                 continue;
             };
-            if forgotten(&ready, now) {
+            if folder.forgotten(&id, &ready, now) {
                 self.forget([&id]);
             } else if let Some(content) = account_mail::reopen(client, &ready) {
                 found.push((ready.deposit, content));
@@ -391,6 +391,7 @@ impl Mail {
                                 answer: answer.as_deref(),
                             },
                         );
+                        let clock = account.client.clock_correction();
                         // Without it on the disk, it goes only directly.
                         let ready = ready.ok().filter(|ready| {
                             let kept = pairing.in_account(generation, || {
@@ -398,7 +399,7 @@ impl Mail {
                                 let folder = folder.as_ref();
                                 let folder = folder.ok_or_else(|| Failure::new("closed"))?;
                                 folder
-                                    .seal(&id, ready, was, after, answer.is_some())
+                                    .seal(&id, ready, was, after, answer.is_some(), clock)
                                     .map_err(|error| Failure::new(error.to_string()))
                             });
                             if kept.is_err() {

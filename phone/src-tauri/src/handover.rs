@@ -131,6 +131,11 @@ struct Beside {
     /// none up: an agent goes on once it is answered.
     #[serde(default)]
     answer: bool,
+    /// What the phone's clock was behind the account's as the message was
+    /// sealed, in seconds. The time it was signed with counts it in, and
+    /// the system's work has no other way to know it.
+    #[serde(default)]
+    clock: i64,
 }
 
 /// What is known of a message. One that lacks any of these is not read.
@@ -252,7 +257,8 @@ impl Folder {
         Ok(())
     }
 
-    /// Keeps the message `id` as it was sealed.
+    /// Keeps the message `id` as it was sealed, by a phone whose clock was
+    /// `clock` seconds behind the account's.
     pub fn seal(
         &self,
         id: &Id,
@@ -260,11 +266,13 @@ impl Folder {
         was: Option<Id>,
         after: Option<Id>,
         answer: bool,
+        clock: i64,
     ) -> io::Result<()> {
         let mut kept = serde_json::json!(ready);
         kept["was"] = serde_json::json!(was);
         kept["after"] = serde_json::json!(after);
         kept["answer"] = answer.into();
+        kept["clock"] = clock.into();
         let _files = self.files.lock();
         fs::create_dir_all(&self.path)?;
         // One here that does not read may have left.
@@ -292,6 +300,24 @@ impl Folder {
         let kept = self.bytes(id).ok().flatten();
         kept.and_then(|kept| serde_json::from_slice(&kept).ok())
             .unwrap_or_default()
+    }
+
+    /// How long ago the message was written, in seconds. `now` is the phone's
+    /// time in milliseconds.
+    fn age(&self, id: &Id, ready: &Ready, now: u64) -> u64 {
+        let now = (now / 1000).saturating_add_signed(self.beside(id).clock);
+        now.saturating_sub(ready.deposit.written)
+    }
+
+    /// Whether the message waited too long to be sent. No computer takes it
+    /// any more, and the account keeps none that old.
+    fn too_old(&self, id: &Id, ready: &Ready, now: u64) -> bool {
+        self.age(id, ready, now) >= MESSAGE_SECONDS
+    }
+
+    /// Whether not even the words of the message are kept any more.
+    pub fn forgotten(&self, id: &Id, ready: &Ready, now: u64) -> bool {
+        self.age(id, ready, now) > KEPT.as_secs()
     }
 
     fn bytes(&self, id: &Id) -> io::Result<Option<Vec<u8>>> {
@@ -541,7 +567,8 @@ impl Folder {
             };
             let mark = self.mark(&id);
             let back = mark.back;
-            if mark.waits() && !too_old(&ready, now) && (back || !self.held_up(&id, now)) {
+            if mark.waits() && !self.too_old(&id, &ready, now) && (back || !self.held_up(&id, now))
+            {
                 let waits = Waits {
                     id,
                     to: ready.deposit.to,
@@ -562,7 +589,7 @@ impl Folder {
         let mut before = self.beside(id).after;
         while let Some(id) = before.filter(|id| seen.insert(*id)) {
             let here = self.read(&id).ok().flatten();
-            if here.is_none_or(|here| too_old(&here, now)) {
+            if here.is_none_or(|here| self.too_old(&id, &here, now)) {
                 return false;
             }
             let mark = self.mark(&id);
@@ -628,21 +655,6 @@ fn stood(answer: Result<MessageState, Error>) -> Stood {
         Ok(state) => state.into(),
         Err(error) => (&error).into(),
     }
-}
-
-fn age(ready: &Ready, now: u64) -> u64 {
-    (now / 1000).saturating_sub(ready.deposit.written)
-}
-
-/// Whether the message waited too long to be sent. No computer takes it any
-/// more, and the account keeps none that old.
-fn too_old(ready: &Ready, now: u64) -> bool {
-    age(ready, now) >= MESSAGE_SECONDS
-}
-
-/// Whether not even the words of the message are kept any more.
-pub fn forgotten(ready: &Ready, now: u64) -> bool {
-    age(ready, now) > KEPT.as_secs()
 }
 
 fn remove(file: &Path) -> io::Result<()> {

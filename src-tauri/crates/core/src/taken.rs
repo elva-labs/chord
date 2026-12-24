@@ -274,11 +274,13 @@ impl Row {
         self.state == State::Held && self.went.is_some()
     }
 
-    /// Whether it waited too long to be given to an agent. One of a client
-    /// that did not come by the account waits as long as it takes.
+    /// Whether it waited too long to be given to an agent, by the earlier
+    /// of the times its phone signed and named. One of a client that did not
+    /// come by the account waits as long as it takes.
     pub(crate) fn too_old(&self) -> bool {
         let signed = self.claim.as_ref().map(|claim| claim.signed.written);
-        let written = signed.or(self.written.map(|at| at / 1_000));
+        let written = signed.into_iter().chain(self.written.map(|at| at / 1_000));
+        let written = written.min();
         self.sender != Sender::NoAccount && written.is_some_and(crate::mailbox::too_old)
     }
 

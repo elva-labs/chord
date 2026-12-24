@@ -9,6 +9,10 @@
 use std::fmt;
 use std::time::Duration;
 
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{
+    ConnectionDetails, Connector, DefaultConnector, NextTimeout, Transport,
+};
 use zeroize::Zeroizing;
 
 /// How long a call waits to connect.
@@ -205,7 +209,11 @@ impl Ureq {
             .user_agent("Chord")
             .build();
         Ureq {
-            agent: ureq::Agent::new_with_config(config),
+            agent: ureq::Agent::with_parts(
+                config,
+                Connecting(DefaultConnector::default()),
+                Connecting(DefaultResolver::default()),
+            ),
         }
     }
 
@@ -260,27 +268,63 @@ impl Http for Ureq {
     }
 }
 
+/// A step of ureq's that comes before any of the request leaves. Its errors
+/// say so, since the same ones can come while the answer is read.
+#[derive(Debug)]
+struct Connecting<T>(T);
+
+/// Why no connection was made.
+#[derive(Debug)]
+struct NotConnected(String);
+
+impl fmt::Display for NotConnected {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotConnected {}
+
+fn not_connected(error: ureq::Error) -> ureq::Error {
+    match error {
+        // Of a proxy, which is connected to by the same step.
+        ureq::Error::Other(why) if why.is::<NotConnected>() => ureq::Error::Other(why),
+        error => ureq::Error::Other(Box::new(NotConnected(error.to_string()))),
+    }
+}
+
+impl Resolver for Connecting<DefaultResolver> {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let found = self.0.resolve(uri, config, timeout);
+        found.map_err(not_connected)
+    }
+}
+
+impl Connector for Connecting<DefaultConnector> {
+    type Out = Box<dyn Transport>;
+
+    fn connect(
+        &self,
+        details: &ConnectionDetails,
+        chained: Option<()>,
+    ) -> Result<Option<Self::Out>, ureq::Error> {
+        let made = self.0.connect(details, chained);
+        made.map_err(not_connected)
+    }
+}
+
 /// ureq's errors name the address at most, never a header or a body.
 fn failure(error: ureq::Error) -> Failure {
-    use std::io::ErrorKind;
-    use ureq::{Error, Timeout};
-    let why = error.to_string();
-    let connected = match &error {
-        Error::HostNotFound
-        | Error::ConnectionFailed
-        | Error::Timeout(Timeout::Resolve | Timeout::Connect) => false,
-        Error::Io(error) => !matches!(
-            error.kind(),
-            ErrorKind::ConnectionRefused
-                | ErrorKind::NetworkUnreachable
-                | ErrorKind::HostUnreachable
-                | ErrorKind::NetworkDown
-        ),
-        _ => true,
-    };
-    Failure(match connected {
-        true => why.into(),
-        false => Cause::not_connected(why),
+    Failure(match &error {
+        ureq::Error::Other(why) if why.is::<NotConnected>() => {
+            Cause::not_connected(why.to_string())
+        }
+        error => error.to_string().into(),
     })
 }
 
@@ -329,5 +373,27 @@ mod tests {
         assert!(failed());
         server.join().unwrap();
         assert!(!failed());
+    }
+
+    #[test]
+    fn a_name_that_is_not_found_never_left() {
+        // Longer than a name can be, so nothing is asked about it.
+        let url = format!("http://{}.invalid/", "a".repeat(64));
+        let failure = Ureq::new().send(&Request::get(&url)).err().unwrap();
+        assert!(!failure.0.may_have_left(), "{failure}");
+    }
+
+    #[test]
+    fn a_network_lost_while_the_answer_is_read_may_have_left() {
+        use std::io::{Error, ErrorKind};
+        for kind in [
+            ErrorKind::NetworkUnreachable,
+            ErrorKind::HostUnreachable,
+            ErrorKind::NetworkDown,
+            ErrorKind::ConnectionRefused,
+        ] {
+            let lost = failure(ureq::Error::Io(Error::from(kind)));
+            assert!(lost.0.may_have_left(), "{kind}");
+        }
     }
 }
